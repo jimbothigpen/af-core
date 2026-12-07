@@ -1,0 +1,359 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { buildSystemPrompt, createAgentRunner, toToolDefinition } from '../../src/agent/runner.js';
+import type { AgentEvent, AgentTool } from '../../src/agent/types.js';
+import { FakeChatModel, completion } from '../ai/fakes.js';
+
+function searchTool(handler?: AgentTool['execute']): AgentTool {
+  return {
+    name: 'search',
+    description: 'Search notes',
+    inputSchema: z.object({ query: z.string().min(1) }).strict(),
+    execute: handler ?? (({ query }) => ({ results: [`hit for ${query}`] })),
+  };
+}
+
+const baseModel = () => new FakeChatModel('fake-model');
+
+describe('toToolDefinition', () => {
+  it('converts a Zod schema into an OpenAI function parameters object', () => {
+    const def = toToolDefinition(searchTool());
+    expect(def.name).toBe('search');
+    expect(def.description).toBe('Search notes');
+    expect(def.parameters).toMatchObject({
+      type: 'object',
+      properties: { query: { type: 'string', minLength: 1 } },
+      required: ['query'],
+      additionalProperties: false,
+    });
+    expect(def.parameters).not.toHaveProperty('$schema');
+  });
+});
+
+describe('buildSystemPrompt', () => {
+  it('returns undefined without a prompt or skills', () => {
+    expect(buildSystemPrompt({})).toBeUndefined();
+  });
+
+  it('appends SEP-2640 skills to the base prompt', () => {
+    const prompt = buildSystemPrompt({
+      systemPrompt: 'You are helpful.',
+      skills: [{ name: 'research', description: 'Research workflow', body: 'Step 1. Search.' }],
+    });
+    expect(prompt).toContain('You are helpful.');
+    expect(prompt).toContain('# Skills');
+    expect(prompt).toContain('## research');
+    expect(prompt).toContain('Research workflow');
+    expect(prompt).toContain('Step 1. Search.');
+  });
+});
+
+describe('createAgentRunner.run', () => {
+  it('runs a single-turn completion and returns a structured result', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'Final answer', usage: { promptTokens: 4, completionTokens: 2, totalTokens: 6 } }));
+    const audits: unknown[] = [];
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      systemPrompt: 'Be brief.',
+      onAudit: (summary) => audits.push(summary),
+    });
+
+    const result = await runner.run('hello');
+    expect(result.text).toBe('Final answer');
+    expect(result.finishReason).toBe('stop');
+    expect(result.messages[0]).toEqual({ role: 'system', content: 'Be brief.' });
+    expect(result.messages[1]).toEqual({ role: 'user', content: 'hello' });
+    expect(result.steps).toHaveLength(1);
+    expect(result.audit).toMatchObject({
+      modelRole: 'assistant',
+      model: 'fake-model',
+      steps: 1,
+      toolCalls: 0,
+      promptTokens: 4,
+      completionTokens: 2,
+      totalTokens: 6,
+      finishReason: 'stop',
+    });
+    expect(audits).toHaveLength(1);
+  });
+
+  it('resolves the model via the role resolver', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'ok' }));
+    const roles: string[] = [];
+    const runner = createAgentRunner({
+      modelRole: 'writerBalanced',
+      resolveModel: (role) => {
+        roles.push(role);
+        return model;
+      },
+    });
+    await runner.run('hi');
+    expect(roles).toEqual(['writerBalanced']);
+  });
+
+  it('executes tool calls and feeds results back to the model', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        finishReason: 'tool_calls',
+        toolCalls: [{ id: 'call-1', name: 'search', arguments: '{"query":"pizza"}' }],
+      }),
+      completion({ content: 'Here is the answer.' }),
+    );
+    const executions: unknown[] = [];
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [
+        searchTool(({ query }) => {
+          executions.push(query);
+          return { results: [`hit for ${query}`] };
+        }),
+      ],
+    });
+
+    const result = await runner.run('find pizza');
+    expect(executions).toEqual(['pizza']);
+    expect(result.text).toBe('Here is the answer.');
+    expect(result.finishReason).toBe('stop');
+    expect(result.audit.toolCalls).toBe(1);
+    // user, assistant(tool_calls), tool, assistant
+    expect(result.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
+    const toolMessage = result.messages[2]!;
+    expect(toolMessage).toMatchObject({ role: 'tool', toolCallId: 'call-1', name: 'search' });
+    expect(result.steps.map((s) => s.type)).toEqual(['model', 'tool', 'model']);
+
+    // The tool result was forwarded to the model on the second turn.
+    const secondRequest = model.requests[1]!;
+    expect(secondRequest.tools).toHaveLength(1);
+    expect(JSON.stringify(secondRequest.messages)).toContain('hit for pizza');
+  });
+
+  it('reports invalid tool arguments without executing the tool', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":""}' }],
+      }),
+      completion({ content: 'recovered' }),
+    );
+    let executed = false;
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool(() => {
+        executed = true;
+        return {};
+      })],
+    });
+    const result = await runner.run('x');
+    expect(executed).toBe(false);
+    const toolStep = result.steps.find((s) => s.type === 'tool')!;
+    expect(toolStep.toolResults?.[0]).toMatchObject({ ok: false });
+    expect(toolStep.toolResults?.[0]?.error).toContain('Invalid arguments');
+  });
+
+  it('reports unknown tools as failed tool results', async () => {
+    const model = baseModel();
+    model.push(
+      completion({ content: null, toolCalls: [{ id: 'c1', name: 'missing', arguments: '{}' }] }),
+      completion({ content: 'done' }),
+    );
+    const runner = createAgentRunner({ modelRole: 'assistant', resolveModel: () => model, tools: [searchTool()] });
+    const result = await runner.run('x');
+    const toolStep = result.steps.find((s) => s.type === 'tool')!;
+    expect(toolStep.toolResults?.[0]?.error).toContain('Unknown tool');
+  });
+
+  it('enforces maxSteps', async () => {
+    const model = baseModel();
+    // Always returns a tool call, so the loop never naturally terminates.
+    for (let i = 0; i < 3; i += 1) {
+      model.push(completion({ content: null, toolCalls: [{ id: `c${i}`, name: 'search', arguments: '{"query":"q"}' }] }));
+    }
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool()],
+      maxSteps: 3,
+    });
+    const result = await runner.run('loop');
+    expect(result.finishReason).toBe('max_steps');
+    expect(result.audit.toolCalls).toBe(3);
+    expect(model.requests).toHaveLength(3);
+  });
+
+  it('enforces a total token budget', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }],
+        usage: { promptTokens: 100, completionTokens: 100, totalTokens: 200 },
+      }),
+      completion({ content: 'never reached' }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool()],
+      maxTotalTokens: 50,
+    });
+    const result = await runner.run('x');
+    expect(result.finishReason).toBe('budget');
+    expect(result.audit.totalTokens).toBe(200);
+  });
+
+  it('bounds tool output with maxToolResultChars', async () => {
+    const model = baseModel();
+    model.push(
+      completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }),
+      completion({ content: 'ok' }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool(() => 'X'.repeat(5_000))],
+      maxToolResultChars: 200,
+    });
+    const result = await runner.run('x');
+    const toolStep = result.steps.find((s) => s.type === 'tool')!;
+    expect(toolStep.toolResults?.[0]?.output.length).toBeLessThanOrEqual(200);
+    expect(toolStep.toolResults?.[0]?.output).toContain('truncated');
+  });
+
+  it('retries on 429 using Retry-After then succeeds', async () => {
+    const model = baseModel();
+    const error = Object.assign(new Error('busy'), { status: 429, headers: { 'retry-after': '2' } });
+    model.push(error, completion({ content: 'after retry' }));
+    const sleeps: number[] = [];
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    const result = await runner.run('x');
+    expect(result.text).toBe('after retry');
+    expect(sleeps).toEqual([2_000]);
+  });
+
+  it('gives up after maxRetries and reports an error', async () => {
+    const model = baseModel();
+    const error = Object.assign(new Error('busy'), { status: 503 });
+    model.push(error, error, error, error);
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      retry: { maxRetries: 1, baseDelayMs: 1 },
+      sleep: async () => undefined,
+    });
+    const result = await runner.run('x');
+    expect(result.finishReason).toBe('error');
+    expect(result.audit.error).toContain('busy');
+  });
+
+  it('honours an already-aborted signal', async () => {
+    const model = baseModel();
+    const controller = new AbortController();
+    controller.abort(new Error('client gone'));
+    const runner = createAgentRunner({ modelRole: 'assistant', resolveModel: () => model });
+    const result = await runner.run('x', { signal: controller.signal });
+    expect(result.finishReason).toBe('aborted');
+    expect(model.requests).toHaveLength(0);
+  });
+
+  it('times out a hung model', async () => {
+    const hanging = { model: 'hang', complete: () => new Promise<never>(() => undefined) };
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => hanging as never,
+      timeoutMs: 10,
+    });
+    const result = await runner.run('x');
+    expect(result.finishReason).toBe('timeout');
+  });
+
+  it('rejects duplicate tool names at construction', () => {
+    expect(() =>
+      createAgentRunner({
+        modelRole: 'assistant',
+        resolveModel: () => baseModel(),
+        tools: [searchTool(), searchTool()],
+      }),
+    ).toThrow(/Duplicate agent tool/);
+  });
+
+  it('accepts structured message input', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'ok' }));
+    const runner = createAgentRunner({ modelRole: 'assistant', resolveModel: () => model });
+    await runner.run({ messages: [{ role: 'user', content: 'structured' }] });
+    expect(model.requests[0]!.messages).toEqual([{ role: 'user', content: 'structured' }]);
+  });
+});
+
+describe('createAgentRunner.stream', () => {
+  async function collect(stream: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
+    const events: AgentEvent[] = [];
+    for await (const event of stream) events.push(event);
+    return events;
+  }
+
+  it('emits the consistent event envelope', async () => {
+    const model = baseModel();
+    model.push(
+      completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }),
+      completion({ content: 'final text' }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool()],
+    });
+    const events = await collect(runner.stream('go'));
+    const types = events.map((e) => e.type);
+    expect(types).toContain('status');
+    expect(types).toContain('tool_call');
+    expect(types).toContain('tool_result');
+    expect(types).toContain('text_delta');
+    expect(types.at(-1)).toBe('done');
+
+    const textDeltas = events.filter((e) => e.type === 'text_delta');
+    expect(textDeltas).toEqual([{ type: 'text_delta', text: 'final text' }]);
+    const toolCall = events.find((e) => e.type === 'tool_call');
+    expect(toolCall).toMatchObject({ type: 'tool_call', id: 'c1', name: 'search', arguments: { query: 'q' } });
+    const toolResult = events.find((e) => e.type === 'tool_result');
+    expect(toolResult).toMatchObject({ type: 'tool_result', id: 'c1', ok: true });
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.result.text).toBe('final text');
+  });
+
+  it('emits an error event when the model fails', async () => {
+    const model = baseModel();
+    model.push(new Error('provider down'));
+    const runner = createAgentRunner({ modelRole: 'assistant', resolveModel: () => model });
+    const events = await collect(runner.stream('go'));
+    const error = events.find((e) => e.type === 'error');
+    expect(error).toMatchObject({ type: 'error', finishReason: 'error' });
+    expect(events.at(-1)?.type).toBe('done');
+  });
+
+  it('serializes to a text/event-stream Response', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'streamed' }));
+    const runner = createAgentRunner({ modelRole: 'assistant', resolveModel: () => model });
+    const response = runner.stream('go').toSseResponse();
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    const body = await response.text();
+    expect(body).toContain('event: text_delta');
+    expect(body).toContain('event: done');
+    expect(body).toContain('streamed');
+  });
+});

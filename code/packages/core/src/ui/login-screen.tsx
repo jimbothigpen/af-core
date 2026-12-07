@@ -1,0 +1,122 @@
+/**
+ * Login screen for `@agent-fabric/core/ui` (docs/ARCHITECTURE.md §2.8).
+ *
+ * Presentational only: the service supplies the submit handlers (local admin
+ * credentials and/or an OIDC redirect). No auth logic lives in the UI layer.
+ */
+
+'use client';
+
+import { useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { cx } from './cx.js';
+
+export interface LoginScreenProps {
+  /** Service name shown in the heading. */
+  service: string;
+  /** Called with local credentials when the form is submitted. */
+  onLocalLogin?(credentials: { username: string; password: string }): void | Promise<void>;
+  /** Called when the user chooses the OIDC/SSO button. */
+  onOidcLogin?(): void;
+  /** Whether to render the OIDC button. Defaults to `false`. */
+  oidcEnabled?: boolean;
+  /** Label for the OIDC button. Defaults to `Sign in with SSO`. */
+  oidcLabel?: string;
+  /** Error message to display (e.g. invalid credentials). */
+  error?: string;
+  /** Disable inputs while submitting. */
+  busy?: boolean;
+  /** Extra content below the form (e.g. a footer). */
+  footer?: ReactNode;
+  className?: string;
+}
+
+export function LoginScreen({
+  service,
+  onLocalLogin,
+  onOidcLogin,
+  oidcEnabled = false,
+  oidcLabel = 'Sign in with SSO',
+  error,
+  busy = false,
+  footer,
+  className,
+}: LoginScreenProps): ReactNode {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    void onLocalLogin?.({ username, password });
+  };
+
+  return (
+    <div
+      className={cx(
+        'flex min-h-screen items-center justify-center bg-af-light-primary p-4 dark:bg-af-dark-primary',
+        className,
+      )}
+    >
+      <div className="w-full max-w-sm rounded-af border border-af-light-200 bg-af-light-secondary p-6 shadow-sm dark:border-af-dark-200 dark:bg-af-dark-secondary">
+        <h1 className="text-lg font-semibold text-af-dark-primary dark:text-af-light-primary">{service}</h1>
+        <p className="mt-1 text-sm text-af-dark-300 dark:text-af-light-300">Sign in to continue.</p>
+
+        {error ? (
+          <p role="alert" className="mt-3 rounded-af bg-af-status-error/15 px-3 py-2 text-sm text-af-status-error">
+            {error}
+          </p>
+        ) : null}
+
+        {onLocalLogin ? (
+          <form className="mt-4 space-y-3" onSubmit={submit}>
+            <label className="block text-sm">
+              <span className="mb-1 block text-af-dark-300 dark:text-af-light-300">Username</span>
+              <input
+                type="text"
+                autoComplete="username"
+                value={username}
+                disabled={busy}
+                onChange={(event) => setUsername(event.target.value)}
+                className="w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-2 text-sm dark:border-af-dark-300 dark:bg-af-dark-primary"
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block text-af-dark-300 dark:text-af-light-300">Password</span>
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                disabled={busy}
+                onChange={(event) => setPassword(event.target.value)}
+                className="w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-2 text-sm dark:border-af-dark-300 dark:bg-af-dark-primary"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full rounded-af bg-af-accent-500 px-3 py-2 text-sm font-medium text-white hover:bg-af-accent-600 disabled:opacity-60"
+            >
+              Sign in
+            </button>
+          </form>
+        ) : null}
+
+        {oidcEnabled && onOidcLogin ? (
+          <button
+            type="button"
+            onClick={onOidcLogin}
+            disabled={busy}
+            className={cx(
+              'mt-3 w-full rounded-af border border-af-light-300 px-3 py-2 text-sm',
+              'hover:border-af-accent-500 dark:border-af-dark-300',
+            )}
+          >
+            {oidcLabel}
+          </button>
+        ) : null}
+
+        {footer ? <div className="mt-4 text-xs text-af-dark-300 dark:text-af-light-300">{footer}</div> : null}
+      </div>
+    </div>
+  );
+}

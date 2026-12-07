@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_RERANK_DOC_CHARS,
+  MAX_RERANK_DOCS,
+  RERANK_SKIP_THRESHOLD,
+  createReranker,
+} from '../../src/ai/reranker.js';
+import { FakeChatModel, completion } from './fakes.js';
+
+const QUERY = 'best pizza';
+
+function docs(count: number): string[] {
+  return Array.from({ length: count }, (_, i) => `doc ${i}`);
+}
+
+describe('createReranker', () => {
+  it('exposes the shared-GPU defaults', () => {
+    expect(MAX_RERANK_DOCS).toBe(16);
+    expect(MAX_RERANK_DOC_CHARS).toBe(450);
+    expect(RERANK_SKIP_THRESHOLD).toBe(3);
+  });
+
+  it('skips when there are 3 or fewer candidates', async () => {
+    const model = new FakeChatModel('rerank');
+    const reranker = createReranker(model);
+    const result = await reranker.rerank({ query: QUERY, documents: docs(3) });
+    expect(result.skipped).toBe(true);
+    expect(result.failOpen).toBe(false);
+    expect(result.reason).toBe('too_few_candidates');
+    expect(result.results.map((r) => r.index)).toEqual([0, 1, 2]);
+    expect(model.requests).toHaveLength(0);
+  });
+
+  it('skips when no model is configured', async () => {
+    const reranker = createReranker();
+    const result = await reranker.rerank({ query: QUERY, documents: docs(5) });
+    expect(result.skipped).toBe(true);
+    expect(result.reason).toBe('no_model');
+    expect(result.results).toHaveLength(5);
+  });
+
+  it('reorders documents by model score', async () => {
+    const model = new FakeChatModel('rerank', [
+      completion({
+        content: JSON.stringify({
+          scores: [
+            { index: 0, score: 0.1 },
+            { index: 1, score: 0.9 },
+            { index: 2, score: 0.5 },
+            { index: 3, score: 0.7 },
+          ],
+        }),
+      }),
+    ]);
+    const reranker = createReranker(model);
+    const result = await reranker.rerank({ query: QUERY, documents: docs(4) });
+    expect(result.skipped).toBe(false);
+    expect(result.failOpen).toBe(false);
+    expect(result.results.map((r) => r.index)).toEqual([1, 3, 2, 0]);
+    expect(result.results.map((r) => r.score)).toEqual([0.9, 0.7, 0.5, 0.1]);
+  });
+
+  it('truncates documents and caps the number considered', async () => {
+    const model = new FakeChatModel('rerank', [completion({ content: '{"scores":[]}' })]);
+    const reranker = createReranker(model);
+    const longDocs = Array.from({ length: 20 }, () => 'x'.repeat(1_000));
+    const result = await reranker.rerank({ query: QUERY, documents: longDocs });
+    expect(result.results).toHaveLength(20);
+
+    const prompt = model.requests[0]!.messages[0]!.content as string;
+    // Only the first 16 documents are included, each truncated to 450 chars.
+    expect(prompt).toContain('15:');
+    expect(prompt).not.toContain('16:');
+    const longestLine = Math.max(...prompt.split('\n').map((line) => line.length));
+    // "15: " prefix (4) + 450 chars.
+    expect(longestLine).toBeLessThanOrEqual(4 + MAX_RERANK_DOC_CHARS);
+  });
+
+  it('parses fenced JSON responses', async () => {
+    const model = new FakeChatModel('rerank', [
+      completion({ content: '```json\n{"scores":[{"index":0,"score":0},{"index":1,"score":1},{"index":2,"score":0},{"index":3,"score":0}]}\n```' }),
+    ]);
+    const reranker = createReranker(model);
+    const result = await reranker.rerank({ query: QUERY, documents: docs(4) });
+    expect(result.results[0]!.index).toBe(1);
+  });
+
+  it('clamps out-of-range scores and defaults missing ones to 0', async () => {
+    const model = new FakeChatModel('rerank', [
+      completion({
+        content: JSON.stringify({
+          scores: [
+            { index: 0, score: 5 },
+            { index: 1, score: -2 },
+            { index: 2, score: 'nope' },
+          ],
+        }),
+      }),
+    ]);
+    const reranker = createReranker(model);
+    const result = await reranker.rerank({ query: QUERY, documents: docs(4) });
+    const byIndex = new Map(result.results.map((r) => [r.index, r.score]));
+    expect(byIndex.get(0)).toBe(1);
+    expect(byIndex.get(1)).toBe(0);
+    expect(byIndex.get(2)).toBe(0);
+    expect(byIndex.get(3)).toBe(0);
+  });
+
+  it('fails open (input order) when the model throws', async () => {
+    const model = new FakeChatModel('rerank', [new Error('gpu exploded')]);
+    const reranker = createReranker(model);
+    const result = await reranker.rerank({ query: QUERY, documents: docs(5) });
+    expect(result.failOpen).toBe(true);
+    expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3, 4]);
+    expect(result.reason).toContain('gpu exploded');
+  });
+
+  it('fails open on timeout', async () => {
+    const hanging = {
+      model: 'hang',
+      complete: () => new Promise<never>(() => undefined),
+    };
+    const reranker = createReranker(hanging as never);
+    const result = await reranker.rerank({ query: QUERY, documents: docs(5), timeoutMs: 10 });
+    expect(result.failOpen).toBe(true);
+    expect(result.reason).toContain('timed out');
+  });
+
+  it('preserves document ids', async () => {
+    const model = new FakeChatModel('rerank', [
+      completion({
+        content: JSON.stringify({
+          scores: [
+            { index: 0, score: 0 },
+            { index: 1, score: 0 },
+            { index: 2, score: 0 },
+            { index: 3, score: 1 },
+          ],
+        }),
+      }),
+    ]);
+    const reranker = createReranker(model);
+    const result = await reranker.rerank({
+      query: QUERY,
+      documents: docs(4),
+      documentIds: ['a', 'b', 'c', 'd'],
+    });
+    expect(result.results[0]).toMatchObject({ index: 3, id: 'd' });
+  });
+});

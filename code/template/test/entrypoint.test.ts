@@ -1,0 +1,123 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const ENTRYPOINT = new URL('../entrypoint.sh', import.meta.url).pathname;
+
+const PROBE = `const fs = require('node:fs');
+fs.writeFileSync(
+  process.env.PROBE_OUT,
+  JSON.stringify({ value: process.env.INLINE_VAR ?? null, fileVar: process.env.INLINE_VAR_FILE ?? null }),
+);
+`;
+
+const dirs: string[] = [];
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'af-entrypoint-'));
+  dirs.push(dir);
+  return dir;
+}
+
+function hasDash(): boolean {
+  return spawnSync('dash', ['-c', 'exit 0']).status === 0;
+}
+
+function runEntrypoint(shell: string, options: { cwd?: string; env?: Record<string, string> } = {}) {
+  return spawnSync(shell, [ENTRYPOINT], {
+    cwd: options.cwd,
+    env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...options.env },
+    encoding: 'utf8',
+  });
+}
+
+function readProbe(path: string): { value: string | null; fileVar: string | null } {
+  return JSON.parse(readFileSync(path, 'utf8')) as { value: string | null; fileVar: string | null };
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('template/entrypoint.sh', () => {
+  it('is POSIX sh syntax (sh -n and dash -n)', () => {
+    expect(spawnSync('sh', ['-n', ENTRYPOINT]).status).toBe(0);
+    if (hasDash()) expect(spawnSync('dash', ['-n', ENTRYPOINT]).status).toBe(0);
+  });
+
+  for (const shell of ['sh', 'dash']) {
+    it(`runs under ${shell}: <NAME>_FILE wins over an inline <NAME>`, () => {
+      if (shell === 'dash' && !hasDash()) return;
+      const dir = tempDir();
+      const secret = join(dir, 'secret');
+      const probe = join(dir, 'probe.js');
+      const out = join(dir, 'out.json');
+      writeFileSync(secret, 'from-file\n');
+      writeFileSync(probe, PROBE);
+
+      const result = runEntrypoint(shell, {
+        env: { INLINE_VAR: 'inline', INLINE_VAR_FILE: secret, PROBE_OUT: out, NEXT_SERVER: probe },
+      });
+
+      expect(result.status).toBe(0);
+      const observed = readProbe(out);
+      expect(observed.value).toBe('from-file');
+      expect(observed.fileVar).toBeNull();
+    });
+
+    it(`runs under ${shell}: inline value is kept when no *_FILE is set`, () => {
+      if (shell === 'dash' && !hasDash()) return;
+      const dir = tempDir();
+      const probe = join(dir, 'probe.js');
+      const out = join(dir, 'out.json');
+      writeFileSync(probe, PROBE);
+
+      const result = runEntrypoint(shell, {
+        env: { INLINE_VAR: 'inline', PROBE_OUT: out, NEXT_SERVER: probe },
+      });
+
+      expect(result.status).toBe(0);
+      expect(readProbe(out).value).toBe('inline');
+    });
+  }
+
+  it('fails closed when a secret file is unreadable', () => {
+    const dir = tempDir();
+    const result = runEntrypoint('sh', {
+      env: { INLINE_VAR_FILE: join(dir, 'missing'), NEXT_SERVER: join(dir, 'probe.js') },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('is not readable');
+  });
+
+  it('finds the workspace standalone server at template/server.js', () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'template'));
+    const out = join(dir, 'out.json');
+    writeFileSync(join(dir, 'template', 'server.js'), PROBE);
+
+    const result = runEntrypoint('sh', {
+      cwd: dir,
+      env: { INLINE_VAR: 'inline', PROBE_OUT: out },
+    });
+
+    expect(result.status).toBe(0);
+    expect(readProbe(out).value).toBe('inline');
+  });
+
+  it('finds a single-package standalone server at server.js', () => {
+    const dir = tempDir();
+    const out = join(dir, 'out.json');
+    writeFileSync(join(dir, 'server.js'), PROBE);
+
+    const result = runEntrypoint('sh', {
+      cwd: dir,
+      env: { INLINE_VAR: 'inline', PROBE_OUT: out },
+    });
+
+    expect(result.status).toBe(0);
+    expect(readProbe(out).value).toBe('inline');
+  });
+});

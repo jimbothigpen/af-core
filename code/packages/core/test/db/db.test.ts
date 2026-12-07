@@ -1,0 +1,159 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
+import { coreMigrations, runAdvisoryMigrations } from '../../src/db/migrate.js';
+
+let dir: string;
+let client: SqliteDbClient | undefined;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'af-core-db-'));
+});
+
+afterEach(() => {
+  client?.close();
+  client = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function sqliteEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return { DATA_DIR: dir, ...extra };
+}
+
+describe('resolveBackend', () => {
+  it('selects postgres whenever DATABASE_URL is set', () => {
+    expect(resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db' })).toBe('postgres');
+  });
+
+  it('honours DATABASE_URL_FILE', () => {
+    const path = join(dir, 'url');
+    writeFileSync(path, 'postgres://u:p@localhost:5432/db\n');
+    expect(resolveBackend({ DATABASE_URL_FILE: path })).toBe('postgres');
+  });
+
+  it('selects postgres when DB_BACKEND=postgres', () => {
+    expect(resolveBackend({ DB_BACKEND: 'postgres' })).toBe('postgres');
+  });
+
+  it('falls back to sqlite by default', () => {
+    expect(resolveBackend({})).toBe('sqlite');
+    expect(resolveBackend({ DB_BACKEND: 'sqlite' })).toBe('sqlite');
+  });
+});
+
+describe('resolveSqlitePath', () => {
+  it('places the database under DATA_DIR/data/db.sqlite', () => {
+    expect(resolveSqlitePath({ DATA_DIR: '/var/lib/app' })).toBe('/var/lib/app/data/db.sqlite');
+  });
+
+  it('accepts an explicit override', () => {
+    expect(resolveSqlitePath({}, { sqlitePath: join(dir, 'custom.sqlite') })).toBe(join(dir, 'custom.sqlite'));
+  });
+});
+
+describe('createDbClient (sqlite)', () => {
+  it('creates a WAL database with foreign keys and busy timeout enabled', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+
+    expect(client.backend).toBe('sqlite');
+    expect(client.path).toBe(join(dir, 'data', 'db.sqlite'));
+    expect(existsSync(client.path)).toBe(true);
+    expect(client.sqlite.pragma('journal_mode', { simple: true })).toBe('wal');
+    expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(client.sqlite.pragma('busy_timeout', { simple: true })).toBe(5000);
+  });
+
+  it('never touches SQLite when DB_BACKEND=postgres', async () => {
+    const env = sqliteEnv({ DB_BACKEND: 'postgres' });
+    await expect(createDbClient({ env })).rejects.toThrow(/DATABASE_URL/);
+    expect(existsSync(join(dir, 'data', 'db.sqlite'))).toBe(false);
+  });
+
+  it('never touches SQLite when DATABASE_URL is set', async () => {
+    // Point at an unreachable port: constructing the PG client (lazy pool) must
+    // still not create the SQLite file.
+    const env = sqliteEnv({ DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' });
+    const pg = await createDbClient({ env, poolMax: 1 });
+    expect(pg.backend).toBe('postgres');
+    if (pg.backend === 'postgres') await pg.close();
+    expect(existsSync(join(dir, 'data', 'db.sqlite'))).toBe(false);
+  });
+});
+
+describe('runAdvisoryMigrations (sqlite)', () => {
+  it('applies all core migrations and creates the shared tables', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    const result = await runAdvisoryMigrations(client);
+
+    expect(result.applied).toEqual(coreMigrations.map((m) => m.id));
+    expect(result.skipped).toEqual([]);
+
+    const tables = client.sqlite
+      .prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all()
+      .map((row) => row.name);
+    for (const table of ['app_config', 'users', 'user_sessions', 'api_keys', 'audit_logs', 'ran_migrations']) {
+      expect(tables).toContain(table);
+    }
+  });
+
+  it('is idempotent across repeated boots', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+
+    const first = await runAdvisoryMigrations(client);
+    const second = await runAdvisoryMigrations(client);
+
+    expect(first.applied).toHaveLength(coreMigrations.length);
+    expect(second.applied).toEqual([]);
+    expect(second.skipped).toEqual(coreMigrations.map((m) => m.id));
+
+    const rows = client.sqlite.prepare('SELECT COUNT(*) AS n FROM ran_migrations').get() as { n: number };
+    expect(rows.n).toBe(coreMigrations.length);
+  });
+
+  it('is idempotent across separate connections to the same file', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    await runAdvisoryMigrations(client);
+    client.close();
+
+    const reopened = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    try {
+      const result = await runAdvisoryMigrations(reopened);
+      expect(result.applied).toEqual([]);
+      expect(result.skipped).toHaveLength(coreMigrations.length);
+    } finally {
+      reopened.close();
+    }
+    client = undefined;
+  });
+
+  it('enforces foreign keys on the migrated schema', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    await runAdvisoryMigrations(client);
+
+    expect(() =>
+      client!.sqlite
+        .prepare('INSERT INTO user_sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+        .run('s1', 'missing-user', Date.now(), Date.now()),
+    ).toThrow(/FOREIGN KEY/);
+  });
+
+  it('records a custom migration set in order', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    const migrations = [
+      { id: '0001_custom', pg: [], sqlite: ['CREATE TABLE custom_one (id text PRIMARY KEY)'] },
+      { id: '0002_custom', pg: [], sqlite: ['CREATE TABLE custom_two (id text PRIMARY KEY)'] },
+    ];
+
+    const result = await runAdvisoryMigrations(client, { migrations });
+    expect(result.applied).toEqual(['0001_custom', '0002_custom']);
+
+    const order = client.sqlite
+      .prepare<[], { id: string }>('SELECT id FROM ran_migrations ORDER BY applied_at, rowid')
+      .all()
+      .map((row) => row.id);
+    expect(order).toEqual(['0001_custom', '0002_custom']);
+  });
+});

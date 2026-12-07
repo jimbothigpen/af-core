@@ -1,0 +1,355 @@
+import { describe, expect, it } from 'vitest';
+import {
+  RateLimiter,
+  apiKeyAuthHeaders,
+  authenticateApiKey,
+  createAfKeysClient,
+  createInMemoryApiKeyStore,
+  generateApiKey,
+  getEnvAfKeysClient,
+  hashApiKey,
+  keyPrefix,
+  type AfKeysClient,
+  type ApiKeyRecord,
+} from '../../src/auth/apiKeys.js';
+
+function bearerRequest(token: string | null, url = 'https://app.example.test/api/mcp'): Request {
+  return new Request(url, {
+    method: 'POST',
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+}
+
+function recordFor(key: string, extra: Partial<ApiKeyRecord> = {}): ApiKeyRecord {
+  return { id: 'k1', name: 'test', keyHash: hashApiKey(key), keyPrefix: keyPrefix(key), ...extra };
+}
+
+describe('key generation', () => {
+  it('creates <svc>_live_<random> keys with a hash and prefix', () => {
+    const generated = generateApiKey('rsch');
+    expect(generated.key).toMatch(/^rsch_live_[A-Za-z0-9_-]{20,}$/);
+    expect(generated.hash).toBe(hashApiKey(generated.key));
+    expect(generated.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(generated.prefix).toBe(generated.key.slice(0, 16));
+    expect(generated.key.startsWith(generated.prefix)).toBe(true);
+  });
+
+  it('produces unique keys', () => {
+    expect(generateApiKey('wiki').key).not.toBe(generateApiKey('wiki').key);
+  });
+
+  it('rejects an empty service name', () => {
+    expect(() => generateApiKey('   ')).toThrow();
+  });
+});
+
+describe('RateLimiter', () => {
+  it('allows requests up to the limit then denies with Retry-After', () => {
+    const limiter = new RateLimiter(60_000);
+    const start = 1_000_000;
+    expect(limiter.check('k', 3, start).allowed).toBe(true);
+    expect(limiter.check('k', 3, start + 1).allowed).toBe(true);
+    const last = limiter.check('k', 3, start + 2);
+    expect(last.allowed).toBe(true);
+    expect(last.info?.remaining).toBe(0);
+    const denied = limiter.check('k', 3, start + 3);
+    expect(denied.allowed).toBe(false);
+    expect(denied.info?.retryAfter).toBeGreaterThanOrEqual(1);
+    expect(denied.info?.resetAt).toBe(start + 60_000);
+  });
+
+  it('resets after the window elapses', () => {
+    const limiter = new RateLimiter(1_000);
+    expect(limiter.check('k', 1, 0).allowed).toBe(true);
+    expect(limiter.check('k', 1, 500).allowed).toBe(false);
+    expect(limiter.check('k', 1, 1_001).allowed).toBe(true);
+  });
+
+  it('disables limiting when no rpm is set', () => {
+    const limiter = new RateLimiter();
+    expect(limiter.check('k', undefined).allowed).toBe(true);
+    expect(limiter.check('k', 0).allowed).toBe(true);
+  });
+
+  it('can be reset per key or entirely', () => {
+    const limiter = new RateLimiter();
+    limiter.check('a', 1);
+    limiter.check('b', 1);
+    expect(limiter.check('a', 1).allowed).toBe(false);
+    limiter.reset('a');
+    expect(limiter.check('a', 1).allowed).toBe(true);
+    limiter.reset();
+    expect(limiter.check('b', 1).allowed).toBe(true);
+  });
+});
+
+describe('authenticateApiKey — service-local keys', () => {
+  it('accepts a valid key and reports its grants', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { grants: ['reader'] })]);
+    const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.authMethod).toBe('api_key');
+      expect(result.keyId).toBe('k1');
+      expect(result.grants).toEqual(['reader']);
+    }
+  });
+
+  it('rejects a missing or malformed Authorization header', async () => {
+    const store = createInMemoryApiKeyStore();
+    expect((await authenticateApiKey(bearerRequest(null), { service: 'rsch', store })).ok).toBe(false);
+    const basic = new Request('https://x.test', { headers: { authorization: 'Basic abc' } });
+    const result = await authenticateApiKey(basic, { service: 'rsch', store });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.status).toBe(401);
+  });
+
+  it('rejects a key belonging to another service', async () => {
+    const generated = generateApiKey('wiki');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key)]);
+    const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('invalid_token');
+  });
+
+  it('rejects an unknown key', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore();
+    const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.status).toBe(401);
+  });
+
+  it('rejects a revoked key', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { revokedAt: new Date(0) })]);
+    const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('revoked');
+  });
+
+  it('enforces per-key rateLimitRpm with 429 + Retry-After', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { rateLimitRpm: 2 })]);
+    const limiter = new RateLimiter();
+    const options = { service: 'rsch', store, rateLimiter: limiter };
+    expect((await authenticateApiKey(bearerRequest(generated.key), options)).ok).toBe(true);
+    expect((await authenticateApiKey(bearerRequest(generated.key), options)).ok).toBe(true);
+    const denied = await authenticateApiKey(bearerRequest(generated.key), options);
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) {
+      expect(denied.status).toBe(429);
+      expect(denied.retryAfter).toBeGreaterThanOrEqual(1);
+      const headers = apiKeyAuthHeaders(denied);
+      expect(headers['retry-after']).toBe(String(denied.retryAfter));
+    }
+  });
+
+  it('emits rate-limit headers on success', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { rateLimitRpm: 10 })]);
+    const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+    const headers = apiKeyAuthHeaders(result);
+    expect(headers['x-ratelimit-limit']).toBe('10');
+    expect(headers['x-ratelimit-remaining']).toBe('9');
+  });
+
+  it('touches lastUsedAt on success', async () => {
+    const generated = generateApiKey('rsch');
+    let touched = false;
+    const store = {
+      findByPrefix: () => [recordFor(generated.key)],
+      touchLastUsed: () => {
+        touched = true;
+      },
+    };
+    await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+    expect(touched).toBe(true);
+  });
+});
+
+describe('authenticateApiKey — af_live_* introspection', () => {
+  function afKeys(value: Awaited<ReturnType<AfKeysClient['introspect']>>): AfKeysClient & { calls: number } {
+    const client = {
+      calls: 0,
+      async introspect() {
+        client.calls += 1;
+        return value;
+      },
+    };
+    return client;
+  }
+
+  it('accepts an active central key and merges additive local grants', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const central = afKeys({ active: true, grants: ['central'], subject: 'svc-1' });
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['local'] })]);
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: central,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.authMethod).toBe('af_keys');
+      expect(result.grants.sort()).toEqual(['central', 'local']);
+      expect(result.subject).toBe('svc-1');
+    }
+  });
+
+  it('central kill-switch overrides local grants', async () => {
+    const central = afKeys({ active: false, killSwitch: true, grants: ['admin'] });
+    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), {
+      service: 'rsch',
+      afKeys: central,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(403);
+      expect(result.code).toBe('kill_switch');
+    }
+  });
+
+  it('central revocation denies even with a valid local record', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['admin'] })]);
+    const central = afKeys({ active: false });
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: central,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.status).toBe(401);
+  });
+
+  it('rejects af_live_* keys when no introspector is configured', async () => {
+    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), { service: 'rsch' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('central_keys_disabled');
+  });
+
+  it('rejects a locally-revoked key even when central introspection is active', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { revokedAt: new Date(0) })]);
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: afKeys({ active: true }),
+    });
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe('createAfKeysClient', () => {
+  function fakeFetch(body: unknown, status = 200) {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const impl = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    return { impl, calls };
+  }
+
+  it('introspects with the bearer token and caches within the TTL', async () => {
+    const { impl, calls } = fakeFetch({ active: true, grants: ['read'] });
+    const client = createAfKeysClient({ url: 'https://keys.example.test/', introspectToken: 'introspect-secret', ttlMs: 1_000, fetch: impl });
+    const first = await client.introspect('af_live_abc12345', { now: 0 });
+    const second = await client.introspect('af_live_abc12345', { now: 500 });
+    expect(first.active).toBe(true);
+    expect(second).toEqual(first);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('https://keys.example.test/api/keys/introspect');
+    const headers = new Headers(calls[0]?.init?.headers);
+    expect(headers.get('authorization')).toBe('Bearer introspect-secret');
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ token: 'af_live_abc12345' });
+  });
+
+  it('refetches after the TTL expires or when forced', async () => {
+    const { impl, calls } = fakeFetch({ active: true });
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', ttlMs: 1_000, fetch: impl });
+    await client.introspect('af_live_abc12345', { now: 0 });
+    await client.introspect('af_live_abc12345', { now: 2_000 });
+    await client.introspect('af_live_abc12345', { now: 2_100, force: true });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('fails closed on a non-2xx introspection response', async () => {
+    const { impl } = fakeFetch({ error: 'nope' }, 500);
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
+    const result = await client.introspect('af_live_abc12345');
+    expect(result.active).toBe(false);
+  });
+
+  it('fails closed on a network error', async () => {
+    const impl = (async () => {
+      throw new TypeError('fetch failed');
+    }) as typeof fetch;
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
+    await expect(client.introspect('af_live_abc12345')).resolves.toEqual({ active: false });
+  });
+
+  it('passes an AbortSignal and fails closed when introspection times out', async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const impl = ((_input: string | URL | Request, init?: RequestInit) => {
+      receivedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        receivedSignal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    }) as typeof fetch;
+    const client = createAfKeysClient({
+      url: 'https://keys.example.test',
+      introspectToken: 't',
+      timeoutMs: 10,
+      fetch: impl,
+    });
+    const result = await client.introspect('af_live_abc12345');
+    expect(receivedSignal).toBeInstanceOf(AbortSignal);
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(result.active).toBe(false);
+  });
+
+  it('does not cache a failed introspection', async () => {
+    let calls = 0;
+    const impl = (async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('fetch failed');
+      return new Response(JSON.stringify({ active: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
+    expect((await client.introspect('af_live_abc12345', { now: 0 })).active).toBe(false);
+    expect((await client.introspect('af_live_abc12345', { now: 1 })).active).toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  it('normalizes revoked/disabled payloads', async () => {
+    const revoked = createAfKeysClient({
+      url: 'https://keys.example.test',
+      introspectToken: 't',
+      fetch: fakeFetch({ active: true, revoked: true }).impl,
+    });
+    expect((await revoked.introspect('af_live_x1234567')).active).toBe(false);
+    const disabled = createAfKeysClient({
+      url: 'https://keys.example.test',
+      introspectToken: 't',
+      fetch: fakeFetch({ active: true, disabled: true }).impl,
+    });
+    const result = await disabled.introspect('af_live_x1234567');
+    expect(result.active).toBe(false);
+    expect(result.killSwitch).toBe(true);
+  });
+
+  it('builds a client from AF_KEYS_URL + AF_KEYS_INTROSPECT_TOKEN', () => {
+    expect(getEnvAfKeysClient({})).toBeNull();
+    expect(getEnvAfKeysClient({ AF_KEYS_URL: 'https://keys.example.test' })).toBeNull();
+    const client = getEnvAfKeysClient({
+      AF_KEYS_URL: 'https://keys.example.test',
+      AF_KEYS_INTROSPECT_TOKEN: 'secret',
+    });
+    expect(client).not.toBeNull();
+  });
+});

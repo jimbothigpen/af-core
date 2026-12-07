@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+import { CHECK_NAMES, parseArgs, usage } from '../src/args.js';
+
+describe('af-verify args', () => {
+  it('defaults to the current directory with every check enabled', () => {
+    const { options, errors } = parseArgs([]);
+    expect(errors).toEqual([]);
+    expect(options.dir).toBe(process.cwd());
+    expect(options.skip.size).toBe(0);
+    expect(options.only).toBeUndefined();
+    expect(options.timeoutSeconds).toBe(600);
+    expect(options.help).toBe(false);
+  });
+
+  it('parses a positional service directory', () => {
+    const { options } = parseArgs(['./svc']);
+    expect(options.dir).toBe('./svc');
+  });
+
+  it('parses --url, --skip, --only, --scrub-dir and --timeout', () => {
+    const { options, errors } = parseArgs([
+      '--url', 'http://localhost:3000',
+      '--skip', 'tsc,eslint',
+      '--scrub-dir', '/a',
+      '--scrub-dir', '/b',
+      '--timeout', '120',
+      '-v',
+    ]);
+    expect(errors).toEqual([]);
+    expect(options.url).toBe('http://localhost:3000');
+    expect([...options.skip].sort()).toEqual(['eslint', 'tsc']);
+    expect(options.scrubDirs).toEqual(['/a', '/b']);
+    expect(options.timeoutSeconds).toBe(120);
+    expect(options.verbose).toBe(true);
+  });
+
+  it('parses --only', () => {
+    const { options } = parseArgs(['--only', 'scrub,http']);
+    expect([...(options.only ?? [])].sort()).toEqual(['http', 'scrub']);
+  });
+
+  it('rejects unknown checks in --skip/--only', () => {
+    expect(parseArgs(['--skip', 'bogus']).errors[0]).toContain('Unknown check');
+    expect(parseArgs(['--only', 'nope']).errors[0]).toContain('Unknown check');
+  });
+
+  it('rejects an invalid --timeout and unknown options', () => {
+    expect(parseArgs(['--timeout', '0']).errors[0]).toContain('positive number');
+    expect(parseArgs(['--nope']).errors[0]).toContain('Unknown option');
+  });
+
+  it('lists every check name in usage', () => {
+    const text = usage();
+    for (const name of CHECK_NAMES) expect(text).toContain(name);
+  });
+});

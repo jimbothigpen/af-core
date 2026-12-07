@@ -1,0 +1,38 @@
+/**
+ * Shared singletons for the template service (docs/ARCHITECTURE.md §2.1).
+ *
+ * Created lazily so instrumentation, route handlers, and readiness checks share
+ * one DB client / logger / config instance per process.
+ */
+
+import { createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
+import { createLogger } from '@agent-fabric/core/ops';
+import { loadServiceConfig } from './config';
+
+export const config = loadServiceConfig('af-template', '0.1.0');
+export const log = createLogger(config.service);
+
+let dbPromise: Promise<DbClient> | undefined;
+
+/** Returns the process-wide DB client (PostgreSQL or standalone SQLite). */
+export function getDb(): Promise<DbClient> {
+  dbPromise ??= createDbClient({
+    backend: config.dbBackend,
+    databaseUrl: config.databaseUrl,
+    readUrl: config.databaseReadUrl,
+    dataDir: config.dataDir,
+  });
+  return dbPromise;
+}
+
+let migrationsPromise: Promise<void> | undefined;
+
+/** Runs advisory-locked boot migrations exactly once per process. */
+export function migrate(): Promise<void> {
+  migrationsPromise ??= (async () => {
+    const db = await getDb();
+    await runAdvisoryMigrations(db, { lockKey: `af-core:${config.service}` });
+    log.info('migrations complete', { backend: db.backend });
+  })();
+  return migrationsPromise;
+}

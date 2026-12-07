@@ -1,0 +1,92 @@
+import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+
+/**
+ * SQLite flavour of the shared core tables (standalone self-host fallback).
+ * Timestamps are stored as Unix epoch milliseconds.
+ */
+
+const nowMs = () => new Date();
+
+export const appConfig = sqliteTable('app_config', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  isSecret: integer('is_secret', { mode: 'boolean' }).notNull().default(false),
+  tenantId: text('tenant_id').notNull().default('default'),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+});
+
+export const users = sqliteTable(
+  'users',
+  {
+    id: text('id').primaryKey(),
+    email: text('email').notNull(),
+    username: text('username'),
+    displayName: text('display_name'),
+    passwordHash: text('password_hash'),
+    role: text('role').notNull().default('user'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [uniqueIndex('users_email_key').on(table.email)],
+);
+
+export const userSessions = sqliteTable(
+  'user_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    data: text('data'),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [index('user_sessions_user_id_idx').on(table.userId)],
+);
+
+export const apiKeys = sqliteTable(
+  'api_keys',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    keyHash: text('key_hash').notNull(),
+    keyPrefix: text('key_prefix').notNull(),
+    rateLimitRpm: integer('rate_limit_rpm'),
+    lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
+    revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
+);
+
+export const auditLogs = sqliteTable(
+  'audit_logs',
+  {
+    id: text('id').primaryKey(),
+    actor: text('actor'),
+    authMethod: text('auth_method'),
+    resourceType: text('resource_type'),
+    resourceId: text('resource_id'),
+    action: text('action').notNull(),
+    summary: text('summary'),
+    detail: text('detail'),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [index('audit_logs_created_at_idx').on(table.createdAt)],
+);
+
+export const coreSqliteTables = {
+  appConfig,
+  users,
+  userSessions,
+  apiKeys,
+  auditLogs,
+} as const;
+
+export type CoreSqliteTables = typeof coreSqliteTables;

@@ -1,0 +1,91 @@
+/**
+ * `@agent-fabric/core/ui` — shared React chrome and the unified suite icon system
+ * (docs/ARCHITECTURE.md §2.8).
+ */
+
+export { cx } from './cx.js';
+
+export { ThemeProvider, useTheme } from './theme-provider.js';
+export type { ResolvedTheme, ThemeContextValue, ThemeMode, ThemeProviderProps } from './theme-provider.js';
+
+export { ThemeToggleButton } from './theme-toggle.js';
+export type { ThemeToggleButtonProps } from './theme-toggle.js';
+
+export { StatusPill } from './status-pill.js';
+export type { StatusPillProps } from './status-pill.js';
+
+export { ConfirmDialog } from './confirm-dialog.js';
+export type { ConfirmDialogProps } from './confirm-dialog.js';
+
+export { AppShell, MobileNav, Sidebar } from './app-shell.js';
+export type { AppShellProps, MobileNavProps, NavItem, SidebarProps } from './app-shell.js';
+
+export { LoginScreen } from './login-screen.js';
+export type { LoginScreenProps } from './login-screen.js';
+
+export { BUILT_IN_SETTINGS_TAB_IDS, SettingsDialogue, defaultSettingsTabs } from './settings-dialogue.js';
+export type { SettingsDialogueProps, SettingsTab } from './settings-dialogue.js';
+
+export {
+  CONFIG_DIFF_TOOL,
+  CONFIG_ESCALATION_TOOL,
+  ConfigAssistantPanel,
+  applyConfigDiffs,
+  buildConfigAssistantSystemPrompt,
+  extractConfigProposal,
+  extractFeatureEscalation,
+} from './config-assistant-panel.js';
+export type {
+  ConfigAssistantConfig,
+  ConfigAssistantEntry,
+  ConfigAssistantPanelProps,
+  ConfigAssistantRunner,
+  ConfigAssistantSchemaEntry,
+  ConfigDiff,
+  ConfigProposal,
+  FeatureEscalationRequest,
+} from './config-assistant-panel.js';
+
+export { AssistantChat, initialAssistantChatState, readAgentSse, reduceAssistantChat } from './assistant-chat.js';
+export type {
+  AssistantChatProps,
+  AssistantChatState,
+  AssistantChatTransport,
+  AssistantToolActivity,
+} from './assistant-chat.js';
+
+export {
+  GenerativeWidgetRegistry,
+  GenerativeWidgetView,
+  createGenerativeWidgetRegistry,
+  getDefaultGenerativeWidgetRegistry,
+  isGenerativeWidget,
+  parseGenerativeWidgets,
+} from './generative-widget-registry.js';
+export type {
+  CardWidget,
+  ChartDatum,
+  ChartWidget,
+  ConfirmWidget,
+  FormField,
+  FormWidget,
+  GenerativeWidget,
+  GenerativeWidgetAction,
+  GenerativeWidgetContext,
+  GenerativeWidgetKind,
+  GenerativeWidgetRenderer,
+  GenerativeWidgetViewProps,
+  TableWidget,
+} from './generative-widget-registry.js';
+
+export { SplitWorkspace } from './split-workspace.js';
+export type { SplitWorkspaceProps } from './split-workspace.js';
+
+export {
+  DEFAULT_GLYPH,
+  SERVICE_GLYPHS,
+  SUITE_SERVICES,
+  createIconSvg,
+  createManifest,
+} from '../icons/icons.js';
+export type { FaviconOptions, SuiteService } from '../icons/icons.js';

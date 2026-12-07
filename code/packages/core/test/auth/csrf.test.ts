@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { CsrfError, assertCsrf, hasSessionCookie, isBearerAuthenticated } from '../../src/auth/csrf.js';
+
+const PUBLIC_URL = 'https://af-rsch.example.test';
+const SESSION = 'af_rsch_session';
+
+function mutation(headers: Record<string, string> = {}, method = 'POST'): Request {
+  return new Request(`${PUBLIC_URL}/api/items`, { method, headers });
+}
+
+const config = { publicUrl: PUBLIC_URL, sessionCookieName: SESSION };
+
+describe('isBearerAuthenticated', () => {
+  it('detects Bearer credentials', () => {
+    expect(isBearerAuthenticated(mutation({ authorization: 'Bearer af_rsch_live_x' }))).toBe(true);
+    expect(isBearerAuthenticated(mutation({ authorization: 'Basic abc' }))).toBe(false);
+    expect(isBearerAuthenticated(mutation())).toBe(false);
+  });
+});
+
+describe('hasSessionCookie', () => {
+  it('finds the service session cookie among others', () => {
+    expect(hasSessionCookie(mutation({ cookie: `theme=dark; ${SESSION}=v1.a.b` }), SESSION)).toBe(true);
+    expect(hasSessionCookie(mutation({ cookie: 'theme=dark' }), SESSION)).toBe(false);
+  });
+});
+
+describe('assertCsrf', () => {
+  it('allows a same-origin cookie-authenticated mutation', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: PUBLIC_URL, cookie: `${SESSION}=v1.a.b` }), config),
+    ).not.toThrow();
+  });
+
+  it('allows a same-site Sec-Fetch-Site mutation without Origin', () => {
+    expect(() =>
+      assertCsrf(mutation({ 'sec-fetch-site': 'same-origin', cookie: `${SESSION}=v1.a.b` }), config),
+    ).not.toThrow();
+  });
+
+  it('rejects a cross-site Origin', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://evil.example.test', cookie: `${SESSION}=v1.a.b` }), config),
+    ).toThrow(CsrfError);
+  });
+
+  it('rejects Origin: null even with a same-origin Sec-Fetch-Site', () => {
+    try {
+      assertCsrf(mutation({ origin: 'null', 'sec-fetch-site': 'same-origin', cookie: `${SESSION}=v1.a.b` }), config);
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(CsrfError);
+      expect((error as CsrfError).code).toBe('csrf_rejected');
+    }
+  });
+
+  it('rejects Origin: null without Sec-Fetch-Site', () => {
+    expect(() => assertCsrf(mutation({ origin: 'null', cookie: `${SESSION}=v1.a.b` }), config)).toThrow(CsrfError);
+  });
+
+  it('rejects a malformed Origin rather than treating it as absent', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'not a url', cookie: `${SESSION}=v1.a.b` }), config),
+    ).toThrow(CsrfError);
+  });
+
+  it('rejects a cross-site Sec-Fetch-Site', () => {
+    try {
+      assertCsrf(mutation({ 'sec-fetch-site': 'cross-site', cookie: `${SESSION}=v1.a.b` }), config);
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(CsrfError);
+      expect((error as CsrfError).code).toBe('csrf_rejected');
+    }
+  });
+
+  it('bypasses the check for Bearer-authenticated requests', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://evil.example.test', authorization: 'Bearer af_rsch_live_x' }), config),
+    ).not.toThrow();
+  });
+
+  it('ignores safe methods', () => {
+    expect(() => assertCsrf(mutation({ origin: 'https://evil.example.test' }, 'GET'), config)).not.toThrow();
+    expect(() => assertCsrf(mutation({ origin: 'https://evil.example.test' }, 'HEAD'), config)).not.toThrow();
+  });
+
+  it('allows mutations without a session cookie (no ambient credentials)', () => {
+    expect(() => assertCsrf(mutation({ origin: 'https://evil.example.test' }), config)).not.toThrow();
+  });
+
+  it('trusts the request host for same-origin requests', () => {
+    const request = new Request('https://af-mmry.example.test/api/x', {
+      method: 'POST',
+      headers: { origin: 'https://af-mmry.example.test', cookie: `${SESSION}=v1.a.b` },
+    });
+    expect(() => assertCsrf(request, config)).not.toThrow();
+  });
+
+  it('honours extra allowedOrigins', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://admin.example.test', cookie: `${SESSION}=v1.a.b` }), {
+        ...config,
+        allowedOrigins: ['https://admin.example.test'],
+      }),
+    ).not.toThrow();
+  });
+});

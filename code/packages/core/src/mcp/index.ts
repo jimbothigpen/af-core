@@ -1,0 +1,46 @@
+/**
+ * `@agent-fabric/core/mcp` — standards-compliant MCP surface (docs/ARCHITECTURE.md §2.5).
+ *
+ * - `createMcpHandler`: stateless Streamable HTTP wrapper around
+ *   `@modelcontextprotocol/sdk` with Bearer auth, strict Zod schemas, tool
+ *   annotations, per-tool scope checks, compact JSON, and output budgets.
+ * - `createSkillProvider`: `SEP-2640` (`io.modelcontextprotocol/skills`)
+ *   `skill://` progressive-disclosure resources.
+ */
+
+export { createMcpHandler } from './server.js';
+export type {
+  McpAuthContext,
+  McpAuthenticate,
+  McpHandler,
+  McpHandlerOptions,
+  McpToolAuditEvent,
+  McpToolContext,
+  McpToolDefinition,
+} from './server.js';
+
+export {
+  DEFAULT_MAX_OUTPUT_CHARS,
+  applyOutputBudget,
+  compactJson,
+} from './budget.js';
+export type { OutputBudgetResult } from './budget.js';
+
+export {
+  SKILL_ENTRY_FILE,
+  SKILL_INDEX_URI,
+  SKILL_SUPPORT_DIRS,
+  createSkillProvider,
+  isSupportPath,
+  loadSkillsFromDirectory,
+  mimeTypeForPath,
+  parseSkillMetadata,
+  resolveSkillSegments,
+} from './skills.js';
+export type {
+  SkillDefinition,
+  SkillFile,
+  SkillIndexEntry,
+  SkillProvider,
+  SkillProviderOptions,
+} from './skills.js';

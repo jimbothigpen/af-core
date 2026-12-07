@@ -1,0 +1,24 @@
+# Dependencies and build output
+node_modules/
+.next/
+dist/
+out/
+coverage/
+*.tsbuildinfo
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+public/icons/
+public/icon.svg
+public/manifest.json
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Local planning artifacts (not published)
+work/
+
+# OS/editor noise
+.DS_Store

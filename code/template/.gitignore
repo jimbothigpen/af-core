@@ -1,0 +1,7 @@
+node_modules
+.next
+out
+public/icons
+public/icon.svg
+public/manifest.json
+.env*.local

@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { scanForSecrets } from '../src/scrub.js';
+
+function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), 'af-verify-scrub-'));
+}
+
+describe('af-verify scrub', () => {
+  it('flags private LAN IPs', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'config.ts'), 'const host = "192.168.1.42";\nconst other = "10.0.0.5";\n'); // af-verify-scrub-ignore (fixture)
+    const findings = scanForSecrets([dir]);
+    expect(findings.map((finding) => finding.kind)).toContain('private-lan-ip');
+    expect(findings).toHaveLength(2);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('allows loopback and reserved examples', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'ok.ts'), 'const a = "127.0.0.1";\nconst b = "0.0.0.0";\nconst c = "example.test";\n');
+    expect(scanForSecrets([dir])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags internal domains', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'README.md'), 'Deploy to wiki.internal and db.corp.\n'); // af-verify-scrub-ignore (fixture)
+    const kinds = scanForSecrets([dir]).map((finding) => finding.kind);
+    expect(kinds).toContain('internal-domain');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags private filesystem paths but allows generic user paths', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'a.ts'), 'const p = "/home/alice/secret";\n'); // af-verify-scrub-ignore (fixture)
+    writeFileSync(join(dir, 'b.ts'), 'const q = "/home/user/project";\n');
+    const findings = scanForSecrets([dir]);
+    expect(findings.some((finding) => finding.kind === 'private-filesystem-path' && finding.match.includes('alice'))).toBe(true);
+    expect(findings.some((finding) => finding.match.includes('/home/user/'))).toBe(false);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags credential-shaped strings', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'keys.ts'), 'const k = "sk-abcdefghijklmnopqrstuvwx";\n'); // af-verify-scrub-ignore (fixture)
+    expect(scanForSecrets([dir]).map((finding) => finding.kind)).toContain('credential');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('allows the public author identity and repository URL', () => {
+    const dir = tempDir();
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        author: 'Jeremy Jones <jimbothigpen@gmail.com>',
+        repository: { type: 'git', url: 'https://github.com/jimbothigpen/af-core.git' },
+      }),
+    );
+    expect(scanForSecrets([dir])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags non-public email addresses', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'notes.md'), 'contact someone@personal-mail.net\n'); // af-verify-scrub-ignore (fixture)
+    expect(scanForSecrets([dir]).map((finding) => finding.kind)).toContain('email-address');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags Tailscale CGNAT addresses but not adjacent public ranges', () => {
+    const dir = tempDir();
+    const cgnat = ['100', '64', '0', '1'].join('.');
+    const high = ['100', '127', '255', '254'].join('.');
+    const outsideLow = ['100', '63', '0', '1'].join('.');
+    const outsideHigh = ['100', '128', '0', '1'].join('.');
+    writeFileSync(join(dir, 'ts.ts'), `const a = "${cgnat}";\nconst b = "${high}";\nconst c = "${outsideLow}";\nconst d = "${outsideHigh}";\n`);
+    const matches = scanForSecrets([dir])
+      .filter((finding) => finding.kind === 'tailscale-cgnat-ip')
+      .map((finding) => finding.match);
+    expect(matches).toContain(cgnat);
+    expect(matches).toContain(high);
+    expect(matches).not.toContain(outsideLow);
+    expect(matches).not.toContain(outsideHigh);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags Tailscale MagicDNS .ts.net hostnames', () => {
+    const dir = tempDir();
+    const host = ['wiki', 'tailnet', 'ts', 'net'].join('.');
+    writeFileSync(join(dir, 'hosts.ts'), `const h = "${host}";\n`);
+    expect(scanForSecrets([dir]).map((finding) => finding.kind)).toContain('tailscale-hostname');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags GitLab personal access tokens (glpat-)', () => {
+    const dir = tempDir();
+    const token = ['glpat', 'abcdefghijklmnopqrstuv'].join('-');
+    writeFileSync(join(dir, 'gitlab.ts'), `const t = "${token}";\n`);
+    expect(scanForSecrets([dir]).map((finding) => finding.kind)).toContain('credential');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags standalone real OS/service usernames', () => {
+    const dir = tempDir();
+    const osUser = ['build', 'user'].join('');
+    const serviceUser = ['sys', 'adm'].join('');
+    writeFileSync(join(dir, 'users.ts'), `const a = "${osUser}";\nconst b = "${serviceUser}";\n`);
+    const findings = scanForSecrets([dir]).filter((finding) => finding.kind === 'os-username');
+    expect(findings.map((finding) => finding.match)).toEqual([osUser, serviceUser]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags a real OS username in a private filesystem path', () => {
+    const dir = tempDir();
+    const osUser = ['build', 'user'].join('');
+    writeFileSync(join(dir, 'path.ts'), `const p = "/home/${osUser}/project";\n`);
+    const findings = scanForSecrets([dir]);
+    expect(findings.some((finding) => finding.kind === 'os-username')).toBe(true);
+    expect(findings.some((finding) => finding.kind === 'private-filesystem-path')).toBe(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('skips node_modules and dist', () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'node_modules'));
+    mkdirSync(join(dir, 'dist'));
+    writeFileSync(join(dir, 'node_modules', 'x.ts'), 'const h = "192.168.9.9";\n'); // af-verify-scrub-ignore (fixture)
+    writeFileSync(join(dir, 'dist', 'y.js'), 'const h = "192.168.9.9";\n'); // af-verify-scrub-ignore (fixture)
+    writeFileSync(join(dir, 'src.ts'), 'const ok = 1;\n');
+    expect(scanForSecrets([dir])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports file and line numbers', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'multi.ts'), 'line1\nline2\nconst h = "10.1.2.3";\n'); // af-verify-scrub-ignore (fixture)
+    const [finding] = scanForSecrets([dir]);
+    expect(finding?.line).toBe(3);
+    expect(finding?.file).toBe('multi.ts');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('honours the ignore marker', () => {
+    const dir = tempDir();
+    const marker = ['af-verify', 'scrub', 'ignore'].join('-');
+    const ip = ['10', '1', '2', '3'].join('.');
+    writeFileSync(join(dir, 'ignored.ts'), `const h = "${ip}"; // ${marker}\n`);
+    expect(scanForSecrets([dir])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

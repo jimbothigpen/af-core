@@ -1,0 +1,216 @@
+/**
+ * Shared-GPU-safe reranker for `@agent-fabric/core/ai`.
+ *
+ * Reranking is expensive and the GPU is shared across the whole suite, so the
+ * reranker is deliberately conservative:
+ *
+ * - At most {@link MAX_RERANK_DOCS} documents are considered per call.
+ * - Each document is truncated to {@link MAX_RERANK_DOC_CHARS} characters
+ *   before it ever reaches the model.
+ * - A hard {@link RERANK_TIMEOUT_MS} bounds the whole call.
+ * - **Strictly fail-open:** any error or timeout returns the input documents in
+ *   their original order with a neutral score, so a degraded reranker never
+ *   blocks a request.
+ * - When there are `<= 3` candidates the call is skipped entirely (reranking
+ *   barely helps at that size and is not worth the GPU time).
+ */
+
+import type { ChatModel } from './client.js';
+
+/** Maximum documents passed to the model in a single call. */
+export const MAX_RERANK_DOCS = 16;
+/** Maximum characters of each document considered. */
+export const MAX_RERANK_DOC_CHARS = 450;
+/** Hard timeout for the whole rerank operation. */
+export const RERANK_TIMEOUT_MS = 35_000;
+/** Skip reranking entirely when there are this few candidates or fewer. */
+export const RERANK_SKIP_THRESHOLD = 3;
+
+export interface RerankOptions {
+  /** User query / intent. */
+  query: string;
+  /** Candidate documents (may include their own identifiers). */
+  documents: readonly string[];
+  /** Optional per-document id returned alongside each result. */
+  documentIds?: readonly string[];
+  /** Inject a chat model (defaults to the configured reranker model). */
+  model?: ChatModel;
+  /** Override the hard timeout. */
+  timeoutMs?: number;
+  /** Override the document cap. */
+  maxDocs?: number;
+  /** Override the per-document character cap. */
+  maxDocChars?: number;
+  signal?: AbortSignal;
+}
+
+export interface RerankItem {
+  index: number;
+  /** Original document text (untruncated). */
+  document: string;
+  id?: string;
+  /** Score in `[0, 1]`; `0` when fail-open or skipped. */
+  score: number;
+}
+
+export interface RerankResult {
+  /** Documents ordered best-first. */
+  results: RerankItem[];
+  /** True when the call was skipped (≤ threshold) or failed open. */
+  skipped: boolean;
+  /** True when reranking errored/timed out and we fell back to input order. */
+  failOpen: boolean;
+  /** Reason for skip/fail-open, if any. */
+  reason?: string;
+}
+
+export interface Reranker {
+  /** The model used for reranking, if any. */
+  readonly model?: ChatModel;
+  rerank(options: RerankOptions): Promise<RerankResult>;
+}
+
+/** Builds the strict JSON instruction that asks the model to score candidates. */
+function buildPrompt(query: string, documents: readonly string[]): string {
+  const list = documents.map((doc, index) => `${index}: ${doc}`).join('\n');
+  return [
+    'You are a relevance reranker.',
+    'Given a query and numbered candidate passages, output ONLY a JSON object of the form',
+    '{"scores":[{"index":<int>,"score":<float 0..1>}]} with one entry per candidate index.',
+    'Higher score means more relevant to the query.',
+    '',
+    `Query: ${query}`,
+    '',
+    'Candidates:',
+    list,
+  ].join('\n');
+}
+
+function clampScore(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
+}
+
+function parseScores(text: string, count: number): number[] {
+  const scores = new Array<number>(count).fill(0);
+  let jsonText = text.trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(jsonText);
+  if (fenced) jsonText = fenced[1]!.trim();
+  // Take the first balanced object in the response.
+  const start = jsonText.indexOf('{');
+  const end = jsonText.lastIndexOf('}');
+  if (start !== -1 && end > start) jsonText = jsonText.slice(start, end + 1);
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return scores;
+  }
+  const entries = (parsed as { scores?: unknown }).scores;
+  if (!Array.isArray(entries)) return scores;
+  for (const entry of entries) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { index, score } = entry as { index?: unknown; score?: unknown };
+    if (typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < count) {
+      scores[index] = clampScore(score);
+    }
+  }
+  return scores;
+}
+
+async function runWithTimeout<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  external?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  const work = fn(controller.signal);
+  // Avoid an unhandled rejection if the timeout wins the race.
+  work.catch(() => undefined);
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort(new Error('timed out'));
+      reject(new Error(`rerank timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+
+  const aborted = external
+    ? new Promise<never>((_, reject) => {
+        if (external.aborted) reject(external.reason);
+        else external.addEventListener('abort', () => reject(external.reason), { once: true });
+      })
+    : undefined;
+
+  try {
+    return await (aborted ? Promise.race([work, timeout, aborted]) : Promise.race([work, timeout]));
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Creates a fail-open reranker.
+ *
+ * When no `model` is supplied (or no model is configured anywhere), every call
+ * is a no-op skip that preserves input order.
+ */
+export function createReranker(defaultModel?: ChatModel): Reranker {
+  return {
+    model: defaultModel,
+    async rerank(options: RerankOptions): Promise<RerankResult> {
+      const count = options.documents.length;
+      const original = options.documents.map((document, index) => ({
+        index,
+        document,
+        ...(options.documentIds?.[index] !== undefined ? { id: options.documentIds[index] } : {}),
+        score: 0,
+      }));
+
+      if (count <= RERANK_SKIP_THRESHOLD) {
+        return { results: original, skipped: true, failOpen: false, reason: 'too_few_candidates' };
+      }
+
+      const model = options.model ?? defaultModel;
+      if (!model || typeof model.complete !== 'function') {
+        return { results: original, skipped: true, failOpen: false, reason: 'no_model' };
+      }
+
+      const maxDocs = Math.min(options.maxDocs ?? MAX_RERANK_DOCS, count);
+      const maxDocChars = options.maxDocChars ?? MAX_RERANK_DOC_CHARS;
+      const considered = options.documents.slice(0, maxDocs);
+      const truncated = considered.map((doc) => doc.slice(0, maxDocChars));
+      const prompt = buildPrompt(options.query, truncated);
+      const timeoutMs = options.timeoutMs ?? RERANK_TIMEOUT_MS;
+
+      try {
+        const result = await runWithTimeout(
+          (signal) =>
+            model.complete({
+              messages: [{ role: 'user', content: prompt }],
+              responseFormat: { type: 'json_object' },
+              maxTokens: Math.max(64, maxDocs * 8),
+              signal,
+            }),
+          timeoutMs,
+          options.signal,
+        );
+        const scores = parseScores(result.content ?? '', maxDocs);
+        // Preserve original relative order via a stable score sort.
+        const merged = original.map((item) => ({
+          ...item,
+          score: item.index < maxDocs ? scores[item.index] ?? 0 : 0,
+        }));
+        merged.sort((a, b) => b.score - a.score || a.index - b.index);
+        return { results: merged, skipped: false, failOpen: false };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return { results: original, skipped: false, failOpen: true, reason };
+      }
+    },
+  };
+}

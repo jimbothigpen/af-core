@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encryptSecret } from '../../src/config/crypto.js';
+import {
+  OpenAiChatModel,
+  OpenAiEmbeddingModel,
+  createAiClient,
+  createOpenAiClient,
+  discoverModels,
+  parseCustomHeaders,
+  resolveProviderConfig,
+  resolveProviderKey,
+} from '../../src/ai/client.js';
+
+const ORIGINAL_ENV = { ...process.env };
+
+function jsonResponse(body: unknown, init?: ResponseInit): Response {
+  return new Response(JSON.stringify(body), {
+    status: init?.status ?? 200,
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+  });
+}
+
+function captureFetch(handler: (url: string, init: RequestInit) => Response | Promise<Response>) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({ url, init: init ?? {} });
+    return handler(url, init ?? {});
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+const CHAT_RESPONSE = {
+  id: 'chat-1',
+  object: 'chat.completion',
+  created: 1,
+  model: 'resolved-model',
+  choices: [
+    {
+      index: 0,
+      finish_reason: 'tool_calls',
+      message: {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call-1',
+            type: 'function',
+            function: { name: 'search', arguments: '{"q":"hello"}' },
+          },
+        ],
+      },
+    },
+  ],
+  usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+};
+
+const EMBEDDING_RESPONSE = {
+  object: 'list',
+  model: 'embed-model',
+  data: [
+    { object: 'embedding', index: 1, embedding: [0.2, 0.3] },
+    { object: 'embedding', index: 0, embedding: [0.1, 0.2] },
+  ],
+  usage: { prompt_tokens: 2, total_tokens: 2 },
+};
+
+describe('provider config', () => {
+  beforeEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (/^(OPENAI_|APP_ENCRYPTION_KEY)/.test(key)) delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it('resolves base url, key, headers and timeout from the normalized env', () => {
+    process.env.OPENAI_BASE_URL = 'http://localhost:8000/v1/';
+    process.env.OPENAI_API_KEY = 'test-key';
+    process.env.OPENAI_CUSTOM_HEADERS = '{"x-routing":"shared-gpu","x-tenant":"alpha"}';
+    process.env.OPENAI_TIMEOUT_MS = '45000';
+
+    const config = resolveProviderConfig(process.env);
+    expect(config.baseUrl).toBe('http://localhost:8000/v1');
+    expect(config.apiKey).toBe('test-key');
+    expect(config.headers).toEqual({ 'x-routing': 'shared-gpu', 'x-tenant': 'alpha' });
+    expect(config.timeoutMs).toBe(45_000);
+  });
+
+  it('decrypts enc:v1: provider keys', () => {
+    process.env.APP_ENCRYPTION_KEY = 'a'.repeat(64);
+    const encrypted = encryptSecret('super-secret-key');
+    const config = resolveProviderConfig({ OPENAI_API_KEY: encrypted, APP_ENCRYPTION_KEY: 'a'.repeat(64) });
+    expect(config.apiKey).toBe('super-secret-key');
+    expect(resolveProviderKey(encrypted)).toBe('super-secret-key');
+    expect(resolveProviderKey('plaintext')).toBe('plaintext');
+    expect(resolveProviderKey(undefined)).toBeUndefined();
+  });
+
+  it('rejects malformed custom headers', () => {
+    expect(() => parseCustomHeaders('not json')).toThrow(/JSON object/);
+    expect(() => parseCustomHeaders('[1,2]')).toThrow(/JSON object/);
+    expect(() => parseCustomHeaders('{"x":1}')).toThrow(/must be a string/);
+    expect(parseCustomHeaders(undefined)).toEqual({});
+  });
+
+  it('falls back to a safe placeholder key when none is configured', () => {
+    const config = resolveProviderConfig({});
+    expect(config.apiKey).toBeUndefined();
+    const client = createOpenAiClient({ env: {} });
+    expect(client).toBeDefined();
+  });
+});
+
+describe('OpenAI-compatible adapters', () => {
+  it('sends normalized chat requests with tools and parses tool calls', async () => {
+    const { fetchImpl, calls } = captureFetch(() => jsonResponse(CHAT_RESPONSE));
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    const model = new OpenAiChatModel(client, 'model-a');
+
+    const result = await model.complete({
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: null, toolCalls: [{ id: 'c0', name: 'old', arguments: '{}' }] },
+        { role: 'tool', content: 'result', toolCallId: 'c0', name: 'old' },
+      ],
+      tools: [{ name: 'search', description: 'Search', parameters: { type: 'object' } }],
+      temperature: 0.3,
+      maxTokens: 100,
+    });
+
+    expect(result.content).toBeNull();
+    expect(result.toolCalls).toEqual([{ id: 'call-1', name: 'search', arguments: '{"q":"hello"}' }]);
+    expect(result.finishReason).toBe('tool_calls');
+    expect(result.usage).toEqual({ promptTokens: 10, completionTokens: 5, totalTokens: 15 });
+    expect(calls).toHaveLength(1);
+
+    const body = JSON.parse(calls[0]!.init.body as string) as {
+      model: string;
+      messages: Array<{ role: string }>;
+      tools: Array<{ type: string }>;
+      temperature: number;
+      max_tokens: number;
+    };
+    expect(body.model).toBe('model-a');
+    expect(body.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool']);
+    expect(body.tools).toEqual([{ type: 'function', function: expect.any(Object) }]);
+    expect(body.temperature).toBe(0.3);
+    expect(body.max_tokens).toBe(100);
+  });
+
+  it('forwards custom headers on every request', async () => {
+    const { fetchImpl, calls } = captureFetch(() => jsonResponse(CHAT_RESPONSE));
+    const client = createOpenAiClient({
+      baseUrl: 'http://localhost:8000/v1',
+      apiKey: 'key',
+      headers: { 'x-routing': 'test' },
+      fetch: fetchImpl,
+    });
+    await new OpenAiChatModel(client, 'm').complete({ messages: [{ role: 'user', content: 'hi' }] });
+    const headers = calls[0]!.init.headers as Headers;
+    expect(headers.get('x-routing')).toBe('test');
+  });
+
+  it('streams normalized text deltas and tool-call deltas', async () => {
+    const sse = [
+      'data: {"choices":[{"delta":{"content":"Hel"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"search","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    const { fetchImpl } = captureFetch(
+      () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    const model = new OpenAiChatModel(client, 'm');
+
+    const chunks = [];
+    for await (const chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) chunks.push(chunk);
+    expect(chunks).toEqual([
+      { contentDelta: 'Hel' },
+      { contentDelta: 'lo' },
+      {
+        toolCallDeltas: [{ index: 0, id: 'c1', name: 'search', argumentsDelta: '{}' }],
+        finishReason: 'tool_calls',
+      },
+      { usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 } },
+    ]);
+  });
+
+  it('sorts embeddings by index and maps usage', async () => {
+    const { fetchImpl, calls } = captureFetch(() => jsonResponse(EMBEDDING_RESPONSE));
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    const result = await new OpenAiEmbeddingModel(client, 'embed-model').embed({ input: ['a', 'b'] });
+    expect(result.embeddings).toEqual([
+      [0.1, 0.2],
+      [0.2, 0.3],
+    ]);
+    expect(result.usage).toEqual({ promptTokens: 2, totalTokens: 2 });
+    const body = JSON.parse(calls[0]!.init.body as string) as { input: string[] };
+    expect(body.input).toEqual(['a', 'b']);
+  });
+
+  it('discovers models via /models', async () => {
+    const { fetchImpl, calls } = captureFetch(() =>
+      jsonResponse({ object: 'list', data: [{ id: 'm1', created: 5, owned_by: 'owner' }] }),
+    );
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    expect(await discoverModels(client)).toEqual([{ id: 'm1', created: 5, ownedBy: 'owner' }]);
+    expect(calls[0]!.url).toBe('http://localhost:8000/v1/models');
+  });
+
+  it('exposes chat/embedding adapters and listModels from createAiClient', async () => {
+    const { fetchImpl } = captureFetch((url) =>
+      jsonResponse(url.endsWith('/models') ? { object: 'list', data: [{ id: 'm1' }] } : CHAT_RESPONSE),
+    );
+    const ai = createAiClient({
+      baseUrl: 'http://localhost:8000/v1',
+      apiKey: 'key',
+      chatModel: 'chat-1',
+      embeddingModel: 'embed-model',
+      fetch: fetchImpl,
+    });
+    expect(ai.chat().model).toBe('chat-1');
+    expect(ai.embedding().model).toBe('embed-model');
+    expect(await ai.listModels()).toEqual([{ id: 'm1' }]);
+  });
+});

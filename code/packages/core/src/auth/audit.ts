@@ -1,0 +1,101 @@
+/**
+ * Unified audit writer for `@agent-fabric/core/auth`.
+ *
+ * Persists a normalized `audit_logs` row. Every string field, and every key in
+ * the structured `detail`, is passed through the same sensitive-value
+ * redaction used by the structured logger so secrets never reach the table.
+ */
+
+import { redactSensitiveFields, redactSensitiveText } from '../ops/logger.js';
+import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+
+export interface AuditEntryInput {
+  actor?: string | null;
+  authMethod?: string | null;
+  resourceType?: string | null;
+  resourceId?: string | null;
+  action: string;
+  summary?: string | null;
+  detail?: unknown;
+  /** Tenant scope; defaults to `'default'`. */
+  tenantId?: string | null;
+}
+
+export interface AuditLogRow {
+  actor: string | null;
+  authMethod: string | null;
+  resourceType: string | null;
+  resourceId: string | null;
+  action: string;
+  summary: string | null;
+  detail: string | null;
+  tenantId: string;
+  createdAt: Date;
+}
+
+/** Persistence contract; adapters for pg/SQLite live with the caller. */
+export interface AuditStore {
+  insert(row: AuditLogRow): Promise<void> | void;
+}
+
+export interface WriteAuditLogOptions {
+  store: AuditStore;
+  now?: () => Date;
+}
+
+function redactOptional(value: string | null | undefined): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  return redactSensitiveText(value);
+}
+
+function serializeDetail(detail: unknown): string | null {
+  if (detail === undefined || detail === null) return null;
+  const redacted = redactSensitiveFields(detail);
+  if (typeof redacted === 'string') return redactSensitiveText(redacted);
+  try {
+    return JSON.stringify(redacted);
+  } catch {
+    return null;
+  }
+}
+
+/** Builds the redacted row without persisting it (useful for assertions). */
+export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () => new Date()): AuditLogRow {
+  if (!input.action || input.action.trim() === '') {
+    throw new Error('writeAuditLog requires a non-empty action');
+  }
+  return {
+    actor: redactOptional(input.actor),
+    authMethod: redactOptional(input.authMethod),
+    resourceType: redactOptional(input.resourceType),
+    resourceId: redactOptional(input.resourceId),
+    action: input.action.trim(),
+    summary: redactOptional(input.summary),
+    detail: serializeDetail(input.detail),
+    tenantId: normalizeTenantId(input.tenantId ?? DEFAULT_TENANT_ID),
+    createdAt: now(),
+  };
+}
+
+/** Writes one redacted audit row through the supplied store. */
+export async function writeAuditLog(input: AuditEntryInput, options: WriteAuditLogOptions): Promise<AuditLogRow> {
+  const row = buildAuditLogRow(input, options.now);
+  await options.store.insert(row);
+  return row;
+}
+
+/** Creates a bound audit writer for a service (keeps call sites terse). */
+export function createAuditWriter(options: WriteAuditLogOptions): (input: AuditEntryInput) => Promise<AuditLogRow> {
+  return (input) => writeAuditLog(input, options);
+}
+
+/** Convenience in-memory store for tests and standalone installs. */
+export function createInMemoryAuditStore(): AuditStore & { rows: AuditLogRow[] } {
+  const rows: AuditLogRow[] = [];
+  return {
+    rows,
+    insert(row) {
+      rows.push(row);
+    },
+  };
+}

@@ -1,0 +1,445 @@
+/**
+ * API key authentication for `@agent-fabric/core/auth`.
+ *
+ * Two key formats are supported:
+ *
+ * - Service-local keys: `<svc>_live_<random>`. Only the SHA-256 hash and a
+ *   short prefix are persisted; the plaintext key is shown once at creation.
+ *   Per-key `rateLimitRpm` is enforced with a `429` + `Retry-After` response.
+ * - Central keys: `af_live_*`, verified by HTTP introspection against
+ *   `af-keys` (`AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`) with a short TTL
+ *   cache. Local grants are additive, but a central revocation or kill-switch
+ *   always wins.
+ */
+
+import { createHash, randomBytes } from 'node:crypto';
+import { getEnvOrFile } from '../config/env.js';
+import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+import { timingSafeEqualString } from './util.js';
+
+export const DEFAULT_KEY_PREFIX_LENGTH = 16;
+export const DEFAULT_INTROSPECTION_TTL_MS = 30_000;
+export const DEFAULT_INTROSPECTION_TIMEOUT_MS = 5_000;
+
+/** A generated service-local API key (returned once to the caller). */
+export interface GeneratedApiKey {
+  key: string;
+  prefix: string;
+  hash: string;
+}
+
+/** SHA-256 hex digest of a plaintext API key. */
+export function hashApiKey(key: string): string {
+  return createHash('sha256').update(key, 'utf8').digest('hex');
+}
+
+/** Short, non-secret prefix used to index a key without exposing its hash. */
+export function keyPrefix(key: string, length = DEFAULT_KEY_PREFIX_LENGTH): string {
+  return key.slice(0, Math.min(length, key.length));
+}
+
+/** Generates a new `<service>_live_<random>` key. */
+export function generateApiKey(
+  service: string,
+  options: { bytes?: number; prefixLength?: number } = {},
+): GeneratedApiKey {
+  const normalizedService = service.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (!normalizedService) throw new Error('API key service name must be non-empty');
+  const random = randomBytes(options.bytes ?? 32).toString('base64url');
+  const key = `${normalizedService}_live_${random}`;
+  return { key, prefix: keyPrefix(key, options.prefixLength ?? DEFAULT_KEY_PREFIX_LENGTH), hash: hashApiKey(key) };
+}
+
+/** Structural record returned by an API key store. */
+export interface ApiKeyRecord {
+  id: string;
+  name?: string;
+  keyHash: string;
+  keyPrefix: string;
+  rateLimitRpm?: number | null;
+  revokedAt?: Date | string | null;
+  userId?: string | null;
+  /** Additive local grants (roles/scopes) attached to this key. */
+  grants?: string[] | null;
+  subject?: string | null;
+  /** Tenant scope for this key; defaults to `'default'`. */
+  tenantId?: string | null;
+}
+
+/** Persistence contract for service-local API keys. */
+export interface ApiKeyStore {
+  findByPrefix(prefix: string): Promise<ApiKeyRecord[] | null> | ApiKeyRecord[] | null;
+  touchLastUsed?(id: string, at: Date): Promise<void> | void;
+}
+
+export interface RateLimitInfo {
+  limit: number;
+  remaining: number;
+  /** Epoch milliseconds when the current window resets. */
+  resetAt: number;
+  /** Seconds until the window resets (always >= 1 when a limit exists). */
+  retryAfter: number;
+}
+
+export interface RateLimitDecision {
+  allowed: boolean;
+  info?: RateLimitInfo;
+}
+
+/**
+ * In-memory sliding-window rate limiter keyed by API key id.
+ * `rpm <= 0` or a missing limit disables limiting.
+ */
+export class RateLimiter {
+  private readonly windows = new Map<string, { start: number; count: number }>();
+  constructor(private readonly windowMs = 60_000) {}
+
+  check(key: string, rpm: number | null | undefined, now: number = Date.now()): RateLimitDecision {
+    if (!rpm || rpm <= 0) return { allowed: true };
+    const existing = this.windows.get(key);
+    if (!existing || now - existing.start >= this.windowMs) {
+      this.windows.set(key, { start: now, count: 1 });
+      return {
+        allowed: true,
+        info: { limit: rpm, remaining: rpm - 1, resetAt: now + this.windowMs, retryAfter: Math.ceil(this.windowMs / 1000) },
+      };
+    }
+    if (existing.count >= rpm) {
+      const resetAt = existing.start + this.windowMs;
+      return {
+        allowed: false,
+        info: {
+          limit: rpm,
+          remaining: 0,
+          resetAt,
+          retryAfter: Math.max(1, Math.ceil((resetAt - now) / 1000)),
+        },
+      };
+    }
+    existing.count += 1;
+    return {
+      allowed: true,
+      info: {
+        limit: rpm,
+        remaining: rpm - existing.count,
+        resetAt: existing.start + this.windowMs,
+        retryAfter: Math.max(1, Math.ceil((existing.start + this.windowMs - now) / 1000)),
+      },
+    };
+  }
+
+  /** Clears a single key's window, or all windows when `key` is omitted. */
+  reset(key?: string): void {
+    if (key === undefined) this.windows.clear();
+    else this.windows.delete(key);
+  }
+}
+
+export interface AfKeysIntrospection {
+  /** False when the key is revoked, unknown, or disabled by a kill-switch. */
+  active: boolean;
+  /** Explicit central kill-switch; always denies when true. */
+  killSwitch?: boolean;
+  /** Central grants (roles/scopes) to merge with local grants. */
+  grants?: string[];
+  scopes?: string[];
+  subject?: string;
+  /** Tenant scope returned by `af-keys`; defaults to `'default'`. */
+  tenantId?: string;
+  expiresAt?: string;
+}
+
+export interface AfKeysClient {
+  introspect(key: string, options?: { force?: boolean; now?: number }): Promise<AfKeysIntrospection>;
+}
+
+export interface AfKeysClientOptions {
+  /** Base URL of the af-keys service. */
+  url: string;
+  /** Introspection token sent as a bearer credential. */
+  introspectToken: string;
+  /** Cache TTL in milliseconds. */
+  ttlMs?: number;
+  /** Per-request introspection timeout in milliseconds (default 5000). */
+  timeoutMs?: number;
+  /** Injectable fetch for tests. */
+  fetch?: typeof fetch;
+}
+
+interface CachedIntrospection {
+  value: AfKeysIntrospection;
+  expiresAt: number;
+}
+
+function normalizeIntrospection(raw: unknown): AfKeysIntrospection {
+  if (typeof raw !== 'object' || raw === null) return { active: false };
+  const data = raw as Record<string, unknown>;
+  const revoked = data.revoked === true || data.revocation === true;
+  const killSwitch = data.kill_switch === true || data.killSwitch === true || data.disabled === true;
+  const active = data.active === true && !revoked && !killSwitch;
+  const grants = Array.isArray(data.grants)
+    ? data.grants.map((item) => String(item))
+    : Array.isArray(data.scopes)
+      ? data.scopes.map((item) => String(item))
+      : undefined;
+  return {
+    active,
+    killSwitch,
+    grants,
+    scopes: Array.isArray(data.scopes) ? data.scopes.map((item) => String(item)) : undefined,
+    subject: typeof data.subject === 'string' ? data.subject : undefined,
+    tenantId: normalizeTenantId(
+      typeof data.tenant_id === 'string' ? data.tenant_id : typeof data.tenantId === 'string' ? data.tenantId : undefined,
+    ),
+    expiresAt: typeof data.expires_at === 'string' ? data.expires_at : undefined,
+  };
+}
+
+/** Creates an `af_live_*` introspection client with a short-TTL cache. */
+export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
+  const fetchImpl = options.fetch ?? fetch;
+  const ttl = options.ttlMs ?? DEFAULT_INTROSPECTION_TTL_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_INTROSPECTION_TIMEOUT_MS;
+  const cache = new Map<string, CachedIntrospection>();
+  const endpoint = options.url.replace(/\/+$/, '');
+
+  return {
+    async introspect(key, callOptions = {}) {
+      const cacheKey = hashApiKey(key);
+      const nowMs = callOptions.now ?? Date.now();
+      if (!callOptions.force) {
+        const cached = cache.get(cacheKey);
+        if (cached && cached.expiresAt > nowMs) return cached.value;
+      }
+      try {
+        const response = await fetchImpl(`${endpoint}/api/keys/introspect`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+            authorization: `Bearer ${options.introspectToken}`,
+          },
+          body: JSON.stringify({ token: key }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!response.ok) {
+          // Fail closed: an unreachable/denied introspector never grants access.
+          return { active: false };
+        }
+        const value = normalizeIntrospection(await response.json());
+        cache.set(cacheKey, { value, expiresAt: nowMs + ttl });
+        return value;
+      } catch {
+        // Fail closed: network errors and per-request timeouts never grant access.
+        return { active: false };
+      }
+    },
+  };
+}
+
+/** Reads `AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`, returning `null` when unset. */
+export function getEnvAfKeysClient(
+  env: NodeJS.ProcessEnv = process.env,
+  overrides: Partial<AfKeysClientOptions> = {},
+): AfKeysClient | null {
+  const url = getEnvOrFile('AF_KEYS_URL', env)?.trim();
+  const introspectToken = getEnvOrFile('AF_KEYS_INTROSPECT_TOKEN', env)?.trim();
+  if (!url || !introspectToken) return null;
+  return createAfKeysClient({ url, introspectToken, ...overrides });
+}
+
+export type ApiKeyAuthResult =
+  | {
+      ok: true;
+      authMethod: 'api_key' | 'af_keys';
+      keyId?: string;
+      subject?: string;
+      /** Tenant scope resolved from the key; defaults to `'default'`. */
+      tenantId: string;
+      grants: string[];
+      scopes: string[];
+      rateLimit?: RateLimitInfo;
+    }
+  | {
+      ok: false;
+      status: 401 | 403 | 429;
+      code: string;
+      message: string;
+      retryAfter?: number;
+    };
+
+export interface ApiKeyAuthOptions {
+  /** Service name; used to validate `<svc>_live_*` keys. */
+  service: string;
+  store?: ApiKeyStore;
+  /** Central introspector for `af_live_*` keys. */
+  afKeys?: AfKeysClient | null;
+  /** Rate limiter instance; defaults to a fresh per-authenticator limiter. */
+  rateLimiter?: RateLimiter;
+  now?: () => number;
+}
+
+function bearerToken(request: Request): string | null {
+  const header = request.headers.get('authorization');
+  if (!header) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match ? (match[1] as string) : null;
+}
+
+function isAfKey(key: string): boolean {
+  return /^af_live_[A-Za-z0-9_-]+$/.test(key);
+}
+
+function isServiceKey(key: string, service: string): boolean {
+  return key.startsWith(`${service}_live_`);
+}
+
+function isRevoked(record: ApiKeyRecord): boolean {
+  if (!record.revokedAt) return false;
+  return record.revokedAt instanceof Date ? record.revokedAt.getTime() <= Date.now() : true;
+}
+
+function mergeGrants(central: string[] | undefined, local: string[] | null | undefined): string[] {
+  return [...new Set([...(central ?? []), ...(local ?? [])])];
+}
+
+let defaultRateLimiter: RateLimiter | undefined;
+
+function resolveRateLimiter(limiter: RateLimiter | undefined): RateLimiter {
+  if (limiter) return limiter;
+  defaultRateLimiter ??= new RateLimiter();
+  return defaultRateLimiter;
+}
+
+/** Validates a bearer token against local keys and/or `af-keys` introspection. */
+export async function authenticateApiKey(
+  request: Request,
+  options: ApiKeyAuthOptions,
+): Promise<ApiKeyAuthResult> {
+  const token = bearerToken(request);
+  if (!token) {
+    return { ok: false, status: 401, code: 'missing_token', message: 'Missing or malformed Authorization header' };
+  }
+
+  if (isAfKey(token)) {
+    if (!options.afKeys) {
+      return { ok: false, status: 401, code: 'central_keys_disabled', message: 'af_live_* keys are not accepted by this service' };
+    }
+    const central = await options.afKeys.introspect(token);
+    if (central.killSwitch) {
+      return { ok: false, status: 403, code: 'kill_switch', message: 'API key has been disabled centrally' };
+    }
+    if (!central.active) {
+      return { ok: false, status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
+    }
+    let localRecord: ApiKeyRecord | undefined;
+    if (options.store) {
+      const records = (await options.store.findByPrefix(keyPrefix(token))) ?? [];
+      localRecord = records.find((record) => timingSafeEqualString(record.keyHash, hashApiKey(token)));
+      if (localRecord && isRevoked(localRecord)) {
+        return { ok: false, status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
+      }
+    }
+    const grants = mergeGrants(central.grants, localRecord?.grants);
+    const scopes = [...new Set(central.scopes ?? [])];
+    const limiter = resolveRateLimiter(options.rateLimiter);
+    const rate = limiter.check(localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm, options.now?.() ?? Date.now());
+    if (!rate.allowed) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'rate_limited',
+        message: 'API key rate limit exceeded',
+        retryAfter: rate.info?.retryAfter,
+      };
+    }
+    return {
+      ok: true,
+      authMethod: 'af_keys',
+      keyId: localRecord?.id,
+      subject: central.subject ?? localRecord?.subject ?? undefined,
+      tenantId: normalizeTenantId(central.tenantId ?? localRecord?.tenantId),
+      grants,
+      scopes,
+      rateLimit: rate.info,
+    };
+  }
+
+  if (!options.store) {
+    return { ok: false, status: 401, code: 'no_store', message: 'Service-local API keys are not configured' };
+  }
+  if (!isServiceKey(token, options.service)) {
+    return { ok: false, status: 401, code: 'invalid_token', message: 'API key is malformed or belongs to another service' };
+  }
+
+  const digest = hashApiKey(token);
+  const records = (await options.store.findByPrefix(keyPrefix(token))) ?? [];
+  const record = records.find((candidate) => timingSafeEqualString(candidate.keyHash, digest));
+  if (!record) {
+    return { ok: false, status: 401, code: 'invalid_token', message: 'API key is invalid' };
+  }
+  if (isRevoked(record)) {
+    return { ok: false, status: 401, code: 'revoked', message: 'API key has been revoked' };
+  }
+
+  const limiter = resolveRateLimiter(options.rateLimiter);
+  const rate = limiter.check(record.id, record.rateLimitRpm, options.now?.() ?? Date.now());
+  if (!rate.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      message: 'API key rate limit exceeded',
+      retryAfter: rate.info?.retryAfter,
+    };
+  }
+
+  options.store.touchLastUsed?.(record.id, new Date(options.now?.() ?? Date.now()));
+  return {
+    ok: true,
+    authMethod: 'api_key',
+    keyId: record.id,
+    subject: record.subject ?? record.userId ?? undefined,
+    tenantId: normalizeTenantId(record.tenantId),
+    grants: [...(record.grants ?? [])],
+    scopes: [...(record.grants ?? [])],
+    rateLimit: rate.info,
+  };
+}
+
+/** Builds response headers for an `ApiKeyAuthResult` (e.g. `Retry-After`). */
+export function apiKeyAuthHeaders(result: ApiKeyAuthResult): Record<string, string> {
+  if (result.ok) {
+    const headers: Record<string, string> = {};
+    if (result.rateLimit) {
+      headers['x-ratelimit-limit'] = String(result.rateLimit.limit);
+      headers['x-ratelimit-remaining'] = String(result.rateLimit.remaining);
+      headers['x-ratelimit-reset'] = String(Math.ceil(result.rateLimit.resetAt / 1000));
+    }
+    return headers;
+  }
+  if (result.status === 429 && result.retryAfter !== undefined) {
+    return { 'retry-after': String(result.retryAfter) };
+  }
+  return {};
+}
+
+/** Minimal in-memory store for tests and single-tenant standalone installs. */
+export function createInMemoryApiKeyStore(seed: ApiKeyRecord[] = []): ApiKeyStore & {
+  add(record: ApiKeyRecord): void;
+} {
+  const records = new Map(seed.map((record) => [record.keyPrefix, [record]]));
+  return {
+    add(record) {
+      const bucket = records.get(record.keyPrefix) ?? [];
+      bucket.push(record);
+      records.set(record.keyPrefix, bucket);
+    },
+    findByPrefix(prefix) {
+      return records.get(prefix) ?? [];
+    },
+    touchLastUsed() {
+      /* no-op */
+    },
+  };
+}

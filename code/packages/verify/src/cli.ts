@@ -1,0 +1,135 @@
+/**
+ * `af-verify` — pre-release verification gate for Agent Fabric services
+ * (docs/ARCHITECTURE.md §3).
+ *
+ * Runs the standard gate against a service directory:
+ *   tsc --noEmit · eslint · tests · build · public-repo scrub · HTTP/MCP contract
+ *
+ * Each check is independent; all run (unless `--only`/`--skip`) so one failure
+ * never hides another. Exits non-zero if any check fails.
+ */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseArgs, usage, CHECK_NAMES } from './args.js';
+import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
+import { httpCheck } from './http.js';
+import { scrubCheck } from './scrub.js';
+
+interface NamedCheck {
+  name: string;
+  check: CheckFn;
+}
+
+function hasScript(dir: string, script: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+    };
+    return typeof pkg.scripts?.[script] === 'string';
+  } catch {
+    return false;
+  }
+}
+
+function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedCheck[] {
+  const { dir } = options;
+  const checks: NamedCheck[] = [];
+
+  // tsc: only when a tsconfig exists.
+  if (existsSync(join(dir, 'tsconfig.json'))) {
+    checks.push({ name: 'tsc', check: commandCheck('tsc', ['npx', '--no-install', 'tsc', '--noEmit']) });
+  }
+  // eslint: only when a config exists.
+  if (['eslint.config.mjs', 'eslint.config.js', '.eslintrc', '.eslintrc.cjs', '.eslintrc.json'].some((f) => existsSync(join(dir, f)))) {
+    checks.push({ name: 'eslint', check: commandCheck('eslint', ['npx', '--no-install', 'eslint', '.']) });
+  }
+  // tests: only when a test script is defined.
+  if (hasScript(dir, 'test')) {
+    checks.push({ name: 'test', check: commandCheck('test', ['npm', 'run', 'test', '--silent']) });
+  }
+  // build: only when a build script is defined.
+  if (hasScript(dir, 'build')) {
+    checks.push({ name: 'build', check: commandCheck('build', ['npm', 'run', 'build', '--silent']) });
+  }
+
+  checks.push({ name: 'scrub', check: scrubCheck([dir, ...options.scrubDirs]) });
+
+  if (options.url) {
+    checks.push({
+      name: 'http',
+      check: httpCheck({ baseUrl: options.url, mcpToken: process.env.AF_VERIFY_MCP_TOKEN }),
+    });
+  }
+  return checks;
+}
+
+function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<string> {
+  if (options.only) return options.only;
+  const all = new Set<string>(CHECK_NAMES);
+  for (const name of options.skip) all.delete(name);
+  return all;
+}
+
+function printResult(result: CheckResult, verbose: boolean): void {
+  const icon = result.ok ? '\u2713' : '\u2717';
+  const seconds = (result.durationMs / 1000).toFixed(1);
+  const suffix = result.ok ? '' : ` — ${result.detail ?? 'failed'}`;
+  process.stdout.write(`${icon} ${result.name} (${seconds}s)${suffix}\n`);
+  if (!result.ok || verbose) {
+    if (result.output) {
+      const indented = result.output.split('\n').map((line) => `    ${line}`).join('\n');
+      process.stdout.write(`${indented}\n`);
+    }
+  }
+}
+
+export async function main(argv: readonly string[]): Promise<number> {
+  const { options, errors } = parseArgs(argv);
+
+  if (options.help) {
+    process.stdout.write(usage());
+    return 0;
+  }
+  if (errors.length > 0) {
+    for (const error of errors) process.stderr.write(`af-verify: ${error}\n`);
+    process.stderr.write(`\n${usage()}`);
+    return 2;
+  }
+  if (!existsSync(join(options.dir, 'package.json'))) {
+    process.stderr.write(`af-verify: no package.json in ${options.dir}\n`);
+    return 2;
+  }
+
+  const wanted = selectedNames(options);
+  const runOptions: RunCommandOptions = {
+    cwd: options.dir,
+    timeoutMs: options.timeoutSeconds * 1000,
+    verbose: options.verbose,
+  };
+
+  const toRun = buildChecks(options).filter((entry) => wanted.has(entry.name));
+
+  process.stdout.write(`af-verify: ${options.dir}\n`);
+  const results: CheckResult[] = [];
+  for (const entry of toRun) {
+    const result = await entry.check(runOptions);
+    results.push(result);
+    printResult(result, options.verbose);
+  }
+
+  const failed = results.filter((result) => !result.ok);
+  const passed = results.length - failed.length;
+  process.stdout.write(`\naf-verify: ${passed}/${results.length} checks passed\n`);
+  return failed.length === 0 ? 0 : 1;
+}
+
+const invokedDirectly = process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
+if (invokedDirectly) {
+  main(process.argv.slice(2))
+    .then((code) => process.exit(code))
+    .catch((error) => {
+      process.stderr.write(`af-verify: fatal: ${error instanceof Error ? error.message : String(error)}\n`);
+      process.exit(2);
+    });
+}

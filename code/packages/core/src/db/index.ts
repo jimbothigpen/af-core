@@ -1,0 +1,33 @@
+export {
+  createDbClient,
+  pgSchema,
+  resolveBackend,
+  resolveSqlitePath,
+  sqliteSchema,
+  type CreateDbClientOptions,
+  type DbBackend,
+  type DbClient,
+  type PgDbClient,
+  type SqliteDbClient,
+} from './client.js';
+
+export {
+  coreMigrations,
+  runAdvisoryMigrations,
+  type Migration,
+  type MigrationResult,
+  type RunMigrationsOptions,
+} from './migrate.js';
+
+export { corePgTables, type CorePgTables } from './schema.pg.js';
+export { coreSqliteTables, type CoreSqliteTables } from './schema.sqlite.js';
+
+export {
+  DEFAULT_TENANT_ID,
+  resolveTenantId,
+  setLocalTenant,
+  withTenant,
+  type PgQueryExecutor,
+  type TenantActor,
+  type TenantScope,
+} from './tenant.js';

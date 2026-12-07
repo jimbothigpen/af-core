@@ -1,0 +1,22 @@
+# `af-core` Charter & Governance
+
+## 1. Purpose
+`af-core` (`@agent-fabric/core`, `af-template`, and `af-verify`) is the Agent Fabric **Software Normalization Layer** — extracting and unifying the shared Next.js/TypeScript plumbing across all `af-*` web services (`af-rsch`, `af-wiki`, `af-mmry`, `af-fntn`, `af-ldgr`, `af-msgs`, and `af-keys`).
+
+> **Scope Split:** `af-core` normalizes **how the software is built and configured** (public-safe code, env var *names*, `Dockerfile`, Node 24 runtime, and shared libraries). Private homelab deployment configs and specific Swarm wiring live separately outside `af-core`.
+
+---
+
+## 2. Suite-Wide Non-Negotiable Principles
+1. **PostgreSQL Primary + Optional Standalone SQLite:** `@agent-fabric/core/db` uses PostgreSQL (`pg` + Drizzle + advisory-locked migrations) as primary, while retaining optional zero-config SQLite for public standalone self-hosters (never touched when `DB_BACKEND=postgres` or `DATABASE_URL` is set).
+2. **Provider-Agnostic AI Client:** `@agent-fabric/core/ai` supports any standard OpenAI-compatible provider/model configured by users/admins (zero lock-in to any single gateway or scheduler), with configurable shared-GPU safety defaults (reranker/embedding batch & timeout caps, `Retry-After` backpressure) and per-service role subsets.
+3. **Central + Local Auth & Auditability:** `@agent-fabric/core/auth` supports Authelia/OIDC, local admin bootstrap, service-local `<svc>_live_*` keys, optional `af-keys` (`af_live_*`) token introspection + additive local grants (central kill-switch wins), AES-256-GCM encryption, and unified `audit_logs`.
+4. **Standards-Compliant MCP (`SEP-2640`):** `@agent-fabric/core/mcp` enforces Streamable HTTP Bearer auth, Zod `.strict()` schemas, `readOnlyHint`/`destructiveHint` annotations, compact JSON, output budgets, and `SEP-2640` (`io.modelcontextprotocol/skills`) progressive-disclosure `skill://` resources.
+5. **Public-Repo Scrub Rule (CRITICAL):** NEVER commit internal domain names, private LAN IPs, real OS/service usernames, internal hostnames, or secrets/API keys into `code/`, `docs/`, or `android/`.
+
+---
+
+## 3. Mandatory `opencode` Execution Protocol
+1. Work one discrete task at a time from `work/PLAN.md`.
+2. Verify (`tsc --noEmit`, `eslint`, tests, build) after every task.
+3. Record durable proof-of-work in `work/PROGRESS.md` and check off `[x]` in `work/PLAN.md`.

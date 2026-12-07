@@ -1,0 +1,542 @@
+/**
+ * OpenID Connect client for `@agent-fabric/core/auth`.
+ *
+ * Implements discovery, Authorization Code + PKCE (`S256`), `nonce`, and ID
+ * token verification against a JWKS using `node:crypto`'s JWK support. Group
+ * and role mapping is driven by `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, and
+ * `OIDC_ALLOWED_GROUPS`.
+ */
+
+import { createHash, createPublicKey, randomBytes, verify as cryptoVerify, type JsonWebKey } from 'node:crypto';
+import { getEnvOrFile } from '../config/env.js';
+import { normalizeTenantId } from './actor.js';
+import { base64UrlDecode, base64UrlEncode, isPlainObject } from './util.js';
+
+export const WELL_KNOWN_PATH = '/.well-known/openid-configuration';
+export const DISCOVERY_CACHE_MS = 5 * 60_000;
+
+export type OidcSigningAlgorithm = 'RS256' | 'RS384' | 'RS512' | 'ES256' | 'ES384' | 'ES512';
+
+const ALGORITHM_CONFIG: Record<OidcSigningAlgorithm, { digest: string; kty: 'RSA' | 'EC'; crv?: string }> = {
+  RS256: { digest: 'sha256', kty: 'RSA' },
+  RS384: { digest: 'sha384', kty: 'RSA' },
+  RS512: { digest: 'sha512', kty: 'RSA' },
+  ES256: { digest: 'sha256', kty: 'EC', crv: 'P-256' },
+  ES384: { digest: 'sha384', kty: 'EC', crv: 'P-384' },
+  ES512: { digest: 'sha512', kty: 'EC', crv: 'P-521' },
+};
+
+export const SUPPORTED_ALGORITHMS = Object.keys(ALGORITHM_CONFIG) as OidcSigningAlgorithm[];
+
+export interface OidcDiscoveryDocument {
+  issuer: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  jwks_uri: string;
+  userinfo_endpoint?: string;
+  end_session_endpoint?: string;
+  scopes_supported?: string[];
+  response_types_supported?: string[];
+  code_challenge_methods_supported?: string[];
+}
+
+export interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  redirectUri: string;
+  scopes: string[];
+  /** Group claim name; defaults to `groups`. */
+  groupsClaim: string;
+  /** Role mapping (group → role); parsed from `OIDC_ROLE_MAPPING`. */
+  roleMapping: Record<string, string>;
+  /** When non-empty, only members of these groups may authenticate. */
+  allowedGroups: string[];
+  /** Default role when no mapping matches. */
+  defaultRole?: string;
+}
+
+export interface OidcClientOptions extends Partial<OidcConfig> {
+  /** Issuer URL; required unless supplied via `OIDC_ISSUER`. */
+  issuer?: string;
+  clientId?: string;
+  /** Injectable fetch for tests. */
+  fetch?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
+  now?: () => Date;
+  /** Discovery cache TTL in milliseconds. */
+  discoveryTtlMs?: number;
+}
+
+export class OidcError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'OidcError';
+    this.code = code;
+  }
+}
+
+/** Parses `OIDC_ROLE_MAPPING` (JSON object or `group=role,group2=role2`). */
+export function parseRoleMapping(raw: string | undefined): Record<string, string> {
+  if (!raw || raw.trim() === '') return {};
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!isPlainObject(parsed)) throw new OidcError('invalid_role_mapping', 'OIDC_ROLE_MAPPING must be a JSON object');
+    const out: Record<string, string> = {};
+    for (const [group, role] of Object.entries(parsed)) {
+      if (typeof role === 'string') out[group] = role;
+    }
+    return out;
+  }
+  const out: Record<string, string> = {};
+  for (const pair of trimmed.split(',')) {
+    const [group, role] = pair.split('=').map((part) => part.trim());
+    if (group && role) out[group] = role;
+  }
+  return out;
+}
+
+function splitList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[,\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/** Reads the OIDC configuration from the normalized env contract. */
+export function resolveOidcConfig(env: NodeJS.ProcessEnv = process.env): OidcConfig {
+  const issuer = getEnvOrFile('OIDC_ISSUER', env)?.trim();
+  const clientId = getEnvOrFile('OIDC_CLIENT_ID', env)?.trim();
+  const redirectUri = getEnvOrFile('OIDC_REDIRECT_URI', env)?.trim();
+  if (!issuer) throw new OidcError('missing_issuer', 'OIDC_ISSUER is required');
+  if (!clientId) throw new OidcError('missing_client_id', 'OIDC_CLIENT_ID is required');
+  if (!redirectUri) throw new OidcError('missing_redirect_uri', 'OIDC_REDIRECT_URI is required');
+  return {
+    issuer: issuer.replace(/\/+$/, ''),
+    clientId,
+    clientSecret: getEnvOrFile('OIDC_CLIENT_SECRET', env),
+    redirectUri,
+    scopes: splitList(getEnvOrFile('OIDC_SCOPES', env)).length
+      ? splitList(getEnvOrFile('OIDC_SCOPES', env))
+      : ['openid', 'profile', 'email'],
+    groupsClaim: getEnvOrFile('OIDC_GROUPS_CLAIM', env)?.trim() || 'groups',
+    roleMapping: parseRoleMapping(getEnvOrFile('OIDC_ROLE_MAPPING', env)),
+    allowedGroups: splitList(getEnvOrFile('OIDC_ALLOWED_GROUPS', env)),
+    defaultRole: getEnvOrFile('OIDC_DEFAULT_ROLE', env)?.trim() || 'user',
+  };
+}
+
+export interface PkcePair {
+  codeVerifier: string;
+  codeChallenge: string;
+  method: 'S256';
+}
+
+/** Creates an RFC 7636 `S256` PKCE verifier/challenge pair. */
+export function createPkcePair(verifier: string = base64UrlEncode(randomBytes(32))): PkcePair {
+  if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(verifier)) {
+    throw new OidcError('invalid_code_verifier', 'PKCE code verifier must be 43-128 unreserved characters');
+  }
+  const codeChallenge = base64UrlEncode(createHash('sha256').update(verifier).digest());
+  return { codeVerifier: verifier, codeChallenge, method: 'S256' };
+}
+
+/** Generates a cryptographically random `state`/`nonce` value. */
+export function createRandomToken(bytes = 32): string {
+  return base64UrlEncode(randomBytes(bytes));
+}
+
+export interface AuthorizationRequest {
+  redirectUri?: string;
+  state?: string;
+  nonce?: string;
+  codeVerifier?: string;
+  prompt?: string;
+  loginHint?: string;
+  extraParams?: Record<string, string>;
+}
+
+export interface AuthorizationRequestResult {
+  url: string;
+  state: string;
+  nonce: string;
+  codeVerifier: string;
+  codeChallenge: string;
+}
+
+export interface IdTokenClaims {
+  iss: string;
+  sub: string;
+  aud: string | string[];
+  exp: number;
+  iat: number;
+  nonce?: string;
+  [claim: string]: unknown;
+}
+
+export interface VerifiedIdentity {
+  subject: string;
+  email?: string;
+  name?: string;
+  groups: string[];
+  roles: string[];
+  /** Tenant scope; defaults to `'default'`. */
+  tenantId: string;
+  claims: IdTokenClaims;
+}
+
+export interface Jwk extends Record<string, unknown> {
+  kty: string;
+  kid?: string;
+  alg?: string;
+  use?: string;
+}
+
+export interface Jwks {
+  keys: Jwk[];
+}
+
+export interface VerifyJwtOptions {
+  jwks: Jwks;
+  issuer?: string;
+  audience?: string | string[];
+  nonce?: string;
+  /** Allowed clock skew in seconds. Defaults to 60. */
+  clockSkewSeconds?: number;
+  now?: Date;
+  /** Restrict accepted algorithms; defaults to all supported. */
+  algorithms?: OidcSigningAlgorithm[];
+}
+
+function decodeJsonSegment<T>(segment: string): T {
+  try {
+    return JSON.parse(base64UrlDecode(segment).toString('utf8')) as T;
+  } catch {
+    throw new OidcError('invalid_token', 'Malformed JWT segment');
+  }
+}
+
+interface JwtHeader {
+  alg?: string;
+  kid?: string;
+  typ?: string;
+}
+
+/** Verifies a compact JWS signature against a matching JWK. */
+export function verifyJwtSignature(token: string, jwks: Jwks, allowed?: OidcSigningAlgorithm[]): JwtHeader {
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new OidcError('invalid_token', 'JWT must have three segments');
+  const [headerB64, payloadB64, signatureB64] = parts as [string, string, string];
+  const header = decodeJsonSegment<JwtHeader>(headerB64);
+  const alg = header.alg as OidcSigningAlgorithm | undefined;
+  if (!alg || !(alg in ALGORITHM_CONFIG)) {
+    throw new OidcError('unsupported_alg', `Unsupported JWT alg: ${String(header.alg)}`);
+  }
+  if (allowed && !allowed.includes(alg)) {
+    throw new OidcError('unsupported_alg', `JWT alg ${alg} is not allowed`);
+  }
+  const config = ALGORITHM_CONFIG[alg];
+  const candidates = jwks.keys.filter((key) => {
+    if (key.kty !== config.kty) return false;
+    if (header.kid && key.kid && key.kid !== header.kid) return false;
+    if (key.alg && key.alg !== alg) return false;
+    if (config.crv && key.crv !== config.crv) return false;
+    return true;
+  });
+  if (candidates.length === 0) throw new OidcError('unknown_key', 'No matching JWK for JWT');
+
+  const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+  const signature = base64UrlDecode(signatureB64);
+
+  for (const jwk of candidates) {
+    let keyObject;
+    try {
+      keyObject = createPublicKey({ key: jwk as unknown as JsonWebKey, format: 'jwk' });
+    } catch {
+      continue;
+    }
+    try {
+      const verified =
+        config.kty === 'EC'
+          ? cryptoVerify(config.digest, signingInput, { key: keyObject, dsaEncoding: 'ieee-p1363' }, signature)
+          : cryptoVerify(config.digest, signingInput, keyObject, signature);
+      if (verified) return header;
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new OidcError('invalid_signature', 'JWT signature verification failed');
+}
+
+function audienceMatches(aud: string | string[] | undefined, expected: string | string[]): boolean {
+  const expectedList = Array.isArray(expected) ? expected : [expected];
+  const actual = Array.isArray(aud) ? aud : aud ? [aud] : [];
+  return expectedList.some((value) => actual.includes(value));
+}
+
+/**
+ * Verifies an ID token: signature, `iss`, `aud`, `exp`/`iat`, and `nonce`.
+ * Throws `OidcError` on any failure.
+ */
+export function verifyIdToken(token: string, options: VerifyJwtOptions): IdTokenClaims {
+  verifyJwtSignature(token, options.jwks, options.algorithms);
+  const [, payloadB64] = token.split('.') as [string, string, string];
+  const claims = decodeJsonSegment<IdTokenClaims>(payloadB64);
+  if (typeof claims.sub !== 'string' || claims.sub === '') {
+    throw new OidcError('invalid_token', 'ID token is missing sub');
+  }
+  const nowSeconds = Math.floor((options.now ?? new Date()).getTime() / 1000);
+  const skew = options.clockSkewSeconds ?? 60;
+  if (typeof claims.exp !== 'number' || claims.exp + skew < nowSeconds) {
+    throw new OidcError('token_expired', 'ID token has expired');
+  }
+  if (typeof claims.iat !== 'number' || claims.iat - skew > nowSeconds) {
+    throw new OidcError('invalid_token', 'ID token iat is in the future');
+  }
+  if (options.issuer && claims.iss !== options.issuer) {
+    throw new OidcError('invalid_issuer', `Unexpected ID token issuer: ${String(claims.iss)}`);
+  }
+  if (options.audience && !audienceMatches(claims.aud, options.audience)) {
+    throw new OidcError('invalid_audience', 'ID token audience does not match client id');
+  }
+  if (options.nonce !== undefined && claims.nonce !== options.nonce) {
+    throw new OidcError('invalid_nonce', 'ID token nonce does not match the authorization request');
+  }
+  return claims;
+}
+
+/** Extracts group membership from a claim that may be an array or string. */
+export function extractGroups(claims: Record<string, unknown>, groupsClaim = 'groups'): string[] {
+  const raw = claims[groupsClaim];
+  if (Array.isArray(raw)) return raw.map((item) => String(item)).filter(Boolean);
+  if (typeof raw === 'string') return raw.split(/[,\s]+/).filter(Boolean);
+  return [];
+}
+
+/** Maps groups to roles using `OIDC_ROLE_MAPPING`, falling back to a default. */
+export function mapRoles(
+  groups: string[],
+  roleMapping: Record<string, string>,
+  defaultRole?: string,
+): string[] {
+  const roles = new Set<string>();
+  for (const group of groups) {
+    const role = roleMapping[group];
+    if (role) roles.add(role);
+  }
+  if (roles.size === 0 && defaultRole) roles.add(defaultRole);
+  return [...roles];
+}
+
+export interface IdentityOptions {
+  groupsClaim?: string;
+  roleMapping?: Record<string, string>;
+  allowedGroups?: string[];
+  defaultRole?: string;
+  /** Explicit tenant id; otherwise read from the token's `tenant_id` claim. */
+  tenantId?: string | null;
+  /** Claim carrying the tenant id; defaults to `tenant_id`. */
+  tenantClaim?: string;
+}
+
+/**
+ * Builds a `VerifiedIdentity` from verified claims, enforcing
+ * `OIDC_ALLOWED_GROUPS` when configured.
+ */
+export function identityFromClaims(claims: IdTokenClaims, options: IdentityOptions = {}): VerifiedIdentity {
+  const groups = extractGroups(claims, options.groupsClaim ?? 'groups');
+  const allowed = options.allowedGroups ?? [];
+  if (allowed.length > 0 && !groups.some((group) => allowed.includes(group))) {
+    throw new OidcError('group_not_allowed', 'Authenticated user is not a member of any allowed group');
+  }
+  const tenantClaim = options.tenantClaim ?? 'tenant_id';
+  const claimTenant = claims[tenantClaim];
+  return {
+    subject: claims.sub,
+    email: typeof claims.email === 'string' ? claims.email : undefined,
+    name: typeof claims.name === 'string' ? claims.name : undefined,
+    groups,
+    roles: mapRoles(groups, options.roleMapping ?? {}, options.defaultRole),
+    tenantId: normalizeTenantId(options.tenantId ?? (typeof claimTenant === 'string' ? claimTenant : undefined)),
+    claims,
+  };
+}
+
+export interface TokenResponse {
+  access_token: string;
+  id_token?: string;
+  refresh_token?: string;
+  token_type?: string;
+  expires_in?: number;
+  scope?: string;
+}
+
+export interface OidcClient {
+  readonly config: OidcConfig;
+  discover(force?: boolean): Promise<OidcDiscoveryDocument>;
+  getJwks(force?: boolean): Promise<Jwks>;
+  createAuthorizationUrl(request?: AuthorizationRequest): Promise<AuthorizationRequestResult>;
+  exchangeCode(input: { code: string; codeVerifier: string; redirectUri?: string }): Promise<TokenResponse>;
+  verifyIdToken(idToken: string, input?: { nonce?: string; jwks?: Jwks }): Promise<VerifiedIdentity>;
+  buildLogoutUrl(input?: { idTokenHint?: string; postLogoutRedirectUri?: string; state?: string }): Promise<string | null>;
+}
+
+function requireHttpsOrLoopback(url: string, label: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new OidcError('invalid_url', `${label} must be an absolute URL`);
+  }
+  const loopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
+  if (parsed.protocol !== 'https:' && !loopback) {
+    throw new OidcError('insecure_url', `${label} must use https (or loopback for local development)`);
+  }
+}
+
+/** Creates an OIDC client from an explicit config or the environment. */
+export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
+  const env = options.env ?? process.env;
+  const explicit =
+    options.issuer !== undefined && options.clientId !== undefined && options.redirectUri !== undefined;
+  const base: OidcConfig = explicit
+    ? {
+        issuer: options.issuer as string,
+        clientId: options.clientId as string,
+        redirectUri: options.redirectUri as string,
+        clientSecret: options.clientSecret,
+        scopes: options.scopes ?? ['openid', 'profile', 'email'],
+        groupsClaim: options.groupsClaim ?? 'groups',
+        roleMapping: options.roleMapping ?? {},
+        allowedGroups: options.allowedGroups ?? [],
+        defaultRole: options.defaultRole ?? 'user',
+      }
+    : resolveOidcConfig(env);
+  const config: OidcConfig = {
+    ...base,
+    ...(options.clientSecret !== undefined ? { clientSecret: options.clientSecret } : {}),
+  };
+  config.issuer = config.issuer.replace(/\/+$/, '');
+  requireHttpsOrLoopback(config.issuer, 'OIDC_ISSUER');
+
+  const fetchImpl = options.fetch ?? fetch;
+  const now = options.now ?? (() => new Date());
+  const ttl = options.discoveryTtlMs ?? DISCOVERY_CACHE_MS;
+
+  let discoveryCache: { value: OidcDiscoveryDocument; expiresAt: number } | undefined;
+  let jwksCache: { value: Jwks; expiresAt: number } | undefined;
+
+  async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+    const response = await fetchImpl(url, init);
+    if (!response.ok) {
+      throw new OidcError('http_error', `OIDC request to ${url} failed with ${response.status}`);
+    }
+    return (await response.json()) as T;
+  }
+
+  const client: OidcClient = {
+    config,
+
+    async discover(force = false) {
+      if (!force && discoveryCache && discoveryCache.expiresAt > now().getTime()) return discoveryCache.value;
+      const document = await fetchJson<OidcDiscoveryDocument>(
+        `${config.issuer}${WELL_KNOWN_PATH}`,
+        { headers: { accept: 'application/json' } },
+      );
+      if (!document.authorization_endpoint || !document.token_endpoint || !document.jwks_uri) {
+        throw new OidcError('invalid_discovery', 'OIDC discovery document is missing required endpoints');
+      }
+      if (document.issuer && document.issuer.replace(/\/+$/, '') !== config.issuer) {
+        throw new OidcError('invalid_discovery', 'OIDC discovery issuer does not match OIDC_ISSUER');
+      }
+      discoveryCache = { value: document, expiresAt: now().getTime() + ttl };
+      return document;
+    },
+
+    async getJwks(force = false) {
+      if (!force && jwksCache && jwksCache.expiresAt > now().getTime()) return jwksCache.value;
+      const discovery = await client.discover();
+      const jwks = await fetchJson<Jwks>(discovery.jwks_uri, { headers: { accept: 'application/json' } });
+      if (!Array.isArray(jwks.keys)) throw new OidcError('invalid_jwks', 'JWKS response is missing keys');
+      jwksCache = { value: jwks, expiresAt: now().getTime() + ttl };
+      return jwks;
+    },
+
+    async createAuthorizationUrl(request = {}) {
+      const discovery = await client.discover();
+      const pkce = createPkcePair(request.codeVerifier);
+      const state = request.state ?? createRandomToken();
+      const nonce = request.nonce ?? createRandomToken();
+      const url = new URL(discovery.authorization_endpoint);
+      url.searchParams.set('response_type', 'code');
+      url.searchParams.set('client_id', config.clientId);
+      url.searchParams.set('redirect_uri', request.redirectUri ?? config.redirectUri);
+      url.searchParams.set('scope', config.scopes.join(' '));
+      url.searchParams.set('state', state);
+      url.searchParams.set('nonce', nonce);
+      url.searchParams.set('code_challenge', pkce.codeChallenge);
+      url.searchParams.set('code_challenge_method', pkce.method);
+      if (request.prompt) url.searchParams.set('prompt', request.prompt);
+      if (request.loginHint) url.searchParams.set('login_hint', request.loginHint);
+      for (const [key, value] of Object.entries(request.extraParams ?? {})) url.searchParams.set(key, value);
+      return { url: url.toString(), state, nonce, codeVerifier: pkce.codeVerifier, codeChallenge: pkce.codeChallenge };
+    },
+
+    async exchangeCode(input) {
+      const discovery = await client.discover();
+      const body = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: input.code,
+        redirect_uri: input.redirectUri ?? config.redirectUri,
+        client_id: config.clientId,
+        code_verifier: input.codeVerifier,
+      });
+      const headers: Record<string, string> = {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+      };
+      if (config.clientSecret) {
+        headers.authorization = `Basic ${Buffer.from(`${config.clientId}:${config.clientSecret}`).toString('base64')}`;
+      }
+      const response = await fetchImpl(discovery.token_endpoint, { method: 'POST', headers, body });
+      if (!response.ok) {
+        throw new OidcError('token_exchange_failed', `Token endpoint returned ${response.status}`);
+      }
+      const tokens = (await response.json()) as TokenResponse;
+      if (!tokens.access_token) throw new OidcError('invalid_token_response', 'Token response is missing access_token');
+      return tokens;
+    },
+
+    async verifyIdToken(idToken, input = {}) {
+      const jwks = input.jwks ?? (await client.getJwks());
+      const claims = verifyIdToken(idToken, {
+        jwks,
+        issuer: config.issuer,
+        audience: config.clientId,
+        nonce: input.nonce,
+        now: now(),
+      });
+      return identityFromClaims(claims, {
+        groupsClaim: config.groupsClaim,
+        roleMapping: config.roleMapping,
+        allowedGroups: config.allowedGroups,
+        defaultRole: config.defaultRole,
+      });
+    },
+
+    async buildLogoutUrl(input = {}) {
+      const discovery = await client.discover();
+      if (!discovery.end_session_endpoint) return null;
+      const url = new URL(discovery.end_session_endpoint);
+      if (input.idTokenHint) url.searchParams.set('id_token_hint', input.idTokenHint);
+      if (input.postLogoutRedirectUri) url.searchParams.set('post_logout_redirect_uri', input.postLogoutRedirectUri);
+      if (input.state) url.searchParams.set('state', input.state);
+      return url.toString();
+    },
+  };
+
+  return client;
+}

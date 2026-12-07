@@ -1,0 +1,512 @@
+/**
+ * Single-agent / subagent execution loop for `@agent-fabric/core/agent`.
+ *
+ * `createAgentRunner` builds a runner from a standard {@link AgentRunnerConfig}.
+ * The same loop powers both execution modes:
+ *
+ * - `run(input)` executes to completion and returns a structured
+ *   {@link AgentRunResult} (text, full message list, step trace, audit summary).
+ * - `stream(input)` emits a consistent {@link AgentEvent} envelope
+ *   (`status`, `text_delta`, `tool_call`, `tool_result`, `done`, `error`) that
+ *   can be serialized to an SSE `Response` via `toSseResponse()`.
+ *
+ * Scope is deliberately limited to a single agent (optionally a subagent): it
+ * never coordinates other services. Cross-service orchestration is `af-orch`.
+ */
+
+import { z } from 'zod';
+import type {
+  ChatCompletionResult,
+  ChatMessage,
+  ChatModel,
+  ChatRequest,
+  ChatToolCall,
+  ChatToolDefinition,
+  TokenUsage,
+} from '../ai/client.js';
+import { getErrorStatus, getRetryAfterMs } from '../ai/retryAfter.js';
+import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import { applyOutputBudget } from '../mcp/budget.js';
+import { toSseResponse } from './sse.js';
+import type {
+  AgentAuditSummary,
+  AgentEvent,
+  AgentFinishReason,
+  AgentInput,
+  AgentRunResult,
+  AgentRunnerConfig,
+  AgentStepTrace,
+  AgentStream,
+  AgentTool,
+  AgentToolResult,
+} from './types.js';
+
+/** Per-call options accepted by `run()` / `stream()`. */
+export interface AgentRunOptions {
+  /** Aborts the run (client disconnect, parent cancellation, …). */
+  signal?: AbortSignal;
+}
+
+/** The runner surface returned by {@link createAgentRunner}. */
+export interface AgentRunner {
+  run(input: AgentInput, options?: AgentRunOptions): Promise<AgentRunResult>;
+  stream(input: AgentInput, options?: AgentRunOptions): AgentStream;
+}
+
+const DEFAULT_MAX_STEPS = 8;
+const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_TOOL_RESULT_CHARS = 24_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_BASE_MS = 5_000;
+const DEFAULT_RETRY_MAX_MS = 180_000;
+
+const ZERO_USAGE: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+  return {
+    promptTokens: a.promptTokens + b.promptTokens,
+    completionTokens: a.completionTokens + b.completionTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function safeJsonParse(raw: string | undefined): unknown {
+  const trimmed = (raw ?? '').trim();
+  if (trimmed === '') return {};
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return raw;
+  }
+}
+
+/** Converts a Zod tool schema into an OpenAI function `parameters` object. */
+export function toToolDefinition(tool: AgentTool): ChatToolDefinition {
+  let parameters: Record<string, unknown>;
+  try {
+    const json = z.toJSONSchema(tool.inputSchema, { io: 'input' }) as Record<string, unknown>;
+    delete json.$schema;
+    parameters = json;
+  } catch {
+    parameters = { type: 'object', properties: {} };
+  }
+  return {
+    name: tool.name,
+    description: tool.description,
+    parameters,
+  };
+}
+
+/** Builds the system prompt, including SEP-2640 skill injection. */
+export function buildSystemPrompt(config: Pick<AgentRunnerConfig, 'systemPrompt' | 'skills'>): string | undefined {
+  const parts: string[] = [];
+  if (config.systemPrompt && config.systemPrompt.trim() !== '') parts.push(config.systemPrompt.trim());
+  if (config.skills && config.skills.length > 0) {
+    const skillParts = config.skills.map((skill) => {
+      const header = skill.description ? `## ${skill.name}\n${skill.description}` : `## ${skill.name}`;
+      return `${header}\n\n${skill.body}`.trim();
+    });
+    parts.push(`# Skills\n\n${skillParts.join('\n\n')}`);
+  }
+  return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
+
+function buildInitialMessages(
+  config: Pick<AgentRunnerConfig, 'systemPrompt' | 'skills'>,
+  input: AgentInput,
+): ChatMessage[] {
+  const messages: ChatMessage[] = [];
+  const system = buildSystemPrompt(config);
+  if (system !== undefined) messages.push({ role: 'system', content: system });
+  if (typeof input === 'string') {
+    messages.push({ role: 'user', content: input });
+  } else {
+    messages.push(...input.messages);
+  }
+  return messages;
+}
+
+interface ToolContext {
+  toolMap: Map<string, AgentTool>;
+  toolDefs: ChatToolDefinition[];
+}
+
+async function executeTool(
+  call: ChatToolCall,
+  context: ToolContext,
+  step: number,
+  signal: AbortSignal,
+  maxChars: number,
+  tenantId: string,
+  now: () => number,
+): Promise<AgentToolResult> {
+  const startedAt = now();
+  const tool = context.toolMap.get(call.name);
+  if (!tool) {
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      ok: false,
+      output: '',
+      durationMs: now() - startedAt,
+      error: `Unknown tool ${JSON.stringify(call.name)}`,
+    };
+  }
+
+  const parsed = safeJsonParse(call.arguments);
+  const validation = tool.inputSchema.safeParse(parsed);
+  if (!validation.success) {
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      ok: false,
+      output: '',
+      durationMs: now() - startedAt,
+      error: `Invalid arguments for tool ${JSON.stringify(call.name)}: ${validation.error.message}`,
+    };
+  }
+
+  try {
+    const output = await tool.execute(validation.data, { signal, step, toolCallId: call.id, tenantId });
+    const budget = applyOutputBudget(output, maxChars);
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      ok: true,
+      output: budget.text,
+      durationMs: now() - startedAt,
+    };
+  } catch (error) {
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      ok: false,
+      output: '',
+      durationMs: now() - startedAt,
+      error: errorMessage(error),
+    };
+  }
+}
+
+function isRetryableStatus(status: number | undefined, extra: readonly number[]): boolean {
+  if (status === undefined) return false;
+  return status === 429 || status === 503 || extra.includes(status);
+}
+
+/** Races a promise against an abort signal so a hung model cannot block. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason ?? new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+interface ExecuteContext {
+  config: AgentRunnerConfig;
+  input: AgentInput;
+  options: AgentRunOptions;
+  emit: (event: AgentEvent) => void;
+  tools: ToolContext;
+}
+
+async function execute(context: ExecuteContext): Promise<AgentRunResult> {
+  const { config, input, options, emit, tools } = context;
+  const now = config.now ?? (() => Date.now());
+  const sleep = config.sleep ?? defaultSleep;
+  const startedAt = now();
+
+  const maxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
+  const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxToolResultChars = config.maxToolResultChars ?? DEFAULT_MAX_TOOL_RESULT_CHARS;
+  const tenantId = normalizeTenantId(config.tenantId ?? DEFAULT_TENANT_ID);
+  const retry = {
+    maxRetries: config.retry?.maxRetries ?? DEFAULT_MAX_RETRIES,
+    baseDelayMs: config.retry?.baseDelayMs ?? DEFAULT_RETRY_BASE_MS,
+    maxDelayMs: config.retry?.maxDelayMs ?? DEFAULT_RETRY_MAX_MS,
+    retryableStatuses: config.retry?.retryableStatuses ?? [],
+  };
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error('timeout'));
+  }, timeoutMs);
+  const external = options.signal;
+  const onExternalAbort = (): void => controller.abort(external?.reason);
+  if (external) {
+    if (external.aborted) controller.abort(external.reason);
+    else external.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const signal = controller.signal;
+
+  const messages = buildInitialMessages(config, input);
+  const steps: AgentStepTrace[] = [];
+  let totalUsage: TokenUsage = { ...ZERO_USAGE };
+  let toolCallCount = 0;
+  let finishReason: AgentFinishReason = 'stop';
+  let error: string | undefined;
+  let lastContent = '';
+  let finished = false;
+  let model: ChatModel | undefined;
+
+  emit({ type: 'status', status: 'started' });
+
+  try {
+    model = await config.resolveModel(config.modelRole);
+
+    const performTurn = async (request: ChatRequest): Promise<ChatCompletionResult> => {
+      let attempt = 0;
+      for (;;) {
+        try {
+          return await raceAbort(model!.complete(request), signal);
+        } catch (turnError) {
+          if (signal.aborted) throw turnError;
+          const status = getErrorStatus(turnError);
+          if (!isRetryableStatus(status, retry.retryableStatuses) || attempt >= retry.maxRetries) {
+            throw turnError;
+          }
+          const retryAfter = getRetryAfterMs(turnError, now());
+          const delay = Math.min(retryAfter ?? retry.baseDelayMs, retry.maxDelayMs);
+          emit({ type: 'status', status: 'thinking', detail: `retry_after:${delay}ms` });
+          await raceAbort(sleep(delay), signal);
+          if (signal.aborted) throw turnError;
+          attempt += 1;
+        }
+      }
+    };
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (signal.aborted) {
+        finishReason = timedOut ? 'timeout' : 'aborted';
+        break;
+      }
+
+      emit({ type: 'status', status: 'thinking' });
+      const request: ChatRequest = {
+        messages: [...messages],
+        ...(tools.toolDefs.length > 0 ? { tools: tools.toolDefs, toolChoice: 'auto' as const } : {}),
+        ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
+        ...(config.maxOutputTokens !== undefined ? { maxTokens: config.maxOutputTokens } : {}),
+        signal,
+      };
+
+      const turnStarted = now();
+      const completion = await performTurn(request);
+      totalUsage = addUsage(totalUsage, completion.usage);
+
+      if (completion.content) {
+        lastContent = completion.content;
+        emit({ type: 'text_delta', text: completion.content });
+      }
+
+      if (completion.toolCalls.length > 0) {
+        messages.push({ role: 'assistant', content: completion.content ?? null, toolCalls: completion.toolCalls });
+      } else if (completion.content) {
+        messages.push({ role: 'assistant', content: completion.content });
+      }
+
+      steps.push({
+        step,
+        type: 'model',
+        durationMs: now() - turnStarted,
+        ...(completion.content ? { text: completion.content } : {}),
+        ...(completion.toolCalls.length > 0 ? { toolCalls: completion.toolCalls } : {}),
+        usage: completion.usage,
+      });
+
+      if (completion.toolCalls.length === 0) {
+        finished = true;
+        finishReason = 'stop';
+        break;
+      }
+
+      emit({ type: 'status', status: 'tool_call' });
+      const toolStarted = now();
+      const results: AgentToolResult[] = [];
+      for (const call of completion.toolCalls) {
+        toolCallCount += 1;
+        emit({ type: 'tool_call', id: call.id, name: call.name, arguments: safeJsonParse(call.arguments) });
+        const result = await executeTool(call, tools, step, signal, maxToolResultChars, tenantId, now);
+        results.push(result);
+        messages.push({
+          role: 'tool',
+          content: result.ok ? result.output : result.error ?? '',
+          toolCallId: call.id,
+          name: call.name,
+        });
+        emit({
+          type: 'tool_result',
+          id: call.id,
+          name: call.name,
+          ok: result.ok,
+          ...(result.ok ? { output: result.output } : { error: result.error }),
+        });
+      }
+      steps.push({ step, type: 'tool', durationMs: now() - toolStarted, toolResults: results });
+      emit({ type: 'status', status: 'tool_result' });
+
+      if (config.maxTotalTokens !== undefined && totalUsage.totalTokens > config.maxTotalTokens) {
+        finishReason = 'budget';
+        break;
+      }
+    }
+
+    if (!finished && finishReason === 'stop') {
+      finishReason = signal.aborted ? (timedOut ? 'timeout' : 'aborted') : 'max_steps';
+    }
+  } catch (runError) {
+    error = errorMessage(runError);
+    finishReason = signal.aborted ? (timedOut ? 'timeout' : 'aborted') : 'error';
+    emit({ type: 'error', error, finishReason });
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener('abort', onExternalAbort);
+  }
+
+  if (finishReason !== 'error' && finishReason !== 'aborted' && finishReason !== 'timeout') {
+    emit({ type: 'status', status: 'finalizing' });
+  }
+
+  const audit: AgentAuditSummary = {
+    modelRole: config.modelRole,
+    model: model?.model ?? '',
+    tenantId,
+    steps: steps.length,
+    toolCalls: toolCallCount,
+    promptTokens: totalUsage.promptTokens,
+    completionTokens: totalUsage.completionTokens,
+    totalTokens: totalUsage.totalTokens,
+    durationMs: now() - startedAt,
+    finishReason,
+    ...(error !== undefined ? { error } : {}),
+  };
+  config.onAudit?.(audit);
+
+  return { text: lastContent, messages, steps, audit, finishReason };
+}
+
+interface Channel<T> {
+  push(value: T): void;
+  close(): void;
+  stream: AsyncIterable<T>;
+}
+
+function createChannel<T>(): Channel<T> {
+  const buffer: T[] = [];
+  let waiting: ((result: IteratorResult<T>) => void) | undefined;
+  let closed = false;
+
+  return {
+    push(value: T): void {
+      if (closed) return;
+      if (waiting) {
+        const resolve = waiting;
+        waiting = undefined;
+        resolve({ value, done: false });
+      } else {
+        buffer.push(value);
+      }
+    },
+    close(): void {
+      closed = true;
+      if (waiting) {
+        const resolve = waiting;
+        waiting = undefined;
+        resolve({ value: undefined as never, done: true });
+      }
+    },
+    stream: {
+      [Symbol.asyncIterator](): AsyncIterator<T> {
+        return {
+          next(): Promise<IteratorResult<T>> {
+            if (buffer.length > 0) return Promise.resolve({ value: buffer.shift()!, done: false });
+            if (closed) return Promise.resolve({ value: undefined as never, done: true });
+            return new Promise((resolve) => {
+              waiting = resolve;
+            });
+          },
+          return(): Promise<IteratorResult<T>> {
+            closed = true;
+            return Promise.resolve({ value: undefined as never, done: true });
+          },
+        };
+      },
+    },
+  };
+}
+
+function createAgentStream(iterable: AsyncIterable<AgentEvent>): AgentStream {
+  return {
+    [Symbol.asyncIterator]: () => iterable[Symbol.asyncIterator](),
+    toSseResponse: () => toSseResponse(iterable),
+  };
+}
+
+/**
+ * Creates a single-agent runner from a standard configuration.
+ *
+ * @example
+ * ```ts
+ * const runner = createAgentRunner({
+ *   modelRole: 'assistant',
+ *   resolveModel: (role) => fallbackLLM,
+ *   systemPrompt: 'You are a research assistant.',
+ *   tools: [searchTool],
+ *   maxSteps: 6,
+ *   timeoutMs: 60_000,
+ * });
+ * const result = await runner.run('Summarize the latest notes.');
+ * ```
+ */
+export function createAgentRunner(config: AgentRunnerConfig): AgentRunner {
+  const allTools = [...(config.tools ?? []), ...(config.mcpTools ?? [])];
+  const toolMap = new Map<string, AgentTool>();
+  for (const tool of allTools) {
+    if (toolMap.has(tool.name)) throw new Error(`Duplicate agent tool name ${JSON.stringify(tool.name)}`);
+    toolMap.set(tool.name, tool);
+  }
+  const tools: ToolContext = { toolMap, toolDefs: allTools.map(toToolDefinition) };
+
+  return {
+    run: (input, options = {}) =>
+      execute({ config, input, options, emit: () => undefined, tools }),
+    stream(input, options = {}) {
+      const channel = createChannel<AgentEvent>();
+      void (async () => {
+        try {
+          const result = await execute({
+            config,
+            input,
+            options,
+            emit: (event) => channel.push(event),
+            tools,
+          });
+          channel.push({ type: 'done', result });
+        } catch (streamError) {
+          channel.push({ type: 'error', error: errorMessage(streamError), finishReason: 'error' });
+        } finally {
+          channel.close();
+        }
+      })();
+      return createAgentStream(channel.stream);
+    },
+  };
+}

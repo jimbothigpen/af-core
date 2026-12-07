@@ -1,0 +1,116 @@
+/**
+ * Command-line argument parsing for `af-verify`.
+ *
+ * Deliberately tiny (no dependency) so the CLI stays self-contained.
+ */
+
+export interface CliOptions {
+  /** Service directory to verify (defaults to `process.cwd()`). */
+  dir: string;
+  /** Running service base URL for the HTTP contract checks. */
+  url?: string;
+  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,http`. */
+  skip: Set<string>;
+  /** Only run these checks (comma-separated; overrides `--skip`). */
+  only?: Set<string>;
+  /** Extra directory to scrub in addition to the service dir. */
+  scrubDirs: string[];
+  verbose: boolean;
+  /** Per-check timeout in seconds (default 600). */
+  timeoutSeconds: number;
+  help: boolean;
+}
+
+export const CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'http'] as const;
+
+function parseCommaSet(value: string | undefined): Set<string> | undefined {
+  if (!value) return undefined;
+  return new Set(
+    value
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean),
+  );
+}
+
+export function parseArgs(argv: readonly string[]): { options: CliOptions; errors: string[] } {
+  const options: CliOptions = {
+    dir: process.cwd(),
+    skip: new Set(),
+    scrubDirs: [],
+    verbose: false,
+    timeoutSeconds: 600,
+    help: false,
+  };
+  const errors: string[] = [];
+  const positionals: string[] = [];
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    switch (arg) {
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      case '--verbose':
+      case '-v':
+        options.verbose = true;
+        break;
+      case '--url':
+        options.url = argv[++i];
+        break;
+      case '--skip': {
+        const set = parseCommaSet(argv[++i]);
+        if (set) options.skip = set;
+        break;
+      }
+      case '--only': {
+        const set = parseCommaSet(argv[++i]);
+        if (set) options.only = set;
+        break;
+      }
+      case '--scrub-dir':
+        options.scrubDirs.push(argv[++i] ?? '');
+        break;
+      case '--timeout': {
+        const value = Number(argv[++i]);
+        if (Number.isFinite(value) && value > 0) options.timeoutSeconds = value;
+        else errors.push(`--timeout must be a positive number, received "${argv[i]}"`);
+        break;
+      }
+      default:
+        if (arg.startsWith('--')) errors.push(`Unknown option: ${arg}`);
+        else positionals.push(arg);
+    }
+  }
+
+  if (positionals.length > 0) options.dir = positionals.join(' ');
+  for (const name of options.skip) {
+    if (!(CHECK_NAMES as readonly string[]).includes(name)) errors.push(`Unknown check in --skip: "${name}"`);
+  }
+  if (options.only) {
+    for (const name of options.only) {
+      if (!(CHECK_NAMES as readonly string[]).includes(name)) errors.push(`Unknown check in --only: "${name}"`);
+    }
+  }
+  return { options, errors };
+}
+
+export function usage(): string {
+  return [
+    'af-verify — pre-release verification gate for Agent Fabric services',
+    '',
+    'Usage: af-verify [options] <serviceDir>',
+    '',
+    'Options:',
+    '  --url <base-url>       Running service URL for the HTTP contract checks.',
+    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,http).',
+    '  --only <names>         Only run these checks (overrides --skip).',
+    '  --scrub-dir <dir>      Extra directory to scrub (repeatable).',
+    '  --timeout <seconds>    Per-check timeout (default 600).',
+    '  -v, --verbose          Print command output on success.',
+    '  -h, --help             Show this help.',
+    '',
+  ].join('\n');
+}

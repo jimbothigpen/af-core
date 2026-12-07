@@ -1,0 +1,39 @@
+import { defineConfig, type Options } from 'tsup';
+
+const external = ['better-sqlite3', 'pg', 'react', 'react-dom', 'react/jsx-runtime', 'react-dom/server'];
+
+const shared: Options = {
+  format: ['esm'],
+  target: 'node22',
+  dts: true,
+  sourcemap: true,
+  splitting: false,
+  treeshake: true,
+  external,
+};
+
+export default defineConfig([
+  {
+    ...shared,
+    entry: {
+      'db/index': 'src/db/index.ts',
+      'config/index': 'src/config/index.ts',
+      'auth/index': 'src/auth/index.ts',
+      'mcp/index': 'src/mcp/index.ts',
+      'ops/index': 'src/ops/index.ts',
+      'ai/index': 'src/ai/index.ts',
+      'agent/index': 'src/agent/index.ts',
+      'tailwind/index': 'src/tailwind/index.ts',
+      'icons/index': 'src/icons/index.ts',
+    },
+  },
+  {
+    ...shared,
+    // `@agent-fabric/core/ui` ships React components used by Next.js App Router. esbuild
+    // strips module-level directives, so `scripts/add-use-client.mjs` re-adds
+    // the client boundary to the built entry after tsup completes.
+    entry: {
+      'ui/index': 'src/ui/index.ts',
+    },
+  },
+]);

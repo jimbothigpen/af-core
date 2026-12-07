@@ -1,0 +1,124 @@
+export {
+  OidcError,
+  SUPPORTED_ALGORITHMS,
+  WELL_KNOWN_PATH,
+  createOidcClient,
+  createPkcePair,
+  createRandomToken,
+  extractGroups,
+  identityFromClaims,
+  mapRoles,
+  parseRoleMapping,
+  resolveOidcConfig,
+  verifyIdToken,
+  verifyJwtSignature,
+} from './oidc.js';
+export type {
+  AuthorizationRequest,
+  AuthorizationRequestResult,
+  IdTokenClaims,
+  IdentityOptions,
+  Jwk,
+  Jwks,
+  OidcClient,
+  OidcClientOptions,
+  OidcConfig,
+  OidcDiscoveryDocument,
+  OidcSigningAlgorithm,
+  PkcePair,
+  TokenResponse,
+  VerifiedIdentity,
+  VerifyJwtOptions,
+} from './oidc.js';
+
+export {
+  DEFAULT_SCRYPT_PARAMS,
+  PASSWORD_HASH_PREFIX,
+  bootstrapFirstRunAdmin,
+  getEnvLocalAdmin,
+  hashPassword,
+  hasEnvLocalAdmin,
+  needsFirstRunBootstrap,
+  parsePasswordHash,
+  verifyPassword,
+} from './local.js';
+export type {
+  FirstRunBootstrapOptions,
+  FirstRunStore,
+  LocalAdminCredentials,
+  ScryptParams,
+} from './local.js';
+
+export {
+  DEFAULT_INTROSPECTION_TTL_MS,
+  DEFAULT_KEY_PREFIX_LENGTH,
+  RateLimiter,
+  apiKeyAuthHeaders,
+  authenticateApiKey,
+  createAfKeysClient,
+  createInMemoryApiKeyStore,
+  generateApiKey,
+  getEnvAfKeysClient,
+  hashApiKey,
+  keyPrefix,
+} from './apiKeys.js';
+export type {
+  AfKeysClient,
+  AfKeysClientOptions,
+  AfKeysIntrospection,
+  ApiKeyAuthOptions,
+  ApiKeyAuthResult,
+  ApiKeyRecord,
+  ApiKeyStore,
+  GeneratedApiKey,
+  RateLimitDecision,
+  RateLimitInfo,
+} from './apiKeys.js';
+
+export {
+  SESSION_COOKIE_PREFIX,
+  SESSION_COOKIE_SUFFIX,
+  SESSION_TOKEN_VERSION,
+  clearSessionCookie,
+  createLogoutHandler,
+  createSessionManager,
+  getSessionSecret,
+  isSecureCookie,
+  serializeSessionCookie,
+  sessionCookieName,
+  sessionServiceSlug,
+  signSessionToken,
+  verifySessionToken,
+} from './session.js';
+export type {
+  LogoutHandlerOptions,
+  SessionCookieOptions,
+  SessionData,
+  SessionManager,
+  SessionOptions,
+  SessionTokenPayload,
+  SessionVerifierOptions,
+} from './session.js';
+
+export { CsrfError, assertCsrf, hasSessionCookie, isBearerAuthenticated } from './csrf.js';
+export type { CsrfConfig } from './csrf.js';
+
+export {
+  DEFAULT_TENANT_ID,
+  createActor,
+  normalizeTenantId,
+  type Actor,
+} from './actor.js';
+
+export {
+  buildAuditLogRow,
+  createAuditWriter,
+  createInMemoryAuditStore,
+  writeAuditLog,
+} from './audit.js';
+export type {
+  AuditEntryInput,
+  AuditLogRow,
+  AuditStore,
+  WriteAuditLogOptions,
+} from './audit.js';

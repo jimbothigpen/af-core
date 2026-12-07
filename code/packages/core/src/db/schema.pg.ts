@@ -1,0 +1,90 @@
+import { boolean, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+
+/**
+ * PostgreSQL flavour of the shared core tables. Kept intentionally close to the
+ * SQLite schema so services can switch backends without changing queries.
+ */
+
+export const appConfig = pgTable('app_config', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  isSecret: boolean('is_secret').notNull().default(false),
+  tenantId: text('tenant_id').notNull().default('default'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email').notNull(),
+    username: text('username'),
+    displayName: text('display_name'),
+    passwordHash: text('password_hash'),
+    role: text('role').notNull().default('user'),
+    isActive: boolean('is_active').notNull().default(true),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('users_email_key').on(table.email)],
+);
+
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    data: text('data'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('user_sessions_user_id_idx').on(table.userId)],
+);
+
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    keyHash: text('key_hash').notNull(),
+    keyPrefix: text('key_prefix').notNull(),
+    rateLimitRpm: integer('rate_limit_rpm'),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
+);
+
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    actor: text('actor'),
+    authMethod: text('auth_method'),
+    resourceType: text('resource_type'),
+    resourceId: text('resource_id'),
+    action: text('action').notNull(),
+    summary: text('summary'),
+    detail: text('detail'),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('audit_logs_created_at_idx').on(table.createdAt)],
+);
+
+export const corePgTables = {
+  appConfig,
+  users,
+  userSessions,
+  apiKeys,
+  auditLogs,
+} as const;
+
+export type CorePgTables = typeof corePgTables;

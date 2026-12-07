@@ -1,0 +1,126 @@
+# `af-core` Architecture Blueprint
+
+> **Status:** Locked (Phase 0 complete). Defines `@agent-fabric/core`, `af-template`, and `af-verify` for the Agent Fabric (`af-*`) Software Normalization Layer.
+
+---
+
+## 1. Packaging & Distribution (`@agent-fabric/core`)
+
+- **Repository Layout (`code/`):**
+  - `code/package.json`: npm workspaces root (`packages/*`, `template`).
+  - `code/packages/core`: `@agent-fabric/core` TypeScript library compiled with `tsup` (ESM + `.d.ts`) exposing subpath exports:
+    - `@agent-fabric/core/db`
+    - `@agent-fabric/core/config`
+    - `@agent-fabric/core/auth`
+    - `@agent-fabric/core/mcp`
+    - `@agent-fabric/core/ops`
+    - `@agent-fabric/core/ai`
+    - `@agent-fabric/core/agent`
+    - `@agent-fabric/core/ui`
+    - `@agent-fabric/core/tailwind`
+  - `code/packages/verify`: `@agent-fabric/verify` (`af-verify` CLI pre-release verification gate).
+  - `code/template`: `af-template` reference Next.js service (`node:24.5.0-slim`, `PORT=3000`, `USER node`, `entrypoint.sh`, `instrumentation.ts`).
+- **Distribution Strategy (Zero Private Estate References):**
+  1. **Registry Package (Public `npmjs.org` & Self-Hosted Registry):** Published as a versioned ESM + `.d.ts` npm package. Because public downstream GitHub repos (e.g. `af-rsch`) must `npm install` and `docker build` cleanly without private `.npmrc` credentials, the public release targets **`npmjs.org`** (`npm publish --access public` under an available public npm org/scope — renaming from `@agent-fabric/*` if `@af` is taken on `npmjs.org` prior to Wave 1). Self-hosted registry builds remain supported via optional BuildKit secret (`--mount=type=secret,id=npmrc,target=/root/.npmrc`) so no private registry URLs or tokens are ever committed to `code/` or `docs/`.
+  2. **Public / Offline Fallback:** `npm pack` release tarballs or local `file:` workspace linking / `npm link` for development.
+  3. **Package Manager:** All `af-*` Node/Next.js services standardize on `npm` (`package-lock.json` + `npm ci`).
+
+---
+
+## 2. Module Boundaries & APIs
+
+### 2.1 `@agent-fabric/core/db`
+- **Dual-Backend Drizzle Client (`createDbClient`):**
+  - Primary: PostgreSQL (`pg.Pool` + optional read replica `DATABASE_READ_URL`, `drizzle-orm/node-postgres`).
+  - Standalone fallback: SQLite (`better-sqlite3` at `${DATA_DIR}/data/db.sqlite`, WAL mode, `foreign_keys = ON`, `busy_timeout = 5000`). Never initialized when `DB_BACKEND=postgres` or `DATABASE_URL` is set.
+- **Advisory-Locked Boot Migrations (`runAdvisoryMigrations`):**
+  - Invoked from Next.js `src/instrumentation.ts` (`register()` when `NEXT_RUNTIME === 'nodejs'`).
+  - Uses `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and a `ran_migrations` table on SQLite.
+- **Shared Core Tables (`corePgTables` / `coreSqliteTables`):**
+  - `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs` — each includes `tenant_id TEXT NOT NULL DEFAULT 'default'` (with a lightweight `withTenant(db, actor)` / optional PG `SET LOCAL app.tenant_id` helper so single-tenant homelab deployments work transparently while enabling hard multi-tenant isolation later).
+
+### 2.2 `@agent-fabric/core/config`
+- **Secret-File Env Loader:**
+  - `getEnvOrFile(name)`, `getEnvBool(name, fallback)`, `getEnvInt(name, fallback)`: `<NAME>_FILE` takes precedence over `process.env[name]`, trimming trailing newlines.
+- **AES-256-GCM Encryption:**
+  - `encryptSecret` / `decryptSecret` / `encryptSecretsInObject` / `decryptSecretsInObject`.
+  - Wire format: `enc:v1:<iv_b64>:<tag_b64>:<cipher_b64>` (12-byte random IV, 16-byte auth tag).
+  - Key derived from `APP_ENCRYPTION_KEY` (64-char hex raw key or SHA-256 of passphrase; throws when `requireKey: true` and unset).
+- **Runtime Config Manager (`ConfigManager`):**
+  - Hydrates `app_config` from DB, supports secret redaction (`********`) for UI/API responses, optional Redis pub/sub invalidation (`config:invalidate`), and `INFRA_CONFIG_LOCKED` enforcement.
+
+### 2.3 `@agent-fabric/core/auth`
+- **OIDC (`oidc.ts`):**
+  - Discovery (`/.well-known/openid-configuration`), PKCE (`S256`), `nonce`, JWKS signature verification (`RS256..512`, `ES256..512`), `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`.
+- **Local Admin (`local.ts`):**
+  - Env-bootstrapped (`LOCAL_ADMIN_USERNAME` + `LOCAL_ADMIN_PASSWORD_HASH`) or interactive first-run bootstrap using `scrypt` + `timingSafeEqual`.
+- **API Keys & `af-keys` Introspection (`apiKeys.ts`):**
+  - Service-local keys (`<svc>_live_<random>`, SHA-256 hashed, prefix-indexed, per-key `rateLimitRpm` with `429` + `Retry-After`).
+  - Optional `af-keys` (`af_live_*`) HTTP introspection (`AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN`) with short TTL cache and additive local grants — central revocation/kill-switch always wins.
+- **Session Cookies & CSRF (`session.ts`, `csrf.ts`):**
+  - Service-prefixed cookie `af_<svc>_session` (`httpOnly: true`, `sameSite: 'lax'`, `secure: publicUrl.startsWith('https://')`, `path: '/'`).
+  - `assertCsrf(req)` validates `Origin` / `Sec-Fetch-Site` on cookie-authenticated mutations; `POST`-only logout.
+- **Tenant Context (`Actor.tenantId`):** Every authenticated `Actor` (OIDC, local admin, `<svc>_live_*` key, and `af-keys` `af_live_*` introspection response) carries `tenantId` (default `'default'`), propagated into `audit_logs` and `@agent-fabric/core/mcp` tool contexts.
+- **Unified Audit Writer (`audit.ts`):**
+  - `writeAuditLog({ actor, authMethod, resourceType, resourceId, action, summary, detail })` persisting to `audit_logs` with automatic sensitive-key redaction.
+
+### 2.4 `@agent-fabric/core/ops`
+- **`/api/health` (`createHealthHandler`):** Returns `200 { status: 'ok', service, version, uptimeSeconds, timestamp }`.
+- **`/api/ready` (`createReadyHandler`):** Runs registered dependency checks (DB, Redis, optional object store/upstream) and returns `200` or `503` `{ status: 'ready' | 'not_ready', service, checks, timestamp }`.
+- **Structured Logger (`createLogger`):** JSON logger (`ts`, `level`, `service`, `msg`, fields) with automatic secret redaction.
+
+### 2.5 `@agent-fabric/core/mcp`
+- **Streamable HTTP Wrapper (`createMcpHandler`):**
+  - Wraps `@modelcontextprotocol/sdk` (`McpServer` + `WebStandardStreamableHTTPServerTransport`, stateless JSON-response mode, `POST` handled, `405` on `GET`/`DELETE`, `WWW-Authenticate: Bearer` on `401`).
+  - Enforces Zod `.strict()` tool input schemas, `readOnlyHint`/`destructiveHint` annotations, compact JSON responses, and `maxOutputChars` output budgets.
+- **`SEP-2640` (`io.modelcontextprotocol/skills`) Support:**
+  - Registers `skill://index.json` + `skill://<name>/SKILL.md` (and optional `scripts/`/`references/`) via `registerResource` for progressive disclosure.
+
+### 2.6 `@agent-fabric/core/ai`
+- **Provider-Agnostic OpenAI-Compatible Client:**
+  - Wraps `openai` SDK with `/models` discovery, encrypted provider keys, and `FallbackLLM` target lists.
+- **Service Role Subsets (`defineServiceRoles`):**
+  - Services declare only the model roles they use (e.g., `assistant`, `writerBalanced`, `embedding`, `reranker`), bound via `AF_<SVC>_ROLE_<ROLE>` or `app_config`.
+- **Shared-GPU Operational Guardrails:**
+  - `Retry-After` parsing (`5s` transient busy cooldown / `180s` circuit cooldown on `429`/`503`).
+  - Reranker defaults: `MAX_RERANK_DOCS = 16`, `MAX_RERANK_DOC_CHARS = 450`, `RERANK_TIMEOUT_MS = 35_000`, strictly fail-open, skip when candidates `<= 3`.
+  - Embedding defaults: `EMBED_BATCH_SIZE = 16`, `EMBED_TIMEOUT_MS = 90_000`, strictly fail-open.
+
+### 2.7 `@agent-fabric/core/agent`
+- **Single-Agent / Subagent Loop Primitive:**
+  - Standard runner config: `modelRole` (resolved via `@agent-fabric/core/ai`), `systemPrompt` (+ optional `SEP-2640` skill loader), Zod-validated local tools + optional external MCP client tools, and guardrails (`maxSteps`, `timeoutMs`, token/output budget, `AbortSignal`, `Retry-After` backoff).
+  - Uniform execution modes:
+    - `run(input)` for background tasks (returns structured result + step trace + audit summary).
+    - `stream(input)` for human-facing chat UIs (emits a consistent SSE/event envelope: `text_delta`, `tool_call`, `tool_result`, `status`, `done`, `error`).
+  - Scoped strictly to single-agent / subagent execution loops (cross-service orchestration belongs to `af-orch`).
+
+### 2.8 `@agent-fabric/core/ui` & `@agent-fabric/core/tailwind`
+- **Design Tokens (`@agent-fabric/core/tailwind`):**
+  - Light: `light.primary` (`#fcfcf9`), `light.secondary` (`#f3f3ee`), `light.200` (`#e4e4dc`), `light.300` (`#d3d3c8`).
+  - Dark: `dark.primary` (`#0a0a0a`), `dark.secondary` (`#111111`), `dark.200` (`#232323`), `dark.300` (`#333333`).
+  - Accent: `sky-500` / `sky-600`; status: `emerald-500`, `amber-500`, `red-500`, `violet-500`; typography: `Montserrat` + `ui-monospace`.
+- **Shared Components:**
+  - `ThemeProvider`, `ThemeToggleButton`, `AppShell` + collapsible `Sidebar` (`240px` / `72px`, mobile bottom nav, user badge, settings trigger), `LoginScreen`, `ConfirmDialog`, `StatusPill`, and `SettingsDialogue` modal (built-in `Appearance`, `API Keys`, `Audit Log`, role-scoped `Models & Providers`, and `Config Assistant` tabs + pluggable service tabs).
+  - **`Config Assistant` tab (`@agent-fabric/core/agent` + `ConfigManager`):** Natural-language settings chat that reads the service's redacted config + schema, proposes exact setting diffs for human confirmation (`ConfirmDialog` before applying to `ConfigManager`), and—when a request requires code changes beyond configuration—offers to submit a structured feature request to `af-ldgr` / `af-agnt` (Per-Service Maintainer Agent -> Forgejo PR, never self-mutating prod).
+  - **Generative / AG-UI Assistant Primitives *(High-Priority Foundation for `af-agnt` & Domain Apps)*:** Streaming chat pane wired to `@agent-fabric/core/agent`'s `stream()` SSE envelope, a typed `GenerativeWidgetRegistry` (rendering structured agent-emitted cards, tables, charts, forms, and `ConfirmDialog` actions safely), and a `SplitWorkspace` (chat + tailored domain canvas inside `AppShell`) with an `af-template` assistant preset.
+- **Unified Suite Favicon & App-Icon System:**
+  - Consistent `32x32` rounded-square dark badge (`#0a0a0a`, `#232323` border) + `#38bdf8` (`sky-400`) / `#f8fafc` geometric glyph per service (`af-rsch`, `af-wiki`, `af-mmry`, `af-ldgr`, `af-msgs`, `af-fntn`, `af-schd`, `af-construction-crew`, `af-keys`), with `icon.svg`, `favicon.ico`, PNG icons, and `manifest.json` helpers.
+
+---
+
+## 3. Normalized Env Var Contract & `af-template` / `af-verify`
+
+- **Normalized Env Vars:**
+  - Core: `PORT=3000`, `HOSTNAME=0.0.0.0`, `DATA_DIR`, `PUBLIC_URL`, `DB_BACKEND`, `DATABASE_URL` (+ `_FILE`), `DATABASE_READ_URL`, `APP_ENCRYPTION_KEY` (+ `_FILE`), `AUTH_SESSION_SECRET` (+ `_FILE`), `INFRA_CONFIG_LOCKED`.
+  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
+  - AI: `OPENAI_BASE_URL`, `OPENAI_API_KEY` (+ `_FILE`), `OPENAI_CUSTOM_HEADERS`, `AF_<SVC>_ROLE_<ROLE>`.
+- **`af-template`:** `node:24.5.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `entrypoint.sh` hydrating `*_FILE` secrets, `HEALTHCHECK` on `/api/health`, `instrumentation.ts` boot migrations.
+- **`af-verify`:** CLI gate verifying `tsc --noEmit`, `eslint`, tests, `next build`, public-repo scrub grep, and HTTP contract (`/api/health`, `/api/ready`, `/api/mcp` + `skill://index.json`, CSRF/cookie flags).
+
+---
+
+## 4. Rollout Order (Consumers of `@agent-fabric/core` & `af-template`)
+
+1. **Wave 1 (Brain Trio):** `af-rsch` → `af-mmry` → `af-wiki`
+2. **Wave 2 (Control Plane, Tooling & Keys):** `af-ldgr` → `af-msgs` → `af-fntn` → `af-construction-crew` → `af-keys`
+3. **Wave 3 (Static UI Alignment):** `af-schd/code/ui` (`@agent-fabric/core/tailwind`, `@agent-fabric/core/ui` static-safe chrome & suite favicon)

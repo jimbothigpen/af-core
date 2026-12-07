@@ -1,0 +1,22 @@
+{
+  "name": "af-core-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "description": "npm workspace root for @agent-fabric/core, @agent-fabric/verify, and af-template",
+  "workspaces": [
+    "packages/*",
+    "template"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "allowScripts": {
+    "better-sqlite3": true,
+    "esbuild": true
+  }
+}
