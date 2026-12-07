@@ -3,7 +3,7 @@
 # Build from the repository root so the `@agent-fabric/core` workspace is available:
 #   docker build -f code/template/Dockerfile --secret id=npmrc,src=/path/to/.npmrc .
 
-FROM node:24.5.0-slim AS base
+FROM node:26.14.0-slim AS base
 ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \

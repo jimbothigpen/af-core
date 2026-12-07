@@ -52,7 +52,7 @@ never imported or opened in PostgreSQL mode. `runAdvisoryMigrations()` takes a
 
 ## `af-template`
 
-Reference Next.js service (`node:24.5.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`,
+Reference Next.js service (`node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`,
 `output: 'standalone'`). `entrypoint.sh` hydrates `*_FILE` secrets, `instrumentation.ts`
 runs boot migrations, and the image ships a `HEALTHCHECK` on `/api/health`. Build the image
 from the repository root:
