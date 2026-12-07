@@ -1,12 +1,12 @@
 {
   "name": "@agent-fabric/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Agent Fabric shared core: db, config, auth, mcp, ops, ai, agent, ui, tailwind",
   "license": "MIT",
   "author": "Jeremy Jones <jimbothigpen@gmail.com>",
   "repository": {
     "type": "git",
-    "url": "https://github.com/jimbothigpen/af-core.git"
+    "url": "git+https://github.com/jimbothigpen/af-core.git"
   },
   "publishConfig": {
     "access": "public"

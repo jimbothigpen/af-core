@@ -103,6 +103,31 @@ describe('@agent-fabric/core/ui components (static render)', () => {
     expect(html).toContain('Sign in with SSO');
   });
 
+  it('LoginScreen applies explicit contrast classes to inputs and the SSO button', () => {
+    const html = renderToStaticMarkup(
+      <LoginScreen service="af-rsch" onLocalLogin={() => undefined} oidcEnabled onOidcLogin={() => undefined} />,
+    );
+    const inputs = html.match(/<input[^>]*>/g) ?? [];
+    expect(inputs).toHaveLength(2);
+    for (const input of inputs) {
+      expect(input).toContain('text-af-dark-primary');
+      expect(input).toContain('dark:text-af-light-primary');
+    }
+    const sso = html.match(/<button[^>]*>Sign in with SSO<\/button>/)?.[0] ?? '';
+    for (const className of [
+      'bg-af-light-primary',
+      'text-af-dark-primary',
+      'font-medium',
+      'dark:bg-af-dark-primary',
+      'dark:text-af-light-primary',
+      'hover:bg-af-light-secondary',
+      'dark:hover:bg-af-dark-secondary',
+      'disabled:opacity-60',
+    ]) {
+      expect(sso).toContain(className);
+    }
+  });
+
   it('AppShell renders sidebar nav and a mobile bottom nav', () => {
     const html = renderToStaticMarkup(
       <AppShell
@@ -121,6 +146,71 @@ describe('@agent-fabric/core/ui components (static render)', () => {
     expect(html).toContain('Search');
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('content');
+  });
+
+  it('AppShell renders built-in user pill, settings and sign-out in the sidebar footer', () => {
+    const html = renderToStaticMarkup(
+      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]} header="af-rsch" userLabel="Ada Lovelace" onOpenSettings={() => undefined} onLogout={() => undefined}>
+        <p>content</p>
+      </AppShell>,
+    );
+    expect(html).toContain('Ada Lovelace');
+    expect(html).toContain('>A<');
+    expect(html).toContain('aria-label="Settings"');
+    expect(html).toContain('>Settings<');
+    expect(html).toContain('aria-label="Sign out"');
+    expect(html).toContain('>Sign out<');
+  });
+
+  it('AppShell honours a custom logoutLabel and composes with sidebarFooter', () => {
+    const html = renderToStaticMarkup(
+      <AppShell
+        items={[{ id: 'home', label: 'Home', href: '/' }]}
+        header="af-rsch"
+        userLabel="Ada"
+        logoutLabel="Log out"
+        onLogout={() => undefined}
+        sidebarFooter={<span>v0.1.1</span>}
+      >
+        <p>content</p>
+      </AppShell>,
+    );
+    expect(html).toContain('aria-label="Log out"');
+    expect(html).toContain('>Log out<');
+    expect(html).not.toContain('>Sign out<');
+    expect(html).toContain('v0.1.1');
+  });
+
+  it('AppShell renders compact footer controls when the sidebar is collapsed', () => {
+    const html = renderToStaticMarkup(
+      <AppShell
+        items={[{ id: 'home', label: 'Home', href: '/' }]}
+        header="af-rsch"
+        collapsed
+        userLabel="Ada Lovelace"
+        onOpenSettings={() => undefined}
+        onLogout={() => undefined}
+      >
+        <p>content</p>
+      </AppShell>,
+    );
+    expect(html).toContain('data-collapsed="true"');
+    expect(html).toContain('title="Ada Lovelace"');
+    expect(html).toContain('title="Settings"');
+    expect(html).toContain('title="Sign out"');
+    expect(html).not.toContain('>Ada Lovelace<');
+    expect(html).not.toContain('>Settings<');
+    expect(html).not.toContain('>Sign out<');
+  });
+
+  it('AppShell omits built-in footer controls when no handlers or label are given', () => {
+    const html = renderToStaticMarkup(
+      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]} header="af-rsch">
+        <p>content</p>
+      </AppShell>,
+    );
+    expect(html).not.toContain('aria-label="Settings"');
+    expect(html).not.toContain('aria-label="Sign out"');
   });
 
   it('SettingsDialogue renders the built-in tabs by default', () => {

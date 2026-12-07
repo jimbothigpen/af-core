@@ -77,7 +77,7 @@ export function LoginScreen({
                 value={username}
                 disabled={busy}
                 onChange={(event) => setUsername(event.target.value)}
-                className="w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-2 text-sm dark:border-af-dark-300 dark:bg-af-dark-primary"
+                className="w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-2 text-sm text-af-dark-primary dark:border-af-dark-300 dark:bg-af-dark-primary dark:text-af-light-primary"
               />
             </label>
             <label className="block text-sm">
@@ -88,7 +88,7 @@ export function LoginScreen({
                 value={password}
                 disabled={busy}
                 onChange={(event) => setPassword(event.target.value)}
-                className="w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-2 text-sm dark:border-af-dark-300 dark:bg-af-dark-primary"
+                className="w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-2 text-sm text-af-dark-primary dark:border-af-dark-300 dark:bg-af-dark-primary dark:text-af-light-primary"
               />
             </label>
             <button
@@ -107,8 +107,9 @@ export function LoginScreen({
             onClick={onOidcLogin}
             disabled={busy}
             className={cx(
-              'mt-3 w-full rounded-af border border-af-light-300 px-3 py-2 text-sm',
-              'hover:border-af-accent-500 dark:border-af-dark-300',
+              'mt-3 w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-2 text-sm font-medium text-af-dark-primary',
+              'hover:border-af-accent-500 hover:bg-af-light-secondary disabled:opacity-60',
+              'dark:border-af-dark-300 dark:bg-af-dark-primary dark:text-af-light-primary dark:hover:bg-af-dark-secondary',
             )}
           >
             {oidcLabel}

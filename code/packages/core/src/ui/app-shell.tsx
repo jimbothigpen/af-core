@@ -161,25 +161,130 @@ export interface AppShellProps {
   header?: ReactNode;
   sidebarHeader?: ReactNode;
   sidebarFooter?: ReactNode;
+  /** Signed-in user label rendered as a built-in footer pill. */
+  userLabel?: string;
+  /** Called when the built-in sign-out control is used. */
+  onLogout?(): void;
+  /** Label for the sign-out control. Defaults to `Sign out`. */
+  logoutLabel?: string;
+  /** Called when the built-in settings control is used. */
+  onOpenSettings?(): void;
   /** Top bar content (right of the mobile menu / title). */
   topbar?: ReactNode;
   children: ReactNode;
   className?: string;
 }
 
+interface FooterActionsProps {
+  userLabel?: string;
+  onLogout?(): void;
+  logoutLabel: string;
+  onOpenSettings?(): void;
+  collapsed: boolean;
+}
+
+function userInitial(userLabel: string): string {
+  return userLabel.trim().charAt(0).toUpperCase() || '?';
+}
+
+function FooterActions({
+  userLabel,
+  onLogout,
+  logoutLabel,
+  onOpenSettings,
+  collapsed,
+}: FooterActionsProps): ReactNode {
+  const control =
+    'flex w-full items-center gap-2.5 rounded-af px-2.5 py-2 text-sm text-af-dark-300 hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200';
+  return (
+    <div className="space-y-1">
+      {userLabel ? (
+        <div
+          className={cx('flex items-center gap-2 rounded-af px-2 py-1.5 text-sm', collapsed ? 'justify-center' : '')}
+          title={collapsed ? userLabel : undefined}
+        >
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-af-accent-500/15 text-xs font-medium text-af-accent-600 dark:text-af-accent-500">
+            {userInitial(userLabel)}
+          </span>
+          {!collapsed ? <span className="truncate">{userLabel}</span> : null}
+        </div>
+      ) : null}
+      {onOpenSettings ? (
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="Settings"
+          title={collapsed ? 'Settings' : undefined}
+          className={cx(control, collapsed ? 'justify-center' : '')}
+        >
+          <span aria-hidden="true" className="w-5 shrink-0 text-center">
+            ⚙
+          </span>
+          {!collapsed ? <span className="truncate">Settings</span> : null}
+        </button>
+      ) : null}
+      {onLogout ? (
+        <button
+          type="button"
+          onClick={onLogout}
+          aria-label={logoutLabel}
+          title={collapsed ? logoutLabel : undefined}
+          className={cx(control, collapsed ? 'justify-center' : '')}
+        >
+          <span aria-hidden="true" className="w-5 shrink-0 text-center">
+            ⎋
+          </span>
+          {!collapsed ? <span className="truncate">{logoutLabel}</span> : null}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /** Full application chrome: sidebar (desktop) + bottom nav (mobile) + content. */
 export function AppShell({
   items,
   activeId,
-  collapsed,
+  collapsed = false,
   onToggleSidebar,
   header,
   sidebarHeader,
   sidebarFooter,
+  userLabel,
+  onLogout,
+  logoutLabel = 'Sign out',
+  onOpenSettings,
   topbar,
   children,
   className,
 }: AppShellProps): ReactNode {
+  const hasFooterActions = Boolean(userLabel || onLogout || onOpenSettings);
+  const footer =
+    hasFooterActions || sidebarFooter ? (
+      <div className="space-y-1">
+        {hasFooterActions ? (
+          <FooterActions
+            userLabel={userLabel}
+            onLogout={onLogout}
+            logoutLabel={logoutLabel}
+            onOpenSettings={onOpenSettings}
+            collapsed={collapsed}
+          />
+        ) : null}
+        {sidebarFooter ? (
+          <div
+            className={
+              hasFooterActions
+                ? 'border-t border-af-light-200 pt-2 dark:border-af-dark-200'
+                : undefined
+            }
+          >
+            {sidebarFooter}
+          </div>
+        ) : null}
+      </div>
+    ) : undefined;
+
   return (
     <div className={cx('flex h-screen w-full bg-af-light-primary text-af-dark-primary dark:bg-af-dark-primary dark:text-af-light-primary', className)}>
       <Sidebar
@@ -188,7 +293,7 @@ export function AppShell({
         collapsed={collapsed}
         onToggle={onToggleSidebar}
         header={sidebarHeader}
-        footer={sidebarFooter}
+        footer={footer}
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 items-center justify-between border-b border-af-light-200 px-4 dark:border-af-dark-200">
