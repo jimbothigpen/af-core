@@ -45,7 +45,7 @@ describe('@agent-fabric/core/tailwind CommonJS build', () => {
       accent: cjs.accentColors,
       status: cjs.statusColors,
     });
-    expect((cjs.fontFamily as { sans: string[] }).sans[0]).toBe('Montserrat');
+    expect((cjs.fontFamily as { sans: string[] }).sans[0]).toBe('var(--font-montserrat)');
     expect(cjs.iconPalette).toBeTypeOf('object');
   });
 });

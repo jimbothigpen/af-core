@@ -39,7 +39,7 @@ export type StatusKind = keyof typeof statusColors;
 
 /** Typography stacks. */
 export const fontFamily = {
-  sans: ['Montserrat', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+  sans: ['var(--font-montserrat)', 'Montserrat', 'ui-sans-serif', 'system-ui', 'sans-serif'],
   mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
 } as const;
 

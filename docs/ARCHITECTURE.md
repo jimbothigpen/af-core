@@ -100,7 +100,8 @@
 - **Design Tokens (`@agent-fabric/core/tailwind`):**
   - Light: `light.primary` (`#fcfcf9`), `light.secondary` (`#f3f3ee`), `light.200` (`#e4e4dc`), `light.300` (`#d3d3c8`).
   - Dark: `dark.primary` (`#0a0a0a`), `dark.secondary` (`#111111`), `dark.200` (`#232323`), `dark.300` (`#333333`).
-  - Accent: `sky-500` / `sky-600`; status: `emerald-500`, `amber-500`, `red-500`, `violet-500`; typography: `Montserrat` + `ui-monospace`.
+  - Accent: `sky-500` / `sky-600`; status: `emerald-500`, `amber-500`, `red-500`, `violet-500`; typography: `Montserrat` (loaded via `next/font` as `--font-montserrat`, with a plain `Montserrat` fallback) + `ui-monospace`.
+- Base stylesheet (`@agent-fabric/core/styles.css`): theme-aware `--af-*` surface/text tokens (`[data-theme]` / `.dark` / `prefers-color-scheme`), smooth scrolling, and thin token-matched scrollbars. Import it once from the app's `globals.css` before the Tailwind layers.
 - **Shared Components:**
   - `ThemeProvider`, `ThemeToggleButton`, `AppShell` + collapsible `Sidebar` (`240px` / `72px`, mobile bottom nav, user badge, settings trigger), `LoginScreen`, `ConfirmDialog`, `StatusPill`, and `SettingsDialogue` modal (built-in `Appearance`, `API Keys`, `Audit Log`, role-scoped `Models & Providers`, and `Config Assistant` tabs + pluggable service tabs).
   - **`Config Assistant` tab (`@agent-fabric/core/agent` + `ConfigManager`):** Natural-language settings chat that reads the service's redacted config + schema, proposes exact setting diffs for human confirmation (`ConfirmDialog` before applying to `ConfigManager`), and—when a request requires code changes beyond configuration—offers to submit a structured feature request to `af-ldgr` / `af-agnt` (Per-Service Maintainer Agent -> Forgejo PR, never self-mutating prod).

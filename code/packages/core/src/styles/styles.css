@@ -1,0 +1,93 @@
+/*
+ * `@agent-fabric/core/styles.css` — base surface, typography, and scrollbar
+ * polish shared by every Agent Fabric service.
+ *
+ * Token-matched to `src/tailwind/tokens.ts` (`#fcfcf9` light, `#0a0a0a` dark).
+ * Themes switch through `[data-theme="…"]` (written by `ThemeProvider`) or the
+ * `.dark`/`.light` class, and fall back to `prefers-color-scheme`.
+ */
+
+:root {
+  color-scheme: light;
+  --af-surface: #fcfcf9;
+  --af-surface-secondary: #f3f3ee;
+  --af-text: #0a0a0a;
+  --af-border: #e4e4dc;
+  --af-border-strong: #d3d3c8;
+  --af-scrollbar-thumb: #e4e4dc;
+  --af-scrollbar-thumb-hover: #d3d3c8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --af-surface: #0a0a0a;
+    --af-surface-secondary: #111111;
+    --af-text: #fcfcf9;
+    --af-border: #232323;
+    --af-border-strong: #333333;
+    --af-scrollbar-thumb: #232323;
+    --af-scrollbar-thumb-hover: #333333;
+  }
+}
+
+html.light,
+html[data-theme='light'] {
+  color-scheme: light;
+  --af-surface: #fcfcf9;
+  --af-surface-secondary: #f3f3ee;
+  --af-text: #0a0a0a;
+  --af-border: #e4e4dc;
+  --af-border-strong: #d3d3c8;
+  --af-scrollbar-thumb: #e4e4dc;
+  --af-scrollbar-thumb-hover: #d3d3c8;
+}
+
+html.dark,
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --af-surface: #0a0a0a;
+  --af-surface-secondary: #111111;
+  --af-text: #fcfcf9;
+  --af-border: #232323;
+  --af-border-strong: #333333;
+  --af-scrollbar-thumb: #232323;
+  --af-scrollbar-thumb-hover: #333333;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--af-surface);
+}
+
+body {
+  background-color: var(--af-surface);
+  color: var(--af-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--af-scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--af-scrollbar-thumb);
+  border-radius: 3px;
+  transition: background 0.2s ease;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--af-scrollbar-thumb-hover);
+}

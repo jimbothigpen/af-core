@@ -1,7 +1,14 @@
 import type { Metadata, Viewport } from 'next';
+import { Montserrat } from 'next/font/google';
 import { AppShell, ThemeProvider } from '@agent-fabric/core/ui';
 import { config } from '@/lib/server';
 import './globals.css';
+
+const montserrat = Montserrat({
+  subsets: ['latin'],
+  variable: '--font-montserrat',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
   title: config.service,
@@ -18,8 +25,8 @@ const NAV = [
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body>
+    <html lang="en" className={montserrat.variable} suppressHydrationWarning>
+      <body className="font-sans">
         <ThemeProvider>
           <AppShell items={NAV} activeId="home" header={config.service}>
             {children}

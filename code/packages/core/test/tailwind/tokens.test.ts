@@ -50,8 +50,9 @@ describe('@agent-fabric/core/tailwind tokens', () => {
     expect(afColors.status).toBe(statusColors);
   });
 
-  it('uses Montserrat + monospace typography', () => {
-    expect(fontFamily.sans[0]).toBe('Montserrat');
+  it('uses the next/font Montserrat variable + monospace typography', () => {
+    expect(fontFamily.sans[0]).toBe('var(--font-montserrat)');
+    expect(fontFamily.sans[1]).toBe('Montserrat');
     expect(fontFamily.mono[0]).toBe('ui-monospace');
   });
 
@@ -68,7 +69,7 @@ describe('@agent-fabric/core/tailwind tokens', () => {
     expect(afPreset.theme.extend).toBe(afTheme);
     expect(afTheme.colors['af-light']).toBe(lightColors);
     expect(afTheme.colors['af-accent']).toBe(accentColors);
-    expect(afTheme.fontFamily.sans?.[0]).toBe('Montserrat');
+    expect(afTheme.fontFamily.sans?.[0]).toBe('var(--font-montserrat)');
     expect(afTheme.borderRadius.af).toBe('0.75rem');
   });
 });

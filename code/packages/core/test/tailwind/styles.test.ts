@@ -1,0 +1,53 @@
+import { describe, expect, it, beforeAll } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
+const distStyles = join(packageRoot, 'dist/styles.css');
+const sourceStyles = join(packageRoot, 'src/styles/styles.css');
+const packageJson = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as {
+  exports: Record<string, unknown>;
+};
+
+// The stylesheet is copied during `npm run build`; emit it on demand when
+// `dist/` is absent (e.g. tests before a full build).
+beforeAll(() => {
+  if (existsSync(distStyles)) return;
+  execFileSync(process.execPath, [join(packageRoot, 'scripts/copy-styles.mjs')], { stdio: 'ignore' });
+}, 30_000);
+
+describe('@agent-fabric/core/styles.css', () => {
+  it('exports ./styles.css from the package manifest', () => {
+    expect(packageJson.exports['./styles.css']).toBe('./dist/styles.css');
+  });
+
+  it('ships dist/styles.css matching the source stylesheet', () => {
+    expect(existsSync(distStyles)).toBe(true);
+    expect(readFileSync(distStyles, 'utf8')).toBe(readFileSync(sourceStyles, 'utf8'));
+  });
+
+  it('defines thin token-matched scrollbars for light and dark themes', () => {
+    const css = readFileSync(distStyles, 'utf8');
+    expect(css).toContain('scrollbar-width: thin');
+    expect(css).toContain('*::-webkit-scrollbar');
+    expect(css).toContain('width: 6px');
+    expect(css).toContain("html[data-theme='dark']");
+    expect(css).toContain('html.dark');
+    expect(css).toContain('prefers-color-scheme: dark');
+    expect(css).toContain('--af-scrollbar-thumb: #e4e4dc');
+    expect(css).toContain('--af-scrollbar-thumb: #232323');
+  });
+
+  it('sets smooth scrolling and the #fcfcf9 / #0a0a0a body surfaces', () => {
+    const css = readFileSync(distStyles, 'utf8');
+    expect(css).toContain('scroll-behavior: smooth');
+    expect(css).toContain('--af-surface: #fcfcf9');
+    expect(css).toContain('--af-surface: #0a0a0a');
+    expect(css).toContain('--af-text: #0a0a0a');
+    expect(css).toContain('--af-text: #fcfcf9');
+    expect(css).toContain('background-color: var(--af-surface)');
+    expect(css).toContain('color: var(--af-text)');
+  });
+});
