@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { isValidElement } from 'react';
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import { act, isValidElement } from 'react';
+import type { ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   AppShell,
@@ -12,6 +15,29 @@ import {
   defaultSettingsTabs,
   useTheme,
 } from '../../src/ui/index.js';
+
+const mounted: { root: Root; container: HTMLDivElement }[] = [];
+
+function mount(node: ReactNode): HTMLDivElement {
+const container = document.createElement('div');
+document.body.appendChild(container);
+const root = createRoot(container);
+act(() => root.render(node));
+mounted.push({ root, container });
+return container;
+}
+
+afterEach(() => {
+for (const { root, container } of mounted.splice(0)) {
+act(() => root.unmount());
+container.remove();
+}
+});
+
+function click(element: Element | null): void {
+if (!(element instanceof HTMLElement)) throw new Error('element not found');
+act(() => element.click());
+}
 
 describe('@agent-fabric/core/ui components (static render)', () => {
   it('ThemeProvider provides theme context', () => {
@@ -84,51 +110,87 @@ describe('@agent-fabric/core/ui components (static render)', () => {
     expect(html).toContain('This cannot be undone.');
   });
 
-  it('LoginScreen renders a local form and an optional SSO button', () => {
-    const html = renderToStaticMarkup(
-      <LoginScreen service="af-rsch" onLocalLogin={() => undefined} oidcEnabled onOidcLogin={() => undefined} error="Bad login" />,
-    );
-    expect(html).toContain('af-rsch');
-    expect(html).toContain('Sign in to continue.');
-    expect(html).toContain('Bad login');
-    expect(html).toContain('Sign in with SSO');
-    expect(html).toContain('type="password"');
-  });
+  it('LoginScreen renders the local form and SSO button when OIDC is disabled', () => {
+const html = renderToStaticMarkup(
+<LoginScreen service="af-rsch" onLocalLogin={() => undefined} />,
+);
+expect(html).toContain('af-rsch');
+expect(html).toContain('Sign in to continue.');
+expect(html).toContain('type="password"');
+expect(html).not.toContain('Sign in with SSO');
+expect(html).not.toContain('Local admin sign in');
+});
 
-  it('LoginScreen hides the local form when no handler is provided', () => {
-    const html = renderToStaticMarkup(
-      <LoginScreen service="af-wiki" oidcEnabled onOidcLogin={() => undefined} />,
-    );
-    expect(html).not.toContain('type="password"');
-    expect(html).toContain('Sign in with SSO');
-  });
+it('LoginScreen hides the local form when no local handler is provided', () => {
+const html = renderToStaticMarkup(
+<LoginScreen service="af-wiki" oidcEnabled onOidcLogin={() => undefined} />,
+);
+expect(html).not.toContain('type="password"');
+expect(html).not.toContain('Local admin sign in');
+expect(html).toContain('Sign in with SSO');
+});
 
-  it('LoginScreen applies explicit contrast classes to inputs and the SSO button', () => {
-    const html = renderToStaticMarkup(
-      <LoginScreen service="af-rsch" onLocalLogin={() => undefined} oidcEnabled onOidcLogin={() => undefined} />,
-    );
-    const inputs = html.match(/<input[^>]*>/g) ?? [];
-    expect(inputs).toHaveLength(2);
-    for (const input of inputs) {
-      expect(input).toContain('text-af-dark-primary');
-      expect(input).toContain('dark:text-af-light-primary');
-    }
-    const sso = html.match(/<button[^>]*>Sign in with SSO<\/button>/)?.[0] ?? '';
-    for (const className of [
-      'bg-af-light-primary',
-      'text-af-dark-primary',
-      'font-medium',
-      'dark:bg-af-dark-primary',
-      'dark:text-af-light-primary',
-      'hover:bg-af-light-secondary',
-      'dark:hover:bg-af-dark-secondary',
-      'disabled:opacity-60',
-    ]) {
-      expect(sso).toContain(className);
-    }
-  });
+it('LoginScreen shows the SSO button first with the local form collapsed by default', () => {
+const html = renderToStaticMarkup(
+<LoginScreen service="af-rsch" onLocalLogin={() => undefined} oidcEnabled onOidcLogin={() => undefined} />,
+);
+const ssoIndex = html.indexOf('Sign in with SSO');
+const disclosureIndex = html.indexOf('Local admin sign in');
+expect(ssoIndex).toBeGreaterThan(-1);
+expect(disclosureIndex).toBeGreaterThan(ssoIndex);
+expect(html).toContain('aria-expanded="false"');
+expect(html).not.toContain('type="password"');
+});
 
-  it('AppShell renders sidebar nav and a mobile bottom nav', () => {
+it('LoginScreen auto-expands the local form when an error is present', () => {
+const html = renderToStaticMarkup(
+<LoginScreen service="af-rsch" onLocalLogin={() => undefined} oidcEnabled onOidcLogin={() => undefined} error="Bad login" />,
+);
+expect(html).toContain('Bad login');
+expect(html).toContain('aria-expanded="true"');
+expect(html).toContain('type="password"');
+});
+
+it('LoginScreen expands the local form when Local admin sign in is clicked', () => {
+const container = mount(
+<LoginScreen service="af-rsch" onLocalLogin={() => undefined} oidcEnabled onOidcLogin={() => undefined} />,
+);
+const disclosure = Array.from(container.querySelectorAll('button')).find(
+(button) => button.textContent === 'Local admin sign in',
+);
+expect(disclosure?.getAttribute('aria-expanded')).toBe('false');
+expect(container.querySelector('input[type="password"]')).toBeNull();
+
+click(disclosure ?? null);
+
+expect(disclosure?.getAttribute('aria-expanded')).toBe('true');
+expect(container.querySelector('input[type="password"]')).not.toBeNull();
+expect(container.querySelector('input[autocomplete="username"]')).not.toBeNull();
+});
+
+it('LoginScreen applies explicit contrast classes to inputs and the SSO button', () => {
+const html = renderToStaticMarkup(
+<LoginScreen service="af-rsch" onLocalLogin={() => undefined} oidcEnabled onOidcLogin={() => undefined} error="Bad login" />,
+);
+const inputs = html.match(/<input[^>]*>/g) ?? [];
+expect(inputs).toHaveLength(2);
+for (const input of inputs) {
+expect(input).toContain('text-af-dark-primary');
+expect(input).toContain('dark:text-af-light-primary');
+}
+const sso = html.match(/<button[^>]*>Sign in with SSO<\/button>/)?.[0] ?? '';
+for (const className of [
+'bg-af-accent-500',
+'text-white',
+'font-medium',
+'hover:bg-af-accent-600',
+'disabled:opacity-60',
+]) {
+expect(sso).toContain(className);
+}
+});
+
+it('AppShell renders sidebar nav and a mobile bottom nav', () => {
     const html = renderToStaticMarkup(
       <AppShell
         items={[
