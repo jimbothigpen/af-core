@@ -155,7 +155,7 @@ export class GenerativeWidgetRegistry {
     const renderer = this.renderers.get(widget.kind);
     if (!renderer) {
       return (
-        <div className="rounded-af border border-dashed border-af-light-300 p-3 text-xs opacity-70 dark:border-af-dark-300">
+        <div className="rounded-af border border-dashed border-af-light-300 p-3 text-xs text-af-dark-300 dark:border-af-dark-300 dark:text-af-light-300">
           Unsupported widget: {widget.kind}
         </div>
       );
@@ -166,10 +166,10 @@ export class GenerativeWidgetRegistry {
 
 function CardView({ widget, context }: { widget: CardWidget; context: GenerativeWidgetContext }): ReactNode {
   return (
-    <article className="rounded-af border border-af-light-200 p-3 dark:border-af-dark-200">
+    <article className="rounded-af border border-af-light-200 p-3 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary">
       <h3 className="text-sm font-semibold">{widget.title}</h3>
-      {widget.body ? <p className="mt-1 whitespace-pre-wrap text-sm opacity-80">{widget.body}</p> : null}
-      {widget.footer ? <p className="mt-2 text-xs opacity-60">{widget.footer}</p> : null}
+      {widget.body ? <p className="mt-1 whitespace-pre-wrap text-sm text-af-dark-300 dark:text-af-light-300">{widget.body}</p> : null}
+      {widget.footer ? <p className="mt-2 text-xs text-af-dark-300 dark:text-af-light-300">{widget.footer}</p> : null}
       {widget.actions && widget.actions.length > 0 ? (
         <div className="mt-3 flex flex-wrap gap-2">
           {widget.actions.map((action) => (
@@ -177,7 +177,7 @@ function CardView({ widget, context }: { widget: CardWidget; context: Generative
               key={action.id}
               type="button"
               onClick={() => context.onAction?.({ widgetId: widget.id, kind: 'card', value: action.id })}
-              className="rounded-af border border-af-light-300 px-2.5 py-1 text-xs dark:border-af-dark-300"
+              className="rounded-af border border-af-light-300 px-2.5 py-1 text-xs text-af-dark-primary dark:border-af-dark-300 dark:text-af-light-primary"
             >
               {action.label}
             </button>
@@ -190,7 +190,7 @@ function CardView({ widget, context }: { widget: CardWidget; context: Generative
 
 function TableView({ widget }: { widget: TableWidget }): ReactNode {
   return (
-    <div className="overflow-x-auto rounded-af border border-af-light-200 dark:border-af-dark-200">
+    <div className="overflow-x-auto rounded-af border border-af-light-200 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary">
       {widget.title ? <p className="border-b border-af-light-200 px-3 py-2 text-sm font-semibold dark:border-af-dark-200">{widget.title}</p> : null}
       <table className="w-full text-left text-sm">
         <thead>
@@ -221,12 +221,12 @@ function TableView({ widget }: { widget: TableWidget }): ReactNode {
 function ChartView({ widget }: { widget: ChartWidget }): ReactNode {
   const max = Math.max(1, ...widget.data.map((datum) => Math.abs(datum.value)));
   return (
-    <figure className="rounded-af border border-af-light-200 p-3 dark:border-af-dark-200" role="img" aria-label={widget.title ?? 'Chart'}>
+    <figure className="rounded-af border border-af-light-200 p-3 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary" role="img" aria-label={widget.title ?? 'Chart'}>
       {widget.title ? <figcaption className="mb-2 text-sm font-semibold">{widget.title}</figcaption> : null}
       <ul className="space-y-1">
         {widget.data.map((datum) => (
           <li key={datum.label} className="flex items-center gap-2 text-xs">
-            <span className="w-24 truncate opacity-70">{datum.label}</span>
+            <span className="w-24 truncate text-af-dark-300 dark:text-af-light-300">{datum.label}</span>
             <span className="h-2 flex-1 overflow-hidden rounded-af bg-af-light-200 dark:bg-af-dark-300">
               <span
                 className="block h-full bg-af-accent-500"
@@ -248,11 +248,11 @@ function FormView({ widget, context }: { widget: FormWidget; context: Generative
     context.onAction?.({ widgetId: widget.id, kind: 'form', value: values });
   };
   return (
-    <form onSubmit={submit} className="space-y-2 rounded-af border border-af-light-200 p-3 dark:border-af-dark-200">
+    <form onSubmit={submit} className="space-y-2 rounded-af border border-af-light-200 p-3 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary">
       {widget.title ? <p className="text-sm font-semibold">{widget.title}</p> : null}
       {widget.fields.map((field) => (
         <label key={field.name} className="block text-xs">
-          <span className="mb-1 block opacity-70">{field.label}</span>
+          <span className="mb-1 block text-af-dark-300 dark:text-af-light-300">{field.label}</span>
           {field.type === 'textarea' ? (
             <textarea
               name={field.name}
@@ -260,7 +260,7 @@ function FormView({ widget, context }: { widget: FormWidget; context: Generative
               placeholder={field.placeholder}
               value={values[field.name] ?? ''}
               onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
-              className="w-full rounded-af border border-af-light-200 bg-transparent px-2 py-1.5 dark:border-af-dark-200"
+              className="w-full rounded-af border border-af-light-200 bg-transparent px-2 py-1.5 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary"
             />
           ) : (
             <input
@@ -270,7 +270,7 @@ function FormView({ widget, context }: { widget: FormWidget; context: Generative
               placeholder={field.placeholder}
               value={values[field.name] ?? ''}
               onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
-              className="w-full rounded-af border border-af-light-200 bg-transparent px-2 py-1.5 dark:border-af-dark-200"
+              className="w-full rounded-af border border-af-light-200 bg-transparent px-2 py-1.5 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary"
             />
           )}
         </label>
@@ -285,9 +285,9 @@ function FormView({ widget, context }: { widget: FormWidget; context: Generative
 function ConfirmView({ widget, context }: { widget: ConfirmWidget; context: GenerativeWidgetContext }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
-    <div className="rounded-af border border-af-light-200 p-3 dark:border-af-dark-200">
+    <div className="rounded-af border border-af-light-200 p-3 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary">
       <p className="text-sm font-semibold">{widget.title}</p>
-      {widget.message ? <p className="mt-1 text-xs opacity-80">{widget.message}</p> : null}
+      {widget.message ? <p className="mt-1 text-xs text-af-dark-300 dark:text-af-light-300">{widget.message}</p> : null}
       <button
         type="button"
         onClick={() => setOpen(true)}

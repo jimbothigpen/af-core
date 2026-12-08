@@ -34,7 +34,7 @@ export function SplitWorkspace({
 }: SplitWorkspaceProps): ReactNode {
   return (
     <div
-      className={cx('flex h-full min-h-0 flex-col gap-3 lg:flex-row', className)}
+      className={cx('flex h-full min-h-0 flex-col gap-3 text-af-dark-primary dark:text-af-light-primary lg:flex-row', className)}
       data-component="split-workspace"
     >
       <section
@@ -46,7 +46,7 @@ export function SplitWorkspace({
       </section>
       <section
         aria-label={canvasLabel}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-af border border-af-light-200 p-3 dark:border-af-dark-200"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-af border border-af-light-200 p-3 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary"
       >
         {canvas}
       </section>

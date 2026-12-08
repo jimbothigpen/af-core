@@ -211,14 +211,14 @@ export function AssistantChat({
 
   return (
     <section
-      className={cx('flex h-full min-h-0 flex-col rounded-af border border-af-light-200 dark:border-af-dark-200', className)}
+      className={cx('flex h-full min-h-0 flex-col rounded-af border border-af-light-200 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary', className)}
       data-component="assistant-chat"
     >
       <header className="flex items-center justify-between border-b border-af-light-200 px-3 py-2 dark:border-af-dark-200">
-        <h2 className="text-sm font-semibold">{title}</h2>
+        <h2 className="text-sm font-semibold text-af-dark-primary dark:text-af-light-primary">{title}</h2>
         <div className="flex items-center gap-2">
           {chat.status ? (
-            <span data-status={chat.status} className="text-xs opacity-70">
+            <span data-status={chat.status} className="text-xs text-af-dark-300 dark:text-af-light-300">
               {chat.status}
             </span>
           ) : null}
@@ -261,13 +261,13 @@ export function AssistantChat({
           onChange={(event) => setInput(event.target.value)}
           rows={2}
           placeholder={placeholder}
-          className="min-h-[42px] flex-1 resize-none rounded-af border border-af-light-200 bg-transparent px-3 py-2 text-sm dark:border-af-dark-200"
+          className="min-h-[42px] flex-1 resize-none rounded-af border border-af-light-200 bg-transparent px-3 py-2 text-sm text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary"
         />
         {busy ? (
           <button
             type="button"
             onClick={stop}
-            className="rounded-af border border-af-light-300 px-3 py-2 text-sm dark:border-af-dark-300"
+            className="rounded-af border border-af-light-300 px-3 py-2 text-sm text-af-dark-primary dark:border-af-dark-300 dark:text-af-light-primary"
           >
             Stop
           </button>

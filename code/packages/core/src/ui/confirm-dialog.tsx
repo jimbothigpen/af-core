@@ -59,8 +59,8 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-label={title}
         className={cx(
-          'w-full max-w-md rounded-af border border-af-light-200 bg-af-light-primary p-5 shadow-xl',
-          'dark:border-af-dark-200 dark:bg-af-dark-secondary',
+          'w-full max-w-md rounded-af border border-af-light-200 bg-af-light-primary p-5 text-af-dark-primary shadow-xl',
+          'dark:border-af-dark-200 dark:bg-af-dark-secondary dark:text-af-light-primary',
         )}
         onClick={(event) => event.stopPropagation()}
       >
@@ -73,8 +73,8 @@ export function ConfirmDialog({
             type="button"
             onClick={onCancel}
             className={cx(
-              'rounded-af border border-af-light-300 px-3 py-1.5 text-sm',
-              'hover:border-af-dark-300 dark:border-af-dark-300',
+              'rounded-af border border-af-light-300 px-3 py-1.5 text-sm text-af-dark-primary',
+              'hover:border-af-dark-300 dark:border-af-dark-300 dark:text-af-light-primary',
             )}
           >
             {cancelLabel}

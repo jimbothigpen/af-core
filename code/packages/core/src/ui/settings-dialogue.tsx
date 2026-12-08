@@ -47,9 +47,21 @@ export function defaultSettingsTabs(): SettingsTab[] {
         </div>
       ),
     },
-    { id: 'apiKeys', label: 'API Keys', content: <p className="text-sm opacity-70">Manage service API keys.</p> },
-    { id: 'auditLog', label: 'Audit Log', content: <p className="text-sm opacity-70">Recent audit events.</p> },
-    { id: 'models', label: 'Models & Providers', content: <p className="text-sm opacity-70">Role-scoped model configuration.</p> },
+    {
+      id: 'apiKeys',
+      label: 'API Keys',
+      content: <p className="text-sm text-af-dark-300 dark:text-af-light-300">Manage service API keys.</p>,
+    },
+    {
+      id: 'auditLog',
+      label: 'Audit Log',
+      content: <p className="text-sm text-af-dark-300 dark:text-af-light-300">Recent audit events.</p>,
+    },
+    {
+      id: 'models',
+      label: 'Models & Providers',
+      content: <p className="text-sm text-af-dark-300 dark:text-af-light-300">Role-scoped model configuration.</p>,
+    },
     {
       id: 'configAssistant',
       label: 'Config Assistant',
@@ -104,8 +116,8 @@ export function SettingsDialogue({
         aria-modal="true"
         aria-label={title}
         className={cx(
-          'flex h-[80vh] w-full max-w-3xl overflow-hidden rounded-af border border-af-light-200 bg-af-light-primary shadow-xl',
-          'dark:border-af-dark-200 dark:bg-af-dark-secondary',
+          'flex h-[80vh] w-full max-w-3xl overflow-hidden rounded-af border border-af-light-200 bg-af-light-primary text-af-dark-primary shadow-xl',
+          'dark:border-af-dark-200 dark:bg-af-dark-secondary dark:text-af-light-primary',
           className,
         )}
         onClick={(event) => event.stopPropagation()}
@@ -130,7 +142,7 @@ export function SettingsDialogue({
         </nav>
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center justify-between border-b border-af-light-200 px-4 py-3 dark:border-af-dark-200">
-            <h2 className="text-sm font-semibold">{title}</h2>
+            <h2 className="text-sm font-semibold text-af-dark-primary dark:text-af-light-primary">{title}</h2>
             <button
               type="button"
               onClick={onClose}

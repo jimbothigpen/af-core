@@ -1,4 +1,5 @@
 export {
+  DEFAULT_USERINFO_TIMEOUT_MS,
   OidcError,
   SUPPORTED_ALGORITHMS,
   WELL_KNOWN_PATH,
@@ -8,6 +9,7 @@ export {
   extractGroups,
   identityFromClaims,
   mapRoles,
+  mergeUserInfoClaims,
   parseRoleMapping,
   resolveOidcConfig,
   verifyIdToken,
@@ -16,6 +18,8 @@ export {
 export type {
   AuthorizationRequest,
   AuthorizationRequestResult,
+  ExchangeAndVerifyInput,
+  ExchangeAndVerifyResult,
   IdTokenClaims,
   IdentityOptions,
   Jwk,
@@ -27,6 +31,7 @@ export type {
   OidcSigningAlgorithm,
   PkcePair,
   TokenResponse,
+  UserInfoClaims,
   VerifiedIdentity,
   VerifyJwtOptions,
 } from './oidc.js';

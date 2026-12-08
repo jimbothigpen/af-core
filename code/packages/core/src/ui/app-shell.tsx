@@ -51,8 +51,8 @@ export function Sidebar({
     <aside
       data-collapsed={collapsed}
       className={cx(
-        'hidden h-full shrink-0 flex-col border-r border-af-light-200 bg-af-light-secondary transition-[width] duration-200 md:flex',
-        'dark:border-af-dark-200 dark:bg-af-dark-secondary',
+        'hidden h-full shrink-0 flex-col border-r border-af-light-200 bg-af-light-secondary text-af-dark-primary transition-[width] duration-200 md:flex',
+        'dark:border-af-dark-200 dark:bg-af-dark-secondary dark:text-af-light-primary',
         collapsed ? SIDEBAR_COLLAPSED : SIDEBAR_EXPANDED,
         className,
       )}
@@ -126,8 +126,8 @@ export function MobileNav({ items, activeId, className }: MobileNavProps): React
   return (
     <nav
       className={cx(
-        'fixed inset-x-0 bottom-0 z-40 flex border-t border-af-light-200 bg-af-light-primary md:hidden',
-        'dark:border-af-dark-200 dark:bg-af-dark-primary',
+        'fixed inset-x-0 bottom-0 z-40 flex border-t border-af-light-200 bg-af-light-primary text-af-dark-primary md:hidden',
+        'dark:border-af-dark-200 dark:bg-af-dark-primary dark:text-af-light-primary',
         className,
       )}
     >
@@ -296,7 +296,7 @@ export function AppShell({
         footer={footer}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between border-b border-af-light-200 px-4 dark:border-af-dark-200">
+        <header className="flex h-14 items-center justify-between border-b border-af-light-200 px-4 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary">
           <div className="truncate text-sm font-semibold">{header}</div>
           <div className="flex items-center gap-2">{topbar}</div>
         </header>

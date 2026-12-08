@@ -296,9 +296,9 @@ export function ConfigAssistantPanel({
   const entries = config.toPublicEntries();
 
   return (
-    <div className={cx('flex h-full min-h-0 flex-col gap-3', className)} data-panel="config-assistant">
+    <div className={cx('flex h-full min-h-0 flex-col gap-3 text-af-dark-primary dark:text-af-light-primary', className)} data-panel="config-assistant">
       <header className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold">{title}</h3>
+        <h3 className="text-sm font-semibold text-af-dark-primary dark:text-af-light-primary">{title}</h3>
         {config.isLocked ? (
           <span className="rounded-af bg-af-status-warning/15 px-2 py-0.5 text-xs text-af-status-warning">
             Locked
@@ -323,7 +323,7 @@ export function ConfigAssistantPanel({
             {turn.text}
           </p>
         ))}
-        {busy ? <p className="text-xs opacity-60">Thinking…</p> : null}
+        {busy ? <p className="text-xs text-af-dark-300 dark:text-af-light-300">Thinking…</p> : null}
       </div>
 
       {entries.length > 0 ? (
@@ -332,7 +332,7 @@ export function ConfigAssistantPanel({
           <dl className="mt-2 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1">
             {entries.map((entry) => (
               <div key={entry.key} className="contents">
-                <dt className="font-mono opacity-70">{entry.key}</dt>
+                <dt className="font-mono text-af-dark-300 dark:text-af-light-300">{entry.key}</dt>
                 <dd className="truncate">{entry.value}</dd>
               </div>
             ))}
@@ -350,7 +350,7 @@ export function ConfigAssistantPanel({
           onChange={(event) => setInput(event.target.value)}
           rows={2}
           placeholder="e.g. Increase the search result limit to 25"
-          className="min-h-[42px] flex-1 resize-none rounded-af border border-af-light-200 bg-transparent px-3 py-2 text-sm dark:border-af-dark-200"
+          className="min-h-[42px] flex-1 resize-none rounded-af border border-af-light-200 bg-transparent px-3 py-2 text-sm text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary"
         />
         <button
           type="submit"
@@ -390,7 +390,7 @@ export function ConfigAssistantPanel({
           <div className="space-y-1">
             <p className="font-medium">{escalation.title}</p>
             <p>{escalation.summary}</p>
-            {service ? <p className="text-xs opacity-70">Service: {service}</p> : null}
+            {service ? <p className="text-xs text-af-dark-300 dark:text-af-light-300">Service: {service}</p> : null}
           </div>
         ) : null}
       </ConfirmDialog>

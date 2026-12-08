@@ -21,6 +21,7 @@ const discovery = {
   authorization_endpoint: `${ISSUER}/authorize`,
   token_endpoint: `${ISSUER}/token`,
   jwks_uri: `${ISSUER}/jwks`,
+  userinfo_endpoint: `${ISSUER}/userinfo`,
   end_session_endpoint: `${ISSUER}/logout`,
 };
 
@@ -369,5 +370,165 @@ describe('createOidcClient', () => {
     expect(() =>
       createOidcClient({ issuer: 'http://localhost:9000', clientId: CLIENT_ID, redirectUri: 'http://localhost:3000/cb' }),
     ).not.toThrow();
+  });
+});
+
+describe('OIDC UserInfo enrichment', () => {
+  const key = generateTestKey('RS256');
+  const jwks = { keys: [key.publicJwk] };
+  const redirectUri = 'https://app.example.test/api/auth/callback';
+
+  it('fetches UserInfo with a Bearer token and merges missing identity fields', async () => {
+    const idToken = signJwt(futureClaims({ nonce: 'n-1' }), key);
+    let authorization: string | undefined;
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      roleMapping: { admins: 'admin' },
+      allowedGroups: ['admins'],
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/token')) return json({ access_token: 'at', id_token: idToken, token_type: 'Bearer' });
+        if (url.endsWith('/jwks')) return json(jwks);
+        if (url.endsWith('/userinfo')) {
+          authorization = new Headers(init?.headers).get('authorization') ?? undefined;
+          return json({
+            sub: 'user-1',
+            groups: ['admins'],
+            name: 'Ada',
+            email: 'ada@example.test',
+            preferred_username: 'ada',
+          });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    const result = await c.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-1' });
+
+    expect(authorization).toBe('Bearer at');
+    expect(result.subject).toBe('user-1');
+    expect(result.groups).toEqual(['admins']);
+    expect(result.roles).toEqual(['admin']);
+    expect(result.name).toBe('Ada');
+    expect(result.email).toBe('ada@example.test');
+    expect(result.preferredUsername).toBe('ada');
+    expect(result.tokens.access_token).toBe('at');
+  });
+
+  it('unions ID-token and UserInfo groups before re-evaluating roles and allowed groups', async () => {
+    const idToken = signJwt(futureClaims({ nonce: 'n-2', groups: ['staff'] }), key);
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      roleMapping: { admins: 'admin', staff: 'editor' },
+      allowedGroups: ['admins'],
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/token')) return json({ access_token: 'at', id_token: idToken });
+        if (url.endsWith('/jwks')) return json(jwks);
+        if (url.endsWith('/userinfo')) return json({ sub: 'user-1', groups: ['admins'] });
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    const result = await c.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-2' });
+
+    expect(result.groups).toEqual(['staff', 'admins']);
+    expect(result.roles).toEqual(['editor', 'admin']);
+  });
+
+  it('fails soft when the UserInfo endpoint errors after the ID token is verified', async () => {
+    const idToken = signJwt(
+      futureClaims({ nonce: 'n-3', groups: ['admins'], name: 'Ada', email: 'ada@example.test' }),
+      key,
+    );
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/token')) return json({ access_token: 'at', id_token: idToken });
+        if (url.endsWith('/jwks')) return json(jwks);
+        if (url.endsWith('/userinfo')) return json({ error: 'service_unavailable' }, 503);
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    const result = await c.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-3' });
+
+    expect(result.groups).toEqual(['admins']);
+    expect(result.name).toBe('Ada');
+    expect(result.email).toBe('ada@example.test');
+    expect(result.tokens.access_token).toBe('at');
+  });
+
+  it('fails soft when the UserInfo request times out', async () => {
+    const idToken = signJwt(futureClaims({ nonce: 'n-4', groups: ['admins'] }), key);
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/token')) return json({ access_token: 'at', id_token: idToken });
+        if (url.endsWith('/jwks')) return json(jwks);
+        if (url.endsWith('/userinfo')) throw new DOMException('The operation timed out.', 'TimeoutError');
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    const result = await c.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-4' });
+
+    expect(result.groups).toEqual(['admins']);
+  });
+
+  it('fails soft and skips the request when userinfo_endpoint is absent', async () => {
+    const { userinfo_endpoint: _omit, ...withoutUserInfo } = discovery;
+    const idToken = signJwt(futureClaims({ nonce: 'n-5', groups: ['admins'] }), key);
+    let userInfoCalls = 0;
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(withoutUserInfo);
+        if (url.endsWith('/token')) return json({ access_token: 'at', id_token: idToken });
+        if (url.endsWith('/jwks')) return json(jwks);
+        if (url.endsWith('/userinfo')) {
+          userInfoCalls += 1;
+          return json({ groups: ['admins'] });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    const result = await c.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-5' });
+
+    expect(result.groups).toEqual(['admins']);
+    expect(userInfoCalls).toBe(0);
+    expect(await c.fetchUserInfo('at')).toBeNull();
+  });
+
+  it('rejects from fetchUserInfo when the endpoint responds with an error', async () => {
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      fetch: mockFetch({
+        [`${ISSUER}/.well-known/openid-configuration`]: () => json(discovery),
+        [`${ISSUER}/userinfo`]: () => json({ error: 'invalid_token' }, 401),
+      }),
+    });
+
+    await expect(c.fetchUserInfo('at')).rejects.toThrow(/401/);
   });
 });

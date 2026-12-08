@@ -14,6 +14,7 @@ import { base64UrlDecode, base64UrlEncode, isPlainObject } from './util.js';
 
 export const WELL_KNOWN_PATH = '/.well-known/openid-configuration';
 export const DISCOVERY_CACHE_MS = 5 * 60_000;
+export const DEFAULT_USERINFO_TIMEOUT_MS = 5_000;
 
 export type OidcSigningAlgorithm = 'RS256' | 'RS384' | 'RS512' | 'ES256' | 'ES384' | 'ES512';
 
@@ -66,6 +67,8 @@ export interface OidcClientOptions extends Partial<OidcConfig> {
   now?: () => Date;
   /** Discovery cache TTL in milliseconds. */
   discoveryTtlMs?: number;
+  /** UserInfo request timeout in milliseconds. */
+  userInfoTimeoutMs?: number;
 }
 
 export class OidcError extends Error {
@@ -181,11 +184,31 @@ export interface VerifiedIdentity {
   subject: string;
   email?: string;
   name?: string;
+  preferredUsername?: string;
   groups: string[];
   roles: string[];
   /** Tenant scope; defaults to `'default'`. */
   tenantId: string;
   claims: IdTokenClaims;
+}
+
+/** Claims returned by an OIDC UserInfo endpoint. */
+export interface UserInfoClaims extends Record<string, unknown> {
+  sub?: string;
+  name?: string;
+  email?: string;
+  preferred_username?: string;
+}
+
+export interface ExchangeAndVerifyInput {
+  code: string;
+  codeVerifier: string;
+  redirectUri?: string;
+  nonce?: string;
+}
+
+export interface ExchangeAndVerifyResult extends VerifiedIdentity {
+  tokens: TokenResponse;
 }
 
 export interface Jwk extends Record<string, unknown> {
@@ -316,6 +339,33 @@ export function extractGroups(claims: Record<string, unknown>, groupsClaim = 'gr
   return [];
 }
 
+/**
+ * Merges UserInfo claims into verified ID-token claims.
+ *
+ * Groups are unioned (deduplicated) so a provider that only exposes groups at
+ * the UserInfo endpoint still yields the right role/allowed-group outcome.
+ * `name`, `email`, and `preferred_username` are filled only when the ID token
+ * does not already carry them.
+ */
+export function mergeUserInfoClaims(
+  claims: IdTokenClaims,
+  userInfo: UserInfoClaims,
+  groupsClaim = 'groups',
+): IdTokenClaims {
+  const merged: IdTokenClaims = { ...claims };
+  const groups = [
+    ...new Set([...extractGroups(claims, groupsClaim), ...extractGroups(userInfo, groupsClaim)]),
+  ];
+  if (groups.length > 0) merged[groupsClaim] = groups;
+  for (const field of ['name', 'email', 'preferred_username'] as const) {
+    const current = merged[field];
+    if (typeof current === 'string' && current !== '') continue;
+    const value = userInfo[field];
+    if (typeof value === 'string' && value !== '') merged[field] = value;
+  }
+  return merged;
+}
+
 /** Maps groups to roles using `OIDC_ROLE_MAPPING`, falling back to a default. */
 export function mapRoles(
   groups: string[],
@@ -358,6 +408,7 @@ export function identityFromClaims(claims: IdTokenClaims, options: IdentityOptio
     subject: claims.sub,
     email: typeof claims.email === 'string' ? claims.email : undefined,
     name: typeof claims.name === 'string' ? claims.name : undefined,
+    preferredUsername: typeof claims.preferred_username === 'string' ? claims.preferred_username : undefined,
     groups,
     roles: mapRoles(groups, options.roleMapping ?? {}, options.defaultRole),
     tenantId: normalizeTenantId(options.tenantId ?? (typeof claimTenant === 'string' ? claimTenant : undefined)),
@@ -380,6 +431,10 @@ export interface OidcClient {
   getJwks(force?: boolean): Promise<Jwks>;
   createAuthorizationUrl(request?: AuthorizationRequest): Promise<AuthorizationRequestResult>;
   exchangeCode(input: { code: string; codeVerifier: string; redirectUri?: string }): Promise<TokenResponse>;
+  /** Fetches UserInfo claims; returns `null` when the provider advertises no endpoint. */
+  fetchUserInfo(accessToken: string, metadata?: OidcDiscoveryDocument): Promise<UserInfoClaims | null>;
+  /** Exchanges a code, verifies the ID token, and enriches identity from UserInfo (fail-soft). */
+  exchangeAndVerify(input: ExchangeAndVerifyInput): Promise<ExchangeAndVerifyResult>;
   verifyIdToken(idToken: string, input?: { nonce?: string; jwks?: Jwks }): Promise<VerifiedIdentity>;
   buildLogoutUrl(input?: { idTokenHint?: string; postLogoutRedirectUri?: string; state?: string }): Promise<string | null>;
 }
@@ -425,6 +480,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
   const fetchImpl = options.fetch ?? fetch;
   const now = options.now ?? (() => new Date());
   const ttl = options.discoveryTtlMs ?? DISCOVERY_CACHE_MS;
+  const userInfoTimeoutMs = options.userInfoTimeoutMs ?? DEFAULT_USERINFO_TIMEOUT_MS;
 
   let discoveryCache: { value: OidcDiscoveryDocument; expiresAt: number } | undefined;
   let jwksCache: { value: Jwks; expiresAt: number } | undefined;
@@ -508,6 +564,59 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
       const tokens = (await response.json()) as TokenResponse;
       if (!tokens.access_token) throw new OidcError('invalid_token_response', 'Token response is missing access_token');
       return tokens;
+    },
+
+    async fetchUserInfo(accessToken, metadata) {
+      const discovery = metadata ?? (await client.discover());
+      const endpoint = discovery.userinfo_endpoint;
+      if (!endpoint) return null;
+      const response = await fetchImpl(endpoint, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(userInfoTimeoutMs),
+      });
+      if (!response.ok) {
+        throw new OidcError('userinfo_failed', `UserInfo endpoint returned ${response.status}`);
+      }
+      const body = (await response.json()) as unknown;
+      if (!isPlainObject(body)) {
+        throw new OidcError('invalid_userinfo', 'UserInfo response must be a JSON object');
+      }
+      return body;
+    },
+
+    async exchangeAndVerify(input) {
+      const tokens = await client.exchangeCode({
+        code: input.code,
+        codeVerifier: input.codeVerifier,
+        ...(input.redirectUri !== undefined ? { redirectUri: input.redirectUri } : {}),
+      });
+      if (!tokens.id_token) {
+        throw new OidcError('missing_id_token', 'Token response is missing id_token');
+      }
+      // Verify the ID token first; only then try to enrich from UserInfo.
+      const jwks = await client.getJwks();
+      const claims = verifyIdToken(tokens.id_token, {
+        jwks,
+        issuer: config.issuer,
+        audience: config.clientId,
+        nonce: input.nonce,
+        now: now(),
+      });
+      let mergedClaims = claims;
+      try {
+        const userInfo = await client.fetchUserInfo(tokens.access_token);
+        if (userInfo) mergedClaims = mergeUserInfoClaims(claims, userInfo, config.groupsClaim);
+      } catch {
+        // Fail soft: the ID token is already verified and remains authoritative.
+      }
+      const identity = identityFromClaims(mergedClaims, {
+        groupsClaim: config.groupsClaim,
+        roleMapping: config.roleMapping,
+        allowedGroups: config.allowedGroups,
+        defaultRole: config.defaultRole,
+      });
+      return { ...identity, tokens };
     },
 
     async verifyIdToken(idToken, input = {}) {
