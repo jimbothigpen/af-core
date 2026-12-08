@@ -123,6 +123,31 @@ describe('af-verify scrub', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('ignores third-party maintainer emails in lockfiles but still flags source files', () => {
+    const dir = tempDir();
+    const maintainer = ['i', 'izs.me'].join('@');
+    const lockfile = {
+      name: 'fixture',
+      lockfileVersion: 3,
+      packages: {
+        'node_modules/foo': {
+          version: '1.0.0',
+          resolved: 'https://registry.npmjs.org/foo/-/foo-1.0.0.tgz',
+          maintainers: [{ name: 'isaacs', email: maintainer }],
+        },
+      },
+    };
+    writeFileSync(join(dir, 'package-lock.json'), JSON.stringify(lockfile, null, 2));
+    writeFileSync(join(dir, 'yarn.lock'), `# yarn lockfile v1\n# contact ${maintainer}\n`);
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\n# contact ${maintainer}\n`);
+    expect(scanForSecrets([dir])).toEqual([]);
+
+    writeFileSync(join(dir, 'notes.md'), `contact ${maintainer}\n`);
+    const kinds = scanForSecrets([dir]).map((finding) => finding.kind);
+    expect(kinds).toContain('email-address');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('skips node_modules and dist', () => {
     const dir = tempDir();
     mkdirSync(join(dir, 'node_modules'));

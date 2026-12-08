@@ -19,7 +19,7 @@
     - `@agent-fabric/core/ui`
     - `@agent-fabric/core/tailwind`
   - `code/packages/verify`: `@agent-fabric/verify` (`af-verify` CLI pre-release verification gate).
-  - `code/template`: `af-template` reference Next.js service (`node:24.5.0-slim`, `PORT=3000`, `USER node`, `entrypoint.sh`, `instrumentation.ts`).
+  - `code/template`: `af-template` reference Next.js service (`node:26.14.0-slim`, `PORT=3000`, `USER node`, `entrypoint.sh`, `instrumentation.ts`).
 - **Distribution Strategy (Zero Private Estate References):**
   1. **Registry Package (Public `npmjs.org` & Self-Hosted Registry):** Published as a versioned ESM + `.d.ts` npm package. Because public downstream GitHub repos (e.g. `af-rsch`) must `npm install` and `docker build` cleanly without private `.npmrc` credentials, the public release targets **`npmjs.org`** (`npm publish --access public` under an available public npm org/scope — renaming from `@agent-fabric/*` if `@af` is taken on `npmjs.org` prior to Wave 1). Self-hosted registry builds remain supported via optional BuildKit secret (`--mount=type=secret,id=npmrc,target=/root/.npmrc`) so no private registry URLs or tokens are ever committed to `code/` or `docs/`.
   2. **Public / Offline Fallback:** `npm pack` release tarballs or local `file:` workspace linking / `npm link` for development.
@@ -48,10 +48,11 @@
   - Key derived from `APP_ENCRYPTION_KEY` (64-char hex raw key or SHA-256 of passphrase; throws when `requireKey: true` and unset).
 - **Runtime Config Manager (`ConfigManager`):**
   - Hydrates `app_config` from DB, supports secret redaction (`********`) for UI/API responses, optional Redis pub/sub invalidation (`config:invalidate`), and `INFRA_CONFIG_LOCKED` enforcement.
+  - *Self-Describing API Target (`0.2+`):* `@agent-fabric/core` will provide Zod → OpenAPI 3.1 (`GET /api/openapi.json`) and `ConfigManager` JSON Schema + `uiHints` (`GET /api/capabilities`) helpers so every `af-*` service is fully self-describing for coding agents and AG-UI builders.
 
 ### 2.3 `@agent-fabric/core/auth`
 - **OIDC (`oidc.ts`):**
-  - Discovery (`/.well-known/openid-configuration`), PKCE (`S256`), `nonce`, JWKS signature verification (`RS256..512`, `ES256..512`), `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`.
+  - Discovery (`/.well-known/openid-configuration`), PKCE (`S256`), `nonce`, JWKS signature verification (`RS256..512`, `ES256..512`), `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE` (default role when no mapping matches). Requires `OIDC_ISSUER`, `OIDC_CLIENT_ID`, and `OIDC_REDIRECT_URI` (throws `missing_issuer` / `missing_client_id` / `missing_redirect_uri` when unset).
 - **Local Admin (`local.ts`):**
   - Env-bootstrapped (`LOCAL_ADMIN_USERNAME` + `LOCAL_ADMIN_PASSWORD_HASH`) or interactive first-run bootstrap using `scrypt` + `timingSafeEqual`.
 - **API Keys & `af-keys` Introspection (`apiKeys.ts`):**
@@ -93,6 +94,7 @@
     - `run(input)` for background tasks (returns structured result + step trace + audit summary).
     - `stream(input)` for human-facing chat UIs (emits a consistent SSE/event envelope: `text_delta`, `tool_call`, `tool_result`, `status`, `done`, `error`).
   - Scoped strictly to single-agent / subagent execution loops (cross-service orchestration belongs to `af-orch`).
+  - *Post-0.1.x Enhancement (`af-agnt` target):* Optional `dynamicToolCatalog` mode (`load_tools` / `unload_tools` meta-tools over `af-keys` / `McpToolClient`) for broad generalist/assistant agents, while narrow specialists keep a fixed tool list to preserve KV prefix caching.
 
 ### 2.8 `@agent-fabric/core/ui` & `@agent-fabric/core/tailwind`
 - **Design Tokens (`@agent-fabric/core/tailwind`):**
@@ -112,9 +114,9 @@
 
 - **Normalized Env Vars:**
   - Core: `PORT=3000`, `HOSTNAME=0.0.0.0`, `DATA_DIR`, `PUBLIC_URL`, `DB_BACKEND`, `DATABASE_URL` (+ `_FILE`), `DATABASE_READ_URL`, `APP_ENCRYPTION_KEY` (+ `_FILE`), `AUTH_SESSION_SECRET` (+ `_FILE`), `INFRA_CONFIG_LOCKED`.
-  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
+  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
   - AI: `OPENAI_BASE_URL`, `OPENAI_API_KEY` (+ `_FILE`), `OPENAI_CUSTOM_HEADERS`, `AF_<SVC>_ROLE_<ROLE>`.
-- **`af-template`:** `node:24.5.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `entrypoint.sh` hydrating `*_FILE` secrets, `HEALTHCHECK` on `/api/health`, `instrumentation.ts` boot migrations.
+- **`af-template`:** `node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `entrypoint.sh` hydrating `*_FILE` secrets, `HEALTHCHECK` on `/api/health`, `instrumentation.ts` boot migrations.
 - **`af-verify`:** CLI gate verifying `tsc --noEmit`, `eslint`, tests, `next build`, public-repo scrub grep, and HTTP contract (`/api/health`, `/api/ready`, `/api/mcp` + `skill://index.json`, CSRF/cookie flags).
 
 ---

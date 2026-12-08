@@ -6,6 +6,9 @@
  * credential-shaped strings, and non-public email addresses. Reserved examples
  * (`127.0.0.1`, `0.0.0.0`, `example.test`, `localhost`, `/home/user`,
  * `*@example.com`) and the single public author address are allowed.
+ *
+ * Dependency lockfiles are not scanned: they embed third-party npm package
+ * metadata (maintainer emails, resolved URLs) that is not authored here.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -95,6 +98,9 @@ const SKIP_DIRS = new Set([
   'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.turbo', '.cache',
 ]);
 
+/** Lockfiles contain third-party package metadata (including maintainer emails). */
+const SKIP_FILES = new Set(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml']);
+
 /** A line containing this marker is exempt (for the scrubber's own fixtures). */
 export const SCRUB_IGNORE_MARKER = 'af-verify-scrub-ignore';
 
@@ -112,6 +118,7 @@ function walk(dir: string, root: string, files: string[]): void {
       continue;
     }
     if (!entry.isFile()) continue;
+    if (SKIP_FILES.has(entry.name)) continue;
     const dot = entry.name.lastIndexOf('.');
     const ext = dot === -1 ? '' : entry.name.slice(dot).toLowerCase();
     if (!SCAN_EXTENSIONS.has(ext) && !entry.name.startsWith('.env')) continue;
@@ -172,4 +179,11 @@ export function scrubCheck(dirs: readonly string[]): CheckFn {
 }
 
 /** Exported for tests. */
-export const __private = { PATTERNS, SKIP_DIRS, hasIgnoredDir: (name: string) => SKIP_DIRS.has(name), isScannable: (name: string) => SCAN_EXTENSIONS.has(name) || name.startsWith('.env') };
+export const __private = {
+  PATTERNS,
+  SKIP_DIRS,
+  SKIP_FILES,
+  hasIgnoredDir: (name: string) => SKIP_DIRS.has(name),
+  hasIgnoredFile: (name: string) => SKIP_FILES.has(name),
+  isScannable: (name: string) => SCAN_EXTENSIONS.has(name) || name.startsWith('.env'),
+};
