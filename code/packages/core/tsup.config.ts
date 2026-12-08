@@ -23,8 +23,17 @@ export default defineConfig([
       'ops/index': 'src/ops/index.ts',
       'ai/index': 'src/ai/index.ts',
       'agent/index': 'src/agent/index.ts',
-      'tailwind/index': 'src/tailwind/index.ts',
       'icons/index': 'src/icons/index.ts',
+    },
+  },
+  {
+    ...shared,
+    // `@agent-fabric/core/tailwind` is consumed by Tailwind/PostCSS configs, which are
+    // commonly CommonJS (`tailwind.config.js` with `require`). Ship both module formats:
+    // `dist/tailwind/index.{js,cjs}` + `index.{d.ts,d.cts}`.
+    format: ['esm', 'cjs'],
+    entry: {
+      'tailwind/index': 'src/tailwind/index.ts',
     },
   },
   {

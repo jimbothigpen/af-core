@@ -21,11 +21,18 @@ const SCAN_EXTENSIONS = new Set([
   '.sh', '.py', '.go', '.rs', '.java', '.env', '.html', '.css', '.toml',
 ]);
 
+interface MatchContext {
+  /** Full source line the match was found on. */
+  line: string;
+  /** Offset of the match within `line`. */
+  index: number;
+}
+
 interface Pattern {
   name: string;
   re: RegExp;
   /** Returns true when a match is an allowed example. */
-  allow?: (match: string) => boolean;
+  allow?: (match: string, context: MatchContext) => boolean;
 }
 
 /**
@@ -36,6 +43,44 @@ const BANNED_USERNAMES = [['build', 'user'].join(''), ['sys', 'adm'].join('')];
 
 /** The one public identity allowed to appear in the published repository. */
 export const PUBLIC_AUTHOR_EMAIL = 'jimbothigpen@gmail.com';
+
+/** Standard Docker host alias reachable from containers; not a private hostname. */
+const DOCKER_HOST_ALIAS = 'host.docker.internal';
+
+/**
+ * A chain of JavaScript identifiers ending in `.internal` (`<obj>.internal`,
+ * `<obj>.<field>.internal`) is property access — the `internal` field of an object —
+ * not a private hostname.
+ */
+const JS_PROPERTY_INTERNAL = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*\.internal$/i;
+
+/** Characters that, immediately before a match, prove it is a hostname literal. */
+const HOSTNAME_PREFIX = /[@"'`/\\:.-]\s*$/;
+
+/** Characters that, immediately after a match, prove it is a hostname (port/path/label). */
+const HOSTNAME_SUFFIX = /^[A-Za-z0-9_$:/\-]/;
+
+/** Punctuation that follows a property access expression in code (not prose). */
+const CODE_CONTINUATION = /^\s*[)\]},;?|&=+*<>(\[]/;
+
+/**
+ * Allows the Docker container host alias and JS property access (`<obj>.internal`)
+ * while still flagging real internal hostnames in strings, URLs
+ * (`https://<host>.internal`), host:port pairs, wildcards, multi-label domains
+ * (`<a>.<b>.internal`) and prose references.
+ */
+function isAllowedInternalDomain(match: string, context: MatchContext): boolean {
+  if (match.toLowerCase() === DOCKER_HOST_ALIAS) return true;
+  if (!JS_PROPERTY_INTERNAL.test(match)) return false;
+  const before = context.line.slice(0, context.index);
+  const after = context.line.slice(context.index + match.length);
+  if (HOSTNAME_PREFIX.test(before)) return false;
+  if (after === '') return true;
+  if (HOSTNAME_SUFFIX.test(after)) return false;
+  // Continued property access (`<obj>.internal.<method>()`) is still code, not a host.
+  if (/^\.[A-Za-z_$]/.test(after)) return true;
+  return CODE_CONTINUATION.test(after);
+}
 
 /** Reserved domains that may appear in documentation/examples. */
 const RESERVED_EMAIL_DOMAIN = /(?:^|\.)(?:example\.(?:com|org|net)|test|invalid|localhost)$/i;
@@ -63,7 +108,9 @@ const PATTERNS: Pattern[] = [
   },
   {
     name: 'internal-domain',
-    re: /\b[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:lan|local|internal|corp|home\.arpa)\b/gi,
+    // Also matches wildcard DNS entries so they stay flagged.
+    re: /(?:\*\.(?:[A-Za-z0-9_-]+\.)*(?:lan|local|internal|corp|home\.arpa)\b)|\b[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:lan|local|internal|corp|home\.arpa)\b/gi,
+    allow: isAllowedInternalDomain,
   },
   {
     // Tailscale MagicDNS hostnames (`<node>.<tailnet>.ts.net`).
@@ -149,8 +196,10 @@ export function scanForSecrets(dirs: readonly string[]): ScrubFinding[] {
       content.split(/\r?\n/).forEach((line, index) => {
         if (line.includes(SCRUB_IGNORE_MARKER)) return;
         for (const pattern of PATTERNS) {
-          for (const match of line.match(pattern.re) ?? []) {
-            if (pattern.allow?.(match)) continue;
+          for (const found of line.matchAll(pattern.re)) {
+            const match = found[0];
+            const at = found.index ?? 0;
+            if (pattern.allow?.(match, { line, index: at })) continue;
             findings.push({ file, line: index + 1, kind: pattern.name, match });
           }
         }

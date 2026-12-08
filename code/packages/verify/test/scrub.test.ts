@@ -33,6 +33,44 @@ describe('af-verify scrub', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('allows the Docker host alias and JS property access to `.internal`', () => {
+    const dir = tempDir();
+    writeFileSync(
+      join(dir, 'hosts.ts'),
+      [
+        'const alias = "host.docker.internal";',
+        'const doc = await fetchDocument(); doc.internal;',
+        'const groups = session.linkGroups.internal;',
+        'const flag = doc.internal === true;',
+        'const joined = [doc.internal, linkGroups.internal].length;',
+        '',
+      ].join('\n'),
+    );
+    expect(scanForSecrets([dir])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('still flags real internal hostnames, domains, and wildcards', () => {
+    const dir = tempDir();
+    const hosts = ['https://api.internal', 'db.internal:5432', 'svc.internal', 'wiki.corp.internal', '*.local', '*.lan', '*.home.arpa']; // af-verify-scrub-ignore (fixture)
+    writeFileSync(join(dir, 'hosts.ts'), `${hosts.map((host) => `const h = "${host}";`).join('\n')}\n`);
+    const matches = scanForSecrets([dir])
+      .filter((finding) => finding.kind === 'internal-domain')
+      .map((finding) => finding.match);
+    const expected = hosts.map((host) => host.replace(/^https?:\/\//, '').replace(/:\d+$/, ''));
+    expect(matches).toEqual(expected);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('flags `.internal` reached through prose context', () => {
+    const dir = tempDir();
+    const host = ['doc', 'internal'].join('.');
+    writeFileSync(join(dir, 'notes.md'), `Reach the docs at ${host} for details.\n`);
+    const matches = scanForSecrets([dir]).map((finding) => finding.match);
+    expect(matches).toEqual([host]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('flags private filesystem paths but allows generic user paths', () => {
     const dir = tempDir();
     writeFileSync(join(dir, 'a.ts'), 'const p = "/home/alice/secret";\n'); // af-verify-scrub-ignore (fixture)

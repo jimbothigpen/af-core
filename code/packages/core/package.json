@@ -1,6 +1,6 @@
 {
   "name": "@agent-fabric/core",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Agent Fabric shared core: db, config, auth, mcp, ops, ai, agent, ui, tailwind",
   "license": "MIT",
   "author": "Jeremy Jones <jimbothigpen@gmail.com>",
@@ -48,7 +48,8 @@
     },
     "./tailwind": {
       "types": "./dist/tailwind/index.d.ts",
-      "import": "./dist/tailwind/index.js"
+      "import": "./dist/tailwind/index.js",
+      "require": "./dist/tailwind/index.cjs"
     },
     "./icons": {
       "types": "./dist/icons/index.d.ts",
