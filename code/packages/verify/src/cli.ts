@@ -9,7 +9,8 @@
  * never hides another. Exits non-zero if any check fails.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { parseArgs, usage, CHECK_NAMES } from './args.js';
 import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
@@ -124,7 +125,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   return failed.length === 0 ? 0 : 1;
 }
 
-const invokedDirectly = process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
+const invokedDirectly = process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   main(process.argv.slice(2))
     .then((code) => process.exit(code))

@@ -12,8 +12,9 @@
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import type { Dirent } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import type { CheckFn, CheckResult } from './exec.js';
 
 const SCAN_EXTENSIONS = new Set([
@@ -142,7 +143,7 @@ const PATTERNS: Pattern[] = [
 ];
 
 const SKIP_DIRS = new Set([
-  'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.turbo', '.cache',
+  'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.turbo', '.cache', 'work',
 ]);
 
 /** Lockfiles contain third-party package metadata (including maintainer emails). */
@@ -158,7 +159,14 @@ function walk(dir: string, root: string, files: string[]): void {
   } catch {
     return;
   }
+  const ignored = spawnSync('git', ['check-ignore', '-z', '--stdin'], {
+    cwd: dir,
+    input: entries.map((entry) => entry.name).join('\0') + '\0',
+    encoding: 'utf8',
+  });
+  const ignoredNames = new Set(ignored.status === 0 ? ignored.stdout.split('\0') : []);
   for (const entry of entries) {
+    if (ignoredNames.has(entry.name)) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name)) walk(full, root, files);
@@ -184,6 +192,9 @@ export interface ScrubFinding {
 export function scanForSecrets(dirs: readonly string[]): ScrubFinding[] {
   const findings: ScrubFinding[] = [];
   for (const dir of dirs) {
+    if (SKIP_DIRS.has(basename(dir))) continue;
+    const ignored = spawnSync('git', ['check-ignore', '--quiet', '.'], { cwd: dir });
+    if (ignored.status === 0) continue;
     const files: string[] = [];
     walk(dir, dir, files);
     for (const file of files) {

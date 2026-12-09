@@ -150,7 +150,7 @@ export interface AfKeysIntrospection {
 }
 
 export interface AfKeysClient {
-  introspect(key: string, options?: { force?: boolean; now?: number }): Promise<AfKeysIntrospection>;
+  introspect(key: string, options?: { force?: boolean; now?: number; service?: string }): Promise<AfKeysIntrospection>;
 }
 
 export interface AfKeysClientOptions {
@@ -158,6 +158,7 @@ export interface AfKeysClientOptions {
   url: string;
   /** Introspection token sent as a bearer credential. */
   introspectToken: string;
+  service?: string;
   /** Cache TTL in milliseconds. */
   ttlMs?: number;
   /** Per-request introspection timeout in milliseconds (default 5000). */
@@ -171,22 +172,26 @@ interface CachedIntrospection {
   expiresAt: number;
 }
 
-function normalizeIntrospection(raw: unknown): AfKeysIntrospection {
+function normalizeIntrospection(raw: unknown, service?: string): AfKeysIntrospection {
   if (typeof raw !== 'object' || raw === null) return { active: false };
   const data = raw as Record<string, unknown>;
   const revoked = data.revoked === true || data.revocation === true;
   const killSwitch = data.kill_switch === true || data.killSwitch === true || data.disabled === true;
   const active = data.active === true && !revoked && !killSwitch;
-  const grants = Array.isArray(data.grants)
-    ? data.grants.map((item) => String(item))
-    : Array.isArray(data.scopes)
-      ? data.scopes.map((item) => String(item))
-      : undefined;
+  const serviceGrants = data.serviceGrants ?? data.service_grants
+    ?? (typeof data.grants === 'object' && data.grants !== null && !Array.isArray(data.grants) ? data.grants : undefined);
+  const scoped = serviceGrants !== undefined;
+  const selected = scoped
+    ? service && typeof serviceGrants === 'object' && serviceGrants !== null && Object.hasOwn(serviceGrants, service)
+      ? (serviceGrants as Record<string, unknown>)[service]
+      : []
+    : data.grants ?? data.scopes;
+  const grants = Array.isArray(selected) ? selected.filter((item): item is string => typeof item === 'string') : [];
   return {
     active,
     killSwitch,
     grants,
-    scopes: Array.isArray(data.scopes) ? data.scopes.map((item) => String(item)) : undefined,
+    scopes: scoped ? grants : Array.isArray(data.scopes) ? data.scopes.filter((item): item is string => typeof item === 'string') : undefined,
     subject: typeof data.subject === 'string' ? data.subject : undefined,
     tenantId: normalizeTenantId(
       typeof data.tenant_id === 'string' ? data.tenant_id : typeof data.tenantId === 'string' ? data.tenantId : undefined,
@@ -205,7 +210,8 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
 
   return {
     async introspect(key, callOptions = {}) {
-      const cacheKey = hashApiKey(key);
+      const service = callOptions.service ?? options.service;
+      const cacheKey = JSON.stringify([hashApiKey(key), service]);
       const nowMs = callOptions.now ?? Date.now();
       if (!callOptions.force) {
         const cached = cache.get(cacheKey);
@@ -219,14 +225,14 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
             accept: 'application/json',
             authorization: `Bearer ${options.introspectToken}`,
           },
-          body: JSON.stringify({ token: key }),
+          body: JSON.stringify({ token: key, service }),
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!response.ok) {
           // Fail closed: an unreachable/denied introspector never grants access.
           return { active: false };
         }
-        const value = normalizeIntrospection(await response.json());
+        const value = normalizeIntrospection(await response.json(), service);
         cache.set(cacheKey, { value, expiresAt: nowMs + ttl });
         return value;
       } catch {
@@ -325,7 +331,7 @@ export async function authenticateApiKey(
     if (!options.afKeys) {
       return { ok: false, status: 401, code: 'central_keys_disabled', message: 'af_live_* keys are not accepted by this service' };
     }
-    const central = await options.afKeys.introspect(token);
+    const central = await options.afKeys.introspect(token, { service: options.service });
     if (central.killSwitch) {
       return { ok: false, status: 403, code: 'kill_switch', message: 'API key has been disabled centrally' };
     }

@@ -25,6 +25,7 @@ onLocalLogin?(credentials: { username: string; password: string }): void | Promi
 onOidcLogin?(): void;
 /** Whether to render the OIDC button. Defaults to `false`. */
 oidcEnabled?: boolean;
+localEnabled?: boolean;
 /** Label for the OIDC button. Defaults to `Sign in with SSO`. */
 oidcLabel?: string;
 /** Error message to display (e.g. invalid credentials). Also expands the local form. */
@@ -46,6 +47,7 @@ service,
 onLocalLogin,
 onOidcLogin,
 oidcEnabled = false,
+localEnabled = Boolean(onLocalLogin),
 oidcLabel = 'Sign in with SSO',
 error,
 busy = false,
@@ -57,7 +59,11 @@ const [password, setPassword] = useState('');
 const [localOpen, setLocalOpen] = useState(false);
 
 const oidcActive = Boolean(oidcEnabled && onOidcLogin);
-const showLocal = Boolean(onLocalLogin) && (!oidcActive || localOpen || Boolean(error));
+const localActive = Boolean(localEnabled && onLocalLogin);
+const showLocal = localActive && (!oidcActive || localOpen || Boolean(error));
+const description = oidcActive
+  ? localActive ? 'Sign in with SSO or use a local admin account.' : 'Sign in with SSO to continue.'
+  : localActive ? 'Sign in with your local admin account.' : 'Sign-in is not configured.';
 
 const submit = (event: FormEvent<HTMLFormElement>): void => {
 event.preventDefault();
@@ -107,7 +113,7 @@ className,
 >
 <div className="w-full max-w-sm rounded-af border border-af-light-200 bg-af-light-secondary p-6 shadow-sm dark:border-af-dark-200 dark:bg-af-dark-secondary">
 <h1 className="text-lg font-semibold text-af-dark-primary dark:text-af-light-primary">{service}</h1>
-<p className="mt-1 text-sm text-af-dark-300 dark:text-af-light-300">Sign in to continue.</p>
+<p className="mt-1 text-sm text-af-dark-300 dark:text-af-light-300">{description}</p>
 
 {error ? (
 <p role="alert" className="mt-3 rounded-af bg-af-status-error/15 px-3 py-2 text-sm text-af-status-error">
@@ -126,10 +132,11 @@ className="mt-4 w-full rounded-af bg-af-accent-500 px-3 py-2 text-sm font-medium
 </button>
 ) : null}
 
-{onLocalLogin && oidcActive ? (
+{localActive && oidcActive ? (
 <div className="mt-3">
 <button
 type="button"
+disabled={busy}
 aria-expanded={showLocal}
 aria-controls={LOCAL_FORM_ID}
 onClick={() => setLocalOpen((open) => !open)}
@@ -145,7 +152,7 @@ Local admin sign in
 </div>
 ) : null}
 
-{onLocalLogin && !oidcActive ? <div className="mt-4">{localForm}</div> : null}
+{localActive && !oidcActive ? <div className="mt-4">{localForm}</div> : null}
 
 {footer ? <div className="mt-4 text-xs text-af-dark-300 dark:text-af-light-300">{footer}</div> : null}
 </div>

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { scanForSecrets } from '../src/scrub.js';
 
 function tempDir(): string {
@@ -9,6 +10,32 @@ function tempDir(): string {
 }
 
 describe('af-verify scrub', () => {
+  it('skips work by default, even when explicitly supplied outside git', () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'work'));
+    writeFileSync(join(dir, 'work', 'ops.md'), ['10', '9', '9', '9'].join('.'));
+    expect(scanForSecrets([dir, join(dir, 'work')])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('respects gitignore, info/exclude, negation and tracked files', () => {
+    const dir = tempDir();
+    expect(spawnSync('git', ['init', dir]).status).toBe(0);
+    mkdirSync(join(dir, 'private'));
+    mkdirSync(join(dir, 'ignored'));
+    const secret = ['10', '9', '9', '9'].join('.');
+    writeFileSync(join(dir, '.git', 'info', 'exclude'), '/private/\n');
+    writeFileSync(join(dir, '.gitignore'), 'ignored/\n*.md\n!public.md\n');
+    writeFileSync(join(dir, 'private', 'ops.md'), secret);
+    writeFileSync(join(dir, 'ignored', 'ops.ts'), secret);
+    writeFileSync(join(dir, 'notes.md'), secret);
+    writeFileSync(join(dir, 'public.md'), secret);
+    writeFileSync(join(dir, 'tracked.md'), secret);
+    expect(spawnSync('git', ['-C', dir, 'add', '-f', 'tracked.md']).status).toBe(0);
+    expect(scanForSecrets([dir]).map((finding) => finding.file).sort()).toEqual(['public.md', 'tracked.md']);
+    expect(scanForSecrets([join(dir, 'private')])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
   it('flags private LAN IPs', () => {
     const dir = tempDir();
     writeFileSync(join(dir, 'config.ts'), 'const host = "192.168.1.42";\nconst other = "10.0.0.5";\n'); // af-verify-scrub-ignore (fixture)

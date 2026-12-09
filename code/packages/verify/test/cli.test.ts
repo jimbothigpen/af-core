@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../src/cli.js';
@@ -27,6 +29,25 @@ async function capture(fn: () => Promise<number>): Promise<{ code: number; stdou
 }
 
 describe('af-verify CLI', () => {
+  it('executes a symlinked CLI entrypoint', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-link-'));
+    try {
+      const source = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+      const bundle = join(dir, 'cli.mjs');
+      const build = spawnSync(fileURLToPath(import.meta.resolve('esbuild/bin/esbuild')), [source, '--bundle', '--platform=node', '--format=esm', `--outfile=${bundle}`], { encoding: 'utf8' });
+      expect(build.status, build.stderr).toBe(0);
+      const link = join(dir, 'af-verify');
+      symlinkSync(bundle, link);
+      const help = spawnSync(process.execPath, [link, '--help'], { encoding: 'utf8' });
+      expect(help.status).toBe(0);
+      expect(help.stdout).toContain('--url');
+      const invalid = spawnSync(process.execPath, [link, '--skip', 'bogus'], { encoding: 'utf8' });
+      expect(invalid.status).toBe(2);
+      expect(invalid.stderr).toContain('Unknown check');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it('prints usage with --help and exits 0', async () => {
     const { code, stdout } = await capture(() => main(['--help']));
     expect(code).toBe(0);

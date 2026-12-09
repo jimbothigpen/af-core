@@ -110,12 +110,30 @@ describe('@agent-fabric/core/ui components (static render)', () => {
     expect(html).toContain('This cannot be undone.');
   });
 
-  it('LoginScreen renders the local form and SSO button when OIDC is disabled', () => {
+  it.each([
+    [true, true, 'Sign in with SSO or use a local admin account.'],
+    [false, true, 'Sign in with SSO to continue.'],
+    [true, false, 'Sign in with your local admin account.'],
+    [false, false, 'Sign-in is not configured.'],
+  ])('LoginScreen standardizes copy for local=%s oidc=%s', (localEnabled, oidcEnabled, description) => {
+    const html = renderToStaticMarkup(<LoginScreen service="af-test" localEnabled={localEnabled} oidcEnabled={oidcEnabled} onLocalLogin={() => undefined} onOidcLogin={() => undefined} error="Test error" />);
+    expect(html).toContain(description);
+    expect(html.includes('type="password"')).toBe(localEnabled);
+    expect(html.includes('>Sign in with SSO</button>')).toBe(oidcEnabled);
+    expect(html.includes('Local admin sign in')).toBe(localEnabled && oidcEnabled);
+  });
+
+  it('LoginScreen disables all actions while busy', () => {
+    const container = mount(<LoginScreen service="af-test" localEnabled oidcEnabled busy onLocalLogin={() => undefined} onOidcLogin={() => undefined} error="Test error" />);
+    for (const control of container.querySelectorAll('button, input')) expect(control.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('LoginScreen renders the local form when OIDC is disabled', () => {
 const html = renderToStaticMarkup(
 <LoginScreen service="af-rsch" onLocalLogin={() => undefined} />,
 );
 expect(html).toContain('af-rsch');
-expect(html).toContain('Sign in to continue.');
+expect(html).toContain('Sign in with your local admin account.');
 expect(html).toContain('type="password"');
 expect(html).not.toContain('Sign in with SSO');
 expect(html).not.toContain('Local admin sign in');
