@@ -74,6 +74,7 @@
 - **Streamable HTTP Wrapper (`createMcpHandler`):**
   - Wraps `@modelcontextprotocol/sdk` (`McpServer` + `WebStandardStreamableHTTPServerTransport`, stateless JSON-response mode, `POST` handled, `405` on `GET`/`DELETE`, `WWW-Authenticate: Bearer` on `401`).
   - Enforces Zod `.strict()` tool input schemas, `readOnlyHint`/`destructiveHint` annotations, compact JSON responses, and `maxOutputChars` output budgets.
+  - **Lazy catalog mode (`0.1.8`):** Opt in per POST with `?mode=lazy` or `X-MCP-Mode: lazy`. It lists only `mcp_describe_tool` and `mcp_call_tool`; descriptions carry a compact authorized `name:summary` index. `?tools=a,b` and `X-MCP-Tools: a,b` are intersected when both are present (one source alone is used); this allow-list applies to eager lists and direct calls as well as lazy index/describe/call. Without lazy mode or an allow-list, eager listing returns all registered tools exactly as before. Schema responses recursively omit only validation `pattern` strings over 32 characters; original Zod validation remains unchanged. `createLazyMcpGatewayHandler` exports the same wrapper for serialized dynamic downstream catalogs and dispatch callbacks without converting downstream schemas back to Zod.
 - **`SEP-2640` (`io.modelcontextprotocol/skills`) Support:**
   - Registers `skill://index.json` + `skill://<name>/SKILL.md` (and optional `scripts/`/`references/`) via `registerResource` for progressive disclosure.
 

@@ -8,8 +8,10 @@
  *   `skill://` progressive-disclosure resources.
  */
 
-export { createMcpHandler } from './server.js';
+export { createLazyMcpGatewayHandler, createMcpHandler, trimMcpSchemaPatterns } from './server.js';
 export type {
+  LazyMcpCatalogTool,
+  LazyMcpGatewayOptions,
   McpAuthContext,
   McpAuthenticate,
   McpHandler,
