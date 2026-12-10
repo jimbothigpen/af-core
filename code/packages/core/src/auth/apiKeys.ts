@@ -274,9 +274,16 @@ export type ApiKeyAuthResult =
       retryAfter?: number;
     };
 
+/** Request headers an API key may be presented in. Order sets precedence. */
+export type ApiKeyHeader = 'bearer' | 'x-api-key';
+
+export const DEFAULT_API_KEY_HEADERS: readonly ApiKeyHeader[] = ['bearer'];
+
 export interface ApiKeyAuthOptions {
   /** Service name; used to validate `<svc>_live_*` keys. */
   service: string;
+  /** Accepted credential headers; defaults to `['bearer']`. */
+  headers?: readonly ApiKeyHeader[];
   store?: ApiKeyStore;
   /** Central introspector for `af_live_*` keys. */
   afKeys?: AfKeysClient | null;
@@ -290,6 +297,23 @@ function bearerToken(request: Request): string | null {
   if (!header) return null;
   const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
   return match ? (match[1] as string) : null;
+}
+
+const SINGLE_TOKEN = /^\S+$/;
+
+function apiKeyToken(request: Request): string | null {
+  const header = request.headers.get('x-api-key')?.trim();
+  if (!header || !SINGLE_TOKEN.test(header)) return null;
+  return header;
+}
+
+/** Extracts the credential from the first accepted header that carries one. */
+function requestApiKey(request: Request, headers: readonly ApiKeyHeader[]): string | null {
+  for (const header of headers) {
+    const token = header === 'bearer' ? bearerToken(request) : apiKeyToken(request);
+    if (token) return token;
+  }
+  return null;
 }
 
 function isAfKey(key: string): boolean {
@@ -322,7 +346,7 @@ export async function authenticateApiKey(
   request: Request,
   options: ApiKeyAuthOptions,
 ): Promise<ApiKeyAuthResult> {
-  const token = bearerToken(request);
+  const token = requestApiKey(request, options.headers ?? DEFAULT_API_KEY_HEADERS);
   if (!token) {
     return { ok: false, status: 401, code: 'missing_token', message: 'Missing or malformed Authorization header' };
   }

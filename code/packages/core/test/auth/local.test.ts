@@ -4,10 +4,13 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
+  authenticateLocalUser,
   bootstrapFirstRunAdmin,
+  createEnvLocalAdminStore,
   getEnvLocalAdmin,
   hashPassword,
   hasEnvLocalAdmin,
+  hasLocalUserSource,
   needsFirstRunBootstrap,
   parsePasswordHash,
   verifyPassword,
@@ -141,5 +144,131 @@ describe('first-run bootstrap', () => {
     await expect(
       needsFirstRunBootstrap({ countUsers: () => 0 }, { LOCAL_ADMIN_USERNAME: 'a', LOCAL_ADMIN_PASSWORD_HASH: 'b' }),
     ).resolves.toBe(false);
+  });
+});
+
+describe('LocalUserStore', () => {
+  const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
+
+  function store(seed: Array<{ username: string; password: string; role: 'admin' | 'user'; isActive?: boolean }>) {
+    const users = seed.map((entry, index) => ({
+      id: `u${index}`,
+      username: entry.username,
+      passwordHash: '',
+      role: entry.role,
+      isActive: entry.isActive ?? true,
+      tenantId: 'default' as string | null,
+    }));
+    return {
+      users,
+      async init() {
+        for (const [index, entry] of seed.entries()) users[index]!.passwordHash = await hashPassword(entry.password, FAST);
+      },
+      findByUsername(username: string) {
+        return users.find((user) => user.username === username) ?? null;
+      },
+      findById(id: string) {
+        return users.find((user) => user.id === id) ?? null;
+      },
+      listUsers() {
+        return users;
+      },
+      createUser(input: { username: string; passwordHash: string; role: 'admin' | 'user'; isActive?: boolean }) {
+        const record = { id: `u${users.length}`, tenantId: 'default' as string | null, email: null, displayName: null, isActive: true, ...input };
+        users.push(record);
+        return record;
+      },
+      setPassword(id: string, passwordHash: string) {
+        const user = users.find((entry) => entry.id === id);
+        if (user) user.passwordHash = passwordHash;
+      },
+      setActive(id: string, isActive: boolean) {
+        const user = users.find((entry) => entry.id === id);
+        if (user) user.isActive = isActive;
+      },
+    };
+  }
+
+  it('authenticates an active user with the correct password', async () => {
+    const s = store([{ username: 'alice', password: 'pw-a', role: 'user' }]);
+    await s.init();
+    const user = await authenticateLocalUser(s, { username: 'alice', password: 'pw-a' });
+    expect(user?.username).toBe('alice');
+    expect(user?.role).toBe('user');
+  });
+
+  it('rejects a wrong password, an unknown user and a disabled user', async () => {
+    const s = store([
+      { username: 'alice', password: 'pw-a', role: 'user' },
+      { username: 'bob', password: 'pw-b', role: 'admin', isActive: false },
+    ]);
+    await s.init();
+    expect(await authenticateLocalUser(s, { username: 'alice', password: 'wrong' })).toBeNull();
+    expect(await authenticateLocalUser(s, { username: 'nobody', password: 'pw-a' })).toBeNull();
+    expect(await authenticateLocalUser(s, { username: 'bob', password: 'pw-b' })).toBeNull();
+  });
+
+  it('rejects empty and oversized passwords without hashing them', async () => {
+    const s = store([{ username: 'alice', password: 'pw-a', role: 'user' }]);
+    await s.init();
+    expect(await authenticateLocalUser(s, { username: 'alice', password: '' })).toBeNull();
+    expect(await authenticateLocalUser(s, { username: '', password: 'pw-a' })).toBeNull();
+    expect(await authenticateLocalUser(s, { username: 'alice', password: 'x'.repeat(2000) })).toBeNull();
+    expect(await authenticateLocalUser(s, { username: 'alice', password: 'x'.repeat(2000) }, { maxPasswordChars: 4000 })).toBeNull();
+  });
+
+  it('does not reveal whether the account exists through timing', async () => {
+    const s = store([{ username: 'alice', password: 'pw-a', role: 'user' }]);
+    await s.init();
+    const options = { dummyParams: FAST };
+    const samples = { hit: [] as number[], miss: [] as number[] };
+    for (let i = 0; i < 6; i += 1) {
+      let started = process.hrtime.bigint();
+      await authenticateLocalUser(s, { username: 'alice', password: 'wrong' }, options);
+      samples.hit.push(Number(process.hrtime.bigint() - started));
+      started = process.hrtime.bigint();
+      await authenticateLocalUser(s, { username: 'nobody', password: 'wrong' }, options);
+      samples.miss.push(Number(process.hrtime.bigint() - started));
+    }
+    const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
+    const ratio = median(samples.miss) / median(samples.hit);
+    expect(ratio).toBeGreaterThan(0.5);
+    expect(ratio).toBeLessThan(2);
+  });
+});
+
+describe('createEnvLocalAdminStore', () => {
+  const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
+
+  it('returns null when no env admin is configured', () => {
+    expect(createEnvLocalAdminStore({})).toBeNull();
+    expect(hasLocalUserSource({})).toBe(false);
+  });
+
+  it('exposes the env admin as an active read-only admin record', async () => {
+    const hash = await hashPassword('break-glass', FAST);
+    const s = createEnvLocalAdminStore({ LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: hash });
+    expect(s).not.toBeNull();
+    expect(hasLocalUserSource({ LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: hash })).toBe(true);
+    expect(s?.listUsers?.()).toMatchObject([{ id: 'env:admin', username: 'admin', role: 'admin', isActive: true }]);
+    expect(s?.findById?.('env:admin')).toMatchObject({ username: 'admin' });
+    expect(s?.findById?.('other')).toBeNull();
+    const user = await authenticateLocalUser(s!, { username: 'admin', password: 'break-glass' });
+    expect(user?.role).toBe('admin');
+    expect(await authenticateLocalUser(s!, { username: 'admin', password: 'nope' })).toBeNull();
+  });
+
+  it('matches the username case-sensitively and in constant time', () => {
+    const s = createEnvLocalAdminStore({ LOCAL_ADMIN_USERNAME: 'Admin', LOCAL_ADMIN_PASSWORD_HASH: 'scrypt$1$1$1$AA==$AA==' });
+    expect(s?.findByUsername('Admin')).not.toBeNull();
+    expect(s?.findByUsername('admin')).toBeNull();
+  });
+
+  it('refuses mutations: the break-glass admin is rotated through env only', async () => {
+    const s = createEnvLocalAdminStore({ LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: 'scrypt$1$1$1$AA==$AA==' });
+    expect(() => s?.createUser?.({ username: 'x', passwordHash: 'y' })).toThrow(/read-only/);
+    expect(() => s?.setPassword?.('env:admin', 'y')).toThrow(/read-only/);
+    expect(() => s?.setActive?.('env:admin', false)).toThrow(/read-only/);
+    expect(hasLocalUserSource({ LOCAL_ADMIN_USERNAME: 'only-username' })).toBe(false);
   });
 });

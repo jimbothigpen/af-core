@@ -16,6 +16,7 @@ import { parseArgs, usage, CHECK_NAMES } from './args.js';
 import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
 import { httpCheck } from './http.js';
 import { scrubCheck } from './scrub.js';
+import { adapterCheck } from './adapters.js';
 
 interface NamedCheck {
   name: string;
@@ -55,6 +56,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   }
 
   checks.push({ name: 'scrub', check: scrubCheck([dir, ...options.scrubDirs]) });
+  checks.push({ name: 'adapters', check: adapterCheck(dir) });
 
   if (options.url) {
     checks.push({

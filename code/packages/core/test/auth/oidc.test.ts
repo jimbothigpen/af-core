@@ -194,6 +194,26 @@ describe('verifyIdToken', () => {
     ).toThrow(/audience/);
   });
 
+  it('normalizes a trailing slash on the issuer (O1 parity)', () => {
+    const token = signJwt(futureClaims({ iss: `${ISSUER}/` }), key);
+    const claims = verifyIdToken(token, { jwks: { keys: [key.publicJwk] }, issuer: ISSUER });
+    expect(claims.sub).toBe('user-1');
+    const reversed = signJwt(futureClaims({ iss: ISSUER }), key);
+    expect(verifyIdToken(reversed, { jwks: { keys: [key.publicJwk] }, issuer: `${ISSUER}/` }).sub).toBe('user-1');
+  });
+
+  it('defaults clock skew to zero and only tolerates skew when configured', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const expired = signJwt(futureClaims({ iat: now - 100, exp: now - 1 }), key);
+    expect(() => verifyIdToken(expired, { jwks: { keys: [key.publicJwk] } })).toThrow(/expired/);
+    const tolerated = verifyIdToken(expired, { jwks: { keys: [key.publicJwk] }, clockSkewSeconds: 60 });
+    expect(tolerated.sub).toBe('user-1');
+    const future = signJwt(futureClaims({ iat: now + 30, exp: now + 300 }), key);
+    expect(() => verifyIdToken(future, { jwks: { keys: [key.publicJwk] }, now: new Date(now * 1000) })).toThrow(
+      /future/,
+    );
+  });
+
   it('accepts an audience array', () => {
     const token = signJwt(futureClaims({ aud: ['other', CLIENT_ID] }), key);
     const claims = verifyIdToken(token, { jwks: { keys: [key.publicJwk] }, audience: CLIENT_ID });

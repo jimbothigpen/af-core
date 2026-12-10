@@ -105,6 +105,45 @@ describe('authenticateApiKey — service-local keys', () => {
     if (!result.ok) expect(result.status).toBe(401);
   });
 
+  it('is Bearer-only by default and accepts X-API-Key only when opted in (A1)', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key)]);
+    const headerOnly = new Request('https://x.test', {
+      method: 'POST',
+      headers: { 'x-api-key': generated.key },
+    });
+    const byDefault = await authenticateApiKey(headerOnly, { service: 'rsch', store });
+    expect(byDefault.ok).toBe(false);
+    if (!byDefault.ok) expect(byDefault.code).toBe('missing_token');
+
+    const optedIn = await authenticateApiKey(headerOnly, { service: 'rsch', store, headers: ['bearer', 'x-api-key'] });
+    expect(optedIn.ok).toBe(true);
+    if (optedIn.ok) {
+      expect(optedIn.authMethod).toBe('api_key');
+      expect(optedIn.keyId).toBe('k1');
+    }
+    expect((await authenticateApiKey(headerOnly, { service: 'rsch', store, headers: ['x-api-key'] })).ok).toBe(true);
+  });
+
+  it('gives the Bearer header precedence and rejects multi-token X-API-Key values', async () => {
+    const good = generateApiKey('rsch');
+    const other = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(good.key), recordFor(other.key, { id: 'k2' })]);
+    const both = new Request('https://x.test', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${good.key}`, 'x-api-key': other.key },
+    });
+    const result = await authenticateApiKey(both, { service: 'rsch', store, headers: ['bearer', 'x-api-key'] });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.keyId).toBe('k1');
+
+    const multi = new Request('https://x.test', {
+      method: 'POST',
+      headers: { 'x-api-key': `${good.key} ${other.key}` },
+    });
+    expect((await authenticateApiKey(multi, { service: 'rsch', store, headers: ['x-api-key'] })).ok).toBe(false);
+  });
+
   it('rejects a key belonging to another service', async () => {
     const generated = generateApiKey('wiki');
     const store = createInMemoryApiKeyStore([recordFor(generated.key)]);

@@ -15,6 +15,10 @@ import { base64UrlDecode, base64UrlEncode, isPlainObject } from './util.js';
 export const WELL_KNOWN_PATH = '/.well-known/openid-configuration';
 export const DISCOVERY_CACHE_MS = 5 * 60_000;
 export const DEFAULT_USERINFO_TIMEOUT_MS = 5_000;
+/** Timeout for discovery, JWKS and token-endpoint requests (default 10s). */
+export const DEFAULT_OIDC_REQUEST_TIMEOUT_MS = 10_000;
+/** Default ID-token clock skew in seconds. */
+export const DEFAULT_CLOCK_SKEW_SECONDS = 0;
 
 export type OidcSigningAlgorithm = 'RS256' | 'RS384' | 'RS512' | 'ES256' | 'ES384' | 'ES512';
 
@@ -69,6 +73,10 @@ export interface OidcClientOptions extends Partial<OidcConfig> {
   discoveryTtlMs?: number;
   /** UserInfo request timeout in milliseconds. */
   userInfoTimeoutMs?: number;
+  /** Discovery, JWKS and token-endpoint timeout in milliseconds (default 10000). */
+  requestTimeoutMs?: number;
+  /** ID-token clock skew in seconds (default 60). */
+  clockSkewSeconds?: number;
 }
 
 export class OidcError extends Error {
@@ -227,7 +235,7 @@ export interface VerifyJwtOptions {
   issuer?: string;
   audience?: string | string[];
   nonce?: string;
-  /** Allowed clock skew in seconds. Defaults to 60. */
+  /** Allowed clock skew in seconds. Defaults to 0. */
   clockSkewSeconds?: number;
   now?: Date;
   /** Restrict accepted algorithms; defaults to all supported. */
@@ -300,6 +308,11 @@ function audienceMatches(aud: string | string[] | undefined, expected: string | 
   return expectedList.some((value) => actual.includes(value));
 }
 
+/** Compares issuers ignoring a trailing slash (IdPs are inconsistent). */
+function normalizeIssuer(issuer: unknown): string {
+  return typeof issuer === 'string' ? issuer.replace(/\/+$/, '') : '';
+}
+
 /**
  * Verifies an ID token: signature, `iss`, `aud`, `exp`/`iat`, and `nonce`.
  * Throws `OidcError` on any failure.
@@ -312,14 +325,14 @@ export function verifyIdToken(token: string, options: VerifyJwtOptions): IdToken
     throw new OidcError('invalid_token', 'ID token is missing sub');
   }
   const nowSeconds = Math.floor((options.now ?? new Date()).getTime() / 1000);
-  const skew = options.clockSkewSeconds ?? 60;
+  const skew = options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
   if (typeof claims.exp !== 'number' || claims.exp + skew < nowSeconds) {
     throw new OidcError('token_expired', 'ID token has expired');
   }
   if (typeof claims.iat !== 'number' || claims.iat - skew > nowSeconds) {
     throw new OidcError('invalid_token', 'ID token iat is in the future');
   }
-  if (options.issuer && claims.iss !== options.issuer) {
+  if (options.issuer && normalizeIssuer(claims.iss) !== normalizeIssuer(options.issuer)) {
     throw new OidcError('invalid_issuer', `Unexpected ID token issuer: ${String(claims.iss)}`);
   }
   if (options.audience && !audienceMatches(claims.aud, options.audience)) {
@@ -481,12 +494,17 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
   const now = options.now ?? (() => new Date());
   const ttl = options.discoveryTtlMs ?? DISCOVERY_CACHE_MS;
   const userInfoTimeoutMs = options.userInfoTimeoutMs ?? DEFAULT_USERINFO_TIMEOUT_MS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_OIDC_REQUEST_TIMEOUT_MS;
+  const clockSkewSeconds = options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
 
   let discoveryCache: { value: OidcDiscoveryDocument; expiresAt: number } | undefined;
   let jwksCache: { value: Jwks; expiresAt: number } | undefined;
 
   async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-    const response = await fetchImpl(url, init);
+    const response = await fetchImpl(url, {
+      ...init,
+      signal: init?.signal ?? AbortSignal.timeout(requestTimeoutMs),
+    });
     if (!response.ok) {
       throw new OidcError('http_error', `OIDC request to ${url} failed with ${response.status}`);
     }
@@ -557,7 +575,12 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
       if (config.clientSecret) {
         headers.authorization = `Basic ${Buffer.from(`${config.clientId}:${config.clientSecret}`).toString('base64')}`;
       }
-      const response = await fetchImpl(discovery.token_endpoint, { method: 'POST', headers, body });
+      const response = await fetchImpl(discovery.token_endpoint, {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
       if (!response.ok) {
         throw new OidcError('token_exchange_failed', `Token endpoint returned ${response.status}`);
       }
@@ -601,6 +624,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         issuer: config.issuer,
         audience: config.clientId,
         nonce: input.nonce,
+        clockSkewSeconds,
         now: now(),
       });
       let mergedClaims = claims;
@@ -626,6 +650,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         issuer: config.issuer,
         audience: config.clientId,
         nonce: input.nonce,
+        clockSkewSeconds,
         now: now(),
       });
       return identityFromClaims(claims, {

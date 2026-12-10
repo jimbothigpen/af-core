@@ -1,4 +1,6 @@
 export {
+  DEFAULT_CLOCK_SKEW_SECONDS,
+  DEFAULT_OIDC_REQUEST_TIMEOUT_MS,
   DEFAULT_USERINFO_TIMEOUT_MS,
   OidcError,
   SUPPORTED_ALGORITHMS,
@@ -39,24 +41,51 @@ export type {
 export {
   DEFAULT_SCRYPT_PARAMS,
   PASSWORD_HASH_PREFIX,
+  authenticateLocalUser,
   bootstrapFirstRunAdmin,
+  createEnvLocalAdminStore,
   getEnvLocalAdmin,
-  hashPassword,
   hasEnvLocalAdmin,
+  hasLocalUserSource,
+  hashPassword,
   needsFirstRunBootstrap,
   parsePasswordHash,
   verifyPassword,
 } from './local.js';
 export type {
+  AuthenticateLocalOptions,
   FirstRunBootstrapOptions,
   FirstRunStore,
   LocalAdminCredentials,
+  LocalUserCreateInput,
+  LocalUserRecord,
+  LocalUserRole,
+  LocalUserStore,
   ScryptParams,
 } from './local.js';
 
 export {
+  DEFAULT_LOCAL_LOGIN_RPM,
+  DEFAULT_LOCAL_LOGIN_WINDOW_MS,
+  UNKNOWN_CLIENT,
+  getLoginCapabilities,
+  isLocalLoginEnabled,
+  localLoginThrottleHeaders,
+  resolveClientIp,
+  resetLocalLoginThrottle,
+  throttleLocalLogin,
+} from './login.js';
+export type {
+  ClientIpOptions,
+  LoginCapabilities,
+  LocalLoginThrottle,
+  LocalLoginThrottleOptions,
+} from './login.js';
+
+export {
   DEFAULT_INTROSPECTION_TTL_MS,
   DEFAULT_KEY_PREFIX_LENGTH,
+  DEFAULT_API_KEY_HEADERS,
   RateLimiter,
   apiKeyAuthHeaders,
   authenticateApiKey,
@@ -78,6 +107,7 @@ export type {
   GeneratedApiKey,
   RateLimitDecision,
   RateLimitInfo,
+  ApiKeyHeader,
 } from './apiKeys.js';
 
 export {

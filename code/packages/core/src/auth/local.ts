@@ -154,3 +154,152 @@ export async function needsFirstRunBootstrap(
   if (hasEnvLocalAdmin(env)) return false;
   return (await store.countUsers()) === 0;
 }
+
+export type LocalUserRole = 'admin' | 'user';
+
+/** A local credential holder; never carries the plaintext password. */
+export interface LocalUserRecord {
+  id: string;
+  username: string;
+  passwordHash: string;
+  role: LocalUserRole;
+  isActive: boolean;
+  /** Tenant scope; defaults to `'default'`. */
+  tenantId?: string | null;
+  email?: string | null;
+  displayName?: string | null;
+}
+
+export interface LocalUserCreateInput {
+  username: string;
+  passwordHash: string;
+  role?: LocalUserRole;
+  tenantId?: string | null;
+  email?: string | null;
+  displayName?: string | null;
+  isActive?: boolean;
+}
+
+/**
+ * Persistence contract for local users.
+ *
+ * Core carries the interface and the credential checks; the service owns its
+ * `local_users`/`users` table (domain schema) and implements this store. This
+ * keeps every service standalone: the env-admin break-glass implementation
+ * below works with no database at all.
+ */
+export interface LocalUserStore {
+  findByUsername(username: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
+  findById?(id: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
+  listUsers?(): Promise<LocalUserRecord[]> | LocalUserRecord[];
+  createUser(input: LocalUserCreateInput): Promise<LocalUserRecord> | LocalUserRecord;
+  setPassword?(id: string, passwordHash: string): Promise<void> | void;
+  setActive?(id: string, isActive: boolean): Promise<void> | void;
+}
+
+export interface AuthenticateLocalOptions {
+  /** Max accepted password length; longer inputs are rejected without hashing. */
+  maxPasswordChars?: number;
+  /**
+   * scrypt params for the timing-equalising dummy verify. MUST match the params
+   * used to hash stored passwords, or the unknown-user path costs a different
+   * amount of work and leaks account existence through timing.
+   */
+  dummyParams?: ScryptParams;
+}
+
+/**
+ * Verifies a username/password against a `LocalUserStore`.
+ *
+ * The username is compared in constant time and an unknown or inactive user
+ * still performs a dummy `scrypt` verify, so response timing does not reveal
+ * whether the account exists. Returns the record on success, else `null`.
+ */
+export async function authenticateLocalUser(
+  store: LocalUserStore,
+  credentials: { username: string; password: string },
+  options: AuthenticateLocalOptions = {},
+): Promise<LocalUserRecord | null> {
+  const maxPasswordChars = options.maxPasswordChars ?? 1024;
+  const username = String(credentials.username ?? '').trim();
+  const password = String(credentials.password ?? '');
+  if (!username || password.length === 0 || password.length > maxPasswordChars) {
+    await dummyVerify(password, options.dummyParams);
+    return null;
+  }
+
+  const user = await store.findByUsername(username);
+  const usernameMatches = user !== null && timingSafeEqualString(user.username, username);
+  const verified = await verifyPassword(password, user?.passwordHash);
+
+  // Always run the dummy path when the record is absent so timing is flat.
+  if (!user) await dummyVerify(password, options.dummyParams);
+
+  if (!user || !usernameMatches || !user.isActive || !verified) return null;
+  return user;
+}
+
+/** Constant-time string compare that never throws on length mismatch. */
+function timingSafeEqualString(a: string, b: string): boolean {
+  const left = Buffer.from(a, 'utf8');
+  const right = Buffer.from(b, 'utf8');
+  if (left.length !== right.length) {
+    timingSafeEqual(left, left);
+    return false;
+  }
+  return timingSafeEqual(left, right);
+}
+
+const DUMMY_HASH_CACHE = new Map<string, string>();
+
+/** Runs one scrypt derivation so a missing user costs the same as a wrong password. */
+async function dummyVerify(password: string, params: ScryptParams = DEFAULT_SCRYPT_PARAMS): Promise<void> {
+  const key = `${params.N}:${params.r}:${params.p}:${params.keylen}`;
+  let hash = DUMMY_HASH_CACHE.get(key);
+  if (!hash) {
+    hash = await hashPassword('af-core-dummy-password', params, Buffer.alloc(16));
+    DUMMY_HASH_CACHE.set(key, hash);
+  }
+  await verifyPassword(password, hash);
+}
+
+/**
+ * Env-only break-glass `LocalUserStore` (no database).
+ *
+ * Reads `LOCAL_ADMIN_USERNAME` + `LOCAL_ADMIN_PASSWORD_HASH` and is read-only:
+ * mutation methods throw, because rotating a break-glass admin is an env
+ * change, not a database edit. Returns `null` when no env admin is configured.
+ */
+export function createEnvLocalAdminStore(
+  env: NodeJS.ProcessEnv = process.env,
+): LocalUserStore | null {
+  const admin = getEnvLocalAdmin(env);
+  if (!admin) return null;
+
+  const record: LocalUserRecord = {
+    id: `env:${admin.username}`,
+    username: admin.username,
+    passwordHash: admin.passwordHash,
+    role: 'admin',
+    isActive: true,
+    tenantId: 'default',
+  };
+
+  const readOnly = (): never => {
+    throw new Error('The env break-glass local admin is read-only; change LOCAL_ADMIN_* instead');
+  };
+
+  return {
+    findByUsername: (username) => (timingSafeEqualString(username, admin.username) ? record : null),
+    findById: (id) => (id === record.id ? record : null),
+    listUsers: () => [record],
+    createUser: readOnly,
+    setPassword: readOnly,
+    setActive: readOnly,
+  };
+}
+
+/** True when the deployment has any local credential source (env admin). */
+export function hasLocalUserSource(env: NodeJS.ProcessEnv = process.env): boolean {
+  return createEnvLocalAdminStore(env) !== null;
+}

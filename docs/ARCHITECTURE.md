@@ -53,10 +53,17 @@
 ### 2.3 `@agent-fabric/core/auth`
 - **OIDC (`oidc.ts`):**
   - Discovery (`/.well-known/openid-configuration`), PKCE (`S256`), `nonce`, JWKS signature verification (`RS256..512`, `ES256..512`), `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE` (default role when no mapping matches). Requires `OIDC_ISSUER`, `OIDC_CLIENT_ID`, and `OIDC_REDIRECT_URI` (throws `missing_issuer` / `missing_client_id` / `missing_redirect_uri` when unset).
+  - `exchangeAndVerify` merges UserInfo into the ID-token claims (fail-soft) before building the identity; issuer comparison normalizes a trailing slash; `clockSkewSeconds` defaults to `0`; discovery/JWKS/token requests use a bounded `requestTimeoutMs` (default `10000`).
 - **Local Admin (`local.ts`):**
   - Env-bootstrapped (`LOCAL_ADMIN_USERNAME` + `LOCAL_ADMIN_PASSWORD_HASH`) or interactive first-run bootstrap using `scrypt` + `timingSafeEqual`.
+  - `authenticateLocalUser(store, { username, password }, { maxPasswordChars?, dummyParams? })` verifies against a `LocalUserStore` with a constant-time username compare and a dummy `scrypt` verify on unknown/inactive users, so response timing never reveals account existence. `dummyParams` must match the stored hash params.
+  - `LocalUserStore` (`findByUsername`, `createUser`, optional `findById`/`listUsers`/`setPassword`/`setActive`) is the service-owned contract; `createEnvLocalAdminStore()` is the read-only, database-free break-glass implementation.
+- **Local-Login Policy (`login.ts`):**
+  - `isLocalLoginEnabled(env)` is the single server-side gate for `LOCAL_LOGIN_ENABLED` (default `true`); `getLoginCapabilities(oidcEnabled, env)` is the shared `GET /api/auth/capabilities` body. A hardened profile (SSO-only, local break-glass off) is a pure config change.
+  - `throttleLocalLogin(req, { rpm?, windowMs?, username?, trustProxy?, limiter?, now? })` is the shared brute-force guard: per-`<ip>:<username>` buckets, explicit `Retry-After` on `429`, and spoof-proof client-IP resolution (`resolveClientIp`) that ignores `X-Forwarded-For` unless `TRUST_PROXY` is set.
 - **API Keys & `af-keys` Introspection (`apiKeys.ts`):**
   - Service-local keys (`<svc>_live_<random>`, SHA-256 hashed, prefix-indexed, per-key `rateLimitRpm` with `429` + `Retry-After`).
+  - `authenticateApiKey(request, { service, headers? })` accepts `Authorization: Bearer` by default; pass `headers: ['bearer', 'x-api-key']` to also accept `X-API-Key` (first header carrying a credential wins).
   - Optional `af-keys` (`af_live_*`) HTTP introspection (`AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN`) with short TTL cache and additive local grants — central revocation/kill-switch always wins.
 - **Session Cookies & CSRF (`session.ts`, `csrf.ts`):**
   - Service-prefixed cookie `af_<svc>_session` (`httpOnly: true`, `sameSite: 'lax'`, `secure: publicUrl.startsWith('https://')`, `path: '/'`).
@@ -117,10 +124,10 @@
 
 - **Normalized Env Vars:**
   - Core: `PORT=3000`, `HOSTNAME=0.0.0.0`, `DATA_DIR`, `PUBLIC_URL`, `DB_BACKEND`, `DATABASE_URL` (+ `_FILE`), `DATABASE_READ_URL`, `APP_ENCRYPTION_KEY` (+ `_FILE`), `AUTH_SESSION_SECRET` (+ `_FILE`), `INFRA_CONFIG_LOCKED`.
-  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
+  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `LOCAL_LOGIN_ENABLED` (default `true`), `LOCAL_LOGIN_RPM` (default `10`), `LOCAL_LOGIN_WINDOW_MS` (default `60000`), `TRUST_PROXY` (default `false`; only then are `X-Forwarded-For`/`X-Real-IP` trusted), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
   - AI: `OPENAI_BASE_URL`, `OPENAI_API_KEY` (+ `_FILE`), `OPENAI_CUSTOM_HEADERS`, `AF_<SVC>_ROLE_<ROLE>`.
 - **`af-template`:** `node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `entrypoint.sh` hydrating `*_FILE` secrets, `HEALTHCHECK` on `/api/health`, `instrumentation.ts` boot migrations.
-- **`af-verify`:** CLI gate verifying `tsc --noEmit`, `eslint`, tests, `next build`, public-repo scrub grep, and HTTP contract (`/api/health`, `/api/ready`, `/api/mcp` + `skill://index.json`, CSRF/cookie flags).
+- **`af-verify`:** CLI gate verifying `tsc --noEmit`, `eslint`, tests, `next build`, public-repo scrub grep, consolidation adapter rule (`--only adapters`: adapter-path files must carry `// af-verify-adapter` and import `@agent-fabric/core`), and HTTP contract (`/api/health`, `/api/ready`, `/api/mcp` + `skill://index.json`, CSRF/cookie flags).
 
 ---
 

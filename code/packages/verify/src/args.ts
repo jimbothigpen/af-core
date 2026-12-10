@@ -9,7 +9,7 @@ export interface CliOptions {
   dir: string;
   /** Running service base URL for the HTTP contract checks. */
   url?: string;
-  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,http`. */
+  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,adapters,http`. */
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
   only?: Set<string>;
@@ -21,7 +21,7 @@ export interface CliOptions {
   help: boolean;
 }
 
-export const CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'http'] as const;
+export const CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'adapters', 'http'] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
   if (!value) return undefined;
@@ -105,7 +105,7 @@ export function usage(): string {
     '',
     'Options:',
     '  --url <base-url>       Running service URL for the HTTP contract checks.',
-    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,http).',
+    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,adapters,http).',
     '  --only <names>         Only run these checks (overrides --skip).',
     '  --scrub-dir <dir>      Extra directory to scrub (repeatable).',
     '  --timeout <seconds>    Per-check timeout (default 600).',

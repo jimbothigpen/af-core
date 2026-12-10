@@ -64,6 +64,29 @@ describe('buildAuditLogRow', () => {
     expect(row.actor).toBe('[REDACTED]');
   });
 
+  it('redacts every bearer / sk- / <svc>_live_ / af_live_ token shape (U3 parity)', () => {
+    const tokens = [
+      'Bearer abc.def.ghi',
+      'sk-abcdefghijklmnop',
+      'rsch_live_abcdefghijklmnop',
+      'wiki_live_abcdefghijklmnop',
+      'mmry_live_abcdefghijklmnop',
+      'af_live_abcdefghijklmnop',
+    ];
+    const row = buildAuditLogRow(
+      {
+        action: 'auth.apikey',
+        summary: `attempt with ${tokens.join(' ')}`,
+        detail: { authorization: 'Bearer abc.def.ghi', key: 'af_live_abcdefghijklmnop', note: 'sk-abcdefghijklmnop' },
+      },
+      fixedNow,
+    );
+    for (const token of tokens) expect(row.summary).not.toContain(token);
+    expect(row.detail).not.toContain('abc.def.ghi');
+    expect(row.detail).not.toContain('af_live_abcdefghijklmnop');
+    expect(row.detail).not.toContain('sk-abcdefghijklmnop');
+  });
+
   it('serializes string details and nulls empty fields', () => {
     const row = buildAuditLogRow({ action: 'x', detail: 'plain summary', actor: '', summary: null }, fixedNow);
     expect(row.detail).toBe('plain summary');

@@ -1,6 +1,6 @@
 {
   "name": "@agent-fabric/verify",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "af-verify CLI: pre-release verification gate for Agent Fabric services",
   "license": "MIT",
   "author": "Jeremy Jones <jimbothigpen@gmail.com>",
