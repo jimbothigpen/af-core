@@ -2,19 +2,32 @@
  * Session cookies for `@agent-fabric/core/auth`.
  *
  * Sessions are service-prefixed (`af_<svc>_session`), `httpOnly`, `sameSite:
- * 'lax'`, `path: '/'`, and `secure` whenever the public URL is https. The
- * cookie payload is a compact HMAC-SHA256-signed token so a tampered or
- * truncated cookie is rejected without a database round-trip.
+ * 'lax'`, `path: '/'`, and `secure` whenever the public URL is https.
+ *
+ * Tokens are purpose-bound (`v2`): the payload carries a required `typ` claim
+ * and is signed with a key derived from the master secret and the purpose.
+ * A token minted for one purpose (e.g. an OIDC transaction) therefore cannot
+ * verify as a session, even if the `typ` claim is edited, because the signing
+ * key differs.
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { getEnvOrFile } from '../config/env.js';
+import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 import { base64UrlDecode, base64UrlEncode, getCookie, isPlainObject } from './util.js';
 
 export const SESSION_COOKIE_PREFIX = 'af_';
 export const SESSION_COOKIE_SUFFIX = '_session';
-export const SESSION_TOKEN_VERSION = 'v1';
+/** Current token version (purpose-bound). */
+export const SESSION_TOKEN_VERSION = 'v2';
+/** Legacy token version (no `typ`, signed with the raw secret). */
+export const LEGACY_SESSION_TOKEN_VERSION = 'v1';
+
+/** Purpose of a signed token. Each purpose gets its own derived signing key. */
+export type SessionTokenPurpose = 'session' | 'oidc-tx' | 'csrf';
+
+/** Env flag that accepts legacy `v1` tokens as sessions. Default off. */
+export const LEGACY_TOKEN_ENV = 'SESSION_ALLOW_LEGACY_TOKENS';
 
 export interface SessionCookieOptions {
   /** Service slug, e.g. `rsch` → `af_rsch_session`. */
@@ -39,6 +52,8 @@ export interface SessionData {
 
 export interface SessionTokenPayload {
   v: typeof SESSION_TOKEN_VERSION;
+  /** Purpose of this token; verified against the expected purpose. */
+  typ: SessionTokenPurpose;
   sub: string;
   tenantId: string;
   iat: number;
@@ -46,9 +61,27 @@ export interface SessionTokenPayload {
   data?: Record<string, unknown>;
 }
 
+export interface SessionSignOptions {
+  secret: string;
+  /** Token purpose; defaults to `'session'`. */
+  purpose?: SessionTokenPurpose;
+  maxAgeSeconds?: number;
+  now?: () => Date;
+}
+
 export interface SessionVerifierOptions {
   secret: string;
+  /** Expected token purpose; defaults to `'session'`. */
+  purpose?: SessionTokenPurpose;
   now?: () => Date;
+  /**
+   * Accept legacy `v1` tokens as sessions. Defaults to the
+   * `SESSION_ALLOW_LEGACY_TOKENS` env flag (default `false`).
+   */
+  allowLegacyTokens?: boolean;
+  env?: NodeJS.ProcessEnv;
+  /** Deprecation warning sink; defaults to `console.warn`. */
+  warn?: (message: string) => void;
 }
 
 /** Normalizes a service name into the cookie-safe slug used in `af_<svc>_session`. */
@@ -74,20 +107,42 @@ export function isSecureCookie(publicUrl: string | undefined): boolean {
   return publicUrl.trim().toLowerCase().startsWith('https://');
 }
 
-function sign(input: string, secret: string): string {
-  return base64UrlEncode(createHmac('sha256', secret).update(input).digest());
+function sign(input: string, key: string | Buffer): string {
+  return base64UrlEncode(createHmac('sha256', key).update(input).digest());
 }
 
-/** Signs a session payload into `v1.<payload>.<signature>`. */
-export function signSessionToken(
-  payload: SessionData,
-  options: { secret: string; maxAgeSeconds?: number; now?: () => Date },
-): string {
+/**
+ * Derives the per-purpose signing key from the master secret.
+ *
+ * Domain-separated HMAC (not a raw reuse of the secret), so a signature made
+ * for one purpose is invalid for every other purpose.
+ */
+export function deriveSessionKey(secret: string, purpose: SessionTokenPurpose): Buffer {
+  return createHmac('sha256', secret).update(`af-core/session-key/${purpose}`).digest();
+}
+
+const warnedLegacy = new Set<string>();
+
+function warnLegacyOnce(purpose: SessionTokenPurpose, warn: (message: string) => void): void {
+  if (warnedLegacy.has(purpose)) return;
+  warnedLegacy.add(purpose);
+  warn(
+    `Accepted a legacy ${LEGACY_SESSION_TOKEN_VERSION} session token without a "typ" claim; ` +
+      're-sign with signSessionToken and unset ' +
+      LEGACY_TOKEN_ENV +
+      ' once sessions have rotated',
+  );
+}
+
+/** Signs a purpose-bound (`v2`) token: `v2.<payload>.<signature>`. */
+export function signSessionToken(payload: SessionData, options: SessionSignOptions): string {
   if (!options.secret) throw new Error('AUTH_SESSION_SECRET is required to sign sessions');
+  const purpose = options.purpose ?? 'session';
   const nowSeconds = Math.floor((options.now?.() ?? new Date()).getTime() / 1000);
   const { sub, tenantId, ...rest } = payload;
   const body: SessionTokenPayload = {
     v: SESSION_TOKEN_VERSION,
+    typ: purpose,
     sub,
     tenantId: normalizeTenantId(tenantId ?? DEFAULT_TENANT_ID),
     iat: nowSeconds,
@@ -96,32 +151,75 @@ export function signSessionToken(
   };
   const encoded = base64UrlEncode(JSON.stringify(body));
   const signingInput = `${SESSION_TOKEN_VERSION}.${encoded}`;
-  return `${signingInput}.${sign(signingInput, options.secret)}`;
+  return `${signingInput}.${sign(signingInput, deriveSessionKey(options.secret, purpose))}`;
 }
 
-/** Verifies a session token, returning its payload or `null` when invalid/expired. */
-export function verifySessionToken(token: string | undefined, options: SessionVerifierOptions): SessionTokenPayload | null {
+function signatureMatches(actual: string, expected: string): boolean {
+  const left = Buffer.from(actual);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function parsePayload(encoded: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(base64UrlDecode(encoded).toString('utf8'));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies a token for the expected purpose, returning its payload or `null`.
+ *
+ * `v2` tokens must carry the matching `typ` claim and a signature under the
+ * purpose-derived key. Legacy `v1` tokens are accepted only as `session` when
+ * `allowLegacyTokens` / `SESSION_ALLOW_LEGACY_TOKENS` is on.
+ */
+export function verifySessionToken(
+  token: string | undefined,
+  options: SessionVerifierOptions,
+): SessionTokenPayload | null {
   if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [version, encoded, signature] = parts as [string, string, string];
-  if (version !== SESSION_TOKEN_VERSION) return null;
-  const expected = sign(`${version}.${encoded}`, options.secret);
-  const left = Buffer.from(signature);
-  const right = Buffer.from(expected);
-  if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(base64UrlDecode(encoded).toString('utf8'));
-  } catch {
-    return null;
+  const purpose = options.purpose ?? 'session';
+  const now = options.now ?? (() => new Date());
+  const nowSeconds = Math.floor(now().getTime() / 1000);
+
+  if (version === SESSION_TOKEN_VERSION) {
+    if (!signatureMatches(signature, sign(`${version}.${encoded}`, deriveSessionKey(options.secret, purpose)))) {
+      return null;
+    }
+    const parsed = parsePayload(encoded);
+    if (!parsed) return null;
+    if (parsed.v !== SESSION_TOKEN_VERSION || parsed.typ !== purpose) return null;
+    if (typeof parsed.sub !== 'string' || parsed.sub === '') return null;
+    if (typeof parsed.exp !== 'number' || typeof parsed.iat !== 'number') return null;
+    if (parsed.exp <= nowSeconds) return null;
+    const payload = parsed as unknown as SessionTokenPayload;
+    payload.tenantId = normalizeTenantId(payload.tenantId ?? DEFAULT_TENANT_ID);
+    return payload;
   }
-  if (!isPlainObject(parsed)) return null;
-  if (parsed.v !== SESSION_TOKEN_VERSION || typeof parsed.sub !== 'string') return null;
+
+  if (version !== LEGACY_SESSION_TOKEN_VERSION) return null;
+
+  const env = options.env ?? process.env;
+  const allowLegacy = options.allowLegacyTokens ?? getEnvBool(LEGACY_TOKEN_ENV, false, env);
+  if (!allowLegacy) return null;
+  // Legacy tokens have no purpose; only sessions may adopt them.
+  if (purpose !== 'session') return null;
+  if (!signatureMatches(signature, sign(`${version}.${encoded}`, options.secret))) return null;
+  const parsed = parsePayload(encoded);
+  if (!parsed) return null;
+  if (parsed.v !== LEGACY_SESSION_TOKEN_VERSION || typeof parsed.sub !== 'string' || parsed.sub === '') return null;
   if (typeof parsed.exp !== 'number' || typeof parsed.iat !== 'number') return null;
-  const nowSeconds = Math.floor((options.now?.() ?? new Date()).getTime() / 1000);
   if (parsed.exp <= nowSeconds) return null;
+
+  warnLegacyOnce(purpose, options.warn ?? ((message: string) => console.warn(message)));
   const payload = parsed as unknown as SessionTokenPayload;
+  payload.typ = 'session';
   payload.tenantId = normalizeTenantId(payload.tenantId ?? DEFAULT_TENANT_ID);
   return payload;
 }
@@ -160,6 +258,10 @@ function capitalize(value: string): string {
 export interface SessionOptions extends SessionCookieOptions {
   secret: string;
   now?: () => Date;
+  /** Accept legacy `v1` session tokens; defaults to `SESSION_ALLOW_LEGACY_TOKENS`. */
+  allowLegacyTokens?: boolean;
+  env?: NodeJS.ProcessEnv;
+  warn?: (message: string) => void;
 }
 
 export interface SessionManager {
@@ -181,10 +283,17 @@ export function createSessionManager(options: SessionOptions): SessionManager {
     cookieName,
     get(req) {
       const token = getCookie(req, cookieName);
-      return verifySessionToken(token, { secret: options.secret, now: options.now });
+      return verifySessionToken(token, {
+        secret: options.secret,
+        purpose: 'session',
+        now: options.now,
+        allowLegacyTokens: options.allowLegacyTokens,
+        env: options.env,
+        warn: options.warn,
+      });
     },
     create(data) {
-      const token = signSessionToken(data, { secret: options.secret, maxAgeSeconds, now: options.now });
+      const token = signSessionToken(data, { secret: options.secret, purpose: 'session', maxAgeSeconds, now: options.now });
       return {
         token,
         setCookie: serializeSessionCookie(options.service, token, {

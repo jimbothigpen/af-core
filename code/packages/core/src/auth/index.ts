@@ -118,12 +118,15 @@ export type {
 } from './apiKeys.js';
 
 export {
+  LEGACY_SESSION_TOKEN_VERSION,
+  LEGACY_TOKEN_ENV,
   SESSION_COOKIE_PREFIX,
   SESSION_COOKIE_SUFFIX,
   SESSION_TOKEN_VERSION,
   clearSessionCookie,
   createLogoutHandler,
   createSessionManager,
+  deriveSessionKey,
   getSessionSecret,
   isSecureCookie,
   serializeSessionCookie,
@@ -138,7 +141,9 @@ export type {
   SessionData,
   SessionManager,
   SessionOptions,
+  SessionSignOptions,
   SessionTokenPayload,
+  SessionTokenPurpose,
   SessionVerifierOptions,
 } from './session.js';
 
