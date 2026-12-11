@@ -8,9 +8,11 @@ import {
   decryptSecretsInObject,
   encryptSecret,
   encryptSecretsInObject,
+  EncryptionKeyError,
   getEncryptionKey,
   hasEncryptionKey,
   isEncryptedSecret,
+  requireEncryptionKey,
   safeEqual,
 } from '../../src/config/crypto.js';
 
@@ -146,5 +148,36 @@ describe('safeEqual', () => {
     expect(safeEqual('abc', 'abc')).toBe(true);
     expect(safeEqual('abc', 'abd')).toBe(false);
     expect(safeEqual('abc', 'abcd')).toBe(false);
+  });
+});
+
+describe('requireEncryptionKey (X11)', () => {
+  it('accepts a configured 64-char hex key', () => {
+    expect(requireEncryptionKey({ APP_ENCRYPTION_KEY: HEX_KEY }).length).toBe(32);
+  });
+
+  it('accepts a sufficiently long passphrase', () => {
+    expect(requireEncryptionKey({ APP_ENCRYPTION_KEY: 'correct-horse-battery-staple' }).length).toBe(32);
+  });
+
+  it('refuses a missing key', () => {
+    expect(() => requireEncryptionKey({})).toThrow(EncryptionKeyError);
+    expect(() => requireEncryptionKey({ APP_ENCRYPTION_KEY: '   ' })).toThrow(/required/);
+  });
+
+  it('refuses the public development seed', () => {
+    expect(() =>
+      requireEncryptionKey({ APP_ENCRYPTION_KEY: 'af-core-development-key-do-not-use-in-production' }),
+    ).toThrow(/development key/);
+  });
+
+  it('refuses a short key', () => {
+    expect(() => requireEncryptionKey({ APP_ENCRYPTION_KEY: 'short' })).toThrow(/at least/);
+  });
+
+  it('reads the key from a file', () => {
+    const file = join(dir, 'enc.key');
+    writeFileSync(file, HEX_KEY);
+    expect(requireEncryptionKey({ APP_ENCRYPTION_KEY_FILE: file }).length).toBe(32);
   });
 });

@@ -61,6 +61,42 @@ export function hasEncryptionKey(env: NodeJS.ProcessEnv = process.env): boolean 
   return secret !== undefined && secret !== '';
 }
 
+export class EncryptionKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EncryptionKeyError';
+  }
+}
+
+/** Minimum accepted passphrase length for a real (non-dev) key. */
+export const MIN_ENCRYPTION_KEY_CHARS = 16;
+
+/**
+ * Resolves the encryption key for a deployment that stores secrets at rest.
+ *
+ * Refuses the implicit development key, the published dev seed, and short
+ * values. Use this at boot in any service that persists encrypted secrets;
+ * `getEncryptionKey()` keeps its permissive default for tests and read-only
+ * standalone installs.
+ */
+export function requireEncryptionKey(env: NodeJS.ProcessEnv = process.env): Buffer {
+  const secret = getEnvOrFile('APP_ENCRYPTION_KEY', env);
+  if (secret === undefined || secret.trim() === '') {
+    throw new EncryptionKeyError(
+      'APP_ENCRYPTION_KEY (or APP_ENCRYPTION_KEY_FILE) is required when secrets are stored at rest',
+    );
+  }
+  if (secret === DEV_FALLBACK_SEED) {
+    throw new EncryptionKeyError('APP_ENCRYPTION_KEY is set to the public development key; use a unique secret');
+  }
+  if (secret.length < MIN_ENCRYPTION_KEY_CHARS) {
+    throw new EncryptionKeyError(
+      `APP_ENCRYPTION_KEY must be at least ${MIN_ENCRYPTION_KEY_CHARS} characters (64 hex characters recommended)`,
+    );
+  }
+  return deriveKey(secret);
+}
+
 /** True when the value already uses the `enc:v1:` wire format. */
 export function isEncryptedSecret(value: unknown): value is string {
   return typeof value === 'string' && ENCRYPTED_PATTERN.test(value);

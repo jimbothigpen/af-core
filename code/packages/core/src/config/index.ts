@@ -20,6 +20,8 @@ export {
 
 export {
   ENCRYPTED_PREFIX,
+  EncryptionKeyError,
+  MIN_ENCRYPTION_KEY_CHARS,
   decryptSecret,
   decryptSecretsInObject,
   encryptSecret,
@@ -27,6 +29,7 @@ export {
   getEncryptionKey,
   hasEncryptionKey,
   isEncryptedSecret,
+  requireEncryptionKey,
   safeEqual,
   type EncryptionOptions,
 } from './crypto.js';
