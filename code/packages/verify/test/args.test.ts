@@ -44,6 +44,17 @@ describe('af-verify args', () => {
     expect(parseArgs(['--only', 'nope']).errors[0]).toContain('Unknown check');
   });
 
+  it('parses the opt-in --checks flag and defaults to none', () => {
+    expect(parseArgs([]).options.checks.size).toBe(0);
+    const { options, errors } = parseArgs(['--checks', 'adapters']);
+    expect(errors).toEqual([]);
+    expect([...options.checks]).toEqual(['adapters']);
+  });
+
+  it('rejects unknown opt-in checks in --checks', () => {
+    expect(parseArgs(['--checks', 'bogus']).errors[0]).toContain('Unknown opt-in check');
+  });
+
   it('rejects an invalid --timeout and unknown options', () => {
     expect(parseArgs(['--timeout', '0']).errors[0]).toContain('positive number');
     expect(parseArgs(['--nope']).errors[0]).toContain('Unknown option');
@@ -52,5 +63,6 @@ describe('af-verify args', () => {
   it('lists every check name in usage', () => {
     const text = usage();
     for (const name of CHECK_NAMES) expect(text).toContain(name);
+    expect(text).toContain('--checks');
   });
 });

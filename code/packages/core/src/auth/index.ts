@@ -40,6 +40,7 @@ export type {
 
 export {
   DEFAULT_SCRYPT_PARAMS,
+  LEGACY_SCRYPT_PARAMS,
   PASSWORD_HASH_PREFIX,
   authenticateLocalUser,
   bootstrapFirstRunAdmin,
@@ -48,8 +49,10 @@ export {
   hasEnvLocalAdmin,
   hasLocalUserSource,
   hashPassword,
+  isLocalAdminEnabled,
   needsFirstRunBootstrap,
   parsePasswordHash,
+  scryptMaxmem,
   verifyPassword,
 } from './local.js';
 export type {
@@ -67,15 +70,19 @@ export type {
 export {
   DEFAULT_LOCAL_LOGIN_RPM,
   DEFAULT_LOCAL_LOGIN_WINDOW_MS,
-  UNKNOWN_CLIENT,
+  MAX_BUCKET_USERNAME_CHARS,
+  clientIp,
+  clientIpHash,
   getLoginCapabilities,
   isLocalLoginEnabled,
   localLoginThrottleHeaders,
+  localLoginThrottleResponse,
   resolveClientIp,
   resetLocalLoginThrottle,
   throttleLocalLogin,
 } from './login.js';
 export type {
+  ClientIpInput,
   ClientIpOptions,
   LoginCapabilities,
   LocalLoginThrottle,

@@ -13,6 +13,8 @@ export interface CliOptions {
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
   only?: Set<string>;
+  /** Additional opt-in checks to enable (comma-separated), e.g. `adapters`. */
+  checks: Set<string>;
   /** Extra directory to scrub in addition to the service dir. */
   scrubDirs: string[];
   verbose: boolean;
@@ -21,7 +23,10 @@ export interface CliOptions {
   help: boolean;
 }
 
-export const CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'adapters', 'http'] as const;
+export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'http'] as const;
+/** Opt-in checks, excluded from the default gate until their service swaps land. */
+export const OPT_IN_CHECK_NAMES = ['adapters'] as const;
+export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
   if (!value) return undefined;
@@ -37,6 +42,7 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
   const options: CliOptions = {
     dir: process.cwd(),
     skip: new Set(),
+    checks: new Set(),
     scrubDirs: [],
     verbose: false,
     timeoutSeconds: 600,
@@ -70,6 +76,11 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         if (set) options.only = set;
         break;
       }
+      case '--checks': {
+        const set = parseCommaSet(argv[++i]);
+        if (set) options.checks = set;
+        break;
+      }
       case '--scrub-dir':
         options.scrubDirs.push(argv[++i] ?? '');
         break;
@@ -94,6 +105,11 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
       if (!(CHECK_NAMES as readonly string[]).includes(name)) errors.push(`Unknown check in --only: "${name}"`);
     }
   }
+  for (const name of options.checks) {
+    if (!(OPT_IN_CHECK_NAMES as readonly string[]).includes(name)) {
+      errors.push(`Unknown opt-in check in --checks: "${name}"`);
+    }
+  }
   return { options, errors };
 }
 
@@ -105,8 +121,9 @@ export function usage(): string {
     '',
     'Options:',
     '  --url <base-url>       Running service URL for the HTTP contract checks.',
-    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,adapters,http).',
+    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,http).',
     '  --only <names>         Only run these checks (overrides --skip).',
+    '  --checks <names>       Enable opt-in checks (adapters).',
     '  --scrub-dir <dir>      Extra directory to scrub (repeatable).',
     '  --timeout <seconds>    Per-check timeout (default 600).',
     '  -v, --verbose          Print command output on success.',

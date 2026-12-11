@@ -8,7 +8,7 @@
  */
 
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
-import { getEnvOrFile } from '../config/env.js';
+import { getEnvBool, getEnvOrFile } from '../config/env.js';
 
 /** scrypt cost parameters. `N` must be a power of two. */
 export interface ScryptParams {
@@ -16,9 +16,37 @@ export interface ScryptParams {
   r: number;
   p: number;
   keylen: number;
+  /**
+   * Memory ceiling in bytes for `crypto.scrypt`. Defaults to `128 * N * r * 2`
+   * (twice the 128·N·r derivation cost), which is required for `N >= 2^17`:
+   * Node's default ceiling (32 MiB) makes `N = 2^17, r = 8` throw.
+   */
+  maxmem?: number;
 }
 
+/** Default memory ceiling derived from the cost parameters. */
+export function scryptMaxmem(params: Pick<ScryptParams, 'N' | 'r' | 'maxmem'>): number {
+  if (params.maxmem !== undefined) return params.maxmem;
+  return 128 * params.N * params.r * 2;
+}
+
+/**
+ * scrypt parameters for **new** password hashes.
+ *
+ * `N = 2^17` (131072) with `r = 8` needs ~128 MiB and roughly 0.3–1 s per hash
+ * on modern hardware — a deliberate offline-cracking cost. Verification always
+ * uses the parameters stored in the hash, so legacy `N = 16384` hashes keep
+ * working and are upgraded on the next password change.
+ */
 export const DEFAULT_SCRYPT_PARAMS: ScryptParams = {
+  N: 131_072,
+  r: 8,
+  p: 1,
+  keylen: 64,
+};
+
+/** Legacy scrypt params (pre-0.1.10 hashes); retained for tests/migration. */
+export const LEGACY_SCRYPT_PARAMS: ScryptParams = {
   N: 16_384,
   r: 8,
   p: 1,
@@ -54,10 +82,16 @@ export async function hashPassword(
 
 async function scryptWithParams(password: string, salt: Buffer, params: ScryptParams): Promise<Buffer> {
   const derived = await new Promise<Buffer>((resolve, reject) => {
-    scryptCallback(password, salt, params.keylen, { N: params.N, r: params.r, p: params.p }, (error, key) => {
-      if (error) reject(error);
-      else resolve(key as Buffer);
-    });
+    scryptCallback(
+      password,
+      salt,
+      params.keylen,
+      { N: params.N, r: params.r, p: params.p, maxmem: scryptMaxmem(params) },
+      (error, key) => {
+        if (error) reject(error);
+        else resolve(key as Buffer);
+      },
+    );
   });
   return derived;
 }
@@ -96,8 +130,17 @@ export async function verifyPassword(password: string, stored: string | null | u
   return timingSafeEqual(derived, parsed.hash);
 }
 
-/** Reads `LOCAL_ADMIN_USERNAME` + `LOCAL_ADMIN_PASSWORD_HASH` from the env. */
+/** Runtime `LOCAL_ADMIN_ENABLED` flag (default `true`); `false` disables break-glass. */
+export function isLocalAdminEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return getEnvBool('LOCAL_ADMIN_ENABLED', true, env);
+}
+
+/**
+ * Reads `LOCAL_ADMIN_USERNAME` + `LOCAL_ADMIN_PASSWORD_HASH` from the env.
+ * Returns `null` when `LOCAL_ADMIN_ENABLED=false`, even if both are set.
+ */
 export function getEnvLocalAdmin(env: NodeJS.ProcessEnv = process.env): LocalAdminCredentials | null {
+  if (!isLocalAdminEnabled(env)) return null;
   const username = getEnvOrFile('LOCAL_ADMIN_USERNAME', env)?.trim();
   const passwordHash = getEnvOrFile('LOCAL_ADMIN_PASSWORD_HASH', env)?.trim();
   if (!username || !passwordHash) return null;
@@ -198,7 +241,10 @@ export interface LocalUserStore {
 }
 
 export interface AuthenticateLocalOptions {
-  /** Max accepted password length; longer inputs are rejected without hashing. */
+  /**
+   * Max accepted password length; over-long inputs are rejected, but the dummy
+   * scrypt verify still runs so the response timing matches a real attempt.
+   */
   maxPasswordChars?: number;
   /**
    * scrypt params for the timing-equalising dummy verify. MUST match the params
@@ -299,7 +345,15 @@ export function createEnvLocalAdminStore(
   };
 }
 
-/** True when the deployment has any local credential source (env admin). */
+/**
+ * True when the deployment has any local credential source.
+ *
+ * The env break-glass admin counts only when `LOCAL_ADMIN_ENABLED` is on (the
+ * default) and the credential vars are set. When `LOCAL_LOGIN_ENABLED=false`,
+ * no local source is reported, since the local-login route is off entirely.
+ * Services with their own `local_users` table should OR in their store check.
+ */
 export function hasLocalUserSource(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!getEnvBool('LOCAL_LOGIN_ENABLED', true, env)) return false;
   return createEnvLocalAdminStore(env) !== null;
 }

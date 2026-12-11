@@ -68,11 +68,13 @@ The template exposes the normalized contract: `GET /api/health`, `GET /api/ready
 ## `af-verify`
 
 ```bash
-node packages/verify/dist/cli.js [--url http://localhost:3000] [--skip tsc,eslint] <serviceDir>
+node packages/verify/dist/cli.js [--url http://localhost:3000] [--skip tsc,eslint] [--checks adapters] <serviceDir>
 ```
 
 Runs `tsc --noEmit`, `eslint`, `npm test`, `npm run build`, the public-repo scrub, and
-(when `--url` is given) the HTTP/MCP contract checks. Exits non-zero if any check fails.
+(when `--url` is given) the HTTP/MCP contract checks. `--checks adapters` opts into the
+consolidation adapter rule (adapter-path files must be ≤50-line `@agent-fabric/core`
+adapters); it is opt-in until the service swaps land. Exits non-zero if any check fails.
 
 ## Public-repo scrub
 

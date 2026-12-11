@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -88,6 +88,29 @@ describe('af-verify CLI', () => {
     expect(code).toBe(1);
     expect(stdout).toContain('\u2717 scrub');
     expect(stdout).toContain('private-lan-ip');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('does not run the adapters check by default (opt-in until swaps land)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    mkdirSync(join(dir, 'src/lib/auth'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+    writeFileSync(join(dir, 'src/lib/auth/oidc.ts'), 'export const x = 1;\n');
+    const { code, stdout } = await capture(() => main([dir]));
+    expect(code).toBe(0);
+    expect(stdout).not.toContain('adapters');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('runs the adapters check with --checks adapters and fails on a private copy', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    mkdirSync(join(dir, 'src/lib/auth'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+    writeFileSync(join(dir, 'src/lib/auth/oidc.ts'), 'export const x = 1;\n');
+    const { code, stdout } = await capture(() => main(['--checks', 'adapters', dir]));
+    expect(code).toBe(1);
+    expect(stdout).toContain('\u2717 adapters');
+    expect(stdout).toContain('src/lib/auth/oidc.ts');
     rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -3,8 +3,13 @@
  *
  * After `@agent-fabric/core` owns a module, a service must not keep a full
  * private copy. A service file at an adapter path is allowed only when it is a
- * thin adapter: it carries the `af-verify-adapter` marker and imports
- * `@agent-fabric/core`. Anything else is a copy that will drift from core.
+ * thin adapter: it carries the `af-verify-adapter` marker, has a real
+ * `import`/`export … from` statement for `@agent-fabric/core` (or a subpath),
+ * and stays within the spec's ≤50-line adapter budget.
+ *
+ * The check is opt-in until the rsch/wiki/mmry swaps land: pass
+ * `--checks adapters` (or `--only adapters`) to run it. It then becomes part of
+ * the default gate in a later release.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -16,6 +21,9 @@ export const ADAPTER_MARKER = 'af-verify-adapter';
 
 /** Core package the adapter must import. */
 export const ADAPTER_PACKAGE = '@agent-fabric/core';
+
+/** Maximum adapter length from consolidation spec §1. */
+export const MAX_ADAPTER_LINES = 50;
 
 /** Exact files that must be adapters once core owns the module. */
 export const ADAPTER_FILES: readonly string[] = [
@@ -41,8 +49,98 @@ export interface AdapterFinding {
   reason: string;
 }
 
-function isAdapter(content: string): boolean {
-  return content.includes(ADAPTER_MARKER) && content.includes(ADAPTER_PACKAGE);
+/** Masked form of a source file: comments and string bodies removed. */
+interface MaskedSource {
+  /** Source with comments dropped and every string literal replaced by `\u0001<index>\u0002`. */
+  text: string;
+  /** String literal values by index. */
+  strings: string[];
+}
+
+const STRING_TOKEN = /\u0001(\d+)\u0002/;
+
+export { STRING_TOKEN };
+
+function maskSource(source: string): MaskedSource {
+  const strings: string[] = [];
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      let value = '';
+      i += 1;
+      while (i < n) {
+        const c = source[i]!;
+        if (c === '\\') {
+          value += source[i + 1] ?? '';
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          i += 1;
+          break;
+        }
+        value += c;
+        i += 1;
+      }
+      out += `\u0001${strings.length}\u0002`;
+      strings.push(value);
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return { text: out, strings };
+}
+
+/** `import … from '<spec>'`, `import '<spec>'`, and `export … from '<spec>'`. */
+const IMPORT_FROM = /(?:^|[;\s}])(?:import|export)\b[^;]*?\bfrom\s*\u0001(\d+)\u0002/g;
+const SIDE_EFFECT_IMPORT = /(?:^|[;\s}])import\s*\u0001(\d+)\u0002/g;
+
+/** True when `specifier` is the core package or one of its subpaths. */
+export function isCoreSpecifier(specifier: string): boolean {
+  return specifier === ADAPTER_PACKAGE || specifier.startsWith(`${ADAPTER_PACKAGE}/`);
+}
+
+/**
+ * True when the source has a real `import`/`export … from` statement of the
+ * core package (or subpath) **outside comments and string literals**. Lookalike
+ * packages (`@agent-fabric/core-foo`, `@agent-fabric/core/../x` oddities aside)
+ * do not match because the specifier must equal the package or start with
+ * `` `@agent-fabric/core/` ``.
+ */
+export function importsCore(source: string): boolean {
+  const { text, strings } = maskSource(source);
+  for (const pattern of [IMPORT_FROM, SIDE_EFFECT_IMPORT]) {
+    pattern.lastIndex = 0;
+    for (const match of text.matchAll(pattern)) {
+      if (isCoreSpecifier(strings[Number(match[1])] ?? '')) return true;
+    }
+  }
+  return false;
+}
+
+/** True when the file declares itself an adapter and really imports core. */
+export function isAdapter(content: string): boolean {
+  if (!content.includes(ADAPTER_MARKER)) return false;
+  if (!importsCore(content)) return false;
+  const lines = content.split(/\r?\n/).length;
+  return lines <= MAX_ADAPTER_LINES;
 }
 
 function collectDirFiles(dir: string, root: string, files: string[]): void {
@@ -57,6 +155,17 @@ function collectDirFiles(dir: string, root: string, files: string[]): void {
     if (statSync(full).isDirectory()) collectDirFiles(full, root, files);
     else files.push(relative(root, full));
   }
+}
+
+function adapterReason(content: string): string {
+  if (!content.includes(ADAPTER_MARKER)) {
+    return `missing the "${ADAPTER_MARKER}" marker`;
+  }
+  if (!importsCore(content)) {
+    return `no real import of ${ADAPTER_PACKAGE} (or ${ADAPTER_PACKAGE}/<subpath>)`;
+  }
+  const lines = content.split(/\r?\n/).length;
+  return `adapter is ${lines} lines (max ${MAX_ADAPTER_LINES})`;
 }
 
 /**
@@ -90,13 +199,13 @@ export function findAdapterViolations(dir: string): AdapterFinding[] {
     if (isAdapter(content)) continue;
     findings.push({
       file: rel,
-      reason: `not a core adapter: add the "${ADAPTER_MARKER}" marker and import ${ADAPTER_PACKAGE}, or delete the duplicated module`,
+      reason: `not a core adapter (${adapterReason(content)}); make it a ≤${MAX_ADAPTER_LINES}-line adapter that imports ${ADAPTER_PACKAGE}, or delete the duplicated module`,
     });
   }
   return findings;
 }
 
-/** `af-verify --only adapters` check. */
+/** `af-verify --checks adapters` check. */
 export function adapterCheck(dir: string): CheckFn {
   return () => {
     const started = Date.now();
@@ -114,4 +223,4 @@ export function adapterCheck(dir: string): CheckFn {
 }
 
 /** Exported for tests. */
-export const __private = { isAdapter, collectDirFiles };
+export const __private = { maskSource, collectDirFiles };

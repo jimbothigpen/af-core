@@ -81,6 +81,19 @@ describe('RateLimiter', () => {
     limiter.reset();
     expect(limiter.check('b', 1).allowed).toBe(true);
   });
+
+  it('bounds the number of tracked keys (M3)', () => {
+    const limiter = new RateLimiter(60_000, 3);
+    for (let i = 0; i < 10; i += 1) limiter.check(`k${i}`, 1, 1_000);
+    expect(limiter.size).toBeLessThanOrEqual(3);
+  });
+
+  it('sweeps expired windows so stale keys free memory (M3)', () => {
+    const limiter = new RateLimiter(1_000);
+    limiter.check('a', 1, 0);
+    limiter.check('a', 1, 1_500);
+    expect(limiter.size).toBe(1);
+  });
 });
 
 describe('authenticateApiKey — service-local keys', () => {

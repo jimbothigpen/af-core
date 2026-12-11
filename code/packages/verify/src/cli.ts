@@ -12,7 +12,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { parseArgs, usage, CHECK_NAMES } from './args.js';
+import { parseArgs, usage, ALL_CHECK_NAMES } from './args.js';
 import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
 import { httpCheck } from './http.js';
 import { scrubCheck } from './scrub.js';
@@ -56,7 +56,10 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   }
 
   checks.push({ name: 'scrub', check: scrubCheck([dir, ...options.scrubDirs]) });
-  checks.push({ name: 'adapters', check: adapterCheck(dir) });
+  // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
+  if (options.checks.has('adapters') || options.only?.has('adapters')) {
+    checks.push({ name: 'adapters', check: adapterCheck(dir) });
+  }
 
   if (options.url) {
     checks.push({
@@ -69,7 +72,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
 
 function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<string> {
   if (options.only) return options.only;
-  const all = new Set<string>(CHECK_NAMES);
+  const all = new Set<string>([...ALL_CHECK_NAMES, ...options.checks]);
   for (const name of options.skip) all.delete(name);
   return all;
 }

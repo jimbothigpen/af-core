@@ -87,17 +87,57 @@ export interface RateLimitDecision {
 }
 
 /**
- * In-memory sliding-window rate limiter keyed by API key id.
+ * In-memory sliding-window rate limiter keyed by caller.
  * `rpm <= 0` or a missing limit disables limiting.
+ *
+ * State is bounded: expired windows are swept periodically, and once
+ * `maxKeys` live windows exist the least-recently-updated entries are evicted,
+ * so an attacker cannot grow the map without bound. The limiter is
+ * **per process**; multi-replica deployments get N times the budget per replica.
  */
 export class RateLimiter {
   private readonly windows = new Map<string, { start: number; count: number }>();
-  constructor(private readonly windowMs = 60_000) {}
+  private readonly maxKeys: number;
+  private sweepCounter = 0;
+
+  constructor(
+    private readonly windowMs = 60_000,
+    maxKeys = 10_000,
+  ) {
+    this.maxKeys = Math.max(1, Math.trunc(maxKeys));
+  }
+
+  private evictToLimit(): void {
+    if (this.windows.size <= this.maxKeys) return;
+    const excess = this.windows.size - this.maxKeys;
+    let removed = 0;
+    for (const key of this.windows.keys()) {
+      if (removed >= excess) break;
+      this.windows.delete(key);
+      removed += 1;
+    }
+  }
+
+  private sweep(now: number): void {
+    for (const [key, window] of this.windows) {
+      if (now - window.start >= this.windowMs) this.windows.delete(key);
+    }
+    this.evictToLimit();
+  }
 
   check(key: string, rpm: number | null | undefined, now: number = Date.now()): RateLimitDecision {
     if (!rpm || rpm <= 0) return { allowed: true };
+    this.sweepCounter += 1;
+    if (this.sweepCounter % 256 === 0) this.sweep(now);
     const existing = this.windows.get(key);
     if (!existing || now - existing.start >= this.windowMs) {
+      if (existing) this.windows.delete(key);
+      // Evict the oldest-inserted window before adding a new key at capacity.
+      while (this.windows.size >= this.maxKeys) {
+        const oldest = this.windows.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        this.windows.delete(oldest);
+      }
       this.windows.set(key, { start: now, count: 1 });
       return {
         allowed: true,
@@ -126,6 +166,11 @@ export class RateLimiter {
         retryAfter: Math.max(1, Math.ceil((existing.start + this.windowMs - now) / 1000)),
       },
     };
+  }
+
+  /** Current number of tracked windows (bounded by `maxKeys`). */
+  get size(): number {
+    return this.windows.size;
   }
 
   /** Clears a single key's window, or all windows when `key` is omitted. */
@@ -348,7 +393,10 @@ export async function authenticateApiKey(
 ): Promise<ApiKeyAuthResult> {
   const token = requestApiKey(request, options.headers ?? DEFAULT_API_KEY_HEADERS);
   if (!token) {
-    return { ok: false, status: 401, code: 'missing_token', message: 'Missing or malformed Authorization header' };
+    const accepted = (options.headers ?? DEFAULT_API_KEY_HEADERS).includes('x-api-key')
+      ? 'Authorization: Bearer or X-API-Key'
+      : 'Authorization: Bearer';
+    return { ok: false, status: 401, code: 'missing_token', message: `Missing or malformed credential (send ${accepted})` };
   }
 
   if (isAfKey(token)) {

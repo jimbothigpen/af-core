@@ -17,8 +17,13 @@ export const DISCOVERY_CACHE_MS = 5 * 60_000;
 export const DEFAULT_USERINFO_TIMEOUT_MS = 5_000;
 /** Timeout for discovery, JWKS and token-endpoint requests (default 10s). */
 export const DEFAULT_OIDC_REQUEST_TIMEOUT_MS = 10_000;
-/** Default ID-token clock skew in seconds. */
-export const DEFAULT_CLOCK_SKEW_SECONDS = 0;
+/**
+ * Default ID-token clock skew in seconds (60). Set `clockSkewSeconds: 0` for a
+ * strict `exp`/`iat` boundary when the issuer's clock is known to be accurate.
+ */
+export const DEFAULT_CLOCK_SKEW_SECONDS = 60;
+/** Minimum interval between forced JWKS refreshes on an unknown `kid`. */
+export const DEFAULT_JWKS_REFRESH_INTERVAL_MS = 30_000;
 
 export type OidcSigningAlgorithm = 'RS256' | 'RS384' | 'RS512' | 'ES256' | 'ES384' | 'ES512';
 
@@ -75,8 +80,15 @@ export interface OidcClientOptions extends Partial<OidcConfig> {
   userInfoTimeoutMs?: number;
   /** Discovery, JWKS and token-endpoint timeout in milliseconds (default 10000). */
   requestTimeoutMs?: number;
-  /** ID-token clock skew in seconds (default 60). */
+  /**
+   * ID-token clock skew in seconds (default 60). Use `0` for a strict
+   * `exp`/`iat` boundary when the issuer's clock is trusted.
+   */
   clockSkewSeconds?: number;
+  /** Minimum interval between forced JWKS refreshes on an unknown `kid` (default 30000). */
+  jwksRefreshIntervalMs?: number;
+  /** Warning sink for non-fatal issues; defaults to `console.warn`. */
+  warn?: (message: string) => void;
 }
 
 export class OidcError extends Error {
@@ -235,7 +247,7 @@ export interface VerifyJwtOptions {
   issuer?: string;
   audience?: string | string[];
   nonce?: string;
-  /** Allowed clock skew in seconds. Defaults to 0. */
+  /** Allowed clock skew in seconds. Defaults to 60. */
   clockSkewSeconds?: number;
   now?: Date;
   /** Restrict accepted algorithms; defaults to all supported. */
@@ -326,7 +338,7 @@ export function verifyIdToken(token: string, options: VerifyJwtOptions): IdToken
   }
   const nowSeconds = Math.floor((options.now ?? new Date()).getTime() / 1000);
   const skew = options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
-  if (typeof claims.exp !== 'number' || claims.exp + skew < nowSeconds) {
+  if (typeof claims.exp !== 'number' || claims.exp + skew <= nowSeconds) {
     throw new OidcError('token_expired', 'ID token has expired');
   }
   if (typeof claims.iat !== 'number' || claims.iat - skew > nowSeconds) {
@@ -355,16 +367,27 @@ export function extractGroups(claims: Record<string, unknown>, groupsClaim = 'gr
 /**
  * Merges UserInfo claims into verified ID-token claims.
  *
- * Groups are unioned (deduplicated) so a provider that only exposes groups at
- * the UserInfo endpoint still yields the right role/allowed-group outcome.
- * `name`, `email`, and `preferred_username` are filled only when the ID token
- * does not already carry them.
+ * OIDC Core 1.0 §5.3.2 requires `userinfo.sub` to match the ID token `sub`.
+ * UserInfo with a missing or mismatched `sub` is discarded (fail open to the
+ * ID-token claims, which remain authoritative); `onSubMismatch` is invoked so
+ * the caller can warn without logging the values.
+ *
+ * When the subjects match, groups are unioned (deduplicated) so a provider that
+ * only exposes groups at the UserInfo endpoint still yields the right
+ * role/allowed-group outcome; `name`, `email`, and `preferred_username` are
+ * filled only when the ID token does not already carry them.
  */
 export function mergeUserInfoClaims(
   claims: IdTokenClaims,
   userInfo: UserInfoClaims,
   groupsClaim = 'groups',
+  onSubMismatch?: () => void,
 ): IdTokenClaims {
+  const userInfoSub = typeof userInfo.sub === 'string' ? userInfo.sub : '';
+  if (userInfoSub === '' || userInfoSub !== claims.sub) {
+    onSubMismatch?.();
+    return { ...claims };
+  }
   const merged: IdTokenClaims = { ...claims };
   const groups = [
     ...new Set([...extractGroups(claims, groupsClaim), ...extractGroups(userInfo, groupsClaim)]),
@@ -465,6 +488,19 @@ function requireHttpsOrLoopback(url: string, label: string): void {
   }
 }
 
+/** Validates the endpoints the client will actually call (https, loopback allowed). */
+function validateDiscoveryEndpoints(document: OidcDiscoveryDocument): void {
+  if (!document.authorization_endpoint || !document.token_endpoint || !document.jwks_uri) {
+    throw new OidcError('invalid_discovery', 'OIDC discovery document is missing required endpoints');
+  }
+  if (typeof document.issuer !== 'string' || document.issuer.trim() === '') {
+    throw new OidcError('invalid_discovery', 'OIDC discovery document is missing issuer');
+  }
+  requireHttpsOrLoopback(document.jwks_uri, 'jwks_uri');
+  requireHttpsOrLoopback(document.token_endpoint, 'token_endpoint');
+  if (document.userinfo_endpoint) requireHttpsOrLoopback(document.userinfo_endpoint, 'userinfo_endpoint');
+}
+
 /** Creates an OIDC client from an explicit config or the environment. */
 export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
   const env = options.env ?? process.env;
@@ -496,9 +532,12 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
   const userInfoTimeoutMs = options.userInfoTimeoutMs ?? DEFAULT_USERINFO_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_OIDC_REQUEST_TIMEOUT_MS;
   const clockSkewSeconds = options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
+  const jwksRefreshIntervalMs = options.jwksRefreshIntervalMs ?? DEFAULT_JWKS_REFRESH_INTERVAL_MS;
+  const warn = options.warn ?? ((message: string) => console.warn(message));
 
   let discoveryCache: { value: OidcDiscoveryDocument; expiresAt: number } | undefined;
   let jwksCache: { value: Jwks; expiresAt: number } | undefined;
+  let lastJwksRefreshAt = 0;
 
   async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetchImpl(url, {
@@ -511,6 +550,39 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
     return (await response.json()) as T;
   }
 
+  /** Fetches JWKS and refreshes the cache, rate-limiting forced refreshes. */
+  async function loadJwks(force: boolean): Promise<Jwks> {
+    const nowMs = now().getTime();
+    if (!force && jwksCache && jwksCache.expiresAt > nowMs) return jwksCache.value;
+    if (force) lastJwksRefreshAt = nowMs;
+    const discovery = await client.discover();
+    const jwks = await fetchJson<Jwks>(discovery.jwks_uri, { headers: { accept: 'application/json' } });
+    if (!Array.isArray(jwks.keys)) throw new OidcError('invalid_jwks', 'JWKS response is missing keys');
+    jwksCache = { value: jwks, expiresAt: nowMs + ttl };
+    return jwks;
+  }
+
+  /**
+   * Verifies an ID token, refetching JWKS once (rate-limited) when the token
+   * carries an unknown `kid` — the usual signature of a key rotation.
+   */
+  async function verifyWithRefresh(token: string, nonce: string | undefined): Promise<IdTokenClaims> {
+    const verifyOptions = {
+      issuer: config.issuer,
+      audience: config.clientId,
+      nonce,
+      clockSkewSeconds,
+      now: now(),
+    };
+    try {
+      return verifyIdToken(token, { jwks: await loadJwks(false), ...verifyOptions });
+    } catch (error) {
+      const isUnknownKey = error instanceof OidcError && error.code === 'unknown_key';
+      if (!isUnknownKey || now().getTime() - lastJwksRefreshAt < jwksRefreshIntervalMs) throw error;
+      return verifyIdToken(token, { jwks: await loadJwks(true), ...verifyOptions });
+    }
+  }
+
   const client: OidcClient = {
     config,
 
@@ -520,10 +592,8 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         `${config.issuer}${WELL_KNOWN_PATH}`,
         { headers: { accept: 'application/json' } },
       );
-      if (!document.authorization_endpoint || !document.token_endpoint || !document.jwks_uri) {
-        throw new OidcError('invalid_discovery', 'OIDC discovery document is missing required endpoints');
-      }
-      if (document.issuer && document.issuer.replace(/\/+$/, '') !== config.issuer) {
+      validateDiscoveryEndpoints(document);
+      if (normalizeIssuer(document.issuer) !== config.issuer) {
         throw new OidcError('invalid_discovery', 'OIDC discovery issuer does not match OIDC_ISSUER');
       }
       discoveryCache = { value: document, expiresAt: now().getTime() + ttl };
@@ -531,12 +601,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
     },
 
     async getJwks(force = false) {
-      if (!force && jwksCache && jwksCache.expiresAt > now().getTime()) return jwksCache.value;
-      const discovery = await client.discover();
-      const jwks = await fetchJson<Jwks>(discovery.jwks_uri, { headers: { accept: 'application/json' } });
-      if (!Array.isArray(jwks.keys)) throw new OidcError('invalid_jwks', 'JWKS response is missing keys');
-      jwksCache = { value: jwks, expiresAt: now().getTime() + ttl };
-      return jwks;
+      return loadJwks(force);
     },
 
     async createAuthorizationUrl(request = {}) {
@@ -618,19 +683,15 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         throw new OidcError('missing_id_token', 'Token response is missing id_token');
       }
       // Verify the ID token first; only then try to enrich from UserInfo.
-      const jwks = await client.getJwks();
-      const claims = verifyIdToken(tokens.id_token, {
-        jwks,
-        issuer: config.issuer,
-        audience: config.clientId,
-        nonce: input.nonce,
-        clockSkewSeconds,
-        now: now(),
-      });
+      const claims = await verifyWithRefresh(tokens.id_token, input.nonce);
       let mergedClaims = claims;
       try {
         const userInfo = await client.fetchUserInfo(tokens.access_token);
-        if (userInfo) mergedClaims = mergeUserInfoClaims(claims, userInfo, config.groupsClaim);
+        if (userInfo) {
+          mergedClaims = mergeUserInfoClaims(claims, userInfo, config.groupsClaim, () =>
+            warn('OIDC UserInfo subject does not match the ID token subject; discarding UserInfo claims'),
+          );
+        }
       } catch {
         // Fail soft: the ID token is already verified and remains authoritative.
       }
@@ -644,15 +705,16 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
     },
 
     async verifyIdToken(idToken, input = {}) {
-      const jwks = input.jwks ?? (await client.getJwks());
-      const claims = verifyIdToken(idToken, {
-        jwks,
-        issuer: config.issuer,
-        audience: config.clientId,
-        nonce: input.nonce,
-        clockSkewSeconds,
-        now: now(),
-      });
+      const claims = input.jwks
+        ? verifyIdToken(idToken, {
+            jwks: input.jwks,
+            issuer: config.issuer,
+            audience: config.clientId,
+            nonce: input.nonce,
+            clockSkewSeconds,
+            now: now(),
+          })
+        : await verifyWithRefresh(idToken, input.nonce);
       return identityFromClaims(claims, {
         groupsClaim: config.groupsClaim,
         roleMapping: config.roleMapping,

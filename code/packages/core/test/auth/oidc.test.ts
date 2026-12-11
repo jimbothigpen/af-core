@@ -6,6 +6,7 @@ import {
   extractGroups,
   identityFromClaims,
   mapRoles,
+  mergeUserInfoClaims,
   parseRoleMapping,
   resolveOidcConfig,
   verifyIdToken,
@@ -202,16 +203,36 @@ describe('verifyIdToken', () => {
     expect(verifyIdToken(reversed, { jwks: { keys: [key.publicJwk] }, issuer: `${ISSUER}/` }).sub).toBe('user-1');
   });
 
-  it('defaults clock skew to zero and only tolerates skew when configured', () => {
+  it('defaults clock skew to 60s and supports a strict 0 skew', () => {
     const now = Math.floor(Date.now() / 1000);
-    const expired = signJwt(futureClaims({ iat: now - 100, exp: now - 1 }), key);
-    expect(() => verifyIdToken(expired, { jwks: { keys: [key.publicJwk] } })).toThrow(/expired/);
-    const tolerated = verifyIdToken(expired, { jwks: { keys: [key.publicJwk] }, clockSkewSeconds: 60 });
-    expect(tolerated.sub).toBe('user-1');
+    // exp 30s in the past: tolerated at the 60s default, rejected under strict skew.
+    const recentlyExpired = signJwt(futureClaims({ iat: now - 100, exp: now - 30 }), key);
+    expect(verifyIdToken(recentlyExpired, { jwks: { keys: [key.publicJwk] } }).sub).toBe('user-1');
+    expect(() =>
+      verifyIdToken(recentlyExpired, { jwks: { keys: [key.publicJwk] }, clockSkewSeconds: 0 }),
+    ).toThrow(/expired/);
+    // Exponentially stale is rejected either way.
+    const stale = signJwt(futureClaims({ iat: now - 200, exp: now - 90 }), key);
+    expect(() => verifyIdToken(stale, { jwks: { keys: [key.publicJwk] } })).toThrow(/expired/);
+  });
+
+  it('rejects an exp exactly at the skew boundary (<= semantics)', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = signJwt(futureClaims({ iat: now - 100, exp: now }), key);
+    expect(() =>
+      verifyIdToken(token, { jwks: { keys: [key.publicJwk] }, clockSkewSeconds: 0, now: new Date(now * 1000) }),
+    ).toThrow(/expired/);
+    expect(() =>
+      verifyIdToken(token, { jwks: { keys: [key.publicJwk] }, clockSkewSeconds: 60, now: new Date((now + 60) * 1000) }),
+    ).toThrow(/expired/);
+  });
+
+  it('rejects an iat in the future', () => {
+    const now = Math.floor(Date.now() / 1000);
     const future = signJwt(futureClaims({ iat: now + 30, exp: now + 300 }), key);
-    expect(() => verifyIdToken(future, { jwks: { keys: [key.publicJwk] }, now: new Date(now * 1000) })).toThrow(
-      /future/,
-    );
+    expect(() =>
+      verifyIdToken(future, { jwks: { keys: [key.publicJwk] }, clockSkewSeconds: 0, now: new Date(now * 1000) }),
+    ).toThrow(/future/);
   });
 
   it('accepts an audience array', () => {
@@ -550,5 +571,157 @@ describe('OIDC UserInfo enrichment', () => {
     });
 
     await expect(c.fetchUserInfo('at')).rejects.toThrow(/401/);
+  });
+});
+
+describe('C1 UserInfo subject binding', () => {
+  const key = generateTestKey('RS256');
+  const jwks = { keys: [key.publicJwk] };
+  const redirectUri = 'https://app.example.test/api/auth/callback';
+
+  it('discards UserInfo whose sub does not match the ID token sub', () => {
+    const claims = { iss: ISSUER, sub: 'user-1', aud: CLIENT_ID, iat: 1, exp: 2, groups: ['staff'] };
+    let warned = 0;
+    const merged = mergeUserInfoClaims(claims, { sub: 'attacker', groups: ['admins'] }, 'groups', () => {
+      warned += 1;
+    });
+    expect(warned).toBe(1);
+    expect(extractGroups(merged)).toEqual(['staff']);
+    expect(merged).not.toHaveProperty('name');
+  });
+
+  it('discards UserInfo with a missing sub', () => {
+    const claims = { iss: ISSUER, sub: 'user-1', aud: CLIENT_ID, iat: 1, exp: 2 };
+    let warned = 0;
+    const merged = mergeUserInfoClaims(claims, { groups: ['admins'] }, 'groups', () => {
+      warned += 1;
+    });
+    expect(warned).toBe(1);
+    expect(extractGroups(merged)).toEqual([]);
+  });
+
+  it('never lets a mismatched UserInfo sub elevate roles or pass the allowed-groups gate', async () => {
+    const idToken = signJwt(futureClaims({ nonce: 'n-sub', groups: ['staff'] }), key);
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      roleMapping: { admins: 'admin', staff: 'editor' },
+      allowedGroups: ['admins'],
+      warn: () => {},
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/token')) return json({ access_token: 'at', id_token: idToken });
+        if (url.endsWith('/jwks')) return json(jwks);
+        if (url.endsWith('/userinfo')) return json({ sub: 'different-user', groups: ['admins'] });
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    await expect(
+      c.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-sub' }),
+    ).rejects.toThrow(/allowed group/);
+  });
+});
+
+describe('M4 discovery validation', () => {
+  const redirectUri = 'https://app.example.test/api/auth/callback';
+  const fetchDiscovery = (document: unknown) =>
+    createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      fetch: mockFetch({ [`${ISSUER}/.well-known/openid-configuration`]: () => json(document) }),
+    });
+
+  it('requires issuer in the discovery document', async () => {
+    const { issuer: _omit, ...noIssuer } = discovery;
+    await expect(fetchDiscovery(noIssuer).discover()).rejects.toThrow(/issuer/);
+  });
+
+  it('requires https for jwks_uri, token_endpoint and userinfo_endpoint', async () => {
+    await expect(fetchDiscovery({ ...discovery, jwks_uri: 'http://idp.example.test/jwks' }).discover()).rejects.toThrow(
+      /insecure|https/,
+    );
+    await expect(fetchDiscovery({ ...discovery, token_endpoint: 'http://idp.example.test/token' }).discover()).rejects.toThrow(
+      /insecure|https/,
+    );
+    await expect(
+      fetchDiscovery({ ...discovery, userinfo_endpoint: 'http://idp.example.test/userinfo' }).discover(),
+    ).rejects.toThrow(/insecure|https/);
+  });
+
+  it('allows http only for loopback issuers', async () => {
+    const loopbackDiscovery = {
+      ...discovery,
+      jwks_uri: 'http://localhost:9000/jwks',
+      token_endpoint: 'http://localhost:9000/token',
+      issuer: 'http://localhost:9000',
+    };
+    const c = createOidcClient({
+      issuer: 'http://localhost:9000',
+      clientId: CLIENT_ID,
+      redirectUri,
+      fetch: mockFetch({ 'http://localhost:9000/.well-known/openid-configuration': () => json(loopbackDiscovery) }),
+    });
+    await expect(c.discover()).resolves.toMatchObject({ issuer: 'http://localhost:9000' });
+  });
+});
+
+describe('JWKS rotation', () => {
+  const redirectUri = 'https://app.example.test/api/auth/callback';
+
+  it('refetches JWKS once on an unknown kid', async () => {
+    const oldKey = generateTestKey('RS256', 'kid-old');
+    const newKey = generateTestKey('RS256', 'kid-new');
+    const token = signJwt(futureClaims({ nonce: 'n-rot' }), newKey);
+    let jwksCalls = 0;
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      warn: () => {},
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/jwks')) {
+          jwksCalls += 1;
+          // Old key on the first call, rotated set on the refresh.
+          return json({ keys: jwksCalls === 1 ? [oldKey.publicJwk] : [newKey.publicJwk] });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    const identity = await c.verifyIdToken(token);
+    expect(identity.subject).toBe('user-1');
+    expect(jwksCalls).toBe(2); // initial + one forced refresh
+  });
+
+  it('rate-limits the refresh: a second unknown kid within the interval rethrows', async () => {
+    const oldKey = generateTestKey('RS256', 'kid-old');
+    const newKey = generateTestKey('RS256', 'kid-new');
+    const token = signJwt(futureClaims(), newKey);
+    let jwksCalls = 0;
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      jwksRefreshIntervalMs: 30_000,
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/jwks')) {
+          jwksCalls += 1;
+          return json({ keys: [oldKey.publicJwk] });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    await expect(c.verifyIdToken(token)).rejects.toThrow(/unknown|No matching/);
+    await expect(c.verifyIdToken(token)).rejects.toThrow(/unknown|No matching/);
+    expect(jwksCalls).toBe(2); // one initial, one forced refresh, then rate-limited
   });
 });

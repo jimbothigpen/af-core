@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
+  LEGACY_SCRYPT_PARAMS,
   authenticateLocalUser,
   bootstrapFirstRunAdmin,
   createEnvLocalAdminStore,
@@ -11,8 +12,10 @@ import {
   hashPassword,
   hasEnvLocalAdmin,
   hasLocalUserSource,
+  isLocalAdminEnabled,
   needsFirstRunBootstrap,
   parsePasswordHash,
+  scryptMaxmem,
   verifyPassword,
 } from '../../src/auth/local.js';
 
@@ -77,6 +80,25 @@ describe('parsePasswordHash', () => {
   });
 });
 
+describe('M5 scrypt cost', () => {
+  it('derives a memory ceiling large enough for N=2^17, r=8', () => {
+    expect(scryptMaxmem({ N: 131_072, r: 8 })).toBe(128 * 131_072 * 8 * 2);
+    expect(scryptMaxmem({ N: 1024, r: 8, maxmem: 1234 })).toBe(1234);
+  });
+
+  it('hashes new passwords at N=2^17 and verifies legacy N=16384 hashes', async () => {
+    expect(DEFAULT_SCRYPT_PARAMS.N).toBe(131_072);
+    const modern = await hashPassword('new-password');
+    expect(parsePasswordHash(modern)?.params.N).toBe(131_072);
+    await expect(verifyPassword('new-password', modern)).resolves.toBe(true);
+
+    const legacy = await hashPassword('old-password', LEGACY_SCRYPT_PARAMS);
+    expect(parsePasswordHash(legacy)?.params.N).toBe(16_384);
+    await expect(verifyPassword('old-password', legacy)).resolves.toBe(true);
+    await expect(verifyPassword('wrong', legacy)).resolves.toBe(false);
+  }, 60_000);
+});
+
 describe('env bootstrap', () => {
   it('reads LOCAL_ADMIN_USERNAME and LOCAL_ADMIN_PASSWORD_HASH', () => {
     const creds = getEnvLocalAdmin({ LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: 'scrypt$1$1$1$AA==$AA==' });
@@ -94,6 +116,22 @@ describe('env bootstrap', () => {
     expect(getEnvLocalAdmin({})).toBeNull();
     expect(hasEnvLocalAdmin({})).toBe(false);
     expect(hasEnvLocalAdmin({ LOCAL_ADMIN_USERNAME: 'a', LOCAL_ADMIN_PASSWORD_HASH: 'b' })).toBe(true);
+  });
+
+  it('honours the LOCAL_ADMIN_ENABLED off switch', () => {
+    const configured = { LOCAL_ADMIN_USERNAME: 'a', LOCAL_ADMIN_PASSWORD_HASH: 'b' };
+    expect(isLocalAdminEnabled({})).toBe(true);
+    expect(isLocalAdminEnabled({ LOCAL_ADMIN_ENABLED: 'false' })).toBe(false);
+    expect(getEnvLocalAdmin({ ...configured, LOCAL_ADMIN_ENABLED: 'false' })).toBeNull();
+    expect(hasEnvLocalAdmin({ ...configured, LOCAL_ADMIN_ENABLED: 'false' })).toBe(false);
+    expect(createEnvLocalAdminStore({ ...configured, LOCAL_ADMIN_ENABLED: 'false' })).toBeNull();
+    expect(hasLocalUserSource({ ...configured, LOCAL_ADMIN_ENABLED: 'false' })).toBe(false);
+  });
+
+  it('reports no local source when local login is disabled', () => {
+    const configured = { LOCAL_ADMIN_USERNAME: 'a', LOCAL_ADMIN_PASSWORD_HASH: 'b' };
+    expect(hasLocalUserSource(configured)).toBe(true);
+    expect(hasLocalUserSource({ ...configured, LOCAL_LOGIN_ENABLED: 'false' })).toBe(false);
   });
 });
 
@@ -211,11 +249,14 @@ describe('LocalUserStore', () => {
   it('rejects empty and oversized passwords without hashing them', async () => {
     const s = store([{ username: 'alice', password: 'pw-a', role: 'user' }]);
     await s.init();
-    expect(await authenticateLocalUser(s, { username: 'alice', password: '' })).toBeNull();
-    expect(await authenticateLocalUser(s, { username: '', password: 'pw-a' })).toBeNull();
-    expect(await authenticateLocalUser(s, { username: 'alice', password: 'x'.repeat(2000) })).toBeNull();
-    expect(await authenticateLocalUser(s, { username: 'alice', password: 'x'.repeat(2000) }, { maxPasswordChars: 4000 })).toBeNull();
-  });
+    const dummyParams = FAST;
+    expect(await authenticateLocalUser(s, { username: 'alice', password: '' }, { dummyParams })).toBeNull();
+    expect(await authenticateLocalUser(s, { username: '', password: 'pw-a' }, { dummyParams })).toBeNull();
+    expect(await authenticateLocalUser(s, { username: 'alice', password: 'x'.repeat(2000) }, { dummyParams })).toBeNull();
+    expect(
+      await authenticateLocalUser(s, { username: 'alice', password: 'x'.repeat(2000) }, { maxPasswordChars: 4000, dummyParams }),
+    ).toBeNull();
+  }, 30_000);
 
   it('does not reveal whether the account exists through timing', async () => {
     const s = store([{ username: 'alice', password: 'pw-a', role: 'user' }]);

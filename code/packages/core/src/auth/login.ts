@@ -5,22 +5,30 @@
  *   `LOCAL_LOGIN_ENABLED` contract (default `true`). Capability responses and
  *   the login route call it, so a future "hardened profile" (SSO-only, local
  *   break-glass off) is a pure config change.
+ * - `clientIp` resolves a *trusted* client address for rate-limiting and audit
+ *   logs. Proxy headers are honoured only when `TRUST_PROXY` is an integer hop
+ *   count >= 1; otherwise `X-Forwarded-For` and `X-Real-IP` are ignored
+ *   entirely (both are client-forgeable in front of a plain Node/Next server).
  * - `throttleLocalLogin` is the brute-force guard shared by every local-login
- *   route. It is spoof-proof: the client address is taken from
- *   `X-Forwarded-For`/`X-Real-IP` only when `TRUST_PROXY` is set, otherwise the
- *   socket address (or `unknown`) is used, and it buckets per
- *   `<ip>:<username>` so one source cannot exhaust the shared scrypt budget.
+ *   route: it always includes the username in the bucket, uses a per-username
+ *   fallback when no trusted IP is available, and never shares one global
+ *   bucket.
+ *
+ * The limiter is **per process**. A multi-replica deployment (N replicas) gets
+ * up to N times the attempt budget; front it with a shared store when that
+ * matters. The store is not pluggable yet — see `CHANGELOG.md`.
  */
 
-import { getEnvBool } from '../config/env.js';
+import { createHash } from 'node:crypto';
+import { getEnvBool, getEnvInt } from '../config/env.js';
 import { RateLimiter, type RateLimitDecision } from './apiKeys.js';
 
 /** Default local-login attempts per window. */
 export const DEFAULT_LOCAL_LOGIN_RPM = 10;
 /** Default local-login window in milliseconds. */
 export const DEFAULT_LOCAL_LOGIN_WINDOW_MS = 60_000;
-/** Bucket used when no client address is available (all callers share it). */
-export const UNKNOWN_CLIENT = 'unknown';
+/** Upper bound on the username segment of a throttle bucket key. */
+export const MAX_BUCKET_USERNAME_CHARS = 64;
 
 /**
  * Runtime `LOCAL_LOGIN_ENABLED` flag (default `true`).
@@ -32,50 +40,72 @@ export function isLocalLoginEnabled(env: NodeJS.ProcessEnv = process.env): boole
   return getEnvBool('LOCAL_LOGIN_ENABLED', true, env);
 }
 
+/** Accepts `Request` or `Headers`. */
+export type ClientIpInput = Request | Headers;
+
+function headerOf(input: ClientIpInput, name: string): string | null {
+  return (input instanceof Headers ? input : input.headers).get(name);
+}
+
 export interface ClientIpOptions {
-  /** Honour proxy headers (`TRUST_PROXY`). Defaults to reading `TRUST_PROXY` from `env`. */
-  trustProxy?: boolean;
+  /**
+   * Trusted proxy hop count. `N >= 1` uses the Nth `X-Forwarded-For` entry from
+   * the right (behind Traefik, `N = 1`). `0`/unset/invalid ignores all proxy
+   * headers. Defaults to the `TRUST_PROXY` env var.
+   */
+  trustProxy?: number | boolean;
   env?: NodeJS.ProcessEnv;
-  /** Socket/peer address from the server runtime, when available. */
+  /**
+   * Runtime-provided socket peer address, when the server can supply one. It is
+   * never client-forgeable, so it is honoured independently of `TRUST_PROXY`.
+   */
   socketAddress?: string | null;
 }
 
+function resolveTrustProxyHops(value: number | boolean | undefined, env: NodeJS.ProcessEnv): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.trunc(value));
+  if (value === true) return 1;
+  if (value === false) return 0;
+  return Math.max(0, getEnvInt('TRUST_PROXY', 0, env));
+}
+
 /**
- * Resolves the client address for rate-limiting.
+ * Resolves a trusted client address, or `null` when the request carries none.
  *
- * With `TRUST_PROXY` off (the default) proxy headers are ignored entirely, so a
- * forged `X-Forwarded-For` cannot bypass the limiter. With it on, the rightmost
- * `X-Forwarded-For` hop is used (the address appended by the nearest trusted
- * proxy), then `X-Real-IP`, then the socket address.
+ * With `TRUST_PROXY` unset/`0`, proxy headers are ignored, so a forged
+ * `X-Forwarded-For`/`X-Real-IP` cannot influence the result. With `N >= 1`, the
+ * Nth `X-Forwarded-For` entry from the right is used; `X-Real-IP` is never used
+ * (a bare proxy may pass a client-supplied value through).
  */
-export function resolveClientIp(headers: Headers, options: ClientIpOptions = {}): string {
+export function clientIp(input: ClientIpInput, options: ClientIpOptions = {}): string | null {
   const env = options.env ?? process.env;
-  const trustProxy = options.trustProxy ?? getEnvBool('TRUST_PROXY', false, env);
-  if (trustProxy) {
-    const forwarded = headers.get('x-forwarded-for');
+  const hops = resolveTrustProxyHops(options.trustProxy, env);
+  if (hops >= 1) {
+    const forwarded = headerOf(input, 'x-forwarded-for');
     if (forwarded) {
-      const hops = forwarded
+      const entries = forwarded
         .split(',')
-        .map((hop) => hop.trim())
+        .map((entry) => entry.trim())
         .filter(Boolean);
-      const rightmost = hops.at(-1);
-      if (rightmost) return rightmost;
+      const selected = entries[entries.length - hops];
+      if (selected) return selected;
     }
-    const realIp = headers.get('x-real-ip')?.trim();
-    if (realIp) return realIp;
   }
   const socket = options.socketAddress?.trim();
-  return socket || UNKNOWN_CLIENT;
+  return socket || null;
 }
+
+/** Backwards-compatible alias for {@link clientIp} (0.1.9 pre-audit name). */
+export const resolveClientIp = clientIp;
 
 export interface LocalLoginThrottleOptions extends ClientIpOptions {
   /** Attempts allowed per window; defaults to `LOCAL_LOGIN_RPM` env or 10. */
   rpm?: number;
   /** Window in milliseconds; defaults to `LOCAL_LOGIN_WINDOW_MS` env or 60s. */
   windowMs?: number;
-  /** Submitted username; when present the bucket is `<ip>:<username>`. */
+  /** Submitted username; required for a login attempt (see `reason`). */
   username?: string | null;
-  /** Shared limiter; defaults to a module-level limiter. */
+  /** Shared limiter; defaults to a module-level limiter keyed by window. */
   limiter?: RateLimiter;
   /** Clock injection for tests. */
   now?: number;
@@ -83,43 +113,65 @@ export interface LocalLoginThrottleOptions extends ClientIpOptions {
 
 export interface LocalLoginThrottle {
   allowed: boolean;
-  /** Client address used for the bucket. */
-  ip: string;
-  /** Rate-limit bucket key (`<ip>` or `<ip>:<username>`). */
+  /** Trusted client address, or `null` when none could be resolved. */
+  ip: string | null;
+  /** Rate-limit bucket key (`<ip>:<username>` or `u:<username>`). */
   key: string;
   limit: number;
   /** Seconds until the window resets; present when `allowed` is false. */
   retryAfter?: number;
-  decision: RateLimitDecision;
+  /** `missing_username` when the caller must reject `400` before throttling. */
+  reason?: 'missing_username';
+  decision?: RateLimitDecision;
 }
 
-let defaultLoginLimiter: RateLimiter | undefined;
+const defaultLimiters = new Map<number, RateLimiter>();
 
 function resolveLimiter(limiter: RateLimiter | undefined, windowMs: number): RateLimiter {
   if (limiter) return limiter;
-  defaultLoginLimiter ??= new RateLimiter(windowMs);
-  return defaultLoginLimiter;
+  let existing = defaultLimiters.get(windowMs);
+  if (!existing) {
+    existing = new RateLimiter(windowMs);
+    defaultLimiters.set(windowMs, existing);
+  }
+  return existing;
 }
 
-function normalizeBucketUsername(username: string | null | undefined): string {
-  return (username ?? '').trim().toLowerCase();
+/** Normalizes and bounds the username used in the bucket key. */
+function bucketUsername(username: string | null | undefined): string {
+  return String(username ?? '')
+    .trim()
+    .toLowerCase()
+    .slice(0, MAX_BUCKET_USERNAME_CHARS);
 }
 
-/** Applies the shared local-login throttle to a request. */
+/**
+ * Applies the shared local-login throttle to a request.
+ *
+ * The bucket always contains the username. When no trusted IP is available the
+ * key is `u:<username>`, so an anonymous source cannot lock out unrelated
+ * accounts and no caller shares a single global bucket.
+ */
 export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOptions = {}): LocalLoginThrottle {
   const env = options.env ?? process.env;
   const rpm = options.rpm ?? (Number.parseInt(env.LOCAL_LOGIN_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_RPM);
   const windowMs =
     options.windowMs ?? (Number.parseInt(env.LOCAL_LOGIN_WINDOW_MS ?? '', 10) || DEFAULT_LOCAL_LOGIN_WINDOW_MS);
-  const ip = resolveClientIp(req.headers, options);
-  const username = normalizeBucketUsername(options.username);
-  const key = username ? `${ip}:${username}` : ip;
+  const ip = clientIp(req, options);
+  const username = bucketUsername(options.username);
+  const limit = rpm;
+
+  if (!username) {
+    return { allowed: true, ip, key: '', limit, reason: 'missing_username' };
+  }
+
+  const key = ip ? `${ip}:${username}` : `u:${username}`;
   const decision = resolveLimiter(options.limiter, windowMs).check(key, rpm, options.now ?? Date.now());
   return {
     allowed: decision.allowed,
     ip,
     key,
-    limit: rpm,
+    limit,
     ...(decision.allowed ? {} : { retryAfter: Math.max(1, decision.info?.retryAfter ?? Math.ceil(windowMs / 1000)) }),
     decision,
   };
@@ -136,9 +188,34 @@ export function localLoginThrottleHeaders(throttle: LocalLoginThrottle): Record<
   return headers;
 }
 
+/**
+ * Maps a throttle decision to a `Response`, or `null` when the request may
+ * proceed: `400` for a missing username (reject before the limiter) and `429`
+ * with an explicit `Retry-After` for a denied attempt.
+ */
+export function localLoginThrottleResponse(throttle: LocalLoginThrottle): Response | null {
+  if (throttle.reason === 'missing_username') {
+    return Response.json(
+      { error: 'missing_username' },
+      { status: 400, headers: { 'cache-control': 'no-store' } },
+    );
+  }
+  if (throttle.allowed) return null;
+  return Response.json(
+    { error: 'rate_limited' },
+    { status: 429, headers: localLoginThrottleHeaders(throttle) },
+  );
+}
+
 /** Clears throttle state (tests, or after an admin unlock). */
 export function resetLocalLoginThrottle(key?: string): void {
-  defaultLoginLimiter?.reset(key);
+  for (const limiter of defaultLimiters.values()) limiter.reset(key);
+}
+
+/** Stable, non-reversible bucket id for logging an address without leaking it raw. */
+export function clientIpHash(ip: string | null): string | null {
+  if (!ip) return null;
+  return createHash('sha256').update(ip, 'utf8').digest('hex').slice(0, 16);
 }
 
 export interface LoginCapabilities {

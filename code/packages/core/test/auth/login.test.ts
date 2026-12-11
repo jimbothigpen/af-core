@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_LOCAL_LOGIN_RPM,
-  UNKNOWN_CLIENT,
+  MAX_BUCKET_USERNAME_CHARS,
+  clientIp,
+  clientIpHash,
   getLoginCapabilities,
   isLocalLoginEnabled,
   localLoginThrottleHeaders,
+  localLoginThrottleResponse,
   resolveClientIp,
   resetLocalLoginThrottle,
   throttleLocalLogin,
@@ -33,33 +36,44 @@ describe('isLocalLoginEnabled', () => {
   });
 });
 
-describe('resolveClientIp', () => {
-  it('ignores X-Forwarded-For when TRUST_PROXY is off (spoof-proof)', () => {
+describe('clientIp', () => {
+  it('ignores X-Forwarded-For and X-Real-IP when TRUST_PROXY is off', () => {
     const req = request({ 'x-forwarded-for': '203.0.113.9', 'x-real-ip': '203.0.113.10' });
-    expect(resolveClientIp(req.headers, { env: {}, socketAddress: '203.0.113.5' })).toBe('203.0.113.5');
-    expect(resolveClientIp(req.headers, { env: {} })).toBe(UNKNOWN_CLIENT);
+    expect(clientIp(req.headers, { env: {} })).toBeNull();
+    expect(resolveClientIp(req.headers, { env: {} })).toBeNull();
+    expect(clientIp(req, { env: { TRUST_PROXY: '0' } })).toBeNull();
+    expect(clientIp(req, { env: { TRUST_PROXY: 'invalid' } })).toBeNull();
+    expect(clientIp(req, { env: { TRUST_PROXY: 'true' } })).toBeNull();
   });
 
-  it('uses the rightmost X-Forwarded-For hop when TRUST_PROXY is on', () => {
+  it('uses the rightmost X-Forwarded-For entry for TRUST_PROXY=1', () => {
     const req = request({ 'x-forwarded-for': '203.0.113.9, 198.51.100.7' });
-    expect(resolveClientIp(req.headers, { env: { TRUST_PROXY: 'true' } })).toBe('198.51.100.7');
+    expect(clientIp(req, { env: { TRUST_PROXY: '1' } })).toBe('198.51.100.7');
   });
 
-  it('falls back to X-Real-IP then the socket address when trusted', () => {
+  it('selects the Nth entry from the right for TRUST_PROXY=N', () => {
+    const req = request({ 'x-forwarded-for': '1.1.1.1, 2.2.2.2, 3.3.3.3' });
+    expect(clientIp(req, { env: { TRUST_PROXY: '1' } })).toBe('3.3.3.3');
+    expect(clientIp(req, { env: { TRUST_PROXY: '2' } })).toBe('2.2.2.2');
+    expect(clientIp(req, { env: { TRUST_PROXY: '3' } })).toBe('1.1.1.1');
+  });
+
+  it('never falls back to X-Real-IP when trusted (client-forgeable)', () => {
     const real = request({ 'x-real-ip': '203.0.113.20' });
-    expect(resolveClientIp(real.headers, { env: { TRUST_PROXY: 'true' }, socketAddress: '203.0.113.5' })).toBe(
-      '203.0.113.20',
-    );
-    const bare = request();
-    expect(resolveClientIp(bare.headers, { env: { TRUST_PROXY: 'true' }, socketAddress: '203.0.113.5' })).toBe('203.0.113.5');
+    expect(clientIp(real, { env: { TRUST_PROXY: '1' } })).toBeNull();
   });
 
-  it('lets an explicit trustProxy override the env', () => {
-    const req = request({ 'x-forwarded-for': '203.0.113.9' });
-    expect(resolveClientIp(req.headers, { trustProxy: true, socketAddress: '203.0.113.5' })).toBe('203.0.113.9');
-    expect(resolveClientIp(req.headers, { trustProxy: false, env: { TRUST_PROXY: 'true' }, socketAddress: '203.0.113.5' })).toBe(
+  it('honours a runtime-provided socket address', () => {
+    expect(clientIp(request({ 'x-forwarded-for': '203.0.113.9' }), { env: {}, socketAddress: '203.0.113.5' })).toBe(
       '203.0.113.5',
     );
+  });
+
+  it('lets an explicit trustProxy hop count override the env', () => {
+    const req = request({ 'x-forwarded-for': '203.0.113.9, 198.51.100.1' });
+    expect(clientIp(req, { trustProxy: 1 })).toBe('198.51.100.1');
+    expect(clientIp(req, { trustProxy: 2 })).toBe('203.0.113.9');
+    expect(clientIp(req, { trustProxy: 0, env: { TRUST_PROXY: '1' } })).toBeNull();
   });
 });
 
@@ -79,7 +93,7 @@ describe('throttleLocalLogin', () => {
 
   it('is spoof-proof: a forged X-Forwarded-For cannot bypass the limiter', () => {
     const limiter = new RateLimiter(60_000);
-    const base = { env: {}, socketAddress: '203.0.113.5', limiter, now: 1_000 };
+    const base = { env: {}, limiter, now: 1_000 };
     for (let i = 0; i < DEFAULT_LOCAL_LOGIN_RPM; i += 1) {
       throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}` }), { ...base, username: 'alice' });
     }
@@ -87,25 +101,68 @@ describe('throttleLocalLogin', () => {
       ...base,
       username: 'alice',
     });
-    expect(forged.ip).toBe('203.0.113.5');
+    expect(forged.ip).toBeNull();
+    expect(forged.key).toBe('u:alice');
     expect(forged.allowed).toBe(false);
   });
 
-  it('honours per-username buckets behind a trusted proxy', () => {
+  it('H2: rotating the leftmost XFF entry with TRUST_PROXY=1 gets no fresh bucket', () => {
     const limiter = new RateLimiter(60_000);
-    const base = { env: { TRUST_PROXY: 'true' }, limiter, now: 1_000 };
+    const base = { env: { TRUST_PROXY: '1' }, limiter, now: 1_000, username: 'alice' };
+    // Client controls everything left of the hop the proxy appends.
     for (let i = 0; i < DEFAULT_LOCAL_LOGIN_RPM; i += 1) {
-      throttleLocalLogin(request({ 'x-forwarded-for': '203.0.113.9' }), { ...base, username: 'alice' });
+      throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}, 198.51.100.1` }), base);
+    }
+    const rotated = throttleLocalLogin(request({ 'x-forwarded-for': '203.0.113.250, 198.51.100.1' }), base);
+    expect(rotated.ip).toBe('198.51.100.1');
+    expect(rotated.allowed).toBe(false);
+  });
+
+  it('H2: TRUST_PROXY=2 tracks the second hop and still ignores forged left hop', () => {
+    const limiter = new RateLimiter(60_000);
+    const base = { env: { TRUST_PROXY: '2' }, limiter, now: 1_000, username: 'alice' };
+    // Rightmost hop is the outer edge; the second from right is the client.
+    for (let i = 0; i < DEFAULT_LOCAL_LOGIN_RPM; i += 1) {
+      throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}, 198.51.100.7, 192.0.2.1` }), base);
     }
     expect(
-      throttleLocalLogin(request({ 'x-forwarded-for': '203.0.113.9' }), { ...base, username: 'alice' }).allowed,
+      throttleLocalLogin(request({ 'x-forwarded-for': '203.0.113.99, 198.51.100.7, 192.0.2.1' }), base).allowed,
     ).toBe(false);
+    // A genuinely different client at hop 2 gets its own bucket.
     expect(
-      throttleLocalLogin(request({ 'x-forwarded-for': '203.0.113.9' }), { ...base, username: 'bob' }).allowed,
+      throttleLocalLogin(request({ 'x-forwarded-for': '203.0.113.99, 198.51.100.8, 192.0.2.1' }), base).allowed,
     ).toBe(true);
-    expect(
-      throttleLocalLogin(request({ 'x-forwarded-for': '203.0.113.10' }), { ...base, username: 'alice' }).allowed,
-    ).toBe(true);
+  });
+
+  it('M2: no trusted IP and no username falls into a per-username bucket, never one global bucket', () => {
+    const limiter = new RateLimiter(60_000);
+    const base = { env: {}, limiter, now: 1_000 };
+    for (let i = 0; i < DEFAULT_LOCAL_LOGIN_RPM; i += 1) throttleLocalLogin(request(), { ...base, username: 'alice' });
+    expect(throttleLocalLogin(request(), { ...base, username: 'alice' }).allowed).toBe(false);
+    expect(throttleLocalLogin(request(), { ...base, username: 'bob' }).allowed).toBe(true);
+  });
+
+  it('M2: an empty username is rejected (400) before throttling', () => {
+    const limiter = new RateLimiter(60_000);
+    const result = throttleLocalLogin(request(), { env: {}, limiter, username: '   ', now: 1_000 });
+    expect(result.reason).toBe('missing_username');
+    expect(limiter.size).toBe(0);
+    const response = localLoginThrottleResponse(result);
+    expect(response?.status).toBe(400);
+  });
+
+  it('M3: bounds username length in the bucket key', () => {
+    const limiter = new RateLimiter(60_000);
+    const long = 'a'.repeat(500);
+    const result = throttleLocalLogin(request(), { env: {}, socketAddress: '203.0.113.5', limiter, username: long, now: 1_000 });
+    expect(result.key).toBe(`203.0.113.5:${'a'.repeat(MAX_BUCKET_USERNAME_CHARS)}`);
+  });
+
+  it('M3: hashes the client address for logs without leaking it', () => {
+    expect(clientIpHash(null)).toBeNull();
+    const hashed = clientIpHash('203.0.113.5');
+    expect(hashed).toMatch(/^[0-9a-f]{16}$/);
+    expect(hashed).not.toContain('203.0.113.5');
   });
 
   it('returns an explicit Retry-After and rate-limit headers on denial', () => {
@@ -119,6 +176,11 @@ describe('throttleLocalLogin', () => {
     expect(headers['x-ratelimit-limit']).toBe(String(DEFAULT_LOCAL_LOGIN_RPM));
     expect(headers['x-ratelimit-remaining']).toBe('0');
     expect(headers['cache-control']).toBe('no-store');
+
+    const response = localLoginThrottleResponse(denied);
+    expect(response?.status).toBe(429);
+    expect(response?.headers.get('retry-after')).toBe(String(denied.retryAfter));
+    expect(localLoginThrottleResponse({ ...denied, allowed: true, reason: undefined })).toBeNull();
   });
 
   it('never reports a Retry-After below 1s', () => {
@@ -146,9 +208,14 @@ describe('throttleLocalLogin', () => {
     expect(throttleLocalLogin(request(), { ...base, username: 'carol' }).allowed).toBe(false);
   });
 
-  it('buckets by ip only when no username is supplied', () => {
-    const limiter = new RateLimiter(60_000);
-    const result = throttleLocalLogin(request(), { env: {}, socketAddress: '203.0.113.7', limiter, now: 1_000 });
-    expect(result.key).toBe('203.0.113.7');
+  it('default limiter window is not fixed by the first caller', () => {
+    const first = { env: { LOCAL_LOGIN_RPM: '1' }, socketAddress: '203.0.113.7', now: 1_000 };
+    expect(throttleLocalLogin(request(), { ...first, windowMs: 10, username: 'dave' }).allowed).toBe(true);
+    // A later caller with a longer window must get its own limiter, not the 10ms one.
+    const second = { env: { LOCAL_LOGIN_RPM: '1' }, socketAddress: '203.0.113.7', now: 1_000 };
+    expect(throttleLocalLogin(request(), { ...second, windowMs: 60_000, username: 'dave' }).allowed).toBe(true);
+    expect(throttleLocalLogin(request(), { ...second, windowMs: 60_000, username: 'dave', now: 1_005 }).allowed).toBe(
+      false,
+    );
   });
 });
