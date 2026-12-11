@@ -1,0 +1,268 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, describe, expect, it } from 'vitest';
+import { SafeFetchError, assertPublicUrl, assertRedirectAllowed, isBlockedAddress, resolveTarget, safeFetch } from '../../src/net/safeFetch.js';
+
+const servers: Server[] = [];
+
+function listen(handler: Parameters<typeof createServer>[1]): Promise<string> {
+  const server = createServer(handler);
+  servers.push(server);
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo;
+      resolve(`http://127.0.0.1:${port}`);
+    });
+  });
+}
+
+afterAll(() => {
+  for (const server of servers) server.close();
+});
+
+describe('resolveTarget (X10)', () => {
+  it('rejects a hostname that resolves to a private address', async () => {
+    await expect(
+      resolveTarget(new URL('https://rebind.example.test/'), {
+        env: {},
+        resolve: async () => [{ address: '10.0.0.5', family: 4 }],
+      }),
+    ).rejects.toThrow(/private or reserved/);
+  });
+
+  it('rejects when ANY resolved record is private', async () => {
+    await expect(
+      resolveTarget(new URL('https://multi.example.test/'), {
+        env: {},
+        resolve: async () => [
+          { address: '93.184.216.34', family: 4 },
+          { address: '127.0.0.1', family: 4 },
+        ],
+      }),
+    ).rejects.toThrow(/private or reserved/);
+  });
+
+  it('pins the validated address', async () => {
+    const target = await resolveTarget(new URL('https://example.test/'), {
+      env: {},
+      resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    });
+    expect(target.address).toBe('93.184.216.34');
+    expect(target.family).toBe(4);
+  });
+
+  it('honours the host allow-list for internal integrations', async () => {
+    const target = await resolveTarget(new URL('http://internal.example.test/'), {
+      env: {},
+      allowedHosts: ['internal.example.test'],
+      resolve: async () => [{ address: '10.0.0.5', family: 4 }],
+    });
+    expect(target.address).toBe('10.0.0.5');
+  });
+
+  it('honours SCRAPER_ALLOW_INTERNAL_URLS', async () => {
+    const target = await resolveTarget(new URL('http://internal.example.test/'), {
+      env: { SCRAPER_ALLOW_INTERNAL_URLS: 'true' },
+      resolve: async () => [{ address: '10.0.0.5', family: 4 }],
+    });
+    expect(target.address).toBe('10.0.0.5');
+  });
+
+  it('fails closed on DNS errors', async () => {
+    await expect(
+      resolveTarget(new URL('https://nx.example.test/'), {
+        env: {},
+        resolve: async () => {
+          throw new Error('ENOTFOUND');
+        },
+      }),
+    ).rejects.toThrow(/Could not resolve/);
+  });
+});
+
+describe('safeFetch (X10)', () => {
+  it('follows a safe redirect and returns a bounded Response', async () => {
+    const base = await listen((req, res) => {
+      if (req.url === '/redirect') {
+        res.writeHead(302, { location: '/ok' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('hello');
+    });
+    const response = await safeFetch(`${base}/redirect`, {
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(base).port],
+      maxBytes: 1024,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('hello');
+  });
+
+  it('refuses a redirect to a private address', async () => {
+    const base = await listen((_req, res) => {
+      res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data' });
+      res.end();
+    });
+    await expect(
+      safeFetch(`${base}/x`, {
+        env: {},
+        allowedHosts: ['127.0.0.1'],
+        allowedPorts: [new URL(base).port],
+        resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+      }),
+    ).rejects.toThrow(/private or reserved/);
+  });
+
+  it('refuses a redirect that downgrades https to http', () => {
+    // Covered by assertRedirectAllowed; the loop uses the same guard per hop.
+    expect(() => assertRedirectAllowed(new URL('https://a.test'), new URL('http://a.test'))).toThrow(/downgrades/);
+  });
+
+  it('enforces the byte cap', async () => {
+    const base = await listen((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('x'.repeat(4096));
+    });
+    await expect(
+      safeFetch(`${base}/big`, {
+        env: {},
+        allowedHosts: ['127.0.0.1'],
+        allowedPorts: [new URL(base).port],
+        maxBytes: 100,
+      }),
+    ).rejects.toThrow(/exceeded/);
+  });
+
+  it('enforces the redirect limit', async () => {
+    const base = await listen((_req, res) => {
+      res.writeHead(302, { location: '/loop' });
+      res.end();
+    });
+    await expect(
+      safeFetch(`${base}/loop`, {
+        env: {},
+        allowedHosts: ['127.0.0.1'],
+        allowedPorts: [new URL(base).port],
+        maxRedirects: 2,
+      }),
+    ).rejects.toThrow(/Exceeded 2 redirects/);
+  });
+
+  it('rejects private literals without an allow-list', async () => {
+    await expect(safeFetch('http://127.0.0.1/', { env: {} })).rejects.toThrow(/private or reserved/);
+  });
+
+  it('rejects the metadata service by IPv4-mapped IPv6', async () => {
+    await expect(
+      safeFetch('http://[::ffff:169.254.169.254]/', { env: {} }),
+    ).rejects.toThrow(SafeFetchError);
+  });
+
+  it('exposes a machine-readable error code', async () => {
+    try {
+      await safeFetch('ftp://example.test', { env: {} });
+      throw new Error('expected throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SafeFetchError);
+      expect((error as SafeFetchError).code).toBe('invalid_protocol');
+    }
+  });
+});
+
+describe('isBlockedAddress (X10 range checks)', () => {
+  it('blocks IPv4 private, reserved and documentation ranges', () => {
+    for (const address of [
+      '0.0.0.0',
+      '10.1.2.3',
+      '100.64.0.1',
+      '127.0.0.1',
+      '169.254.169.254',
+      '172.16.0.1',
+      '172.31.255.255',
+      '192.0.2.10',
+      '192.168.1.1',
+      '198.18.0.1',
+      '198.51.100.1',
+      '203.0.113.5',
+      '224.0.0.1',
+      '240.0.0.1',
+      '255.255.255.255',
+    ]) {
+      expect(isBlockedAddress(address), address).toBe(true);
+    }
+  });
+
+  it('allows public IPv4', () => {
+    expect(isBlockedAddress('1.1.1.1')).toBe(false);
+    expect(isBlockedAddress('93.184.216.34')).toBe(false);
+  });
+
+  it('blocks IPv6 loopback, ULA, link-local, multicast and documentation', () => {
+    for (const address of ['::', '::1', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'ff02::1', '2001:db8::1']) {
+      expect(isBlockedAddress(address), address).toBe(true);
+    }
+    expect(isBlockedAddress('2606:4700:4700::1111')).toBe(false);
+  });
+
+  it('blocks IPv4-mapped loopback/private addresses', () => {
+    expect(isBlockedAddress('::ffff:127.0.0.1')).toBe(true);
+    expect(isBlockedAddress('::ffff:10.0.0.1')).toBe(true);
+    expect(isBlockedAddress('::ffff:169.254.169.254')).toBe(true);
+    expect(isBlockedAddress('::ffff:1.1.1.1')).toBe(false);
+  });
+
+  it('blocks NAT64 with an embedded private address', () => {
+    expect(isBlockedAddress('64:ff9b::127.0.0.1')).toBe(true);
+    expect(isBlockedAddress('64:ff9b::10.0.0.5')).toBe(true);
+    expect(isBlockedAddress('64:ff9b::8.8.8.8')).toBe(false);
+    expect(isBlockedAddress('64:ff9b:1::1')).toBe(true);
+  });
+
+  it('blocks 6to4 with an embedded private address', () => {
+    expect(isBlockedAddress('2002:7f00:1::1')).toBe(true);
+    expect(isBlockedAddress('2002:0a00:1::1')).toBe(true);
+    expect(isBlockedAddress('2002:0808:0808::1')).toBe(false);
+  });
+
+  it('blocks unparseable input', () => {
+    expect(isBlockedAddress('not-an-ip')).toBe(true);
+    expect(isBlockedAddress('999.1.1.1')).toBe(true);
+  });
+});
+
+describe('assertPublicUrl (X10)', () => {
+  it('accepts http(s) with standard ports', () => {
+    expect(assertPublicUrl('https://example.test/path').toString()).toBe('https://example.test/path');
+    expect(assertPublicUrl('http://example.test:80/').toString()).toBe('http://example.test/');
+    expect(assertPublicUrl('https://example.test:443/').toString()).toBe('https://example.test/');
+  });
+
+  it('strips the fragment', () => {
+    expect(assertPublicUrl('https://example.test/a#b').hash).toBe('');
+  });
+
+  it('rejects non-http protocols, credentials and odd ports', () => {
+    expect(() => assertPublicUrl('file:///etc/passwd')).toThrow(SafeFetchError);
+    expect(() => assertPublicUrl('ftp://example.test')).toThrow(/http/i);
+    expect(() => assertPublicUrl('https://user:pass@example.test')).toThrow(/credentials/);
+    expect(() => assertPublicUrl('https://example.test:8080')).toThrow(/not allowed/);
+    expect(assertPublicUrl('https://example.test:8080', { allowedPorts: [8080] }).port).toBe('8080');
+    expect(() => assertPublicUrl('not a url')).toThrow(SafeFetchError);
+  });
+});
+
+describe('assertRedirectAllowed (X10)', () => {
+  it('rejects https → http downgrades', () => {
+    expect(() => assertRedirectAllowed(new URL('https://example.test/a'), new URL('http://example.test/b'))).toThrow(
+      /downgrades/,
+    );
+  });
+
+  it('allows same-scheme and http → https redirects', () => {
+    expect(() => assertRedirectAllowed(new URL('https://example.test/a'), new URL('https://other.test/b'))).not.toThrow();
+    expect(() => assertRedirectAllowed(new URL('http://example.test/a'), new URL('https://other.test/b'))).not.toThrow();
+  });
+});

@@ -1,0 +1,385 @@
+/**
+ * SSRF-guarded outbound fetch for `@agent-fabric/core/net`.
+ *
+ * Plain `fetch` follows redirects to private ranges, resolves DNS twice
+ * (rebinding) and buffers unbounded bodies. `safeFetch`:
+ *
+ * - accepts http/https only, no credentials, standard ports only;
+ * - resolves every A/AAAA record and rejects the request if any address is
+ *   private/reserved (IPv4, IPv6, IPv4-mapped, NAT64, 6to4, loopback, ULA,
+ *   link-local, multicast, documentation ranges);
+ * - connects to the validated address (DNS pinning via a `lookup` override),
+ *   closing the rebinding window;
+ * - re-validates every redirect hop, refuses `https → http` downgrades;
+ * - caps the response body (default 512 KiB) and the total time (default 15 s).
+ *
+ * `SCRAPER_ALLOWED_INTERNAL_HOSTS` (host allow-list) and
+ * `SCRAPER_ALLOW_INTERNAL_URLS` (disable the guard) exist for deliberate
+ * internal integrations and must not be used in production.
+ */
+
+import { createHash } from 'node:crypto';
+import dns from 'node:dns/promises';
+import { isIP } from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+import { getEnvBool, getEnvOrFile } from '../config/env.js';
+
+export const DEFAULT_MAX_REDIRECTS = 5;
+export const DEFAULT_MAX_BYTES = 512 * 1024;
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
+export class SafeFetchError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'SafeFetchError';
+    this.code = code;
+  }
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** IPv4 ranges that must never be fetched (host, prefix length). */
+const BLOCKED_V4: ReadonlyArray<readonly [string, number]> = [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+];
+
+function v4ToInt(address: string): number | null {
+  const parts = address.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet > 255) return null;
+    value = value * 256 + octet;
+  }
+  return value >>> 0;
+}
+
+function isBlockedV4(address: string): boolean {
+  const value = v4ToInt(address);
+  if (value === null) return true;
+  return BLOCKED_V4.some(([base, prefix]) => {
+    const baseValue = v4ToInt(base);
+    if (baseValue === null) return false;
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    return (value & mask) === (baseValue & mask);
+  });
+}
+
+/** Expands an IPv6 address to eight 16-bit groups, or `null` when malformed. */
+function v6ToGroups(address: string): number[] | null {
+  let text = address;
+  const zone = text.indexOf('%');
+  if (zone !== -1) text = text.slice(0, zone);
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+
+  const parseGroups = (segment: string): number[] | null => {
+    if (segment === '') return [];
+    const groups: number[] = [];
+    for (const group of segment.split(':')) {
+      if (group === '') return null;
+      if (group.includes('.')) {
+        // Embedded IPv4 tail (e.g. ::ffff:192.0.2.1).
+        const value = v4ToInt(group);
+        if (value === null) return null;
+        groups.push((value >>> 16) & 0xffff, value & 0xffff);
+        continue;
+      }
+      if (!/^[0-9a-fA-F]{1,4}$/.test(group)) return null;
+      groups.push(Number.parseInt(group, 16));
+    }
+    return groups;
+  };
+
+  const head = parseGroups(halves[0] ?? '');
+  const tail = halves.length === 2 ? parseGroups(halves[1] ?? '') : [];
+  if (head === null || tail === null) return null;
+
+  const total = head.length + tail.length;
+  if (halves.length === 2) {
+    if (total > 8) return null;
+    return [...head, ...new Array<number>(8 - total).fill(0), ...tail];
+  }
+  if (total !== 8) return null;
+  return head;
+}
+
+function groupsV4(groups: number[], index: number): string {
+  const high = groups[index]!;
+  const low = groups[index + 1]!;
+  return `${high >>> 8}.${high & 0xff}.${low >>> 8}.${low & 0xff}`;
+}
+
+function allZero(groups: number[], from: number, to: number): boolean {
+  for (let index = from; index < to; index += 1) if (groups[index] !== 0) return false;
+  return true;
+}
+
+/** True when an address must not be fetched. Unparseable input is blocked. */
+export function isBlockedAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) return isBlockedV4(address);
+  if (family !== 6) return true;
+
+  const groups = v6ToGroups(address);
+  if (!groups) return true;
+  const g0 = groups[0]!;
+
+  if (allZero(groups, 0, 8)) return true; // ::
+  if (allZero(groups, 0, 7) && groups[7] === 1) return true; // ::1
+  if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (g0 === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+  if (g0 === 0x0100 && allZero(groups, 1, 4)) return true; // 100::/64 discard
+
+  // IPv4-mapped ::ffff:0:0/96 and deprecated IPv4-compatible ::/96.
+  if (allZero(groups, 0, 5) && (groups[5] === 0xffff || groups[5] === 0)) {
+    if (groups[5] === 0 && allZero(groups, 6, 8)) return true;
+    return isBlockedV4(groupsV4(groups, 6));
+  }
+  // NAT64 64:ff9b::/96 and 64:ff9b:1::/48.
+  if (g0 === 0x0064 && groups[1] === 0xff9b) {
+    if (groups[2] === 0x0001) return true;
+    if (allZero(groups, 2, 6)) return isBlockedV4(groupsV4(groups, 6));
+  }
+  // 6to4 2002::/16 embeds the IPv4 address in groups 1–2.
+  if (g0 === 0x2002) return isBlockedV4(groupsV4(groups, 1));
+  // Teredo 2001::/32 embeds the server IPv4 in groups 2–3.
+  if (g0 === 0x2001 && groups[1] === 0x0000) return isBlockedV4(groupsV4(groups, 2));
+  return false;
+}
+
+function allowedHosts(env: NodeJS.ProcessEnv): Set<string> {
+  const raw = getEnvOrFile('SCRAPER_ALLOWED_INTERNAL_HOSTS', env) ?? '';
+  return new Set(
+    raw
+      .split(',')
+      .map((host) => host.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+/** Validates scheme, credentials, port and hash; returns a normalized URL. */
+export function assertPublicUrl(raw: string, options: { allowedPorts?: Iterable<number | string> } = {}): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new SafeFetchError('invalid_url', 'URL must be absolute');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new SafeFetchError('invalid_protocol', 'Only http(s) URLs may be fetched');
+  }
+  if (url.username || url.password) {
+    throw new SafeFetchError('invalid_url', 'URL must not contain credentials');
+  }
+  const allowedPorts = new Set([...(options.allowedPorts ?? [])].map((port) => String(port)));
+  const port = url.port;
+  const standard = port === '' || port === '80' || port === '443';
+  if (!standard && !allowedPorts.has(port)) {
+    throw new SafeFetchError('invalid_port', `Port ${port} is not allowed (standard 80/443 only)`);
+  }
+  url.hash = '';
+  return url;
+}
+
+export interface SafeFetchOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string | Uint8Array;
+  maxRedirects?: number;
+  maxBytes?: number;
+  timeoutMs?: number;
+  /** Allow private/reserved destinations (`SCRAPER_ALLOW_INTERNAL_URLS`). */
+  allowPrivate?: boolean;
+  /** Explicit host allow-list; defaults to `SCRAPER_ALLOWED_INTERNAL_HOSTS`. */
+  allowedHosts?: Iterable<string>;
+  env?: NodeJS.ProcessEnv;
+  /** External abort signal (combined with the internal timeout). */
+  signal?: AbortSignal;
+  /** Extra ports allowed by the caller (default: standard 80/443 only). */
+  allowedPorts?: Iterable<number | string>;
+  /** Injectable resolver for tests. */
+  resolve?: (hostname: string) => Promise<{ address: string; family: number }[]>;
+}
+
+export interface ResolvedTarget {
+  url: URL;
+  address: string;
+  family: number;
+}
+
+/** Rejects a redirect that downgrades https to http. */
+export function assertRedirectAllowed(from: URL, to: URL): void {
+  if (from.protocol === 'https:' && to.protocol !== 'https:') {
+    throw new SafeFetchError('insecure_redirect', 'Refusing a redirect that downgrades https to http');
+  }
+}
+
+async function defaultResolve(hostname: string): Promise<{ address: string; family: number }[]> {
+  if (isIP(hostname) !== 0) {
+    return [{ address: hostname, family: isIP(hostname) }];
+  }
+  const records = await dns.lookup(hostname, { all: true, verbatim: true });
+  return records.map((record) => ({ address: record.address, family: record.family }));
+}
+
+/** Resolves a URL and validates every address; returns the pinned target. */
+export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget> {
+  const env = options.env ?? process.env;
+  const allowPrivate = options.allowPrivate ?? getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', false, env);
+  const allowList = new Set(
+    [...(options.allowedHosts ?? allowedHosts(env))].map((host) => host.toLowerCase()),
+  );
+  const host = url.hostname.toLowerCase();
+  const trustedHost = allowList.has(host);
+
+  let records: { address: string; family: number }[];
+  try {
+    records = await (options.resolve ?? defaultResolve)(url.hostname);
+  } catch {
+    throw new SafeFetchError('dns_failed', `Could not resolve ${host}`);
+  }
+  if (records.length === 0) throw new SafeFetchError('dns_failed', `Could not resolve ${host}`);
+  if (!allowPrivate && !trustedHost && records.some((record) => isBlockedAddress(record.address))) {
+    throw new SafeFetchError('blocked_address', `Refusing to fetch ${host}: resolves to a private or reserved address`);
+  }
+  const chosen = records[0]!;
+  return { url, address: chosen.address, family: chosen.family };
+}
+
+interface RawResponse {
+  status: number;
+  headers: Headers;
+  location?: string;
+  body: Buffer;
+}
+
+function requestOnce(
+  target: ResolvedTarget,
+  method: string,
+  headers: Record<string, string>,
+  body: string | Uint8Array | undefined,
+  maxBytes: number,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const transport = target.url.protocol === 'https:' ? https : http;
+    const request = transport.request(
+      {
+        protocol: target.url.protocol,
+        hostname: target.url.hostname,
+        port: target.url.port || undefined,
+        path: `${target.url.pathname}${target.url.search}`,
+        method,
+        headers,
+        agent: false,
+        signal,
+        servername: target.url.protocol === 'https:' ? target.url.hostname : undefined,
+        lookup: (_hostname, _options, callback) => {
+          callback(null, target.address, target.family);
+        },
+      },
+      (response) => {
+        const status = response.statusCode ?? 0;
+        const responseHeaders = new Headers();
+        for (let index = 0; index < response.rawHeaders.length; index += 2) {
+          responseHeaders.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
+        }
+        if (REDIRECT_STATUSES.has(status)) {
+          response.resume();
+          resolve({ status, headers: responseHeaders, location: response.headers.location, body: Buffer.alloc(0) });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        response.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > maxBytes) {
+            response.destroy(new SafeFetchError('body_too_large', `Response exceeded ${maxBytes} bytes`));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('error', reject);
+        response.on('end', () => resolve({ status, headers: responseHeaders, body: Buffer.concat(chunks) }));
+      },
+    );
+    request.on('error', reject);
+    request.setTimeout(timeoutMs, () => {
+      request.destroy(new SafeFetchError('timeout', `Request timed out after ${timeoutMs}ms`));
+    });
+    if (body !== undefined) request.write(body);
+    request.end();
+  });
+}
+
+/**
+ * Fetches a user-supplied URL with SSRF protections.
+ *
+ * The returned `Response` body is already fully buffered and capped, so
+ * `.text()` / `.json()` are safe to call.
+ */
+export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}): Promise<Response> {
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = options.signal ?? controller.signal;
+
+  try {
+    let url = assertPublicUrl(rawUrl, { allowedPorts: options.allowedPorts });
+    let method = (options.method ?? 'GET').toUpperCase();
+    let body = options.body;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const target = await resolveTarget(url, options);
+      const response = await requestOnce(target, method, options.headers ?? {}, body, maxBytes, timeoutMs, signal);
+      if (!REDIRECT_STATUSES.has(response.status)) {
+        return new Response(new Uint8Array(response.body), {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+      const location = response.location;
+      if (!location) {
+        throw new SafeFetchError('invalid_redirect', 'Redirect response is missing Location');
+      }
+      const next = assertPublicUrl(new URL(location, url).toString(), { allowedPorts: options.allowedPorts });
+      assertRedirectAllowed(url, next);
+      if (response.status === 303 || (response.status !== 307 && response.status !== 308 && method === 'POST')) {
+        method = 'GET';
+        body = undefined;
+      }
+      url = next;
+    }
+    throw new SafeFetchError('too_many_redirects', `Exceeded ${maxRedirects} redirects`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Stable non-reversible id for a host, for logs. */
+export function hostHash(host: string): string {
+  return createHash('sha256').update(host.toLowerCase()).digest('hex').slice(0, 16);
+}
