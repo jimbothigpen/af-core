@@ -96,7 +96,7 @@ export interface RateLimitDecision {
  * **per process**; multi-replica deployments get N times the budget per replica.
  */
 export class RateLimiter {
-  private readonly windows = new Map<string, { start: number; count: number }>();
+  private readonly windows = new Map<string, { start: number; count: number; rpm: number }>();
   private readonly maxKeys: number;
   private sweepCounter = 0;
 
@@ -107,14 +107,33 @@ export class RateLimiter {
     this.maxKeys = Math.max(1, Math.trunc(maxKeys));
   }
 
-  private evictToLimit(): void {
-    if (this.windows.size <= this.maxKeys) return;
-    const excess = this.windows.size - this.maxKeys;
-    let removed = 0;
-    for (const key of this.windows.keys()) {
-      if (removed >= excess) break;
-      this.windows.delete(key);
-      removed += 1;
+  /**
+   * Evicts windows until size is within `maxKeys`, preferring expired or
+   * unlimited (`count < rpm`) windows. A limited window is only evicted when
+   * no other candidate remains, so an active denial is not reset to buy fresh
+   * attempts. `reserve` holds slots for inserts that happen after this call.
+   */
+  private evictToLimit(now: number, reserve = 0): void {
+    const budget = this.maxKeys - reserve;
+    while (this.windows.size > budget) {
+      // Find the oldest key that is expired or below its limit.
+      let candidate: string | undefined;
+      let candidateStart: number | undefined;
+      for (const [key, window] of this.windows) {
+        if (window.count < window.rpm || now - window.start >= this.windowMs) {
+          if (candidateStart === undefined || window.start < candidateStart) {
+            candidate = key;
+            candidateStart = window.start;
+          }
+        }
+      }
+      if (candidate === undefined) {
+        // No safe candidate: evict the oldest-inserted window so `size` stays
+        // bounded even when every live window is currently limited.
+        candidate = this.windows.keys().next().value;
+        if (candidate === undefined) break;
+      }
+      this.windows.delete(candidate);
     }
   }
 
@@ -122,7 +141,7 @@ export class RateLimiter {
     for (const [key, window] of this.windows) {
       if (now - window.start >= this.windowMs) this.windows.delete(key);
     }
-    this.evictToLimit();
+    this.evictToLimit(now);
   }
 
   check(key: string, rpm: number | null | undefined, now: number = Date.now()): RateLimitDecision {
@@ -132,13 +151,11 @@ export class RateLimiter {
     const existing = this.windows.get(key);
     if (!existing || now - existing.start >= this.windowMs) {
       if (existing) this.windows.delete(key);
-      // Evict the oldest-inserted window before adding a new key at capacity.
-      while (this.windows.size >= this.maxKeys) {
-        const oldest = this.windows.keys().next().value as string | undefined;
-        if (oldest === undefined) break;
-        this.windows.delete(oldest);
-      }
-      this.windows.set(key, { start: now, count: 1 });
+      // Evict expired or unlimited windows so an active limited window is not
+      // reset to buy fresh attempts. Reserve one slot for the key about to be
+      // inserted so `size` never exceeds `maxKeys`.
+      this.evictToLimit(now, 1);
+      this.windows.set(key, { start: now, count: 1, rpm });
       return {
         allowed: true,
         info: { limit: rpm, remaining: rpm - 1, resetAt: now + this.windowMs, retryAfter: Math.ceil(this.windowMs / 1000) },

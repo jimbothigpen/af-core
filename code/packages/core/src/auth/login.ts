@@ -27,6 +27,8 @@ import { RateLimiter, type RateLimitDecision } from './apiKeys.js';
 export const DEFAULT_LOCAL_LOGIN_RPM = 10;
 /** Default local-login window in milliseconds. */
 export const DEFAULT_LOCAL_LOGIN_WINDOW_MS = 60_000;
+/** Default global failed-attempt ceiling per client address per window. */
+export const DEFAULT_LOCAL_LOGIN_GLOBAL_RPM = 100;
 /** Upper bound on the username segment of a throttle bucket key. */
 export const MAX_BUCKET_USERNAME_CHARS = 64;
 
@@ -101,6 +103,8 @@ export const resolveClientIp = clientIp;
 export interface LocalLoginThrottleOptions extends ClientIpOptions {
   /** Attempts allowed per window; defaults to `LOCAL_LOGIN_RPM` env or 10. */
   rpm?: number;
+  /** Global failed-attempt ceiling per client address across usernames; defaults to `LOCAL_LOGIN_GLOBAL_RPM` env or 100. */
+  globalRpm?: number;
   /** Window in milliseconds; defaults to `LOCAL_LOGIN_WINDOW_MS` env or 60s. */
   windowMs?: number;
   /** Submitted username; required for a login attempt (see `reason`). */
@@ -115,9 +119,11 @@ export interface LocalLoginThrottle {
   allowed: boolean;
   /** Trusted client address, or `null` when none could be resolved. */
   ip: string | null;
-  /** Rate-limit bucket key (`<ip>:<username>` or `u:<username>`). */
+  /** Rate-limit bucket key (`<ip>:<username>`, `u:<username>`, or `g:<ip>`). */
   key: string;
   limit: number;
+  /** Global ceiling per client address; present when the global check applies. */
+  globalLimit?: number;
   /** Seconds until the window resets; present when `allowed` is false. */
   retryAfter?: number;
   /** `missing_username` when the caller must reject `400` before throttling. */
@@ -150,11 +156,14 @@ function bucketUsername(username: string | null | undefined): string {
  *
  * The bucket always contains the username. When no trusted IP is available the
  * key is `u:<username>`, so an anonymous source cannot lock out unrelated
- * accounts and no caller shares a single global bucket.
+ * accounts. When a trusted IP is available, a second `g:<ip>` check caps total
+ * failed attempts across all usernames for that address per window.
  */
 export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOptions = {}): LocalLoginThrottle {
   const env = options.env ?? process.env;
   const rpm = options.rpm ?? (Number.parseInt(env.LOCAL_LOGIN_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_RPM);
+  const globalRpm =
+    options.globalRpm ?? (Number.parseInt(env.LOCAL_LOGIN_GLOBAL_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_GLOBAL_RPM);
   const windowMs =
     options.windowMs ?? (Number.parseInt(env.LOCAL_LOGIN_WINDOW_MS ?? '', 10) || DEFAULT_LOCAL_LOGIN_WINDOW_MS);
   const ip = clientIp(req, options);
@@ -167,7 +176,7 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
 
   const key = ip ? `${ip}:${username}` : `u:${username}`;
   const decision = resolveLimiter(options.limiter, windowMs).check(key, rpm, options.now ?? Date.now());
-  return {
+  let throttle: LocalLoginThrottle = {
     allowed: decision.allowed,
     ip,
     key,
@@ -175,6 +184,21 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
     ...(decision.allowed ? {} : { retryAfter: Math.max(1, decision.info?.retryAfter ?? Math.ceil(windowMs / 1000)) }),
     decision,
   };
+  if (ip && globalRpm > 0) {
+    const globalResult = resolveLimiter(options.limiter, windowMs).check(`g:${ip}`, globalRpm, options.now ?? Date.now());
+    if (!globalResult.allowed) {
+      throttle = {
+        ...throttle,
+        allowed: false,
+        retryAfter: Math.max(1, globalResult.info?.retryAfter ?? Math.ceil(windowMs / 1000)),
+        globalLimit: globalRpm,
+        decision: globalResult,
+      };
+    } else {
+      throttle = { ...throttle, globalLimit: globalRpm };
+    }
+  }
+  return throttle;
 }
 
 /** `429` response headers for a denied throttle decision (always sets `Retry-After`). */

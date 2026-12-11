@@ -94,6 +94,34 @@ describe('RateLimiter', () => {
     limiter.check('a', 1, 1_500);
     expect(limiter.size).toBe(1);
   });
+
+  it('never evicts an active limited bucket when a new key arrives at capacity', () => {
+    const limiter = new RateLimiter(60_000, 3);
+    const start = 1_000;
+    // Two limited buckets: both have exhausted their rpm.
+    limiter.check('attacker0', 2, start);
+    limiter.check('attacker1', 2, start + 1);
+    limiter.check('attacker0', 2, start + 2); // attacker0 count 2 >= rpm 2: limited
+    limiter.check('attacker1', 2, start + 3); // attacker1 count 2 >= rpm 2: limited
+    // A new key at capacity must not reset a limited bucket.
+    expect(limiter.check('victim', 5, start + 4).allowed).toBe(true);
+    // attacker0 is still limited and its window was not evicted: one more denial.
+    expect(limiter.check('attacker0', 2, start + 5).allowed).toBe(false);
+  });
+
+  it('evicts only unlimited (and expired) keys first, oldest first', () => {
+    const limiter = new RateLimiter(60_000, 3);
+    const start = 1_000;
+    limiter.check('free1', 10, start); // unlimited, oldest
+    limiter.check('free2', 10, start + 1); // unlimited, newer
+    limiter.check('limited', 1, start + 2); // limited: count 1 >= rpm 1
+    // A new key at capacity evicts the oldest unlimited, never the limited bucket.
+    expect(limiter.check('newcomer', 10, start + 3).allowed).toBe(true);
+    // A second new key evicts the remaining unlimited key; the limited bucket still survives.
+    expect(limiter.check('newcomer2', 10, start + 4).allowed).toBe(true);
+    // Re-check the limited key: still denied, window intact.
+    expect(limiter.check('limited', 1, start + 5).allowed).toBe(false);
+  });
 });
 
 describe('authenticateApiKey — service-local keys', () => {

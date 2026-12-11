@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_LOCAL_LOGIN_GLOBAL_RPM,
   DEFAULT_LOCAL_LOGIN_RPM,
   MAX_BUCKET_USERNAME_CHARS,
   clientIp,
@@ -206,6 +207,52 @@ describe('throttleLocalLogin', () => {
     const base = { env: {}, socketAddress: '203.0.113.6', now: 1_000 };
     for (let i = 0; i < DEFAULT_LOCAL_LOGIN_RPM; i += 1) throttleLocalLogin(request(), { ...base, username: 'carol' });
     expect(throttleLocalLogin(request(), { ...base, username: 'carol' }).allowed).toBe(false);
+  });
+
+  it('global ceiling rejects beyond the total per-IP limit even when each per-username bucket is fresh', () => {
+    const limiter = new RateLimiter(60_000);
+    const base = { env: {}, socketAddress: '203.0.113.5', limiter, now: 1_000, rpm: 10, globalRpm: 20 };
+    // Two usernames x 10 attempts each: both per-username buckets sit exactly
+    // at their limit and the address reaches its global ceiling of 20 total.
+    for (let u = 0; u < 2; u += 1) {
+      for (let i = 0; i < 10; i += 1) {
+        const result = throttleLocalLogin(request(), { ...base, username: `user${u}`, now: 1_000 + i });
+        expect(result.allowed).toBe(true);
+      }
+    }
+    // A genuinely fresh username (user2 at 0/10) must still be denied by the
+    // global `g:<ip>` ceiling (20/20), not by its own bucket.
+    const fresh = throttleLocalLogin(request(), { ...base, username: 'user2', now: 1_200 });
+    expect(fresh.allowed).toBe(false);
+    expect(fresh.globalLimit).toBe(20);
+    expect(fresh.key).toBe('203.0.113.5:user2');
+    expect(fresh.retryAfter).toBeGreaterThanOrEqual(1);
+  });
+
+  it('global ceiling is disabled when no trusted IP is available', () => {
+    const limiter = new RateLimiter(60_000);
+    const base = { env: {}, limiter, now: 1_000, rpm: 10, globalRpm: 2 };
+    // No trusted address: per-username bucket only, no global check.
+    expect(throttleLocalLogin(request(), { ...base, username: 'a', now: 1_000 }).allowed).toBe(true);
+    expect(throttleLocalLogin(request(), { ...base, username: 'b', now: 1_001 }).allowed).toBe(true);
+    expect(throttleLocalLogin(request(), { ...base, username: 'c', now: 1_002 }).allowed).toBe(true);
+  });
+
+  it('reads LOCAL_LOGIN_GLOBAL_RPM env override', () => {
+    const limiter = new RateLimiter(60_000);
+    const base = {
+      env: { LOCAL_LOGIN_GLOBAL_RPM: '4' },
+      socketAddress: '203.0.113.9',
+      limiter,
+      now: 1_000,
+      rpm: 10,
+    };
+    for (let i = 0; i < 4; i += 1) {
+      expect(throttleLocalLogin(request(), { ...base, username: `user${i}`, now: 1_000 + i }).allowed).toBe(true);
+    }
+    const over = throttleLocalLogin(request(), { ...base, username: 'user9', now: 1_004 });
+    expect(over.allowed).toBe(false);
+    expect(over.globalLimit).toBe(4);
   });
 
   it('default limiter window is not fixed by the first caller', () => {
