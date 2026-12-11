@@ -23,6 +23,15 @@ export { corePgTables, type CorePgTables } from './schema.pg.js';
 export { coreSqliteTables, type CoreSqliteTables } from './schema.sqlite.js';
 
 export {
+  HaTopologyError,
+  assertHaTopology,
+  resolveHaTopology,
+  type AssertHaTopologyInput,
+  type CacheBackend,
+  type HaTopology,
+} from './topology.js';
+
+export {
   DEFAULT_TENANT_ID,
   resolveTenantId,
   setLocalTenant,

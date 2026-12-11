@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { getEnvOrFile } from '../config/env.js';
+import { assertHaTopology } from './topology.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
@@ -53,6 +54,11 @@ export interface CreateDbClientOptions {
   poolMax?: number;
   /** Disable read-replica wiring even when `DATABASE_READ_URL` is set. */
   useReadReplica?: boolean;
+  /**
+   * Refuse to open SQLite when `HA_MODE`/`REPLICAS>1` requires a shared store.
+   * Defaults to `true`; set `false` only for tests or migration tooling.
+   */
+  assertHa?: boolean;
 }
 
 export function resolveBackend(env: NodeJS.ProcessEnv = process.env, options: CreateDbClientOptions = {}): DbBackend {
@@ -135,6 +141,9 @@ async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.Pr
 export async function createDbClient(options: CreateDbClientOptions = {}): Promise<DbClient> {
   const env = options.env ?? process.env;
   const backend = resolveBackend(env, options);
+  if (options.assertHa !== false) {
+    assertHaTopology({ backend, env });
+  }
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
 }
 
