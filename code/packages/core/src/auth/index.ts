@@ -118,6 +118,16 @@ export type {
 } from './apiKeys.js';
 
 export {
+  AUTH_MODE_ENV,
+  AuthConfigurationError,
+  hasLocalAuth,
+  isOpenDevMode,
+  requireAuthConfigured,
+  resolveAuthMode,
+} from './mode.js';
+export type { AuthMode, AuthModeOptions, AuthModeResolution } from './mode.js';
+
+export {
   LEGACY_SESSION_TOKEN_VERSION,
   LEGACY_TOKEN_ENV,
   SESSION_COOKIE_PREFIX,
