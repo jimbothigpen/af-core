@@ -35,8 +35,19 @@ export type ReadyCheckStatus = 'ok' | 'error';
 export interface ReadyCheckResult {
   status: ReadyCheckStatus;
   durationMs: number;
+  /** Only present when error detail is enabled for the caller. */
   error?: string;
 }
+
+/**
+ * How much failure detail `/api/ready` may reveal.
+ *
+ * - `redacted` (default): status and duration only — no error text. Readiness
+ *   is unauthenticated, and driver errors leak hosts, users and DSNs.
+ * - `full`: include `error.message` (internal-only probe).
+ * - predicate: include the message only when it returns `true` for the request.
+ */
+export type ReadyErrorDetail = 'redacted' | 'full' | ((request?: Request) => boolean);
 
 export interface ReadyPayload {
   status: 'ready' | 'not_ready';
@@ -53,6 +64,8 @@ export interface ReadyHandlerOptions {
   timeoutMs?: number;
   /** Clock injection for deterministic timestamps. */
   now?: () => Date;
+  /** Failure detail policy; defaults to `'redacted'`. */
+  errorDetail?: ReadyErrorDetail;
 }
 
 function jsonResponse(body: unknown, status: number): Response {
@@ -115,15 +128,28 @@ export function createHealthHandler(options: HealthHandlerOptions): () => Respon
  *
  * Every check runs concurrently; the handler responds `200` only when all
  * checks succeed, otherwise `503`. A throwing or timing-out check is reported
- * as `error` rather than propagating.
+ * as `error` rather than propagating. Error text is redacted by default (see
+ * {@link ReadyErrorDetail}).
  */
-export function createReadyHandler(options: ReadyHandlerOptions): () => Promise<Response> {
+export function createReadyHandler(options: ReadyHandlerOptions): (request?: Request) => Promise<Response> {
   const { service } = options;
   const now = options.now ?? (() => new Date());
   const timeoutMs = options.timeoutMs ?? 5_000;
   const checks = toChecks(options.checks);
+  const errorDetail = options.errorDetail ?? 'redacted';
 
-  return async function readyHandler(): Promise<Response> {
+  const includeError = (request?: Request): boolean => {
+    if (errorDetail === 'full') return true;
+    if (errorDetail === 'redacted') return false;
+    try {
+      return errorDetail(request);
+    } catch {
+      return false;
+    }
+  };
+
+  return async function readyHandler(request?: Request): Promise<Response> {
+    const withError = includeError(request);
     const results = await Promise.all(
       checks.map(async (check): Promise<[string, ReadyCheckResult]> => {
         const startedAt = Date.now();
@@ -133,7 +159,11 @@ export function createReadyHandler(options: ReadyHandlerOptions): () => Promise<
         } catch (error) {
           return [
             check.name,
-            { status: 'error', durationMs: Date.now() - startedAt, error: errorMessage(error) },
+            {
+              status: 'error',
+              durationMs: Date.now() - startedAt,
+              ...(withError ? { error: errorMessage(error) } : {}),
+            },
           ];
         }
       }),

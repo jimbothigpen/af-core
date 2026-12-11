@@ -53,13 +53,13 @@ describe('createReadyHandler', () => {
     expect(typeof checks.db?.durationMs).toBe('number');
   });
 
-  it('returns 503 not_ready when a check throws, reporting the error', async () => {
+  it('redacts the error message by default', async () => {
     const handler = createReadyHandler({
       service: 'af-ldgr',
       checks: {
         db: () => true,
         objectStore: () => {
-          throw new Error('bucket unavailable');
+          throw new Error('bucket unavailable: postgres://admin@db.internal:5432');
         },
       },
     });
@@ -68,14 +68,51 @@ describe('createReadyHandler', () => {
     const body = (await response.json()) as { status: string; checks: Record<string, { status: string; error?: string }> };
     expect(body.status).toBe('not_ready');
     expect(body.checks.objectStore?.status).toBe('error');
-    expect(body.checks.objectStore?.error).toContain('bucket unavailable');
+    expect(body.checks.objectStore?.error).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain('db.internal');
     expect(body.checks.db?.status).toBe('ok');
+  });
+
+  it('includes the error message when errorDetail is full', async () => {
+    const handler = createReadyHandler({
+      service: 'af-ldgr',
+      errorDetail: 'full',
+      checks: {
+        objectStore: () => {
+          throw new Error('bucket unavailable');
+        },
+      },
+    });
+    const response = await handler();
+    const body = (await response.json()) as { checks: Record<string, { error?: string }> };
+    expect(body.checks.objectStore?.error).toContain('bucket unavailable');
+  });
+
+  it('includes the error message only when the predicate allows the request', async () => {
+    const handler = createReadyHandler({
+      service: 'af-ldgr',
+      errorDetail: (request) => request?.headers.get('x-internal-probe') === '1',
+      checks: {
+        db: () => {
+          throw new Error('connection refused');
+        },
+      },
+    });
+    const open = (await (await handler(new Request('https://af-ldgr.test/api/ready'))).json()) as {
+      checks: Record<string, { error?: string }>;
+    };
+    expect(open.checks.db?.error).toBeUndefined();
+    const internal = (await (
+      await handler(new Request('https://af-ldgr.test/api/ready', { headers: { 'x-internal-probe': '1' } }))
+    ).json()) as { checks: Record<string, { error?: string }> };
+    expect(internal.checks.db?.error).toContain('connection refused');
   });
 
   it('treats a timed-out check as a failure', async () => {
     const handler = createReadyHandler({
       service: 'af-msgs',
       timeoutMs: 10,
+      errorDetail: 'full',
       checks: {
         slow: () => new Promise((resolve) => setTimeout(resolve, 250)),
       },
