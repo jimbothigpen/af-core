@@ -13,6 +13,24 @@
 - Rate-limiter eviction fix and global failed-local-login attempt ceiling via
   `LOCAL_LOGIN_GLOBAL_RPM` (default `100`).
 
+### Upgrade notes
+
+- **Session cookies** — `0.1.9` v1 session tokens are rejected after upgrading,
+  so users sign in once more. To keep existing sessions valid for a rotation
+  window, set `SESSION_ALLOW_LEGACY_TOKENS=true`; otherwise leave it unset
+  (default `false`) and let sessions re-authenticate.
+- **HA topology guard** — `createDbClient` throws `HaTopologyError` when
+  `HA_MODE=true` or `REPLICAS>1` on SQLite. Point `DATABASE_URL` at PostgreSQL,
+  run a single replica, or pass `assertHa: false` to `createDbClient`.
+- **Ready-endpoint redaction** — `/api/ready` failure responses no longer include
+  error text by default. Pass `errorDetail: 'full'` to `createReadyHandler` to
+  restore the full error detail.
+- **Failed-login ceiling** — new per-IP global ceiling of `100` failed local-login
+  attempts per window across all usernames; tune it with `LOCAL_LOGIN_GLOBAL_RPM`.
+- **New opt-in exports** — `resolveAuthMode` and `requireAuthConfigured` from
+  `@agent-fabric/core/auth`, `requireEncryptionKey` from `@agent-fabric/core/config`,
+  and `safeFetch` from `@agent-fabric/core/net`.
+
 ---
 
 ## 0.1.9 — Tier 1 auth consolidation
