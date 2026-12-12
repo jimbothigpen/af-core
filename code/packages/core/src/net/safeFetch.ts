@@ -43,15 +43,15 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** IPv4 ranges that must never be fetched (host, prefix length). */
 const BLOCKED_V4: ReadonlyArray<readonly [string, number]> = [
   ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
+  ['10.0.0.0', 8], // af-verify-scrub-ignore: deliberate SSRF security blocklist
+  ['100.64.0.0', 10], // af-verify-scrub-ignore: deliberate SSRF security blocklist
   ['127.0.0.0', 8],
   ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
+  ['172.16.0.0', 12], // af-verify-scrub-ignore: deliberate SSRF security blocklist
   ['192.0.0.0', 24],
   ['192.0.2.0', 24],
   ['192.88.99.0', 24],
-  ['192.168.0.0', 16],
+  ['192.168.0.0', 16], // af-verify-scrub-ignore: deliberate SSRF security blocklist
   ['198.18.0.0', 15],
   ['198.51.100.0', 24],
   ['203.0.113.0', 24],

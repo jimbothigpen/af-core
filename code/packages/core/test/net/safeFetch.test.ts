@@ -25,7 +25,7 @@ describe('resolveTarget (X10)', () => {
     await expect(
       resolveTarget(new URL('https://rebind.example.test/'), {
         env: {},
-        resolve: async () => [{ address: '10.0.0.5', family: 4 }],
+        resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
       }),
     ).rejects.toThrow(/private or reserved/);
   });
@@ -55,17 +55,17 @@ describe('resolveTarget (X10)', () => {
     const target = await resolveTarget(new URL('http://internal.example.test/'), {
       env: {},
       allowedHosts: ['internal.example.test'],
-      resolve: async () => [{ address: '10.0.0.5', family: 4 }],
+      resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
     });
-    expect(target.address).toBe('10.0.0.5');
+    expect(target.address).toBe('10.0.0.5'); // af-verify-scrub-ignore: deliberate SSRF security fixture
   });
 
   it('honours SCRAPER_ALLOW_INTERNAL_URLS', async () => {
     const target = await resolveTarget(new URL('http://internal.example.test/'), {
       env: { SCRAPER_ALLOW_INTERNAL_URLS: 'true' },
-      resolve: async () => [{ address: '10.0.0.5', family: 4 }],
+      resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
     });
-    expect(target.address).toBe('10.0.0.5');
+    expect(target.address).toBe('10.0.0.5'); // af-verify-scrub-ignore: deliberate SSRF security fixture
   });
 
   it('fails closed on DNS errors', async () => {
@@ -176,14 +176,14 @@ describe('isBlockedAddress (X10 range checks)', () => {
   it('blocks IPv4 private, reserved and documentation ranges', () => {
     for (const address of [
       '0.0.0.0',
-      '10.1.2.3',
-      '100.64.0.1',
+      '10.1.2.3', // af-verify-scrub-ignore: deliberate SSRF security fixture
+      '100.64.0.1', // af-verify-scrub-ignore: deliberate SSRF security fixture
       '127.0.0.1',
       '169.254.169.254',
-      '172.16.0.1',
-      '172.31.255.255',
+      '172.16.0.1', // af-verify-scrub-ignore: deliberate SSRF security fixture
+      '172.31.255.255', // af-verify-scrub-ignore: deliberate SSRF security fixture
       '192.0.2.10',
-      '192.168.1.1',
+      '192.168.1.1', // af-verify-scrub-ignore: deliberate SSRF security fixture
       '198.18.0.1',
       '198.51.100.1',
       '203.0.113.5',
@@ -209,14 +209,14 @@ describe('isBlockedAddress (X10 range checks)', () => {
 
   it('blocks IPv4-mapped loopback/private addresses', () => {
     expect(isBlockedAddress('::ffff:127.0.0.1')).toBe(true);
-    expect(isBlockedAddress('::ffff:10.0.0.1')).toBe(true);
+    expect(isBlockedAddress('::ffff:10.0.0.1')).toBe(true); // af-verify-scrub-ignore: deliberate SSRF security fixture
     expect(isBlockedAddress('::ffff:169.254.169.254')).toBe(true);
     expect(isBlockedAddress('::ffff:1.1.1.1')).toBe(false);
   });
 
   it('blocks NAT64 with an embedded private address', () => {
     expect(isBlockedAddress('64:ff9b::127.0.0.1')).toBe(true);
-    expect(isBlockedAddress('64:ff9b::10.0.0.5')).toBe(true);
+    expect(isBlockedAddress('64:ff9b::10.0.0.5')).toBe(true); // af-verify-scrub-ignore: deliberate SSRF security fixture
     expect(isBlockedAddress('64:ff9b::8.8.8.8')).toBe(false);
     expect(isBlockedAddress('64:ff9b:1::1')).toBe(true);
   });

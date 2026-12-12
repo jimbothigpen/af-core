@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.10 — Security hardening
+
+### `@agent-fabric/core`
+
+- Purpose-bound v2 session tokens with a legacy migration path.
+- Explicit auth-mode resolution that fails closed when configuration is absent.
+- HA topology guard that refuses SQLite with shared-store topologies.
+- `requireEncryptionKey` validation for deployments that store secrets at rest.
+- Ready-endpoint failure-detail redaction by default.
+- `safeFetch` SSRF protections and response-size caps.
+- Rate-limiter eviction fix and global failed-local-login attempt ceiling via
+  `LOCAL_LOGIN_GLOBAL_RPM` (default `100`).
+
+---
+
 ## 0.1.9 — Tier 1 auth consolidation
 
 Security-first consolidation of duplicated auth code onto `@agent-fabric/core/auth`.

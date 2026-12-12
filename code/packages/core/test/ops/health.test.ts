@@ -59,7 +59,7 @@ describe('createReadyHandler', () => {
       checks: {
         db: () => true,
         objectStore: () => {
-          throw new Error('bucket unavailable: postgres://admin@db.internal:5432');
+          throw new Error('bucket unavailable: postgres://admin@db.example.test:5432');
         },
       },
     });
@@ -69,7 +69,7 @@ describe('createReadyHandler', () => {
     expect(body.status).toBe('not_ready');
     expect(body.checks.objectStore?.status).toBe('error');
     expect(body.checks.objectStore?.error).toBeUndefined();
-    expect(JSON.stringify(body)).not.toContain('db.internal');
+    expect(JSON.stringify(body)).not.toContain('db.example.test');
     expect(body.checks.db?.status).toBe('ok');
   });
 

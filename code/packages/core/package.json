@@ -1,6 +1,6 @@
 {
   "name": "@agent-fabric/core",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Agent Fabric shared core: db, config, auth, mcp, ops, ai, agent, ui, tailwind",
   "license": "MIT",
   "author": "Jeremy Jones <jimbothigpen@gmail.com>",
