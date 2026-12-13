@@ -114,10 +114,10 @@
 - Base stylesheet (`@agent-fabric/core/styles.css`): theme-aware `--af-*` surface/text tokens (`[data-theme]` / `.dark` / `prefers-color-scheme`), smooth scrolling, and thin token-matched scrollbars. Import it once from the app's `globals.css` before the Tailwind layers.
 - **Shared Components:**
   - `ThemeProvider`, `ThemeToggleButton`, `AppShell` + collapsible `Sidebar` (`240px` / `72px`, mobile bottom nav, user badge, settings trigger), `LoginScreen`, `ConfirmDialog`, `StatusPill`, and `SettingsDialogue` modal (built-in `Appearance`, `API Keys`, `Audit Log`, role-scoped `Models & Providers`, and `Config Assistant` tabs + pluggable service tabs).
-  - **`Config Assistant` tab (`@agent-fabric/core/agent` + `ConfigManager`):** Natural-language settings chat that reads the service's redacted config + schema, proposes exact setting diffs for human confirmation (`ConfirmDialog` before applying to `ConfigManager`), and—when a request requires code changes beyond configuration—offers to submit a structured feature request to `af-ldgr` / `af-agnt` (Per-Service Maintainer Agent -> Forgejo PR, never self-mutating prod).
+  - **`Config Assistant` tab (`@agent-fabric/core/agent` + `ConfigManager`):** Natural-language settings chat that reads the service's redacted config + schema, proposes exact setting diffs for human confirmation (`ConfirmDialog` before applying to `ConfigManager`), and—when a request requires code changes beyond configuration—offers to submit a structured feature request to `af-task` / `af-agnt` (Per-Service Maintainer Agent -> Forgejo PR, never self-mutating prod).
   - **Generative / AG-UI Assistant Primitives *(High-Priority Foundation for `af-agnt` & Domain Apps)*:** Streaming chat pane wired to `@agent-fabric/core/agent`'s `stream()` SSE envelope, a typed `GenerativeWidgetRegistry` (rendering structured agent-emitted cards, tables, charts, forms, and `ConfirmDialog` actions safely), and a `SplitWorkspace` (chat + tailored domain canvas inside `AppShell`) with an `af-template` assistant preset.
 - **Unified Suite Favicon & App-Icon System:**
-  - Consistent `32x32` rounded-square dark badge (`#0a0a0a`, `#232323` border) + `#38bdf8` (`sky-400`) / `#f8fafc` geometric glyph per service (`af-rsch`, `af-wiki`, `af-mmry`, `af-ldgr`, `af-msgs`, `af-fntn`, `af-schd`, `af-construction-crew`, `af-keys`), with `icon.svg`, `favicon.ico`, PNG icons, and `manifest.json` helpers.
+  - Consistent `32x32` rounded-square dark badge (`#0a0a0a`, `#232323` border) + `#38bdf8` (`sky-400`) / `#f8fafc` geometric glyph per service (`af-rsch`, `af-wiki`, `af-mmry`, `af-task`, `af-msgs`, `af-fntn`, `af-schd`, `af-construction-crew`, `af-keys`), with `icon.svg`, `favicon.ico`, PNG icons, and `manifest.json` helpers.
 
 ---
 
@@ -135,5 +135,5 @@
 ## 4. Rollout Order (Consumers of `@agent-fabric/core` & `af-template`)
 
 1. **Wave 1 (Brain Trio):** `af-rsch` → `af-mmry` → `af-wiki`
-2. **Wave 2 (Control Plane, Tooling & Keys):** `af-ldgr` → `af-msgs` → `af-fntn` → `af-construction-crew` → `af-keys`
+2. **Wave 2 (Control Plane, Tooling & Keys):** `af-task` → `af-msgs` → `af-fntn` → `af-construction-crew` → `af-keys`
 3. **Wave 3 (Static UI Alignment):** `af-schd/code/ui` (`@agent-fabric/core/tailwind`, `@agent-fabric/core/ui` static-safe chrome & suite favicon)

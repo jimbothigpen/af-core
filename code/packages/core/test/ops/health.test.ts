@@ -55,7 +55,7 @@ describe('createReadyHandler', () => {
 
   it('redacts the error message by default', async () => {
     const handler = createReadyHandler({
-      service: 'af-ldgr',
+      service: 'af-task',
       checks: {
         db: () => true,
         objectStore: () => {
@@ -75,7 +75,7 @@ describe('createReadyHandler', () => {
 
   it('includes the error message when errorDetail is full', async () => {
     const handler = createReadyHandler({
-      service: 'af-ldgr',
+      service: 'af-task',
       errorDetail: 'full',
       checks: {
         objectStore: () => {
@@ -90,7 +90,7 @@ describe('createReadyHandler', () => {
 
   it('includes the error message only when the predicate allows the request', async () => {
     const handler = createReadyHandler({
-      service: 'af-ldgr',
+      service: 'af-task',
       errorDetail: (request) => request?.headers.get('x-internal-probe') === '1',
       checks: {
         db: () => {
@@ -98,12 +98,12 @@ describe('createReadyHandler', () => {
         },
       },
     });
-    const open = (await (await handler(new Request('https://af-ldgr.test/api/ready'))).json()) as {
+    const open = (await (await handler(new Request('https://af-task.test/api/ready'))).json()) as {
       checks: Record<string, { error?: string }>;
     };
     expect(open.checks.db?.error).toBeUndefined();
     const internal = (await (
-      await handler(new Request('https://af-ldgr.test/api/ready', { headers: { 'x-internal-probe': '1' } }))
+      await handler(new Request('https://af-task.test/api/ready', { headers: { 'x-internal-probe': '1' } }))
     ).json()) as { checks: Record<string, { error?: string }> };
     expect(internal.checks.db?.error).toContain('connection refused');
   });

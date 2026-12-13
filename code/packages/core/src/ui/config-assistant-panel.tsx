@@ -8,7 +8,7 @@
  *
  * The assistant signals a diff with the `propose_config_diff` tool call and a
  * feature escalation with `request_feature`. Services wire the optional
- * escalation hook to `af-ldgr` / `af-agnt` (Maintainer PR flow); the library
+ * escalation hook to `af-task` / `af-agnt` (Maintainer PR flow); the library
  * never mutates production on its own.
  */
 
@@ -82,7 +82,7 @@ export interface ConfigAssistantPanelProps {
   schema?: readonly ConfigAssistantSchemaEntry[];
   /** Applies one confirmed diff; defaults to `config.set` / `config.delete`. */
   applyDiff?: (diff: ConfigDiff) => Promise<void> | void;
-  /** Files a structured feature request with the maintainer flow (`af-ldgr` / `af-agnt`). */
+  /** Files a structured feature request with the maintainer flow (`af-task` / `af-agnt`). */
   onEscalate?: (request: FeatureEscalationRequest) => Promise<void> | void;
   service?: string;
   title?: string;

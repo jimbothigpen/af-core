@@ -1,7 +1,7 @@
 # `af-core` Charter & Governance
 
 ## 1. Purpose
-`af-core` (`@agent-fabric/core`, `af-template`, and `af-verify`) is the Agent Fabric **Software Normalization Layer** — extracting and unifying the shared Next.js/TypeScript plumbing across all `af-*` web services (`af-rsch`, `af-wiki`, `af-mmry`, `af-fntn`, `af-ldgr`, `af-msgs`, and `af-keys`).
+`af-core` (`@agent-fabric/core`, `af-template`, and `af-verify`) is the Agent Fabric **Software Normalization Layer** — extracting and unifying the shared Next.js/TypeScript plumbing across all `af-*` web services (`af-rsch`, `af-wiki`, `af-mmry`, `af-fntn`, `af-task`, `af-msgs`, and `af-keys`).
 
 > **Scope Split:** `af-core` normalizes **how the software is built and configured** (public-safe code, env var *names*, `Dockerfile`, Node 24 runtime, and shared libraries). Private homelab deployment configs and specific Swarm wiring live separately outside `af-core`.
 
