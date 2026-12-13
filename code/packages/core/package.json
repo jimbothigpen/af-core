@@ -59,6 +59,10 @@
       "types": "./dist/net/index.d.ts",
       "import": "./dist/net/index.js"
     },
+    "./cache": {
+      "types": "./dist/cache/index.d.ts",
+      "import": "./dist/cache/index.js"
+    },
     "./styles.css": "./dist/styles.css"
   },
   "files": [
@@ -76,6 +80,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.0",
+    "ioredis": "^6.1.1",
     "openai": "^6.49.0",
     "pg": "^8.16.3",
     "zod": "^4.6.7"

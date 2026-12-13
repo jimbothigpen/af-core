@@ -25,6 +25,7 @@ export default defineConfig([
       'agent/index': 'src/agent/index.ts',
       'icons/index': 'src/icons/index.ts',
       'net/index': 'src/net/index.ts',
+      'cache/index': 'src/cache/index.ts',
     },
   },
   {
