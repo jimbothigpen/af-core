@@ -267,6 +267,17 @@ export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): P
   return { url, address: chosen.address, family: chosen.family };
 }
 
+const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'x-api-key', 'proxy-authorization']);
+
+function stripCredentialHeaders(headers: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (CREDENTIAL_HEADERS.has(name.toLowerCase())) continue;
+    result[name] = value;
+  }
+  return result;
+}
+
 interface RawResponse {
   status: number;
   headers: Headers;
@@ -352,9 +363,12 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
     let url = assertPublicUrl(rawUrl, { allowedPorts: options.allowedPorts });
     let method = (options.method ?? 'GET').toUpperCase();
     let body = options.body;
+    let stripCredentials = false;
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
       const target = await resolveTarget(url, options);
-      const response = await requestOnce(target, method, options.headers ?? {}, body, maxBytes, timeoutMs, signal);
+      const sourceHeaders = options.headers ?? {};
+      const hopHeaders = stripCredentials ? stripCredentialHeaders(sourceHeaders) : { ...sourceHeaders };
+      const response = await requestOnce(target, method, hopHeaders, body, maxBytes, timeoutMs, signal);
       if (!REDIRECT_STATUSES.has(response.status)) {
         return new Response(new Uint8Array(response.body), {
           status: response.status,
@@ -367,6 +381,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       }
       const next = assertPublicUrl(new URL(location, url).toString(), { allowedPorts: options.allowedPorts });
       assertRedirectAllowed(url, next);
+      if (next.origin !== url.origin) stripCredentials = true;
       if (response.status === 303 || (response.status !== 307 && response.status !== 308 && method === 'POST')) {
         method = 'GET';
         body = undefined;

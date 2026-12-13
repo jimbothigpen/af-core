@@ -304,6 +304,20 @@ describe('authenticateApiKey — af_live_* introspection', () => {
     if (!result.ok) expect(result.status).toBe(401);
   });
 
+  it('maps a throttled introspection to 429 rate_limited (CORE-2)', async () => {
+    const central = afKeys({ active: false, throttled: true });
+    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), {
+      service: 'rsch',
+      afKeys: central,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(429);
+      expect(result.code).toBe('rate_limited');
+      expect(result.message).toBe('API key introspection rate limit exceeded');
+    }
+  });
+
   it('rejects af_live_* keys when no introspector is configured', async () => {
     const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), { service: 'rsch' });
     expect(result.ok).toBe(false);
@@ -344,6 +358,66 @@ describe('createAfKeysClient', () => {
     const headers = new Headers(calls[0]?.init?.headers);
     expect(headers.get('authorization')).toBe('Bearer introspect-secret');
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ token: 'af_live_abc12345' });
+  });
+
+  it('does not cache unknown keys by default (CORE-2)', async () => {
+    const { impl, calls } = fakeFetch({ active: false });
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', maxEntries: 2, fetch: impl });
+    for (const key of ['af_live_unknown1', 'af_live_unknown2', 'af_live_unknown3']) {
+      expect((await client.introspect(key, { now: 0 })).active).toBe(false);
+    }
+    expect(calls).toHaveLength(3);
+    await client.introspect('af_live_unknown1', { now: 1 });
+    expect(calls).toHaveLength(4);
+  });
+
+  it('bounds cached entries and refreshes LRU order on a hit (CORE-2)', async () => {
+    const { impl, calls } = fakeFetch({ active: true });
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', maxEntries: 2, fetch: impl });
+    await client.introspect('af_live_first', { now: 0 });
+    await client.introspect('af_live_second', { now: 0 });
+    await client.introspect('af_live_first', { now: 1 });
+    expect(calls).toHaveLength(2);
+    await client.introspect('af_live_third', { now: 2 });
+    await client.introspect('af_live_first', { now: 3 });
+    expect(calls).toHaveLength(3);
+    await client.introspect('af_live_second', { now: 4 });
+    expect(calls).toHaveLength(4);
+  });
+
+  it('bounds negative caching and expires it at negativeTtlMs (CORE-2)', async () => {
+    const { impl, calls } = fakeFetch({ active: false });
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', maxEntries: 2, negativeTtlMs: 100, ttlMs: 1_000, fetch: impl });
+    await client.introspect('af_live_first', { now: 0 });
+    await client.introspect('af_live_second', { now: 0 });
+    await client.introspect('af_live_third', { now: 0 });
+    expect(calls).toHaveLength(3);
+    await client.introspect('af_live_third', { now: 99 });
+    expect(calls).toHaveLength(3);
+    await client.introspect('af_live_first', { now: 99 });
+    expect(calls).toHaveLength(4);
+    await client.introspect('af_live_third', { now: 100 });
+    expect(calls).toHaveLength(5);
+  });
+
+  it('throttles before outbound introspection, including forced calls (CORE-2)', async () => {
+    const { impl, calls } = fakeFetch({ active: true });
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', introspectionRpm: 1, fetch: impl });
+    expect((await client.introspect('af_live_first', { now: 0 })).active).toBe(true);
+    expect((await client.introspect('af_live_first', { now: 1 })).active).toBe(true);
+    await expect(client.introspect('af_live_first', { now: 2, force: true, service: 'other' })).resolves.toEqual({ active: false, throttled: true });
+    expect(calls).toHaveLength(1);
+    expect((await client.introspect('af_live_first', { now: 60_000, force: true })).active).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('allows disabling the introspection throttle (CORE-2)', async () => {
+    const { impl, calls } = fakeFetch({ active: false });
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', introspectionRpm: 0, fetch: impl });
+    for (let i = 0; i < 61; i += 1) {
+      expect((await client.introspect('af_live_unknown', { now: 0 })).throttled).toBeUndefined();
+    }
+    expect(calls).toHaveLength(61);
   });
 
   it('refetches after the TTL expires or when forced', async () => {

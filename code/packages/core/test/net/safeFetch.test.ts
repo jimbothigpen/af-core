@@ -172,6 +172,64 @@ describe('safeFetch (X10)', () => {
   });
 });
 
+describe('safeFetch credential headers across redirects (CORE-1)', () => {
+  it('drops credential headers when a redirect changes origin', async () => {
+    let received: Record<string, string | string[] | undefined> = {};
+    const target = await listen((req, res) => {
+      received = req.headers;
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    const redirector = await listen((_req, res) => {
+      res.writeHead(302, { location: `${target}/final` });
+      res.end();
+    });
+    const headers = {
+      authorization: 'Bearer secret',
+      'x-api-key': 'k',
+      cookie: 'c=1',
+      'proxy-authorization': 'Basic proxy',
+      'x-trace': 'keep',
+    };
+    const response = await safeFetch(`${redirector}/start`, {
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(redirector).port, new URL(target).port],
+      headers,
+    });
+    expect(response.status).toBe(200);
+    expect(received.authorization).toBeUndefined();
+    expect(received.cookie).toBeUndefined();
+    expect(received['x-api-key']).toBeUndefined();
+    expect(received['proxy-authorization']).toBeUndefined();
+    expect(received['x-trace']).toBe('keep');
+    expect(headers.authorization).toBe('Bearer secret');
+  });
+
+  it('keeps credential headers on a same-origin redirect', async () => {
+    let received: Record<string, string | string[] | undefined> = {};
+    const base = await listen((req, res) => {
+      if (req.url === '/start') {
+        res.writeHead(302, { location: '/final' });
+        res.end();
+        return;
+      }
+      received = req.headers;
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    const response = await safeFetch(`${base}/start`, {
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(base).port],
+      headers: { authorization: 'Bearer secret', 'x-api-key': 'k' },
+    });
+    expect(response.status).toBe(200);
+    expect(received.authorization).toBe('Bearer secret');
+    expect(received['x-api-key']).toBe('k');
+  });
+});
+
 describe('isBlockedAddress (X10 range checks)', () => {
   it('blocks IPv4 private, reserved and documentation ranges', () => {
     for (const address of [

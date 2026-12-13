@@ -200,6 +200,8 @@ export class RateLimiter {
 export interface AfKeysIntrospection {
   /** False when the key is revoked, unknown, or disabled by a kill-switch. */
   active: boolean;
+  /** True when the pre-introspection client throttle rejected the call. */
+  throttled?: boolean;
   /** Explicit central kill-switch; always denies when true. */
   killSwitch?: boolean;
   /** Central grants (roles/scopes) to merge with local grants. */
@@ -223,11 +225,21 @@ export interface AfKeysClientOptions {
   service?: string;
   /** Cache TTL in milliseconds. */
   ttlMs?: number;
+  /** Maximum number of cached introspections (LRU eviction; default 1000). */
+  maxEntries?: number;
+  /** TTL for cached inactive answers; 0 disables negative caching (default 0). */
+  negativeTtlMs?: number;
+  /** Per-key introspection requests per minute; <= 0 disables (default 60). */
+  introspectionRpm?: number;
   /** Per-request introspection timeout in milliseconds (default 5000). */
   timeoutMs?: number;
   /** Injectable fetch for tests. */
   fetch?: typeof fetch;
 }
+
+const DEFAULT_CACHE_MAX_ENTRIES = 1000;
+const DEFAULT_NEGATIVE_TTL_MS = 0;
+const DEFAULT_INTROSPECTION_RPM = 60;
 
 interface CachedIntrospection {
   value: AfKeysIntrospection;
@@ -262,23 +274,53 @@ function normalizeIntrospection(raw: unknown, service?: string): AfKeysIntrospec
   };
 }
 
-/** Creates an `af_live_*` introspection client with a short-TTL cache. */
+/** Creates an `af_live_*` introspection client with a bounded short-TTL cache. */
 export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
   const fetchImpl = options.fetch ?? fetch;
   const ttl = options.ttlMs ?? DEFAULT_INTROSPECTION_TTL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_INTROSPECTION_TIMEOUT_MS;
+  const maxEntries = Math.max(1, Math.trunc(options.maxEntries ?? DEFAULT_CACHE_MAX_ENTRIES));
+  const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
+  const introspectionRpm = options.introspectionRpm ?? DEFAULT_INTROSPECTION_RPM;
   const cache = new Map<string, CachedIntrospection>();
+  const throttle = new RateLimiter(60_000);
   const endpoint = options.url.replace(/\/+$/, '');
+
+  const sweepExpired = (nowMs: number): void => {
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= nowMs) cache.delete(key);
+    }
+  };
+
+  const remember = (cacheKey: string, value: AfKeysIntrospection, nowMs: number): void => {
+    const entryTtl = value.active === false ? negativeTtlMs : ttl;
+    sweepExpired(nowMs);
+    cache.delete(cacheKey);
+    if (entryTtl <= 0) return;
+    cache.set(cacheKey, { value, expiresAt: nowMs + entryTtl });
+    while (cache.size > maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
 
   return {
     async introspect(key, callOptions = {}) {
       const service = callOptions.service ?? options.service;
       const cacheKey = JSON.stringify([hashApiKey(key), service]);
       const nowMs = callOptions.now ?? Date.now();
+      sweepExpired(nowMs);
       if (!callOptions.force) {
         const cached = cache.get(cacheKey);
-        if (cached && cached.expiresAt > nowMs) return cached.value;
+        if (cached && cached.expiresAt > nowMs) {
+          cache.delete(cacheKey);
+          cache.set(cacheKey, cached);
+          return cached.value;
+        }
       }
+      const admission = throttle.check(hashApiKey(key), introspectionRpm, nowMs);
+      if (!admission.allowed) return { active: false, throttled: true };
       try {
         const response = await fetchImpl(`${endpoint}/api/keys/introspect`, {
           method: 'POST',
@@ -295,7 +337,7 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
           return { active: false };
         }
         const value = normalizeIntrospection(await response.json(), service);
-        cache.set(cacheKey, { value, expiresAt: nowMs + ttl });
+        remember(cacheKey, value, nowMs);
         return value;
       } catch {
         // Fail closed: network errors and per-request timeouts never grant access.
@@ -421,6 +463,9 @@ export async function authenticateApiKey(
       return { ok: false, status: 401, code: 'central_keys_disabled', message: 'af_live_* keys are not accepted by this service' };
     }
     const central = await options.afKeys.introspect(token, { service: options.service });
+    if (central.throttled === true) {
+      return { ok: false, status: 429, code: 'rate_limited', message: 'API key introspection rate limit exceeded' };
+    }
     if (central.killSwitch) {
       return { ok: false, status: 403, code: 'kill_switch', message: 'API key has been disabled centrally' };
     }
