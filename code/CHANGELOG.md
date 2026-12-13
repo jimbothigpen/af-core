@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.1.11 — Audit hardening
+
+### `@agent-fabric/core`
+
+- `safeFetch` drops `authorization`, `cookie`, `x-api-key` and
+  `proxy-authorization` headers on cross-origin redirect hops.
+- af-keys introspection cache is bounded: `maxEntries` with LRU eviction plus
+  an expiry sweep; negative results are not cached by default (`negativeTtlMs`)
+  and a pre-introspection per-key throttle (`introspectionRpm`, default `60`)
+  surfaces `429 rate_limited`.
+- `AUTH_MODE=open-dev` is refused unless the bind host is loopback or
+  `AUTH_OPEN_DEV_ALLOW_REMOTE` is set.
+- `assertCsrf` honours a `prefersBearer` option so cookie-first services keep
+  CSRF.
+- `grantMode` `additive`/`intersect` for `af_live_*` grants; `intersect` keeps
+  central af-keys grants authoritative.
+- Stale `af-ldgr` names corrected to `af-task`.
+
+### Upgrade notes
+
+- **open-dev now fails closed** — pass `bindHost` to `resolveAuthMode`; a
+  non-loopback bind throws `AuthConfigurationError` unless
+  `AUTH_OPEN_DEV_ALLOW_REMOTE=true`. Services that call `resolveAuthMode`
+  without `bindHost` will now fail, so pass it.
+- **cross-origin redirects drop credentials** — an integration that redirects
+  to another host to receive an `Authorization` header must follow the
+  redirect itself.
+- **introspection throttle** — `introspectionRpm` defaults to `60` per key per
+  minute; raise it or set `<= 0` to disable.
+- **negative introspection caching** — unknown `af_live_*` keys are no longer
+  cached for `ttlMs`; set `negativeTtlMs` if you want a short negative TTL.
+- **grant mode** — `grantMode: 'intersect'` is available and keeps central
+  grants authoritative; the default remains `additive`.
+- **CSRF precedence** — `prefersBearer: false` for services that
+  authenticate the cookie before the bearer, e.g. af-task.
+
+---
+
 ## 0.1.10 — Security hardening
 
 ### `@agent-fabric/core`
