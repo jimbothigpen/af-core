@@ -7,11 +7,15 @@
  * unless the operator opted into an explicitly open development mode.
  */
 
+import { getEnvBool } from '../config/env.js';
 import { hasLocalUserSource, isLocalAdminEnabled } from './local.js';
 import { isLocalLoginEnabled } from './login.js';
 
 /** Env var that opts a deployment into anonymous admin (development only). */
 export const AUTH_MODE_ENV = 'AUTH_MODE';
+
+/** Escape hatch: permits `AUTH_MODE=open-dev` on a non-loopback bind host. */
+export const AUTH_OPEN_DEV_ALLOW_REMOTE_ENV = 'AUTH_OPEN_DEV_ALLOW_REMOTE';
 
 /** Auth modes: `required` (default) or explicit `open-dev`. */
 export type AuthMode = 'required' | 'open-dev';
@@ -29,6 +33,8 @@ export interface AuthModeOptions {
   /** Whether a service-owned local user store is available (e.g. `local_users`). */
   localUserSource?: boolean;
   env?: NodeJS.ProcessEnv;
+  /** The host the service listens on; `undefined` means "not stated". */
+  bindHost?: string;
   /** Warning sink for open-dev mode; defaults to `console.warn`. */
   warn?: (message: string) => void;
 }
@@ -55,6 +61,18 @@ export function isOpenDevMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env[AUTH_MODE_ENV] ?? '').trim().toLowerCase() === 'open-dev';
 }
 
+const LOOPBACK_BIND_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
+
+/**
+ * True only for a loopback bind host. `undefined`, empty, wildcard
+ * (`0.0.0.0`, `::`, `[::]`, `*`) and everything else are non-loopback.
+ */
+export function isLoopbackBindHost(host: string | undefined): boolean {
+  if (host === undefined) return false;
+  const normalized = host.trim().toLowerCase();
+  return normalized !== '' && LOOPBACK_BIND_HOSTS.has(normalized);
+}
+
 let warnedOpenDev = false;
 
 /**
@@ -72,12 +90,32 @@ export function resolveAuthMode(options: AuthModeOptions): AuthModeResolution {
   const localUserSource = options.localUserSource ?? localAdminConfigured;
 
   if (isOpenDevMode(env)) {
-    if (!warnedOpenDev) {
-      warnedOpenDev = true;
-      (options.warn ?? ((message: string) => console.warn(message)))(
-        `AUTH_MODE=open-dev: authentication is DISABLED and anonymous callers are administrators. Never use this in a public or corporate deployment.`,
+    const warn = options.warn ?? ((message: string) => console.warn(message));
+    const loopback = isLoopbackBindHost(options.bindHost);
+
+    if (!loopback && !getEnvBool(AUTH_OPEN_DEV_ALLOW_REMOTE_ENV, false, env)) {
+      const bind = options.bindHost !== undefined ? `"${options.bindHost}"` : 'bind host not stated';
+      throw new AuthConfigurationError(
+        `${AUTH_MODE_ENV}=open-dev is refused on a non-loopback bind (${bind}): authentication would be ` +
+          `DISABLED and anonymous callers would be administrators. Bind to 127.0.0.1 for development, or set ` +
+          `${AUTH_OPEN_DEV_ALLOW_REMOTE_ENV}=true to knowingly allow this on a remote bind.`,
       );
     }
+
+    if (loopback) {
+      if (!warnedOpenDev) {
+        warnedOpenDev = true;
+        warn(
+          `AUTH_MODE=open-dev: authentication is DISABLED and anonymous callers are administrators. Never use this in a public or corporate deployment.`,
+        );
+      }
+    } else {
+      warn(
+        `AUTH_MODE=open-dev on a non-loopback bind (${options.bindHost}): authentication is DISABLED and anonymous ` +
+          `callers are administrators. ${AUTH_OPEN_DEV_ALLOW_REMOTE_ENV} is set, overriding the loopback requirement.`,
+      );
+    }
+
     return {
       mode: 'open-dev',
       configured: false,

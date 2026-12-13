@@ -48,12 +48,52 @@ describe('resolveAuthMode (X1)', () => {
 
   it('only opens up with an explicit AUTH_MODE=open-dev', () => {
     const warnings: string[] = [];
-    const mode = resolveAuthMode({ oidcEnabled: false, env: { AUTH_MODE: 'open-dev' }, warn: (m) => warnings.push(m) });
+    const mode = resolveAuthMode({
+      oidcEnabled: false,
+      bindHost: '127.0.0.1',
+      env: { AUTH_MODE: 'open-dev' },
+      warn: (m) => warnings.push(m),
+    });
     expect(mode.mode).toBe('open-dev');
     expect(mode.reason).toBe('open-dev');
     expect(warnings[0]).toMatch(/authentication is DISABLED/);
     expect(isOpenDevMode({ AUTH_MODE: 'OPEN-DEV' })).toBe(true);
     expect(isOpenDevMode({ AUTH_MODE: 'open' })).toBe(false);
+  });
+
+  it('refuses AUTH_MODE=open-dev when the bind host is not stated', () => {
+    expect(() => resolveAuthMode({ oidcEnabled: false, env: { AUTH_MODE: 'open-dev' } })).toThrow(
+      /bind host not stated.*127\.0\.0\.1.*AUTH_OPEN_DEV_ALLOW_REMOTE/s,
+    );
+  });
+
+  it('refuses AUTH_MODE=open-dev on a wildcard bind', () => {
+    expect(() =>
+      resolveAuthMode({ oidcEnabled: false, bindHost: '0.0.0.0', env: { AUTH_MODE: 'open-dev' } }),
+    ).toThrow(AuthConfigurationError);
+  });
+
+  it.each(['127.0.0.1', '::1', 'localhost'])('accepts AUTH_MODE=open-dev on loopback %s', (bindHost) => {
+    const mode = resolveAuthMode({ oidcEnabled: false, bindHost, env: { AUTH_MODE: 'open-dev' } });
+    expect(mode.mode).toBe('open-dev');
+    expect(mode.reason).toBe('open-dev');
+  });
+
+  it('allows AUTH_MODE=open-dev on a remote bind only with the escape hatch', () => {
+    const warnings: string[] = [];
+    const mode = resolveAuthMode({
+      oidcEnabled: false,
+      bindHost: '0.0.0.0',
+      env: { AUTH_MODE: 'open-dev', AUTH_OPEN_DEV_ALLOW_REMOTE: '1' },
+      warn: (m) => warnings.push(m),
+    });
+    expect(mode.mode).toBe('open-dev');
+    expect(warnings[0]).toMatch(/non-loopback bind/);
+  });
+
+  it('leaves required auth unaffected by a wildcard bindHost', () => {
+    const mode = resolveAuthMode({ oidcEnabled: true, bindHost: '0.0.0.0', env: {} });
+    expect(mode.reason).toBe('oidc');
   });
 });
 
@@ -65,9 +105,16 @@ describe('requireAuthConfigured (X1)', () => {
   it('succeeds with OIDC, local admin, or open-dev', () => {
     expect(requireAuthConfigured({ oidcEnabled: true, env: {} }).configured).toBe(true);
     expect(requireAuthConfigured({ oidcEnabled: false, env: LOCAL_ADMIN }).configured).toBe(true);
-    expect(requireAuthConfigured({ oidcEnabled: false, env: { AUTH_MODE: 'open-dev' }, warn: () => {} }).mode).toBe(
-      'open-dev',
-    );
+    expect(
+      requireAuthConfigured({ oidcEnabled: false, bindHost: '127.0.0.1', env: { AUTH_MODE: 'open-dev' }, warn: () => {} })
+        .mode,
+    ).toBe('open-dev');
+  });
+
+  it('propagates the open-dev non-loopback refusal', () => {
+    expect(() =>
+      requireAuthConfigured({ oidcEnabled: false, bindHost: '0.0.0.0', env: { AUTH_MODE: 'open-dev' } }),
+    ).toThrow(AuthConfigurationError);
   });
 
   it('hasLocalAuth mirrors the resolver', () => {
