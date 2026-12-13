@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.12 — Cache helper and safeFetch DNS pinning fix
+
+### `@agent-fabric/core`
+
+- New `@agent-fabric/core/cache` Redis/pub-sub helper: `resolveRedisConfig`,
+  `buildRedisOptions`, `createRedisClient`, `createRedisClients`,
+  `publishChannel`, `subscribeChannel`, `probeRedis` and `createCache`,
+  built on `ioredis`. `createCache` sets `enableReadyCheck: false` so
+  consumers do not need Redis `INFO` ACL permission, and `probeRedis` uses
+  `PING` only. Reconnect uses a capped linear `retryStrategy`; every client
+  gets an error listener, and both publish and cache are fail-open.
+- `safeFetch` `createPinnedLookup` fix: honour `options.all` and
+  `options.family` so the pinned DNS lookup works on Node v20+/v26, where
+  `autoSelectFamily` invokes `lookup` with `options.all === true`
+  (fixes `ERR_INVALID_IP_ADDRESS` on modern Node).
+
+### Upgrade notes
+
+- Drop-in upgrade from `0.1.11`: fixes `safeFetch` `ERR_INVALID_IP_ADDRESS`
+  on modern Node.
+- Consumers adopting `@agent-fabric/core/cache` do not need Redis `INFO`
+  ACL permission: `createCache` sets `enableReadyCheck: false` and
+  `probeRedis` uses `PING`.
+
+---
+
 ## 0.1.11 — Audit hardening
 
 ### `@agent-fabric/core`
