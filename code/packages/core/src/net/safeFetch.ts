@@ -20,6 +20,7 @@
 
 import { createHash } from 'node:crypto';
 import dns from 'node:dns/promises';
+import type { LookupAddress, LookupOptions } from 'node:dns';
 import { isIP } from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
@@ -228,6 +229,68 @@ export interface ResolvedTarget {
   family: number;
 }
 
+/**
+ * Builds a `net.SocketConnectOpts['lookup']` that pins every connection to a
+ * single address/family. Honors `options.all` and `options.family` in every
+ * call form Node uses, including the `all: true` array callback on modern
+ * Node where `autoSelectFamily` is enabled by default.
+ *
+ * The returned function matches the `LookupFunction` signature:
+ *   (hostname, options | callback, callback?) => void
+ */
+export function createPinnedLookup(target: Pick<ResolvedTarget, 'address' | 'family'>) {
+  const pinnedFamily: number = target.family;
+
+  type LookupCallback = (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void;
+
+  return (
+    _hostname: string,
+    optionsOrCallback: LookupOptions | number | LookupCallback | undefined,
+    callback?: LookupCallback,
+  ): void => {
+    // Normalize to (opts, cb).
+    let opts: LookupOptions | undefined;
+    let cb: LookupCallback;
+
+    if (typeof optionsOrCallback === 'function') {
+      // 2-arg form: lookup(hostname, callback)
+      cb = optionsOrCallback;
+      opts = undefined;
+    } else if (typeof optionsOrCallback === 'number') {
+      // legacy: lookup(hostname, family, callback)
+      opts = { family: optionsOrCallback };
+      cb = callback!;
+    } else if (optionsOrCallback !== null && typeof optionsOrCallback === 'object') {
+      opts = optionsOrCallback;
+      cb = callback!;
+    } else {
+      // undefined: lookup(hostname, undefined, callback)
+      cb = callback!;
+      opts = undefined;
+    }
+
+    const rawFamily = opts?.family;
+    // dns.LookupOptions allows 'IPv4' | 'IPv6' strings, interpreted as 4 | 6.
+    const family = rawFamily === 'IPv4' ? 4 : rawFamily === 'IPv6' ? 6 : rawFamily;
+    const all = opts?.all === true;
+
+    if (all) {
+      // Node expects an array of addresses when all: true.
+      const mismatch = (family === 4 || family === 6) && family !== pinnedFamily;
+      cb(null, mismatch ? [] : [{ address: target.address, family: pinnedFamily }]);
+    } else {
+      const mismatch = (family === 4 || family === 6) && family !== pinnedFamily;
+      if (mismatch) {
+        const err = new Error(`No pinned address for IPv${family}`) as NodeJS.ErrnoException;
+        err.code = 'ENOTFOUND';
+        cb(err, []);
+      } else {
+        cb(null, target.address, pinnedFamily);
+      }
+    }
+  };
+}
+
 /** Rejects a redirect that downgrades https to http. */
 export function assertRedirectAllowed(from: URL, to: URL): void {
   if (from.protocol === 'https:' && to.protocol !== 'https:') {
@@ -307,9 +370,7 @@ function requestOnce(
         agent: false,
         signal,
         servername: target.url.protocol === 'https:' ? target.url.hostname : undefined,
-        lookup: (_hostname, _options, callback) => {
-          callback(null, target.address, target.family);
-        },
+        lookup: createPinnedLookup(target),
       },
       (response) => {
         const status = response.statusCode ?? 0;

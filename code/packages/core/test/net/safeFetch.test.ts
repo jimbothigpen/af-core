@@ -1,7 +1,15 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
-import { SafeFetchError, assertPublicUrl, assertRedirectAllowed, isBlockedAddress, resolveTarget, safeFetch } from '../../src/net/safeFetch.js';
+import {
+  SafeFetchError,
+  assertPublicUrl,
+  assertRedirectAllowed,
+  createPinnedLookup,
+  isBlockedAddress,
+  resolveTarget,
+  safeFetch,
+} from '../../src/net/safeFetch.js';
 
 const servers: Server[] = [];
 
@@ -12,6 +20,17 @@ function listen(handler: Parameters<typeof createServer>[1]): Promise<string> {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address() as AddressInfo;
       resolve(`http://127.0.0.1:${port}`);
+    });
+  });
+}
+
+function listenPort(handler: Parameters<typeof createServer>[1]): Promise<number> {
+  const server = createServer(handler);
+  servers.push(server);
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo;
+      resolve(port);
     });
   });
 }
@@ -101,6 +120,21 @@ describe('safeFetch (X10)', () => {
     expect(await response.text()).toBe('hello');
   });
 
+  it('pins a non-IP hostname through the all:true lookup path', async () => {
+    const port = await listenPort((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('pinned');
+    });
+    const response = await safeFetch(`http://pinned.example.test:${port}/`, {
+      env: {},
+      allowedHosts: ['pinned.example.test'],
+      allowedPorts: [port],
+      resolve: async () => [{ address: '127.0.0.1', family: 4 }], // af-verify-scrub-ignore: local SSRF-safe test fixture
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('pinned');
+  });
+
   it('refuses a redirect to a private address', async () => {
     const base = await listen((_req, res) => {
       res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data' });
@@ -169,6 +203,80 @@ describe('safeFetch (X10)', () => {
       expect(error).toBeInstanceOf(SafeFetchError);
       expect((error as SafeFetchError).code).toBe('invalid_protocol');
     }
+  });
+});
+
+describe('createPinnedLookup (X10)', () => {
+  const target = { address: '192.0.2.2', family: 4 };
+
+  it('returns a single address when all is false', async () => {
+    const lookup = createPinnedLookup(target);
+    await expect(
+      new Promise((resolve, reject) => {
+        lookup('pinned.example.test', { all: false }, (err, address, family) => {
+          if (err) reject(err);
+          else resolve({ address, family });
+        });
+      }),
+    ).resolves.toEqual({ address: '192.0.2.2', family: 4 });
+  });
+
+  it('returns an array when all is true', async () => {
+    const lookup = createPinnedLookup(target);
+    await expect(
+      new Promise((resolve, reject) => {
+        lookup('pinned.example.test', { all: true }, (err, address) => {
+          if (err) reject(err);
+          else resolve(address);
+        });
+      }),
+    ).resolves.toEqual([{ address: '192.0.2.2', family: 4 }]);
+  });
+
+  it('handles the 2-arg (host, cb) form', async () => {
+    const lookup = createPinnedLookup(target);
+    await expect(
+      new Promise((resolve, reject) => {
+        lookup('pinned.example.test', (err, address, family) => {
+          if (err) reject(err);
+          else resolve({ address, family });
+        });
+      }),
+    ).resolves.toEqual({ address: '192.0.2.2', family: 4 });
+  });
+
+  it('returns the pinned address when family matches', async () => {
+    const lookup = createPinnedLookup(target);
+    await expect(
+      new Promise((resolve, reject) => {
+        lookup('pinned.example.test', { all: true, family: 4 }, (err, address) => {
+          if (err) reject(err);
+          else resolve(address);
+        });
+      }),
+    ).resolves.toEqual([{ address: '192.0.2.2', family: 4 }]);
+  });
+
+  it('returns an empty array when family mismatches with all: true', async () => {
+    const lookup = createPinnedLookup(target);
+    await expect(
+      new Promise((resolve, reject) => {
+        lookup('pinned.example.test', { all: true, family: 6 }, (err, address) => {
+          if (err) reject(err);
+          else resolve(address);
+        });
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  it('raises ENOTFOUND on a scalar family mismatch', async () => {
+    const lookup = createPinnedLookup(target);
+    const result = await new Promise<{ err: NodeJS.ErrnoException | null }>((resolve) => {
+      lookup('pinned.example.test', { all: false, family: 6 }, (err) => {
+        resolve({ err });
+      });
+    });
+    expect(result.err?.code).toBe('ENOTFOUND');
   });
 });
 
