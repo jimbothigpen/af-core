@@ -8,8 +8,11 @@
  *   Per-key `rateLimitRpm` is enforced with a `429` + `Retry-After` response.
  * - Central keys: `af_live_*`, verified by HTTP introspection against
  *   `af-keys` (`AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`) with a short TTL
- *   cache. Local grants are additive, but a central revocation or kill-switch
- *   always wins.
+ *   cache. Local grants combine with central grants per `grantMode`: the
+ *   default `additive` mode trusts the local store to extend central grants,
+ *   while `intersect` makes central authority a hard ceiling (a local row can
+ *   never widen a centrally attenuated key). Central revocation and
+ *   kill-switch always win in both modes.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -393,6 +396,13 @@ export interface ApiKeyAuthOptions {
   afKeys?: AfKeysClient | null;
   /** Rate limiter instance; defaults to a fresh per-authenticator limiter. */
   rateLimiter?: RateLimiter;
+  /**
+   * How local-store grants combine with central af-keys grants for `af_live_*`
+   * keys. `additive` (default) lets a local row widen a centrally attenuated
+   * key; `intersect` keeps only grants present in both, so central authority is
+   * a hard ceiling. Use `intersect` when the central directory is authoritative.
+   */
+  grantMode?: 'additive' | 'intersect';
   now?: () => number;
 }
 
@@ -433,8 +443,18 @@ function isRevoked(record: ApiKeyRecord): boolean {
   return record.revokedAt instanceof Date ? record.revokedAt.getTime() <= Date.now() : true;
 }
 
-function mergeGrants(central: string[] | undefined, local: string[] | null | undefined): string[] {
-  return [...new Set([...(central ?? []), ...(local ?? [])])];
+function combineGrants(
+  central: string[] | undefined,
+  local: string[] | null | undefined,
+  mode: 'additive' | 'intersect',
+): string[] {
+  const centralGrants = central ?? [];
+  if (mode === 'intersect') {
+    if (!local || local.length === 0) return [...new Set(centralGrants)];
+    const localSet = new Set(local);
+    return [...new Set(centralGrants.filter((grant) => localSet.has(grant)))];
+  }
+  return [...new Set([...centralGrants, ...(local ?? [])])];
 }
 
 let defaultRateLimiter: RateLimiter | undefined;
@@ -480,7 +500,7 @@ export async function authenticateApiKey(
         return { ok: false, status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
       }
     }
-    const grants = mergeGrants(central.grants, localRecord?.grants);
+    const grants = combineGrants(central.grants, localRecord?.grants, options.grantMode ?? 'additive');
     const scopes = [...new Set(central.scopes ?? [])];
     const limiter = resolveRateLimiter(options.rateLimiter);
     const rate = limiter.check(localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm, options.now?.() ?? Date.now());

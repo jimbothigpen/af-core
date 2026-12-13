@@ -278,6 +278,84 @@ describe('authenticateApiKey — af_live_* introspection', () => {
     }
   });
 
+  it('keeps additive as the default grant mode (CORE-5)', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const central = afKeys({ active: true, grants: ['rsch:read'] });
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:write'] })]);
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: central,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.grants.sort()).toEqual(['rsch:read', 'rsch:write']);
+  });
+
+  it('intersect keeps only grants present in both central and local (CORE-5)', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const central = afKeys({ active: true, grants: ['rsch:read', 'rsch:write'] });
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:read'] })]);
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: central,
+      grantMode: 'intersect',
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.grants).toEqual(['rsch:read']);
+  });
+
+  it('intersect with no local row yields the central grants (CORE-5)', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const central = afKeys({ active: true, grants: ['rsch:read', 'rsch:write'] });
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      afKeys: central,
+      grantMode: 'intersect',
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.grants).toEqual(['rsch:read', 'rsch:write']);
+  });
+
+  it('intersect with local grants wholly outside central yields empty grants, still authenticated (CORE-5)', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const central = afKeys({ active: true, grants: ['rsch:read'] });
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['other:admin'] })]);
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: central,
+      grantMode: 'intersect',
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.grants).toEqual([]);
+  });
+
+  it('central kill-switch and inactive key still deny under intersect (CORE-5)', async () => {
+    const centralToken = 'af_live_centralkey12345';
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:read'] })]);
+    const killSwitch = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: afKeys({ active: false, killSwitch: true, grants: ['rsch:read'] }),
+      grantMode: 'intersect',
+    });
+    expect(killSwitch.ok).toBe(false);
+    if (!killSwitch.ok) {
+      expect(killSwitch.status).toBe(403);
+      expect(killSwitch.code).toBe('kill_switch');
+    }
+
+    const inactive = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys: afKeys({ active: false, grants: ['rsch:read'] }),
+      grantMode: 'intersect',
+    });
+    expect(inactive.ok).toBe(false);
+    if (!inactive.ok) expect(inactive.status).toBe(401);
+  });
+
   it('central kill-switch overrides local grants', async () => {
     const central = afKeys({ active: false, killSwitch: true, grants: ['admin'] });
     const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), {
