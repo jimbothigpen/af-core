@@ -80,6 +80,51 @@ describe('assertCsrf', () => {
     ).not.toThrow();
   });
 
+  it('bypasses a cookie-authenticated mutation with a stray Bearer under the default config', () => {
+    // Cookie-authenticated mutating request that also carries a Bearer header:
+    // with prefersBearer default (true) the bearer bypasses CSRF.
+    expect(() =>
+      assertCsrf(
+        mutation({
+          origin: 'https://evil.example.test',
+          cookie: `${SESSION}=v1.a.b`,
+          authorization: 'Bearer af_rsch_live_x',
+        }),
+        config,
+      ),
+    ).not.toThrow();
+  });
+
+  it('rejects a cross-site cookie-authenticated mutation with a stray Bearer when prefersBearer is false', () => {
+    // Same request but the service authenticates the cookie first: the bearer
+    // must not silence CSRF, so a cross-site Origin is rejected.
+    expect(() =>
+      assertCsrf(
+        mutation({
+          origin: 'https://evil.example.test',
+          cookie: `${SESSION}=v1.a.b`,
+          authorization: 'Bearer af_rsch_live_x',
+        }),
+        { ...config, prefersBearer: false },
+      ),
+    ).toThrow(CsrfError);
+  });
+
+  it('still allows a same-origin cookie-authenticated mutation with a Bearer when prefersBearer is false', () => {
+    // prefersBearer: false only disables the bypass; a genuine same-origin
+    // request with a session cookie and a Bearer header is still allowed.
+    expect(() =>
+      assertCsrf(
+        mutation({
+          origin: PUBLIC_URL,
+          cookie: `${SESSION}=v1.a.b`,
+          authorization: 'Bearer af_rsch_live_x',
+        }),
+        { ...config, prefersBearer: false },
+      ),
+    ).not.toThrow();
+  });
+
   it('ignores safe methods', () => {
     expect(() => assertCsrf(mutation({ origin: 'https://evil.example.test' }, 'GET'), config)).not.toThrow();
     expect(() => assertCsrf(mutation({ origin: 'https://evil.example.test' }, 'HEAD'), config)).not.toThrow();

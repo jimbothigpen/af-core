@@ -5,6 +5,14 @@
  * validates the `Origin` and `Sec-Fetch-Site` headers and is bypassed for
  * requests authenticated with a Bearer API key (which does not rely on
  * ambient cookies).
+ *
+ * Precedence contract: the bypass is presence-only. Browsers cannot add an
+ * `Authorization: Bearer …` header to a cross-site request without a CORS
+ * preflight, so a stray Bearer header on a cookie-authenticated request is
+ * low risk *if* the service authenticates the bearer before the cookie.
+ * Services that authenticate the cookie first must set `prefersBearer: false`
+ * so a stray or spoofed Bearer header does not silence CSRF for a
+ * cookie-authenticated mutation.
  */
 
 import { getCookie } from './util.js';
@@ -16,6 +24,14 @@ export interface CsrfConfig {
   publicUrl?: string;
   /** Session cookie name to look for when deciding whether CSRF applies. */
   sessionCookieName?: string;
+  /**
+   * When `true` (default) and a Bearer header is present, CSRF is bypassed —
+   * correct when the service authenticates the bearer before the cookie. Set
+   * `false` when the service authenticates the cookie first, so a stray or
+   * spoofed Bearer header does not silence CSRF for a cookie-authenticated
+   * mutation.
+   */
+  prefersBearer?: boolean;
 }
 
 export class CsrfError extends Error {
@@ -115,16 +131,22 @@ function buildAllowedOrigins(request: Request, config: CsrfConfig): Set<string> 
 /**
  * Asserts that a cookie-authenticated mutation is not cross-site.
  *
- * - Bearer-authenticated requests are always allowed.
+ * - Bearer-authenticated requests are bypassed when `prefersBearer` is true
+ *   (the default) and a Bearer header is present.
  * - Safe methods (GET/HEAD/OPTIONS/TRACE) without a session cookie are allowed.
  * - Otherwise `Origin` and `Sec-Fetch-Site` must agree the request is
  *   same-origin/same-site.
  *
+ * Precedence contract: if your service authenticates by cookie first, set
+ * `prefersBearer: false` so CSRF is not bypassed by a Bearer header; if you
+ * authenticate the bearer first, the default is correct.
+ *
  * Throws `CsrfError` when the request is rejected.
  */
 export function assertCsrf(request: Request, config: CsrfConfig = {}): void {
-  // Bearer API keys are not sent ambiently, so CSRF does not apply.
-  if (isBearerAuthenticated(request)) return;
+  // Bearer API keys are not sent ambiently, so CSRF does not apply — when the
+  // service authenticates the bearer before the cookie (the default).
+  if ((config.prefersBearer ?? true) && isBearerAuthenticated(request)) return;
 
   // Safe methods never mutate state.
   if (SAFE_METHODS.has(request.method)) return;
