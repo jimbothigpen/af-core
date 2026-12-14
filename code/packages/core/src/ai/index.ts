@@ -77,3 +77,6 @@ export type { RerankItem, RerankOptions, RerankResult, Reranker } from './rerank
 
 export { EMBED_BATCH_SIZE, EMBED_TIMEOUT_MS, createEmbedder } from './embeddings.js';
 export type { EmbedOptions, EmbedResult, Embedder } from './embeddings.js';
+
+export { getTokenCount, splitText } from './text.js';
+export { computeSimilarity } from './similarity.js';
