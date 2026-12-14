@@ -5,6 +5,7 @@ export type {
   ReadyCheck,
   ReadyCheckResult,
   ReadyCheckStatus,
+  ReadyErrorDetail,
   ReadyHandlerOptions,
   ReadyPayload,
 } from './health.js';
@@ -18,3 +19,71 @@ export {
   redactSensitiveText,
 } from './logger.js';
 export type { LogLevel, LogRecord, Logger, LoggerOptions } from './logger.js';
+
+export {
+  UiDisabledError,
+  assertUiEnabled,
+  createUiGate,
+  isApiOrSystemPath,
+  isUiEnabled,
+} from './uiGate.js';
+export type { UiGateOptions } from './uiGate.js';
+
+export {
+  DEFAULT_SECURITY_HEADERS,
+  applySecurityHeaders,
+  buildSecurityHeaders,
+} from './securityHeaders.js';
+export type { SecurityHeadersOptions } from './securityHeaders.js';
+
+export {
+  BodyTooLargeError,
+  DEFAULT_MAX_JSON_BYTES,
+  InvalidJsonError,
+  readBodyWithLimit,
+  readJsonWithLimit,
+} from './bodyLimit.js';
+export type { ReadBodyOptions, ReadJsonOptions } from './bodyLimit.js';
+
+export {
+  buildCapabilitiesPayload,
+  createCapabilitiesHandler,
+} from './capabilities.js';
+export type {
+  CapabilitiesConfigInput,
+  CapabilitiesConfigSection,
+  CapabilitiesHandlerOptions,
+  CapabilitiesPayload,
+  CapabilitiesScope,
+  CapabilityMcpTool,
+  CapabilityMcpToolInput,
+  CapabilityScopeDefinition,
+  ConfigUiHint,
+  ConfigUiWidget,
+  RuntimeFlags,
+} from './capabilities.js';
+
+export {
+  createOpenApiDocument,
+  createOpenApiHandler,
+  zodToOpenApi,
+} from './openapi.js';
+export type {
+  HttpMethod,
+  OpenApiComponentsInput,
+  OpenApiDocument,
+  OpenApiDocumentOptions,
+  OpenApiInfo,
+  OpenApiMediaTypeInput,
+  OpenApiMediaTypeObject,
+  OpenApiOperation,
+  OpenApiParameter,
+  OpenApiParameterIn,
+  OpenApiRequestBodyObject,
+  OpenApiRequestBodySpec,
+  OpenApiResponseObject,
+  OpenApiResponseSpec,
+  OpenApiRoute,
+  OpenApiServer,
+  OpenApiTag,
+} from './openapi.js';

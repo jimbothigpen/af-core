@@ -1,3 +1,5 @@
+import { jsonResponse } from './response.js';
+
 /**
  * Liveness and readiness handlers for `@agent-fabric/core/ops`.
  *
@@ -66,16 +68,6 @@ export interface ReadyHandlerOptions {
   now?: () => Date;
   /** Failure detail policy; defaults to `'redacted'`. */
   errorDetail?: ReadyErrorDetail;
-}
-
-function jsonResponse(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    },
-  });
 }
 
 function toChecks(

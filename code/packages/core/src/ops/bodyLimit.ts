@@ -1,0 +1,156 @@
+/**
+ * Bounded request body and JSON reader for `@agent-fabric/core/ops`.
+ *
+ * Enforces `maxBytes` before buffering the entire body into memory: oversized
+ * `Content-Length` headers are rejected immediately and `ReadableStream` bodies
+ * are cancelled chunk-by-chunk as soon as accumulated bytes exceed `maxBytes`.
+ */
+
+/** Default maximum JSON body size (1 MiB). */
+export const DEFAULT_MAX_JSON_BYTES = 1024 * 1024;
+
+export interface ReadBodyOptions {
+  /** Maximum permitted payload size in bytes; defaults to `DEFAULT_MAX_JSON_BYTES` (1 MiB). */
+  maxBytes?: number;
+}
+
+export interface ReadJsonOptions extends ReadBodyOptions {
+  /** When `true`, an empty or whitespace-only body resolves to `undefined` instead of throwing. */
+  allowEmpty?: boolean;
+}
+
+/** Thrown when a request body exceeds `maxBytes` (`413 Payload Too Large`). */
+export class BodyTooLargeError extends Error {
+  readonly status = 413 as const;
+  readonly code = 'payload_too_large' as const;
+  readonly maxBytes: number;
+  readonly receivedBytes?: number;
+
+  constructor(maxBytes: number, receivedBytes?: number, message?: string) {
+    super(message ?? `Request body exceeds the ${maxBytes}-byte limit`);
+    this.name = 'BodyTooLargeError';
+    this.maxBytes = maxBytes;
+    this.receivedBytes = receivedBytes;
+  }
+}
+
+/** Thrown when a request body cannot be decoded as valid UTF-8 JSON (`400 Bad Request`). */
+export class InvalidJsonError extends Error {
+  readonly status = 400 as const;
+  readonly code = 'invalid_json' as const;
+
+  constructor(message = 'Request body must be valid JSON', options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'InvalidJsonError';
+  }
+}
+
+function resolveMaxBytes(maxBytes: number | undefined): number {
+  const limit = maxBytes ?? DEFAULT_MAX_JSON_BYTES;
+  if (!Number.isFinite(limit) || limit < 0) {
+    throw new RangeError(`maxBytes must be a non-negative finite number, received ${String(limit)}`);
+  }
+  return limit;
+}
+
+function parseContentLength(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function concatChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8Array {
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Reads a `Request` body up to `maxBytes` without buffering oversized payloads.
+ *
+ * Rejects immediately on an oversized `Content-Length` header and cancels the
+ * underlying `ReadableStream` on the first chunk that pushes accumulated bytes
+ * past `maxBytes`.
+ */
+export async function readBodyWithLimit(
+  request: Request,
+  options: ReadBodyOptions = {},
+): Promise<Uint8Array> {
+  const maxBytes = resolveMaxBytes(options.maxBytes);
+  const declaredLength = parseContentLength(request.headers.get('content-length'));
+
+  if (declaredLength !== undefined && declaredLength > maxBytes) {
+    await request.body?.cancel().catch(() => undefined);
+    throw new BodyTooLargeError(maxBytes, declaredLength);
+  }
+
+  if (request.body === null) {
+    return new Uint8Array(0);
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const chunk = value instanceof Uint8Array
+        ? value
+        : new Uint8Array(value as ArrayBufferLike);
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new BodyTooLargeError(maxBytes, totalBytes);
+      }
+      chunks.push(chunk);
+    }
+    return concatChunks(chunks, totalBytes);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* already released or closed */
+    }
+  }
+}
+
+/**
+ * Reads and parses a JSON `Request` body up to `maxBytes`.
+ *
+ * Enforces `maxBytes` pre-buffering via {@link readBodyWithLimit} before
+ * decoding UTF-8 or invoking `JSON.parse`.
+ */
+export async function readJsonWithLimit<T = unknown>(
+  request: Request,
+  options: ReadJsonOptions = {},
+): Promise<T> {
+  const bytes = await readBodyWithLimit(request, options);
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw new InvalidJsonError('Request body must be valid UTF-8 JSON', { cause: error });
+  }
+
+  if (text.trim() === '') {
+    if (options.allowEmpty) return undefined as T;
+    throw new InvalidJsonError('Request body is empty');
+  }
+
+  try {
+    return JSON.parse(text) as T;
+  } catch (error) {
+    throw new InvalidJsonError('Request body must be valid JSON', { cause: error });
+  }
+}
