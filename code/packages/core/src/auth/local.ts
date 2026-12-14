@@ -34,9 +34,11 @@ export function scryptMaxmem(params: Pick<ScryptParams, 'N' | 'r' | 'maxmem'>): 
  * scrypt parameters for **new** password hashes.
  *
  * `N = 2^17` (131072) with `r = 8` needs ~128 MiB and roughly 0.3–1 s per hash
- * on modern hardware — a deliberate offline-cracking cost. Verification always
- * uses the parameters stored in the hash, so legacy `N = 16384` hashes keep
- * working and are upgraded on the next password change.
+ * on modern hardware — a deliberate offline-cracking cost. Stored hashes use the
+ * self-describing `scrypt$N$r$p$salt$hash` format and carry their own
+ * parameters, so verification uses the hash's embedded parameters and
+ * `authenticateLocalUser` transparently rehashes below-default hashes on login
+ * (when `store.setPassword` is provided).
  */
 export const DEFAULT_SCRYPT_PARAMS: ScryptParams = {
   N: 131_072,
@@ -45,7 +47,12 @@ export const DEFAULT_SCRYPT_PARAMS: ScryptParams = {
   keylen: 64,
 };
 
-/** Legacy scrypt params (pre-0.1.10 hashes); retained for tests/migration. */
+/**
+ * Lower-cost scrypt parameters (`N = 16384`, `r = 8`, `p = 1`); retained for
+ * legacy-hash verification tests and migration. Stored `scrypt$N$r$p$salt$hash`
+ * strings carry their own parameters, so `verifyPassword` does not depend on
+ * this constant at runtime.
+ */
 export const LEGACY_SCRYPT_PARAMS: ScryptParams = {
   N: 16_384,
   r: 8,
