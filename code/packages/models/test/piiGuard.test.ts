@@ -122,4 +122,103 @@ describe('scrubPii', () => {
       /fail-closed/,
     );
   });
+
+  it.each([
+    ['empty object', '{}'],
+    ['hadPii true without redactedText', '{"hadPii":true,"entityTypes":["email"]}'],
+    ['hadPii true with empty redactedText', '{"hadPii":true,"redactedText":"","entityTypes":["email"]}'],
+    ['hadPii true with whitespace redactedText', '{"hadPii":true,"redactedText":"   ","entityTypes":["email"]}'],
+    ['non-boolean hadPii', '{"hadPii":"true","redactedText":"[EMAIL]"}'],
+  ])(
+    'rejects malformed reply (%s) under failOpen=false and degrades under failOpen=true',
+    async (_label, replyContent) => {
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: replyContent } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      );
+
+      const failClosedRunner = createRunner({
+        slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: false },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      await expect(scrubPii('mail me: a@example.com', failClosedRunner)).rejects.toThrow(
+        /fail-closed/,
+      );
+
+      const failOpenRunner = createRunner({
+        slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: true },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      expect(await scrubPii('mail me: a@example.com', failOpenRunner)).toEqual({
+        text: 'mail me: a@example.com',
+        redacted: false,
+        entityTypes: [],
+        degraded: true,
+      });
+    },
+  );
+
+  it('falls back to a second target when the first target returns an invalid PII guard reply', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const content =
+        body.model === 'pii-bad'
+          ? JSON.stringify({ hadPii: true, entityTypes: ['email'] })
+          : JSON.stringify({
+              hadPii: true,
+              redactedText: 'mail me: [EMAIL]',
+              entityTypes: ['email'],
+            });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const runner = createRunner({
+      slot: {
+        enabled: true,
+        targets: [{ modelKey: 'pii-bad' }, { modelKey: 'pii-good' }],
+        failOpen: false,
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const result = await scrubPii('mail me: a@example.com', runner);
+    expect(result).toEqual({
+      text: 'mail me: [EMAIL]',
+      redacted: true,
+      entityTypes: ['email'],
+      degraded: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts hadPii=false without requiring redactedText', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ hadPii: false, entityTypes: [] }) } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const runner = createRunner({
+      slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: false },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await scrubPii('hello world', runner)).toEqual({
+      text: 'hello world',
+      redacted: false,
+      entityTypes: [],
+      degraded: false,
+    });
+  });
 });

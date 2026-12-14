@@ -74,16 +74,35 @@ export async function scrubPii(
 
       const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
       const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawContent) as {
-        redactedText?: string;
-        hadPii?: boolean;
-        entityTypes?: string[];
+        redactedText?: unknown;
+        hadPii?: unknown;
+        entityTypes?: unknown;
       };
 
-      const redactedText =
-        typeof parsed.redactedText === 'string' && parsed.redactedText.trim()
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Invalid PII guard response: expected JSON object');
+      }
+
+      if (typeof parsed.hadPii !== 'boolean') {
+        throw new Error('Invalid PII guard response: missing boolean hadPii');
+      }
+
+      if (
+        parsed.hadPii &&
+        (typeof parsed.redactedText !== 'string' ||
+          parsed.redactedText.trim().length === 0)
+      ) {
+        throw new Error(
+          'Invalid PII guard response: hadPii is true without non-empty redactedText',
+        );
+      }
+
+      const redactedText = parsed.hadPii
+        ? (parsed.redactedText as string).trim()
+        : typeof parsed.redactedText === 'string' && parsed.redactedText.trim()
           ? parsed.redactedText.trim()
           : text;
-      const hadPii = Boolean(parsed.hadPii) && redactedText !== text;
+      const hadPii = parsed.hadPii && redactedText !== text;
       const entityTypes = Array.isArray(parsed.entityTypes)
         ? parsed.entityTypes.map(String)
         : [];
