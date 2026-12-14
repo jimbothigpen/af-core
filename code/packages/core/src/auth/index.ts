@@ -51,6 +51,7 @@ export {
   hashPassword,
   isLocalAdminEnabled,
   needsFirstRunBootstrap,
+  needsPasswordRehash,
   parsePasswordHash,
   scryptMaxmem,
   verifyPassword,

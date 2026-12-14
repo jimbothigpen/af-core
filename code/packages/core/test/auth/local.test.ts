@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
   LEGACY_SCRYPT_PARAMS,
@@ -14,6 +14,7 @@ import {
   hasLocalUserSource,
   isLocalAdminEnabled,
   needsFirstRunBootstrap,
+  needsPasswordRehash,
   parsePasswordHash,
   scryptMaxmem,
   verifyPassword,
@@ -276,6 +277,102 @@ describe('LocalUserStore', () => {
     expect(ratio).toBeGreaterThan(0.5);
     expect(ratio).toBeLessThan(2);
   });
+
+  it('detects hashes below target scrypt params via needsPasswordRehash', async () => {
+    const legacy = await hashPassword('pw', LEGACY_SCRYPT_PARAMS);
+    const fast = await hashPassword('pw', FAST);
+    const customTarget = { ...FAST, N: 2048 };
+    expect(needsPasswordRehash(legacy)).toBe(true);
+    expect(needsPasswordRehash(fast, FAST)).toBe(false);
+    expect(needsPasswordRehash(fast, customTarget)).toBe(true);
+    expect(needsPasswordRehash(fast, { ...FAST, r: FAST.r + 1 })).toBe(true);
+    expect(needsPasswordRehash(fast, { ...FAST, p: FAST.p + 1 })).toBe(true);
+    expect(needsPasswordRehash(fast, { ...FAST, keylen: FAST.keylen + 1 })).toBe(true);
+    expect(needsPasswordRehash('not-a-hash')).toBe(false);
+  });
+
+  it('rehashes a legacy N=16384 password on login and skips rehash on subsequent logins', async () => {
+    const legacyHash = await hashPassword('legacy-pw', LEGACY_SCRYPT_PARAMS);
+    const userRecord = {
+      id: 'u-legacy',
+      username: 'alice',
+      passwordHash: legacyHash,
+      role: 'user' as const,
+      isActive: true,
+      tenantId: 'default' as string | null,
+    };
+    const setPassword = vi.fn((id: string, passwordHash: string) => {
+      if (id === userRecord.id) userRecord.passwordHash = passwordHash;
+    });
+    const legacyStore = {
+      findByUsername: (username: string) => (username === userRecord.username ? { ...userRecord } : null),
+      createUser: () => userRecord,
+      setPassword,
+    };
+
+    const first = await authenticateLocalUser(legacyStore, { username: 'alice', password: 'legacy-pw' });
+    expect(first).not.toBeNull();
+    expect(setPassword).toHaveBeenCalledTimes(1);
+    const [updatedId, upgradedHash] = setPassword.mock.calls[0]!;
+    expect(updatedId).toBe('u-legacy');
+    expect(parsePasswordHash(upgradedHash)?.params.N).toBe(DEFAULT_SCRYPT_PARAMS.N);
+    expect(first?.passwordHash).toBe(upgradedHash);
+    expect(userRecord.passwordHash).toBe(upgradedHash);
+
+    const second = await authenticateLocalUser(legacyStore, { username: 'alice', password: 'legacy-pw' });
+    expect(second?.passwordHash).toBe(upgradedHash);
+    expect(setPassword).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  it('does not rehash when rehashOnLogin is false', async () => {
+    const legacyHash = await hashPassword('legacy-pw', LEGACY_SCRYPT_PARAMS);
+    const setPassword = vi.fn();
+    const s = {
+      findByUsername: (username: string) =>
+        username === 'alice'
+          ? { id: 'u1', username: 'alice', passwordHash: legacyHash, role: 'user' as const, isActive: true }
+          : null,
+      createUser: () => {
+        throw new Error('unused');
+      },
+      setPassword,
+    };
+    const user = await authenticateLocalUser(
+      s,
+      { username: 'alice', password: 'legacy-pw' },
+      { rehashOnLogin: false },
+    );
+    expect(user?.passwordHash).toBe(legacyHash);
+    expect(setPassword).not.toHaveBeenCalled();
+  });
+
+  it('succeeds cleanly when setPassword throws on a read-only store with a legacy N=16384 hash', async () => {
+    const legacyHash = await hashPassword('break-glass', LEGACY_SCRYPT_PARAMS);
+    const envStore = createEnvLocalAdminStore({
+      LOCAL_ADMIN_USERNAME: 'admin',
+      LOCAL_ADMIN_PASSWORD_HASH: legacyHash,
+    });
+    expect(envStore).not.toBeNull();
+    const envUser = await authenticateLocalUser(envStore!, { username: 'admin', password: 'break-glass' });
+    expect(envUser?.username).toBe('admin');
+    expect(envUser?.passwordHash).toBe(legacyHash);
+
+    const failingStore = {
+      findByUsername: (username: string) =>
+        username === 'alice'
+          ? { id: 'u1', username: 'alice', passwordHash: legacyHash, role: 'user' as const, isActive: true }
+          : null,
+      createUser: () => {
+        throw new Error('read-only');
+      },
+      setPassword: async () => {
+        throw new Error('write failed');
+      },
+    };
+    const user = await authenticateLocalUser(failingStore, { username: 'alice', password: 'break-glass' });
+    expect(user?.username).toBe('alice');
+    expect(user?.passwordHash).toBe(legacyHash);
+  }, 60_000);
 });
 
 describe('createEnvLocalAdminStore', () => {

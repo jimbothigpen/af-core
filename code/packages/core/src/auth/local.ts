@@ -112,6 +112,22 @@ export function parsePasswordHash(stored: string): { params: ScryptParams; salt:
   return { params, salt: Buffer.from(saltB64, 'base64'), hash: Buffer.from(hashB64, 'base64') };
 }
 
+/** True when `encodedHash` uses weaker scrypt parameters than `targetParams`. */
+export function needsPasswordRehash(
+  encodedHash: string,
+  targetParams: ScryptParams = DEFAULT_SCRYPT_PARAMS,
+): boolean {
+  const parsed = parsePasswordHash(encodedHash);
+  if (!parsed) return false;
+  const { params } = parsed;
+  return (
+    params.N < targetParams.N ||
+    params.r < targetParams.r ||
+    params.p < targetParams.p ||
+    params.keylen < targetParams.keylen
+  );
+}
+
 /**
  * Verifies a password against a stored `scrypt$…` hash in constant time.
  * Malformed hashes return `false` rather than throwing.
@@ -252,6 +268,13 @@ export interface AuthenticateLocalOptions {
    * amount of work and leaks account existence through timing.
    */
   dummyParams?: ScryptParams;
+  /**
+   * Transparently rehash and persist stored passwords whose scrypt cost is
+   * below `rehashParams` on successful login (default `true`).
+   */
+  rehashOnLogin?: boolean;
+  /** Target scrypt params for transparent login rehash (default `DEFAULT_SCRYPT_PARAMS`). */
+  rehashParams?: ScryptParams;
 }
 
 /**
@@ -282,6 +305,23 @@ export async function authenticateLocalUser(
   if (!user) await dummyVerify(password, options.dummyParams);
 
   if (!user || !usernameMatches || !user.isActive || !verified) return null;
+
+  const targetParams = options.rehashParams ?? DEFAULT_SCRYPT_PARAMS;
+  if (
+    options.rehashOnLogin !== false &&
+    store.setPassword &&
+    user.passwordHash &&
+    needsPasswordRehash(user.passwordHash, targetParams)
+  ) {
+    try {
+      const upgradedHash = await hashPassword(password, targetParams);
+      await store.setPassword(user.id, upgradedHash);
+      return { ...user, passwordHash: upgradedHash };
+    } catch {
+      // Fail open: read-only stores (e.g. createEnvLocalAdminStore) throw on
+      // setPassword; never fail a valid login when upgrading the stored hash.
+    }
+  }
   return user;
 }
 
