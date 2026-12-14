@@ -15,8 +15,8 @@ export type ConfigUiWidget = 'text' | 'password' | 'secret' | 'number' | 'boolea
 export interface ConfigUiHint {
   label?: string;
   description?: string;
-  group?: string;
-  widget?: ConfigUiWidget | (string & {});
+  section?: string;
+  widgetHint?: ConfigUiWidget | (string & {});
   secret?: boolean;
   sensitive?: boolean;
   readOnly?: boolean;

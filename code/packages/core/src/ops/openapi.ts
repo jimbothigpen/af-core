@@ -217,6 +217,237 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const SUBSCHEMA_MAP_KEYS = new Set(['properties', 'patternProperties', 'dependentSchemas']);
+const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
+const SUBSCHEMA_SINGLE_KEYS = new Set([
+  'additionalProperties',
+  'unevaluatedProperties',
+  'contains',
+  'propertyNames',
+  'not',
+  'if',
+  'then',
+  'else',
+  'additionalItems',
+  'contentSchema',
+]);
+
+function encodeJsonPointerSegment(segment: string): string {
+  return segment.replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+function decodeJsonPointerSegment(segment: string): string {
+  return segment.replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
+function sanitizeComponentSchemaName(name: string): string {
+  const sanitized = name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return sanitized.length > 0 ? sanitized : 'Schema';
+}
+
+function mapSchemaNodes(
+  schema: Record<string, unknown>,
+  transform: (node: Record<string, unknown>) => Record<string, unknown>,
+): Record<string, unknown> {
+  const mappedChildren: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainRecord(value)) {
+      const nextMap: Record<string, unknown> = {};
+      for (const [propName, propSchema] of Object.entries(value)) {
+        nextMap[propName] = isPlainRecord(propSchema) ? mapSchemaNodes(propSchema, transform) : propSchema;
+      }
+      mappedChildren[key] = nextMap;
+    } else if (SUBSCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) {
+      mappedChildren[key] = value.map((item) => (isPlainRecord(item) ? mapSchemaNodes(item, transform) : item));
+    } else if (key === 'items') {
+      if (Array.isArray(value)) {
+        mappedChildren[key] = value.map((item) => (isPlainRecord(item) ? mapSchemaNodes(item, transform) : item));
+      } else if (isPlainRecord(value)) {
+        mappedChildren[key] = mapSchemaNodes(value, transform);
+      } else {
+        mappedChildren[key] = value;
+      }
+    } else if (SUBSCHEMA_SINGLE_KEYS.has(key) && isPlainRecord(value)) {
+      mappedChildren[key] = mapSchemaNodes(value, transform);
+    } else {
+      mappedChildren[key] = value;
+    }
+  }
+  return transform(mappedChildren);
+}
+
+function extractInlineDefs(
+  schema: Record<string, unknown>,
+  collected: Map<string, Record<string, unknown>>,
+): Record<string, unknown> {
+  return mapSchemaNodes(schema, (node) => {
+    if (!('$defs' in node) && !('definitions' in node)) return node;
+    const next: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+      if ((key === '$defs' || key === 'definitions') && isPlainRecord(value)) {
+        for (const [defName, defSchema] of Object.entries(value)) {
+          if (isPlainRecord(defSchema) && !collected.has(defName)) {
+            collected.set(defName, extractInlineDefs(defSchema, collected));
+          }
+        }
+        continue;
+      }
+      next[key] = value;
+    }
+    return next;
+  });
+}
+
+function rewriteRefPointer(
+  ref: string,
+  defToComponent: ReadonlyMap<string, string>,
+  selfTargetRef?: string,
+): string {
+  if (ref === '#') {
+    return selfTargetRef ?? ref;
+  }
+  const defMatch = /^#\/(?:\$defs|definitions)\/([^/]+)(.*)$/.exec(ref);
+  if (defMatch) {
+    const defName = decodeJsonPointerSegment(defMatch[1]!);
+    const targetName = defToComponent.get(defName);
+    if (targetName !== undefined) {
+      return `#/components/schemas/${encodeJsonPointerSegment(targetName)}${defMatch[2] ?? ''}`;
+    }
+  }
+  if (selfTargetRef && ref.startsWith('#/') && !ref.startsWith('#/components/')) {
+    return `${selfTargetRef}${ref.slice(1)}`;
+  }
+  return ref;
+}
+
+function rewriteSchemaRefs(
+  schema: Record<string, unknown>,
+  defToComponent: ReadonlyMap<string, string>,
+  selfTargetRef?: string,
+): Record<string, unknown> {
+  return mapSchemaNodes(schema, (node) => {
+    if (typeof node.$ref !== 'string') return node;
+    return {
+      ...node,
+      $ref: rewriteRefPointer(node.$ref, defToComponent, selfTargetRef),
+    };
+  });
+}
+
+function hasRootSelfRef(schema: Record<string, unknown>): boolean {
+  let found = false;
+  mapSchemaNodes(schema, (node) => {
+    if (
+      typeof node.$ref === 'string' &&
+      (node.$ref === '#' || (node.$ref.startsWith('#/') && !node.$ref.startsWith('#/components/')))
+    ) {
+      found = true;
+    }
+    return node;
+  });
+  return found;
+}
+
+type SchemaNormalizer = (
+  schemaOrRaw: z.ZodTypeAny | Record<string, unknown>,
+  componentName?: string,
+) => Record<string, unknown>;
+
+function createSchemaHoister(): { hoist: SchemaNormalizer; schemas: Record<string, Record<string, unknown>> } {
+  const schemas: Record<string, Record<string, unknown>> = {};
+
+  const allocateUniqueName = (baseName: string, extraReserved?: ReadonlySet<string>): string => {
+    const base = sanitizeComponentSchemaName(baseName);
+    if (!(base in schemas) && !extraReserved?.has(base)) return base;
+    let index = 2;
+    while (`${base}_${index}` in schemas || extraReserved?.has(`${base}_${index}`)) {
+      index += 1;
+    }
+    return `${base}_${index}`;
+  };
+
+  const registerDefs = (defs: Map<string, Record<string, unknown>>): Map<string, string> => {
+    const mapping = new Map<string, string>();
+    if (defs.size === 0) return mapping;
+
+    for (const defName of defs.keys()) {
+      mapping.set(defName, sanitizeComponentSchemaName(defName));
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const reservedInBatch = new Set<string>();
+      for (const [defName, defSchema] of defs) {
+        const candidateName = mapping.get(defName)!;
+        if (reservedInBatch.has(candidateName)) {
+          const fresh = allocateUniqueName(defName, reservedInBatch);
+          mapping.set(defName, fresh);
+          reservedInBatch.add(fresh);
+          changed = true;
+          continue;
+        }
+        const existing = schemas[candidateName];
+        if (existing !== undefined) {
+          const candidateTargetRef = `#/components/schemas/${encodeJsonPointerSegment(candidateName)}`;
+          const rewritten = rewriteSchemaRefs(defSchema, mapping, candidateTargetRef);
+          if (JSON.stringify(rewritten) !== JSON.stringify(existing)) {
+            const fresh = allocateUniqueName(defName, reservedInBatch);
+            mapping.set(defName, fresh);
+            reservedInBatch.add(fresh);
+            changed = true;
+            continue;
+          }
+        }
+        reservedInBatch.add(candidateName);
+      }
+    }
+
+    for (const [defName, defSchema] of defs) {
+      const targetName = mapping.get(defName)!;
+      if (!(targetName in schemas)) {
+        const selfTargetRef = `#/components/schemas/${encodeJsonPointerSegment(targetName)}`;
+        schemas[targetName] = rewriteSchemaRefs(defSchema, mapping, selfTargetRef);
+      }
+    }
+
+    return mapping;
+  };
+
+  const hoist: SchemaNormalizer = (schemaOrRaw, componentName) => {
+    const raw = toOpenApiSchema(schemaOrRaw);
+    const defs = new Map<string, Record<string, unknown>>();
+    const stripped = extractInlineDefs(raw, defs);
+    const mapping = registerDefs(defs);
+
+    if (componentName !== undefined) {
+      const selfTargetRef = `#/components/schemas/${encodeJsonPointerSegment(componentName)}`;
+      const rewritten = rewriteSchemaRefs(stripped, mapping, selfTargetRef);
+      schemas[componentName] = rewritten;
+      return rewritten;
+    }
+
+    const rewritten = rewriteSchemaRefs(stripped, mapping);
+    if (hasRootSelfRef(rewritten)) {
+      for (const [existingName, existingSchema] of Object.entries(schemas)) {
+        const candidateTargetRef = `#/components/schemas/${encodeJsonPointerSegment(existingName)}`;
+        const candidateRewritten = rewriteSchemaRefs(rewritten, mapping, candidateTargetRef);
+        if (JSON.stringify(candidateRewritten) === JSON.stringify(existingSchema)) {
+          return { $ref: candidateTargetRef };
+        }
+      }
+      const targetName = allocateUniqueName('__schema0');
+      const selfTargetRef = `#/components/schemas/${encodeJsonPointerSegment(targetName)}`;
+      schemas[targetName] = rewriteSchemaRefs(rewritten, mapping, selfTargetRef);
+      return { $ref: selfTargetRef };
+    }
+
+    return rewritten;
+  };
+
+  return { hoist, schemas };
+}
+
 function extractPathTemplateParams(path: string): string[] {
   if (!path.startsWith('/')) {
     throw new Error(`OpenAPI route path must start with "/": ${JSON.stringify(path)}`);
@@ -241,8 +472,9 @@ function appendParametersFromSchema(
   target: OpenApiParameter[],
   location: OpenApiParameterIn,
   source: z.ZodTypeAny | Record<string, unknown>,
+  normalizeSchema: SchemaNormalizer,
 ): void {
-  const schema = toOpenApiSchema(source);
+  const schema = normalizeSchema(source);
   const properties = isPlainRecord(schema.properties) ? schema.properties : undefined;
   if (!properties) {
     throw new Error(`OpenAPI ${location} schema must be an object schema with properties`);
@@ -267,10 +499,14 @@ function appendParametersFromSchema(
   }
 }
 
-function normalizeParameters(route: OpenApiRoute, method: HttpMethod): OpenApiParameter[] {
+function normalizeParameters(
+  route: OpenApiRoute,
+  method: HttpMethod,
+  normalizeSchema: SchemaNormalizer,
+): OpenApiParameter[] {
   const parameters: OpenApiParameter[] = (route.parameters ?? []).map((param) => ({
     ...param,
-    schema: toOpenApiSchema(param.schema),
+    schema: normalizeSchema(param.schema),
   }));
 
   for (const param of parameters) {
@@ -281,9 +517,9 @@ function normalizeParameters(route: OpenApiRoute, method: HttpMethod): OpenApiPa
     }
   }
 
-  if (route.params !== undefined) appendParametersFromSchema(parameters, 'path', route.params);
-  if (route.query !== undefined) appendParametersFromSchema(parameters, 'query', route.query);
-  if (route.headers !== undefined) appendParametersFromSchema(parameters, 'header', route.headers);
+  if (route.params !== undefined) appendParametersFromSchema(parameters, 'path', route.params, normalizeSchema);
+  if (route.query !== undefined) appendParametersFromSchema(parameters, 'query', route.query, normalizeSchema);
+  if (route.headers !== undefined) appendParametersFromSchema(parameters, 'header', route.headers, normalizeSchema);
 
   const templateParams = extractPathTemplateParams(route.path);
   for (const paramName of templateParams) {
@@ -302,11 +538,12 @@ function normalizeParameters(route: OpenApiRoute, method: HttpMethod): OpenApiPa
 
 function normalizeContentMap(
   content: Record<string, OpenApiMediaTypeInput>,
+  normalizeSchema: SchemaNormalizer,
 ): Record<string, OpenApiMediaTypeObject> {
   const normalized: Record<string, OpenApiMediaTypeObject> = {};
   for (const [mediaType, media] of Object.entries(content)) {
     normalized[mediaType] = {
-      schema: toOpenApiSchema(media.schema),
+      schema: normalizeSchema(media.schema),
       ...(media.example !== undefined ? { example: media.example } : {}),
       ...(media.examples !== undefined ? { examples: media.examples } : {}),
     };
@@ -314,18 +551,21 @@ function normalizeContentMap(
   return normalized;
 }
 
-function normalizeRequestBody(spec: OpenApiRequestBodySpec): OpenApiRequestBodyObject {
+function normalizeRequestBody(
+  spec: OpenApiRequestBodySpec,
+  normalizeSchema: SchemaNormalizer,
+): OpenApiRequestBodyObject {
   if (isZodSchema(spec)) {
     return {
       required: true,
-      content: { 'application/json': { schema: zodToOpenApi(spec) } },
+      content: { 'application/json': { schema: normalizeSchema(spec) } },
     };
   }
   if ('content' in spec && isPlainRecord(spec.content)) {
     return {
       ...(typeof spec.description === 'string' ? { description: spec.description } : {}),
       ...(typeof spec.required === 'boolean' ? { required: spec.required } : {}),
-      content: normalizeContentMap(spec.content as Record<string, OpenApiMediaTypeInput>),
+      content: normalizeContentMap(spec.content as Record<string, OpenApiMediaTypeInput>, normalizeSchema),
     };
   }
   if ('schema' in spec && spec.schema !== undefined) {
@@ -333,21 +573,25 @@ function normalizeRequestBody(spec: OpenApiRequestBodySpec): OpenApiRequestBodyO
     return {
       ...(typeof spec.description === 'string' ? { description: spec.description } : {}),
       required: typeof spec.required === 'boolean' ? spec.required : true,
-      content: { [contentType]: { schema: toOpenApiSchema(spec.schema as z.ZodTypeAny | Record<string, unknown>) } },
+      content: { [contentType]: { schema: normalizeSchema(spec.schema as z.ZodTypeAny | Record<string, unknown>) } },
     };
   }
   return {
     required: true,
-    content: { 'application/json': { schema: toOpenApiSchema(spec) } },
+    content: { 'application/json': { schema: normalizeSchema(spec) } },
   };
 }
 
-function normalizeResponse(status: string, spec: OpenApiResponseSpec): OpenApiResponseObject {
+function normalizeResponse(
+  status: string,
+  spec: OpenApiResponseSpec,
+  normalizeSchema: SchemaNormalizer,
+): OpenApiResponseObject {
   const fallbackDescription = DEFAULT_STATUS_DESCRIPTIONS[status] ?? 'Response';
   if (isZodSchema(spec)) {
     return {
       description: fallbackDescription,
-      content: { 'application/json': { schema: zodToOpenApi(spec) } },
+      content: { 'application/json': { schema: normalizeSchema(spec) } },
     };
   }
   const hasContent = 'content' in spec && isPlainRecord(spec.content);
@@ -362,10 +606,10 @@ function normalizeResponse(status: string, spec: OpenApiResponseSpec): OpenApiRe
     const headers = isPlainRecord(spec.headers) ? spec.headers : undefined;
     let content: Record<string, OpenApiMediaTypeObject> | undefined;
     if (hasContent) {
-      content = normalizeContentMap(spec.content as Record<string, OpenApiMediaTypeInput>);
+      content = normalizeContentMap(spec.content as Record<string, OpenApiMediaTypeInput>, normalizeSchema);
     } else if (hasSchema) {
       const contentType = typeof spec.contentType === 'string' ? spec.contentType : 'application/json';
-      content = { [contentType]: { schema: toOpenApiSchema(spec.schema as z.ZodTypeAny | Record<string, unknown>) } };
+      content = { [contentType]: { schema: normalizeSchema(spec.schema as z.ZodTypeAny | Record<string, unknown>) } };
     }
     return {
       description,
@@ -376,19 +620,20 @@ function normalizeResponse(status: string, spec: OpenApiResponseSpec): OpenApiRe
 
   return {
     description: fallbackDescription,
-    content: { 'application/json': { schema: toOpenApiSchema(spec) } },
+    content: { 'application/json': { schema: normalizeSchema(spec) } },
   };
 }
 
 function normalizeResponses(
   responses: Record<string | number, OpenApiResponseSpec> | undefined,
+  normalizeSchema: SchemaNormalizer,
 ): Record<string, OpenApiResponseObject> {
   if (!responses || Object.keys(responses).length === 0) {
     return { '200': { description: 'OK' } };
   }
   const out: Record<string, OpenApiResponseObject> = {};
   for (const [status, spec] of Object.entries(responses)) {
-    out[String(status)] = normalizeResponse(String(status), spec);
+    out[String(status)] = normalizeResponse(String(status), spec, normalizeSchema);
   }
   return out;
 }
@@ -403,6 +648,13 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions): OpenApiD
   const version = options.info?.version ?? options.version ?? '0.0.0';
   const description = options.info?.description ?? options.description;
 
+  const { hoist, schemas: hoistedSchemas } = createSchemaHoister();
+  if (options.components?.schemas) {
+    for (const [name, schema] of Object.entries(options.components.schemas)) {
+      hoist(schema, name);
+    }
+  }
+
   const paths: Record<string, Record<string, OpenApiOperation>> = {};
 
   for (const route of options.routes) {
@@ -411,7 +663,7 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions): OpenApiD
       throw new Error(`Unsupported HTTP method ${JSON.stringify(route.method)} on ${route.path}`);
     }
 
-    const parameters = normalizeParameters(route, method);
+    const parameters = normalizeParameters(route, method, hoist);
     const pathItem = (paths[route.path] ??= {});
     if (pathItem[method]) {
       throw new Error(`Duplicate OpenAPI route ${method.toUpperCase()} ${route.path}`);
@@ -425,24 +677,21 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions): OpenApiD
       ...(route.deprecated !== undefined ? { deprecated: route.deprecated } : {}),
       ...(route.security ? { security: route.security.map((item) => ({ ...item })) } : {}),
       ...(parameters.length > 0 ? { parameters } : {}),
-      ...(route.requestBody !== undefined ? { requestBody: normalizeRequestBody(route.requestBody) } : {}),
-      responses: normalizeResponses(route.responses),
+      ...(route.requestBody !== undefined ? { requestBody: normalizeRequestBody(route.requestBody, hoist) } : {}),
+      responses: normalizeResponses(route.responses, hoist),
     };
     pathItem[method] = operation;
   }
 
-  let components: OpenApiDocument['components'];
-  if (options.components) {
-    const schemas = options.components.schemas
-      ? Object.fromEntries(
-          Object.entries(options.components.schemas).map(([name, schema]) => [name, toOpenApiSchema(schema)]),
-        )
+  const hasSchemas = Object.keys(hoistedSchemas).length > 0;
+  const securitySchemes = options.components?.securitySchemes;
+  const components: OpenApiDocument['components'] =
+    hasSchemas || securitySchemes
+      ? {
+          ...(hasSchemas ? { schemas: hoistedSchemas } : {}),
+          ...(securitySchemes ? { securitySchemes } : {}),
+        }
       : undefined;
-    components = {
-      ...(schemas ? { schemas } : {}),
-      ...(options.components.securitySchemes ? { securitySchemes: options.components.securitySchemes } : {}),
-    };
-  }
 
   return {
     openapi: '3.1.0',

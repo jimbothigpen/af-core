@@ -210,9 +210,16 @@ function unauthorized(
   const prmOptions = protectedResourceMetadata && typeof protectedResourceMetadata === 'object'
     ? protectedResourceMetadata
     : undefined;
-  const wwwAuthenticate = protectedResourceMetadata === false
-    ? 'Bearer'
-    : formatBearerWwwAuthenticate(prmOptions, request);
+  let wwwAuthenticate = 'Bearer';
+  if (protectedResourceMetadata !== false) {
+    try {
+      wwwAuthenticate = formatBearerWwwAuthenticate(prmOptions, request);
+    } catch {
+      // Malformed OAuth/PRM env vars (e.g. AF_OAUTH_AUTHORIZATION_SERVER without scheme)
+      // must never break 401 challenges on unauthenticated MCP requests.
+      wwwAuthenticate = 'Bearer';
+    }
+  }
   return new Response(JSON.stringify({ error: 'unauthorized', message: 'Missing or invalid bearer token' }), {
     status: 401,
     headers: {

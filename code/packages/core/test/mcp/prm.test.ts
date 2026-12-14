@@ -37,22 +37,23 @@ afterEach(() => {
 });
 
 describe('resolveOAuthAuthorizationServer', () => {
-  it('returns null when unconfigured', () => {
+  it('returns null when unconfigured and does not fall back to AF_KEYS_PUBLIC_URL', () => {
     expect(resolveOAuthAuthorizationServer({})).toBeNull();
-    expect(resolveOAuthAuthorizationServer({ AF_OAUTH_AUTHORIZATION_SERVER: '', AF_KEYS_PUBLIC_URL: '   ' })).toBeNull();
+    expect(resolveOAuthAuthorizationServer({ AF_OAUTH_AUTHORIZATION_SERVER: '' })).toBeNull();
+    expect(resolveOAuthAuthorizationServer({ AF_KEYS_PUBLIC_URL: 'https://keys.example.test/' })).toBeNull();
   });
 
-  it('prefers explicitUrl, then AF_OAUTH_AUTHORIZATION_SERVER, then AF_KEYS_PUBLIC_URL', () => {
+  it('prefers explicitUrl, then AF_OAUTH_AUTHORIZATION_SERVER', () => {
     const env = {
       AF_OAUTH_AUTHORIZATION_SERVER: 'https://oauth.example.test/auth/',
       AF_KEYS_PUBLIC_URL: 'https://keys.example.test/',
     };
     expect(resolveOAuthAuthorizationServer(env, 'https://override.example.test/')).toBe('https://override.example.test');
     expect(resolveOAuthAuthorizationServer(env)).toBe('https://oauth.example.test/auth');
-    expect(resolveOAuthAuthorizationServer({ AF_KEYS_PUBLIC_URL: 'https://keys.example.test///' })).toBe(
-      'https://keys.example.test',
+    expect(resolveOAuthAuthorizationServer({ AF_OAUTH_AUTHORIZATION_SERVER: 'https://oauth.example.test///' })).toBe(
+      'https://oauth.example.test',
     );
-    expect(resolveOAuthAuthorizationServer({ AF_KEYS_PUBLIC_URL: 'http://127.0.0.1:8080/' })).toBe(
+    expect(resolveOAuthAuthorizationServer({ AF_OAUTH_AUTHORIZATION_SERVER: 'http://127.0.0.1:8080/' })).toBe(
       'http://127.0.0.1:8080',
     );
   });
@@ -61,8 +62,10 @@ describe('resolveOAuthAuthorizationServer', () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-prm-test-'));
     tempDirs.push(dir);
     const file = join(dir, 'auth-server-url');
-    writeFileSync(file, 'https://keys.example.test/\n', 'utf8');
-    expect(resolveOAuthAuthorizationServer({ AF_KEYS_PUBLIC_URL_FILE: file })).toBe('https://keys.example.test');
+    writeFileSync(file, 'https://oauth.example.test/\n', 'utf8');
+    expect(resolveOAuthAuthorizationServer({ AF_OAUTH_AUTHORIZATION_SERVER_FILE: file })).toBe(
+      'https://oauth.example.test',
+    );
   });
 
   it('fails closed on malformed or non-http(s) URLs', () => {
@@ -75,18 +78,23 @@ describe('resolveOAuthAuthorizationServer', () => {
     expect(() =>
       resolveOAuthAuthorizationServer({
         AF_OAUTH_AUTHORIZATION_SERVER: 'ftp://bad.example.test',
-        AF_KEYS_PUBLIC_URL: 'https://keys.example.test',
       }),
     ).toThrow(/http or https/);
   });
 });
 
 describe('buildProtectedResourceMetadata', () => {
-  it('returns null when no authorization server is configured', () => {
+  it('returns null when no authorization server is configured (ignoring AF_KEYS_PUBLIC_URL)', () => {
     expect(buildProtectedResourceMetadata({ env: {}, resource: 'https://mcp.example.test' })).toBeNull();
     expect(
       buildProtectedResourceMetadata({
         env: { AF_KEYS_PUBLIC_URL: 'https://keys.example.test' },
+        resource: 'https://mcp.example.test',
+      }),
+    ).toBeNull();
+    expect(
+      buildProtectedResourceMetadata({
+        env: { AF_OAUTH_AUTHORIZATION_SERVER: 'https://oauth.example.test' },
         authorizationServers: [],
         resource: 'https://mcp.example.test',
       }),
@@ -95,7 +103,7 @@ describe('buildProtectedResourceMetadata', () => {
 
   it('resolves resource from options.resource, PUBLIC_URL, or request.url origin', () => {
     const env = {
-      AF_KEYS_PUBLIC_URL: 'https://keys.example.test/',
+      AF_OAUTH_AUTHORIZATION_SERVER: 'https://oauth.example.test/',
       PUBLIC_URL: 'https://env-public.example.test/',
     };
 
@@ -107,7 +115,7 @@ describe('buildProtectedResourceMetadata', () => {
       }),
     ).toEqual({
       resource: 'https://explicit.example.test/mcp',
-      authorization_servers: ['https://keys.example.test'],
+      authorization_servers: ['https://oauth.example.test'],
       bearer_methods_supported: ['header'],
     });
 
@@ -118,7 +126,7 @@ describe('buildProtectedResourceMetadata', () => {
       }),
     ).toEqual({
       resource: 'https://env-public.example.test',
-      authorization_servers: ['https://keys.example.test'],
+      authorization_servers: ['https://oauth.example.test'],
       bearer_methods_supported: ['header'],
     });
 
@@ -203,7 +211,7 @@ describe('createProtectedResourceMetadataHandler', () => {
 
   it('returns 200 RFC 9728 JSON when configured and supports HEAD', async () => {
     const handler = createProtectedResourceMetadataHandler({
-      env: { AF_KEYS_PUBLIC_URL: 'https://keys.example.test/' },
+      env: { AF_OAUTH_AUTHORIZATION_SERVER: 'https://oauth.example.test/' },
       scopesSupported: ['read', 'write'],
       cacheControl: 'public, max-age=300',
     });
@@ -214,7 +222,7 @@ describe('createProtectedResourceMetadataHandler', () => {
     expect(getRes.headers.get('cache-control')).toBe('public, max-age=300');
     await expect(getRes.json()).resolves.toEqual({
       resource: 'https://mcp.example.test',
-      authorization_servers: ['https://keys.example.test'],
+      authorization_servers: ['https://oauth.example.test'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['read', 'write'],
     });
@@ -266,7 +274,7 @@ describe('resolveResourceMetadataUrl and formatBearerWwwAuthenticate', () => {
   it('formats Bearer challenge with derived resource_metadata and optional escaped parameters', () => {
     const request = new Request('https://mcp.example.test/api/mcp');
     const url = resolveResourceMetadataUrl(
-      { env: { AF_KEYS_PUBLIC_URL: 'https://keys.example.test' } },
+      { env: { AF_OAUTH_AUTHORIZATION_SERVER: 'https://oauth.example.test' } },
       request,
     );
     expect(url).toBe('https://mcp.example.test/.well-known/oauth-protected-resource');
@@ -274,7 +282,7 @@ describe('resolveResourceMetadataUrl and formatBearerWwwAuthenticate', () => {
     expect(
       formatBearerWwwAuthenticate(
         {
-          env: { AF_KEYS_PUBLIC_URL: 'https://keys.example.test' },
+          env: { AF_OAUTH_AUTHORIZATION_SERVER: 'https://oauth.example.test' },
           scope: 'mcp:read mcp:write',
           error: 'insufficient_scope',
           errorDescription: 'Need "mcp:write"\\scope\nnext',
@@ -283,6 +291,42 @@ describe('resolveResourceMetadataUrl and formatBearerWwwAuthenticate', () => {
       ),
     ).toBe(
       'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource", scope="mcp:read mcp:write", error="insufficient_scope", error_description="Need \\"mcp:write\\"\\\\scope next"',
+    );
+  });
+
+  it('inserts /.well-known/oauth-protected-resource before resource path per RFC 9728 §3.1', () => {
+    expect(
+      resolveResourceMetadataUrl({
+        resource: 'https://h.example.test/svc/api/mcp',
+        authorizationServer: 'https://as.example.test',
+        env: {},
+      }),
+    ).toBe('https://h.example.test/.well-known/oauth-protected-resource/svc/api/mcp');
+
+    expect(
+      resolveResourceMetadataUrl({
+        resource: 'https://h.example.test/svc/api/mcp/',
+        authorizationServer: 'https://as.example.test',
+        env: {},
+      }),
+    ).toBe('https://h.example.test/.well-known/oauth-protected-resource/svc/api/mcp');
+
+    expect(
+      resolveResourceMetadataUrl({
+        resource: 'https://h.example.test/',
+        authorizationServer: 'https://as.example.test',
+        env: {},
+      }),
+    ).toBe('https://h.example.test/.well-known/oauth-protected-resource');
+
+    expect(
+      formatBearerWwwAuthenticate({
+        resource: 'https://h.example.test/svc/api/mcp',
+        authorizationServer: 'https://as.example.test',
+        env: {},
+      }),
+    ).toBe(
+      'Bearer resource_metadata="https://h.example.test/.well-known/oauth-protected-resource/svc/api/mcp"',
     );
   });
 
@@ -364,12 +408,12 @@ describe('MCP server 401 WWW-Authenticate integration', () => {
     const gwRes = await gateway(unauthRequest());
     expect(gwRes.status).toBe(401);
     expect(gwRes.headers.get('www-authenticate')).toBe(
-      'Bearer resource_metadata="https://gw.example.test/.well-known/oauth-protected-resource"',
+      'Bearer resource_metadata="https://gw.example.test/.well-known/oauth-protected-resource/api/mcp"',
     );
   });
 
-  it('reads AF_KEYS_PUBLIC_URL from env when protectedResourceMetadata is true or omitted, unless false', async () => {
-    process.env.AF_KEYS_PUBLIC_URL = 'https://keys.example.test/';
+  it('reads AF_OAUTH_AUTHORIZATION_SERVER from env when protectedResourceMetadata is true or omitted, unless false', async () => {
+    process.env.AF_OAUTH_AUTHORIZATION_SERVER = 'https://oauth.example.test/';
 
     const defaultHandler = createMcpHandler({
       name: 'default-env',
@@ -400,6 +444,49 @@ describe('MCP server 401 WWW-Authenticate integration', () => {
       tools: [],
     });
     expect((await disabledHandler(unauthRequest())).headers.get('www-authenticate')).toBe('Bearer');
+  });
+
+  it('emits plain Bearer when only AF_KEYS_PUBLIC_URL is set or when OAuth/PRM env URLs are malformed', async () => {
+    process.env.AF_KEYS_PUBLIC_URL = 'https://keys.example.test/';
+    const keysOnlyHandler = createMcpHandler({
+      name: 'keys-only',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+    });
+    const keysRes = await keysOnlyHandler(unauthRequest());
+    expect(keysRes.status).toBe(401);
+    expect(keysRes.headers.get('www-authenticate')).toBe('Bearer');
+
+    // CORE-014: malformed env URLs must never throw on unauthenticated MCP POST
+    process.env.AF_OAUTH_AUTHORIZATION_SERVER = 'keys.example.test:3000';
+    const malformedPreHandler = createMcpHandler({
+      name: 'bad-env-pre',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+    });
+    const badPreRes = await malformedPreHandler(unauthRequest());
+    expect(badPreRes.status).toBe(401);
+    expect(badPreRes.headers.get('www-authenticate')).toBe('Bearer');
+
+    delete process.env.AF_OAUTH_AUTHORIZATION_SERVER;
+    const malformedPostHandler = createMcpHandler({
+      name: 'bad-env-post',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+    });
+    process.env.AF_OAUTH_AUTHORIZATION_SERVER = 'keys.example.test:3000';
+    const badPostRes = await malformedPostHandler(unauthRequest());
+    expect(badPostRes.status).toBe(401);
+    expect(badPostRes.headers.get('www-authenticate')).toBe('Bearer');
+
+    process.env.AF_OAUTH_AUTHORIZATION_SERVER = 'https://oauth.example.test';
+    process.env.PUBLIC_URL = 'not-a-valid-url';
+    const badPublicUrlRes = await malformedPostHandler(unauthRequest());
+    expect(badPublicUrlRes.status).toBe(401);
+    expect(badPublicUrlRes.headers.get('www-authenticate')).toBe('Bearer');
   });
 
   it('fails closed at construction time when protectedResourceMetadata has an invalid URL', () => {

@@ -2,6 +2,7 @@ import http from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  type ConfigUiHint,
   buildCapabilitiesPayload,
   createCapabilitiesHandler,
   createOpenApiDocument,
@@ -58,8 +59,8 @@ describe('buildCapabilitiesPayload & createCapabilitiesHandler', () => {
       config: {
         schema: configSchema,
         uiHints: {
-          apiKey: { label: 'API Key', widget: 'secret', secret: true, sensitive: true },
-          maxRetries: { label: 'Max Retries', widget: 'number', group: 'Execution' },
+          apiKey: { label: 'API Key', widgetHint: 'secret', secret: true, sensitive: true },
+          maxRetries: { label: 'Max Retries', widgetHint: 'number', section: 'Execution' },
         },
       },
     });
@@ -99,12 +100,31 @@ describe('buildCapabilitiesPayload & createCapabilitiesHandler', () => {
           required: ['serviceMode'],
         },
         uiHints: {
-          apiKey: { label: 'API Key', widget: 'secret', secret: true, sensitive: true },
-          maxRetries: { label: 'Max Retries', widget: 'number', group: 'Execution' },
+          apiKey: { label: 'API Key', widgetHint: 'secret', secret: true, sensitive: true },
+          maxRetries: { label: 'Max Retries', widgetHint: 'number', section: 'Execution' },
         },
       },
     });
     expect(JSON.stringify(payload)).not.toContain('handler');
+  });
+
+  it('supports suite-standard ConfigUiHint fields (section, widgetHint, secret, options, restartRequired)', () => {
+    const hint: ConfigUiHint = {
+      section: 'Inference',
+      widgetHint: 'select',
+      secret: false,
+      options: ['fast', 'accurate'],
+      restartRequired: true,
+    };
+    const payload = buildCapabilitiesPayload({
+      service: 'af-test',
+      version: '1.0.0',
+      config: {
+        schema: z.object({ mode: z.enum(['fast', 'accurate']) }),
+        uiHints: { mode: hint },
+      },
+    });
+    expect(payload.config.uiHints.mode).toEqual(hint);
   });
 
   it('serves 200 JSON with cache-control: no-store and dynamic UI_ENABLED state', async () => {
@@ -370,5 +390,125 @@ describe('createOpenApiDocument & createOpenApiHandler', () => {
     } finally {
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     }
+  });
+
+  it('hoists recursive Zod $defs and self-refs into components.schemas with valid internal refs', () => {
+    const Node: z.ZodTypeAny = z.object({
+      name: z.string(),
+      get children() {
+        return z.array(Node);
+      },
+    });
+    const Comment: z.ZodTypeAny = z.object({
+      body: z.string(),
+      get replies() {
+        return z.array(Comment);
+      },
+    });
+
+    interface MutualA {
+      a: string;
+      b?: MutualB;
+    }
+    interface MutualB {
+      b: number;
+      a?: MutualA;
+    }
+    const MutualA: z.ZodType<MutualA> = z.lazy(() =>
+      z.object({
+        a: z.string(),
+        b: MutualB.optional(),
+      }),
+    );
+    const MutualB: z.ZodType<MutualB> = z.lazy(() =>
+      z.object({
+        b: z.number(),
+        a: MutualA.optional(),
+      }),
+    );
+
+    const doc = createOpenApiDocument({
+      title: 'Recursive API',
+      version: '1.0.0',
+      components: {
+        schemas: {
+          ExplicitNode: Node,
+          LegacyDraft: {
+            type: 'object',
+            properties: {
+              leaf: { $ref: '#/definitions/LeafValue' },
+              $defs: { type: 'string' },
+            },
+            definitions: {
+              LeafValue: { type: 'string', minLength: 1 },
+            },
+          },
+        },
+      },
+      routes: [
+        {
+          method: 'get',
+          path: '/api/tree',
+          responses: {
+            200: z.object({ tree: Node }),
+          },
+        },
+        {
+          method: 'post',
+          path: '/api/tree/direct',
+          requestBody: Node,
+          responses: {
+            200: z.object({ tree: Node }),
+          },
+        },
+        {
+          method: 'post',
+          path: '/api/comments',
+          requestBody: z.object({ comment: Comment }),
+          responses: {
+            200: z.object({ root: MutualA }),
+          },
+        },
+      ],
+    });
+
+    const componentSchemas = doc.components?.schemas ?? {};
+    expect(Object.keys(componentSchemas).length).toBeGreaterThanOrEqual(4);
+    expect(componentSchemas.ExplicitNode).toBeDefined();
+    expect(componentSchemas.LeafValue).toEqual({ type: 'string', minLength: 1 });
+    expect((componentSchemas.LegacyDraft?.properties as Record<string, unknown>)?.$defs).toEqual({ type: 'string' });
+    expect(componentSchemas.LegacyDraft?.definitions).toBeUndefined();
+
+    // Every $ref anywhere in the document must resolve in #/components/schemas/<name>
+    const refs = [...JSON.stringify(doc).matchAll(/"\$ref":"([^"]*)"/g)].map((m) => m[1]!);
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) {
+      expect(ref.startsWith('#/components/schemas/')).toBe(true);
+      expect(ref).not.toContain('#/$defs/');
+      expect(ref).not.toContain('#/definitions/');
+      const targetName = ref.slice('#/components/schemas/'.length).split('/')[0]!;
+      expect(componentSchemas[targetName]).toBeDefined();
+    }
+
+    // Inline schemas must not contain leftover $defs or definitions keywords (only property named $defs in LegacyDraft)
+    expect(doc.paths['/api/tree']?.get?.responses['200']?.content?.['application/json']?.schema.$defs).toBeUndefined();
+    expect(doc.paths['/api/comments']?.post?.requestBody?.content?.['application/json']?.schema.$defs).toBeUndefined();
+
+    // Distinct recursive schemas (Node vs Comment) must not overwrite each other
+    const treeSchemaRef = (
+      doc.paths['/api/tree']?.get?.responses['200']?.content?.['application/json']?.schema.properties as Record<
+        string,
+        { $ref?: string }
+      >
+    ).tree?.$ref;
+    const commentSchemaRef = (
+      doc.paths['/api/comments']?.post?.requestBody?.content?.['application/json']?.schema.properties as Record<
+        string,
+        { $ref?: string }
+      >
+    ).comment?.$ref;
+    expect(treeSchemaRef).toBeDefined();
+    expect(commentSchemaRef).toBeDefined();
+    expect(treeSchemaRef).not.toBe(commentSchemaRef);
   });
 });

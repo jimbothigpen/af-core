@@ -27,7 +27,7 @@ export interface ProtectedResourceMetadata {
 export interface ProtectedResourceMetadataOptions {
   /** Canonical resource identifier URL; falls back to `PUBLIC_URL`, then `request.url` origin. */
   resource?: string;
-  /** Explicit authorization server URL; falls back to `AF_OAUTH_AUTHORIZATION_SERVER`, then `AF_KEYS_PUBLIC_URL`. */
+  /** Explicit authorization server URL; falls back to `AF_OAUTH_AUTHORIZATION_SERVER`. */
   authorizationServer?: string;
   /** Explicit list of authorization server URLs (takes precedence when provided). */
   authorizationServers?: readonly string[];
@@ -140,7 +140,7 @@ export function validateProtectedResourceMetadataOptions(options?: ProtectedReso
 
 /**
  * Resolves the OAuth 2.1 authorization server URL from `explicitUrl`, else
- * `AF_OAUTH_AUTHORIZATION_SERVER`, else `AF_KEYS_PUBLIC_URL`.
+ * `AF_OAUTH_AUTHORIZATION_SERVER`.
  *
  * Normalizes trailing slashes and returns `null` when unconfigured. Fails
  * closed (throws) on malformed or non-`http(s)` URLs.
@@ -150,8 +150,7 @@ export function resolveOAuthAuthorizationServer(
   explicitUrl?: string,
 ): string | null {
   const raw = explicitUrl?.trim()
-    || getEnvOrFile('AF_OAUTH_AUTHORIZATION_SERVER', env)?.trim()
-    || getEnvOrFile('AF_KEYS_PUBLIC_URL', env)?.trim();
+    || getEnvOrFile('AF_OAUTH_AUTHORIZATION_SERVER', env)?.trim();
   if (!raw) return null;
   return normalizeHttpUrl(raw, 'OAuth authorization server URL');
 }
@@ -243,9 +242,10 @@ export function buildProtectedResourceMetadata(
  * Resolves the `resource_metadata` URL for `WWW-Authenticate` challenges.
  *
  * Returns `options.resourceMetadataUrl` when supplied, else
- * `${origin}/.well-known/oauth-protected-resource` when an authorization server
- * is configured and an origin (`resource`, `PUBLIC_URL`, or `request`) is
- * available, else `null`.
+ * `${origin}/.well-known/oauth-protected-resource${path}` (per RFC 9728 §3.1,
+ * inserting `/.well-known/oauth-protected-resource` before any non-empty
+ * resource path) when an authorization server is configured and a resource
+ * (`resource`, `PUBLIC_URL`, or `request` origin) is available, else `null`.
  */
 export function resolveResourceMetadataUrl(
   options?: ProtectedResourceMetadataOptions,
@@ -262,8 +262,9 @@ export function resolveResourceMetadataUrl(
   const resource = resolveResourceUrl(options, request);
   if (!resource) return null;
 
-  const origin = new URL(resource).origin;
-  return `${origin}${WELL_KNOWN_PROTECTED_RESOURCE_PATH}`;
+  const parsed = new URL(resource);
+  const resourcePath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${WELL_KNOWN_PROTECTED_RESOURCE_PATH}${resourcePath}`;
 }
 
 /**

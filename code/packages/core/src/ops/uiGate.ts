@@ -65,13 +65,19 @@ export function isUiEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 /**
- * Returns `true` for `/api/*` system and API routes that must stay active even
- * when `UI_ENABLED=false` (including `/api/health`, `/api/ready`, `/api/mcp`,
- * `/api/openapi.json`, and `/api/capabilities`).
+ * Returns `true` for `/api/*` and `/.well-known/*` system and API routes that
+ * must stay active even when `UI_ENABLED=false` (including `/api/health`,
+ * `/api/ready`, `/api/mcp`, `/api/openapi.json`, `/api/capabilities`, and
+ * `/.well-known/oauth-protected-resource`).
  */
 export function isApiOrSystemPath(pathname: string): boolean {
   const clean = pathname.split(/[?#]/, 1)[0] ?? '';
-  return clean === '/api' || clean.startsWith('/api/');
+  return (
+    clean === '/api' ||
+    clean.startsWith('/api/') ||
+    clean === '/.well-known' ||
+    clean.startsWith('/.well-known/')
+  );
 }
 
 /**

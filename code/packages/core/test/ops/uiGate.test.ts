@@ -47,6 +47,9 @@ describe('isApiOrSystemPath', () => {
     expect(isApiOrSystemPath('/api/v1/items/123')).toBe(true);
     expect(isApiOrSystemPath('/api/health?probe=1')).toBe(true);
     expect(isApiOrSystemPath('/api')).toBe(true);
+    expect(isApiOrSystemPath('/.well-known/oauth-protected-resource')).toBe(true);
+    expect(isApiOrSystemPath('/.well-known/oauth-protected-resource/svc/api/mcp')).toBe(true);
+    expect(isApiOrSystemPath('/.well-known')).toBe(true);
   });
 
   it('returns false for UI and non-/api prefixes', () => {
@@ -54,6 +57,7 @@ describe('isApiOrSystemPath', () => {
     expect(isApiOrSystemPath('/settings')).toBe(false);
     expect(isApiOrSystemPath('/apiv2/items')).toBe(false);
     expect(isApiOrSystemPath('/api-docs')).toBe(false);
+    expect(isApiOrSystemPath('/.well-known-other')).toBe(false);
   });
 });
 
@@ -63,9 +67,10 @@ describe('assertUiEnabled', () => {
     expect(() => assertUiEnabled(undefined, { UI_ENABLED: 'true' })).not.toThrow();
   });
 
-  it('throws UiDisabledError (404) for UI paths when UI_ENABLED=false, but allows /api/*', () => {
+  it('throws UiDisabledError (404) for UI paths when UI_ENABLED=false, but allows /api/* and /.well-known/*', () => {
     expect(() => assertUiEnabled('/api/health', { UI_ENABLED: 'false' })).not.toThrow();
     expect(() => assertUiEnabled('/api/openapi.json', { UI_ENABLED: 'false' })).not.toThrow();
+    expect(() => assertUiEnabled('/.well-known/oauth-protected-resource', { UI_ENABLED: 'false' })).not.toThrow();
 
     let caught: unknown;
     try {
@@ -98,6 +103,9 @@ describe('createUiGate', () => {
     expect(gate('/api/mcp')).toBeNull();
     expect(gate('/api/openapi.json')).toBeNull();
     expect(gate('/api/capabilities')).toBeNull();
+    expect(gate('/.well-known/oauth-protected-resource')).toBeNull();
+    expect(gate('http://h/.well-known/oauth-protected-resource')).toBeNull();
+    expect(gate('/.well-known/oauth-protected-resource/svc/api/mcp')).toBeNull();
     expect(gate(new Request('https://app.example.test/api/items?limit=10'))).toBeNull();
 
     const blocked = gate(new Request('https://app.example.test/settings?tab=general'));
@@ -114,12 +122,12 @@ describe('createUiGate', () => {
   it('supports allowPaths prefixes, predicate, and custom status/body', async () => {
     const prefixGate = createUiGate({
       env: { UI_ENABLED: 'false' },
-      allowPaths: ['/.well-known', '/healthz'],
+      allowPaths: ['/public-docs', '/healthz'],
       status: 404,
       body: { error: 'disabled', hint: 'headless' },
     });
 
-    expect(prefixGate('/.well-known/oauth-protected-resource')).toBeNull();
+    expect(prefixGate('/public-docs/guide')).toBeNull();
     expect(prefixGate('/healthz')).toBeNull();
     expect(prefixGate('/healthz-extra')).not.toBeNull();
 
