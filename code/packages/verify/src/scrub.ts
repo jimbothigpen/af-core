@@ -1,5 +1,5 @@
 /**
- * Public-repo scrub check (charter §2.5 / starter prompt §2 — ZERO EXCEPTIONS).
+ * Public-repo scrub check (charter §2.5 — ZERO EXCEPTIONS).
  *
  * Scans source/docs/config files for private LAN and Tailscale CGNAT IPs,
  * internal/mesh domains, real OS/service usernames, private filesystem paths,
