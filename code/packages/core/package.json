@@ -71,6 +71,10 @@
       "types": "./dist/otel/index.d.ts",
       "import": "./dist/otel/index.js"
     },
+    "./secrets": {
+      "types": "./dist/secrets/index.d.ts",
+      "import": "./dist/secrets/index.js"
+    },
     "./styles.css": "./dist/styles.css"
   },
   "files": [

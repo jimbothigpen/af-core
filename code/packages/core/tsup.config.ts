@@ -28,6 +28,7 @@ export default defineConfig([
       'cache/index': 'src/cache/index.ts',
       'storage/index': 'src/storage/index.ts',
       'otel/index': 'src/otel/index.ts',
+      'secrets/index': 'src/secrets/index.ts',
     },
   },
   {
