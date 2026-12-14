@@ -1,5 +1,116 @@
 # Changelog
 
+## 0.2.0 — Suite chrome, local multi-user management, ops/secrets/storage/otel primitives, and `@agent-fabric/models@0.1.0`
+
+### `@agent-fabric/core`
+
+- **UI (`@agent-fabric/core/ui`)**
+  - `SuiteShell` (locked data-only suite chrome replacing free layout slots) and
+    `useSuiteSession`.
+  - Eight token-backed content primitives: `Card`, `DataTable`, `EmptyState`,
+    `FormField`, `PageHeader`, `PageLayout`, `Section`, and `Toolbar`.
+  - `<LocalUsersPanel />` and optional `localUsers` slot on `SettingsDialogue`.
+  - Deprecated `AppShell` free layout slots (`header`, `sidebarHeader`,
+    `sidebarFooter`, `topbar`) with a runtime warning and migration guide
+    (`docs/SUITE_CHROME_MIGRATION.md`).
+- **DB & Auth (`@agent-fabric/core/db`, `@agent-fabric/core/auth`)**
+  - `local_users` PostgreSQL and SQLite Drizzle schema (`corePgTables.localUsers`
+    / `coreSqliteTables.localUsers`) and `0002_local_users` advisory migration.
+  - `createDbLocalUserStore`, `createCompositeLocalUserStore`, and
+    `resolveLocalUserStore` with `LOCAL_ADMIN_*` break-glass fallback.
+  - Web-Standard admin and self-password-change handlers and router
+    (`createLocalUsersHandlers`, `createLocalUsersRouter`,
+    `handleListLocalUsers`, `handleCreateLocalUser`, `handleUpdateLocalUser`,
+    `handleResetLocalUserPassword`, `handleSelfPasswordChange`) enforcing
+    `LOCAL_LOGIN_ENABLED`, tenant isolation, bounded JSON bodies, CSRF
+    checks, `Cache-Control: no-store`, and `passwordHash` stripping.
+  - Transparent login rehash of legacy below-default scrypt hashes
+    (`needsPasswordRehash` and `rehashOnLogin` in `authenticateLocalUser`,
+    failing open for read-only stores).
+  - Exported `DEFAULT_LIMITER_MAX_KEYS` (`10_000`) and documented
+    `RateLimiter` eviction trade-off; clarified `LEGACY_SCRYPT_PARAMS`
+    documentation in `local.ts`.
+- **Ops (`@agent-fabric/core/ops`)**
+  - `UI_ENABLED` gate: `isUiEnabled`, `assertUiEnabled`, `createUiGate`,
+    `isApiOrSystemPath`, `UiDisabledError`.
+  - Security headers: `buildSecurityHeaders`, `applySecurityHeaders`,
+    `DEFAULT_SECURITY_HEADERS`.
+  - Bounded request body/JSON readers (`readJsonWithLimit`, `readBodyWithLimit`,
+    `DEFAULT_MAX_JSON_BYTES`, `BodyTooLargeError` for `413` guards,
+    `InvalidJsonError`) and shared `jsonResponse`.
+  - Triad discovery helpers: `/api/capabilities` (`buildCapabilitiesPayload`,
+    `createCapabilitiesHandler`) and `/api/openapi.json`
+    (`createOpenApiDocument`, `createOpenApiHandler`, `zodToOpenApi`).
+- **MCP (`@agent-fabric/core/mcp`)**
+  - OAuth 2.1 Protected Resource Metadata (RFC 9728) helpers:
+    `WELL_KNOWN_PROTECTED_RESOURCE_PATH`, `buildProtectedResourceMetadata`,
+    `createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`,
+    `resolveOAuthAuthorizationServer`, `resolveResourceMetadataUrl`, plus
+    `protectedResourceMetadata` `401` challenge support on
+    `createMcpHandler` and `createLazyMcpGatewayHandler`.
+- **Secrets (`@agent-fabric/core/secrets`)**
+  - `SecretStore` abstraction (`createSecretStore`, `LocalSecretStore`,
+    `OpenBaoSecretStore`) with OpenBao KV v2 + AppRole backend
+    (`resolveOpenBaoConfig`, `validateOpenBaoConfig`, `isOpenBaoConfigured`,
+    and `bao://` ref helpers `isBaoRef` / `parseBaoRef`).
+- **Storage, OpenTelemetry & AI (`@agent-fabric/core/storage`, `@agent-fabric/core/otel`, `@agent-fabric/core/ai`)**
+  - `@agent-fabric/core/storage`: `BlobStorageProvider` (`createBlobStorage`,
+    `LocalStorageProvider`, `S3StorageProvider`, `resolveS3StorageConfig`,
+    `testS3Config`) supporting S3/MinIO and local filesystem storage.
+  - `@agent-fabric/core/otel`: fail-open OTLP HTTP JSON span exporter and
+    tracing helpers (`getTelemetryConfig`, `exportSpansFailOpen`, `newTraceId`,
+    `newSpanId`, `withTelemetrySpan`).
+  - `@agent-fabric/core/ai`: extracted `splitText`, `getTokenCount`, and
+    `computeSimilarity`.
+- **Packaging**: added MIT `LICENSE` file in `packages/core`.
+
+### `@agent-fabric/verify` (`0.2.0`)
+
+- Added opt-in `ui` check (`af-verify --checks ui` / `--only ui`,
+  `--strict-ui-tokens`) enforcing `<SuiteShell>` and `@agent-fabric/core`
+  design tokens, plus `gallery` builder and Playwright capture helpers
+  (`buildGalleryHtml`, `captureSuiteGallery`).
+- Migrated `code/template` (`af-template` `0.2.0`) to `SuiteShell` and updated
+  its `@agent-fabric/core` / `@agent-fabric/verify` dependencies to `^0.2.0`.
+- Fixed `adapters` source masker to handle JavaScript/TypeScript regex
+  literals accurately.
+- Added MIT `LICENSE` file in `packages/verify`.
+
+### `@agent-fabric/models` (`0.1.0`)
+
+- Initial release extracted from shared service model code (depends on
+  `@agent-fabric/core@^0.2.0`), packaged with MIT `LICENSE`.
+- Subpath exports: `.` (root), `./providers` (`AnthropicProvider`,
+  `GeminiProvider`, `GroqProvider`, `LemonadeProvider`, `LMStudioProvider`,
+  `OllamaProvider`, `OpenAIProvider`, `TransformersProvider`,
+  `getModelProvidersUIConfigSection`, `createProviderInstance`), `./registry`
+  (`ModelRegistry`, `createInMemoryRegistryCache`), `./specialists`
+  (`extractTextWithOcr`, `synthesizeSpeech`, `transcribeAudio`,
+  `transcribeAudioWithStt`, `sanitizeSpeechText`), and `./pii-guard`
+  (`scrubPii`), alongside `ModelSlotRunner` and `RoleCircuitBreaker`.
+
+### Upgrade notes
+
+- **0.2.0 alignment**: `@agent-fabric/core` and `@agent-fabric/verify` bump to
+  `0.2.0` (`af-template` bumped to `0.2.0`); `@agent-fabric/models@0.1.0`
+  depends on `@agent-fabric/core@^0.2.0`.
+- **Suite chrome migration**: `AppShell` free layout slots (`header`,
+  `sidebarHeader`, `sidebarFooter`, `topbar`) are deprecated and emit a runtime
+  warning. Migrate root layouts to `SuiteShell` per
+  `docs/SUITE_CHROME_MIGRATION.md` and validate with `af-verify --checks ui`.
+- **DB-backed local users**: `runAdvisoryMigrations` applies `0002_local_users`
+  automatically; wire `resolveLocalUserStore`, `createLocalUsersHandlers`, and
+  `<LocalUsersPanel />` (or `SettingsDialogue`'s `localUsers` slot) to enable
+  DB-backed multi-user management with `LOCAL_ADMIN_*` fallback.
+- **Transparent password rehash**: existing below-default scrypt hashes are
+  upgraded to `DEFAULT_SCRYPT_PARAMS` on successful `authenticateLocalUser` when
+  `store.setPassword` is implemented (failing open on read-only stores).
+- **MCP `401` challenges**: `createMcpHandler` and `createLazyMcpGatewayHandler`
+  emit RFC 9728 `WWW-Authenticate` `resource_metadata` parameters by default;
+  pass `protectedResourceMetadata: false` to keep plain `Bearer`.
+
+---
+
 ## 0.1.12 — Cache helper and safeFetch DNS pinning fix
 
 ### `@agent-fabric/core`
