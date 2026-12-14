@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Montserrat } from 'next/font/google';
-import { AppShell, ThemeProvider } from '@agent-fabric/core/ui';
+import { SuiteShell, ThemeProvider } from '@agent-fabric/core/ui';
 import { config } from '@/lib/server';
 import './globals.css';
 
@@ -28,9 +28,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={montserrat.variable} suppressHydrationWarning>
       <body className="font-sans">
         <ThemeProvider>
-          <AppShell items={NAV} activeId="home" header={config.service}>
+          <SuiteShell
+            service={{
+              slug: config.service,
+              name: config.service,
+              version: config.version,
+            }}
+            nav={NAV}
+            activeId="home"
+            user={null}
+          >
             {children}
-          </AppShell>
+          </SuiteShell>
         </ThemeProvider>
       </body>
     </html>

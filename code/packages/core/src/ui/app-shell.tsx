@@ -158,8 +158,11 @@ export interface AppShellProps {
   activeId?: string;
   collapsed?: boolean;
   onToggleSidebar?(): void;
+  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
   header?: ReactNode;
+  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
   sidebarHeader?: ReactNode;
+  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
   sidebarFooter?: ReactNode;
   /** Signed-in user label rendered as a built-in footer pill. */
   userLabel?: string;
@@ -169,10 +172,20 @@ export interface AppShellProps {
   logoutLabel?: string;
   /** Called when the built-in settings control is used. */
   onOpenSettings?(): void;
-  /** Top bar content (right of the mobile menu / title). */
+  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
   topbar?: ReactNode;
   children: ReactNode;
   className?: string;
+}
+
+let warnedDeprecatedSlots = false;
+
+function warnDeprecatedAppShellSlots(): void {
+  if (warnedDeprecatedSlots) return;
+  warnedDeprecatedSlots = true;
+  console.warn(
+    '[af-core/ui] AppShell layout slots (header, sidebarHeader, sidebarFooter, topbar) are deprecated; migrate to SuiteShell.',
+  );
 }
 
 interface FooterActionsProps {
@@ -258,6 +271,14 @@ export function AppShell({
   children,
   className,
 }: AppShellProps): ReactNode {
+  if (
+    header !== undefined ||
+    sidebarHeader !== undefined ||
+    sidebarFooter !== undefined ||
+    topbar !== undefined
+  ) {
+    warnDeprecatedAppShellSlots();
+  }
   const hasFooterActions = Boolean(userLabel || onLogout || onOpenSettings);
   const footer =
     hasFooterActions || sidebarFooter ? (

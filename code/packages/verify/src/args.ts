@@ -13,8 +13,10 @@ export interface CliOptions {
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
   only?: Set<string>;
-  /** Additional opt-in checks to enable (comma-separated), e.g. `adapters`. */
+  /** Additional opt-in checks to enable (comma-separated), e.g. `adapters,ui`. */
   checks: Set<string>;
+  /** Fail `ui` check on raw Tailwind color or arbitrary-size classes. */
+  strictUiTokens: boolean;
   /** Extra directory to scrub in addition to the service dir. */
   scrubDirs: string[];
   verbose: boolean;
@@ -25,7 +27,7 @@ export interface CliOptions {
 
 export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'http'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
-export const OPT_IN_CHECK_NAMES = ['adapters'] as const;
+export const OPT_IN_CHECK_NAMES = ['adapters', 'ui'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
@@ -43,6 +45,7 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     dir: process.cwd(),
     skip: new Set(),
     checks: new Set(),
+    strictUiTokens: false,
     scrubDirs: [],
     verbose: false,
     timeoutSeconds: 600,
@@ -81,6 +84,9 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         if (set) options.checks = set;
         break;
       }
+      case '--strict-ui-tokens':
+        options.strictUiTokens = true;
+        break;
       case '--scrub-dir':
         options.scrubDirs.push(argv[++i] ?? '');
         break;
@@ -123,7 +129,8 @@ export function usage(): string {
     '  --url <base-url>       Running service URL for the HTTP contract checks.',
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,http).',
     '  --only <names>         Only run these checks (overrides --skip).',
-    '  --checks <names>       Enable opt-in checks (adapters).',
+    '  --checks <names>       Enable opt-in checks (adapters, ui).',
+    '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes.',
     '  --scrub-dir <dir>      Extra directory to scrub (repeatable).',
     '  --timeout <seconds>    Per-check timeout (default 600).',
     '  -v, --verbose          Print command output on success.',

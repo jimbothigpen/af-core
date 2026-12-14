@@ -20,6 +20,38 @@ export type { ConfirmDialogProps } from './confirm-dialog.js';
 export { AppShell, MobileNav, Sidebar } from './app-shell.js';
 export type { AppShellProps, MobileNavProps, NavItem, SidebarProps } from './app-shell.js';
 
+export { SuiteShell, useSuiteSession } from './suite-shell.js';
+export type {
+  SuiteServiceMeta,
+  SuiteSessionState,
+  SuiteShellProps,
+  SuiteUser,
+} from './suite-shell.js';
+
+export {
+  Card,
+  DataTable,
+  EmptyState,
+  FormField,
+  PageHeader,
+  PageLayout,
+  Section,
+  Toolbar,
+} from './primitives.js';
+export type {
+  CardProps,
+  DataTableColumn,
+  DataTableProps,
+  DataTableSort,
+  DataTableSortDirection,
+  EmptyStateProps,
+  FormFieldProps,
+  PageHeaderProps,
+  PageLayoutProps,
+  SectionProps,
+  ToolbarProps,
+} from './primitives.js';
+
 export { LoginScreen } from './login-screen.js';
 export type { LoginScreenProps } from './login-screen.js';
 
@@ -67,7 +99,7 @@ export type {
   ChartDatum,
   ChartWidget,
   ConfirmWidget,
-  FormField,
+  FormField as GenerativeFormField,
   FormWidget,
   GenerativeWidget,
   GenerativeWidgetAction,

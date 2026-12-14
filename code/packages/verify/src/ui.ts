@@ -1,0 +1,395 @@
+/**
+ * Suite Chrome UI verification check for `af-verify`.
+ *
+ * Enforces locked SuiteShell usage and `@agent-fabric/core` design tokens:
+ * - FAIL if `src/app/layout.tsx` (or `app/layout.tsx`) does not render `<SuiteShell`.
+ * - FAIL if `src/app` or `src/components` imports `Sidebar` directly, passes
+ *   `AppShell` free layout slots (`sidebarHeader`, `sidebarFooter`, `topbar`, `header`),
+ *   or defines a custom `AppChrome` / `Sidebar` component.
+ * - Detect raw Tailwind color classes (`bg-white`, `bg-gray-*`, `text-slate-*`,
+ *   `bg-[#...]`) and arbitrary-size classes (`w-[...]`, `p-[...]`, `text-[...]`).
+ *   Reports them as warnings by default, or errors when `strictUiTokens` is enabled.
+ */
+
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, relative } from 'node:path';
+import type { CheckFn, CheckResult } from './exec.js';
+
+export type UiFindingSeverity = 'error' | 'warning';
+
+export interface UiFinding {
+  file: string;
+  line?: number;
+  kind: string;
+  severity: UiFindingSeverity;
+  message: string;
+}
+
+export interface UiCheckOptions {
+  /**
+   * When `true`, raw Tailwind color and arbitrary-size token findings fail the
+   * check instead of emitting warnings. Defaults to `false`.
+   */
+  strictUiTokens?: boolean;
+}
+
+const LAYOUT_CANDIDATES = [
+  'src/app/layout.tsx',
+  'app/layout.tsx',
+  'src/app/layout.jsx',
+  'app/layout.jsx',
+] as const;
+
+const UI_SOURCE_DIRS = ['src/app', 'src/components', 'app', 'components'] as const;
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
+const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', '__tests__']);
+const TEST_FILE_RE = /\.(?:test|spec)\.[jt]sx?$/i;
+
+const FORBIDDEN_APPSHELL_SLOTS = ['sidebarHeader', 'sidebarFooter', 'topbar', 'header'] as const;
+
+const RAW_TAILWIND_COLOR_RE =
+  /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:bg|text|border|ring|divide|from|via|to|fill|stroke|placeholder|decoration|outline|shadow|accent|caret)-(?:(?:white|black)(?:\/\d{1,3})?|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d{1,3})?|\[(?:#|rgb|hsl|oklch|oklab)[^\]]*\])(?![A-Za-z0-9_-])/g;
+
+const ARBITRARY_SIZE_RE =
+  /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:w|min-w|max-w|h|min-h|max-h|size|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|gap-x|gap-y|space-x|space-y|text|rounded|top|right|bottom|left|inset)-\[(?!#|rgb|hsl|oklch|oklab)[^\]]+\](?![A-Za-z0-9_-])/g;
+
+/** Replaces comments with spaces while keeping line breaks intact for accurate line numbers. */
+function stripCommentsKeepLines(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && source[i] !== '\n') {
+        out += ' ';
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) {
+        out += source[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < n) {
+        out += '  ';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < n) {
+        const c = source[i]!;
+        out += c;
+        i += 1;
+        if (c === '\\' && i < n) {
+          out += source[i]!;
+          i += 1;
+          continue;
+        }
+        if (c === quote) break;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function lineNumberAt(text: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i += 1) {
+    if (text[i] === '\n') line += 1;
+  }
+  return line;
+}
+
+function collectUiFiles(rootDir: string): string[] {
+  const seen = new Set<string>();
+  const results: string[] = [];
+
+  const walk = (dir: string): void => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      if (SKIP_DIRS.has(name)) continue;
+      const full = join(dir, name);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!st.isFile()) continue;
+      if (!SOURCE_EXTENSIONS.has(extname(name).toLowerCase())) continue;
+      if (TEST_FILE_RE.test(name)) continue;
+      const rel = relative(rootDir, full);
+      if (!seen.has(rel)) {
+        seen.add(rel);
+        results.push(rel);
+      }
+    }
+  };
+
+  for (const relDir of UI_SOURCE_DIRS) {
+    const abs = join(rootDir, relDir);
+    if (existsSync(abs)) walk(abs);
+  }
+  return results;
+}
+
+function findDirectSidebarImports(cleaned: string): number[] {
+  const lines: number[] = [];
+
+  const defaultImportRe = /(?:^|[;\n])\s*import\s+Sidebar\s*(?:,|\bfrom\b)/g;
+  for (const match of cleaned.matchAll(defaultImportRe)) {
+    lines.push(lineNumberAt(cleaned, match.index ?? 0));
+  }
+
+  const namedImportRe = /(?:^|[;\n])\s*import\s+(?!type\b)(?:\*\s+as\s+\w+\s*,)?\s*\{([^}]+)\}\s*from\s*['"][^'"]+['"]/g;
+  for (const match of cleaned.matchAll(namedImportRe)) {
+    const clause = match[1] ?? '';
+    const specifiers = clause.split(',').map((part) => part.trim()).filter(Boolean);
+    for (const spec of specifiers) {
+      if (/^type\s+/.test(spec)) continue;
+      const parts = spec.split(/\s+as\s+/);
+      const imported = parts[0]?.trim();
+      const local = parts[1]?.trim();
+      if (imported === 'Sidebar' || local === 'Sidebar') {
+        lines.push(lineNumberAt(cleaned, match.index ?? 0));
+      }
+    }
+  }
+
+  return lines;
+}
+
+/** Extracts the attribute section of each `<AppShell ...>` JSX opening tag. */
+function findAppShellSlotFindings(cleaned: string): Array<{ line: number; slot: string }> {
+  const results: Array<{ line: number; slot: string }> = [];
+  const tagStartRe = /<AppShell(?:\s|>|\/)/g;
+
+  for (const match of cleaned.matchAll(tagStartRe)) {
+    const start = match.index ?? 0;
+    let i = start + '<AppShell'.length;
+    let braceDepth = 0;
+    let quote: string | null = null;
+    while (i < cleaned.length) {
+      const ch = cleaned[i]!;
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '{') {
+        braceDepth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === '}') {
+        if (braceDepth > 0) braceDepth -= 1;
+        i += 1;
+        continue;
+      }
+      if (braceDepth === 0 && ch === '>') {
+        break;
+      }
+      i += 1;
+    }
+
+    const attrs = cleaned.slice(start + '<AppShell'.length, i);
+    for (const slot of FORBIDDEN_APPSHELL_SLOTS) {
+      const slotRe = new RegExp(`(?<![A-Za-z0-9_$])${slot}\\s*=`, 'g');
+      for (const slotMatch of attrs.matchAll(slotRe)) {
+        const offset = start + '<AppShell'.length + (slotMatch.index ?? 0);
+        results.push({ line: lineNumberAt(cleaned, offset), slot });
+      }
+    }
+  }
+
+  return results;
+}
+
+function findCustomChromeDefinitions(cleaned: string): Array<{ line: number; name: string }> {
+  const results: Array<{ line: number; name: string }> = [];
+  const fnOrClassRe =
+    /(?:^|[;\n])\s*(?:export\s+(?:default\s+)?)?(?:function\*?\s+|class\s+)(AppChrome|Sidebar)\b/g;
+  for (const match of cleaned.matchAll(fnOrClassRe)) {
+    results.push({
+      line: lineNumberAt(cleaned, match.index ?? 0),
+      name: match[1]!,
+    });
+  }
+
+  const varRe =
+    /(?:^|[;\n])\s*(?:export\s+)?(?:const|let|var)\s+(AppChrome|Sidebar)\s*(?::[^=\n]+)?=/g;
+  for (const match of cleaned.matchAll(varRe)) {
+    results.push({
+      line: lineNumberAt(cleaned, match.index ?? 0),
+      name: match[1]!,
+    });
+  }
+
+  return results;
+}
+
+/** Scans a service directory for Suite Chrome contract violations and token drift. */
+export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiFinding[] {
+  const findings: UiFinding[] = [];
+  const tokenSeverity: UiFindingSeverity = options.strictUiTokens ? 'error' : 'warning';
+
+  const layoutRel = LAYOUT_CANDIDATES.find((candidate) => existsSync(join(dir, candidate)));
+  if (!layoutRel) {
+    findings.push({
+      file: 'src/app/layout.tsx',
+      kind: 'missing-suite-shell',
+      severity: 'error',
+      message: 'missing root layout (src/app/layout.tsx or app/layout.tsx) rendering <SuiteShell>',
+    });
+  } else {
+    try {
+      const layoutSource = readFileSync(join(dir, layoutRel), 'utf8');
+      const cleanedLayout = stripCommentsKeepLines(layoutSource);
+      if (!/<SuiteShell\b/.test(cleanedLayout)) {
+        findings.push({
+          file: layoutRel,
+          kind: 'missing-suite-shell',
+          severity: 'error',
+          message: 'root layout does not render <SuiteShell>',
+        });
+      }
+    } catch {
+      findings.push({
+        file: layoutRel,
+        kind: 'missing-suite-shell',
+        severity: 'error',
+        message: 'unable to read root layout to verify <SuiteShell>',
+      });
+    }
+  }
+
+  const uiFiles = collectUiFiles(dir);
+  for (const rel of uiFiles) {
+    let raw: string;
+    try {
+      raw = readFileSync(join(dir, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    const cleaned = stripCommentsKeepLines(raw);
+
+    for (const line of findDirectSidebarImports(cleaned)) {
+      findings.push({
+        file: rel,
+        line,
+        kind: 'forbidden-sidebar-import',
+        severity: 'error',
+        message: 'do not import Sidebar directly; use SuiteShell from @agent-fabric/core/ui',
+      });
+    }
+
+    for (const { line, slot } of findAppShellSlotFindings(cleaned)) {
+      findings.push({
+        file: rel,
+        line,
+        kind: 'forbidden-appshell-slot',
+        severity: 'error',
+        message: `AppShell slot "${slot}" is deprecated; migrate to SuiteShell data props`,
+      });
+    }
+
+    for (const { line, name } of findCustomChromeDefinitions(cleaned)) {
+      findings.push({
+        file: rel,
+        line,
+        kind: 'custom-chrome-component',
+        severity: 'error',
+        message: `custom chrome component "${name}" is forbidden; use SuiteShell from @agent-fabric/core/ui`,
+      });
+    }
+
+    const lines = cleaned.split(/\r?\n/);
+    lines.forEach((lineText, idx) => {
+      const lineNo = idx + 1;
+      for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
+        findings.push({
+          file: rel,
+          line: lineNo,
+          kind: 'raw-tailwind-color',
+          severity: tokenSeverity,
+          message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
+        });
+      }
+      for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
+        findings.push({
+          file: rel,
+          line: lineNo,
+          kind: 'arbitrary-size-class',
+          severity: tokenSeverity,
+          message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
+        });
+      }
+    });
+  }
+
+  return findings;
+}
+
+/** `af-verify --checks ui` check. */
+export function uiCheck(dir: string, options: UiCheckOptions = {}): CheckFn {
+  return () => {
+    const started = Date.now();
+    const findings = findUiViolations(dir, options);
+    const errors = findings.filter((f) => f.severity === 'error');
+    const warnings = findings.filter((f) => f.severity === 'warning');
+
+    const output = findings
+      .map((f) => {
+        const loc = f.line !== undefined ? `${f.file}:${f.line}` : f.file;
+        return `${loc}: [${f.severity}] ${f.kind}: ${f.message}`;
+      })
+      .join('\n');
+
+    let detail: string | undefined;
+    if (errors.length > 0) {
+      detail = `${errors.length} UI error(s)` + (warnings.length > 0 ? `, ${warnings.length} warning(s)` : '');
+    } else if (warnings.length > 0) {
+      detail = `${warnings.length} token warning(s)`;
+    }
+
+    const result: CheckResult = {
+      name: 'ui',
+      ok: errors.length === 0,
+      detail,
+      output,
+      durationMs: Date.now() - started,
+    };
+    return result;
+  };
+}

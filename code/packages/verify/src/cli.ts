@@ -17,6 +17,7 @@ import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } 
 import { httpCheck } from './http.js';
 import { scrubCheck } from './scrub.js';
 import { adapterCheck } from './adapters.js';
+import { uiCheck } from './ui.js';
 
 interface NamedCheck {
   name: string;
@@ -60,6 +61,10 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
     checks.push({ name: 'adapters', check: adapterCheck(dir) });
   }
+  // Opt-in: `ui` is enabled with `--checks ui` (and `--only ui`).
+  if (options.checks.has('ui') || options.only?.has('ui')) {
+    checks.push({ name: 'ui', check: uiCheck(dir, { strictUiTokens: options.strictUiTokens }) });
+  }
 
   if (options.url) {
     checks.push({
@@ -80,9 +85,9 @@ function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<st
 function printResult(result: CheckResult, verbose: boolean): void {
   const icon = result.ok ? '\u2713' : '\u2717';
   const seconds = (result.durationMs / 1000).toFixed(1);
-  const suffix = result.ok ? '' : ` — ${result.detail ?? 'failed'}`;
+  const suffix = result.detail ? ` — ${result.detail}` : result.ok ? '' : ' — failed';
   process.stdout.write(`${icon} ${result.name} (${seconds}s)${suffix}\n`);
-  if (!result.ok || verbose) {
+  if (!result.ok || verbose || (result.detail && result.output)) {
     if (result.output) {
       const indented = result.output.split('\n').map((line) => `    ${line}`).join('\n');
       process.stdout.write(`${indented}\n`);
