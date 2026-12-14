@@ -49,9 +49,9 @@ export interface AdapterFinding {
   reason: string;
 }
 
-/** Masked form of a source file: comments and string bodies removed. */
+/** Masked form of a source file: comments, strings, and regex literals neutralized. */
 interface MaskedSource {
-  /** Source with comments dropped and every string literal replaced by `\u0001<index>\u0002`. */
+  /** Source with comments dropped, regexes masked, and string literals replaced by `\u0001<index>\u0002`. */
   text: string;
   /** String literal values by index. */
   strings: string[];
@@ -61,11 +61,91 @@ const STRING_TOKEN = /\u0001(\d+)\u0002/;
 
 export { STRING_TOKEN };
 
+const REGEX_PREFIX_TOKENS = new Set([
+  '(',
+  '[',
+  '{',
+  ',',
+  ';',
+  ':',
+  '?',
+  '=',
+  '!',
+  '&',
+  '|',
+  '^',
+  '~',
+  '+',
+  '-',
+  '*',
+  '/',
+  '%',
+  '<',
+  '>',
+]);
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'delete',
+  'void',
+  'typeof',
+  'in',
+  'instanceof',
+  'new',
+  'else',
+  'yield',
+  'await',
+  'of',
+  'do',
+  'default',
+]);
+
+function consumeRegexLiteral(source: string, start: number): number {
+  const n = source.length;
+  let i = start + 1;
+  let inClass = false;
+  let closed = false;
+  while (i < n) {
+    const c = source[i]!;
+    if (c === '\n' || c === '\r') break;
+    if (c === '\\') {
+      if (i + 1 < n && (source[i + 1] === '\n' || source[i + 1] === '\r')) break;
+      i = Math.min(i + 2, n);
+      continue;
+    }
+    if (inClass) {
+      if (c === ']') inClass = false;
+      i += 1;
+      continue;
+    }
+    if (c === '[') {
+      inClass = true;
+      i += 1;
+      continue;
+    }
+    if (c === '/') {
+      i += 1;
+      closed = true;
+      break;
+    }
+    i += 1;
+  }
+  if (closed) {
+    while (i < n && /[a-zA-Z]/.test(source[i]!)) i += 1;
+  }
+  return i;
+}
+
 function maskSource(source: string): MaskedSource {
   const strings: string[] = [];
   let out = '';
   let i = 0;
   const n = source.length;
+  let canStartRegex = true;
+  let afterDot = false;
+
   while (i < n) {
     const ch = source[i]!;
     const next = source[i + 1];
@@ -78,6 +158,13 @@ function maskSource(source: string): MaskedSource {
       i += 2;
       while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
       i += 2;
+      continue;
+    }
+    if (ch === '/' && canStartRegex) {
+      i = consumeRegexLiteral(source, i);
+      out += '/.../';
+      canStartRegex = false;
+      afterDot = false;
       continue;
     }
     if (ch === '"' || ch === "'" || ch === '`') {
@@ -100,10 +187,45 @@ function maskSource(source: string): MaskedSource {
       }
       out += `\u0001${strings.length}\u0002`;
       strings.push(value);
+      canStartRegex = false;
+      afterDot = false;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      out += ch + next;
+      i += 2;
+      canStartRegex = false;
+      afterDot = false;
+      continue;
+    }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < n && /[a-zA-Z0-9_$]/.test(source[i]!)) i += 1;
+      const ident = source.slice(start, i);
+      out += ident;
+      canStartRegex = !afterDot && REGEX_PREFIX_KEYWORDS.has(ident);
+      afterDot = false;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < n && /[0-9a-zA-Z_]/.test(source[i]!)) i += 1;
+      out += source.slice(start, i);
+      canStartRegex = false;
+      afterDot = false;
       continue;
     }
     out += ch;
     i += 1;
+    canStartRegex = REGEX_PREFIX_TOKENS.has(ch);
+    afterDot = ch === '.';
   }
   return { text: out, strings };
 }

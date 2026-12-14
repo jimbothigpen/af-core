@@ -69,6 +69,58 @@ describe('H3 import detection', () => {
     expect(importsCore(`import { a } from '@agent-fabric/coreutils';`)).toBe(false);
     expect(importsCore(`import { a } from '@agent-fabric/corex/db';`)).toBe(false);
   });
+
+  it('masks regex literals containing comment/string characters before a real import', () => {
+    const sameLineRegexes = [
+      String.raw`const r1 = /[//]/;`,
+      String.raw`const r2 = /[/*]/;`,
+      String.raw`const r3 = /a\/*b/;`,
+      String.raw`const r4 = /'/;`,
+      String.raw`const r5 = /"/;`,
+      'const r6 = /`/;',
+      String.raw`const r7 = /a\/b/;`,
+      String.raw`const r8 = /[/]a[\/\]/]b/gi;`,
+      String.raw`function f() { return /[//][/*]'"` + '`' + String.raw`\/[/]/m; }`,
+    ];
+    for (const prefix of sameLineRegexes) {
+      expect(importsCore(`${prefix} import { a } from '${ADAPTER_PACKAGE}';`)).toBe(true);
+      expect(importsCore(`${prefix}\nimport { a } from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    }
+  });
+
+  it('masks regex literals after a real import and ignores core mentions inside regex literals', () => {
+    const afterImport = [
+      `import { a } from '${ADAPTER_PACKAGE}';`,
+      String.raw`const r1 = /[//][/*]'"/;`,
+      'const r2 = /`[/]`/g;',
+      String.raw`const r3 = /a\/b[\/]/i;`,
+    ].join('\n');
+    expect(importsCore(afterImport)).toBe(true);
+
+    const escapedPkg = ADAPTER_PACKAGE.replace('/', String.raw`\/`);
+    const fakeInRegex =
+      `const r = /import { a } from '${escapedPkg}'; ` +
+      String.raw`[//] [/*] \/ ' " ` +
+      '`' +
+      String.raw` [/]/gi;`;
+    expect(importsCore(fakeInRegex)).toBe(false);
+    expect(__private.maskSource(fakeInRegex).strings).toEqual([]);
+  });
+
+  it('treats division after expressions as division and still strips trailing comments', () => {
+    const divCases = [
+      `const x = a / b // import { a } from '${ADAPTER_PACKAGE}';`,
+      `const x = (a + b) / c // import { a } from '${ADAPTER_PACKAGE}';`,
+      `const x = arr[0] / 2 // import { a } from '${ADAPTER_PACKAGE}';`,
+      `const x = fn() / 2 // import { a } from '${ADAPTER_PACKAGE}';`,
+      `const x = i++ / 2 // import { a } from '${ADAPTER_PACKAGE}';`,
+      `const x = obj.return / 2 // import { a } from '${ADAPTER_PACKAGE}';`,
+    ];
+    for (const source of divCases) {
+      expect(importsCore(source)).toBe(false);
+      expect(__private.maskSource(source).text).not.toContain('import');
+    }
+  });
 });
 
 describe('findAdapterViolations', () => {
