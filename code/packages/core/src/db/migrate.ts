@@ -155,6 +155,41 @@ export const coreMigrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS audit_logs_created_at_idx ON audit_logs (created_at)`,
     ],
   },
+  {
+    id: '0002_local_users',
+    pg: [
+      `CREATE TABLE IF NOT EXISTS local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        email text,
+        display_name text,
+        password_hash text NOT NULL,
+        role text NOT NULL DEFAULT 'user',
+        is_active boolean NOT NULL DEFAULT true,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
+      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
+    ],
+    sqlite: [
+      `CREATE TABLE IF NOT EXISTS local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        email text,
+        display_name text,
+        password_hash text NOT NULL,
+        role text NOT NULL DEFAULT 'user',
+        is_active integer NOT NULL DEFAULT 1,
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
+      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
+    ],
+  },
 ];
 
 export interface MigrationResult {

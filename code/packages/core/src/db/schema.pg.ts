@@ -79,9 +79,30 @@ export const auditLogs = pgTable(
   (table) => [index('audit_logs_created_at_idx').on(table.createdAt)],
 );
 
+export const localUsers = pgTable(
+  'local_users',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    username: text('username').notNull(),
+    email: text('email'),
+    displayName: text('display_name'),
+    passwordHash: text('password_hash').notNull(),
+    role: text('role').notNull().default('user'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('local_users_tenant_username_key').on(table.tenantId, table.username),
+    index('local_users_tenant_idx').on(table.tenantId),
+  ],
+);
+
 export const corePgTables = {
   appConfig,
   users,
+  localUsers,
   userSessions,
   apiKeys,
   auditLogs,

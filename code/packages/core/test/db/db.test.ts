@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
+import { corePgTables, coreSqliteTables } from '../../src/db/index.js';
 import { coreMigrations, runAdvisoryMigrations } from '../../src/db/migrate.js';
 
 let dir: string;
@@ -94,9 +95,25 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       .prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all()
       .map((row) => row.name);
-    for (const table of ['app_config', 'users', 'user_sessions', 'api_keys', 'audit_logs', 'ran_migrations']) {
+    for (const table of ['app_config', 'users', 'local_users', 'user_sessions', 'api_keys', 'audit_logs', 'ran_migrations']) {
       expect(tables).toContain(table);
     }
+    expect(corePgTables.localUsers).toBeDefined();
+    expect(coreSqliteTables.localUsers).toBeDefined();
+  });
+
+  it('enforces (tenant_id, username) uniqueness on local_users across tenants', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    await runAdvisoryMigrations(client);
+
+    const insert = client.sqlite.prepare(
+      'INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const now = Date.now();
+    insert.run('u1', 'tenant-a', 'alice', 'hash-a', 'user', 1, now, now);
+    insert.run('u2', 'tenant-b', 'alice', 'hash-b', 'admin', 1, now, now);
+
+    expect(() => insert.run('u3', 'tenant-a', 'alice', 'hash-c', 'user', 1, now, now)).toThrow(/UNIQUE/);
   });
 
   it('is idempotent across repeated boots', async () => {

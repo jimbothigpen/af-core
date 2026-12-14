@@ -81,9 +81,30 @@ export const auditLogs = sqliteTable(
   (table) => [index('audit_logs_created_at_idx').on(table.createdAt)],
 );
 
+export const localUsers = sqliteTable(
+  'local_users',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    username: text('username').notNull(),
+    email: text('email'),
+    displayName: text('display_name'),
+    passwordHash: text('password_hash').notNull(),
+    role: text('role').notNull().default('user'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [
+    uniqueIndex('local_users_tenant_username_key').on(table.tenantId, table.username),
+    index('local_users_tenant_idx').on(table.tenantId),
+  ],
+);
+
 export const coreSqliteTables = {
   appConfig,
   users,
+  localUsers,
   userSessions,
   apiKeys,
   auditLogs,

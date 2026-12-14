@@ -41,32 +41,63 @@ export type {
 export {
   DEFAULT_SCRYPT_PARAMS,
   LEGACY_SCRYPT_PARAMS,
+  LocalUserConflictError,
+  LocalUserNotFoundError,
+  LocalUserReadOnlyError,
   PASSWORD_HASH_PREFIX,
   authenticateLocalUser,
   bootstrapFirstRunAdmin,
+  createCompositeLocalUserStore,
   createEnvLocalAdminStore,
   getEnvLocalAdmin,
   hasEnvLocalAdmin,
   hasLocalUserSource,
+  hasLocalUserSourceAsync,
   hashPassword,
   isLocalAdminEnabled,
   needsFirstRunBootstrap,
   needsPasswordRehash,
   parsePasswordHash,
   scryptMaxmem,
+  toPublicLocalUser,
   verifyPassword,
 } from './local.js';
 export type {
   AuthenticateLocalOptions,
+  CompositeLocalUserStoreOptions,
   FirstRunBootstrapOptions,
   FirstRunStore,
+  HasLocalUserSourceOptions,
   LocalAdminCredentials,
   LocalUserCreateInput,
   LocalUserRecord,
   LocalUserRole,
   LocalUserStore,
+  LocalUserUpdateInput,
+  PublicLocalUser,
   ScryptParams,
 } from './local.js';
+
+export { createDbLocalUserStore, resolveLocalUserStore } from './localDb.js';
+export type { DbLocalUserStoreOptions, ResolveLocalUserStoreOptions } from './localDb.js';
+
+export {
+  DEFAULT_MAX_PASSWORD_LENGTH,
+  DEFAULT_MIN_PASSWORD_LENGTH,
+  MAX_USERNAME_LENGTH,
+  createLocalUsersHandlers,
+  createLocalUsersRouter,
+  handleCreateLocalUser,
+  handleListLocalUsers,
+  handleResetLocalUserPassword,
+  handleSelfPasswordChange,
+  handleUpdateLocalUser,
+} from './localUsersRoutes.js';
+export type {
+  LocalUsersHandlers,
+  LocalUsersRouteOptions,
+  LocalUsersRouterOptions,
+} from './localUsersRoutes.js';
 
 export {
   DEFAULT_LOCAL_LOGIN_RPM,

@@ -84,6 +84,11 @@ export interface SettingsDialogueProps {
    * {@link ConfigAssistantPanel} wired to their `ConfigManager` + agent runner.
    */
   configAssistant?: ReactNode;
+  /**
+   * Optional content for the `localUsers` tab (e.g. `<LocalUsersPanel />`).
+   * Omit or pass `undefined`/`null`/`false` in OIDC-only deployments.
+   */
+  localUsers?: ReactNode;
 }
 
 export function SettingsDialogue({
@@ -94,12 +99,19 @@ export function SettingsDialogue({
   title = 'Settings',
   className,
   configAssistant,
+  localUsers,
 }: SettingsDialogueProps): ReactNode {
   const baseTabs = tabs ?? defaultSettingsTabs();
-  const allTabs =
+  const withAssistant =
     configAssistant === undefined
       ? baseTabs
       : baseTabs.map((tab) => (tab.id === 'configAssistant' ? { ...tab, content: configAssistant } : tab));
+  const hasLocalUsers = localUsers !== undefined && localUsers !== null && localUsers !== false;
+  const allTabs = !hasLocalUsers
+    ? withAssistant
+    : withAssistant.some((tab) => tab.id === 'localUsers')
+      ? withAssistant.map((tab) => (tab.id === 'localUsers' ? { ...tab, content: localUsers } : tab))
+      : [...withAssistant, { id: 'localUsers', label: 'Local Users', content: localUsers }];
   const [activeId, setActiveId] = useState<string>(defaultTabId ?? allTabs[0]?.id ?? '');
   const active = allTabs.find((tab) => tab.id === activeId) ?? allTabs[0];
 

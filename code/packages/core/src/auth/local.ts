@@ -9,6 +9,8 @@
 
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
+import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+import { isLocalLoginEnabled } from './login.js';
 
 /** scrypt cost parameters. `N` must be a power of two. */
 export interface ScryptParams {
@@ -234,6 +236,29 @@ export interface LocalUserRecord {
   tenantId?: string | null;
   email?: string | null;
   displayName?: string | null;
+  createdAt?: Date;
+  updatedAt?: Date;
+  /** True when backed by read-only environment variables (`LOCAL_ADMIN_*`). */
+  readOnly?: boolean;
+}
+
+/** Public projection of {@link LocalUserRecord} with `passwordHash` omitted. */
+export type PublicLocalUser = Omit<LocalUserRecord, 'passwordHash'>;
+
+/** Strips `passwordHash` from a {@link LocalUserRecord}. */
+export function toPublicLocalUser(user: LocalUserRecord): PublicLocalUser {
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    isActive: user.isActive,
+    tenantId: normalizeTenantId(user.tenantId),
+    email: user.email ?? null,
+    displayName: user.displayName ?? null,
+    ...(user.createdAt !== undefined ? { createdAt: user.createdAt } : {}),
+    ...(user.updatedAt !== undefined ? { updatedAt: user.updatedAt } : {}),
+    ...(user.readOnly ? { readOnly: true } : {}),
+  };
 }
 
 export interface LocalUserCreateInput {
@@ -246,21 +271,66 @@ export interface LocalUserCreateInput {
   isActive?: boolean;
 }
 
+export interface LocalUserUpdateInput {
+  role?: LocalUserRole;
+  email?: string | null;
+  displayName?: string | null;
+  isActive?: boolean;
+}
+
+/** Thrown when creating a local user violates the `(tenant_id, username)` uniqueness constraint. */
+export class LocalUserConflictError extends Error {
+  readonly status = 409 as const;
+  readonly code = 'conflict' as const;
+
+  constructor(message = 'Username already exists') {
+    super(message);
+    this.name = 'LocalUserConflictError';
+  }
+}
+
+/** Thrown when a referenced local user does not exist. */
+export class LocalUserNotFoundError extends Error {
+  readonly status = 404 as const;
+  readonly code = 'not_found' as const;
+
+  constructor(message = 'Local user not found') {
+    super(message);
+    this.name = 'LocalUserNotFoundError';
+  }
+}
+
+/** Thrown when attempting to mutate a read-only environment break-glass account. */
+export class LocalUserReadOnlyError extends Error {
+  readonly status = 403 as const;
+  readonly code = 'read_only_user' as const;
+
+  constructor(message = 'The env break-glass local admin is read-only; change LOCAL_ADMIN_* instead') {
+    super(message);
+    this.name = 'LocalUserReadOnlyError';
+  }
+}
+
 /**
  * Persistence contract for local users.
  *
- * Core carries the interface and the credential checks; the service owns its
- * `local_users`/`users` table (domain schema) and implements this store. This
- * keeps every service standalone: the env-admin break-glass implementation
- * below works with no database at all.
+ * Core carries the interface, the DB-backed Drizzle adapter, and the credential
+ * checks; services can also supply their own adapter. The env-admin break-glass
+ * implementation below works with no database at all.
  */
 export interface LocalUserStore {
-  findByUsername(username: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
-  findById?(id: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
-  listUsers?(): Promise<LocalUserRecord[]> | LocalUserRecord[];
+  findByUsername(username: string, tenantId?: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
+  findById?(id: string, tenantId?: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
+  listUsers?(tenantId?: string): Promise<LocalUserRecord[]> | LocalUserRecord[];
+  countUsers?(tenantId?: string): Promise<number> | number;
   createUser(input: LocalUserCreateInput): Promise<LocalUserRecord> | LocalUserRecord;
-  setPassword?(id: string, passwordHash: string): Promise<void> | void;
-  setActive?(id: string, isActive: boolean): Promise<void> | void;
+  updateUser?(
+    id: string,
+    patch: LocalUserUpdateInput,
+    tenantId?: string,
+  ): Promise<LocalUserRecord | null> | LocalUserRecord | null;
+  setPassword?(id: string, passwordHash: string, tenantId?: string): Promise<void> | void;
+  setActive?(id: string, isActive: boolean, tenantId?: string): Promise<void> | void;
 }
 
 export interface AuthenticateLocalOptions {
@@ -375,20 +445,129 @@ export function createEnvLocalAdminStore(
     passwordHash: admin.passwordHash,
     role: 'admin',
     isActive: true,
-    tenantId: 'default',
+    tenantId: DEFAULT_TENANT_ID,
+    readOnly: true,
   };
 
   const readOnly = (): never => {
-    throw new Error('The env break-glass local admin is read-only; change LOCAL_ADMIN_* instead');
+    throw new LocalUserReadOnlyError('The env break-glass local admin is read-only; change LOCAL_ADMIN_* instead');
+  };
+
+  const inDefaultTenant = (tenantId?: string): boolean =>
+    tenantId === undefined || normalizeTenantId(tenantId) === DEFAULT_TENANT_ID;
+
+  return {
+    findByUsername: (username, tenantId) =>
+      inDefaultTenant(tenantId) && timingSafeEqualString(username, admin.username) ? record : null,
+    findById: (id, tenantId) => (inDefaultTenant(tenantId) && id === record.id ? record : null),
+    listUsers: (tenantId) => (inDefaultTenant(tenantId) ? [record] : []),
+    countUsers: (tenantId) => (inDefaultTenant(tenantId) ? 1 : 0),
+    createUser: readOnly,
+    updateUser: readOnly,
+    setPassword: readOnly,
+    setActive: readOnly,
+  };
+}
+
+export interface CompositeLocalUserStoreOptions {
+  dbStore: LocalUserStore;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Composite `LocalUserStore` combining a mutable DB store with the optional
+ * read-only `LOCAL_ADMIN_*` break-glass account.
+ *
+ * - Reads check `dbStore` first and fall back to `createEnvLocalAdminStore(env)`
+ *   when `LOCAL_LOGIN_ENABLED` and `LOCAL_ADMIN_ENABLED` allow it.
+ * - Mutations target `dbStore` only and reject virtual `env:` accounts with
+ *   {@link LocalUserReadOnlyError}.
+ */
+export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOptions): LocalUserStore {
+  const { dbStore } = options;
+  const env = options.env ?? process.env;
+
+  const activeEnvStore = (): LocalUserStore | null =>
+    isLocalLoginEnabled(env) ? createEnvLocalAdminStore(env) : null;
+
+  const assertMutableId = async (id: string, tenantId?: string): Promise<void> => {
+    const envStore = createEnvLocalAdminStore(env);
+    if (envStore?.findById?.(id, tenantId) != null) {
+      throw new LocalUserReadOnlyError();
+    }
+    if (id.startsWith('env:') && !(await dbStore.findById?.(id, tenantId))) {
+      throw new LocalUserReadOnlyError();
+    }
   };
 
   return {
-    findByUsername: (username) => (timingSafeEqualString(username, admin.username) ? record : null),
-    findById: (id) => (id === record.id ? record : null),
-    listUsers: () => [record],
-    createUser: readOnly,
-    setPassword: readOnly,
-    setActive: readOnly,
+    async findByUsername(username, tenantId) {
+      if (!isLocalLoginEnabled(env)) return null;
+      const dbUser = await dbStore.findByUsername(username, tenantId);
+      if (dbUser) return dbUser;
+      const envStore = activeEnvStore();
+      return envStore ? await envStore.findByUsername(username, tenantId) : null;
+    },
+
+    async findById(id, tenantId) {
+      const dbUser = (await dbStore.findById?.(id, tenantId)) ?? null;
+      if (dbUser) return dbUser;
+      const envStore = activeEnvStore();
+      return envStore ? ((await envStore.findById?.(id, tenantId)) ?? null) : null;
+    },
+
+    async listUsers(tenantId) {
+      const dbUsers = (await dbStore.listUsers?.(tenantId)) ?? [];
+      const envStore = activeEnvStore();
+      if (!envStore) return dbUsers;
+      const envUsers = (await envStore.listUsers?.(tenantId)) ?? [];
+      const dbUsernames = new Set(dbUsers.map((user) => user.username));
+      return [...dbUsers, ...envUsers.filter((user) => !dbUsernames.has(user.username))];
+    },
+
+    async countUsers(tenantId) {
+      const dbCount = dbStore.countUsers
+        ? await dbStore.countUsers(tenantId)
+        : ((await dbStore.listUsers?.(tenantId))?.length ?? 0);
+      const envStore = activeEnvStore();
+      if (!envStore) return dbCount;
+      const envUsers = (await envStore.listUsers?.(tenantId)) ?? [];
+      let extra = 0;
+      for (const envUser of envUsers) {
+        if (!(await dbStore.findByUsername(envUser.username, tenantId))) {
+          extra += 1;
+        }
+      }
+      return dbCount + extra;
+    },
+
+    createUser(input) {
+      return dbStore.createUser(input);
+    },
+
+    async updateUser(id, patch, tenantId) {
+      await assertMutableId(id, tenantId);
+      if (!dbStore.updateUser) {
+        throw new Error('Backing store does not support updateUser');
+      }
+      return dbStore.updateUser(id, patch, tenantId);
+    },
+
+    async setPassword(id, passwordHash, tenantId) {
+      await assertMutableId(id, tenantId);
+      if (!dbStore.setPassword) {
+        throw new Error('Backing store does not support setPassword');
+      }
+      await dbStore.setPassword(id, passwordHash, tenantId);
+    },
+
+    async setActive(id, isActive, tenantId) {
+      await assertMutableId(id, tenantId);
+      if (!dbStore.setActive) {
+        throw new Error('Backing store does not support setActive');
+      }
+      await dbStore.setActive(id, isActive, tenantId);
+    },
   };
 }
 
@@ -398,9 +577,30 @@ export function createEnvLocalAdminStore(
  * The env break-glass admin counts only when `LOCAL_ADMIN_ENABLED` is on (the
  * default) and the credential vars are set. When `LOCAL_LOGIN_ENABLED=false`,
  * no local source is reported, since the local-login route is off entirely.
- * Services with their own `local_users` table should OR in their store check.
+ * Services with their own `local_users` table should use
+ * {@link hasLocalUserSourceAsync} or OR in their store check.
  */
 export function hasLocalUserSource(env: NodeJS.ProcessEnv = process.env): boolean {
   if (!getEnvBool('LOCAL_LOGIN_ENABLED', true, env)) return false;
   return createEnvLocalAdminStore(env) !== null;
+}
+
+export interface HasLocalUserSourceOptions {
+  store?: LocalUserStore | null;
+  env?: NodeJS.ProcessEnv;
+  tenantId?: string;
+}
+
+/** Async local-source check supporting both env break-glass and DB-backed stores. */
+export async function hasLocalUserSourceAsync(options: HasLocalUserSourceOptions = {}): Promise<boolean> {
+  const env = options.env ?? process.env;
+  if (!getEnvBool('LOCAL_LOGIN_ENABLED', true, env)) return false;
+  if (createEnvLocalAdminStore(env) !== null) return true;
+  if (options.store?.countUsers) {
+    return (await options.store.countUsers(options.tenantId)) > 0;
+  }
+  if (options.store?.listUsers) {
+    return (await options.store.listUsers(options.tenantId)).length > 0;
+  }
+  return false;
 }

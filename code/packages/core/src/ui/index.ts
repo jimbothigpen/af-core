@@ -55,6 +55,17 @@ export type {
 export { LoginScreen } from './login-screen.js';
 export type { LoginScreenProps } from './login-screen.js';
 
+export { LocalUsersPanel } from './local-users-panel.js';
+export type {
+  ChangeOwnPasswordPayload,
+  CreateLocalUserPayload,
+  LocalUserListItem,
+  LocalUserUiRole,
+  LocalUsersPanelProps,
+  ResetLocalUserPasswordPayload,
+  UpdateLocalUserPayload,
+} from './local-users-panel.js';
+
 export { BUILT_IN_SETTINGS_TAB_IDS, SettingsDialogue, defaultSettingsTabs } from './settings-dialogue.js';
 export type { SettingsDialogueProps, SettingsTab } from './settings-dialogue.js';
 

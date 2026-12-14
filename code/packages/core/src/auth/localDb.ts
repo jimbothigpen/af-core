@@ -1,0 +1,260 @@
+/**
+ * Drizzle-backed `LocalUserStore` and composite resolver for `@agent-fabric/core/auth`.
+ *
+ * Supports both PostgreSQL (`pgSchema.localUsers`) and SQLite
+ * (`sqliteSchema.localUsers`) via a single shared implementation.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { and, asc, count, eq } from 'drizzle-orm';
+import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { DbClient } from '../db/client.js';
+import * as pgSchema from '../db/schema.pg.js';
+import * as sqliteSchema from '../db/schema.sqlite.js';
+import { normalizeTenantId } from './actor.js';
+import {
+  LocalUserConflictError,
+  createCompositeLocalUserStore,
+  createEnvLocalAdminStore,
+  type LocalUserCreateInput,
+  type LocalUserRecord,
+  type LocalUserRole,
+  type LocalUserStore,
+  type LocalUserUpdateInput,
+} from './local.js';
+
+export interface DbLocalUserStoreOptions {
+  /** Default tenant id when callers omit `tenantId`; defaults to `'default'`. */
+  tenantId?: string;
+  /** Generator for new user ids; defaults to `crypto.randomUUID()`. */
+  idFactory?: () => string;
+}
+
+interface LocalUserRow {
+  id: string;
+  tenantId: string;
+  username: string;
+  email: string | null;
+  displayName: string | null;
+  passwordHash: string;
+  role: string;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+function normalizeRole(role: string | undefined): LocalUserRole {
+  return role === 'admin' ? 'admin' : 'user';
+}
+
+function toRecord(row: LocalUserRow): LocalUserRecord {
+  return {
+    id: row.id,
+    username: row.username,
+    passwordHash: row.passwordHash,
+    role: normalizeRole(row.role),
+    isActive: Boolean(row.isActive),
+    tenantId: normalizeTenantId(row.tenantId),
+    email: row.email ?? null,
+    displayName: row.displayName ?? null,
+    createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+    updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt),
+  };
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current && typeof current === 'object'; depth += 1) {
+    const err = current as { code?: unknown; message?: unknown; cause?: unknown };
+    if (err.code === '23505') return true;
+    if (typeof err.code === 'string' && err.code.startsWith('SQLITE_CONSTRAINT')) return true;
+    if (typeof err.message === 'string' && /unique constraint|duplicate key/i.test(err.message)) return true;
+    current = err.cause;
+  }
+  return false;
+}
+
+/**
+ * Unifies `pg` and `sqlite` Drizzle handles behind one query surface so the
+ * store never duplicates query logic across backends.
+ */
+function resolveQueryTarget(client: DbClient): {
+  db: NodePgDatabase<typeof pgSchema>;
+  table: typeof pgSchema.localUsers;
+} {
+  if (client.backend === 'postgres') {
+    return { db: client.db, table: pgSchema.localUsers };
+  }
+  // BetterSQLite3Database and NodePgDatabase share identical Drizzle query-builder
+  // methods and column shapes for `local_users`, and SQLite builders are thenable.
+  return {
+    db: client.db as unknown as NodePgDatabase<typeof pgSchema>,
+    table: sqliteSchema.localUsers as unknown as typeof pgSchema.localUsers,
+  };
+}
+
+/**
+ * Creates a Drizzle-backed `LocalUserStore` supporting both PostgreSQL and
+ * SQLite {@link DbClient} instances.
+ */
+export function createDbLocalUserStore(
+  client: DbClient,
+  options: DbLocalUserStoreOptions = {},
+): LocalUserStore {
+  const defaultTenantId = normalizeTenantId(options.tenantId);
+  const idFactory = options.idFactory ?? (() => randomUUID());
+  const { db, table } = resolveQueryTarget(client);
+
+  const scopeTenant = (tenantId?: string | null): string =>
+    tenantId !== undefined && tenantId !== null ? normalizeTenantId(tenantId) : defaultTenantId;
+
+  return {
+    async findByUsername(username, tenantId) {
+      const normalized = username.trim();
+      if (!normalized) return null;
+      const tenant = scopeTenant(tenantId);
+      const rows = await db
+        .select()
+        .from(table)
+        .where(and(eq(table.tenantId, tenant), eq(table.username, normalized)))
+        .limit(1);
+      return rows[0] ? toRecord(rows[0]) : null;
+    },
+
+    async findById(id, tenantId) {
+      if (!id) return null;
+      const tenant = scopeTenant(tenantId);
+      const rows = await db
+        .select()
+        .from(table)
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+        .limit(1);
+      return rows[0] ? toRecord(rows[0]) : null;
+    },
+
+    async listUsers(tenantId) {
+      const tenant = scopeTenant(tenantId);
+      const rows = await db
+        .select()
+        .from(table)
+        .where(eq(table.tenantId, tenant))
+        .orderBy(asc(table.username));
+      return rows.map(toRecord);
+    },
+
+    async countUsers(tenantId) {
+      const tenant = scopeTenant(tenantId);
+      const rows = await db
+        .select({ total: count() })
+        .from(table)
+        .where(eq(table.tenantId, tenant));
+      return Number(rows[0]?.total ?? 0);
+    },
+
+    async createUser(input: LocalUserCreateInput) {
+      const username = input.username.trim();
+      if (!username) {
+        throw new Error('Username must not be empty');
+      }
+      if (!input.passwordHash) {
+        throw new Error('Password hash must not be empty');
+      }
+      const tenant = scopeTenant(input.tenantId);
+      const now = new Date();
+      const values = {
+        id: idFactory(),
+        tenantId: tenant,
+        username,
+        email: input.email ?? null,
+        displayName: input.displayName ?? null,
+        passwordHash: input.passwordHash,
+        role: normalizeRole(input.role),
+        isActive: input.isActive ?? true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      try {
+        const rows = await db.insert(table).values(values).returning();
+        return toRecord(rows[0] ?? values);
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new LocalUserConflictError(`Local user "${username}" already exists`);
+        }
+        throw error;
+      }
+    },
+
+    async updateUser(id: string, patch: LocalUserUpdateInput, tenantId?: string) {
+      if (!id) return null;
+      const tenant = scopeTenant(tenantId);
+      const updates: Partial<typeof table.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (patch.role !== undefined) updates.role = normalizeRole(patch.role);
+      if (patch.email !== undefined) updates.email = patch.email;
+      if (patch.displayName !== undefined) updates.displayName = patch.displayName;
+      if (patch.isActive !== undefined) updates.isActive = patch.isActive;
+
+      const rows = await db
+        .update(table)
+        .set(updates)
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+        .returning();
+      return rows[0] ? toRecord(rows[0]) : null;
+    },
+
+    async setPassword(id: string, passwordHash: string, tenantId?: string) {
+      if (!id) return;
+      const tenant = scopeTenant(tenantId);
+      await db
+        .update(table)
+        .set({ passwordHash, updatedAt: new Date() })
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+    },
+
+    async setActive(id: string, isActive: boolean, tenantId?: string) {
+      if (!id) return;
+      const tenant = scopeTenant(tenantId);
+      await db
+        .update(table)
+        .set({ isActive, updatedAt: new Date() })
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+    },
+  };
+}
+
+export interface ResolveLocalUserStoreOptions {
+  /** Pre-built DB store; when omitted and `client` is passed, creates one. */
+  dbStore?: LocalUserStore | null;
+  /** Database client used to construct a DB store when `dbStore` is omitted. */
+  client?: DbClient | null;
+  /** Default tenant id forwarded to `createDbLocalUserStore`. */
+  tenantId?: string;
+  /** Custom id generator forwarded to `createDbLocalUserStore`. */
+  idFactory?: () => string;
+  /** Environment variables for `LOCAL_ADMIN_*` and `LOCAL_LOGIN_ENABLED`. */
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Resolves the active `LocalUserStore` for a service:
+ * - When a DB store (or `DbClient`) is provided, returns a composite store
+ *   backed by the DB with read-only `LOCAL_ADMIN_*` break-glass fallback.
+ * - Otherwise falls back to `createEnvLocalAdminStore(env)`.
+ */
+export function resolveLocalUserStore(options: ResolveLocalUserStoreOptions = {}): LocalUserStore | null {
+  const env = options.env ?? process.env;
+  const dbStore =
+    options.dbStore ??
+    (options.client
+      ? createDbLocalUserStore(options.client, { tenantId: options.tenantId, idFactory: options.idFactory })
+      : null);
+  if (dbStore) {
+    return createCompositeLocalUserStore({ dbStore, env });
+  }
+  return createEnvLocalAdminStore(env);
+}
+
+// Re-export type guard reference so BetterSQLite3Database stays type-checked if imported.
+export type { BetterSQLite3Database };
