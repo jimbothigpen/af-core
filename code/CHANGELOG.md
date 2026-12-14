@@ -46,7 +46,9 @@
     `APP_ENCRYPTION_KEY` is unset unless `allowInsecureDevKey: true` is
     explicitly opted into outside production.
   - `OpenBaoSecretStore` enforces KV v2 compare-and-set (`cas`) for `#field`
-    updates, rejects cross-origin credentialed redirects, and applies bounded
+    updates, uses `redirect: 'manual'` and rejects all HTTP `3xx` redirects
+    (preventing credential leakage and scheme downgrades; an HA standby
+    returning a redirect errors rather than redirecting), and applies bounded
     request/body timeouts (`DEFAULT_OPENBAO_TIMEOUT_MS`).
   - `safeFetch` composes caller-supplied `AbortSignal` with timeout signals via
     `AbortSignal.any`.

@@ -16,7 +16,7 @@
 
 ---
 
-## 3. Mandatory `opencode` Execution Protocol
-1. Work one discrete task at a time from `work/PLAN.md`.
-2. Verify (`tsc --noEmit`, `eslint`, tests, build) after every task.
-3. Record durable proof-of-work in `work/PROGRESS.md` and check off `[x]` in `work/PLAN.md`.
+## 3. Verification & Release Discipline
+1. All changes must pass workspace build, typecheck, lint, unit tests, and `af-verify` checks before merge.
+2. Public-repo hygiene (`af-verify --only scrub`) must pass across all packages, template, and documentation.
+3. Public exports, CLI flags, and behavior changes must be documented in `code/CHANGELOG.md` and package `README.md` files.

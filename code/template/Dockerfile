@@ -14,13 +14,15 @@ RUN mkdir -p /data && chown node:node /data
 
 # --- deps ---------------------------------------------------------------
 FROM base AS deps
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY code/package.json code/package-lock.json* ./
 COPY code/packages/core/package.json packages/core/
+COPY code/packages/models/package.json packages/models/
 COPY code/packages/verify/package.json packages/verify/
 COPY code/template/package.json template/
-# Optional registry auth for the private `@agent-fabric/core` registry; never committed.
+# Optional npm registry auth for `@agent-fabric/core`; never committed.
 RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
-    npm ci --workspace af-template --workspace @agent-fabric/core --include-workspace-root
+    npm ci --include=dev --workspace af-template --workspace @agent-fabric/core --include-workspace-root
 
 # --- build ---------------------------------------------------------------
 FROM deps AS build

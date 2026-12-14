@@ -10,6 +10,8 @@ npm install @agent-fabric/core
 
 Requires Node.js `>=22.18.0`. React 19 (`react`, `react-dom`) is an optional peer dependency required only when using `@agent-fabric/core/ui`.
 
+`@agent-fabric/core` depends on `better-sqlite3` for its optional standalone SQLite fallback (`@agent-fabric/core/db`). Minimal/slim Debian or Alpine Docker builds installing from npm or source must include `python3`, `make`, and `g++` (for `node-gyp`) in the build/deps image stage.
+
 ## Subpath Exports
 
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`), `assertHaTopology`, and tenant helpers.

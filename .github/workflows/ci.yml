@@ -54,3 +54,16 @@ jobs:
           npm pack --dry-run --workspace=@agent-fabric/core
           npm pack --dry-run --workspace=@agent-fabric/verify
           npm pack --dry-run --workspace=@agent-fabric/models
+
+  template-docker:
+    name: Build template Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build template Docker image
+        run: docker build -f code/template/Dockerfile -t af-template:ci .
