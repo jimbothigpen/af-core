@@ -1,6 +1,6 @@
 import { cookies } from 'next/headers';
 import { SettingsPanel } from '@/components/settings-panel';
-import { getCurrentPublicUser, isLocalLoginEnabled } from '@/lib/auth';
+import { getCurrentPublicUser, isLocalLoginEnabled, isTemplateOidcEnabled } from '@/lib/auth';
 import { config } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -20,7 +20,7 @@ export default async function SettingsPage() {
       service={config.service}
       version={config.version}
       localEnabled={localEnabled}
-      oidcEnabled={config.oidc.enabled}
+      oidcEnabled={isTemplateOidcEnabled()}
       user={user}
     />
   );

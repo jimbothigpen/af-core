@@ -13,6 +13,7 @@ import {
 } from '@agent-fabric/core/ops';
 import { isLocalAdminEnabled, isLocalLoginEnabled } from '@agent-fabric/core/auth';
 import { z } from 'zod';
+import { isTemplateOidcEnabled } from './auth';
 import { config } from './server';
 
 export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
@@ -138,8 +139,11 @@ export function buildTemplateCapabilitiesHandler(env: NodeJS.ProcessEnv = proces
     get localAdmin() {
       return isLocalAdminEnabled(env);
     },
+    get oidc() {
+      return isTemplateOidcEnabled(env);
+    },
     get oidcEnabled() {
-      return getEnvBool('OIDC_ENABLED', config.oidc.enabled, env);
+      return isTemplateOidcEnabled(env);
     },
     get mcpEnabled() {
       return getEnvBool('MCP_ENABLED', true, env);

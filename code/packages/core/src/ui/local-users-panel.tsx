@@ -73,6 +73,8 @@ export interface LocalUsersPanelProps {
   onUpdateUser?(id: string, patch: UpdateLocalUserPayload): Promise<LocalUserListItem | void> | LocalUserListItem | void;
   onResetPassword?(id: string, payload: ResetLocalUserPasswordPayload): Promise<void> | void;
   onChangePassword?(payload: ChangeOwnPasswordPayload): Promise<void> | void;
+  /** Called after self-service password change succeeds and prior sessions are revoked. */
+  onPasswordChanged?(): Promise<void> | void;
   className?: string;
 }
 
@@ -126,6 +128,7 @@ export function LocalUsersPanel({
   onUpdateUser,
   onResetPassword,
   onChangePassword,
+  onPasswordChanged,
   className,
 }: LocalUsersPanelProps): ReactNode {
   const idPrefix = useId();
@@ -390,7 +393,10 @@ export function LocalUsersPanel({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
-      setStatusMessage('Your password has been updated.');
+      setStatusMessage(
+        'Your password has been updated and active sessions were revoked. Sign in again with your new password.',
+      );
+      await onPasswordChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

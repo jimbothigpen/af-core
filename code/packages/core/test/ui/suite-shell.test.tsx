@@ -170,6 +170,81 @@ describe('SuiteShell', () => {
     });
   });
 
+  it('CORE-030: invokes onLogoutComplete or reloads on ok default logout, and skips reload on failure', async () => {
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      const fetchOk = vi.fn(async () => new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchOk);
+      const onLogoutComplete = vi.fn();
+
+      const c1 = mount(
+        <ThemeProvider>
+          <SuiteShell
+            service={{ slug: 'af-mmry', name: 'af-mmry', version: '0.2.0' }}
+            nav={SAMPLE_NAV}
+            user={{ label: 'Ada' }}
+            onLogoutComplete={onLogoutComplete}
+          >
+            <div>content</div>
+          </SuiteShell>
+        </ThemeProvider>,
+      );
+      await act(async () => {
+        (c1.querySelector('button[aria-label="Sign out"]') as HTMLButtonElement).click();
+      });
+      expect(onLogoutComplete).toHaveBeenCalledTimes(1);
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      const c2 = mount(
+        <ThemeProvider>
+          <SuiteShell
+            service={{ slug: 'af-mmry', name: 'af-mmry', version: '0.2.0' }}
+            nav={SAMPLE_NAV}
+            user={{ label: 'Ada' }}
+          >
+            <div>content</div>
+          </SuiteShell>
+        </ThemeProvider>,
+      );
+      await act(async () => {
+        (c2.querySelector('button[aria-label="Sign out"]') as HTMLButtonElement).click();
+      });
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      const fetchFail = vi.fn(async () => new Response(null, { status: 403 }));
+      vi.stubGlobal('fetch', fetchFail);
+      const onLogoutFail = vi.fn();
+      const c3 = mount(
+        <ThemeProvider>
+          <SuiteShell
+            service={{ slug: 'af-mmry', name: 'af-mmry', version: '0.2.0' }}
+            nav={SAMPLE_NAV}
+            user={{ label: 'Ada' }}
+            onLogoutComplete={onLogoutFail}
+          >
+            <div>content</div>
+          </SuiteShell>
+        </ThemeProvider>,
+      );
+      await act(async () => {
+        (c3.querySelector('button[aria-label="Sign out"]') as HTMLButtonElement).click();
+      });
+      expect(onLogoutFail).not.toHaveBeenCalled();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
   it('uses /api/auth/logout by default and prefers custom onLogout when provided', async () => {
     const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchSpy);

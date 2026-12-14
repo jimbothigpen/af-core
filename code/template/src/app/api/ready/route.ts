@@ -1,4 +1,5 @@
 import { createReadyHandler } from '@agent-fabric/core/ops';
+import { resolveSessionSecret } from '@/lib/auth';
 import { config, getDb } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -15,6 +16,12 @@ const ready = createReadyHandler({
           return;
         }
         client.sqlite.prepare('SELECT 1').get();
+      },
+    },
+    {
+      name: 'session_secret',
+      check: () => {
+        resolveSessionSecret();
       },
     },
   ],

@@ -108,6 +108,7 @@ describe('LocalUsersPanel', () => {
     const onUpdateUser = vi.fn();
     const onResetPassword = vi.fn();
     const onChangePassword = vi.fn();
+    const onPasswordChanged = vi.fn();
 
     const container = mount(
       <LocalUsersPanel
@@ -117,6 +118,7 @@ describe('LocalUsersPanel', () => {
         onUpdateUser={onUpdateUser}
         onResetPassword={onResetPassword}
         onChangePassword={onChangePassword}
+        onPasswordChanged={onPasswordChanged}
       />,
     );
 
@@ -214,6 +216,10 @@ describe('LocalUsersPanel', () => {
       currentPassword: 'old-pass-1',
       newPassword: 'new-self-pass-1',
     });
+    expect(onPasswordChanged).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(
+      'Your password has been updated and active sessions were revoked. Sign in again with your new password.',
+    );
   });
 
   it('uses baseUrl fetch transport when uncontrolled', async () => {

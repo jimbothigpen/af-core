@@ -63,7 +63,7 @@ const handler = createOpenApiHandler({
       method: 'GET',
       path: '/api/ready',
       operationId: 'getReady',
-      summary: 'Readiness probe covering database connectivity',
+      summary: 'Readiness probe covering database connectivity and session secret configuration',
       tags: ['Operations'],
       responses: {
         200: z.object({
@@ -171,6 +171,8 @@ const handler = createOpenApiHandler({
         400: errorSchema,
         401: errorSchema,
         403: errorSchema,
+        413: errorSchema,
+        415: { description: 'Unsupported Media Type', schema: errorSchema },
         429: errorSchema,
       },
     },
@@ -178,7 +180,7 @@ const handler = createOpenApiHandler({
       method: 'POST',
       path: '/api/auth/logout',
       operationId: 'logout',
-      summary: 'Clear the session cookie',
+      summary: 'Revoke the active local session and clear the session cookie',
       tags: ['Auth'],
       responses: {
         204: { description: 'Session cleared' },
@@ -196,6 +198,7 @@ const handler = createOpenApiHandler({
         200: z.object({ users: z.array(publicLocalUserSchema) }),
         401: errorSchema,
         403: errorSchema,
+        429: errorSchema,
       },
     },
     {
@@ -219,6 +222,8 @@ const handler = createOpenApiHandler({
         401: errorSchema,
         403: errorSchema,
         409: errorSchema,
+        413: errorSchema,
+        429: errorSchema,
       },
     },
     {
@@ -241,6 +246,8 @@ const handler = createOpenApiHandler({
         401: errorSchema,
         403: errorSchema,
         404: errorSchema,
+        413: errorSchema,
+        429: errorSchema,
       },
     },
     {
@@ -260,6 +267,8 @@ const handler = createOpenApiHandler({
         401: errorSchema,
         403: errorSchema,
         404: errorSchema,
+        413: errorSchema,
+        429: errorSchema,
       },
     },
     {
@@ -278,6 +287,7 @@ const handler = createOpenApiHandler({
         400: errorSchema,
         401: errorSchema,
         403: errorSchema,
+        413: errorSchema,
         429: errorSchema,
       },
     },

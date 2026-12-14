@@ -39,6 +39,8 @@ export interface SuiteShellProps {
   /** Logout endpoint used by the default POST handler. Defaults to `/api/auth/logout`. */
   logoutUrl?: string;
   onLogout?(): void | Promise<void>;
+  /** Called after the default `logoutUrl` POST succeeds (`res.ok`). Defaults to reloading the page. */
+  onLogoutComplete?(): void | Promise<void>;
   onOpenSettings?(): void;
   settingsHref?: string;
   collapsed?: boolean;
@@ -201,6 +203,7 @@ export function SuiteShell({
   user,
   logoutUrl = '/api/auth/logout',
   onLogout,
+  onLogoutComplete,
   onOpenSettings,
   settingsHref,
   collapsed,
@@ -228,10 +231,21 @@ export function SuiteShell({
       if (onLogout) {
         await onLogout();
       } else {
-        await fetch(logoutUrl, {
+        const res = await fetch(logoutUrl, {
           method: 'POST',
           credentials: 'same-origin',
         });
+        if (res.ok) {
+          if (onLogoutComplete) {
+            await onLogoutComplete();
+          } else if (typeof window !== 'undefined') {
+            try {
+              window.location.reload();
+            } catch {
+              /* JSDOM navigation methods may be unimplemented */
+            }
+          }
+        }
       }
     } finally {
       setLoggingOut(false);

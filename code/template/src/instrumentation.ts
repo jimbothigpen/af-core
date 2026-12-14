@@ -10,6 +10,10 @@
 
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  if (process.env.NEXT_PHASE !== 'phase-production-build' && process.env.NODE_ENV === 'production') {
+    const { resolveSessionSecret } = await import('./lib/auth');
+    resolveSessionSecret();
+  }
   const { runBoot } = await import('./lib/boot');
   await runBoot();
 }

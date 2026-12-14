@@ -41,10 +41,13 @@ describe('template discovery triad routes', () => {
 
     vi.stubEnv('UI_ENABLED', 'false');
     vi.stubEnv('LOCAL_LOGIN_ENABLED', 'false');
+    vi.stubEnv('OIDC_ENABLED', 'true');
     const updated = (await getCapabilities().json()) as { runtimeFlags: Record<string, unknown> };
     expect(updated.runtimeFlags.ui).toBe(false);
     expect(updated.runtimeFlags.uiEnabled).toBe(false);
     expect(updated.runtimeFlags.localLogin).toBe(false);
+    expect(updated.runtimeFlags.oidc).toBe(false);
+    expect(updated.runtimeFlags.oidcEnabled).toBe(false);
   });
 
   it('GET /api/openapi.json returns an OpenAPI 3.1.0 document covering all template routes', async () => {
@@ -54,7 +57,7 @@ describe('template discovery triad routes', () => {
     const doc = (await res.json()) as {
       openapi: string;
       info: { title: string; version: string };
-      paths: Record<string, Record<string, unknown>>;
+      paths: Record<string, Record<string, { responses?: Record<string, unknown> }>>;
     };
     expect(doc.openapi).toBe('3.1.0');
     expect(doc.info.title).toBe('af-template');
@@ -77,6 +80,20 @@ describe('template discovery triad routes', () => {
     ]) {
       expect(doc.paths[path]).toBeDefined();
     }
+
+    // CORE-031: login documents 413/415/429 and local-users endpoints document 429 (plus 413 on mutations)
+    expect(doc.paths['/api/auth/login']?.post?.responses?.['413']).toBeDefined();
+    expect(doc.paths['/api/auth/login']?.post?.responses?.['415']).toBeDefined();
+    expect(doc.paths['/api/auth/login']?.post?.responses?.['429']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users']?.get?.responses?.['429']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users']?.post?.responses?.['413']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users']?.post?.responses?.['429']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users/{id}']?.patch?.responses?.['413']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users/{id}']?.patch?.responses?.['429']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users/{id}/reset-password']?.post?.responses?.['413']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users/{id}/reset-password']?.post?.responses?.['429']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users/password']?.post?.responses?.['413']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users/password']?.post?.responses?.['429']).toBeDefined();
   });
 
   it('GET /.well-known/oauth-protected-resource returns 404 unconfigured and 200 when AF_OAUTH_AUTHORIZATION_SERVER is set', async () => {

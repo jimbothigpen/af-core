@@ -1,18 +1,18 @@
 import { CsrfError, assertCsrf } from '@agent-fabric/core/auth';
-import { createLogoutHandler, sessionCookieName } from '@/lib/auth';
+import { createLogoutHandler, handleLogoutRequest, sessionCookieName } from '@/lib/auth';
 import { config } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 
-const logoutHandler = createLogoutHandler({
+const methodNotAllowedHandler = createLogoutHandler({
   service: config.service,
   publicUrl: config.publicUrl,
 });
 
-export function POST(request: Request): Response {
+export async function POST(request: Request): Promise<Response> {
   try {
     assertCsrf(request, {
-      publicUrl: config.publicUrl,
+      publicUrl: process.env.PUBLIC_URL ?? config.publicUrl,
       sessionCookieName: sessionCookieName(config.service),
       prefersBearer: false,
     });
@@ -25,21 +25,21 @@ export function POST(request: Request): Response {
     }
     throw error;
   }
-  return logoutHandler(request);
+  return handleLogoutRequest(request);
 }
 
 export function GET(request: Request): Response {
-  return logoutHandler(request);
+  return methodNotAllowedHandler(request);
 }
 
 export function DELETE(request: Request): Response {
-  return logoutHandler(request);
+  return methodNotAllowedHandler(request);
 }
 
 export function PUT(request: Request): Response {
-  return logoutHandler(request);
+  return methodNotAllowedHandler(request);
 }
 
 export function PATCH(request: Request): Response {
-  return logoutHandler(request);
+  return methodNotAllowedHandler(request);
 }

@@ -5,11 +5,14 @@
 ### `@agent-fabric/core`
 
 - **UI (`@agent-fabric/core/ui`)**
-  - `SuiteShell` (locked data-only suite chrome replacing free layout slots) and
+  - `SuiteShell` (locked data-only suite chrome replacing free layout slots,
+    with `onLogoutComplete` and default page reload on successful logout) and
     `useSuiteSession`.
   - Eight token-backed content primitives: `Card`, `DataTable`, `EmptyState`,
     `FormField`, `PageHeader`, `PageLayout`, `Section`, and `Toolbar`.
-  - `<LocalUsersPanel />` and optional `localUsers` slot on `SettingsDialogue`.
+  - `<LocalUsersPanel />` (including `onPasswordChanged` callback and explicit
+    session-revocation feedback on self-password change) and optional
+    `localUsers` slot on `SettingsDialogue`.
   - Deprecated `AppShell` free layout slots (`header`, `sidebarHeader`,
     `sidebarFooter`, `topbar`) with a runtime warning and migration guide
     (`docs/SUITE_CHROME_MIGRATION.md`).
@@ -23,16 +26,23 @@
     `isBreakGlassUsername` reservation/isolation.
   - Live session revocation and tenant-scoped authentication:
     `createLocalSessionAuthenticator`, `createLocalUserSession`,
-    `checkLocalSessionRevocation`, and `resolveLocalUserBySubject` reject
-    disabled/demoted users, stale `sessionVersion`, and pre-change tokens.
+    `revokeLocalUserSession`, `checkLocalSessionRevocation`, and
+    `resolveLocalUserBySubject` reject disabled/demoted users, stale
+    `sessionVersion`, and pre-change tokens; `createLogoutHandler` accepts
+    `revokeSession` to bump `sessionVersion` on logout for `authMethod: 'local'`
+    DB sessions.
   - Web-Standard admin and self-password-change handlers and router
     (`createLocalUsersHandlers`, `createLocalUsersRouter`,
     `handleListLocalUsers`, `handleCreateLocalUser`, `handleUpdateLocalUser`,
     `handleResetLocalUserPassword`, `handleSelfPasswordChange`,
     `resetLocalUsersRateLimit`) enforcing `LOCAL_LOGIN_ENABLED`, tenant
-    isolation, bounded JSON bodies, CSRF checks, per-route rate limits
+    isolation, bounded JSON bodies, CSRF checks, `requireRevocationClaims`
+    (default `true`) on custom local authenticators, per-route rate limits
     (`DEFAULT_SELF_PASSWORD_RPM`, `DEFAULT_LOCAL_USERS_ADMIN_RPM`),
     `Cache-Control: no-store`, and `passwordHash` stripping.
+  - `throttleLocalLogin` unknown-IP spray ceiling (`unknownIpRpm` option,
+    `LOCAL_LOGIN_UNKNOWN_IP_RPM` env, `DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM`,
+    and `NO_IP_GLOBAL_BUCKET_KEY`).
   - Transparent login rehash of legacy below-default scrypt hashes
     (`needsPasswordRehash` and `rehashOnLogin` in `authenticateLocalUser` with
     atomic `compareAndSetPassword` / `SET_PASSWORD_CAS_MARKER` CAS preservation
@@ -114,8 +124,9 @@
   (`extractTextWithOcr`, `synthesizeSpeech`, `transcribeAudio`,
   `transcribeAudioWithStt`, `sanitizeSpeechText`), and `./pii-guard`
   (`scrubPii` with fail-closed response validation requiring a boolean `hadPii`
-  and non-empty `redactedText` whenever `hadPii` is `true`), alongside
-  `ModelSlotRunner` and `RoleCircuitBreaker`.
+  and non-empty, changed `redactedText` whenever `hadPii` is `true` —
+  rejecting unchanged `redactedText` rather than silently passing unredacted
+  text), alongside `ModelSlotRunner` and `RoleCircuitBreaker`.
 
 ### `af-template` & Repository Hygiene
 
@@ -127,9 +138,13 @@
   `widgetHint` `uiHints`), `/api/openapi.json` (`createOpenApiHandler`),
   `/.well-known/oauth-protected-resource`
   (`createProtectedResourceMetadataHandler`), `/api/auth/{login,logout,capabilities,session,local-users*}`
-  (`createLocalUsersRouter`, `createLocalSessionAuthenticator`), SSR session
-  hydration in `src/app/layout.tsx`, `/settings` (`<LocalUsersPanel />`), and
-  `/login` (`<LoginScreen />`).
+  (`createLocalUsersRouter`, `createLocalSessionAuthenticator`,
+  `createLogoutHandler` with `revokeSession`, login `Origin`/`Referer`/JSON
+  guard and `LOCAL_LOGIN_UNKNOWN_IP_RPM` default `20`, fail-fast
+  `AUTH_SESSION_SECRET` validation in production boot/readiness, and
+  `oidcEnabled: false` consistency), SSR session hydration in
+  `src/app/layout.tsx`, `/settings` (`<LocalUsersPanel />`), and `/login`
+  (`<LoginScreen />`).
 - Added repository `SECURITY.md`, `CONTRIBUTING.md`, `.github/workflows/ci.yml`,
   and per-package `README.md` + `LICENSE` packaging across all publishable
   packages.

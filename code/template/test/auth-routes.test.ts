@@ -214,7 +214,7 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(disabledUserLogin.status).toBe(401);
 
     // Logout clears cookie
-    const logoutRes = postLogout(
+    const logoutRes = await postLogout(
       new Request('http://localhost:3000/api/auth/logout', {
         method: 'POST',
         headers: { cookie: adminCookie },
@@ -222,6 +222,200 @@ describe('template local auth, session revocation, and local-users router', () =
     );
     expect(logoutRes.status).toBe(204);
     expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    // CORE-025: DB-backed user logout revokes sessionVersion immediately so copied cookies fail
+    const bobCreateRes = await createUser(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'POST',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'bob',
+          password: 'bob-password-123',
+          role: 'admin',
+          displayName: 'Bob Admin',
+        }),
+      }),
+    );
+    expect(bobCreateRes.status).toBe(201);
+
+    const bobLoginRes = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'bob', password: 'bob-password-123' }),
+      }),
+    );
+    expect(bobLoginRes.status).toBe(200);
+    const bobCookie = extractCookiePair(bobLoginRes.headers.get('set-cookie'));
+
+    const bobLogoutCsrfBlocked = await postLogout(
+      new Request('http://localhost:3000/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: bobCookie, origin: 'https://evil.example' },
+      }),
+    );
+    expect(bobLogoutCsrfBlocked.status).toBe(403);
+
+    const bobLogoutRes = await postLogout(
+      new Request('http://localhost:3000/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: bobCookie },
+      }),
+    );
+    expect(bobLogoutRes.status).toBe(204);
+    expect(bobLogoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    const copiedSessionAfterLogout = await getSession(
+      new Request('http://localhost:3000/api/auth/session', { headers: { cookie: bobCookie } }),
+    );
+    expect(await copiedSessionAfterLogout.json()).toEqual({ authenticated: false, user: null });
+
+    const copiedAdminAfterLogout = await getUsers(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'GET',
+        headers: { cookie: bobCookie },
+      }),
+    );
+    expect(copiedAdminAfterLogout.status).toBe(401);
+  });
+
+  it('CORE-027: rejects cross-origin and non-JSON login requests before parsing or throttling', async () => {
+    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+
+    const crossOriginJson = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: {
+          origin: 'https://evil.example',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ username: 'nobody', password: 'wrong' }),
+      }),
+    );
+    expect(crossOriginJson.status).toBe(403);
+    expect(crossOriginJson.headers.get('cache-control')).toBe('no-store');
+    expect(await crossOriginJson.json()).toMatchObject({ error: 'csrf_origin_mismatch' });
+
+    const crossOriginText = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: {
+          origin: 'https://evil.example',
+          'content-type': 'text/plain',
+        },
+        body: '{"username":"nobody","password":"wrong"}',
+      }),
+    );
+    expect(crossOriginText.status).toBe(403);
+    expect(crossOriginText.headers.get('cache-control')).toBe('no-store');
+
+    const crossReferer = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: {
+          referer: 'https://evil.example/login.html',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ username: 'nobody', password: 'wrong' }),
+      }),
+    );
+    expect(crossReferer.status).toBe(403);
+    expect(crossReferer.headers.get('cache-control')).toBe('no-store');
+
+    const textPlain = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body: '{"username":"nobody","password":"wrong"}',
+      }),
+    );
+    expect(textPlain.status).toBe(415);
+    expect(textPlain.headers.get('cache-control')).toBe('no-store');
+    expect(await textPlain.json()).toMatchObject({ error: 'unsupported_media_type' });
+
+    const forwardedHostAllowed = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: {
+          origin: 'https://app.example.test',
+          'x-forwarded-host': 'app.example.test',
+          'x-forwarded-proto': 'https',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ username: 'nobody', password: 'wrong' }),
+      }),
+    );
+    expect(forwardedHostAllowed.status).toBe(401);
+  });
+
+  it('CORE-028: enforces default process-wide unknown-IP ceiling (20) across distinct usernames', async () => {
+    vi.stubEnv('TRUST_PROXY', '0');
+    vi.stubEnv('LOCAL_LOGIN_UNKNOWN_IP_RPM', '');
+    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+
+    for (let i = 1; i <= 20; i += 1) {
+      const res = await postLogin(
+        new Request('http://localhost:3000/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username: `spray-user-${i}`, password: 'wrong-password' }),
+        }),
+      );
+      expect(res.status).toBe(401);
+    }
+
+    for (let i = 21; i <= 25; i += 1) {
+      const res = await postLogin(
+        new Request('http://localhost:3000/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username: `spray-user-${i}`, password: 'wrong-password' }),
+        }),
+      );
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it('CORE-029: /api/ready returns 503 and instrumentation fails fast in production without AUTH_SESSION_SECRET', async () => {
+    const { GET: getReady } = await import('../src/app/api/ready/route');
+    const { register } = await import('../src/instrumentation');
+
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('AUTH_SESSION_SECRET', '');
+    vi.stubEnv('AUTH_SESSION_SECRET_FILE', '');
+
+    const notReady = await getReady();
+    expect(notReady.status).toBe(503);
+    const notReadyBody = (await notReady.json()) as {
+      status: string;
+      checks: Record<string, { status: string }>;
+    };
+    expect(notReadyBody.status).toBe('not_ready');
+    expect(notReadyBody.checks.session_secret?.status).toBe('error');
+
+    vi.stubEnv('NEXT_RUNTIME', 'nodejs');
+    vi.stubEnv('NEXT_PHASE', '');
+    await expect(register()).rejects.toThrow(/AUTH_SESSION_SECRET/);
+
+    vi.stubEnv('NEXT_PHASE', 'phase-production-build');
+    await expect(register()).resolves.toBeUndefined();
+
+    vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
+    const ready = await getReady();
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toMatchObject({ status: 'ready' });
+  });
+
+  it('CORE-030: reports oidcEnabled=false on auth capabilities even when OIDC_ENABLED=true', async () => {
+    vi.stubEnv('OIDC_ENABLED', 'true');
+    const { GET: getAuthCaps } = await import('../src/app/api/auth/capabilities/route');
+    const { isTemplateOidcEnabled } = await import('../src/lib/auth');
+
+    expect(isTemplateOidcEnabled()).toBe(false);
+    const res = getAuthCaps();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ oidcEnabled: false, localEnabled: true });
   });
 
   it('throttles repeated failed local login attempts with 429 and Retry-After', async () => {

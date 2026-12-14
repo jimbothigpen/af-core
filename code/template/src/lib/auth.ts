@@ -4,6 +4,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { getEnvBool } from '@agent-fabric/core/config';
 import {
   authenticateLocalUser,
   createLocalSessionAuthenticator,
@@ -18,17 +19,19 @@ import {
   localLoginThrottleResponse,
   resolveLocalUserBySubject,
   resolveLocalUserStore,
+  revokeLocalUserSession,
   sessionCookieName,
   throttleLocalLogin,
   toPublicLocalUser,
   type LocalSessionActor,
   type LocalUserRecord,
   type LocalUserStore,
+  type LoginCapabilities,
   type PublicLocalUser,
   type SessionManager,
 } from '@agent-fabric/core/auth';
 import type { SuiteUser } from '@agent-fabric/core/ui';
-import { config, getDb, migrate } from './server';
+import { config, getDb, log, migrate } from './server';
 
 const DEV_SESSION_SECRET_KEY = Symbol.for('af-template/dev-session-secret');
 
@@ -143,6 +146,77 @@ export function toSuiteUser(user: Pick<LocalUserRecord, 'username' | 'displayNam
   return { label, role: user.role };
 }
 
+let warnedOidcUnsupported = false;
+
+/**
+ * Returns whether OIDC SSO is active in `af-template` (always `false` because
+ * the minimal template only mounts local auth routes). Logs a one-time warning
+ * when `OIDC_ENABLED=true` is configured so operators know why OIDC controls
+ * remain disabled.
+ */
+export function isTemplateOidcEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const requested = getEnvBool('OIDC_ENABLED', config.oidc.enabled, env);
+  if (requested && !warnedOidcUnsupported) {
+    warnedOidcUnsupported = true;
+    log.warn('OIDC_ENABLED is set, but af-template exposes local auth routes only; reporting oidcEnabled=false');
+  }
+  return false;
+}
+
+/** Returns login capability flags consistent with the routes mounted by `af-template`. */
+export function getTemplateLoginCapabilities(env: NodeJS.ProcessEnv = process.env): LoginCapabilities {
+  return getLoginCapabilities(isTemplateOidcEnabled(env), env);
+}
+
+/**
+ * Handles `POST /api/auth/logout`, revoking the active local session's
+ * `sessionVersion` in the store before clearing the session cookie (`204`).
+ */
+export async function handleLogoutRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Response> {
+  const publicUrl = env.PUBLIC_URL ?? config.publicUrl;
+  let store: LocalUserStore | null = null;
+  let sessionManager: SessionManager | undefined;
+  try {
+    store = await getLocalUserStore(env);
+    if (store) {
+      sessionManager = getSessionManager(env);
+    }
+  } catch (error) {
+    log.warn('logout session revocation unavailable', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    store = null;
+    sessionManager = undefined;
+  }
+
+  if (store && sessionManager) {
+    const handler = createLogoutHandler({
+      service: config.service,
+      publicUrl,
+      revokeSession: {
+        sessionManager,
+        store,
+        env,
+        onRevokeError: (error: unknown) => {
+          log.warn('logout session revocation failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      },
+    });
+    return handler(request);
+  }
+
+  const handler = createLogoutHandler({
+    service: config.service,
+    publicUrl,
+  });
+  return handler(request);
+}
+
 /**
  * Routes `/api/auth/local-users*` requests through `@agent-fabric/core`'s
  * `createLocalUsersRouter` wired with `createLocalSessionAuthenticator` and
@@ -181,6 +255,7 @@ export {
   isLocalAdminEnabled,
   isLocalLoginEnabled,
   localLoginThrottleResponse,
+  revokeLocalUserSession,
   sessionCookieName,
   throttleLocalLogin,
   toPublicLocalUser,
