@@ -87,14 +87,20 @@ export async function scrubPii(
         throw new Error('Invalid PII guard response: missing boolean hadPii');
       }
 
-      if (
-        parsed.hadPii &&
-        (typeof parsed.redactedText !== 'string' ||
-          parsed.redactedText.trim().length === 0)
-      ) {
-        throw new Error(
-          'Invalid PII guard response: hadPii is true without non-empty redactedText',
-        );
+      if (parsed.hadPii) {
+        if (
+          typeof parsed.redactedText !== 'string' ||
+          parsed.redactedText.trim().length === 0
+        ) {
+          throw new Error(
+            'Invalid PII guard response: hadPii is true without non-empty redactedText',
+          );
+        }
+        if (parsed.redactedText.trim() === text.trim()) {
+          throw new Error(
+            'Invalid PII guard response: hadPii is true with unchanged redactedText',
+          );
+        }
       }
 
       const redactedText = parsed.hadPii
@@ -102,14 +108,13 @@ export async function scrubPii(
         : typeof parsed.redactedText === 'string' && parsed.redactedText.trim()
           ? parsed.redactedText.trim()
           : text;
-      const hadPii = parsed.hadPii && redactedText !== text;
       const entityTypes = Array.isArray(parsed.entityTypes)
         ? parsed.entityTypes.map(String)
         : [];
 
       return {
         text: redactedText,
-        redacted: hadPii,
+        redacted: parsed.hadPii,
         entityTypes,
         degraded: false,
       };

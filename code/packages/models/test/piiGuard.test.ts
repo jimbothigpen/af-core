@@ -199,6 +199,97 @@ describe('scrubPii', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['exact echoed redactedText', 'mail me: a@example.com', 'mail me: a@example.com'],
+    [
+      'whitespace-differing echoed redactedText',
+      'mail me: a@example.com\n',
+      'mail me: a@example.com',
+    ],
+  ])(
+    'rejects %s when hadPii is true under failOpen=false and degrades under failOpen=true',
+    async (_label, inputText, echoedRedactedText) => {
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      hadPii: true,
+                      redactedText: echoedRedactedText,
+                      entityTypes: ['email'],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      );
+
+      const failClosedRunner = createRunner({
+        slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: false },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      await expect(scrubPii(inputText, failClosedRunner)).rejects.toThrow(
+        /fail-closed/,
+      );
+
+      const failOpenRunner = createRunner({
+        slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: true },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      expect(await scrubPii(inputText, failOpenRunner)).toEqual({
+        text: inputText,
+        redacted: false,
+        entityTypes: [],
+        degraded: true,
+      });
+    },
+  );
+
+  it('falls back to a second target when the first target echoes unchanged redactedText', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const content =
+        body.model === 'pii-echo'
+          ? JSON.stringify({
+              hadPii: true,
+              redactedText: 'mail me: a@example.com',
+              entityTypes: ['email'],
+            })
+          : JSON.stringify({
+              hadPii: true,
+              redactedText: 'mail me: [EMAIL]',
+              entityTypes: ['email'],
+            });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const runner = createRunner({
+      slot: {
+        enabled: true,
+        targets: [{ modelKey: 'pii-echo' }, { modelKey: 'pii-good' }],
+        failOpen: false,
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const result = await scrubPii('mail me: a@example.com\n', runner);
+    expect(result).toEqual({
+      text: 'mail me: [EMAIL]',
+      redacted: true,
+      entityTypes: ['email'],
+      degraded: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('accepts hadPii=false without requiring redactedText', async () => {
     const fetchMock = vi.fn(async () =>
       new Response(
