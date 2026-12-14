@@ -13,8 +13,19 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { createRequire } from 'node:module';
+import { extname, join, relative } from 'node:path';
+import type tsNamespace from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
+
+const require = createRequire(import.meta.url);
+let cachedTs: typeof tsNamespace | undefined;
+
+/** Loads the TypeScript compiler lazily so non-adapter CLI subcommands avoid loading it. */
+function getTs(): typeof tsNamespace {
+  cachedTs ??= require('typescript') as typeof tsNamespace;
+  return cachedTs;
+}
 
 /** Comment marker that declares a file an intentional core adapter. */
 export const ADAPTER_MARKER = 'af-verify-adapter';
@@ -49,9 +60,12 @@ export interface AdapterFinding {
   reason: string;
 }
 
-/** Masked form of a source file: comments, strings, and regex literals neutralized. */
+/** Masked form of a source file: comments, regexes, template text, and JSX text neutralized. */
 interface MaskedSource {
-  /** Source with comments dropped, regexes masked, and string literals replaced by `\u0001<index>\u0002`. */
+  /**
+   * Source with comments, regexes, template literal text, and JSX text blanked
+   * (preserving newlines), and string literals replaced by `\u0001<index>\u0002`.
+   */
   text: string;
   /** String literal values by index. */
   strings: string[];
@@ -61,173 +75,143 @@ const STRING_TOKEN = /\u0001(\d+)\u0002/;
 
 export { STRING_TOKEN };
 
-const REGEX_PREFIX_TOKENS = new Set([
-  '(',
-  '[',
-  '{',
-  ',',
-  ';',
-  ':',
-  '?',
-  '=',
-  '!',
-  '&',
-  '|',
-  '^',
-  '~',
-  '+',
-  '-',
-  '*',
-  '/',
-  '%',
-  '<',
-  '>',
-]);
-
-const REGEX_PREFIX_KEYWORDS = new Set([
-  'return',
-  'throw',
-  'case',
-  'delete',
-  'void',
-  'typeof',
-  'in',
-  'instanceof',
-  'new',
-  'else',
-  'yield',
-  'await',
-  'of',
-  'do',
-  'default',
-]);
-
-function consumeRegexLiteral(source: string, start: number): number {
-  const n = source.length;
-  let i = start + 1;
-  let inClass = false;
-  let closed = false;
-  while (i < n) {
-    const c = source[i]!;
-    if (c === '\n' || c === '\r') break;
-    if (c === '\\') {
-      if (i + 1 < n && (source[i + 1] === '\n' || source[i + 1] === '\r')) break;
-      i = Math.min(i + 2, n);
-      continue;
-    }
-    if (inClass) {
-      if (c === ']') inClass = false;
-      i += 1;
-      continue;
-    }
-    if (c === '[') {
-      inClass = true;
-      i += 1;
-      continue;
-    }
-    if (c === '/') {
-      i += 1;
-      closed = true;
-      break;
-    }
-    i += 1;
-  }
-  if (closed) {
-    while (i < n && /[a-zA-Z]/.test(source[i]!)) i += 1;
-  }
-  return i;
+function blankPreserveNewlines(slice: string): string {
+  return slice.replace(/[^\r\n]/g, ' ');
 }
 
-function maskSource(source: string): MaskedSource {
-  const strings: string[] = [];
-  let out = '';
-  let i = 0;
-  const n = source.length;
-  let canStartRegex = true;
-  let afterDot = false;
-
-  while (i < n) {
-    const ch = source[i]!;
-    const next = source[i + 1];
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < n && source[i] !== '\n') i += 1;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
-      i += 2;
-      continue;
-    }
-    if (ch === '/' && canStartRegex) {
-      i = consumeRegexLiteral(source, i);
-      out += '/.../';
-      canStartRegex = false;
-      afterDot = false;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      const quote = ch;
-      let value = '';
-      i += 1;
-      while (i < n) {
-        const c = source[i]!;
-        if (c === '\\') {
-          value += source[i + 1] ?? '';
-          i += 2;
-          continue;
-        }
-        if (c === quote) {
-          i += 1;
-          break;
-        }
-        value += c;
-        i += 1;
-      }
-      out += `\u0001${strings.length}\u0002`;
-      strings.push(value);
-      canStartRegex = false;
-      afterDot = false;
-      continue;
-    }
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
-      out += ch + next;
-      i += 2;
-      canStartRegex = false;
-      afterDot = false;
-      continue;
-    }
-    if (/[a-zA-Z_$]/.test(ch)) {
-      const start = i;
-      i += 1;
-      while (i < n && /[a-zA-Z0-9_$]/.test(source[i]!)) i += 1;
-      const ident = source.slice(start, i);
-      out += ident;
-      canStartRegex = !afterDot && REGEX_PREFIX_KEYWORDS.has(ident);
-      afterDot = false;
-      continue;
-    }
-    if (/[0-9]/.test(ch)) {
-      const start = i;
-      i += 1;
-      while (i < n && /[0-9a-zA-Z_]/.test(source[i]!)) i += 1;
-      out += source.slice(start, i);
-      canStartRegex = false;
-      afterDot = false;
-      continue;
-    }
-    out += ch;
-    i += 1;
-    canStartRegex = REGEX_PREFIX_TOKENS.has(ch);
-    afterDot = ch === '.';
+function countErrorNodes(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): number {
+  let count = 0;
+  function walk(node: tsNamespace.Node): void {
+    if ((node.flags & ts.NodeFlags.ThisNodeHasError) !== 0) count += 1;
+    ts.forEachChild(node, walk);
   }
-  return { text: out, strings };
+  walk(sf);
+  return count;
+}
+
+function pickFewerErrors(
+  ts: typeof tsNamespace,
+  primary: tsNamespace.SourceFile,
+  fallback: tsNamespace.SourceFile,
+): tsNamespace.SourceFile {
+  return countErrorNodes(ts, fallback) < countErrorNodes(ts, primary) ? fallback : primary;
+}
+
+function parseSource(ts: typeof tsNamespace, source: string, filePath?: string): tsNamespace.SourceFile {
+  const ext = filePath ? extname(filePath).toLowerCase() : '';
+  if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
+    return ts.createSourceFile(filePath!, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  }
+  if (ext === '.tsx') {
+    return ts.createSourceFile(filePath!, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  }
+  if (ext === '.jsx') {
+    return ts.createSourceFile(filePath!, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JSX);
+  }
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
+    const jsxSf = ts.createSourceFile(filePath!, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JSX);
+    if (countErrorNodes(ts, jsxSf) === 0) return jsxSf;
+    const jsSf = ts.createSourceFile(filePath!, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+    return pickFewerErrors(ts, jsxSf, jsSf);
+  }
+  const tsxSf = ts.createSourceFile(filePath ?? 'source.tsx', source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  if (countErrorNodes(ts, tsxSf) === 0) return tsxSf;
+  const tsSf = ts.createSourceFile(filePath ?? 'source.ts', source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  return pickFewerErrors(ts, tsxSf, tsSf);
+}
+
+/**
+ * Masks comments, regex literals, template literal text, JSX text, and string
+ * literals using TypeScript's parser and scanner while preserving line/column layout.
+ */
+function maskSource(source: string, filePath?: string): MaskedSource {
+  const ts = getTs();
+  const sf = parseSource(ts, source, filePath);
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, sf.languageVariant, source);
+  const strings: string[] = [];
+  const chunks: string[] = [];
+  let cursor = 0;
+
+  function maskTrivia(from: number, to: number): void {
+    if (from >= to) return;
+    scanner.setText(source, from, to - from);
+    while (scanner.getTokenPos() < to) {
+      const tok = scanner.scan();
+      if (tok === ts.SyntaxKind.EndOfFileToken) break;
+      const start = scanner.getTokenStart();
+      const end = Math.min(scanner.getTextPos(), to);
+      if (
+        tok === ts.SyntaxKind.SingleLineCommentTrivia ||
+        tok === ts.SyntaxKind.MultiLineCommentTrivia ||
+        tok === ts.SyntaxKind.ShebangTrivia
+      ) {
+        if (start > cursor) chunks.push(source.slice(cursor, start));
+        chunks.push(blankPreserveNewlines(source.slice(start, end)));
+        cursor = end;
+      }
+      if (end >= to) break;
+    }
+    if (to > cursor) {
+      chunks.push(source.slice(cursor, to));
+      cursor = to;
+    }
+  }
+
+  function visit(node: tsNamespace.Node): void {
+    const kind = node.kind;
+    // JSDoc nodes live inside leading trivia; skip descending so maskTrivia blanks the entire comment.
+    if (kind === ts.SyntaxKind.JSDoc) return;
+
+    if (
+      ts.isStringLiteral(node) ||
+      kind === ts.SyntaxKind.RegularExpressionLiteral ||
+      kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral ||
+      kind === ts.SyntaxKind.TemplateHead ||
+      kind === ts.SyntaxKind.TemplateMiddle ||
+      kind === ts.SyntaxKind.TemplateTail ||
+      kind === ts.SyntaxKind.JsxText ||
+      kind === ts.SyntaxKind.JsxTextAllWhiteSpaces
+    ) {
+      const start = node.getStart(sf);
+      const end = node.getEnd();
+      maskTrivia(cursor, start);
+      const raw = source.slice(start, end);
+      if (ts.isStringLiteral(node)) {
+        const idx = strings.length;
+        strings.push(node.text);
+        const token = `\u0001${idx}\u0002`;
+        const tail = raw.length > token.length ? blankPreserveNewlines(raw.slice(token.length)) : '';
+        chunks.push(token + tail);
+      } else if (kind === ts.SyntaxKind.TemplateHead && raw.endsWith('${')) {
+        chunks.push(`${blankPreserveNewlines(raw.slice(0, -2))}\${`);
+      } else if (kind === ts.SyntaxKind.TemplateMiddle && raw.startsWith('}') && raw.endsWith('${')) {
+        chunks.push(`}${blankPreserveNewlines(raw.slice(1, -2))}\${`);
+      } else if (kind === ts.SyntaxKind.TemplateTail && raw.startsWith('}')) {
+        chunks.push(`}${blankPreserveNewlines(raw.slice(1))}`);
+      } else {
+        chunks.push(blankPreserveNewlines(raw));
+      }
+      cursor = end;
+      return;
+    }
+
+    const children = node.getChildren(sf);
+    if (children.length === 0) {
+      const start = node.getStart(sf);
+      const end = node.getEnd();
+      maskTrivia(cursor, start);
+      if (end > cursor) {
+        chunks.push(source.slice(cursor, end));
+        cursor = end;
+      }
+      return;
+    }
+    for (const child of children) visit(child);
+  }
+
+  visit(sf);
+  maskTrivia(cursor, source.length);
+  return { text: chunks.join(''), strings };
 }
 
 /** `import … from '<spec>'`, `import '<spec>'`, and `export … from '<spec>'`. */
@@ -246,8 +230,8 @@ export function isCoreSpecifier(specifier: string): boolean {
  * do not match because the specifier must equal the package or start with
  * `` `@agent-fabric/core/` ``.
  */
-export function importsCore(source: string): boolean {
-  const { text, strings } = maskSource(source);
+export function importsCore(source: string, filePath?: string): boolean {
+  const { text, strings } = maskSource(source, filePath);
   for (const pattern of [IMPORT_FROM, SIDE_EFFECT_IMPORT]) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
@@ -258,9 +242,9 @@ export function importsCore(source: string): boolean {
 }
 
 /** True when the file declares itself an adapter and really imports core. */
-export function isAdapter(content: string): boolean {
+export function isAdapter(content: string, filePath?: string): boolean {
   if (!content.includes(ADAPTER_MARKER)) return false;
-  if (!importsCore(content)) return false;
+  if (!importsCore(content, filePath)) return false;
   const lines = content.split(/\r?\n/).length;
   return lines <= MAX_ADAPTER_LINES;
 }
@@ -279,11 +263,11 @@ function collectDirFiles(dir: string, root: string, files: string[]): void {
   }
 }
 
-function adapterReason(content: string): string {
+function adapterReason(content: string, filePath?: string): string {
   if (!content.includes(ADAPTER_MARKER)) {
     return `missing the "${ADAPTER_MARKER}" marker`;
   }
-  if (!importsCore(content)) {
+  if (!importsCore(content, filePath)) {
     return `no real import of ${ADAPTER_PACKAGE} (or ${ADAPTER_PACKAGE}/<subpath>)`;
   }
   const lines = content.split(/\r?\n/).length;
@@ -318,10 +302,10 @@ export function findAdapterViolations(dir: string): AdapterFinding[] {
     } catch {
       continue;
     }
-    if (isAdapter(content)) continue;
+    if (isAdapter(content, rel)) continue;
     findings.push({
       file: rel,
-      reason: `not a core adapter (${adapterReason(content)}); make it a ≤${MAX_ADAPTER_LINES}-line adapter that imports ${ADAPTER_PACKAGE}, or delete the duplicated module`,
+      reason: `not a core adapter (${adapterReason(content, rel)}); make it a ≤${MAX_ADAPTER_LINES}-line adapter that imports ${ADAPTER_PACKAGE}, or delete the duplicated module`,
     });
   }
   return findings;

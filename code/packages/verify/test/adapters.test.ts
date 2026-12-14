@@ -121,6 +121,75 @@ describe('H3 import detection', () => {
       expect(__private.maskSource(source).text).not.toContain('import');
     }
   });
+
+  it('handles JSX/TSX tags and fragments without treating closing tags as regex literals', () => {
+    const jsxAndLeftPad = "const a = <b>x</b>; import y from 'left-pad';";
+    const masked = __private.maskSource(jsxAndLeftPad);
+    expect(masked.strings).toEqual(['left-pad']);
+    expect(masked.text).toContain('import y from \u00010\u0002');
+    expect(importsCore(jsxAndLeftPad)).toBe(false);
+
+    expect(importsCore(`const a = <b>x</b>; import y from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const a = <>x</>; import y from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const a = <div />; import y from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const a = <b>' " // /*</b>; import y from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const a = <Comp re={/['"]/.source} />; import y from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const a = <div>import y from '${ADAPTER_PACKAGE}';</div>;`)).toBe(false);
+  });
+
+  it('disambiguates regex literals after block statements without corrupting subsequent strings', () => {
+    const regexAfterBlock = "if (x) {}\n/['\"]/.test(s); const z = 'q';";
+    const masked = __private.maskSource(regexAfterBlock);
+    expect(masked.strings).toEqual(['q']);
+    expect(masked.text).not.toContain("'");
+    expect(importsCore(regexAfterBlock)).toBe(false);
+
+    expect(importsCore(`if (x) {}\n/['"]/.test(s); import y from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const a = <b>x</b>;\n/['"]/.test(s); import y from '${ADAPTER_PACKAGE}';`)).toBe(true);
+  });
+
+  it('handles TypeScript generics, angle-bracket assertions, and chained division', () => {
+    const generics = [
+      'function foo<T>(x: T) { return x; }',
+      'const r = foo<number>(1) / 2;',
+      `import y from '${ADAPTER_PACKAGE}';`,
+    ].join('\n');
+    expect(importsCore(generics)).toBe(true);
+
+    expect(importsCore(`const x = <number>y; import a from '${ADAPTER_PACKAGE}';`, 'src/a.ts')).toBe(true);
+    expect(importsCore(`const x = <number>y; import a from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const fn = <T>(x: T) => x / 2; import a from '${ADAPTER_PACKAGE}';`)).toBe(true);
+    expect(importsCore(`const x = a / b / c; // import a from '${ADAPTER_PACKAGE}';`)).toBe(false);
+  });
+
+  it('masks template literal text while scanning embedded expressions and preserving braces', () => {
+    const withExpr = [
+      `const t = \`a \${x / 2 /* import a from '${ADAPTER_PACKAGE}' */} mid \${\`nested\`} b\`;`,
+      `import y from '${ADAPTER_PACKAGE}';`,
+    ].join('\n');
+    const masked = __private.maskSource(withExpr);
+    expect(masked.strings).toEqual([ADAPTER_PACKAGE]);
+    expect(importsCore(withExpr)).toBe(true);
+
+    expect(importsCore(`const t = \`import a from '${ADAPTER_PACKAGE}'\`;`)).toBe(false);
+    expect(importsCore(`import \`${ADAPTER_PACKAGE}\`;`)).toBe(false);
+  });
+
+  it('masks comments and JSDoc while preserving line and column positions', () => {
+    const src = [
+      '/**',
+      ` * @import { x } from '${ADAPTER_PACKAGE}'`,
+      ` * import y from '${ADAPTER_PACKAGE}';`,
+      ' */',
+      `const r = /a\\/b/; // import z from '${ADAPTER_PACKAGE}'`,
+      `import { real } from '${ADAPTER_PACKAGE}';`,
+    ].join('\n');
+    const masked = __private.maskSource(src);
+    expect(masked.strings).toEqual([ADAPTER_PACKAGE]);
+    expect(masked.text.split('\n')).toHaveLength(src.split('\n').length);
+    expect(masked.text.indexOf('import { real }')).toBe(src.indexOf('import { real }'));
+    expect(importsCore(src)).toBe(true);
+  });
 });
 
 describe('findAdapterViolations', () => {
