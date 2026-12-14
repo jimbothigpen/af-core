@@ -212,4 +212,128 @@ describe('createCompositeLocalUserStore & resolveLocalUserStore', () => {
     expect(await loginOff.findByUsername('breakglass')).toBeNull();
     expect(await hasLocalUserSourceAsync({ store: loginOff, env: loginOffEnv })).toBe(false);
   });
+
+  it('CORE-001: bumps sessionVersion and passwordChangedAt on disable, role change, and setPassword, but not metadata edits or CAS rehash', async () => {
+    const client = await createMemorySqliteClient();
+    const store = createDbLocalUserStore(client);
+    const pwHash = await hashPassword('pw-secret-1', FAST);
+    const created = await store.createUser({ username: 'alice', passwordHash: pwHash, role: 'user' });
+    expect(created.sessionVersion).toBe(1);
+    expect(created.passwordChangedAt).toBeNull();
+
+    // Metadata-only update does not bump revocation counters.
+    const metaUpdated = await store.updateUser?.(created.id, { displayName: 'Alice A', role: 'user' });
+    expect(metaUpdated?.sessionVersion).toBe(1);
+    expect(metaUpdated?.passwordChangedAt).toBeNull();
+
+    // CAS rehash updates hash without bumping revocation counters.
+    const nextRehash = await hashPassword('pw-secret-1', { ...FAST, N: 2048 });
+    expect(await store.compareAndSetPassword?.(created.id, nextRehash, pwHash)).toBe(true);
+    expect(await store.compareAndSetPassword?.(created.id, pwHash, pwHash)).toBe(false);
+    const afterCas = await store.findById?.(created.id);
+    expect(afterCas?.passwordHash).toBe(nextRehash);
+    expect(afterCas?.sessionVersion).toBe(1);
+    expect(afterCas?.passwordChangedAt).toBeNull();
+
+    // Role change bumps sessionVersion and passwordChangedAt.
+    const promoted = await store.updateUser?.(created.id, { role: 'admin' });
+    expect(promoted?.sessionVersion).toBe(2);
+    expect(promoted?.passwordChangedAt).toBeInstanceOf(Date);
+
+    // Disabling bumps sessionVersion and passwordChangedAt.
+    const disabled = await store.updateUser?.(created.id, { isActive: false });
+    expect(disabled?.sessionVersion).toBe(3);
+
+    // setActive(false) bumps; setActive(true) preserves version.
+    await store.setActive?.(created.id, true);
+    expect((await store.findById?.(created.id))?.sessionVersion).toBe(3);
+    await store.setActive?.(created.id, false);
+    expect((await store.findById?.(created.id))?.sessionVersion).toBe(4);
+
+    // setPassword bumps sessionVersion and passwordChangedAt.
+    await store.setPassword?.(created.id, await hashPassword('pw-secret-2', FAST));
+    const afterReset = await store.findById?.(created.id);
+    expect(afterReset?.sessionVersion).toBe(5);
+    expect(afterReset?.passwordChangedAt).toBeInstanceOf(Date);
+  });
+
+  it('CORE-004 & CORE-005: blocks break-glass shadowing in composite store and authenticates across tenants', async () => {
+    const client = await createMemorySqliteClient();
+    const dbStore = createDbLocalUserStore(client);
+    const envHash = await hashPassword('break-glass-pw', FAST);
+    const env = { LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: envHash };
+    const store = resolveLocalUserStore({ client, env })!;
+
+    // Pre-existing DB row with same username as break-glass admin.
+    await dbStore.createUser({
+      username: 'admin',
+      passwordHash: await hashPassword('other-db-pw', FAST),
+      role: 'user',
+    });
+
+    // Break-glass login still succeeds via fallback!
+    const bg = await authenticateLocalUser(
+      store,
+      { username: 'admin', password: 'break-glass-pw' },
+      { rehashOnLogin: false, dummyParams: FAST },
+    );
+    expect(bg?.id).toBe('env:admin');
+
+    // Creating a new user colliding with break-glass username fails with 409 conflict.
+    await expect(
+      store.createUser({ username: ' ADMIN ', passwordHash: await hashPassword('x', FAST) }),
+    ).rejects.toBeInstanceOf(LocalUserConflictError);
+
+    // Tenant-scoped authentication (P2).
+    await store.createUser({
+      username: 'tina',
+      passwordHash: await hashPassword('password-123', FAST),
+      role: 'user',
+      tenantId: 'tenant-b',
+    });
+    expect(
+      await authenticateLocalUser(store, { username: 'tina', password: 'password-123' }, { rehashOnLogin: false, dummyParams: FAST }),
+    ).toBeNull();
+    expect(
+      await authenticateLocalUser(
+        store,
+        { username: 'tina', password: 'password-123', tenantId: 'tenant-a' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      ),
+    ).toBeNull();
+    const tinaB = await authenticateLocalUser(
+      store,
+      { username: 'tina', password: 'password-123', tenantId: 'tenant-b' },
+      { rehashOnLogin: false, dummyParams: FAST },
+    );
+    expect(tinaB?.username).toBe('tina');
+    expect(tinaB?.tenantId).toBe('tenant-b');
+  });
+
+  it('CORE-017: atomic compareAndSetPassword prevents rehash-on-login from overwriting concurrent admin reset in SQLite', async () => {
+    const client = await createMemorySqliteClient();
+    const store = createDbLocalUserStore(client);
+    const legacyHash = await hashPassword('password-123', FAST);
+    const user = await store.createUser({ username: 'rita', passwordHash: legacyHash, role: 'user' });
+
+    const racingStore = {
+      ...store,
+      compareAndSetPassword: async (id: string, nextHash: string, expectedHash: string, tenantId?: string) => {
+        // Simulate an admin password reset happening while rehash scrypt ran.
+        await store.setPassword!(id, await hashPassword('RESET-by-admin', FAST), tenantId);
+        return store.compareAndSetPassword!(id, nextHash, expectedHash, tenantId);
+      },
+    };
+
+    const res = await authenticateLocalUser(
+      racingStore,
+      { username: 'rita', password: 'password-123' },
+      { rehashParams: { ...FAST, N: 2048 }, dummyParams: FAST },
+    );
+    expect(res).toBeNull();
+
+    const current = await store.findById?.(user.id);
+    await expect(verifyPassword('password-123', current?.passwordHash)).resolves.toBe(false);
+    await expect(verifyPassword('RESET-by-admin', current?.passwordHash)).resolves.toBe(true);
+  });
 });

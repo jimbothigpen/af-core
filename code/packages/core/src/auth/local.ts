@@ -9,8 +9,9 @@
 
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
-import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
 import { isLocalLoginEnabled } from './login.js';
+import type { SessionManager, SessionTokenPayload } from './session.js';
 
 /** scrypt cost parameters. `N` must be a power of two. */
 export interface ScryptParams {
@@ -236,6 +237,10 @@ export interface LocalUserRecord {
   tenantId?: string | null;
   email?: string | null;
   displayName?: string | null;
+  /** Monotonic version bumped on credential, role, or activation changes to revoke stale sessions. */
+  sessionVersion?: number;
+  /** Timestamp of the most recent credential, role, or activation change. */
+  passwordChangedAt?: Date | null;
   createdAt?: Date;
   updatedAt?: Date;
   /** True when backed by read-only environment variables (`LOCAL_ADMIN_*`). */
@@ -320,6 +325,14 @@ export class LocalUserReadOnlyError extends Error {
  */
 export interface LocalUserStore {
   findByUsername(username: string, tenantId?: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
+  /**
+   * Returns all matching candidate accounts in precedence order (used by composite
+   * stores so a DB row never prevents env break-glass authentication).
+   */
+  findCandidatesByUsername?(
+    username: string,
+    tenantId?: string,
+  ): Promise<LocalUserRecord[]> | LocalUserRecord[];
   findById?(id: string, tenantId?: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
   listUsers?(tenantId?: string): Promise<LocalUserRecord[]> | LocalUserRecord[];
   countUsers?(tenantId?: string): Promise<number> | number;
@@ -330,10 +343,23 @@ export interface LocalUserStore {
     tenantId?: string,
   ): Promise<LocalUserRecord | null> | LocalUserRecord | null;
   setPassword?(id: string, passwordHash: string, tenantId?: string): Promise<void> | void;
+  /**
+   * Atomically updates `passwordHash` only if the stored hash still equals
+   * `expectedPasswordHash` (returns `true` on swap). Used for login rehash
+   * without overwriting concurrent admin resets or bumping `sessionVersion`.
+   */
+  compareAndSetPassword?(
+    id: string,
+    passwordHash: string,
+    expectedPasswordHash: string,
+    tenantId?: string,
+  ): Promise<boolean> | boolean;
   setActive?(id: string, isActive: boolean, tenantId?: string): Promise<void> | void;
 }
 
 export interface AuthenticateLocalOptions {
+  /** Tenant scope for user lookup and rehash writes; defaults to the store's default tenant. */
+  tenantId?: string;
   /**
    * Max accepted password length; over-long inputs are rejected, but the dummy
    * scrypt verify still runs so the response timing matches a real attempt.
@@ -354,6 +380,23 @@ export interface AuthenticateLocalOptions {
   rehashParams?: ScryptParams;
 }
 
+function isConcurrentCredentialChange(previous: LocalUserRecord, latest: LocalUserRecord): boolean {
+  if (
+    previous.sessionVersion !== undefined &&
+    latest.sessionVersion !== undefined &&
+    latest.sessionVersion !== previous.sessionVersion
+  ) {
+    return true;
+  }
+  if (latest.passwordChangedAt) {
+    const prevMs = previous.passwordChangedAt ? previous.passwordChangedAt.getTime() : null;
+    if (prevMs === null || latest.passwordChangedAt.getTime() > prevMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Verifies a username/password against a `LocalUserStore`.
  *
@@ -363,43 +406,89 @@ export interface AuthenticateLocalOptions {
  */
 export async function authenticateLocalUser(
   store: LocalUserStore,
-  credentials: { username: string; password: string },
+  credentials: { username: string; password: string; tenantId?: string },
   options: AuthenticateLocalOptions = {},
 ): Promise<LocalUserRecord | null> {
   const maxPasswordChars = options.maxPasswordChars ?? 1024;
   const username = String(credentials.username ?? '').trim();
   const password = String(credentials.password ?? '');
+  const rawTenantId = credentials.tenantId ?? options.tenantId;
+  const tenantId = rawTenantId !== undefined ? normalizeTenantId(rawTenantId) : undefined;
+
   if (!username || password.length === 0 || password.length > maxPasswordChars) {
     await dummyVerify(password, options.dummyParams);
     return null;
   }
 
-  const user = await store.findByUsername(username);
-  const usernameMatches = user !== null && timingSafeEqualString(user.username, username);
-  const verified = await verifyPassword(password, user?.passwordHash);
+  let candidates: LocalUserRecord[];
+  if (store.findCandidatesByUsername) {
+    candidates = await store.findCandidatesByUsername(username, tenantId);
+  } else {
+    const user = await store.findByUsername(username, tenantId);
+    candidates = user ? [user] : [];
+  }
 
-  // Always run the dummy path when the record is absent so timing is flat.
-  if (!user) await dummyVerify(password, options.dummyParams);
+  // Always run the dummy path when no candidate exists so timing is flat.
+  if (candidates.length === 0) {
+    await dummyVerify(password, options.dummyParams);
+    return null;
+  }
 
-  if (!user || !usernameMatches || !user.isActive || !verified) return null;
+  let authenticated: LocalUserRecord | null = null;
+  for (const candidate of candidates) {
+    const usernameMatches = timingSafeEqualString(candidate.username, username);
+    const verified = await verifyPassword(password, candidate.passwordHash);
+    if (!authenticated && usernameMatches && candidate.isActive && verified) {
+      authenticated = candidate;
+      break;
+    }
+  }
+
+  if (!authenticated) return null;
 
   const targetParams = options.rehashParams ?? DEFAULT_SCRYPT_PARAMS;
   if (
     options.rehashOnLogin !== false &&
-    store.setPassword &&
-    user.passwordHash &&
-    needsPasswordRehash(user.passwordHash, targetParams)
+    !authenticated.readOnly &&
+    authenticated.passwordHash &&
+    needsPasswordRehash(authenticated.passwordHash, targetParams)
   ) {
-    try {
-      const upgradedHash = await hashPassword(password, targetParams);
-      await store.setPassword(user.id, upgradedHash);
-      return { ...user, passwordHash: upgradedHash };
-    } catch {
-      // Fail open: read-only stores (e.g. createEnvLocalAdminStore) throw on
-      // setPassword; never fail a valid login when upgrading the stored hash.
+    const writeTenantId = tenantId ?? (authenticated.tenantId ? normalizeTenantId(authenticated.tenantId) : undefined);
+    if (store.compareAndSetPassword) {
+      try {
+        const upgradedHash = await hashPassword(password, targetParams);
+        const swapped = await store.compareAndSetPassword(
+          authenticated.id,
+          upgradedHash,
+          authenticated.passwordHash,
+          writeTenantId,
+        );
+        if (swapped) {
+          return { ...authenticated, passwordHash: upgradedHash };
+        }
+        const latest = (await store.findById?.(authenticated.id, writeTenantId)) ?? null;
+        if (latest) {
+          if (!latest.isActive || isConcurrentCredentialChange(authenticated, latest)) {
+            return null;
+          }
+          return latest;
+        }
+        return null;
+      } catch {
+        // Fail open: never fail a valid login if an unexpected storage error occurs.
+      }
+    } else if (store.setPassword) {
+      try {
+        const upgradedHash = await hashPassword(password, targetParams);
+        await store.setPassword(authenticated.id, upgradedHash, writeTenantId);
+        return { ...authenticated, passwordHash: upgradedHash };
+      } catch {
+        // Fail open: read-only stores (e.g. createEnvLocalAdminStore) throw on
+        // setPassword; never fail a valid login when upgrading the stored hash.
+      }
     }
   }
-  return user;
+  return authenticated;
 }
 
 /** Constant-time string compare that never throws on length mismatch. */
@@ -475,11 +564,24 @@ export interface CompositeLocalUserStoreOptions {
 }
 
 /**
+ * Constant-time case-normalized check against the configured env break-glass
+ * username (`LOCAL_ADMIN_USERNAME`). Returns `false` when break-glass is off.
+ */
+export function isBreakGlassUsername(username: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const admin = getEnvLocalAdmin(env);
+  if (!admin) return false;
+  const candidate = username.trim().toLowerCase();
+  const target = admin.username.trim().toLowerCase();
+  return candidate.length > 0 && timingSafeEqualString(candidate, target);
+}
+
+/**
  * Composite `LocalUserStore` combining a mutable DB store with the optional
  * read-only `LOCAL_ADMIN_*` break-glass account.
  *
  * - Reads check `dbStore` first and fall back to `createEnvLocalAdminStore(env)`
  *   when `LOCAL_LOGIN_ENABLED` and `LOCAL_ADMIN_ENABLED` allow it.
+ * - `createUser` rejects usernames colliding with the env break-glass admin.
  * - Mutations target `dbStore` only and reject virtual `env:` accounts with
  *   {@link LocalUserReadOnlyError}.
  */
@@ -507,6 +609,23 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       if (dbUser) return dbUser;
       const envStore = activeEnvStore();
       return envStore ? await envStore.findByUsername(username, tenantId) : null;
+    },
+
+    async findCandidatesByUsername(username, tenantId) {
+      if (!isLocalLoginEnabled(env)) return [];
+      const candidates: LocalUserRecord[] = [];
+      if (dbStore.findCandidatesByUsername) {
+        candidates.push(...(await dbStore.findCandidatesByUsername(username, tenantId)));
+      } else {
+        const dbUser = await dbStore.findByUsername(username, tenantId);
+        if (dbUser) candidates.push(dbUser);
+      }
+      const envStore = activeEnvStore();
+      if (envStore) {
+        const envUser = await envStore.findByUsername(username, tenantId);
+        if (envUser) candidates.push(envUser);
+      }
+      return candidates;
     },
 
     async findById(id, tenantId) {
@@ -541,7 +660,14 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       return dbCount + extra;
     },
 
-    createUser(input) {
+    async createUser(input) {
+      const tenant =
+        input.tenantId !== undefined && input.tenantId !== null
+          ? normalizeTenantId(input.tenantId)
+          : DEFAULT_TENANT_ID;
+      if (tenant === DEFAULT_TENANT_ID && isBreakGlassUsername(input.username, env)) {
+        throw new LocalUserConflictError('Username is reserved for the break-glass local admin');
+      }
       return dbStore.createUser(input);
     },
 
@@ -561,6 +687,15 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       await dbStore.setPassword(id, passwordHash, tenantId);
     },
 
+    ...(dbStore.compareAndSetPassword
+      ? {
+          async compareAndSetPassword(id: string, passwordHash: string, expectedPasswordHash: string, tenantId?: string) {
+            await assertMutableId(id, tenantId);
+            return dbStore.compareAndSetPassword!(id, passwordHash, expectedPasswordHash, tenantId);
+          },
+        }
+      : {}),
+
     async setActive(id, isActive, tenantId) {
       await assertMutableId(id, tenantId);
       if (!dbStore.setActive) {
@@ -568,6 +703,147 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       }
       await dbStore.setActive(id, isActive, tenantId);
     },
+  };
+}
+
+export interface LocalSessionActor extends Actor {
+  sessionVersion?: number;
+  issuedAtMs?: number;
+  tokenIat?: number;
+}
+
+export interface LocalSessionRevocationInfo {
+  reason: 'user_not_found' | 'user_inactive' | 'session_version_mismatch' | 'password_changed';
+  payload: SessionTokenPayload;
+  user?: LocalUserRecord | null;
+}
+
+export interface LocalSessionAuthenticatorOptions {
+  sessionManager: SessionManager;
+  store: LocalUserStore;
+  env?: NodeJS.ProcessEnv;
+  onBeforeRevoke?: (info: LocalSessionRevocationInfo) => void | Promise<void>;
+}
+
+/**
+ * Mints a session cookie carrying the local user's live `role`, `tenantId`,
+ * `sessionVersion`, and millisecond-precision `issuedAtMs`.
+ */
+export function createLocalUserSession(
+  sessionManager: SessionManager,
+  user: Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'>,
+  extraData?: Record<string, unknown>,
+  now: () => Date = () => new Date(),
+): { token: string; setCookie: string } {
+  return sessionManager.create({
+    ...extraData,
+    sub: user.id,
+    tenantId: normalizeTenantId(user.tenantId),
+    authMethod: 'local',
+    roles: [user.role],
+    ...(user.sessionVersion !== undefined ? { sessionVersion: user.sessionVersion } : {}),
+    issuedAtMs: now().getTime(),
+  });
+}
+
+/** Resolves a local user record by `sub` (supporting `env:` break-glass and username fallback). */
+export async function resolveLocalUserBySubject(
+  store: LocalUserStore,
+  subject: string,
+  tenantId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LocalUserRecord | null> {
+  const trimmed = subject.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('env:')) {
+    if (!isLocalLoginEnabled(env)) return null;
+    const fromStore = (await store.findById?.(trimmed, tenantId)) ?? null;
+    if (fromStore) return fromStore;
+    return (await createEnvLocalAdminStore(env)?.findById?.(trimmed, tenantId)) ?? null;
+  }
+  const byId = (await store.findById?.(trimmed, tenantId)) ?? null;
+  if (byId) return byId;
+  return await store.findByUsername(trimmed, tenantId);
+}
+
+/**
+ * Checks whether a local session token/actor has been revoked by a
+ * `sessionVersion` bump or `passwordChangedAt` timestamp.
+ */
+export function checkLocalSessionRevocation(
+  user: Pick<LocalUserRecord, 'sessionVersion' | 'passwordChangedAt'>,
+  tokenMeta: { sessionVersion?: unknown; issuedAtMs?: unknown; iat?: unknown },
+): 'session_version_mismatch' | 'password_changed' | null {
+  const hasSessionVersion = typeof tokenMeta.sessionVersion === 'number' && Number.isFinite(tokenMeta.sessionVersion);
+  if (hasSessionVersion && user.sessionVersion !== undefined && tokenMeta.sessionVersion !== user.sessionVersion) {
+    return 'session_version_mismatch';
+  }
+  if (user.passwordChangedAt) {
+    const changedAtMs = user.passwordChangedAt.getTime();
+    const hasIssuedAtMs = typeof tokenMeta.issuedAtMs === 'number' && Number.isFinite(tokenMeta.issuedAtMs);
+    const issuedAtMs = hasIssuedAtMs
+      ? (tokenMeta.issuedAtMs as number)
+      : typeof tokenMeta.iat === 'number' && Number.isFinite(tokenMeta.iat)
+        ? tokenMeta.iat * 1000
+        : null;
+    if (issuedAtMs !== null) {
+      if (hasIssuedAtMs && issuedAtMs < changedAtMs) return 'password_changed';
+      if (!hasIssuedAtMs && !hasSessionVersion && issuedAtMs < changedAtMs) return 'password_changed';
+    }
+  }
+  return null;
+}
+
+/**
+ * Authenticates a request's session cookie against live local-user state.
+ * Rejects missing/disabled users, stale `sessionVersion` or pre-change tokens,
+ * and always populates `roles` from the live DB/env record.
+ */
+export function createLocalSessionAuthenticator(
+  options: LocalSessionAuthenticatorOptions,
+): (request: Request) => Promise<LocalSessionActor | null> {
+  const env = options.env ?? process.env;
+  return async function authenticateLocalSession(request: Request): Promise<LocalSessionActor | null> {
+    const payload = options.sessionManager.get(request);
+    if (!payload) return null;
+
+    const authMethod = typeof payload.data?.authMethod === 'string' ? payload.data.authMethod : undefined;
+    if (authMethod && authMethod !== 'local') {
+      return null;
+    }
+
+    const tenantId = normalizeTenantId(payload.tenantId);
+    const user = await resolveLocalUserBySubject(options.store, payload.sub, tenantId, env);
+    if (!user) {
+      await options.onBeforeRevoke?.({ reason: 'user_not_found', payload, user: null });
+      return null;
+    }
+    if (!user.isActive) {
+      await options.onBeforeRevoke?.({ reason: 'user_inactive', payload, user });
+      return null;
+    }
+
+    const revokedReason = checkLocalSessionRevocation(user, {
+      sessionVersion: payload.data?.sessionVersion,
+      issuedAtMs: payload.data?.issuedAtMs,
+      iat: payload.iat,
+    });
+    if (revokedReason) {
+      await options.onBeforeRevoke?.({ reason: revokedReason, payload, user });
+      return null;
+    }
+
+    return {
+      ...createActor({
+        subject: user.id,
+        tenantId: normalizeTenantId(user.tenantId ?? tenantId),
+        authMethod: 'local',
+        roles: [user.role],
+      }),
+      ...(typeof payload.data?.sessionVersion === 'number' ? { sessionVersion: payload.data.sessionVersion } : {}),
+      ...(typeof payload.data?.issuedAtMs === 'number' ? { issuedAtMs: payload.data.issuedAtMs } : {}),
+      tokenIat: payload.iat,
+    };
   };
 }
 

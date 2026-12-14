@@ -92,6 +92,8 @@ export const localUsers = sqliteTable(
     passwordHash: text('password_hash').notNull(),
     role: text('role').notNull().default('user'),
     isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    passwordChangedAt: integer('password_changed_at', { mode: 'timestamp_ms' }),
+    sessionVersion: integer('session_version').notNull().default(1),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },

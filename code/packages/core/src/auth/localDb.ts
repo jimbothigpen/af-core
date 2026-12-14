@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { and, asc, count, eq } from 'drizzle-orm';
+import { and, asc, count, eq, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { DbClient } from '../db/client.js';
@@ -40,6 +40,8 @@ interface LocalUserRow {
   passwordHash: string;
   role: string;
   isActive: boolean;
+  passwordChangedAt: Date | null;
+  sessionVersion: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -58,6 +60,13 @@ function toRecord(row: LocalUserRow): LocalUserRecord {
     tenantId: normalizeTenantId(row.tenantId),
     email: row.email ?? null,
     displayName: row.displayName ?? null,
+    sessionVersion: typeof row.sessionVersion === 'number' ? row.sessionVersion : 1,
+    passwordChangedAt:
+      row.passwordChangedAt == null
+        ? null
+        : row.passwordChangedAt instanceof Date
+          ? row.passwordChangedAt
+          : new Date(row.passwordChangedAt),
     createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
     updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt),
   };
@@ -171,6 +180,8 @@ export function createDbLocalUserStore(
         passwordHash: input.passwordHash,
         role: normalizeRole(input.role),
         isActive: input.isActive ?? true,
+        passwordChangedAt: null,
+        sessionVersion: 1,
         createdAt: now,
         updatedAt: now,
       };
@@ -188,13 +199,29 @@ export function createDbLocalUserStore(
     async updateUser(id: string, patch: LocalUserUpdateInput, tenantId?: string) {
       if (!id) return null;
       const tenant = scopeTenant(tenantId);
+      const existingRows = await db
+        .select()
+        .from(table)
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) return null;
+
+      const now = new Date();
       const updates: Partial<typeof table.$inferInsert> = {
-        updatedAt: new Date(),
+        updatedAt: now,
       };
       if (patch.role !== undefined) updates.role = normalizeRole(patch.role);
       if (patch.email !== undefined) updates.email = patch.email;
       if (patch.displayName !== undefined) updates.displayName = patch.displayName;
       if (patch.isActive !== undefined) updates.isActive = patch.isActive;
+
+      const roleChanged = patch.role !== undefined && normalizeRole(patch.role) !== normalizeRole(existing.role);
+      const disabled = patch.isActive === false;
+      if (roleChanged || disabled) {
+        updates.sessionVersion = sql<number>`${table.sessionVersion} + 1` as unknown as number;
+        updates.passwordChangedAt = now;
+      }
 
       const rows = await db
         .update(table)
@@ -207,18 +234,50 @@ export function createDbLocalUserStore(
     async setPassword(id: string, passwordHash: string, tenantId?: string) {
       if (!id) return;
       const tenant = scopeTenant(tenantId);
+      const now = new Date();
       await db
         .update(table)
-        .set({ passwordHash, updatedAt: new Date() })
+        .set({
+          passwordHash,
+          passwordChangedAt: now,
+          sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
+          updatedAt: now,
+        })
         .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+    },
+
+    async compareAndSetPassword(
+      id: string,
+      passwordHash: string,
+      expectedPasswordHash: string,
+      tenantId?: string,
+    ): Promise<boolean> {
+      if (!id) return false;
+      const tenant = scopeTenant(tenantId);
+      const rows = await db
+        .update(table)
+        .set({ passwordHash, updatedAt: new Date() })
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id), eq(table.passwordHash, expectedPasswordHash)))
+        .returning({ id: table.id });
+      return rows.length > 0;
     },
 
     async setActive(id: string, isActive: boolean, tenantId?: string) {
       if (!id) return;
       const tenant = scopeTenant(tenantId);
+      const now = new Date();
       await db
         .update(table)
-        .set({ isActive, updatedAt: new Date() })
+        .set(
+          isActive
+            ? { isActive, updatedAt: now }
+            : {
+                isActive,
+                passwordChangedAt: now,
+                sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
+                updatedAt: now,
+              },
+        )
         .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
     },
   };

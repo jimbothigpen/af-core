@@ -10,7 +10,8 @@
 
 import { BodyTooLargeError, InvalidJsonError, readJsonWithLimit } from '../ops/bodyLimit.js';
 import { jsonResponse } from '../ops/response.js';
-import { normalizeTenantId, type Actor } from './actor.js';
+import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
+import { RateLimiter } from './apiKeys.js';
 import { writeAuditLog, type AuditStore } from './audit.js';
 import { CsrfError, assertCsrf, type CsrfConfig } from './csrf.js';
 import {
@@ -18,28 +19,45 @@ import {
   LocalUserConflictError,
   LocalUserNotFoundError,
   LocalUserReadOnlyError,
+  checkLocalSessionRevocation,
+  createLocalSessionAuthenticator,
   hashPassword,
+  isBreakGlassUsername,
+  resolveLocalUserBySubject,
   toPublicLocalUser,
   verifyPassword,
+  type LocalSessionActor,
+  type LocalSessionRevocationInfo,
   type LocalUserRecord,
   type LocalUserRole,
   type LocalUserStore,
   type LocalUserUpdateInput,
   type ScryptParams,
 } from './local.js';
-import { isLocalLoginEnabled } from './login.js';
+import { clientIp, clientIpHash, isLocalLoginEnabled, localLoginThrottleHeaders } from './login.js';
+import type { SessionManager } from './session.js';
 
 export const DEFAULT_MIN_PASSWORD_LENGTH = 8;
 export const DEFAULT_MAX_PASSWORD_LENGTH = 1024;
 export const MAX_USERNAME_LENGTH = 128;
+export const DEFAULT_SELF_PASSWORD_RPM = 10;
+export const DEFAULT_LOCAL_USERS_ADMIN_RPM = 60;
+export const DEFAULT_LOCAL_USERS_RATE_LIMIT_WINDOW_MS = 60_000;
 
 const USERNAME_RE = /^[^\s\u0000-\u001f]{1,128}$/;
 
 export interface LocalUsersRouteOptions {
   /** Local user store (typically `createDbLocalUserStore` or `createCompositeLocalUserStore`). */
   store: LocalUserStore;
-  /** Authenticates an incoming request to an `Actor`, or returns `null`. */
-  authenticate: (request: Request) => Promise<Actor | null> | Actor | null;
+  /**
+   * Authenticates an incoming request to an `Actor`, or returns `null`.
+   * Optional when `sessionManager` is supplied (uses `createLocalSessionAuthenticator`).
+   */
+  authenticate?: (request: Request) => Promise<Actor | null> | Actor | null;
+  /** Optional session manager; used via `createLocalSessionAuthenticator` when `authenticate` is omitted. */
+  sessionManager?: SessionManager;
+  /** Hook invoked by the built-in session authenticator before rejecting a revoked local session. */
+  onBeforeRevoke?: (info: LocalSessionRevocationInfo) => void | Promise<void>;
   /** CSRF config for mutating requests; pass `false` to disable. Defaults to `{}`. */
   csrf?: CsrfConfig | false;
   /** Optional audit store for recording user-management events. */
@@ -54,7 +72,19 @@ export interface LocalUsersRouteOptions {
   maxBodyBytes?: number;
   /** scrypt cost parameters used when hashing passwords; defaults to `DEFAULT_SCRYPT_PARAMS`. */
   scryptParams?: ScryptParams;
-  /** Clock override for audit timestamps. */
+  /** Rate limiter instance for self-password-change and admin endpoints. */
+  rateLimiter?: RateLimiter;
+  /** Max self-service password change attempts per window (default `10`; `<= 0` disables). */
+  selfPasswordRpm?: number;
+  /** Max admin endpoint requests per window (default `60`; `<= 0` disables). */
+  adminRpm?: number;
+  /** Rate-limit window in milliseconds when creating a default limiter (default `60_000`). */
+  rateLimitWindowMs?: number;
+  /** Trusted proxy hop count for client IP extraction; defaults to `TRUST_PROXY` env. */
+  trustProxy?: number | boolean;
+  /** Runtime socket peer address for rate-limit bucketing. */
+  socketAddress?: string | null;
+  /** Clock override for audit timestamps and rate limiting. */
   now?: () => Date;
 }
 
@@ -204,6 +234,128 @@ function mapErrorResponse(error: unknown): Response {
   throw error;
 }
 
+const defaultRateLimiters = new Map<number, RateLimiter>();
+
+function resolveRouteRateLimiter(options: LocalUsersRouteOptions): RateLimiter {
+  if (options.rateLimiter) return options.rateLimiter;
+  const windowMs = options.rateLimitWindowMs ?? DEFAULT_LOCAL_USERS_RATE_LIMIT_WINDOW_MS;
+  let limiter = defaultRateLimiters.get(windowMs);
+  if (!limiter) {
+    limiter = new RateLimiter(windowMs);
+    defaultRateLimiters.set(windowMs, limiter);
+  }
+  return limiter;
+}
+
+/** Clears default in-memory rate-limit state for local-user routes (for tests). */
+export function resetLocalUsersRateLimit(key?: string): void {
+  for (const limiter of defaultRateLimiters.values()) {
+    limiter.reset(key);
+  }
+}
+
+function enforceRateLimit(
+  request: Request,
+  options: LocalUsersRouteOptions,
+  bucketPrefix: string,
+  rpm: number,
+  subject: string,
+  tenantId: string,
+  env: NodeJS.ProcessEnv,
+): Response | null {
+  if (!rpm || rpm <= 0) return null;
+  const windowMs = options.rateLimitWindowMs ?? DEFAULT_LOCAL_USERS_RATE_LIMIT_WINDOW_MS;
+  const ip = clientIp(request, {
+    trustProxy: options.trustProxy,
+    env,
+    socketAddress: options.socketAddress,
+  });
+  const ipPart = clientIpHash(ip) ?? 'noip';
+  const key = `${bucketPrefix}:${tenantId}:${subject}:${ipPart}`;
+  const nowMs = (options.now?.() ?? new Date()).getTime();
+  const decision = resolveRouteRateLimiter(options).check(key, rpm, nowMs);
+  if (decision.allowed) return null;
+
+  const retryAfter = Math.max(1, decision.info?.retryAfter ?? Math.ceil(windowMs / 1000));
+  const headers: Record<string, string> = {
+    ...localLoginThrottleHeaders({
+      allowed: false,
+      ip,
+      key,
+      limit: rpm,
+      retryAfter,
+      decision,
+    }),
+    ...(decision.info ? { 'x-ratelimit-reset': String(Math.ceil(decision.info.resetAt / 1000)) } : {}),
+  };
+  return new Response(
+    JSON.stringify({ error: 'rate_limited', message: 'Too many requests; please try again later' }),
+    {
+      status: 429,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        ...headers,
+      },
+    },
+  );
+}
+
+function resolveAuthenticator(
+  options: LocalUsersRouteOptions,
+): (request: Request) => Promise<Actor | null> | Actor | null {
+  if (options.authenticate) return options.authenticate;
+  if (options.sessionManager) {
+    return createLocalSessionAuthenticator({
+      sessionManager: options.sessionManager,
+      store: options.store,
+      env: options.env,
+      onBeforeRevoke: options.onBeforeRevoke,
+    });
+  }
+  throw new Error('LocalUsersRouteOptions requires either authenticate or sessionManager');
+}
+
+async function revalidateLocalActor(
+  rawActor: Actor,
+  options: LocalUsersRouteOptions,
+  env: NodeJS.ProcessEnv,
+): Promise<{ actor: Actor; tenantId: string } | null> {
+  const tenantId = normalizeTenantId(rawActor.tenantId);
+  if (rawActor.authMethod && rawActor.authMethod !== 'local') {
+    return { actor: createActor({ ...rawActor, tenantId }), tenantId };
+  }
+  if (!rawActor.subject || rawActor.subject.trim() === '') {
+    return null;
+  }
+
+  const user = await resolveLocalUserBySubject(options.store, rawActor.subject, tenantId, env);
+  if (!user || !user.isActive) {
+    return null;
+  }
+
+  const localMeta = rawActor as LocalSessionActor;
+  const revokedReason = checkLocalSessionRevocation(user, {
+    sessionVersion: localMeta.sessionVersion,
+    issuedAtMs: localMeta.issuedAtMs,
+    iat: localMeta.tokenIat ?? (localMeta as { iat?: unknown }).iat,
+  });
+  if (revokedReason) {
+    return null;
+  }
+
+  const resolvedTenantId = normalizeTenantId(user.tenantId ?? tenantId);
+  return {
+    actor: createActor({
+      ...rawActor,
+      subject: user.id,
+      tenantId: resolvedTenantId,
+      authMethod: 'local',
+      roles: [user.role],
+    }),
+    tenantId: resolvedTenantId,
+  };
+}
+
 async function guardRequest(
   request: Request,
   options: LocalUsersRouteOptions,
@@ -220,14 +372,34 @@ async function guardRequest(
       return mapErrorResponse(error);
     }
   }
-  const actor = await options.authenticate(request);
-  if (!actor) {
+  const authenticate = resolveAuthenticator(options);
+  const rawActor = await authenticate(request);
+  if (!rawActor) {
     return jsonResponse({ error: 'unauthorized' }, 401);
   }
+  const revalidated = options.authenticate
+    ? await revalidateLocalActor(rawActor, options, env)
+    : { actor: rawActor, tenantId: normalizeTenantId(rawActor.tenantId) };
+  if (!revalidated) {
+    return jsonResponse({ error: 'unauthorized' }, 401);
+  }
+  const { actor, tenantId } = revalidated;
   if (opts.requireAdmin && !isAdmin(actor)) {
     return jsonResponse({ error: 'forbidden' }, 403);
   }
-  return { actor, tenantId: normalizeTenantId(actor.tenantId) };
+  if (opts.requireAdmin) {
+    const limited = enforceRateLimit(
+      request,
+      options,
+      'admin',
+      options.adminRpm ?? DEFAULT_LOCAL_USERS_ADMIN_RPM,
+      actor.subject ?? 'admin',
+      tenantId,
+      env,
+    );
+    if (limited) return limited;
+  }
+  return { actor, tenantId };
 }
 
 /** `GET /api/auth/local-users` — lists tenant-scoped local users (admin only). */
@@ -261,6 +433,9 @@ export async function handleCreateLocalUser(
     const displayName = validateOptionalText(body.displayName, 'displayName');
     if (body.isActive !== undefined && typeof body.isActive !== 'boolean') {
       throw new ValidationError('isActive must be a boolean');
+    }
+    if (guard.tenantId === DEFAULT_TENANT_ID && isBreakGlassUsername(username, options.env ?? process.env)) {
+      throw new LocalUserConflictError('Username is reserved for the break-glass local admin');
     }
 
     const passwordHash = await hashPassword(password, options.scryptParams ?? DEFAULT_SCRYPT_PARAMS);
@@ -450,6 +625,16 @@ export async function handleSelfPasswordChange(
     if (!actor.subject || actor.subject.trim() === '') {
       return jsonResponse({ error: 'unauthorized' }, 401);
     }
+    const limited = enforceRateLimit(
+      request,
+      options,
+      'pwchg',
+      options.selfPasswordRpm ?? DEFAULT_SELF_PASSWORD_RPM,
+      actor.subject,
+      tenantId,
+      options.env ?? process.env,
+    );
+    if (limited) return limited;
 
     const body = await readJsonObject(request, options);
     if (typeof body.currentPassword !== 'string' || body.currentPassword.length === 0) {

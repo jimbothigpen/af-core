@@ -173,4 +173,68 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       .map((row) => row.id);
     expect(order).toEqual(['0001_custom', '0002_custom']);
   });
+
+  it('upgrades from 0001_core_tables to latest (0002 + 0003) and is idempotent on rerun', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    const only0001 = coreMigrations.filter((m) => m.id === '0001_core_tables');
+    const first = await runAdvisoryMigrations(client, { migrations: only0001 });
+    expect(first.applied).toEqual(['0001_core_tables']);
+
+    const upgrade = await runAdvisoryMigrations(client);
+    expect(upgrade.applied).toEqual(['0002_local_users', '0003_local_user_revocation']);
+    expect(upgrade.skipped).toEqual(['0001_core_tables']);
+
+    const again = await runAdvisoryMigrations(client);
+    expect(again.applied).toEqual([]);
+    expect(again.skipped).toEqual(coreMigrations.map((m) => m.id));
+
+    const cols = client.sqlite
+      .prepare<[], { name: string }>('PRAGMA table_info(local_users)')
+      .all()
+      .map((c) => c.name);
+    expect(cols).toContain('password_changed_at');
+    expect(cols).toContain('session_version');
+  });
+
+  it('upgrades an existing 0002_local_users schema with 0003_local_user_revocation and backfills session_version=1', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    const pre0003 = coreMigrations.filter((m) => m.id !== '0003_local_user_revocation');
+    await runAdvisoryMigrations(client, { migrations: pre0003 });
+
+    const now = Date.now();
+    client.sqlite
+      .prepare(
+        'INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run('u-pre', 'default', 'legacy', 'hash', 'admin', 1, now, now);
+
+    const upgrade = await runAdvisoryMigrations(client);
+    expect(upgrade.applied).toEqual(['0003_local_user_revocation']);
+    expect(upgrade.skipped).toEqual(['0001_core_tables', '0002_local_users']);
+
+    const row = client.sqlite
+      .prepare<[string], { session_version: number; password_changed_at: number | null }>(
+        'SELECT session_version, password_changed_at FROM local_users WHERE id = ?',
+      )
+      .get('u-pre');
+    expect(row).toEqual({ session_version: 1, password_changed_at: null });
+
+    const rerun = await runAdvisoryMigrations(client);
+    expect(rerun.applied).toEqual([]);
+    expect(rerun.skipped).toEqual(coreMigrations.map((m) => m.id));
+  });
+
+  it('handles upgrading when 0002_local_users was initially skipped and reruns idempotently', async () => {
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    const without0002 = coreMigrations.filter((m) => m.id !== '0002_local_users');
+    const first = await runAdvisoryMigrations(client, { migrations: without0002 });
+    expect(first.applied).toEqual(without0002.map((m) => m.id));
+
+    const upgrade = await runAdvisoryMigrations(client);
+    expect(upgrade.applied).toEqual(['0002_local_users']);
+
+    const again = await runAdvisoryMigrations(client);
+    expect(again.applied).toEqual([]);
+    expect(again.skipped).toEqual(coreMigrations.map((m) => m.id));
+  });
 });

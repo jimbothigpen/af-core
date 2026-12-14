@@ -5,9 +5,13 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
   LEGACY_SCRYPT_PARAMS,
+  LocalUserConflictError,
   authenticateLocalUser,
   bootstrapFirstRunAdmin,
+  createCompositeLocalUserStore,
   createEnvLocalAdminStore,
+  createLocalSessionAuthenticator,
+  createLocalUserSession,
   getEnvLocalAdmin,
   hashPassword,
   hasEnvLocalAdmin,
@@ -18,7 +22,10 @@ import {
   parsePasswordHash,
   scryptMaxmem,
   verifyPassword,
+  type LocalUserRecord,
+  type LocalUserStore,
 } from '../../src/auth/local.js';
+import { createSessionManager } from '../../src/auth/session.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'af-core-local-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -408,5 +415,219 @@ describe('createEnvLocalAdminStore', () => {
     expect(() => s?.setPassword?.('env:admin', 'y')).toThrow(/read-only/);
     expect(() => s?.setActive?.('env:admin', false)).toThrow(/read-only/);
     expect(hasLocalUserSource({ LOCAL_ADMIN_USERNAME: 'only-username' })).toBe(false);
+  });
+});
+
+describe('CORE-001/004/005/017 unit coverage', () => {
+  const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
+
+  it('CORE-005: scopes authenticateLocalUser and rehash writes by tenantId', async () => {
+    const legacyHash = await hashPassword('pw-b', FAST);
+    const records: LocalUserRecord[] = [
+      {
+        id: 'u-b',
+        username: 'tina',
+        passwordHash: legacyHash,
+        role: 'user',
+        isActive: true,
+        tenantId: 'tenant-b',
+        sessionVersion: 1,
+        passwordChangedAt: null,
+      },
+    ];
+    const casCalls: Array<{ id: string; tenantId?: string }> = [];
+    const multiTenantStore: LocalUserStore = {
+      findByUsername: (username, tenantId = 'default') =>
+        records.find((r) => r.username === username && (r.tenantId ?? 'default') === tenantId) ?? null,
+      createUser: () => {
+        throw new Error('unused');
+      },
+      compareAndSetPassword: (id, passwordHash, expectedHash, tenantId = 'default') => {
+        casCalls.push({ id, tenantId });
+        const row = records.find((r) => r.id === id && (r.tenantId ?? 'default') === tenantId && r.passwordHash === expectedHash);
+        if (!row) return false;
+        row.passwordHash = passwordHash;
+        return true;
+      },
+    };
+
+    expect(
+      await authenticateLocalUser(
+        multiTenantStore,
+        { username: 'tina', password: 'pw-b' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      ),
+    ).toBeNull();
+    expect(
+      await authenticateLocalUser(
+        multiTenantStore,
+        { username: 'tina', password: 'pw-b', tenantId: 'tenant-a' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      ),
+    ).toBeNull();
+
+    const authed = await authenticateLocalUser(
+      multiTenantStore,
+      { username: 'tina', password: 'pw-b', tenantId: 'tenant-b' },
+      { rehashParams: { ...FAST, N: 2048 }, dummyParams: FAST },
+    );
+    expect(authed?.id).toBe('u-b');
+    expect(casCalls).toEqual([{ id: 'u-b', tenantId: 'tenant-b' }]);
+  });
+
+  it('CORE-004: prevents break-glass shadowing on create and falls back to env admin on login', async () => {
+    const envHash = await hashPassword('break-glass-pw', FAST);
+    const dbHash = await hashPassword('db-other-pw', FAST);
+    const rows: LocalUserRecord[] = [
+      {
+        id: 'pre-existing-db-admin',
+        username: 'Admin',
+        passwordHash: dbHash,
+        role: 'user',
+        isActive: false,
+        tenantId: 'default',
+      },
+    ];
+    const dbStore: LocalUserStore = {
+      findByUsername: (username, tenantId = 'default') =>
+        rows.find((r) => r.username === username && (r.tenantId ?? 'default') === tenantId) ?? null,
+      findById: (id, tenantId = 'default') =>
+        rows.find((r) => r.id === id && (r.tenantId ?? 'default') === tenantId) ?? null,
+      createUser: (input) => {
+        const rec: LocalUserRecord = { id: 'new-1', isActive: true, role: 'user', ...input };
+        rows.push(rec);
+        return rec;
+      },
+    };
+    const composite = createCompositeLocalUserStore({
+      dbStore,
+      env: { LOCAL_ADMIN_USERNAME: 'Admin', LOCAL_ADMIN_PASSWORD_HASH: envHash },
+    });
+
+    await expect(composite.createUser({ username: 'admin', passwordHash: dbHash })).rejects.toBeInstanceOf(
+      LocalUserConflictError,
+    );
+    await expect(composite.createUser({ username: ' Admin ', passwordHash: dbHash })).rejects.toBeInstanceOf(
+      LocalUserConflictError,
+    );
+
+    // Pre-existing inactive/different-password DB row does not shadow env break-glass login.
+    const authed = await authenticateLocalUser(
+      composite,
+      { username: 'Admin', password: 'break-glass-pw' },
+      { rehashOnLogin: false, dummyParams: FAST },
+    );
+    expect(authed?.id).toBe('env:Admin');
+    expect(authed?.readOnly).toBe(true);
+  });
+
+  it('CORE-001: createLocalSessionAuthenticator rejects revoked, demoted, and disabled local sessions', async () => {
+    const pwHash = await hashPassword('pw-123456', FAST);
+    const user: LocalUserRecord = {
+      id: 'u-1',
+      username: 'bob',
+      passwordHash: pwHash,
+      role: 'admin',
+      isActive: true,
+      tenantId: 'default',
+      sessionVersion: 1,
+      passwordChangedAt: null,
+    };
+    let present = true;
+    const store: LocalUserStore = {
+      findByUsername: (username) => (present && username === user.username ? { ...user } : null),
+      findById: (id) => (present && id === user.id ? { ...user } : null),
+      createUser: () => user,
+    };
+    let nowMs = 1_700_000_000_000;
+    const sm = createSessionManager({ service: 'test', secret: 's'.repeat(40), now: () => new Date(nowMs) });
+    const revocations: string[] = [];
+    const authn = createLocalSessionAuthenticator({
+      sessionManager: sm,
+      store,
+      onBeforeRevoke: ({ reason }) => {
+        revocations.push(reason);
+      },
+    });
+
+    const { setCookie: v1Cookie } = createLocalUserSession(sm, user, undefined, () => new Date(nowMs));
+    const reqFor = (cookie: string) =>
+      new Request('http://localhost/api/test', { headers: { cookie: cookie.split(';')[0]! } });
+
+    const okActor = await authn(reqFor(v1Cookie));
+    expect(okActor?.roles).toEqual(['admin']);
+
+    // Role change without sessionVersion bump still populates live role and rejects pre-change token.
+    nowMs += 500;
+    user.passwordChangedAt = new Date(nowMs);
+    user.role = 'user';
+    expect(await authn(reqFor(v1Cookie))).toBeNull();
+    expect(revocations).toContain('password_changed');
+
+    // Session version mismatch rejection.
+    user.sessionVersion = 2;
+    expect(await authn(reqFor(v1Cookie))).toBeNull();
+    expect(revocations).toContain('session_version_mismatch');
+
+    // Fresh session after change works and carries live role 'user'.
+    nowMs += 100;
+    const { setCookie: v2Cookie } = createLocalUserSession(sm, user, undefined, () => new Date(nowMs));
+    const freshActor = await authn(reqFor(v2Cookie));
+    expect(freshActor?.roles).toEqual(['user']);
+
+    // Disabled user rejection.
+    user.isActive = false;
+    expect(await authn(reqFor(v2Cookie))).toBeNull();
+    expect(revocations).toContain('user_inactive');
+
+    // Missing user rejection.
+    user.isActive = true;
+    present = false;
+    expect(await authn(reqFor(v2Cookie))).toBeNull();
+    expect(revocations).toContain('user_not_found');
+  });
+
+  it('CORE-017: rejects login and preserves reset hash when admin resets password during rehash', async () => {
+    const legacyHash = await hashPassword('old-pw', FAST);
+    const resetHash = await hashPassword('RESET-by-admin', FAST);
+    const record: LocalUserRecord = {
+      id: 'u-race',
+      username: 'rita',
+      passwordHash: legacyHash,
+      role: 'user',
+      isActive: true,
+      tenantId: 'default',
+      sessionVersion: 1,
+      passwordChangedAt: null,
+    };
+    const store: LocalUserStore = {
+      findByUsername: (username) => (username === 'rita' ? { ...record } : null),
+      findById: (id) => (id === 'u-race' ? { ...record } : null),
+      createUser: () => record,
+      setPassword: (id, passwordHash) => {
+        if (id === 'u-race') {
+          record.passwordHash = passwordHash;
+          record.sessionVersion = (record.sessionVersion ?? 1) + 1;
+          record.passwordChangedAt = new Date();
+        }
+      },
+      compareAndSetPassword: (id, passwordHash, expectedPasswordHash) => {
+        // Simulate concurrent admin reset before CAS runs.
+        store.setPassword!(id, resetHash);
+        if (record.passwordHash !== expectedPasswordHash) return false;
+        record.passwordHash = passwordHash;
+        return true;
+      },
+    };
+
+    const result = await authenticateLocalUser(
+      store,
+      { username: 'rita', password: 'old-pw' },
+      { rehashParams: { ...FAST, N: 2048 }, dummyParams: FAST },
+    );
+    expect(result).toBeNull();
+    expect(record.passwordHash).toBe(resetHash);
+    await expect(verifyPassword('old-pw', record.passwordHash)).resolves.toBe(false);
+    await expect(verifyPassword('RESET-by-admin', record.passwordHash)).resolves.toBe(true);
   });
 });
