@@ -54,9 +54,11 @@ export interface LocalUsersRouteOptions {
    * Optional when `sessionManager` is supplied (uses `createLocalSessionAuthenticator`).
    *
    * Custom local authenticators (`authMethod: 'local'`) must forward
-   * `sessionVersion` and/or `issuedAtMs`/`tokenIat` (as
-   * {@link createLocalSessionAuthenticator} does) so password resets, role
-   * changes, and logout revocations take immediate effect.
+   * `sessionVersion` so logout revocations (in addition to role changes and
+   * password resets) take immediate effect, and should also forward
+   * `issuedAtMs` / `tokenIat` (as {@link createLocalSessionAuthenticator}
+   * does); `issuedAtMs` / `tokenIat` (`iat`) alone covers password changes
+   * (`passwordChangedAt`) only and does not enforce logout revocation.
    */
   authenticate?: (request: Request) => Promise<Actor | null> | Actor | null;
   /** Optional session manager; used via `createLocalSessionAuthenticator` when `authenticate` is omitted. */
@@ -65,8 +67,11 @@ export interface LocalUsersRouteOptions {
    * Requires local actors (`authMethod === 'local'`) from custom `authenticate`
    * to carry at least one revocation claim (`sessionVersion`, `issuedAtMs`,
    * `tokenIat`, or `iat`), rejecting claims-less local actors with `401`.
+   * Note that `sessionVersion` is required for logout revocation (in addition
+   * to role changes and password resets), whereas `issuedAtMs` / `tokenIat`
+   * (`iat`) alone covers password changes (`passwordChangedAt`) only.
    * Defaults to `true`; set `false` only for legacy custom authenticators that
-   * cannot forward session timestamps or versions.
+   * cannot forward session versions or timestamps.
    */
   requireRevocationClaims?: boolean;
   /** Hook invoked by the built-in session authenticator before rejecting a revoked local session. */
@@ -331,7 +336,7 @@ async function revalidateLocalActor(
   env: NodeJS.ProcessEnv,
 ): Promise<{ actor: Actor; tenantId: string } | null> {
   const tenantId = normalizeTenantId(rawActor.tenantId);
-  if (rawActor.authMethod !== 'local') {
+  if (rawActor.authMethod && rawActor.authMethod !== 'local') {
     return { actor: createActor({ ...rawActor, tenantId }), tenantId };
   }
   if (!rawActor.subject || rawActor.subject.trim() === '') {

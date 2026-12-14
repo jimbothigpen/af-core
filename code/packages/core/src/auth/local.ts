@@ -815,9 +815,11 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
  * Authenticated local actor carrying revocation metadata.
  *
  * Custom local authenticators passed to `LocalUsersRouteOptions.authenticate`
- * must forward `sessionVersion` and/or `issuedAtMs`/`tokenIat` (as
- * {@link createLocalSessionAuthenticator} does) so password resets, role
- * changes, and logout revocations take immediate effect.
+ * must forward `sessionVersion` so logout revocations (in addition to role
+ * changes and password resets) take immediate effect, and should also forward
+ * `issuedAtMs` / `tokenIat` (as {@link createLocalSessionAuthenticator} does);
+ * `issuedAtMs` / `tokenIat` (`iat`) alone covers password changes
+ * (`passwordChangedAt`) only and does not enforce logout revocation.
  */
 export interface LocalSessionActor extends Actor {
   sessionVersion?: number;

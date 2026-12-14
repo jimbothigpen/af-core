@@ -14,7 +14,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
-import { resolveLocalUserBySubject, revokeLocalUserSession, type LocalUserStore } from './local.js';
+import {
+  createLocalSessionAuthenticator,
+  resolveLocalUserBySubject,
+  revokeLocalUserSession,
+  type LocalUserStore,
+} from './local.js';
 import { base64UrlDecode, base64UrlEncode, getCookie, isPlainObject } from './util.js';
 
 export const SESSION_COOKIE_PREFIX = 'af_';
@@ -360,10 +365,12 @@ export interface LogoutHandlerSyncOptions extends Omit<LogoutHandlerOptions, 'on
  * clearing (`204` + `Set-Cookie: ...; Max-Age=0`) and returns `Response`
  * synchronously. When `revokeSession` and/or `onLogout` is configured, the
  * returned handler is async (`Promise<Response>`): on `POST`, `revokeSession`
- * verifies the session cookie via `sessionManager.get(request)` and, for
- * `authMethod: 'local'` DB users, atomically bumps `sessionVersion` in `store`
- * before clearing the cookie so previously copied cookies are immediately
- * rejected by {@link createLocalSessionAuthenticator} and `localUsersRoutes`.
+ * verifies the session cookie via {@link createLocalSessionAuthenticator}
+ * against live store state and, for active non-readonly `authMethod: 'local'`
+ * DB users, atomically bumps `sessionVersion` in `store` before clearing the
+ * cookie so previously copied cookies are immediately rejected by
+ * {@link createLocalSessionAuthenticator} and `localUsersRoutes` (while already
+ * revoked or inactive cookies do not revoke a newer active session).
  */
 export function createLogoutHandler(options: LogoutHandlerSyncOptions): (request: Request) => Response;
 export function createLogoutHandler(options: LogoutHandlerOptions): (request: Request) => Promise<Response>;
@@ -401,15 +408,14 @@ export function createLogoutHandler(
     if (options.revokeSession) {
       const { sessionManager, store, env, onRevokeError } = options.revokeSession;
       try {
-        const payload = sessionManager.get(request);
-        if (payload) {
-          const authMethod = typeof payload.data?.authMethod === 'string' ? payload.data.authMethod : undefined;
-          if (authMethod === 'local') {
-            const tenantId = normalizeTenantId(payload.tenantId);
-            const user = await resolveLocalUserBySubject(store, payload.sub, tenantId, env, { authMethod });
-            if (user && !user.readOnly && !user.id.startsWith('env:')) {
-              await revokeLocalUserSession(store, user.id, normalizeTenantId(user.tenantId ?? tenantId));
-            }
+        const authenticate = createLocalSessionAuthenticator({ sessionManager, store, env });
+        const actor = await authenticate(request);
+        if (actor?.subject && !actor.subject.startsWith('env:')) {
+          const user = await resolveLocalUserBySubject(store, actor.subject, actor.tenantId, env, {
+            authMethod: actor.authMethod,
+          });
+          if (user && !user.readOnly && !user.id.startsWith('env:')) {
+            await revokeLocalUserSession(store, user.id, normalizeTenantId(user.tenantId ?? actor.tenantId));
           }
         }
       } catch (err) {

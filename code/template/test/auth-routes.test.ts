@@ -443,4 +443,156 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
   });
+
+  it('CORE-033: replaying an already-logged-out or pre-reset cookie to logout does not revoke a newer active session', async () => {
+    const adminPassword = 'admin-password-123';
+    const adminHash = await hashPassword(adminPassword, { ...DEFAULT_SCRYPT_PARAMS, N: 1024 });
+    vi.stubEnv('LOCAL_ADMIN_USERNAME', 'breakglass-admin');
+    vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', adminHash);
+
+    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+    const { POST: postLogout } = await import('../src/app/api/auth/logout/route');
+    const { GET: getSession } = await import('../src/app/api/auth/session/route');
+    const { POST: createUser } = await import('../src/app/api/auth/local-users/route');
+    const { POST: resetUserPw } = await import('../src/app/api/auth/local-users/[id]/reset-password/route');
+
+    const adminLoginRes = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'breakglass-admin', password: adminPassword }),
+      }),
+    );
+    expect(adminLoginRes.status).toBe(200);
+    const adminCookie = extractCookiePair(adminLoginRes.headers.get('set-cookie'));
+
+    const createRes = await createUser(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'POST',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'carol-logout',
+          password: 'carol-password-123',
+          role: 'user',
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    const carolId = ((await createRes.json()) as { user: { id: string } }).user.id;
+
+    // 1. Log in -> copy cookie1 -> log out with cookie1 -> log in again (cookie2) -> POST old cookie1 to logout.
+    const login1 = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'carol-logout', password: 'carol-password-123' }),
+      }),
+    );
+    expect(login1.status).toBe(200);
+    const cookie1 = extractCookiePair(login1.headers.get('set-cookie'));
+
+    expect(
+      (
+        await postLogout(
+          new Request('http://localhost:3000/api/auth/logout', {
+            method: 'POST',
+            headers: { cookie: cookie1 },
+          }),
+        )
+      ).status,
+    ).toBe(204);
+
+    const login2 = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'carol-logout', password: 'carol-password-123' }),
+      }),
+    );
+    expect(login2.status).toBe(200);
+    const cookie2 = extractCookiePair(login2.headers.get('set-cookie'));
+
+    const replayLogout = await postLogout(
+      new Request('http://localhost:3000/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: cookie1 },
+      }),
+    );
+    expect(replayLogout.status).toBe(204);
+    expect(replayLogout.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    const sessionAfterReplay = await getSession(
+      new Request('http://localhost:3000/api/auth/session', { headers: { cookie: cookie2 } }),
+    );
+    expect(sessionAfterReplay.status).toBe(200);
+    expect(await sessionAfterReplay.json()).toMatchObject({
+      authenticated: true,
+      user: { id: carolId, username: 'carol-logout' },
+    });
+
+    // 2. Copied cookie from BEFORE password reset posting to logout leaves post-reset cookie3 valid.
+    const resetRes = await resetUserPw(
+      new Request(`http://localhost:3000/api/auth/local-users/${carolId}/reset-password`, {
+        method: 'POST',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ newPassword: 'carol-password-456' }),
+      }),
+    );
+    expect(resetRes.status).toBe(200);
+
+    const login3 = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'carol-logout', password: 'carol-password-456' }),
+      }),
+    );
+    expect(login3.status).toBe(200);
+    const cookie3 = extractCookiePair(login3.headers.get('set-cookie'));
+
+    const preResetLogout = await postLogout(
+      new Request('http://localhost:3000/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: cookie2 },
+      }),
+    );
+    expect(preResetLogout.status).toBe(204);
+    expect(preResetLogout.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    const sessionAfterResetReplay = await getSession(
+      new Request('http://localhost:3000/api/auth/session', { headers: { cookie: cookie3 } }),
+    );
+    expect(sessionAfterResetReplay.status).toBe(200);
+    expect(await sessionAfterResetReplay.json()).toMatchObject({
+      authenticated: true,
+      user: { id: carolId, username: 'carol-logout' },
+    });
+  });
+
+  it('CORE-034: repeated failed attempts on one username with no trusted IP do not lock out another username', async () => {
+    vi.stubEnv('TRUST_PROXY', '0');
+    vi.stubEnv('LOCAL_LOGIN_UNKNOWN_IP_RPM', '');
+    vi.stubEnv('LOCAL_LOGIN_RPM', '');
+    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+
+    for (let i = 0; i < 20; i += 1) {
+      const res = await postLogin(
+        new Request('http://localhost:3000/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username: 'single-target', password: 'wrong-password' }),
+        }),
+      );
+      expect(res.status).toBe(i < 10 ? 401 : 429);
+    }
+
+    const otherUserRes = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'wrong-password' }),
+      }),
+    );
+    expect(otherUserRes.status).toBe(401);
+  });
 });

@@ -30,6 +30,10 @@ Requires Node.js `>=22.18.0`. React 19 (`react`, `react-dom`) is an optional pee
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 
+## Reverse Proxy & Login Throttling
+
+When deploying behind a reverse proxy (such as Traefik or Nginx), set `TRUST_PROXY=1` (or the exact trusted proxy hop count) so `clientIp()` and `throttleLocalLogin()` resolve the real client IP from `X-Forwarded-For` and isolate login rate limits per client IP instead of falling back to the shared unknown-IP ceiling. Leave `TRUST_PROXY=0` (default) when directly exposed so client-supplied `X-Forwarded-For` headers are ignored.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

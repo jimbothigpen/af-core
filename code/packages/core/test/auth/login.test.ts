@@ -319,4 +319,29 @@ describe('throttleLocalLogin', () => {
       throttleLocalLogin(request(), { env: {}, limiter: defaultLimiter, username: 'd-over', now: 3_000 }).allowed,
     ).toBe(false);
   });
+
+  it('CORE-034: already-throttled per-username attempts do not consume the shared no-IP global ceiling', () => {
+    const limiter = new RateLimiter(60_000);
+    const base = { env: {}, limiter, now: 4_000, rpm: 10, unknownIpRpm: 20 };
+
+    // First 10 attempts for attacker-target pass per-user check and consume 10 global slots.
+    for (let i = 0; i < 10; i += 1) {
+      const ok = throttleLocalLogin(request(), { ...base, username: 'target-user', now: 4_000 + i });
+      expect(ok.ip).toBeNull();
+      expect(ok.allowed).toBe(true);
+    }
+
+    // Next 10 attempts for the same username are denied by the per-user bucket and MUST NOT consume global slots.
+    for (let i = 10; i < 20; i += 1) {
+      const denied = throttleLocalLogin(request(), { ...base, username: 'target-user', now: 4_000 + i });
+      expect(denied.allowed).toBe(false);
+      expect(denied.globalLimit).toBe(20);
+      expect(denied.retryAfter).toBeGreaterThanOrEqual(1);
+    }
+
+    // A different username ('admin') must NOT be locked out by the repeated attempts against 'target-user'.
+    const adminAttempt = throttleLocalLogin(request(), { ...base, username: 'admin', now: 4_025 });
+    expect(adminAttempt.allowed).toBe(true);
+    expect(adminAttempt.globalLimit).toBe(20);
+  });
 });

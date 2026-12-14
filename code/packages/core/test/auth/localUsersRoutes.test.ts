@@ -607,10 +607,16 @@ describe('localUsersRoutes', () => {
     const findByUsernameSpy = vi.spyOn(store, 'findByUsername');
 
     // Actor without authMethod (e.g. from a token with { sub: 'carol@example.com' } and no authMethod)
-    // must NEVER look up local_users or inherit Carol's admin role.
+    // must fail closed (401) and NEVER look up local_users or inherit Carol's admin role.
     setActor(createActor({ subject: 'carol@example.com' }));
-    expect((await router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(403);
-    expect((await router(jsonReq('/api/auth/local-users/password', 'POST', { currentPassword: 'x', newPassword: 'new-password-1' }))).status).toBe(403);
+    expect((await router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(401);
+    expect((await router(jsonReq('/api/auth/local-users/password', 'POST', { currentPassword: 'x', newPassword: 'new-password-1' }))).status).toBe(401);
+    expect(findByIdSpy).not.toHaveBeenCalled();
+    expect(findByUsernameSpy).not.toHaveBeenCalled();
+
+    // Even when carrying revocation claims, missing authMethod still fails closed without DB lookup.
+    setActor({ ...createActor({ subject: 'carol@example.com', roles: ['admin'] }), issuedAtMs: Date.now() });
+    expect((await router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(401);
     expect(findByIdSpy).not.toHaveBeenCalled();
     expect(findByUsernameSpy).not.toHaveBeenCalled();
 
@@ -645,5 +651,53 @@ describe('localUsersRoutes', () => {
     // Rotate LOCAL_ADMIN_PASSWORD_HASH: prior cookie must now be rejected with 401.
     env.LOCAL_ADMIN_PASSWORD_HASH = hashV2;
     expect((await handleListLocalUsers(req, { store, sessionManager: sm, env })).status).toBe(401);
+  });
+
+  it('CORE-032: custom authenticate omitting authMethod fails closed (401) while explicit non-local admin passes (200)', async () => {
+    const { store, dbStore } = await setupRouter();
+    const bob = await dbStore.createUser({
+      username: 'bob',
+      passwordHash: await hashPassword('password-123', FAST),
+      role: 'admin',
+    });
+    await store.updateUser?.(bob.id, { isActive: false, role: 'user' });
+
+    const findByIdSpy = vi.spyOn(store, 'findById');
+    const findByUsernameSpy = vi.spyOn(store, 'findByUsername');
+
+    let returnedActor: Actor | null = { subject: bob.id, tenantId: 'default', roles: ['admin'] };
+    const opts = {
+      store,
+      authenticate: () => returnedActor,
+      csrf: false as const,
+      scryptParams: FAST,
+    };
+    const reqFor = (method: string, body?: unknown) =>
+      new Request('http://localhost/api/auth/local-users', {
+        method,
+        headers: body ? { 'content-type': 'application/json' } : undefined,
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+
+    // Actor omitting authMethod enters store revalidation and fails closed with 401 (no DB lookup).
+    expect((await handleListLocalUsers(reqFor('GET'), opts)).status).toBe(401);
+    expect(
+      (await handleCreateLocalUser(reqFor('POST', { username: 'mallory', password: 'password-123', role: 'admin' }), opts))
+        .status,
+    ).toBe(401);
+
+    // Even with revocation claims present and requireRevocationClaims=false, omitting authMethod still fails closed with 401.
+    returnedActor = {
+      ...createActor({ subject: bob.id, tenantId: 'default', roles: ['admin'] }),
+      sessionVersion: 1,
+      issuedAtMs: Date.now(),
+    } as LocalSessionActor;
+    expect((await handleListLocalUsers(reqFor('GET'), { ...opts, requireRevocationClaims: false })).status).toBe(401);
+    expect(findByIdSpy).not.toHaveBeenCalled();
+    expect(findByUsernameSpy).not.toHaveBeenCalled();
+
+    // Explicit non-local actor (e.g. OIDC admin) still passes cleanly.
+    returnedActor = { subject: 'oidc-admin', tenantId: 'default', authMethod: 'oidc', roles: ['admin'] };
+    expect((await handleListLocalUsers(reqFor('GET'), opts)).status).toBe(200);
   });
 });

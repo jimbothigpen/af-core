@@ -213,17 +213,21 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
   const globalCeilingKey = ip ? `g:${ip}` : NO_IP_GLOBAL_BUCKET_KEY;
   const globalCeilingLimit = ip ? globalRpm : unknownIpRpm;
   if (globalCeilingLimit > 0) {
-    const globalResult = limiter.check(globalCeilingKey, globalCeilingLimit, nowMs);
-    if (!globalResult.allowed) {
-      throttle = {
-        ...throttle,
-        allowed: false,
-        retryAfter: Math.max(1, globalResult.info?.retryAfter ?? Math.ceil(windowMs / 1000)),
-        globalLimit: globalCeilingLimit,
-        decision: globalResult,
-      };
-    } else {
+    if (!decision.allowed) {
       throttle = { ...throttle, globalLimit: globalCeilingLimit };
+    } else {
+      const globalResult = limiter.check(globalCeilingKey, globalCeilingLimit, nowMs);
+      if (!globalResult.allowed) {
+        throttle = {
+          ...throttle,
+          allowed: false,
+          retryAfter: Math.max(1, globalResult.info?.retryAfter ?? Math.ceil(windowMs / 1000)),
+          globalLimit: globalCeilingLimit,
+          decision: globalResult,
+        };
+      } else {
+        throttle = { ...throttle, globalLimit: globalCeilingLimit };
+      }
     }
   }
   return throttle;

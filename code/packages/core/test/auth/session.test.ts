@@ -256,6 +256,109 @@ describe('createLogoutHandler', () => {
     expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
     expect(onRevokeError).toHaveBeenCalledTimes(1);
   });
+
+  it('CORE-033: logout with an already-revoked or pre-password-reset cookie does not revoke a newer active session', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    openClients.push(client);
+    await runAdvisoryMigrations(client);
+
+    const env = {
+      LOCAL_ADMIN_USERNAME: 'breakglass',
+      LOCAL_ADMIN_PASSWORD_HASH: await hashPassword('bg-secret-123', FAST),
+    };
+    const dbStore = createDbLocalUserStore(client);
+    const store = createCompositeLocalUserStore({ dbStore, env });
+    const alice = await dbStore.createUser({
+      username: 'alice',
+      passwordHash: await hashPassword('pw-secret-123', FAST),
+      role: 'admin',
+    });
+
+    const sm = createSessionManager({ service: 'rsch', secret: SECRET, publicUrl: 'https://af-rsch.example.test' });
+    const authn = createLocalSessionAuthenticator({ sessionManager: sm, store, env });
+    const onRevokeError = vi.fn();
+    const logoutWithRevoke = createLogoutHandler({
+      service: 'rsch',
+      publicUrl: 'https://af-rsch.example.test',
+      revokeSession: { sessionManager: sm, store, env, onRevokeError },
+    });
+
+    // 1. Log in (cookie1) -> log out with cookie1 -> log in again (cookie2).
+    const cookie1 = createLocalUserSession(sm, alice).setCookie.split(';')[0]!;
+    const firstLogout = await logoutWithRevoke(
+      new Request('https://af-rsch.example.test/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: cookie1 },
+      }),
+    );
+    expect(firstLogout.status).toBe(204);
+    expect((await dbStore.findById?.(alice.id))?.sessionVersion).toBe(2);
+
+    const aliceV2 = (await dbStore.findById?.(alice.id))!;
+    const cookie2 = createLocalUserSession(sm, aliceV2).setCookie.split(';')[0]!;
+    expect(
+      (await authn(new Request('https://af-rsch.example.test/api/me', { headers: { cookie: cookie2 } })))?.subject,
+    ).toBe(alice.id);
+
+    // Replaying old cookie1 to logout still returns 204 & clears cookie, but must NOT bump sessionVersion.
+    const replayLogout = await logoutWithRevoke(
+      new Request('https://af-rsch.example.test/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: cookie1 },
+      }),
+    );
+    expect(replayLogout.status).toBe(204);
+    expect(replayLogout.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect((await dbStore.findById?.(alice.id))?.sessionVersion).toBe(2);
+    expect(
+      (await authn(new Request('https://af-rsch.example.test/api/me', { headers: { cookie: cookie2 } })))?.subject,
+    ).toBe(alice.id);
+
+    // 2. Copied cookie from BEFORE a password reset (even without sessionVersion bump on a legacy token)
+    //    posting to logout leaves the post-reset session valid.
+    const preResetLegacyCookie = sm
+      .create({ sub: alice.id, authMethod: 'local', issuedAtMs: Date.now() - 5_000 })
+      .setCookie.split(';')[0]!;
+    await dbStore.setPassword?.(alice.id, await hashPassword('pw-secret-456', FAST));
+    const aliceV3 = (await dbStore.findById?.(alice.id))!;
+    const cookie3 = createLocalUserSession(sm, aliceV3).setCookie.split(';')[0]!;
+
+    const preResetLogout = await logoutWithRevoke(
+      new Request('https://af-rsch.example.test/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: preResetLegacyCookie },
+      }),
+    );
+    expect(preResetLogout.status).toBe(204);
+    expect(preResetLogout.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect((await dbStore.findById?.(alice.id))?.sessionVersion).toBe(3);
+    expect(
+      (await authn(new Request('https://af-rsch.example.test/api/me', { headers: { cookie: cookie3 } })))?.subject,
+    ).toBe(alice.id);
+
+    // 3. Read-only env: break-glass admin logout is a safe no-op without calling onRevokeError.
+    const bgUser = (await store.findById?.('env:breakglass'))!;
+    const bgCookie = createLocalUserSession(sm, bgUser).setCookie.split(';')[0]!;
+    const bgLogout = await logoutWithRevoke(
+      new Request('https://af-rsch.example.test/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: bgCookie },
+      }),
+    );
+    expect(bgLogout.status).toBe(204);
+    expect(bgLogout.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(onRevokeError).not.toHaveBeenCalled();
+  });
 });
 
 describe('getSessionSecret', () => {
