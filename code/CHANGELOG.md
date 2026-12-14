@@ -57,7 +57,7 @@
     `DEFAULT_SECURITY_HEADERS`.
   - Bounded request body/JSON readers (`readJsonWithLimit`, `readBodyWithLimit`,
     `DEFAULT_MAX_JSON_BYTES`, `BodyTooLargeError` for `413` guards,
-    `InvalidJsonError`) and shared `jsonResponse`.
+    `InvalidJsonError`).
   - Triad discovery helpers: `/api/capabilities` (`buildCapabilitiesPayload`,
     `createCapabilitiesHandler`, `ConfigUiHint` using `section` and
     `widgetHint`) and `/api/openapi.json` (`createOpenApiDocument`,
@@ -71,8 +71,9 @@
     `/.well-known/oauth-protected-resource` before any non-empty resource path),
     plus `protectedResourceMetadata` `401` challenge support on
     `createMcpHandler` and `createLazyMcpGatewayHandler`.
-  - Removed legacy `AF_KEYS_PUBLIC_URL` fallback and hardened `AF_KEYS_URL`
-    validation.
+  - Removed legacy `AF_KEYS_PUBLIC_URL` fallback from
+    `resolveOAuthAuthorizationServer` and validated
+    `AF_OAUTH_AUTHORIZATION_SERVER` strictly.
 - **Secrets (`@agent-fabric/core/secrets`)**
   - `SecretStore` abstraction (`createSecretStore`, `LocalSecretStore`,
     `OpenBaoSecretStore`) with OpenBao KV v2 + AppRole backend
@@ -155,11 +156,12 @@
   upgraded to `DEFAULT_SCRYPT_PARAMS` on successful `authenticateLocalUser` when
   `compareAndSetPassword` or `store.setPassword` is implemented (failing open on
   read-only stores).
-- **MCP `401` challenges & `AF_KEYS_URL`**: `createMcpHandler` and
+- **MCP `401` challenges & `AF_OAUTH_AUTHORIZATION_SERVER`**: `createMcpHandler` and
   `createLazyMcpGatewayHandler` emit RFC 9728 `WWW-Authenticate`
   `resource_metadata` parameters by default (pass
   `protectedResourceMetadata: false` to keep plain `Bearer`), and
-  `AF_KEYS_PUBLIC_URL` has been removed in favor of validated `AF_KEYS_URL`.
+  `AF_KEYS_PUBLIC_URL` has been removed in favor of validated
+  `AF_OAUTH_AUTHORIZATION_SERVER`.
 
 ---
 
