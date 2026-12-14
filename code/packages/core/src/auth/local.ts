@@ -316,6 +316,25 @@ export class LocalUserReadOnlyError extends Error {
   }
 }
 
+export interface SetPasswordOptions {
+  tenantId?: string;
+  expectedPasswordHash?: string;
+}
+
+/**
+ * Internal enumerable symbol marking stores whose `setPassword` natively
+ * supports `{ tenantId, expectedPasswordHash }` compare-and-set options.
+ * Preserved across shallow wrapper spreads (`{ ...store, setPassword }`).
+ */
+export const SET_PASSWORD_CAS_MARKER: unique symbol = Symbol.for('af-core/local-user-store-cas-set-password');
+
+export type SetPasswordCasMarker =
+  | boolean
+  | {
+      set?: LocalUserStore['setPassword'];
+      cas?: LocalUserStore['compareAndSetPassword'];
+    };
+
 /**
  * Persistence contract for local users.
  *
@@ -324,6 +343,7 @@ export class LocalUserReadOnlyError extends Error {
  * implementation below works with no database at all.
  */
 export interface LocalUserStore {
+  readonly [SET_PASSWORD_CAS_MARKER]?: SetPasswordCasMarker;
   findByUsername(username: string, tenantId?: string): Promise<LocalUserRecord | null> | LocalUserRecord | null;
   /**
    * Returns all matching candidate accounts in precedence order (used by composite
@@ -342,7 +362,12 @@ export interface LocalUserStore {
     patch: LocalUserUpdateInput,
     tenantId?: string,
   ): Promise<LocalUserRecord | null> | LocalUserRecord | null;
-  setPassword?(id: string, passwordHash: string, tenantId?: string): Promise<void> | void;
+  setPassword?(
+    id: string,
+    passwordHash: string,
+    tenantIdOrOptions?: string | SetPasswordOptions,
+    expectedPasswordHash?: string,
+  ): Promise<boolean | void> | boolean | void;
   /**
    * Atomically updates `passwordHash` only if the stored hash still equals
    * `expectedPasswordHash` (returns `true` on swap). Used for login rehash
@@ -454,32 +479,67 @@ export async function authenticateLocalUser(
     needsPasswordRehash(authenticated.passwordHash, targetParams)
   ) {
     const writeTenantId = tenantId ?? (authenticated.tenantId ? normalizeTenantId(authenticated.tenantId) : undefined);
-    if (store.compareAndSetPassword) {
+    const resolveAfterCas = async (swapped: boolean | void): Promise<LocalUserRecord | null> => {
+      if (swapped === true) {
+        return { ...authenticated, passwordHash: upgradedHash };
+      }
+      if (store.findById) {
+        const latest = (await store.findById(authenticated.id, writeTenantId)) ?? null;
+        if (!latest || !latest.isActive || isConcurrentCredentialChange(authenticated, latest)) {
+          return null;
+        }
+        return latest;
+      }
+      return swapped === false ? null : { ...authenticated, passwordHash: upgradedHash };
+    };
+
+    const marker = store[SET_PASSWORD_CAS_MARKER];
+    const casOverridden =
+      typeof marker === 'object' &&
+      marker !== null &&
+      marker.cas !== undefined &&
+      store.compareAndSetPassword !== marker.cas;
+    const useSetPasswordCas = Boolean(marker) && !casOverridden && Boolean(store.setPassword);
+
+    let upgradedHash = '';
+    if (useSetPasswordCas && store.setPassword) {
       try {
-        const upgradedHash = await hashPassword(password, targetParams);
+        upgradedHash = await hashPassword(password, targetParams);
+        const swapped = await store.setPassword(authenticated.id, upgradedHash, {
+          tenantId: writeTenantId,
+          expectedPasswordHash: authenticated.passwordHash,
+        });
+        return await resolveAfterCas(swapped);
+      } catch {
+        // Fail open: never fail a valid login if an unexpected storage error occurs.
+      }
+    } else if (store.compareAndSetPassword) {
+      try {
+        upgradedHash = await hashPassword(password, targetParams);
         const swapped = await store.compareAndSetPassword(
           authenticated.id,
           upgradedHash,
           authenticated.passwordHash,
           writeTenantId,
         );
-        if (swapped) {
-          return { ...authenticated, passwordHash: upgradedHash };
-        }
-        const latest = (await store.findById?.(authenticated.id, writeTenantId)) ?? null;
-        if (latest) {
-          if (!latest.isActive || isConcurrentCredentialChange(authenticated, latest)) {
-            return null;
-          }
-          return latest;
-        }
-        return null;
+        return await resolveAfterCas(swapped);
       } catch {
         // Fail open: never fail a valid login if an unexpected storage error occurs.
       }
     } else if (store.setPassword) {
       try {
-        const upgradedHash = await hashPassword(password, targetParams);
+        upgradedHash = await hashPassword(password, targetParams);
+        if (store.findById) {
+          const current = (await store.findById(authenticated.id, writeTenantId)) ?? null;
+          if (
+            !current ||
+            !current.isActive ||
+            current.passwordHash !== authenticated.passwordHash ||
+            isConcurrentCredentialChange(authenticated, current)
+          ) {
+            return null;
+          }
+        }
         await store.setPassword(authenticated.id, upgradedHash, writeTenantId);
         return { ...authenticated, passwordHash: upgradedHash };
       } catch {
@@ -602,7 +662,32 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
     }
   };
 
+  const setPassword: NonNullable<LocalUserStore['setPassword']> = async (
+    id,
+    passwordHash,
+    tenantIdOrOptions,
+    expectedPasswordHash,
+  ) => {
+    const tenantId =
+      typeof tenantIdOrOptions === 'string' ? tenantIdOrOptions : tenantIdOrOptions?.tenantId;
+    await assertMutableId(id, tenantId);
+    if (!dbStore.setPassword) {
+      throw new Error('Backing store does not support setPassword');
+    }
+    return await dbStore.setPassword(id, passwordHash, tenantIdOrOptions, expectedPasswordHash);
+  };
+
+  const compareAndSetPassword: LocalUserStore['compareAndSetPassword'] = dbStore.compareAndSetPassword
+    ? async (id: string, passwordHash: string, expectedPasswordHash: string, tenantId?: string) => {
+        await assertMutableId(id, tenantId);
+        return dbStore.compareAndSetPassword!(id, passwordHash, expectedPasswordHash, tenantId);
+      }
+    : undefined;
+
   return {
+    ...(dbStore[SET_PASSWORD_CAS_MARKER]
+      ? { [SET_PASSWORD_CAS_MARKER]: { set: setPassword, cas: compareAndSetPassword } }
+      : {}),
     async findByUsername(username, tenantId) {
       if (!isLocalLoginEnabled(env)) return null;
       const dbUser = await dbStore.findByUsername(username, tenantId);
@@ -679,22 +764,9 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       return dbStore.updateUser(id, patch, tenantId);
     },
 
-    async setPassword(id, passwordHash, tenantId) {
-      await assertMutableId(id, tenantId);
-      if (!dbStore.setPassword) {
-        throw new Error('Backing store does not support setPassword');
-      }
-      await dbStore.setPassword(id, passwordHash, tenantId);
-    },
+    setPassword,
 
-    ...(dbStore.compareAndSetPassword
-      ? {
-          async compareAndSetPassword(id: string, passwordHash: string, expectedPasswordHash: string, tenantId?: string) {
-            await assertMutableId(id, tenantId);
-            return dbStore.compareAndSetPassword!(id, passwordHash, expectedPasswordHash, tenantId);
-          },
-        }
-      : {}),
+    ...(compareAndSetPassword ? { compareAndSetPassword } : {}),
 
     async setActive(id, isActive, tenantId) {
       await assertMutableId(id, tenantId);

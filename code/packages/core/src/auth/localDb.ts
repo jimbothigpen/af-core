@@ -15,6 +15,7 @@ import * as sqliteSchema from '../db/schema.sqlite.js';
 import { normalizeTenantId } from './actor.js';
 import {
   LocalUserConflictError,
+  SET_PASSWORD_CAS_MARKER,
   createCompositeLocalUserStore,
   createEnvLocalAdminStore,
   type LocalUserCreateInput,
@@ -22,6 +23,7 @@ import {
   type LocalUserRole,
   type LocalUserStore,
   type LocalUserUpdateInput,
+  type SetPasswordOptions,
 } from './local.js';
 
 export interface DbLocalUserStoreOptions {
@@ -118,7 +120,54 @@ export function createDbLocalUserStore(
   const scopeTenant = (tenantId?: string | null): string =>
     tenantId !== undefined && tenantId !== null ? normalizeTenantId(tenantId) : defaultTenantId;
 
+  const compareAndSetPassword = async (
+    id: string,
+    passwordHash: string,
+    expectedPasswordHash: string,
+    tenantId?: string,
+  ): Promise<boolean> => {
+    if (!id) return false;
+    const tenant = scopeTenant(tenantId);
+    const rows = await db
+      .update(table)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(and(eq(table.tenantId, tenant), eq(table.id, id), eq(table.passwordHash, expectedPasswordHash)))
+      .returning({ id: table.id });
+    return rows.length > 0;
+  };
+
+  const setPassword: NonNullable<LocalUserStore['setPassword']> = async (
+    id: string,
+    passwordHash: string,
+    tenantIdOrOptions?: string | SetPasswordOptions,
+    expectedPasswordHash?: string,
+  ): Promise<boolean | void> => {
+    const tenantId =
+      typeof tenantIdOrOptions === 'string' ? tenantIdOrOptions : tenantIdOrOptions?.tenantId;
+    const expected =
+      expectedPasswordHash ??
+      (typeof tenantIdOrOptions === 'object' && tenantIdOrOptions !== null
+        ? tenantIdOrOptions.expectedPasswordHash
+        : undefined);
+    if (expected !== undefined) {
+      return await compareAndSetPassword(id, passwordHash, expected, tenantId);
+    }
+    if (!id) return;
+    const tenant = scopeTenant(tenantId);
+    const now = new Date();
+    await db
+      .update(table)
+      .set({
+        passwordHash,
+        passwordChangedAt: now,
+        sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
+        updatedAt: now,
+      })
+      .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+  };
+
   return {
+    [SET_PASSWORD_CAS_MARKER]: { set: setPassword, cas: compareAndSetPassword },
     async findByUsername(username, tenantId) {
       const normalized = username.trim();
       if (!normalized) return null;
@@ -231,36 +280,9 @@ export function createDbLocalUserStore(
       return rows[0] ? toRecord(rows[0]) : null;
     },
 
-    async setPassword(id: string, passwordHash: string, tenantId?: string) {
-      if (!id) return;
-      const tenant = scopeTenant(tenantId);
-      const now = new Date();
-      await db
-        .update(table)
-        .set({
-          passwordHash,
-          passwordChangedAt: now,
-          sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
-          updatedAt: now,
-        })
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
-    },
+    setPassword,
 
-    async compareAndSetPassword(
-      id: string,
-      passwordHash: string,
-      expectedPasswordHash: string,
-      tenantId?: string,
-    ): Promise<boolean> {
-      if (!id) return false;
-      const tenant = scopeTenant(tenantId);
-      const rows = await db
-        .update(table)
-        .set({ passwordHash, updatedAt: new Date() })
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id), eq(table.passwordHash, expectedPasswordHash)))
-        .returning({ id: table.id });
-      return rows.length > 0;
-    },
+    compareAndSetPassword,
 
     async setActive(id: string, isActive: boolean, tenantId?: string) {
       if (!id) return;

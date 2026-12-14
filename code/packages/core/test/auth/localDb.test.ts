@@ -336,4 +336,28 @@ describe('createCompositeLocalUserStore & resolveLocalUserStore', () => {
     await expect(verifyPassword('password-123', current?.passwordHash)).resolves.toBe(false);
     await expect(verifyPassword('RESET-by-admin', current?.passwordHash)).resolves.toBe(true);
   });
+
+  it('CORE-017 (P5 verbatim slowStore): preserves admin reset when store.setPassword is wrapped with spread', async () => {
+    const client = await createMemorySqliteClient();
+    const store = resolveLocalUserStore({ client, env: {} })!;
+    const legacyHash = await hashPassword('password-123', FAST);
+    const u = await store.createUser({ username: 'rita', passwordHash: legacyHash, role: 'user' });
+
+    const slowStore = {
+      ...store,
+      setPassword: async (id: string, h: string, ten?: Parameters<NonNullable<typeof store.setPassword>>[2]) => {
+        await store.setPassword!(id, await hashPassword('RESET-by-admin', FAST));
+        await store.setPassword!(id, h, ten);
+      },
+    };
+    const res = await authenticateLocalUser(
+      slowStore,
+      { username: 'rita', password: 'password-123' },
+      { rehashParams: { ...FAST, N: 2048 }, dummyParams: FAST },
+    );
+    expect(res).toBeNull();
+    const now = await store.findById!(u.id);
+    await expect(verifyPassword('password-123', now?.passwordHash)).resolves.toBe(false);
+    await expect(verifyPassword('RESET-by-admin', now?.passwordHash)).resolves.toBe(true);
+  });
 });

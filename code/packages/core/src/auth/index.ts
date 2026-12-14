@@ -45,6 +45,7 @@ export {
   LocalUserNotFoundError,
   LocalUserReadOnlyError,
   PASSWORD_HASH_PREFIX,
+  SET_PASSWORD_CAS_MARKER,
   authenticateLocalUser,
   bootstrapFirstRunAdmin,
   checkLocalSessionRevocation,
@@ -84,6 +85,8 @@ export type {
   LocalUserUpdateInput,
   PublicLocalUser,
   ScryptParams,
+  SetPasswordCasMarker,
+  SetPasswordOptions,
 } from './local.js';
 
 export { createDbLocalUserStore, resolveLocalUserStore } from './localDb.js';
