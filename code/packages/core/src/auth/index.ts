@@ -92,6 +92,7 @@ export type {
 export {
   DEFAULT_INTROSPECTION_TTL_MS,
   DEFAULT_KEY_PREFIX_LENGTH,
+  DEFAULT_LIMITER_MAX_KEYS,
   DEFAULT_API_KEY_HEADERS,
   RateLimiter,
   apiKeyAuthHeaders,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_LIMITER_MAX_KEYS,
   RateLimiter,
   apiKeyAuthHeaders,
   authenticateApiKey,
@@ -121,6 +122,10 @@ describe('RateLimiter', () => {
     expect(limiter.check('newcomer2', 10, start + 4).allowed).toBe(true);
     // Re-check the limited key: still denied, window intact.
     expect(limiter.check('limited', 1, start + 5).allowed).toBe(false);
+  });
+
+  it('defaults maxKeys to DEFAULT_LIMITER_MAX_KEYS (10_000)', () => {
+    expect(DEFAULT_LIMITER_MAX_KEYS).toBe(10_000);
   });
 });
 

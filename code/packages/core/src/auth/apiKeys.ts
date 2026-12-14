@@ -24,6 +24,29 @@ export const DEFAULT_KEY_PREFIX_LENGTH = 16;
 export const DEFAULT_INTROSPECTION_TTL_MS = 30_000;
 export const DEFAULT_INTROSPECTION_TIMEOUT_MS = 5_000;
 
+/**
+ * Default maximum number of live caller windows retained in memory by a
+ * {@link RateLimiter} instance (`10_000` entries per process).
+ *
+ * Chosen as the cap between memory safety under key/IP-flooding DoS and
+ * eviction resistance under active rate limiting:
+ * - **Memory bound:** bounds each limiter's `Map` to at most `10_000` live
+ *   entries per Node.js process (multi-replica deployments hold up to `N`
+ *   independent tables).
+ * - **Eviction priority (`evictToLimit`):** when capacity is reached, expired
+ *   windows and unlimited windows (`count < rpm`, oldest `start` first) are
+ *   evicted before any actively limited window. Only when all `10_000` live
+ *   slots hold active denials does eviction fall back to FIFO order (oldest
+ *   inserted limited window).
+ * - **Trade-off & mitigation:** an attacker who can saturate all `10_000`
+ *   slots with distinct limited keys within one window can force FIFO eviction
+ *   of the oldest limited bucket and buy fresh attempts on that key. On local
+ *   login (`throttleLocalLogin`), this is mitigated by the per-IP global
+ *   attempt ceiling (`g:<ip>`), which stops one source IP from minting 10k
+ *   limited `<ip>:<username>` buckets.
+ */
+export const DEFAULT_LIMITER_MAX_KEYS = 10_000;
+
 /** A generated service-local API key (returned once to the caller). */
 export interface GeneratedApiKey {
   key: string;
@@ -93,10 +116,25 @@ export interface RateLimitDecision {
  * In-memory sliding-window rate limiter keyed by caller.
  * `rpm <= 0` or a missing limit disables limiting.
  *
- * State is bounded: expired windows are swept periodically, and once
- * `maxKeys` live windows exist the least-recently-updated entries are evicted,
- * so an attacker cannot grow the map without bound. The limiter is
- * **per process**; multi-replica deployments get N times the budget per replica.
+ * The limiter is **per process**; multi-replica deployments get N times the
+ * budget per replica.
+ *
+ * **Memory bound & eviction trade-off:**
+ * - **Per-process cap:** expired windows are swept every 256 `check()` calls,
+ *   and live entries are capped at `maxKeys` (default
+ *   {@link DEFAULT_LIMITER_MAX_KEYS} = `10_000` entries per limiter).
+ * - **Eviction priority (`evictToLimit`):** when at capacity, eviction removes
+ *   expired or unlimited (`count < rpm`) windows first (oldest `start` first)
+ *   so an active denial is preserved. It falls back to evicting the
+ *   oldest-inserted limited window (FIFO) only when every live slot is
+ *   actively limited (`count >= rpm` and unexpired).
+ * - **Attacker vs. memory trade-off:** the `10_000`-key cap prevents unbounded
+ *   `Map` growth under key- or IP-flooding DoS, at the cost that an attacker
+ *   capable of saturating all `10_000` slots with limited keys within a single
+ *   window can trigger FIFO eviction of the oldest limited bucket. On local
+ *   login (`throttleLocalLogin`), the per-IP global attempt ceiling (`g:<ip>`)
+ *   mitigates this by capping total attempts per trusted client IP across
+ *   usernames.
  */
 export class RateLimiter {
   private readonly windows = new Map<string, { start: number; count: number; rpm: number }>();
@@ -105,7 +143,7 @@ export class RateLimiter {
 
   constructor(
     private readonly windowMs = 60_000,
-    maxKeys = 10_000,
+    maxKeys = DEFAULT_LIMITER_MAX_KEYS,
   ) {
     this.maxKeys = Math.max(1, Math.trunc(maxKeys));
   }
