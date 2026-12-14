@@ -1,0 +1,252 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SCRYPT_PARAMS, hashPassword, resetLocalLoginThrottle, resetLocalUsersRateLimit } from '@agent-fabric/core/auth';
+
+let tempDir: string;
+
+beforeAll(() => {
+  tempDir = mkdtempSync(join(tmpdir(), 'af-template-auth-'));
+  process.env.DATA_DIR = tempDir;
+  process.env.AUTH_SESSION_SECRET = 'test-session-secret-0123456789abcdef';
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  resetLocalLoginThrottle();
+  resetLocalUsersRateLimit();
+});
+
+afterAll(() => {
+  rmSync(tempDir, { recursive: true, force: true });
+});
+
+function extractCookiePair(setCookieHeader: string | null): string {
+  expect(setCookieHeader).toBeTruthy();
+  return setCookieHeader!.split(';')[0]!;
+}
+
+describe('template local auth, session revocation, and local-users router', () => {
+  it('enforces fail-closed session secret in production and dev fallback outside production', async () => {
+    const { resolveSessionSecret } = await import('../src/lib/auth');
+    expect(() => resolveSessionSecret({ NODE_ENV: 'production' })).toThrow(/AUTH_SESSION_SECRET/);
+    expect(resolveSessionSecret({ NODE_ENV: 'production', AUTH_SESSION_SECRET: 'prod-secret' })).toBe('prod-secret');
+    const devSecret = resolveSessionSecret({ NODE_ENV: 'development' });
+    expect(devSecret.length).toBeGreaterThanOrEqual(32);
+    expect(resolveSessionSecret({ NODE_ENV: 'test' })).toBe(devSecret);
+  });
+
+  it('supports login, session hydration, local-user CRUD, revocation on disable/password-change, and logout', async () => {
+    const adminPassword = 'admin-password-123';
+    const adminHash = await hashPassword(adminPassword, { ...DEFAULT_SCRYPT_PARAMS, N: 1024 });
+    vi.stubEnv('LOCAL_ADMIN_USERNAME', 'breakglass-admin');
+    vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', adminHash);
+
+    const { GET: getAuthCaps } = await import('../src/app/api/auth/capabilities/route');
+    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+    const { POST: postLogout } = await import('../src/app/api/auth/logout/route');
+    const { GET: getSession } = await import('../src/app/api/auth/session/route');
+    const { GET: getUsers, POST: createUser } = await import('../src/app/api/auth/local-users/route');
+    const { PATCH: patchUser } = await import('../src/app/api/auth/local-users/[id]/route');
+    const { POST: resetUserPw } = await import('../src/app/api/auth/local-users/[id]/reset-password/route');
+    const { POST: changeOwnPw } = await import('../src/app/api/auth/local-users/password/route');
+    const { getCurrentPublicUser, toSuiteUser } = await import('../src/lib/auth');
+
+    // Auth capabilities reflect LOCAL_LOGIN_ENABLED dynamically
+    expect(await getAuthCaps().json()).toEqual({ oidcEnabled: false, localEnabled: true });
+
+    vi.stubEnv('LOCAL_LOGIN_ENABLED', 'false');
+    const disabledLogin = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'breakglass-admin', password: adminPassword }),
+      }),
+    );
+    expect(disabledLogin.status).toBe(403);
+    vi.stubEnv('LOCAL_LOGIN_ENABLED', 'true');
+
+    // Break-glass admin signs in
+    const adminLoginRes = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'breakglass-admin', password: adminPassword }),
+      }),
+    );
+    expect(adminLoginRes.status).toBe(200);
+    const adminCookie = extractCookiePair(adminLoginRes.headers.get('set-cookie'));
+    const adminCookieValue = adminCookie.split('=').slice(1).join('=');
+
+    // SSR helper hydrates live SuiteUser and never leaks passwordHash
+    const ssrUser = await getCurrentPublicUser({
+      get: (name) => (name === 'af_template_session' ? { value: adminCookieValue } : undefined),
+    });
+    expect(ssrUser?.username).toBe('breakglass-admin');
+    expect(toSuiteUser(ssrUser)).toEqual({ label: 'breakglass-admin', role: 'admin' });
+    expect(await getCurrentPublicUser(undefined)).toBeNull();
+
+    // Cross-origin CSRF mutation is rejected
+    const csrfBlocked = await createUser(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'POST',
+        headers: {
+          cookie: adminCookie,
+          origin: 'https://evil.example.test',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ username: 'alice', password: 'alice-password-123', role: 'admin' }),
+      }),
+    );
+    expect(csrfBlocked.status).toBe(403);
+
+    // Admin creates DB-backed admin user alice
+    const createRes = await createUser(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'POST',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'alice',
+          password: 'alice-password-123',
+          role: 'admin',
+          displayName: 'Alice Admin',
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    const createdBody = (await createRes.json()) as { user: { id: string; username: string; passwordHash?: unknown } };
+    expect(createdBody.user.username).toBe('alice');
+    expect('passwordHash' in createdBody.user).toBe(false);
+    const aliceId = createdBody.user.id;
+
+    // Admin lists users
+    const listRes = await getUsers(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'GET',
+        headers: { cookie: adminCookie },
+      }),
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { users: Array<{ username: string; passwordHash?: unknown }> };
+    expect(listBody.users.some((u) => u.username === 'alice')).toBe(true);
+    expect(listBody.users.every((u) => !('passwordHash' in u))).toBe(true);
+
+    // Alice logs in and gets her own session cookie
+    const aliceLoginRes = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'alice', password: 'alice-password-123' }),
+      }),
+    );
+    expect(aliceLoginRes.status).toBe(200);
+    const aliceCookie = extractCookiePair(aliceLoginRes.headers.get('set-cookie'));
+
+    const sessionRes = await getSession(
+      new Request('http://localhost:3000/api/auth/session', { headers: { cookie: aliceCookie } }),
+    );
+    expect(await sessionRes.json()).toMatchObject({
+      authenticated: true,
+      user: { id: aliceId, username: 'alice', role: 'admin' },
+    });
+
+    // Alice changes her own password -> prior cookie is immediately revoked
+    const pwRes = await changeOwnPw(
+      new Request('http://localhost:3000/api/auth/local-users/password', {
+        method: 'POST',
+        headers: { cookie: aliceCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ currentPassword: 'alice-password-123', newPassword: 'alice-password-456' }),
+      }),
+    );
+    expect(pwRes.status).toBe(200);
+
+    const revokedSession = await getSession(
+      new Request('http://localhost:3000/api/auth/session', { headers: { cookie: aliceCookie } }),
+    );
+    expect(await revokedSession.json()).toEqual({ authenticated: false, user: null });
+
+    // Alice logs in with new password, then admin resets it -> new cookie also revoked
+    const aliceLogin2 = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'alice', password: 'alice-password-456' }),
+      }),
+    );
+    expect(aliceLogin2.status).toBe(200);
+    const aliceCookie2 = extractCookiePair(aliceLogin2.headers.get('set-cookie'));
+
+    const resetRes = await resetUserPw(
+      new Request(`http://localhost:3000/api/auth/local-users/${aliceId}/reset-password`, {
+        method: 'POST',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ newPassword: 'alice-password-789' }),
+      }),
+    );
+    expect(resetRes.status).toBe(200);
+
+    const revokedAfterReset = await getUsers(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'GET',
+        headers: { cookie: aliceCookie2 },
+      }),
+    );
+    expect(revokedAfterReset.status).toBe(401);
+
+    // Disable alice via PATCH and verify login fails
+    const patchRes = await patchUser(
+      new Request(`http://localhost:3000/api/auth/local-users/${aliceId}`, {
+        method: 'PATCH',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ isActive: false }),
+      }),
+    );
+    expect(patchRes.status).toBe(200);
+
+    const disabledUserLogin = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'alice', password: 'alice-password-789' }),
+      }),
+    );
+    expect(disabledUserLogin.status).toBe(401);
+
+    // Logout clears cookie
+    const logoutRes = postLogout(
+      new Request('http://localhost:3000/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: adminCookie },
+      }),
+    );
+    expect(logoutRes.status).toBe(204);
+    expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('throttles repeated failed local login attempts with 429 and Retry-After', async () => {
+    vi.stubEnv('LOCAL_LOGIN_RPM', '2');
+    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+
+    for (let i = 0; i < 2; i += 1) {
+      const res = await postLogin(
+        new Request('http://localhost:3000/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username: 'nobody-throttled', password: 'wrong-password' }),
+        }),
+      );
+      expect(res.status).toBe(401);
+    }
+
+    const limited = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'nobody-throttled', password: 'wrong-password' }),
+      }),
+    );
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  });
+});

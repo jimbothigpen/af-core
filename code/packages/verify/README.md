@@ -1,0 +1,40 @@
+# `@agent-fabric/verify`
+
+Pre-release verification gate CLI (`af-verify`) for Agent Fabric (`af-*`) services.
+
+## Install
+
+```bash
+npm install -D @agent-fabric/verify
+```
+
+Requires Node.js `>=22.18.0`.
+
+## Usage
+
+```bash
+npx af-verify [options] <serviceDir>
+```
+
+### Options
+
+- `--url <base-url>` — Run live HTTP/MCP contract checks against a running service (`/api/health`, `/api/ready`, `/api/mcp`).
+- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `http`).
+- `--only <names>` — Run only the specified checks (overrides `--skip`).
+- `--checks <names>` — Enable opt-in checks (`adapters`, `ui`).
+- `--strict-ui-tokens` — Fail the `ui` check on raw Tailwind color or arbitrary-size classes instead of warning.
+- `--scrub-dir <dir>` — Additional directory to scan with the public-repo scrub check (repeatable).
+- `--timeout <seconds>` — Per-check timeout in seconds (default `600`).
+- `-v, --verbose` — Print check output on success.
+
+## Checks
+
+- **`tsc` / `eslint` / `test` / `build`** — Runs standard TypeScript, ESLint, unit test, and build scripts when present.
+- **`scrub`** — Scans tracked source, docs, and config for internal domains, private LAN/CGNAT IPs, banned usernames, private paths, credentials, and non-public email addresses.
+- **`ui`** (opt-in) — Verifies `<SuiteShell>` usage in root layout and guards against custom chrome or raw Tailwind token drift.
+- **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports and stay within the adapter line budget using a TypeScript AST/scanner masker.
+- **`http`** — Verifies `/api/health`, `/api/ready`, `/api/mcp` (`405` on `GET`, `401` + `WWW-Authenticate: Bearer` on unauthenticated `POST`), and optional authenticated MCP calls via `AF_VERIFY_MCP_TOKEN`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

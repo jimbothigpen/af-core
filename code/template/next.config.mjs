@@ -1,3 +1,5 @@
+import { buildSecurityHeaders } from '@agent-fabric/core/ops';
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Services run behind a reverse proxy; keep host headers intact.
@@ -8,6 +10,17 @@ const nextConfig = {
   // Its native binding loader cannot be statically traced, so keep it external
   // to the server bundle (never shipped to the edge/client).
   serverExternalPackages: ['better-sqlite3', 'pg'],
+  async headers() {
+    const securityHeaders = buildSecurityHeaders({
+      hsts: process.env.NODE_ENV === 'production',
+    });
+    return [
+      {
+        source: '/:path*',
+        headers: Object.entries(securityHeaders).map(([key, value]) => ({ key, value })),
+      },
+    ];
+  },
 };
 
 export default nextConfig;

@@ -1,0 +1,33 @@
+# `@agent-fabric/core`
+
+Shared TypeScript runtime primitives, security/auth middleware, dual-backend database helpers, MCP handlers, and Suite Chrome UI components for Agent Fabric (`af-*`) services.
+
+## Install
+
+```bash
+npm install @agent-fabric/core
+```
+
+Requires Node.js `>=22.18.0`. React 19 (`react`, `react-dom`) is an optional peer dependency required only when using `@agent-fabric/core/ui`.
+
+## Subpath Exports
+
+- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`), `assertHaTopology`, and tenant helpers.
+- `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), and `ConfigManager`.
+- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` session cookies (`createSessionManager`, `createLogoutHandler`), login rate limiting (`throttleLocalLogin`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
+- `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets, and `SEP-2640` skill resources.
+- `@agent-fabric/core/ops` — `/api/health` and `/api/ready`, redacting logger (`createLogger`), `UI_ENABLED` gate (`createUiGate`, `isUiEnabled`), baseline security headers (`buildSecurityHeaders`, `applySecurityHeaders`), bounded body readers (`readJsonWithLimit`), `/api/capabilities` (`createCapabilitiesHandler`), and OpenAPI 3.1 (`createOpenApiDocument`, `createOpenApiHandler`, `zodToOpenApi`).
+- `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities.
+- `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration.
+- `@agent-fabric/core/ui` — `'use client'` React Suite Chrome (`SuiteShell`, `useSuiteSession`, `ThemeProvider`, `LoginScreen`, `LocalUsersPanel`, `SettingsDialogue`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`, `AssistantChat`, `SplitWorkspace`, `GenerativeWidgetView`).
+- `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`) and base theme styles.
+- `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
+- `@agent-fabric/core/net` — SSRF-safe `safeFetch`, URL validation (`assertPublicUrl`), and response size caps.
+- `@agent-fabric/core/cache` — Redis/Sentinel config and fail-open `createCache` / pub-sub helpers.
+- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`).
+- `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
+- `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -15,39 +15,64 @@
     (`docs/SUITE_CHROME_MIGRATION.md`).
 - **DB & Auth (`@agent-fabric/core/db`, `@agent-fabric/core/auth`)**
   - `local_users` PostgreSQL and SQLite Drizzle schema (`corePgTables.localUsers`
-    / `coreSqliteTables.localUsers`) and `0002_local_users` advisory migration.
+    / `coreSqliteTables.localUsers`), `0002_local_users`, and
+    `0003_local_user_revocation` advisory migrations adding `password_changed_at`
+    and `session_version` columns.
   - `createDbLocalUserStore`, `createCompositeLocalUserStore`, and
-    `resolveLocalUserStore` with `LOCAL_ADMIN_*` break-glass fallback.
+    `resolveLocalUserStore` with `LOCAL_ADMIN_*` break-glass fallback and
+    `isBreakGlassUsername` reservation/isolation.
+  - Live session revocation and tenant-scoped authentication:
+    `createLocalSessionAuthenticator`, `createLocalUserSession`,
+    `checkLocalSessionRevocation`, and `resolveLocalUserBySubject` reject
+    disabled/demoted users, stale `sessionVersion`, and pre-change tokens.
   - Web-Standard admin and self-password-change handlers and router
     (`createLocalUsersHandlers`, `createLocalUsersRouter`,
     `handleListLocalUsers`, `handleCreateLocalUser`, `handleUpdateLocalUser`,
-    `handleResetLocalUserPassword`, `handleSelfPasswordChange`) enforcing
-    `LOCAL_LOGIN_ENABLED`, tenant isolation, bounded JSON bodies, CSRF
-    checks, `Cache-Control: no-store`, and `passwordHash` stripping.
+    `handleResetLocalUserPassword`, `handleSelfPasswordChange`,
+    `resetLocalUsersRateLimit`) enforcing `LOCAL_LOGIN_ENABLED`, tenant
+    isolation, bounded JSON bodies, CSRF checks, per-route rate limits
+    (`DEFAULT_SELF_PASSWORD_RPM`, `DEFAULT_LOCAL_USERS_ADMIN_RPM`),
+    `Cache-Control: no-store`, and `passwordHash` stripping.
   - Transparent login rehash of legacy below-default scrypt hashes
-    (`needsPasswordRehash` and `rehashOnLogin` in `authenticateLocalUser`,
-    failing open for read-only stores).
+    (`needsPasswordRehash` and `rehashOnLogin` in `authenticateLocalUser` with
+    atomic `compareAndSetPassword` / `SET_PASSWORD_CAS_MARKER` CAS preservation
+    across wrapped stores, failing open for read-only stores).
   - Exported `DEFAULT_LIMITER_MAX_KEYS` (`10_000`) and documented
     `RateLimiter` eviction trade-off; clarified `LEGACY_SCRYPT_PARAMS`
     documentation in `local.ts`.
+- **Config, Secrets & Net (`@agent-fabric/core/config`, `@agent-fabric/core/secrets`, `@agent-fabric/core/net`)**
+  - `getEncryptionKey` (`requireKey` defaults to `true`) and `LocalSecretStore`
+    (`requireEncryptionKey` defaults to `true`) now fail closed when
+    `APP_ENCRYPTION_KEY` is unset unless `allowInsecureDevKey: true` is
+    explicitly opted into outside production.
+  - `OpenBaoSecretStore` enforces KV v2 compare-and-set (`cas`) for `#field`
+    updates, rejects cross-origin credentialed redirects, and applies bounded
+    request/body timeouts (`DEFAULT_OPENBAO_TIMEOUT_MS`).
+  - `safeFetch` composes caller-supplied `AbortSignal` with timeout signals via
+    `AbortSignal.any`.
 - **Ops (`@agent-fabric/core/ops`)**
   - `UI_ENABLED` gate: `isUiEnabled`, `assertUiEnabled`, `createUiGate`,
-    `isApiOrSystemPath`, `UiDisabledError`.
+    `isApiOrSystemPath` (allowing `/api/*` and `/.well-known/*`), `UiDisabledError`.
   - Security headers: `buildSecurityHeaders`, `applySecurityHeaders`,
     `DEFAULT_SECURITY_HEADERS`.
   - Bounded request body/JSON readers (`readJsonWithLimit`, `readBodyWithLimit`,
     `DEFAULT_MAX_JSON_BYTES`, `BodyTooLargeError` for `413` guards,
     `InvalidJsonError`) and shared `jsonResponse`.
   - Triad discovery helpers: `/api/capabilities` (`buildCapabilitiesPayload`,
-    `createCapabilitiesHandler`) and `/api/openapi.json`
-    (`createOpenApiDocument`, `createOpenApiHandler`, `zodToOpenApi`).
+    `createCapabilitiesHandler`, `ConfigUiHint` using `section` and
+    `widgetHint`) and `/api/openapi.json` (`createOpenApiDocument`,
+    `createOpenApiHandler`, `zodToOpenApi`, hoisting recursive/inline `$defs`
+    into `components.schemas`).
 - **MCP (`@agent-fabric/core/mcp`)**
   - OAuth 2.1 Protected Resource Metadata (RFC 9728) helpers:
     `WELL_KNOWN_PROTECTED_RESOURCE_PATH`, `buildProtectedResourceMetadata`,
     `createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`,
-    `resolveOAuthAuthorizationServer`, `resolveResourceMetadataUrl`, plus
-    `protectedResourceMetadata` `401` challenge support on
+    `resolveOAuthAuthorizationServer`, `resolveResourceMetadataUrl` (inserting
+    `/.well-known/oauth-protected-resource` before any non-empty resource path),
+    plus `protectedResourceMetadata` `401` challenge support on
     `createMcpHandler` and `createLazyMcpGatewayHandler`.
+  - Removed legacy `AF_KEYS_PUBLIC_URL` fallback and hardened `AF_KEYS_URL`
+    validation.
 - **Secrets (`@agent-fabric/core/secrets`)**
   - `SecretStore` abstraction (`createSecretStore`, `LocalSecretStore`,
     `OpenBaoSecretStore`) with OpenBao KV v2 + AppRole backend
@@ -62,24 +87,22 @@
     `newSpanId`, `withTelemetrySpan`).
   - `@agent-fabric/core/ai`: extracted `splitText`, `getTokenCount`, and
     `computeSimilarity`.
-- **Packaging**: added MIT `LICENSE` file in `packages/core`.
+- **Packaging**: added `README.md` and MIT `LICENSE` in `packages/core`.
 
 ### `@agent-fabric/verify` (`0.2.0`)
 
 - Added opt-in `ui` check (`af-verify --checks ui` / `--only ui`,
   `--strict-ui-tokens`) enforcing `<SuiteShell>` and `@agent-fabric/core`
-  design tokens, plus `gallery` builder and Playwright capture helpers
-  (`buildGalleryHtml`, `captureSuiteGallery`).
-- Migrated `code/template` (`af-template` `0.2.0`) to `SuiteShell` and updated
-  its `@agent-fabric/core` / `@agent-fabric/verify` dependencies to `^0.2.0`.
-- Fixed `adapters` source masker to handle JavaScript/TypeScript regex
-  literals accurately.
-- Added MIT `LICENSE` file in `packages/verify`.
+  design tokens, plus gallery HTML/capture support (`src/gallery.ts`).
+- Replaced the regex-based `adapters` source masker with a TypeScript
+  parser/scanner (`typescript` runtime dependency) so JSX/regex/string/comment
+  token boundaries are masked accurately.
+- Added `README.md` and MIT `LICENSE` in `packages/verify`.
 
 ### `@agent-fabric/models` (`0.1.0`)
 
 - Initial release extracted from shared service model code (depends on
-  `@agent-fabric/core@^0.2.0`), packaged with MIT `LICENSE`.
+  `@agent-fabric/core@^0.2.0`), packaged with `README.md` and MIT `LICENSE`.
 - Subpath exports: `.` (root), `./providers` (`AnthropicProvider`,
   `GeminiProvider`, `GroqProvider`, `LemonadeProvider`, `LMStudioProvider`,
   `OllamaProvider`, `OpenAIProvider`, `TransformersProvider`,
@@ -87,27 +110,56 @@
   (`ModelRegistry`, `createInMemoryRegistryCache`), `./specialists`
   (`extractTextWithOcr`, `synthesizeSpeech`, `transcribeAudio`,
   `transcribeAudioWithStt`, `sanitizeSpeechText`), and `./pii-guard`
-  (`scrubPii`), alongside `ModelSlotRunner` and `RoleCircuitBreaker`.
+  (`scrubPii` with fail-closed response validation requiring a boolean `hadPii`
+  and non-empty `redactedText` whenever `hadPii` is `true`), alongside
+  `ModelSlotRunner` and `RoleCircuitBreaker`.
+
+### `af-template` & Repository Hygiene
+
+- Migrated `code/template` (`af-template` `0.2.0`) to `SuiteShell`, updated
+  dependencies to `@agent-fabric/core@^0.2.0` / `@agent-fabric/verify@^0.2.0`,
+  and wired `src/proxy.ts` (`createUiGate`, `applySecurityHeaders`),
+  `next.config.mjs` `headers()` (`buildSecurityHeaders`),
+  `/api/capabilities` (`createCapabilitiesHandler` with `section` /
+  `widgetHint` `uiHints`), `/api/openapi.json` (`createOpenApiHandler`),
+  `/.well-known/oauth-protected-resource`
+  (`createProtectedResourceMetadataHandler`), `/api/auth/{login,logout,capabilities,session,local-users*}`
+  (`createLocalUsersRouter`, `createLocalSessionAuthenticator`), SSR session
+  hydration in `src/app/layout.tsx`, `/settings` (`<LocalUsersPanel />`), and
+  `/login` (`<LoginScreen />`).
+- Added repository `SECURITY.md`, `CONTRIBUTING.md`, `.github/workflows/ci.yml`,
+  and per-package `README.md` + `LICENSE` packaging across all publishable
+  packages.
 
 ### Upgrade notes
 
 - **0.2.0 alignment**: `@agent-fabric/core` and `@agent-fabric/verify` bump to
   `0.2.0` (`af-template` bumped to `0.2.0`); `@agent-fabric/models@0.1.0`
   depends on `@agent-fabric/core@^0.2.0`.
+- **Fail-closed encryption default**: `getEncryptionKey()` and
+  `LocalSecretStore` now default `requireKey` / `requireEncryptionKey` to
+  `true`. Development/test callers without `APP_ENCRYPTION_KEY` must pass
+  `{ allowInsecureDevKey: true }` explicitly (ignored in production).
 - **Suite chrome migration**: `AppShell` free layout slots (`header`,
   `sidebarHeader`, `sidebarFooter`, `topbar`) are deprecated and emit a runtime
   warning. Migrate root layouts to `SuiteShell` per
   `docs/SUITE_CHROME_MIGRATION.md` and validate with `af-verify --checks ui`.
-- **DB-backed local users**: `runAdvisoryMigrations` applies `0002_local_users`
-  automatically; wire `resolveLocalUserStore`, `createLocalUsersHandlers`, and
+- **DB-backed local users & session revocation**: `runAdvisoryMigrations`
+  applies `0002_local_users` and `0003_local_user_revocation` automatically;
+  wire `resolveLocalUserStore`, `createLocalSessionAuthenticator`,
+  `createLocalUsersRouter` (or `createLocalUsersHandlers`), and
   `<LocalUsersPanel />` (or `SettingsDialogue`'s `localUsers` slot) to enable
-  DB-backed multi-user management with `LOCAL_ADMIN_*` fallback.
+  DB-backed multi-user management with `LOCAL_ADMIN_*` fallback and live session
+  revocation.
 - **Transparent password rehash**: existing below-default scrypt hashes are
   upgraded to `DEFAULT_SCRYPT_PARAMS` on successful `authenticateLocalUser` when
-  `store.setPassword` is implemented (failing open on read-only stores).
-- **MCP `401` challenges**: `createMcpHandler` and `createLazyMcpGatewayHandler`
-  emit RFC 9728 `WWW-Authenticate` `resource_metadata` parameters by default;
-  pass `protectedResourceMetadata: false` to keep plain `Bearer`.
+  `compareAndSetPassword` or `store.setPassword` is implemented (failing open on
+  read-only stores).
+- **MCP `401` challenges & `AF_KEYS_URL`**: `createMcpHandler` and
+  `createLazyMcpGatewayHandler` emit RFC 9728 `WWW-Authenticate`
+  `resource_metadata` parameters by default (pass
+  `protectedResourceMetadata: false` to keep plain `Bearer`), and
+  `AF_KEYS_PUBLIC_URL` has been removed in favor of validated `AF_KEYS_URL`.
 
 ---
 

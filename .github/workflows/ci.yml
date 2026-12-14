@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  verify:
+    name: Build, test, lint, scrub, and pack
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: code/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build workspaces
+        run: npm run build
+
+      - name: Typecheck workspaces
+        run: npm run typecheck
+
+      - name: Lint af-template
+        run: npm run lint --workspace=af-template
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Verify af-template (with UI check)
+        run: node packages/verify/dist/cli.js template --checks ui --skip http
+
+      - name: Scrub public repo hygiene
+        run: |
+          node packages/verify/dist/cli.js --only scrub packages/core
+          node packages/verify/dist/cli.js --only scrub packages/verify
+          node packages/verify/dist/cli.js --only scrub packages/models
+          node packages/verify/dist/cli.js --only scrub --scrub-dir .. template
+
+      - name: Dry-run package tarballs
+        run: |
+          npm pack --dry-run --workspace=@agent-fabric/core
+          npm pack --dry-run --workspace=@agent-fabric/verify
+          npm pack --dry-run --workspace=@agent-fabric/models

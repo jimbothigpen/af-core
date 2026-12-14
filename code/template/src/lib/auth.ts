@@ -1,0 +1,187 @@
+/**
+ * Local authentication, session management, and user-management wiring
+ * (`@agent-fabric/core/auth`) for `af-template`.
+ */
+
+import { randomBytes } from 'node:crypto';
+import {
+  authenticateLocalUser,
+  createLocalSessionAuthenticator,
+  createLocalUserSession,
+  createLocalUsersRouter,
+  createLogoutHandler,
+  createSessionManager,
+  getLoginCapabilities,
+  getSessionSecret,
+  isLocalAdminEnabled,
+  isLocalLoginEnabled,
+  localLoginThrottleResponse,
+  resolveLocalUserBySubject,
+  resolveLocalUserStore,
+  sessionCookieName,
+  throttleLocalLogin,
+  toPublicLocalUser,
+  type LocalSessionActor,
+  type LocalUserRecord,
+  type LocalUserStore,
+  type PublicLocalUser,
+  type SessionManager,
+} from '@agent-fabric/core/auth';
+import type { SuiteUser } from '@agent-fabric/core/ui';
+import { config, getDb, migrate } from './server';
+
+const DEV_SESSION_SECRET_KEY = Symbol.for('af-template/dev-session-secret');
+
+/**
+ * Resolves the session signing secret:
+ * - Uses `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) when set.
+ * - Fails closed in production (`NODE_ENV === 'production'`).
+ * - Falls back to an ephemeral per-process 256-bit secret in development/test.
+ */
+export function resolveSessionSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = getSessionSecret(env);
+  if (configured) return configured;
+  if (env.NODE_ENV === 'production') {
+    throw new Error('AUTH_SESSION_SECRET is required in production');
+  }
+  const bag = globalThis as Record<symbol, string | undefined>;
+  bag[DEV_SESSION_SECRET_KEY] ??= randomBytes(32).toString('hex');
+  return bag[DEV_SESSION_SECRET_KEY];
+}
+
+/** Creates a `SessionManager` bound to the template service and active secret. */
+export function getSessionManager(env: NodeJS.ProcessEnv = process.env): SessionManager {
+  return createSessionManager({
+    service: config.service,
+    publicUrl: env.PUBLIC_URL ?? config.publicUrl,
+    secret: resolveSessionSecret(env),
+    env,
+  });
+}
+
+let storePromise: Promise<LocalUserStore | null> | undefined;
+
+/** Ensures migrations have run and returns the composite DB + env-admin `LocalUserStore`. */
+export function getLocalUserStore(env: NodeJS.ProcessEnv = process.env): Promise<LocalUserStore | null> {
+  if (env !== process.env) {
+    return (async () => {
+      await migrate();
+      const db = await getDb();
+      return resolveLocalUserStore({ client: db, env });
+    })();
+  }
+  storePromise ??= (async () => {
+    await migrate();
+    const db = await getDb();
+    return resolveLocalUserStore({ client: db });
+  })().catch((error) => {
+    storePromise = undefined;
+    throw error;
+  });
+  return storePromise;
+}
+
+/** Resets cached store state (intended for tests). */
+export function resetAuthStoreCache(): void {
+  storePromise = undefined;
+}
+
+/** Authenticates a request's session cookie against live local-user and revocation state. */
+export async function authenticateLocalSession(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LocalSessionActor | null> {
+  const store = await getLocalUserStore(env);
+  if (!store) return null;
+  const authenticate = createLocalSessionAuthenticator({
+    sessionManager: getSessionManager(env),
+    store,
+    env,
+  });
+  return authenticate(request);
+}
+
+/** Resolves the public local user record for an authenticated request, or `null`. */
+export async function getAuthenticatedPublicUser(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<PublicLocalUser | null> {
+  const actor = await authenticateLocalSession(request, env);
+  if (!actor?.subject) return null;
+  const store = await getLocalUserStore(env);
+  if (!store) return null;
+  const record = await resolveLocalUserBySubject(store, actor.subject, actor.tenantId, env);
+  return record ? toPublicLocalUser(record) : null;
+}
+
+/**
+ * Safely reads the live authenticated user from Next.js `cookies()` for SSR
+ * layout/page hydration. Never throws on missing cookies, uninitialized DB, or
+ * build-time rendering.
+ */
+export async function getCurrentPublicUser(
+  cookieStore: { get(name: string): { value: string } | undefined } | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<PublicLocalUser | null> {
+  try {
+    const cookieName = sessionCookieName(config.service);
+    const token = cookieStore?.get(cookieName)?.value;
+    if (!token) return null;
+    const req = new Request('http://localhost/', {
+      headers: { cookie: `${cookieName}=${token}` },
+    });
+    return await getAuthenticatedPublicUser(req, env);
+  } catch {
+    return null;
+  }
+}
+
+/** Maps a {@link PublicLocalUser} (or `null`) to the `SuiteShell` user badge shape. */
+export function toSuiteUser(user: Pick<LocalUserRecord, 'username' | 'displayName' | 'role'> | null): SuiteUser | null {
+  if (!user) return null;
+  const label = user.displayName?.trim() || user.username;
+  return { label, role: user.role };
+}
+
+/**
+ * Routes `/api/auth/local-users*` requests through `@agent-fabric/core`'s
+ * `createLocalUsersRouter` wired with `createLocalSessionAuthenticator` and
+ * cookie-first CSRF enforcement.
+ */
+export async function handleLocalUsersRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Response> {
+  const store = await getLocalUserStore(env);
+  if (!store) {
+    return Response.json(
+      { error: 'local_users_unavailable', message: 'Local user store is not available' },
+      { status: 503, headers: { 'cache-control': 'no-store' } },
+    );
+  }
+  const sessionManager = getSessionManager(env);
+  const router = createLocalUsersRouter({
+    store,
+    sessionManager,
+    env,
+    csrf: {
+      publicUrl: env.PUBLIC_URL ?? config.publicUrl,
+      sessionCookieName: sessionManager.cookieName,
+      prefersBearer: false,
+    },
+  });
+  return router(request);
+}
+
+export {
+  authenticateLocalUser,
+  createLocalUserSession,
+  createLogoutHandler,
+  getLoginCapabilities,
+  isLocalAdminEnabled,
+  isLocalLoginEnabled,
+  localLoginThrottleResponse,
+  sessionCookieName,
+  throttleLocalLogin,
+  toPublicLocalUser,
+};
