@@ -1,0 +1,99 @@
+export * from './types.js';
+
+export { default as BaseEmbedding } from './base/embedding.js';
+export { default as BaseLLM } from './base/llm.js';
+export {
+  default as BaseModelProvider,
+  createProviderInstance,
+} from './base/provider.js';
+export type { ProviderConstructor } from './base/provider.js';
+
+export {
+  AnthropicLLM,
+  AnthropicProvider,
+  GeminiEmbedding,
+  GeminiLLM,
+  GeminiProvider,
+  GroqLLM,
+  GroqProvider,
+  LemonadeEmbedding,
+  LemonadeLLM,
+  LemonadeProvider,
+  LMStudioEmbedding,
+  LMStudioLLM,
+  LMStudioProvider,
+  OllamaEmbedding,
+  OllamaLLM,
+  OllamaProvider,
+  OpenAIEmbedding,
+  OpenAILLM,
+  OpenAIProvider,
+  TransformerEmbedding,
+  TransformersProvider,
+  getModelProvidersUIConfigSection,
+  normalizeBaseURL,
+  parseCustomHeaders,
+  providers,
+} from './providers/index.js';
+export type {
+  AnthropicConfig,
+  FeatureExtractionPipelineLike,
+  GeminiConfig,
+  GroqConfig,
+  LemonadeConfig,
+  LMStudioConfig,
+  OllamaConfig,
+  OllamaEmbeddingConfig,
+  OllamaLLMConfig,
+  OpenAIConfig,
+  OpenAIEmbeddingConfig,
+  OpenAILLMConfig,
+  TransformerConfig,
+  TransformersConfig,
+} from './providers/index.js';
+
+export {
+  ModelRegistry,
+  createInMemoryRegistryCache,
+} from './registry.js';
+export type {
+  ActiveModelProvider,
+  ModelRegistryCache,
+  ModelRegistryOptions,
+} from './registry.js';
+
+export {
+  ModelSlotRunner,
+  RoleCircuitBreaker,
+  circuitKey,
+  createGatewayEndpointResolver,
+  createHttpStatusError,
+  extractCooldownMsFromError,
+  parseRetryAfterMs,
+  parseRoleTargetsEnv,
+  resolveSlotRunner,
+} from './slotRunner.js';
+export type {
+  EndpointResolver,
+  GatewayEndpointResolverOptions,
+  LlamaSlotLoad,
+  ModelSlotRunnerContext,
+  ResolvedGatewayEndpoint,
+  RoleSlotConfig,
+  RoleTarget,
+} from './slotRunner.js';
+
+export {
+  extractTextWithOcr,
+  sanitizeSpeechText,
+  synthesizeSpeech,
+  transcribeAudio,
+  transcribeAudioWithStt,
+} from './specialists.js';
+export type {
+  SpeechSynthesisResult,
+  SpeechTranscriptionResult,
+} from './specialists.js';
+
+export { scrubPii } from './piiGuard.js';
+export type { PiiScrubResult } from './piiGuard.js';

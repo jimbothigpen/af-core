@@ -1,0 +1,75 @@
+{
+  "name": "@agent-fabric/models",
+  "version": "0.1.0",
+  "description": "Agent Fabric model providers, registry, multimodal specialists, and PII guard",
+  "license": "MIT",
+  "author": "Jeremy Jones <jimbothigpen@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jimbothigpen/af-core.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./providers": {
+      "types": "./dist/providers/index.d.ts",
+      "import": "./dist/providers/index.js"
+    },
+    "./registry": {
+      "types": "./dist/registry.d.ts",
+      "import": "./dist/registry.js"
+    },
+    "./specialists": {
+      "types": "./dist/specialists.d.ts",
+      "import": "./dist/specialists.js"
+    },
+    "./pii-guard": {
+      "types": "./dist/piiGuard.d.ts",
+      "import": "./dist/piiGuard.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@agent-fabric/core": "^0.1.12",
+    "@toolsycc/json-repair": "^0.1.22",
+    "ollama": "^0.6.3",
+    "openai": "^6.49.0",
+    "partial-json": "^0.1.7",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@huggingface/transformers": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@huggingface/transformers": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsup": "^9.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

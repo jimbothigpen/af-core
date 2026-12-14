@@ -1,0 +1,125 @@
+import { describe, expect, it, vi } from 'vitest';
+import { scrubPii } from '../src/piiGuard.js';
+import { ModelSlotRunner, type RoleSlotConfig } from '../src/slotRunner.js';
+
+function createRunner(options: {
+  slot?: RoleSlotConfig;
+  fetchImpl?: typeof fetch;
+}) {
+  return new ModelSlotRunner({
+    getRoleSlot: (role) => (role === 'piiGuard' ? options.slot : undefined),
+    resolveEndpoint: (target, defaultTimeoutMs) => ({
+      baseURL: 'https://gateway.example.com/v1',
+      apiKey: 'test-key',
+      headers: { Authorization: 'Bearer test-key' },
+      modelKey: target.modelKey,
+      timeoutMs: target.timeoutMs ?? defaultTimeoutMs,
+    }),
+    fetchImpl: options.fetchImpl,
+    enableSlotProbing: false,
+  });
+}
+
+describe('scrubPii', () => {
+  it('returns immediately on empty or whitespace input without calling fetch', async () => {
+    const fetchMock = vi.fn();
+    const runner = createRunner({
+      slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: true },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await scrubPii('', runner)).toEqual({
+      text: '',
+      redacted: false,
+      entityTypes: [],
+      degraded: false,
+    });
+    expect(await scrubPii('   ', runner)).toEqual({
+      text: '   ',
+      redacted: false,
+      entityTypes: [],
+      degraded: false,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op when the piiGuard slot is disabled or has no targets', async () => {
+    const fetchMock = vi.fn();
+    const disabledRunner = createRunner({
+      slot: { enabled: false, targets: [{ modelKey: 'pii-1' }], failOpen: true },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await scrubPii('user@example.com query', disabledRunner)).toEqual({
+      text: 'user@example.com query',
+      redacted: false,
+      entityTypes: [],
+      degraded: false,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('redacts PII using the configured HTTP endpoint', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe('pii-guard-model');
+      expect(body.response_format).toEqual({ type: 'json_object' });
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  redactedText: 'find info about [EMAIL]',
+                  hadPii: true,
+                  entityTypes: ['email'],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const runner = createRunner({
+      slot: {
+        enabled: true,
+        targets: [{ modelKey: 'pii-guard-model' }],
+        failOpen: false,
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const result = await scrubPii('find info about user@example.com', runner);
+    expect(result).toEqual({
+      text: 'find info about [EMAIL]',
+      redacted: true,
+      entityTypes: ['email'],
+      degraded: false,
+    });
+  });
+
+  it('fails open when failOpen=true and throws when failOpen=false', async () => {
+    const failingFetch = vi.fn(async () => new Response('down', { status: 503 }));
+
+    const failOpenRunner = createRunner({
+      slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: true },
+      fetchImpl: failingFetch as unknown as typeof fetch,
+    });
+    expect(await scrubPii('sensitive text', failOpenRunner)).toEqual({
+      text: 'sensitive text',
+      redacted: false,
+      entityTypes: [],
+      degraded: true,
+    });
+
+    const failClosedRunner = createRunner({
+      slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: false },
+      fetchImpl: failingFetch as unknown as typeof fetch,
+    });
+    await expect(scrubPii('sensitive text', failClosedRunner)).rejects.toThrow(
+      /fail-closed/,
+    );
+  });
+});
