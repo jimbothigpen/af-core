@@ -26,6 +26,11 @@ import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/
 import { z } from 'zod';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { DEFAULT_MAX_OUTPUT_CHARS, applyOutputBudget } from './budget.js';
+import {
+  formatBearerWwwAuthenticate,
+  validateProtectedResourceMetadataOptions,
+  type ProtectedResourceMetadataOptions,
+} from './prm.js';
 import type { SkillProvider } from './skills.js';
 
 /** Authentication context attached to every authorized MCP request. */
@@ -109,6 +114,11 @@ export interface LazyMcpGatewayOptions {
   maxOutputChars?: number;
   /** Receives one record per tool invocation or denial. */
   onAudit?: (event: McpToolAuditEvent) => void | Promise<void>;
+  /**
+   * Optional RFC 9728 Protected Resource Metadata options for `401`
+   * `WWW-Authenticate` challenges. Set to `false` to always emit plain `Bearer`.
+   */
+  protectedResourceMetadata?: ProtectedResourceMetadataOptions | boolean;
 }
 
 /** Audit record emitted for each tool invocation or denial. */
@@ -140,6 +150,11 @@ export interface McpHandlerOptions {
   maxOutputChars?: number;
   /** Receives one record per tool invocation or denial. */
   onAudit?: (event: McpToolAuditEvent) => void | Promise<void>;
+  /**
+   * Optional RFC 9728 Protected Resource Metadata options for `401`
+   * `WWW-Authenticate` challenges. Set to `false` to always emit plain `Bearer`.
+   */
+  protectedResourceMetadata?: ProtectedResourceMetadataOptions | boolean;
 }
 
 export interface McpHandler {
@@ -188,11 +203,20 @@ function methodNotAllowed(): Response {
   );
 }
 
-function unauthorized(): Response {
+function unauthorized(
+  request: Request,
+  protectedResourceMetadata?: ProtectedResourceMetadataOptions | boolean,
+): Response {
+  const prmOptions = protectedResourceMetadata && typeof protectedResourceMetadata === 'object'
+    ? protectedResourceMetadata
+    : undefined;
+  const wwwAuthenticate = protectedResourceMetadata === false
+    ? 'Bearer'
+    : formatBearerWwwAuthenticate(prmOptions, request);
   return new Response(JSON.stringify({ error: 'unauthorized', message: 'Missing or invalid bearer token' }), {
     status: 401,
     headers: {
-      'www-authenticate': 'Bearer',
+      'www-authenticate': wwwAuthenticate,
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
     },
@@ -286,6 +310,9 @@ function listEagerTools(tools: readonly EngineTool[]): Record<string, unknown>[]
  * lives here so lazy mode cannot bypass it.
  */
 function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
+  if (options.protectedResourceMetadata && typeof options.protectedResourceMetadata === 'object') {
+    validateProtectedResourceMetadataOptions(options.protectedResourceMetadata);
+  }
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
 
   return async function mcpHandler(request: Request): Promise<Response> {
@@ -295,9 +322,9 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     try {
       auth = await options.authenticate(request);
     } catch {
-      return unauthorized();
+      return unauthorized(request, options.protectedResourceMetadata);
     }
-    if (!auth) return unauthorized();
+    if (!auth) return unauthorized(request, options.protectedResourceMetadata);
 
     const policy = requestPolicy(request);
     const catalog = await options.catalog(auth);
@@ -553,6 +580,7 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     skills: options.skills,
     maxOutputChars: options.maxOutputChars,
     onAudit: options.onAudit,
+    protectedResourceMetadata: options.protectedResourceMetadata,
     catalog: () => [...tools.values()].map((tool) => ({
       name: tool.name,
       description: tool.description,

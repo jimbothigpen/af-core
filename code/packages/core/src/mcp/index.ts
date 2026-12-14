@@ -29,6 +29,22 @@ export {
 export type { OutputBudgetResult } from './budget.js';
 
 export {
+  WELL_KNOWN_PROTECTED_RESOURCE_PATH,
+  buildProtectedResourceMetadata,
+  createProtectedResourceMetadataHandler,
+  formatBearerWwwAuthenticate,
+  resolveOAuthAuthorizationServer,
+  resolveResourceMetadataUrl,
+} from './prm.js';
+export type {
+  BearerWwwAuthenticateOptions,
+  ProtectedResourceMetadata,
+  ProtectedResourceMetadataHandler,
+  ProtectedResourceMetadataHandlerOptions,
+  ProtectedResourceMetadataOptions,
+} from './prm.js';
+
+export {
   SKILL_ENTRY_FILE,
   SKILL_INDEX_URI,
   SKILL_SUPPORT_DIRS,
