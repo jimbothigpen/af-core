@@ -18,6 +18,7 @@ import {
   hashPassword,
   resetLocalUsersRateLimit,
   type Actor,
+  type LocalSessionActor,
   type LocalUserStore,
 } from '../../src/auth/index.js';
 import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
@@ -27,9 +28,10 @@ const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
 const openClients: SqliteDbClient[] = [];
 
 async function setupRouter(options: {
-  actor?: Actor | null;
+  actor?: LocalSessionActor | null;
   env?: NodeJS.ProcessEnv;
   maxBodyBytes?: number;
+  requireRevocationClaims?: boolean;
 } = {}) {
   const sqlite = new BetterSqlite(':memory:');
   sqlite.pragma('foreign_keys = ON');
@@ -49,7 +51,7 @@ async function setupRouter(options: {
   const store: LocalUserStore = createCompositeLocalUserStore({ dbStore, env: options.env });
   const auditStore = createInMemoryAuditStore();
 
-  let currentActor: Actor | null = options.actor ?? null;
+  let currentActor: LocalSessionActor | null = options.actor ?? null;
   const router = createLocalUsersRouter({
     store,
     authenticate: () => currentActor,
@@ -57,6 +59,7 @@ async function setupRouter(options: {
     env: options.env,
     scryptParams: FAST,
     maxBodyBytes: options.maxBodyBytes,
+    requireRevocationClaims: options.requireRevocationClaims,
   });
 
   return {
@@ -64,7 +67,7 @@ async function setupRouter(options: {
     store,
     auditStore,
     router,
-    setActor(next: Actor | null) {
+    setActor(next: LocalSessionActor | null) {
       currentActor = next;
     },
   };
@@ -111,7 +114,7 @@ describe('localUsersRoutes', () => {
       passwordHash: await hashPassword('password-123', FAST),
       role: 'user',
     });
-    setActor(createActor({ subject: regularUser.id, roles: ['user'], authMethod: 'local' }));
+    setActor({ ...createActor({ subject: regularUser.id, roles: ['user'], authMethod: 'local' }), issuedAtMs: Date.now() });
     expect((await router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(403);
     expect(
       (
@@ -129,7 +132,7 @@ describe('localUsersRoutes', () => {
       passwordHash: await hashPassword('admin-password-1', FAST),
       role: 'admin',
     });
-    setActor(createActor({ subject: seededAdmin.id, roles: ['admin'], authMethod: 'local' }));
+    setActor({ ...createActor({ subject: seededAdmin.id, roles: ['admin'], authMethod: 'local' }), issuedAtMs: Date.now() });
 
     // Create user
     const createRes = await router(
@@ -228,7 +231,10 @@ describe('localUsersRoutes', () => {
       tenantId: 'tenant-b',
     });
 
-    setActor(createActor({ subject: tenantAAdmin.id, tenantId: 'tenant-a', roles: ['admin'], authMethod: 'local' }));
+    setActor({
+      ...createActor({ subject: tenantAAdmin.id, tenantId: 'tenant-a', roles: ['admin'], authMethod: 'local' }),
+      issuedAtMs: Date.now(),
+    });
 
     const selfDisable = await router(
       jsonReq(`/api/auth/local-users/${tenantAAdmin.id}`, 'PATCH', { isActive: false }),
@@ -264,7 +270,7 @@ describe('localUsersRoutes', () => {
     const alice = await dbStore.createUser({ username: 'alice', passwordHash: userHash, role: 'user' });
 
     // Admin cannot patch or reset env:breakglass
-    setActor(createActor({ subject: 'env:breakglass', roles: ['admin'], authMethod: 'local' }));
+    setActor({ ...createActor({ subject: 'env:breakglass', roles: ['admin'], authMethod: 'local' }), issuedAtMs: Date.now() });
     expect(
       (await router(jsonReq('/api/auth/local-users/env:breakglass', 'PATCH', { isActive: false }))).status,
     ).toBe(403);
@@ -302,7 +308,7 @@ describe('localUsersRoutes', () => {
     ).toBe(403);
 
     // Local non-admin user fails with wrong currentPassword (401), then succeeds with right one (200)
-    setActor(createActor({ subject: alice.id, roles: ['user'], authMethod: 'local' }));
+    setActor({ ...createActor({ subject: alice.id, roles: ['user'], authMethod: 'local' }), issuedAtMs: Date.now() });
     expect(
       (
         await router(
@@ -333,7 +339,7 @@ describe('localUsersRoutes', () => {
       passwordHash: await hashPassword('admin-password-1', FAST),
       role: 'admin',
     });
-    setActor(createActor({ subject: seededAdmin.id, roles: ['admin'] }));
+    setActor({ ...createActor({ subject: seededAdmin.id, roles: ['admin'], authMethod: 'local' }), issuedAtMs: Date.now() });
 
     const tooLarge = await router(
       jsonReq('/api/auth/local-users', 'POST', {
@@ -379,9 +385,19 @@ describe('localUsersRoutes', () => {
     });
 
     // Proof P1 scenario: custom authenticate returning stale roles from cookie.
-    const staleAuthenticate = (req: Request) => {
+    const staleAuthenticate = (req: Request): LocalSessionActor | null => {
       const p = sm.get(req);
-      return p ? { subject: p.sub, roles: (p.data?.roles as string[] | undefined) ?? [], authMethod: 'local', tenantId: p.tenantId } : null;
+      return p
+        ? {
+            subject: p.sub,
+            roles: (p.data?.roles as string[] | undefined) ?? [],
+            authMethod: 'local',
+            tenantId: p.tenantId,
+            ...(typeof p.data?.sessionVersion === 'number' ? { sessionVersion: p.data.sessionVersion } : {}),
+            ...(typeof p.data?.issuedAtMs === 'number' ? { issuedAtMs: p.data.issuedAtMs } : {}),
+            tokenIat: p.iat,
+          }
+        : null;
     };
     const customOpts = { store, authenticate: staleAuthenticate, csrf: false as const, scryptParams: FAST };
     const bobCookie = sm.create({ sub: bob.id, roles: ['admin'] }).setCookie.split(';')[0]!;
@@ -420,7 +436,9 @@ describe('localUsersRoutes', () => {
     // Demoting active admin revokes existing session (401 via sessionManager) and overrides stale cookie role (403 via custom authenticate).
     await store.updateUser?.(freshAlice.id, { role: 'user' });
     expect((await handleListLocalUsers(reqFor(freshCookie, 'GET'), sessionOpts)).status).toBe(401);
-    const staleDemotedCookie = sm.create({ sub: freshAlice.id, roles: ['admin'] }).setCookie.split(';')[0]!;
+    const staleDemotedCookie = sm
+      .create({ sub: freshAlice.id, roles: ['admin'], issuedAtMs: Date.now() + 10 })
+      .setCookie.split(';')[0]!;
     expect((await handleListLocalUsers(reqFor(staleDemotedCookie, 'GET'), customOpts)).status).toBe(403);
   });
 
@@ -435,7 +453,7 @@ describe('localUsersRoutes', () => {
       passwordHash: await hashPassword('operator-pw-1', FAST),
       role: 'admin',
     });
-    setActor(createActor({ subject: operator.id, roles: ['admin'], authMethod: 'local' }));
+    setActor({ ...createActor({ subject: operator.id, roles: ['admin'], authMethod: 'local' }), issuedAtMs: Date.now() });
 
     const before = await authenticateLocalUser(
       store,
@@ -549,5 +567,83 @@ describe('localUsersRoutes', () => {
     expect(adminLimited.headers.get('retry-after')).toBeTruthy();
     expect(adminLimited.headers.get('x-ratelimit-limit')).toBe('3');
     expect(adminLimited.headers.get('x-ratelimit-remaining')).toBe('0');
+  });
+
+  it('CORE-023: rejects local actors without revocation claims with 401 by default and honours opt-out', async () => {
+    const { router, dbStore, setActor } = await setupRouter();
+    const admin = await dbStore.createUser({
+      username: 'claims-admin',
+      passwordHash: await hashPassword('password-123', FAST),
+      role: 'admin',
+    });
+
+    // Local actor missing sessionVersion / issuedAtMs / tokenIat / iat is rejected by default.
+    setActor(createActor({ subject: admin.id, roles: ['admin'], authMethod: 'local' }));
+    expect((await router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(401);
+
+    // Explicit opt-out allows legacy custom authenticators without claims.
+    const legacySetup = await setupRouter({
+      actor: createActor({ subject: admin.id, roles: ['admin'], authMethod: 'local' }),
+      requireRevocationClaims: false,
+    });
+    const legacyAdmin = await legacySetup.dbStore.createUser({
+      username: 'legacy-admin',
+      passwordHash: await hashPassword('password-123', FAST),
+      role: 'admin',
+    });
+    legacySetup.setActor(createActor({ subject: legacyAdmin.id, roles: ['admin'], authMethod: 'local' }));
+    expect((await legacySetup.router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(200);
+  });
+
+  it('CORE-026: never looks up local_users or elevates role when authMethod is missing or non-local', async () => {
+    const { router, store, dbStore, setActor } = await setupRouter();
+    const carol = await dbStore.createUser({
+      username: 'carol@example.com',
+      passwordHash: await hashPassword('carol-pw-123', FAST),
+      role: 'admin',
+    });
+
+    const findByIdSpy = vi.spyOn(store, 'findById');
+    const findByUsernameSpy = vi.spyOn(store, 'findByUsername');
+
+    // Actor without authMethod (e.g. from a token with { sub: 'carol@example.com' } and no authMethod)
+    // must NEVER look up local_users or inherit Carol's admin role.
+    setActor(createActor({ subject: 'carol@example.com' }));
+    expect((await router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(403);
+    expect((await router(jsonReq('/api/auth/local-users/password', 'POST', { currentPassword: 'x', newPassword: 'new-password-1' }))).status).toBe(403);
+    expect(findByIdSpy).not.toHaveBeenCalled();
+    expect(findByUsernameSpy).not.toHaveBeenCalled();
+
+    // Also test matching Carol's DB id without authMethod or with non-local authMethod.
+    setActor(createActor({ subject: carol.id, authMethod: 'oidc', roles: ['user'] }));
+    expect((await router(jsonReq('/api/auth/local-users', 'GET'))).status).toBe(403);
+    expect(findByIdSpy).not.toHaveBeenCalled();
+    expect(findByUsernameSpy).not.toHaveBeenCalled();
+  });
+
+  it('CORE-024: rotating LOCAL_ADMIN_PASSWORD_HASH invalidates prior break-glass cookies via localUsersRoutes', async () => {
+    const hashV1 = await hashPassword('break-glass-v1', FAST);
+    const hashV2 = await hashPassword('break-glass-v2', FAST);
+    const env: NodeJS.ProcessEnv = {
+      LOCAL_ADMIN_USERNAME: 'admin',
+      LOCAL_ADMIN_PASSWORD_HASH: hashV1,
+    };
+    const { store } = await setupRouter({ env });
+    const sm = createSessionManager({ service: 'af-x', secret: 's'.repeat(40) });
+    const bgUser = await authenticateLocalUser(store, { username: 'admin', password: 'break-glass-v1' }, { rehashOnLogin: false, dummyParams: FAST });
+    expect(bgUser?.id).toBe('env:admin');
+    expect(typeof bgUser?.sessionVersion).toBe('number');
+    expect(bgUser!.sessionVersion!).toBeGreaterThan(0);
+
+    const cookie = createLocalUserSession(sm, bgUser!).setCookie.split(';')[0]!;
+    const req = new Request('http://localhost/api/auth/local-users', {
+      method: 'GET',
+      headers: { cookie },
+    });
+    expect((await handleListLocalUsers(req, { store, sessionManager: sm, env })).status).toBe(200);
+
+    // Rotate LOCAL_ADMIN_PASSWORD_HASH: prior cookie must now be rejected with 401.
+    env.LOCAL_ADMIN_PASSWORD_HASH = hashV2;
+    expect((await handleListLocalUsers(req, { store, sessionManager: sm, env })).status).toBe(401);
   });
 });

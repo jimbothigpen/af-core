@@ -1,20 +1,37 @@
-import { describe, expect, it } from 'vitest';
+import BetterSqlite from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_SCRYPT_PARAMS,
   SESSION_TOKEN_VERSION,
   clearSessionCookie,
+  createCompositeLocalUserStore,
+  createDbLocalUserStore,
+  createLocalSessionAuthenticator,
+  createLocalUserSession,
   createLogoutHandler,
   createSessionManager,
   getSessionSecret,
+  hashPassword,
   isSecureCookie,
   serializeSessionCookie,
   sessionCookieName,
   sessionServiceSlug,
   signSessionToken,
   verifySessionToken,
-} from '../../src/auth/session.js';
+} from '../../src/auth/index.js';
+import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
 
 const SECRET = 'test-session-secret-please-rotate';
 const fixedNow = () => new Date('2026-01-02T03:04:05.000Z');
+const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
+const openClients: SqliteDbClient[] = [];
+
+afterEach(() => {
+  for (const client of openClients.splice(0)) {
+    client.close();
+  }
+});
 
 describe('cookie naming', () => {
   it('builds af_<svc>_session names', () => {
@@ -152,6 +169,92 @@ describe('createLogoutHandler', () => {
     const response = handler(new Request('https://af-rsch.example.test/api/auth/logout', { method: 'GET' }));
     expect(response.status).toBe(405);
     expect(response.headers.get('allow')).toBe('POST');
+  });
+
+  it('CORE-025: bumps DB sessionVersion on logout so a copied cookie is immediately rejected', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    openClients.push(client);
+    await runAdvisoryMigrations(client);
+
+    const dbStore = createDbLocalUserStore(client);
+    const store = createCompositeLocalUserStore({ dbStore, env: {} });
+    const alice = await dbStore.createUser({
+      username: 'alice',
+      passwordHash: await hashPassword('pw-secret-123', FAST),
+      role: 'admin',
+    });
+
+    const sm = createSessionManager({ service: 'rsch', secret: SECRET, publicUrl: 'https://af-rsch.example.test' });
+    const authn = createLocalSessionAuthenticator({ sessionManager: sm, store });
+    const { setCookie } = createLocalUserSession(sm, alice);
+    const copiedCookie = setCookie.split(';')[0]!;
+
+    // Before logout: copied cookie authenticates cleanly.
+    const authedBefore = await authn(
+      new Request('https://af-rsch.example.test/api/me', { headers: { cookie: copiedCookie } }),
+    );
+    expect(authedBefore?.subject).toBe(alice.id);
+
+    const onLogout = vi.fn();
+    const logoutWithRevoke = createLogoutHandler({
+      service: 'rsch',
+      publicUrl: 'https://af-rsch.example.test',
+      revokeSession: { sessionManager: sm, store },
+      onLogout,
+    });
+
+    const logoutRes = await logoutWithRevoke(
+      new Request('https://af-rsch.example.test/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: copiedCookie },
+      }),
+    );
+    expect(logoutRes.status).toBe(204);
+    expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(onLogout).toHaveBeenCalledTimes(1);
+
+    // DB sessionVersion bumped and copied cookie now fails authentication immediately.
+    expect((await dbStore.findById?.(alice.id))?.sessionVersion).toBe(2);
+    const authedAfter = await authn(
+      new Request('https://af-rsch.example.test/api/me', { headers: { cookie: copiedCookie } }),
+    );
+    expect(authedAfter).toBeNull();
+  });
+
+  it('CORE-025: logout reports revocation errors via onRevokeError and still clears the cookie', async () => {
+    const sm = createSessionManager({ service: 'rsch', secret: SECRET });
+    const cookie = sm.create({ sub: 'u1', authMethod: 'local' }).setCookie.split(';')[0]!;
+    const onRevokeError = vi.fn();
+    const failingStore = {
+      findByUsername: () => null,
+      findById: () => {
+        throw new Error('db down');
+      },
+      createUser: () => {
+        throw new Error('unused');
+      },
+    };
+    const logout = createLogoutHandler({
+      service: 'rsch',
+      revokeSession: { sessionManager: sm, store: failingStore, onRevokeError },
+    });
+
+    const res = await logout(
+      new Request('http://localhost/api/auth/logout', { method: 'POST', headers: { cookie } }),
+    );
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(onRevokeError).toHaveBeenCalledTimes(1);
   });
 });
 

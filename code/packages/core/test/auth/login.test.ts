@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_LOCAL_LOGIN_GLOBAL_RPM,
   DEFAULT_LOCAL_LOGIN_RPM,
+  DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
   MAX_BUCKET_USERNAME_CHARS,
+  NO_IP_GLOBAL_BUCKET_KEY,
   clientIp,
   clientIpHash,
   getLoginCapabilities,
@@ -264,5 +266,57 @@ describe('throttleLocalLogin', () => {
     expect(throttleLocalLogin(request(), { ...second, windowMs: 60_000, username: 'dave', now: 1_005 }).allowed).toBe(
       false,
     );
+  });
+
+  it('CORE-028: enforces a process-wide no-IP ceiling across distinct usernames when clientIp is null', () => {
+    const limiter = new RateLimiter(60_000);
+    // Spraying 25 distinct usernames with no trusted IP and unknownIpRpm=15 caps at 15.
+    const base = { env: {}, limiter, now: 1_000, rpm: 10, unknownIpRpm: 15 };
+    for (let i = 0; i < 15; i += 1) {
+      const ok = throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}` }), {
+        ...base,
+        username: `spray-${i}`,
+        now: 1_000 + i,
+      });
+      expect(ok.ip).toBeNull();
+      expect(ok.allowed).toBe(true);
+      expect(ok.globalLimit).toBe(15);
+    }
+    for (let i = 15; i < 25; i += 1) {
+      const denied = throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}` }), {
+        ...base,
+        username: `spray-${i}`,
+        now: 1_000 + i,
+      });
+      expect(denied.ip).toBeNull();
+      expect(denied.allowed).toBe(false);
+      expect(denied.globalLimit).toBe(15);
+      expect(denied.decision?.info?.remaining).toBe(0);
+      expect(denied.retryAfter).toBeGreaterThanOrEqual(1);
+      const res = localLoginThrottleResponse(denied);
+      expect(res?.status).toBe(429);
+      expect(res?.headers.get('retry-after')).toBeTruthy();
+    }
+    expect(limiter.check(NO_IP_GLOBAL_BUCKET_KEY, 15, 1_025).allowed).toBe(false);
+
+    // Also verifies default ceiling (DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM) & env override.
+    const envLimiter = new RateLimiter(60_000);
+    const envBase = { env: { LOCAL_LOGIN_UNKNOWN_IP_RPM: '3' }, limiter: envLimiter, now: 2_000 };
+    expect(throttleLocalLogin(request(), { ...envBase, username: 'u1' }).allowed).toBe(true);
+    expect(throttleLocalLogin(request(), { ...envBase, username: 'u2' }).allowed).toBe(true);
+    expect(throttleLocalLogin(request(), { ...envBase, username: 'u3' }).allowed).toBe(true);
+    const overEnv = throttleLocalLogin(request(), { ...envBase, username: 'u4' });
+    expect(overEnv.allowed).toBe(false);
+    expect(overEnv.globalLimit).toBe(3);
+
+    const defaultLimiter = new RateLimiter(60_000);
+    for (let i = 0; i < DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM; i += 1) {
+      expect(
+        throttleLocalLogin(request(), { env: {}, limiter: defaultLimiter, username: `d-${i}`, now: 3_000 }).allowed,
+      ).toBe(true);
+    }
+    expect(
+      throttleLocalLogin(request(), { env: {}, limiter: defaultLimiter, username: 'd-over', now: 3_000 }).allowed,
+    ).toBe(false);
   });
 });

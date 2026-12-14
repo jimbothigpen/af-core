@@ -630,4 +630,72 @@ describe('CORE-001/004/005/017 unit coverage', () => {
     await expect(verifyPassword('old-pw', record.passwordHash)).resolves.toBe(false);
     await expect(verifyPassword('RESET-by-admin', record.passwordHash)).resolves.toBe(true);
   });
+
+  it('CORE-024: derives deterministic positive safe-int sessionVersion for env admin and revokes on hash rotation', async () => {
+    const hash1 = await hashPassword('break-glass-1', FAST);
+    const hash2 = await hashPassword('break-glass-2', FAST);
+    const s1a = createEnvLocalAdminStore({ LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: hash1 })!;
+    const s1b = createEnvLocalAdminStore({ LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: hash1 })!;
+    const s2 = createEnvLocalAdminStore({ LOCAL_ADMIN_USERNAME: 'admin', LOCAL_ADMIN_PASSWORD_HASH: hash2 })!;
+
+    const rec1a = await s1a.findById!('env:admin');
+    const rec1b = await s1b.findById!('env:admin');
+    const rec2 = await s2.findById!('env:admin');
+    expect(Number.isSafeInteger(rec1a?.sessionVersion)).toBe(true);
+    expect(rec1a!.sessionVersion!).toBeGreaterThan(0);
+    expect(rec1a!.sessionVersion!).toBeLessThanOrEqual(0x7fff_ffff);
+    expect(rec1a?.sessionVersion).toBe(rec1b?.sessionVersion);
+    expect(rec1a?.sessionVersion).not.toBe(rec2?.sessionVersion);
+
+    const sm = createSessionManager({ service: 'test', secret: 's'.repeat(40) });
+    const cookie = createLocalUserSession(sm, rec1a!).setCookie.split(';')[0]!;
+    const req = new Request('http://localhost/api/me', { headers: { cookie } });
+
+    const auth1 = createLocalSessionAuthenticator({ sessionManager: sm, store: s1a });
+    expect((await auth1(req))?.roles).toEqual(['admin']);
+
+    const auth2 = createLocalSessionAuthenticator({ sessionManager: sm, store: s2 });
+    expect(await auth2(req)).toBeNull();
+  });
+
+  it('CORE-026: createLocalSessionAuthenticator rejects tokens without authMethod or with non-local authMethod', async () => {
+    const carolHash = await hashPassword('carol-pw', FAST);
+    const carol: LocalUserRecord = {
+      id: 'u-carol',
+      username: 'carol@example.com',
+      passwordHash: carolHash,
+      role: 'admin',
+      isActive: true,
+      tenantId: 'default',
+      sessionVersion: 1,
+      passwordChangedAt: null,
+    };
+    const findByUsername = vi.fn((u: string) => (u === 'carol@example.com' ? { ...carol } : null));
+    const findById = vi.fn((id: string) => (id === 'u-carol' ? { ...carol } : null));
+    const store: LocalUserStore = {
+      findByUsername,
+      findById,
+      createUser: () => carol,
+    };
+    const sm = createSessionManager({ service: 'test', secret: 's'.repeat(40) });
+    const authn = createLocalSessionAuthenticator({ sessionManager: sm, store });
+
+    // Token minted for { sub: 'carol@example.com' } with NO authMethod must be rejected without DB lookup.
+    const noMethodCookie = sm.create({ sub: 'carol@example.com' }).setCookie.split(';')[0]!;
+    expect(await authn(new Request('http://localhost/api/me', { headers: { cookie: noMethodCookie } }))).toBeNull();
+
+    // Non-local authMethods must also be rejected without DB lookup.
+    for (const authMethod of ['oidc', 'api_key', 'af_keys']) {
+      const foreignCookie = sm.create({ sub: 'carol@example.com', authMethod }).setCookie.split(';')[0]!;
+      expect(await authn(new Request('http://localhost/api/me', { headers: { cookie: foreignCookie } }))).toBeNull();
+    }
+    expect(findByUsername).not.toHaveBeenCalled();
+    expect(findById).not.toHaveBeenCalled();
+
+    // Proper authMethod: 'local' succeeds.
+    const localCookie = createLocalUserSession(sm, carol).setCookie.split(';')[0]!;
+    const actor = await authn(new Request('http://localhost/api/me', { headers: { cookie: localCookie } }));
+    expect(actor?.authMethod).toBe('local');
+    expect(actor?.roles).toEqual(['admin']);
+  });
 });

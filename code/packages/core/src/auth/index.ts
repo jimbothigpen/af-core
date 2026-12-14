@@ -64,6 +64,7 @@ export {
   needsPasswordRehash,
   parsePasswordHash,
   resolveLocalUserBySubject,
+  revokeLocalUserSession,
   scryptMaxmem,
   toPublicLocalUser,
   verifyPassword,
@@ -115,9 +116,12 @@ export type {
 } from './localUsersRoutes.js';
 
 export {
+  DEFAULT_LOCAL_LOGIN_GLOBAL_RPM,
   DEFAULT_LOCAL_LOGIN_RPM,
+  DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
   DEFAULT_LOCAL_LOGIN_WINDOW_MS,
   MAX_BUCKET_USERNAME_CHARS,
+  NO_IP_GLOBAL_BUCKET_KEY,
   clientIp,
   clientIpHash,
   getLoginCapabilities,
@@ -195,6 +199,8 @@ export {
 } from './session.js';
 export type {
   LogoutHandlerOptions,
+  LogoutHandlerSyncOptions,
+  LogoutSessionRevocationOptions,
   SessionCookieOptions,
   SessionData,
   SessionManager,

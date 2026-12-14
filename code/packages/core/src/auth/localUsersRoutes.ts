@@ -52,10 +52,23 @@ export interface LocalUsersRouteOptions {
   /**
    * Authenticates an incoming request to an `Actor`, or returns `null`.
    * Optional when `sessionManager` is supplied (uses `createLocalSessionAuthenticator`).
+   *
+   * Custom local authenticators (`authMethod: 'local'`) must forward
+   * `sessionVersion` and/or `issuedAtMs`/`tokenIat` (as
+   * {@link createLocalSessionAuthenticator} does) so password resets, role
+   * changes, and logout revocations take immediate effect.
    */
   authenticate?: (request: Request) => Promise<Actor | null> | Actor | null;
   /** Optional session manager; used via `createLocalSessionAuthenticator` when `authenticate` is omitted. */
   sessionManager?: SessionManager;
+  /**
+   * Requires local actors (`authMethod === 'local'`) from custom `authenticate`
+   * to carry at least one revocation claim (`sessionVersion`, `issuedAtMs`,
+   * `tokenIat`, or `iat`), rejecting claims-less local actors with `401`.
+   * Defaults to `true`; set `false` only for legacy custom authenticators that
+   * cannot forward session timestamps or versions.
+   */
+  requireRevocationClaims?: boolean;
   /** Hook invoked by the built-in session authenticator before rejecting a revoked local session. */
   onBeforeRevoke?: (info: LocalSessionRevocationInfo) => void | Promise<void>;
   /** CSRF config for mutating requests; pass `false` to disable. Defaults to `{}`. */
@@ -111,12 +124,9 @@ function isAdmin(actor: Actor): boolean {
 }
 
 function isSameLocalUser(actor: Actor, target: LocalUserRecord): boolean {
-  if (!actor.subject) return false;
+  if (actor.authMethod !== 'local' || !actor.subject) return false;
   if (actor.subject === target.id) return true;
-  if ((!actor.authMethod || actor.authMethod === 'local') && actor.subject === target.username) {
-    return true;
-  }
-  return false;
+  return actor.subject === target.username;
 }
 
 function isReadOnlyRecord(user: LocalUserRecord): boolean {
@@ -321,23 +331,36 @@ async function revalidateLocalActor(
   env: NodeJS.ProcessEnv,
 ): Promise<{ actor: Actor; tenantId: string } | null> {
   const tenantId = normalizeTenantId(rawActor.tenantId);
-  if (rawActor.authMethod && rawActor.authMethod !== 'local') {
+  if (rawActor.authMethod !== 'local') {
     return { actor: createActor({ ...rawActor, tenantId }), tenantId };
   }
   if (!rawActor.subject || rawActor.subject.trim() === '') {
     return null;
   }
 
-  const user = await resolveLocalUserBySubject(options.store, rawActor.subject, tenantId, env);
+  const localMeta = rawActor as LocalSessionActor;
+  const iatClaim = (localMeta as { iat?: unknown }).iat;
+  if (
+    options.requireRevocationClaims !== false &&
+    localMeta.sessionVersion === undefined &&
+    localMeta.issuedAtMs === undefined &&
+    localMeta.tokenIat === undefined &&
+    iatClaim === undefined
+  ) {
+    return null;
+  }
+
+  const user = await resolveLocalUserBySubject(options.store, rawActor.subject, tenantId, env, {
+    authMethod: rawActor.authMethod,
+  });
   if (!user || !user.isActive) {
     return null;
   }
 
-  const localMeta = rawActor as LocalSessionActor;
   const revokedReason = checkLocalSessionRevocation(user, {
     sessionVersion: localMeta.sessionVersion,
     issuedAtMs: localMeta.issuedAtMs,
-    iat: localMeta.tokenIat ?? (localMeta as { iat?: unknown }).iat,
+    iat: localMeta.tokenIat ?? iatClaim,
   });
   if (revokedReason) {
     return null;
@@ -616,7 +639,7 @@ export async function handleSelfPasswordChange(
 
   try {
     const { actor, tenantId } = guard;
-    if (actor.authMethod && actor.authMethod !== 'local') {
+    if (actor.authMethod !== 'local') {
       return jsonResponse(
         { error: 'local_account_required', message: 'Password change is only supported for local accounts' },
         403,

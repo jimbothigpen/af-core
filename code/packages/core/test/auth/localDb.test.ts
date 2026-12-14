@@ -13,6 +13,7 @@ import {
   hashPassword,
   parsePasswordHash,
   resolveLocalUserStore,
+  revokeLocalUserSession,
   toPublicLocalUser,
   verifyPassword,
 } from '../../src/auth/index.js';
@@ -359,5 +360,37 @@ describe('createCompositeLocalUserStore & resolveLocalUserStore', () => {
     const now = await store.findById!(u.id);
     await expect(verifyPassword('password-123', now?.passwordHash)).resolves.toBe(false);
     await expect(verifyPassword('RESET-by-admin', now?.passwordHash)).resolves.toBe(true);
+  });
+
+  it('CORE-025: bumpSessionVersion and revokeLocalUserSession atomically increment DB sessionVersion and no-op on env accounts', async () => {
+    const client = await createMemorySqliteClient();
+    const dbStore = createDbLocalUserStore(client);
+    const envHash = await hashPassword('env-admin-pw', FAST);
+    const composite = createCompositeLocalUserStore({
+      dbStore,
+      env: { LOCAL_ADMIN_USERNAME: 'root-admin', LOCAL_ADMIN_PASSWORD_HASH: envHash },
+    });
+
+    const user = await dbStore.createUser({
+      username: 'alice',
+      passwordHash: await hashPassword('alice-pw-1', FAST),
+      role: 'user',
+    });
+    expect(user.sessionVersion).toBe(1);
+    expect(user.passwordChangedAt).toBeNull();
+
+    const v2 = await revokeLocalUserSession(composite, user.id, 'default');
+    expect(v2).toBe(2);
+    const updated = await composite.findById?.(user.id);
+    expect(updated?.sessionVersion).toBe(2);
+    // Logout bump should not alter passwordChangedAt.
+    expect(updated?.passwordChangedAt).toBeNull();
+
+    const v3 = await dbStore.bumpSessionVersion?.(user.id);
+    expect(v3).toBe(3);
+
+    // Virtual env break-glass accounts safely no-op without throwing.
+    await expect(revokeLocalUserSession(composite, 'env:root-admin')).resolves.toBeUndefined();
+    await expect(composite.bumpSessionVersion?.('env:root-admin')).resolves.toBeUndefined();
   });
 });

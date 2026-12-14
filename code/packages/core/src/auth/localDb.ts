@@ -302,6 +302,22 @@ export function createDbLocalUserStore(
         )
         .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
     },
+
+    async bumpSessionVersion(id: string, tenantId?: string) {
+      if (!id) return undefined;
+      const tenant = scopeTenant(tenantId);
+      const now = new Date();
+      const rows = await db
+        .update(table)
+        .set({
+          sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
+          updatedAt: now,
+        })
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+        .returning({ sessionVersion: table.sessionVersion });
+      const next = rows[0]?.sessionVersion;
+      return typeof next === 'number' ? next : undefined;
+    },
   };
 }
 

@@ -14,6 +14,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+import { resolveLocalUserBySubject, revokeLocalUserSession, type LocalUserStore } from './local.js';
 import { base64UrlDecode, base64UrlEncode, getCookie, isPlainObject } from './util.js';
 
 export const SESSION_COOKIE_PREFIX = 'af_';
@@ -321,26 +322,62 @@ export function getSessionSecret(env: NodeJS.ProcessEnv = process.env): string |
   return secret && secret !== '' ? secret : undefined;
 }
 
+export interface LogoutSessionRevocationOptions {
+  /** Session manager used to verify and extract the caller's session cookie. */
+  sessionManager: SessionManager;
+  /** Local user store whose DB `sessionVersion` is incremented on logout. */
+  store: LocalUserStore;
+  /** Environment variables forwarded when resolving local users; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** Optional error hook invoked if server-side revocation throws; cookie clearing still returns `204`. */
+  onRevokeError?: (err: unknown) => void;
+}
+
 export interface LogoutHandlerOptions {
   service: string;
   publicUrl?: string;
   secure?: boolean;
   path?: string;
+  /** Optional hook invoked on POST logout before returning `204`. */
+  onLogout?: (request: Request) => Promise<void> | void;
+  /**
+   * Optional server-side local session revocation wiring. When supplied, a
+   * verified `authMethod: 'local'` session cookie bumps the DB user's
+   * `sessionVersion` on POST logout so copied cookies fail immediately.
+   */
+  revokeSession?: LogoutSessionRevocationOptions;
+}
+
+export interface LogoutHandlerSyncOptions extends Omit<LogoutHandlerOptions, 'onLogout' | 'revokeSession'> {
+  onLogout?: undefined;
+  revokeSession?: undefined;
 }
 
 /**
- * Creates a POST-only logout handler (`GET`/`DELETE` return `405`). On success
- * it clears the service session cookie and returns `204`.
+ * Creates a POST-only logout handler (`GET`/`DELETE` return `405`).
+ *
+ * Without `onLogout` or `revokeSession`, logout is purely stateless cookie
+ * clearing (`204` + `Set-Cookie: ...; Max-Age=0`) and returns `Response`
+ * synchronously. When `revokeSession` and/or `onLogout` is configured, the
+ * returned handler is async (`Promise<Response>`): on `POST`, `revokeSession`
+ * verifies the session cookie via `sessionManager.get(request)` and, for
+ * `authMethod: 'local'` DB users, atomically bumps `sessionVersion` in `store`
+ * before clearing the cookie so previously copied cookies are immediately
+ * rejected by {@link createLocalSessionAuthenticator} and `localUsersRoutes`.
  */
-export function createLogoutHandler(options: LogoutHandlerOptions): (request: Request) => Response {
-  return function logoutHandler(request: Request): Response {
-    if (request.method !== 'POST') {
-      return new Response(JSON.stringify({ error: 'method_not_allowed' }), {
-        status: 405,
-        headers: { 'content-type': 'application/json; charset=utf-8', allow: 'POST' },
-      });
-    }
-    return new Response(null, {
+export function createLogoutHandler(options: LogoutHandlerSyncOptions): (request: Request) => Response;
+export function createLogoutHandler(options: LogoutHandlerOptions): (request: Request) => Promise<Response>;
+export function createLogoutHandler(
+  options: LogoutHandlerOptions,
+): (request: Request) => Response | Promise<Response> {
+  const methodNotAllowedResponse = (): Response =>
+    new Response(JSON.stringify({ error: 'method_not_allowed' }), {
+      status: 405,
+      headers: { 'content-type': 'application/json; charset=utf-8', allow: 'POST' },
+    });
+
+  const clearCookieResponse = (): Response =>
+    new Response(null, {
       status: 204,
       headers: {
         'set-cookie': clearSessionCookie(options.service, {
@@ -350,5 +387,40 @@ export function createLogoutHandler(options: LogoutHandlerOptions): (request: Re
         }),
       },
     });
+
+  if (!options.onLogout && !options.revokeSession) {
+    return function logoutHandler(request: Request): Response {
+      if (request.method !== 'POST') return methodNotAllowedResponse();
+      return clearCookieResponse();
+    };
+  }
+
+  return async function asyncLogoutHandler(request: Request): Promise<Response> {
+    if (request.method !== 'POST') return methodNotAllowedResponse();
+
+    if (options.revokeSession) {
+      const { sessionManager, store, env, onRevokeError } = options.revokeSession;
+      try {
+        const payload = sessionManager.get(request);
+        if (payload) {
+          const authMethod = typeof payload.data?.authMethod === 'string' ? payload.data.authMethod : undefined;
+          if (authMethod === 'local') {
+            const tenantId = normalizeTenantId(payload.tenantId);
+            const user = await resolveLocalUserBySubject(store, payload.sub, tenantId, env, { authMethod });
+            if (user && !user.readOnly && !user.id.startsWith('env:')) {
+              await revokeLocalUserSession(store, user.id, normalizeTenantId(user.tenantId ?? tenantId));
+            }
+          }
+        }
+      } catch (err) {
+        onRevokeError?.(err);
+      }
+    }
+
+    if (options.onLogout) {
+      await options.onLogout(request);
+    }
+
+    return clearCookieResponse();
   };
 }

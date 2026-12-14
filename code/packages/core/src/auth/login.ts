@@ -11,8 +11,9 @@
  *   entirely (both are client-forgeable in front of a plain Node/Next server).
  * - `throttleLocalLogin` is the brute-force guard shared by every local-login
  *   route: it always includes the username in the bucket, uses a per-username
- *   fallback when no trusted IP is available, and never shares one global
- *   bucket.
+ *   `u:<username>` fallback plus a process-wide `'__no_ip_global__'` ceiling
+ *   when no trusted IP is available, and uses a per-IP `g:<ip>` ceiling when
+ *   a trusted IP is available.
  *
  * The limiter is **per process**. A multi-replica deployment (N replicas) gets
  * up to N times the attempt budget; front it with a shared store when that
@@ -29,6 +30,10 @@ export const DEFAULT_LOCAL_LOGIN_RPM = 10;
 export const DEFAULT_LOCAL_LOGIN_WINDOW_MS = 60_000;
 /** Default global failed-attempt ceiling per client address per window. */
 export const DEFAULT_LOCAL_LOGIN_GLOBAL_RPM = 100;
+/** Default process-wide ceiling across usernames when no trusted IP is available. */
+export const DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM = DEFAULT_LOCAL_LOGIN_GLOBAL_RPM;
+/** Shared bucket key for the process-wide no-IP login ceiling. */
+export const NO_IP_GLOBAL_BUCKET_KEY = '__no_ip_global__';
 /** Upper bound on the username segment of a throttle bucket key. */
 export const MAX_BUCKET_USERNAME_CHARS = 64;
 
@@ -105,6 +110,11 @@ export interface LocalLoginThrottleOptions extends ClientIpOptions {
   rpm?: number;
   /** Global failed-attempt ceiling per client address across usernames; defaults to `LOCAL_LOGIN_GLOBAL_RPM` env or 100. */
   globalRpm?: number;
+  /**
+   * Process-wide ceiling across usernames when no trusted IP is available (`ip === null`);
+   * defaults to `LOCAL_LOGIN_UNKNOWN_IP_RPM`, `LOCAL_LOGIN_GLOBAL_RPM`, or 100. `<= 0` disables it.
+   */
+  unknownIpRpm?: number;
   /** Window in milliseconds; defaults to `LOCAL_LOGIN_WINDOW_MS` env or 60s. */
   windowMs?: number;
   /** Submitted username; required for a login attempt (see `reason`). */
@@ -155,15 +165,29 @@ function bucketUsername(username: string | null | undefined): string {
  * Applies the shared local-login throttle to a request.
  *
  * The bucket always contains the username. When no trusted IP is available the
- * key is `u:<username>`, so an anonymous source cannot lock out unrelated
- * accounts. When a trusted IP is available, a second `g:<ip>` check caps total
- * failed attempts across all usernames for that address per window.
+ * per-username bucket is `u:<username>` and a process-wide `'__no_ip_global__'`
+ * ceiling caps username-spray attempts before any password-hashing work runs.
+ * When a trusted IP is available, a second `g:<ip>` check caps total attempts
+ * across all usernames for that address per window.
  */
 export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOptions = {}): LocalLoginThrottle {
   const env = options.env ?? process.env;
   const rpm = options.rpm ?? (Number.parseInt(env.LOCAL_LOGIN_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_RPM);
+  const envGlobalRpm =
+    env.LOCAL_LOGIN_GLOBAL_RPM !== undefined ? Number.parseInt(env.LOCAL_LOGIN_GLOBAL_RPM, 10) : Number.NaN;
   const globalRpm =
-    options.globalRpm ?? (Number.parseInt(env.LOCAL_LOGIN_GLOBAL_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_GLOBAL_RPM);
+    options.globalRpm ?? (Number.isFinite(envGlobalRpm) ? envGlobalRpm : DEFAULT_LOCAL_LOGIN_GLOBAL_RPM);
+  const envUnknownIpRpm =
+    env.LOCAL_LOGIN_UNKNOWN_IP_RPM !== undefined
+      ? Number.parseInt(env.LOCAL_LOGIN_UNKNOWN_IP_RPM, 10)
+      : Number.NaN;
+  const unknownIpRpm =
+    options.unknownIpRpm ??
+    (Number.isFinite(envUnknownIpRpm)
+      ? envUnknownIpRpm
+      : Number.isFinite(envGlobalRpm)
+        ? envGlobalRpm
+        : DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM);
   const windowMs =
     options.windowMs ?? (Number.parseInt(env.LOCAL_LOGIN_WINDOW_MS ?? '', 10) || DEFAULT_LOCAL_LOGIN_WINDOW_MS);
   const ip = clientIp(req, options);
@@ -174,8 +198,10 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
     return { allowed: true, ip, key: '', limit, reason: 'missing_username' };
   }
 
+  const nowMs = options.now ?? Date.now();
+  const limiter = resolveLimiter(options.limiter, windowMs);
   const key = ip ? `${ip}:${username}` : `u:${username}`;
-  const decision = resolveLimiter(options.limiter, windowMs).check(key, rpm, options.now ?? Date.now());
+  const decision = limiter.check(key, rpm, nowMs);
   let throttle: LocalLoginThrottle = {
     allowed: decision.allowed,
     ip,
@@ -184,18 +210,20 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
     ...(decision.allowed ? {} : { retryAfter: Math.max(1, decision.info?.retryAfter ?? Math.ceil(windowMs / 1000)) }),
     decision,
   };
-  if (ip && globalRpm > 0) {
-    const globalResult = resolveLimiter(options.limiter, windowMs).check(`g:${ip}`, globalRpm, options.now ?? Date.now());
+  const globalCeilingKey = ip ? `g:${ip}` : NO_IP_GLOBAL_BUCKET_KEY;
+  const globalCeilingLimit = ip ? globalRpm : unknownIpRpm;
+  if (globalCeilingLimit > 0) {
+    const globalResult = limiter.check(globalCeilingKey, globalCeilingLimit, nowMs);
     if (!globalResult.allowed) {
       throttle = {
         ...throttle,
         allowed: false,
         retryAfter: Math.max(1, globalResult.info?.retryAfter ?? Math.ceil(windowMs / 1000)),
-        globalLimit: globalRpm,
+        globalLimit: globalCeilingLimit,
         decision: globalResult,
       };
     } else {
-      throttle = { ...throttle, globalLimit: globalRpm };
+      throttle = { ...throttle, globalLimit: globalCeilingLimit };
     }
   }
   return throttle;

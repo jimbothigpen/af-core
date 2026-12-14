@@ -7,7 +7,7 @@
  * standalone install, through the first-run helper below.
  */
 
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
 import { isLocalLoginEnabled } from './login.js';
@@ -380,6 +380,11 @@ export interface LocalUserStore {
     tenantId?: string,
   ): Promise<boolean> | boolean;
   setActive?(id: string, isActive: boolean, tenantId?: string): Promise<void> | void;
+  /**
+   * Atomically increments `sessionVersion` for the user (revoking all active
+   * session cookies for that account) and returns the new version if known.
+   */
+  bumpSessionVersion?(id: string, tenantId?: string): Promise<number | void> | number | void;
 }
 
 export interface AuthenticateLocalOptions {
@@ -575,6 +580,21 @@ async function dummyVerify(password: string, params: ScryptParams = DEFAULT_SCRY
   await verifyPassword(password, hash);
 }
 
+const ENV_ADMIN_SESSION_VERSION_DOMAIN = 'af-core:env-admin-session-v1:';
+
+/**
+ * Derives a deterministic positive 31-bit integer `sessionVersion` from the
+ * break-glass `passwordHash`, so rotating `LOCAL_ADMIN_PASSWORD_HASH`
+ * automatically invalidates previously minted break-glass session cookies.
+ */
+function deriveEnvAdminSessionVersion(passwordHash: string): number {
+  const digest = createHash('sha256')
+    .update(ENV_ADMIN_SESSION_VERSION_DOMAIN)
+    .update(passwordHash)
+    .digest();
+  return (digest.readUInt32BE(0) & 0x7fff_fffe) + 1;
+}
+
 /**
  * Env-only break-glass `LocalUserStore` (no database).
  *
@@ -595,6 +615,7 @@ export function createEnvLocalAdminStore(
     role: 'admin',
     isActive: true,
     tenantId: DEFAULT_TENANT_ID,
+    sessionVersion: deriveEnvAdminSessionVersion(admin.passwordHash),
     readOnly: true,
   };
 
@@ -775,9 +796,29 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       }
       await dbStore.setActive(id, isActive, tenantId);
     },
+
+    async bumpSessionVersion(id, tenantId) {
+      if (!id) return;
+      const envStore = createEnvLocalAdminStore(env);
+      if (envStore?.findById?.(id, tenantId) != null) {
+        return;
+      }
+      if (id.startsWith('env:') && !(await dbStore.findById?.(id, tenantId))) {
+        return;
+      }
+      return await dbStore.bumpSessionVersion?.(id, tenantId);
+    },
   };
 }
 
+/**
+ * Authenticated local actor carrying revocation metadata.
+ *
+ * Custom local authenticators passed to `LocalUsersRouteOptions.authenticate`
+ * must forward `sessionVersion` and/or `issuedAtMs`/`tokenIat` (as
+ * {@link createLocalSessionAuthenticator} does) so password resets, role
+ * changes, and logout revocations take immediate effect.
+ */
 export interface LocalSessionActor extends Actor {
   sessionVersion?: number;
   issuedAtMs?: number;
@@ -818,13 +859,42 @@ export function createLocalUserSession(
   });
 }
 
+/**
+ * Bumps a DB-backed local user's `sessionVersion` to revoke all active session
+ * cookies for that account. No-ops safely on read-only `env:` break-glass
+ * accounts or stores that do not implement `bumpSessionVersion`.
+ */
+export async function revokeLocalUserSession(
+  store: LocalUserStore,
+  userId: string,
+  tenantId?: string,
+): Promise<number | undefined> {
+  const trimmed = userId.trim();
+  if (!trimmed || !store.bumpSessionVersion) {
+    return undefined;
+  }
+  try {
+    const next = await store.bumpSessionVersion(trimmed, tenantId);
+    return typeof next === 'number' ? next : undefined;
+  } catch (error) {
+    if (error instanceof LocalUserReadOnlyError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 /** Resolves a local user record by `sub` (supporting `env:` break-glass and username fallback). */
 export async function resolveLocalUserBySubject(
   store: LocalUserStore,
   subject: string,
   tenantId: string,
   env: NodeJS.ProcessEnv = process.env,
+  options?: { authMethod?: string },
 ): Promise<LocalUserRecord | null> {
+  if (options && options.authMethod !== 'local') {
+    return null;
+  }
   const trimmed = subject.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith('env:')) {
@@ -880,12 +950,12 @@ export function createLocalSessionAuthenticator(
     if (!payload) return null;
 
     const authMethod = typeof payload.data?.authMethod === 'string' ? payload.data.authMethod : undefined;
-    if (authMethod && authMethod !== 'local') {
+    if (authMethod !== 'local') {
       return null;
     }
 
     const tenantId = normalizeTenantId(payload.tenantId);
-    const user = await resolveLocalUserBySubject(options.store, payload.sub, tenantId, env);
+    const user = await resolveLocalUserBySubject(options.store, payload.sub, tenantId, env, { authMethod });
     if (!user) {
       await options.onBeforeRevoke?.({ reason: 'user_not_found', payload, user: null });
       return null;
