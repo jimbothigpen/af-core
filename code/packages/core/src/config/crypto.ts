@@ -11,10 +11,10 @@ import { getEnvOrFile } from './env.js';
  * - 64 hex characters are used as the raw 32-byte key.
  * - Anything else is treated as a passphrase and hashed with SHA-256.
  *
- * When no key is configured the module falls back to a fixed, publicly known
- * development key so that local/standalone SQLite installs work out of the
- * box. Production deployments must set `APP_ENCRYPTION_KEY`; pass
- * `{ requireKey: true }` to make the absence of a key a hard failure.
+ * By default `getEncryptionKey()` fails closed when no key is configured.
+ * Production deployments must set `APP_ENCRYPTION_KEY`; pass
+ * `{ allowInsecureDevKey: true }` (outside production) or `{ requireKey: false }`
+ * to explicitly opt into the fixed development key for local/test usage.
  */
 
 export const ENCRYPTED_PREFIX = 'enc:v1:';
@@ -26,8 +26,10 @@ const DEV_FALLBACK_SEED = 'af-core-development-key-do-not-use-in-production';
 const ENCRYPTED_PATTERN = /^enc:v1:([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]*)$/;
 
 export interface EncryptionOptions {
-  /** Throw when `APP_ENCRYPTION_KEY` is unset instead of using the dev key. */
+  /** Throw when `APP_ENCRYPTION_KEY` is unset instead of using the dev key (defaults to `true`). */
   requireKey?: boolean;
+  /** Explicit opt-in to fall back to the development key when `APP_ENCRYPTION_KEY` is unset (ignored in production). */
+  allowInsecureDevKey?: boolean;
   /** Override the environment (useful for tests). */
   env?: NodeJS.ProcessEnv;
 }
@@ -44,7 +46,8 @@ function deriveKey(secret: string): Buffer {
 
 /** Resolves the 32-byte encryption key, or throws when required and absent. */
 export function getEncryptionKey(options: EncryptionOptions = {}): Buffer {
-  const { requireKey = false, env = process.env } = options;
+  const { env = process.env, allowInsecureDevKey = false } = options;
+  const requireKey = options.requireKey ?? !(allowInsecureDevKey && env.NODE_ENV !== 'production');
   const secret = getEnvOrFile('APP_ENCRYPTION_KEY', env);
   if (secret === undefined || secret === '') {
     if (requireKey) {
@@ -75,9 +78,7 @@ export const MIN_ENCRYPTION_KEY_CHARS = 16;
  * Resolves the encryption key for a deployment that stores secrets at rest.
  *
  * Refuses the implicit development key, the published dev seed, and short
- * values. Use this at boot in any service that persists encrypted secrets;
- * `getEncryptionKey()` keeps its permissive default for tests and read-only
- * standalone installs.
+ * values. Use this at boot in any service that persists encrypted secrets.
  */
 export function requireEncryptionKey(env: NodeJS.ProcessEnv = process.env): Buffer {
   const secret = getEnvOrFile('APP_ENCRYPTION_KEY', env);

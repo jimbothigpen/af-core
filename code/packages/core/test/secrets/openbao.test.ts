@@ -481,3 +481,330 @@ describe('OpenBaoSecretStore token lifecycle and security', () => {
     }
   });
 });
+
+describe('OpenBaoSecretStore audit remediations (CORE-002, CORE-007, CORE-008)', () => {
+  it('merges #field writes with KV v2 CAS and preserves concurrent field updates (CORE-002)', async () => {
+    interface StoredEntry {
+      version: number;
+      data: Record<string, unknown>;
+    }
+    const kv = new Map<string, StoredEntry>([
+      ['secret/app', { version: 1, data: { a: '1', b: '2' } }],
+    ]);
+    const seenCas: Array<number | undefined> = [];
+
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname.startsWith('/v1/secret/data/')) {
+        const key = `secret/${url.pathname.slice('/v1/secret/data/'.length)}`;
+        if (req.method === 'GET') {
+          const entry = kv.get(key);
+          if (!entry) {
+            sendJson(res, 404, { errors: [] });
+            return;
+          }
+          // Add slight async delay on concurrent reads so both readers observe the same version.
+          await new Promise((r) => setTimeout(r, 15));
+          sendJson(res, 200, {
+            data: {
+              data: entry.data,
+              metadata: { version: entry.version },
+            },
+          });
+          return;
+        }
+        if (req.method === 'POST') {
+          const body = JSON.parse(await readRequestBody(req)) as {
+            data?: Record<string, unknown>;
+            options?: { cas?: number };
+          };
+          const current = kv.get(key);
+          const currentVersion = current?.version ?? 0;
+          seenCas.push(body.options?.cas);
+          if (body.options?.cas !== undefined && body.options.cas !== currentVersion) {
+            sendJson(res, 400, {
+              errors: ['check-and-set parameter did not match the current version'],
+            });
+            return;
+          }
+          const nextVersion = currentVersion + 1;
+          kv.set(key, { version: nextVersion, data: body.data ?? {} });
+          sendJson(res, 200, { data: { version: nextVersion } });
+          return;
+        }
+      }
+      sendJson(res, 404, { errors: [] });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    const addr = `http://127.0.0.1:${port}`;
+
+    try {
+      const store = new OpenBaoSecretStore({
+        addr,
+        token: 't-cas',
+        mount: 'secret',
+        approleMount: 'approle',
+        allowInsecureHttp: false,
+        timeoutMs: 2_000,
+      });
+
+      // P6: updating #b preserves existing field `a`.
+      await store.set('bao:secret/app#b', 'new');
+      expect(kv.get('secret/app')?.data).toEqual({ a: '1', b: 'new' });
+      expect(kv.get('secret/app')?.version).toBe(2);
+
+      // 404 secret creation via #field sends cas: 0.
+      await store.set('bao:secret/fresh#first', 'v1');
+      expect(kv.get('secret/fresh')?.data).toEqual({ first: 'v1' });
+      expect(seenCas).toContain(0);
+
+      // Concurrent two-field writes race on version 2; CAS retry preserves both fields.
+      await Promise.all([
+        store.set('bao:secret/app#c', '3'),
+        store.set('bao:secret/app#d', '4'),
+      ]);
+      expect(kv.get('secret/app')?.data).toEqual({
+        a: '1',
+        b: 'new',
+        c: '3',
+        d: '4',
+      });
+      expect(kv.get('secret/app')?.version).toBe(4);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+
+  it('bounds CAS conflict retries and surfaces request_failed on persistent 409', async () => {
+    let writeAttempts = 0;
+    const fetchMock: typeof fetch = async (_input, init) => {
+      if (init?.method === 'GET') {
+        return new Response(
+          JSON.stringify({ data: { data: { a: '1' }, metadata: { version: 3 } } }),
+          { status: 200 },
+        );
+      }
+      writeAttempts += 1;
+      return new Response(JSON.stringify({ errors: ['conflict'] }), { status: 409 });
+    };
+
+    const store = new OpenBaoSecretStore({
+      addr: 'https://vault.example.test:8200',
+      token: 't-cas-fail',
+      mount: 'secret',
+      approleMount: 'approle',
+      allowInsecureHttp: false,
+      timeoutMs: 2_000,
+      fetchImpl: fetchMock,
+    });
+
+    await expect(store.set('bao:secret/app#b', '2')).rejects.toMatchObject({
+      code: 'request_failed',
+      status: 409,
+    });
+    expect(writeAttempts).toBe(5);
+  });
+
+  it('uses redirect: manual and rejects 3xx redirects without forwarding credentials (CORE-007)', async () => {
+    const secondOriginSeen: Array<{ token: string | undefined; body: string }> = [];
+    const redirectModes: Array<RequestRedirect | undefined> = [];
+
+    const secondServer = createServer(async (req, res) => {
+      const body = await readRequestBody(req);
+      secondOriginSeen.push({
+        token: req.headers['x-vault-token'] as string | undefined,
+        body,
+      });
+      sendJson(res, 200, {
+        auth: { client_token: 'x', lease_duration: 60 },
+        data: { data: { value: 'v' } },
+      });
+    });
+
+    await new Promise<void>((resolve) => secondServer.listen(0, '127.0.0.1', resolve));
+    const secondPort = (secondServer.address() as AddressInfo).port;
+    const secondAddr = `http://127.0.0.1:${secondPort}`;
+
+    const redirectServer = createServer((req, res) => {
+      res.writeHead(307, { location: `${secondAddr}${req.url ?? '/'}` });
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => redirectServer.listen(0, '127.0.0.1', resolve));
+    const redirectPort = (redirectServer.address() as AddressInfo).port;
+    const redirectAddr = `http://127.0.0.1:${redirectPort}`;
+
+    const wrappedFetch: typeof fetch = (input, init) => {
+      redirectModes.push(init?.redirect);
+      return fetch(input, init);
+    };
+
+    try {
+      const tokenStore = new OpenBaoSecretStore({
+        addr: redirectAddr,
+        token: 't-proof',
+        mount: 'secret',
+        approleMount: 'approle',
+        allowInsecureHttp: false,
+        timeoutMs: 500,
+        fetchImpl: wrappedFetch,
+      });
+      await expect(tokenStore.get('app')).rejects.toMatchObject({
+        code: 'request_failed',
+        status: 307,
+      });
+
+      const appRoleStore = new OpenBaoSecretStore({
+        addr: redirectAddr,
+        roleId: 'role-id',
+        secretId: 'secret-id',
+        mount: 'secret',
+        approleMount: 'approle',
+        allowInsecureHttp: false,
+        timeoutMs: 500,
+        fetchImpl: wrappedFetch,
+      });
+      await expect(appRoleStore.get('app')).rejects.toMatchObject({
+        code: 'request_failed',
+        status: 307,
+      });
+
+      expect(secondOriginSeen).toEqual([]);
+      expect(redirectModes.length).toBeGreaterThanOrEqual(2);
+      expect(redirectModes.every((mode) => mode === 'manual')).toBe(true);
+    } finally {
+      redirectServer.closeAllConnections();
+      secondServer.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve, reject) =>
+          redirectServer.close((err) => (err ? reject(err) : resolve())),
+        ),
+        new Promise<void>((resolve, reject) =>
+          secondServer.close((err) => (err ? reject(err) : resolve())),
+        ),
+      ]);
+    }
+  });
+
+  it('enforces timeout across stalled response bodies, caps body size, and recovers authPromise (CORE-008)', async () => {
+    const stalledServer = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{');
+      // Intentionally leave body open and stalled.
+    });
+    await new Promise<void>((resolve) => stalledServer.listen(0, '127.0.0.1', resolve));
+    const stalledPort = (stalledServer.address() as AddressInfo).port;
+    const stalledAddr = `http://127.0.0.1:${stalledPort}`;
+
+    const oversizedServer = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { data: { value: 'x'.repeat(2048) } } }));
+    });
+    await new Promise<void>((resolve) => oversizedServer.listen(0, '127.0.0.1', resolve));
+    const oversizedPort = (oversizedServer.address() as AddressInfo).port;
+    const oversizedAddr = `http://127.0.0.1:${oversizedPort}`;
+
+    try {
+      // P8: stalled body settles promptly at ~timeoutMs rather than hanging.
+      const stalledStore = new OpenBaoSecretStore({
+        addr: stalledAddr,
+        token: 't-stall',
+        mount: 'secret',
+        approleMount: 'approle',
+        allowInsecureHttp: false,
+        timeoutMs: 250,
+      });
+      const started = Date.now();
+      await expect(stalledStore.get('app')).rejects.toMatchObject({
+        code: 'request_failed',
+      });
+      expect(Date.now() - started).toBeLessThan(1500);
+
+      // Oversized response fails closed at maxResponseBytes (both chunked and content-length).
+      const cappedStore = new OpenBaoSecretStore({
+        addr: oversizedAddr,
+        token: 't-cap',
+        mount: 'secret',
+        approleMount: 'approle',
+        allowInsecureHttp: false,
+        timeoutMs: 1000,
+        maxResponseBytes: 512,
+      });
+      await expect(cappedStore.get('app')).rejects.toThrow(/exceeded 512 bytes/);
+
+      const declaredOversizedStore = new OpenBaoSecretStore({
+        addr: 'https://vault.example.test:8200',
+        token: 't-cap-cl',
+        mount: 'secret',
+        approleMount: 'approle',
+        allowInsecureHttp: false,
+        timeoutMs: 1000,
+        maxResponseBytes: 128,
+        fetchImpl: async () =>
+          new Response('{}', {
+            status: 200,
+            headers: { 'content-length': '2048' },
+          }),
+      });
+      await expect(declaredOversizedStore.get('app')).rejects.toThrow(/exceeded 128 bytes/);
+
+      // AppRole login failure/timeout clears authPromise so subsequent calls recover.
+      let attempt = 0;
+      const recoveringFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/auth/approle/login') {
+          attempt += 1;
+          if (attempt === 1) {
+            // Return a stalled body stream on first login attempt.
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{'));
+              },
+            });
+            return new Response(stream, { status: 200 });
+          }
+          return new Response(
+            JSON.stringify({
+              auth: { client_token: 'recovered-tok', lease_duration: 60, renewable: true },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ data: { data: { value: 'ok' } } }), { status: 200 });
+      };
+
+      const recoveryStore = new OpenBaoSecretStore({
+        addr: 'https://vault.example.test:8200',
+        roleId: 'role-recover',
+        secretId: 'secret-recover',
+        mount: 'secret',
+        approleMount: 'approle',
+        allowInsecureHttp: false,
+        timeoutMs: 150,
+        fetchImpl: recoveringFetch,
+      });
+
+      await expect(recoveryStore.get('app')).rejects.toMatchObject({
+        code: 'request_failed',
+      });
+      expect(await recoveryStore.get('app')).toBe('ok');
+      expect(attempt).toBe(2);
+    } finally {
+      stalledServer.closeAllConnections();
+      oversizedServer.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve, reject) =>
+          stalledServer.close((err) => (err ? reject(err) : resolve())),
+        ),
+        new Promise<void>((resolve, reject) =>
+          oversizedServer.close((err) => (err ? reject(err) : resolve())),
+        ),
+      ]);
+    }
+  });
+});

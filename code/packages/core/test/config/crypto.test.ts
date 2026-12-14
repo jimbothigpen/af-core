@@ -48,16 +48,25 @@ describe('key derivation', () => {
     expect(hasEncryptionKey({})).toBe(false);
   });
 
-  it('throws when requireKey is set and no key exists', () => {
+  it('fails closed by default when no key exists (CORE-009)', () => {
+    expect(() => getEncryptionKey({ env: {} })).toThrow(/APP_ENCRYPTION_KEY/);
+    expect(() => encryptSecret('x', { env: {} })).toThrow(/APP_ENCRYPTION_KEY/);
     expect(() => getEncryptionKey({ requireKey: true, env: {} })).toThrow(/APP_ENCRYPTION_KEY/);
     expect(() => encryptSecret('x', { requireKey: true, env: {} })).toThrow(/APP_ENCRYPTION_KEY/);
   });
 
-  it('falls back to a development key when not required', () => {
-    const key = getEncryptionKey({ env: {} });
+  it('falls back to a development key only when explicitly opted in outside production', () => {
+    const key = getEncryptionKey({ env: {}, allowInsecureDevKey: true });
     expect(key).toHaveLength(32);
-    const cipher = encryptSecret('dev', { env: {} });
-    expect(decryptSecret(cipher, { env: {} })).toBe('dev');
+    const cipher = encryptSecret('dev', { env: {}, allowInsecureDevKey: true });
+    expect(decryptSecret(cipher, { env: {}, allowInsecureDevKey: true })).toBe('dev');
+
+    const legacyOptOutCipher = encryptSecret('dev2', { env: {}, requireKey: false });
+    expect(decryptSecret(legacyOptOutCipher, { env: {}, requireKey: false })).toBe('dev2');
+
+    expect(() =>
+      getEncryptionKey({ env: { NODE_ENV: 'production' }, allowInsecureDevKey: true }),
+    ).toThrow(/APP_ENCRYPTION_KEY/);
   });
 });
 

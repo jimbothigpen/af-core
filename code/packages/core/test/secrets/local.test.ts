@@ -106,14 +106,34 @@ describe('LocalSecretStore', () => {
     });
 
     const health = await store.healthCheck();
-    expect(health.ok).toBe(true);
+    expect(health.ok).toBe(false);
     expect(health.backend).toBe('local');
+    await expect(store.set('KEY', 'value')).rejects.toBeInstanceOf(SecretStoreError);
 
-    const strictStore = new LocalSecretStore({ env: {}, requireEncryptionKey: true });
-    const strictHealth = await strictStore.healthCheck();
-    expect(strictHealth.ok).toBe(false);
-    expect(strictHealth.backend).toBe('local');
-    await expect(strictStore.set('KEY', 'value')).rejects.toBeInstanceOf(SecretStoreError);
+    const optInStore = new LocalSecretStore({ env: {}, allowInsecureDevKey: true });
+    const optInHealth = await optInStore.healthCheck();
+    expect(optInHealth.ok).toBe(true);
+    expect(optInHealth.backend).toBe('local');
+    await expect(optInStore.set('KEY', 'value')).resolves.toBeUndefined();
+  });
+
+  it('fails closed in production when APP_ENCRYPTION_KEY is missing (CORE-009 / P9)', async () => {
+    const backing = new Map<string, string>();
+    const prodStore = createSecretStore({
+      env: { NODE_ENV: 'production' },
+      local: { store: backing },
+    });
+    await expect(prodStore.set('k', 'v')).rejects.toBeInstanceOf(SecretStoreError);
+    expect(backing.size).toBe(0);
+
+    // allowInsecureDevKey must not bypass production fail-closed behavior.
+    const prodWithDevFlag = new LocalSecretStore({
+      env: { NODE_ENV: 'production' },
+      store: backing,
+      allowInsecureDevKey: true,
+    });
+    await expect(prodWithDevFlag.set('k', 'v')).rejects.toBeInstanceOf(SecretStoreError);
+    expect(backing.size).toBe(0);
   });
 
   it('is selected by createSecretStore when OPENBAO_ADDR is unset', async () => {

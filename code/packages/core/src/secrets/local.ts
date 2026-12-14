@@ -32,8 +32,10 @@ export interface LocalSecretStoreOptions {
   initial?: Record<string, string>;
   /** Optional mutable backing store (defaults to an in-memory `Map`). */
   store?: LocalSecretBackingStore;
-  /** Require `APP_ENCRYPTION_KEY` instead of falling back to the dev key. */
+  /** Require `APP_ENCRYPTION_KEY` instead of falling back to the dev key (defaults to `true`). */
   requireEncryptionKey?: boolean;
+  /** Explicit opt-in to fall back to the dev key when `APP_ENCRYPTION_KEY` is unset (ignored in production). */
+  allowInsecureDevKey?: boolean;
   /** Encrypt values stored via `set()` in the mutable store (defaults to `true`). */
   encryptAtRest?: boolean;
 }
@@ -60,9 +62,13 @@ export class LocalSecretStore implements SecretStore {
   constructor(options: LocalSecretStoreOptions = {}) {
     this.env = options.env ?? process.env;
     this.store = options.store ?? new Map<string, string>();
+    const allowInsecureDevKey = options.allowInsecureDevKey ?? false;
+    const requireKey =
+      options.requireEncryptionKey ?? !(allowInsecureDevKey && this.env.NODE_ENV !== 'production');
     this.encryptionOptions = {
       env: this.env,
-      requireKey: options.requireEncryptionKey ?? false,
+      requireKey,
+      allowInsecureDevKey,
     };
     this.encryptAtRest = options.encryptAtRest ?? true;
 
@@ -71,10 +77,19 @@ export class LocalSecretStore implements SecretStore {
         if (key === '' || isBaoRef(key)) {
           throw new SecretStoreError('invalid_ref', 'Invalid initial key for LocalSecretStore');
         }
-        const stored =
-          this.encryptAtRest && !isEncryptedSecret(value)
-            ? encryptSecret(value, this.encryptionOptions)
-            : value;
+        let stored: string;
+        try {
+          stored =
+            this.encryptAtRest && !isEncryptedSecret(value)
+              ? encryptSecret(value, this.encryptionOptions)
+              : value;
+        } catch (error) {
+          throw new SecretStoreError(
+            'invalid_config',
+            error instanceof Error ? error.message : 'Failed to encrypt initial secret value',
+            { cause: error },
+          );
+        }
         const result = this.store.set(key, stored);
         if (result instanceof Promise) {
           throw new SecretStoreError(

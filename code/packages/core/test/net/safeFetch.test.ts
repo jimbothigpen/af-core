@@ -204,6 +204,60 @@ describe('safeFetch (X10)', () => {
       expect((error as SafeFetchError).code).toBe('invalid_protocol');
     }
   });
+
+  it('enforces timeoutMs deadline even when caller passes signal (CORE-019)', async () => {
+    let dripTimer: ReturnType<typeof setInterval> | undefined;
+    const base = await listen((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write('start');
+      dripTimer = setInterval(() => {
+        if (!res.writableEnded) res.write('x');
+      }, 30);
+      res.on('close', () => {
+        if (dripTimer) clearInterval(dripTimer);
+      });
+    });
+
+    const callerController = new AbortController();
+    const started = Date.now();
+    try {
+      await expect(
+        safeFetch(`${base}/slow-drip`, {
+          env: {},
+          allowedHosts: ['127.0.0.1'],
+          allowedPorts: [new URL(base).port],
+          timeoutMs: 120,
+          signal: callerController.signal,
+        }),
+      ).rejects.toMatchObject({
+        name: 'SafeFetchError',
+        code: 'timeout',
+      });
+      expect(Date.now() - started).toBeLessThan(1000);
+    } finally {
+      if (dripTimer) clearInterval(dripTimer);
+    }
+  });
+
+  it('honors caller signal abort before timeoutMs expires (CORE-019)', async () => {
+    const base = await listen((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write('partial');
+    });
+
+    const callerController = new AbortController();
+    setTimeout(() => callerController.abort(new Error('caller cancelled')), 40);
+
+    await expect(
+      safeFetch(`${base}/hang`, {
+        env: {},
+        allowedHosts: ['127.0.0.1'],
+        allowedPorts: [new URL(base).port],
+        timeoutMs: 5_000,
+        signal: callerController.signal,
+      }),
+    ).rejects.toThrow('caller cancelled');
+  });
 });
 
 describe('createPinnedLookup (X10)', () => {

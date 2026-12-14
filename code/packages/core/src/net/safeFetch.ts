@@ -358,7 +358,24 @@ function requestOnce(
   signal: AbortSignal | undefined,
 ): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const reason =
+        signal.reason instanceof Error
+          ? signal.reason
+          : new SafeFetchError('aborted', 'Request was aborted');
+      reject(reason);
+      return;
+    }
+
     const transport = target.url.protocol === 'https:' ? https : http;
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+
     const request = transport.request(
       {
         protocol: target.url.protocol,
@@ -368,7 +385,6 @@ function requestOnce(
         method,
         headers,
         agent: false,
-        signal,
         servername: target.url.protocol === 'https:' ? target.url.hostname : undefined,
         lookup: createPinnedLookup(target),
       },
@@ -380,7 +396,14 @@ function requestOnce(
         }
         if (REDIRECT_STATUSES.has(status)) {
           response.resume();
-          resolve({ status, headers: responseHeaders, location: response.headers.location, body: Buffer.alloc(0) });
+          finish(() =>
+            resolve({
+              status,
+              headers: responseHeaders,
+              location: response.headers.location,
+              body: Buffer.alloc(0),
+            }),
+          );
           return;
         }
         const chunks: Buffer[] = [];
@@ -393,11 +416,24 @@ function requestOnce(
           }
           chunks.push(chunk);
         });
-        response.on('error', reject);
-        response.on('end', () => resolve({ status, headers: responseHeaders, body: Buffer.concat(chunks) }));
+        response.on('error', (err) => finish(() => reject(err)));
+        response.on('end', () =>
+          finish(() => resolve({ status, headers: responseHeaders, body: Buffer.concat(chunks) })),
+        );
       },
     );
-    request.on('error', reject);
+
+    const onAbort = () => {
+      const reason =
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new SafeFetchError('aborted', 'Request was aborted');
+      request.destroy(reason);
+      finish(() => reject(reason));
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    request.on('error', (err) => finish(() => reject(err)));
     request.setTimeout(timeoutMs, () => {
       request.destroy(new SafeFetchError('timeout', `Request timed out after ${timeoutMs}ms`));
     });
@@ -416,9 +452,15 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const signal = options.signal ?? controller.signal;
+  const deadlineController = new AbortController();
+  const timer = setTimeout(
+    () => deadlineController.abort(new SafeFetchError('timeout', `Request timed out after ${timeoutMs}ms`)),
+    timeoutMs,
+  );
+  timer.unref?.();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, deadlineController.signal])
+    : deadlineController.signal;
 
   try {
     let url = assertPublicUrl(rawUrl, { allowedPorts: options.allowedPorts });
@@ -426,6 +468,11 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
     let body = options.body;
     let stripCredentials = false;
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      if (signal.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new SafeFetchError('aborted', 'Request was aborted');
+      }
       const target = await resolveTarget(url, options);
       const sourceHeaders = options.headers ?? {};
       const hopHeaders = stripCredentials ? stripCredentialHeaders(sourceHeaders) : { ...sourceHeaders };

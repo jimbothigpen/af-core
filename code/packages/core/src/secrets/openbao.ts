@@ -12,8 +12,11 @@ import {
 export const DEFAULT_OPENBAO_MOUNT = 'secret';
 export const DEFAULT_OPENBAO_APPROLE_MOUNT = 'approle';
 export const DEFAULT_OPENBAO_TIMEOUT_MS = 10_000;
+export const DEFAULT_OPENBAO_MAX_RESPONSE_BYTES = 1024 * 1024;
 const DEFAULT_RENEW_MARGIN_SECONDS = 60;
 const DEFAULT_SECRET_FIELD = 'value';
+const MAX_CAS_ATTEMPTS = 5;
+const CAS_RETRY_BASE_MS = 10;
 
 const HEALTHY_SYS_HEALTH_STATUSES = new Set([200, 429, 472, 473]);
 
@@ -38,6 +41,8 @@ export interface OpenBaoSecretStoreOptions extends OpenBaoConfig {
   renewMarginSeconds?: number;
   /** Default KV field name used by `get(key)` / `set(key, value)` when no `#field` is specified (default: `'value'`). */
   defaultField?: string;
+  /** Maximum response body size in bytes (default: 1 MiB). */
+  maxResponseBytes?: number;
   /** Optional encryption options used if `resolveRef` receives an `enc:v1:` value. */
   encryptionOptions?: EncryptionOptions;
 }
@@ -210,9 +215,37 @@ interface OpenBaoAuthPayload {
 interface OpenBaoResponseEnvelope {
   auth?: OpenBaoAuthPayload;
   data?: {
-    data?: Record<string, unknown>;
+    data?: Record<string, unknown> | null;
+    metadata?: {
+      version?: unknown;
+    };
     keys?: unknown[];
   };
+  errors?: unknown[];
+}
+
+interface RawOpenBaoResponse {
+  status: number;
+  ok: boolean;
+  bodyText: string;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+function isCasConflictResponse(status: number, json: OpenBaoResponseEnvelope | null): boolean {
+  if (status === 409) return true;
+  if (status !== 400) return false;
+  const errors = json?.errors;
+  if (!Array.isArray(errors) || errors.length === 0) return true;
+  return errors.some(
+    (entry) =>
+      typeof entry === 'string' && /check-and-set|cas|did not match|version/i.test(entry),
+  );
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -245,6 +278,7 @@ export class OpenBaoSecretStore implements SecretStore {
   private readonly now: () => number;
   private readonly renewMarginSeconds: number;
   private readonly defaultField: string;
+  private readonly maxResponseBytes: number;
   private readonly encryptionOptions: EncryptionOptions;
 
   private currentToken: string | null;
@@ -259,6 +293,14 @@ export class OpenBaoSecretStore implements SecretStore {
     this.now = options.now ?? (() => Date.now());
     this.renewMarginSeconds = options.renewMarginSeconds ?? DEFAULT_RENEW_MARGIN_SECONDS;
     this.defaultField = options.defaultField ?? DEFAULT_SECRET_FIELD;
+    const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_OPENBAO_MAX_RESPONSE_BYTES;
+    if (!Number.isFinite(maxResponseBytes) || maxResponseBytes <= 0) {
+      throw new SecretStoreError(
+        'invalid_config',
+        'OpenBao maxResponseBytes must be a positive number',
+      );
+    }
+    this.maxResponseBytes = Math.floor(maxResponseBytes);
     this.encryptionOptions = options.encryptionOptions ?? {};
 
     if (this.config.token) {
@@ -286,26 +328,157 @@ export class OpenBaoSecretStore implements SecretStore {
     return headers;
   }
 
-  private async rawFetch(
+  private raceAbort<T>(
+    promise: Promise<T>,
+    signal: AbortSignal,
+    onAbort?: () => void,
+  ): Promise<T> {
+    if (signal.aborted) {
+      onAbort?.();
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      return Promise.reject(err);
+    }
+    return new Promise<T>((resolve, reject) => {
+      const abortHandler = () => {
+        onAbort?.();
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      signal.addEventListener('abort', abortHandler, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener('abort', abortHandler);
+          resolve(value);
+        },
+        (err) => {
+          signal.removeEventListener('abort', abortHandler);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  private async readResponseTextBounded(
+    response: Response,
     method: string,
     apiPath: string,
-    options: { token?: string; body?: unknown } = {},
-  ): Promise<Response> {
+    signal: AbortSignal,
+  ): Promise<string> {
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > this.maxResponseBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new SecretStoreError(
+          'request_failed',
+          `OpenBao response exceeded ${this.maxResponseBytes} bytes (${method} ${apiPath})`,
+          { status: response.status },
+        );
+      }
+    }
+
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      if (typeof response.text !== 'function') return '';
+      const text = await this.raceAbort(response.text(), signal);
+      if (Buffer.byteLength(text, 'utf8') > this.maxResponseBytes) {
+        throw new SecretStoreError(
+          'request_failed',
+          `OpenBao response exceeded ${this.maxResponseBytes} bytes (${method} ${apiPath})`,
+          { status: response.status },
+        );
+      }
+      return text;
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const result = await this.raceAbort(reader.read(), signal, () => {
+          void reader.cancel().catch(() => undefined);
+        });
+        if (result.done) break;
+        const chunk = result.value;
+        if (chunk) {
+          totalBytes += chunk.byteLength;
+          if (totalBytes > this.maxResponseBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new SecretStoreError(
+              'request_failed',
+              `OpenBao response exceeded ${this.maxResponseBytes} bytes (${method} ${apiPath})`,
+              { status: response.status },
+            );
+          }
+          chunks.push(chunk);
+        }
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+
+    return Buffer.concat(chunks).toString('utf8');
+  }
+
+  private async rawRequest(
+    method: string,
+    apiPath: string,
+    options: { token?: string; body?: unknown; readBody?: boolean } = {},
+  ): Promise<RawOpenBaoResponse> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
     timer.unref?.();
 
     const url = `${this.config.addr}${apiPath}`;
     const hasBody = options.body !== undefined;
+    const readBody = options.readBody ?? true;
+
     try {
-      return await this.fetchImpl(url, {
-        method,
-        headers: this.buildHeaders(options.token, hasBody),
-        body: hasBody ? JSON.stringify(options.body) : undefined,
-        signal: controller.signal,
-      });
+      const response = await this.raceAbort(
+        this.fetchImpl(url, {
+          method,
+          headers: this.buildHeaders(options.token, hasBody),
+          body: hasBody ? JSON.stringify(options.body) : undefined,
+          redirect: 'manual',
+          signal: controller.signal,
+        }),
+        controller.signal,
+      );
+
+      if (
+        response.type === 'opaqueredirect' ||
+        (response.status >= 300 && response.status < 400)
+      ) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new SecretStoreError(
+          'request_failed',
+          `OpenBao request rejected redirect status ${response.status} (${method} ${apiPath})`,
+          { status: response.status },
+        );
+      }
+
+      let bodyText = '';
+      if (readBody) {
+        bodyText = await this.readResponseTextBounded(response, method, apiPath, controller.signal);
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+      }
+
+      return {
+        status: response.status,
+        ok: response.ok,
+        bodyText,
+      };
     } catch (error) {
-      const timedOut = error instanceof Error && error.name === 'AbortError';
+      if (error instanceof SecretStoreError) {
+        throw error;
+      }
+      const timedOut =
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === 'AbortError');
       throw new SecretStoreError(
         'request_failed',
         timedOut
@@ -317,11 +490,10 @@ export class OpenBaoSecretStore implements SecretStore {
     }
   }
 
-  private async readJsonSafe(response: Response): Promise<OpenBaoResponseEnvelope | null> {
+  private parseJsonEnvelope(bodyText: string): OpenBaoResponseEnvelope | null {
+    if (!bodyText) return null;
     try {
-      const text = await response.text();
-      if (!text) return null;
-      const parsed: unknown = JSON.parse(text);
+      const parsed: unknown = JSON.parse(bodyText);
       return isPlainRecord(parsed) ? (parsed as OpenBaoResponseEnvelope) : null;
     } catch {
       return null;
@@ -354,7 +526,7 @@ export class OpenBaoSecretStore implements SecretStore {
     }
 
     const loginPath = `/v1/auth/${encodePathSegments(this.config.approleMount.split('/'))}/login`;
-    const response = await this.rawFetch('POST', loginPath, {
+    const response = await this.rawRequest('POST', loginPath, {
       body: {
         role_id: this.config.roleId,
         secret_id: this.config.secretId,
@@ -376,7 +548,7 @@ export class OpenBaoSecretStore implements SecretStore {
       );
     }
 
-    const json = await this.readJsonSafe(response);
+    const json = this.parseJsonEnvelope(response.bodyText);
     if (!json?.auth) {
       throw new SecretStoreError('auth_failed', 'OpenBao AppRole login response missing auth payload');
     }
@@ -384,13 +556,13 @@ export class OpenBaoSecretStore implements SecretStore {
   }
 
   private async renewSelf(token: string): Promise<string | null> {
-    const response = await this.rawFetch('POST', '/v1/auth/token/renew-self', {
+    const response = await this.rawRequest('POST', '/v1/auth/token/renew-self', {
       token,
     });
     if (!response.ok) {
       return null;
     }
-    const json = await this.readJsonSafe(response);
+    const json = this.parseJsonEnvelope(response.bodyText);
     if (!json?.auth) {
       return null;
     }
@@ -410,10 +582,14 @@ export class OpenBaoSecretStore implements SecretStore {
 
   private runSingleFlightAuth(task: () => Promise<string>): Promise<string> {
     if (this.authPromise) return this.authPromise;
-    this.authPromise = task().finally(() => {
-      this.authPromise = null;
+    const promise = Promise.resolve().then(task);
+    const guarded = promise.finally(() => {
+      if (this.authPromise === guarded) {
+        this.authPromise = null;
+      }
     });
-    return this.authPromise;
+    this.authPromise = guarded;
+    return guarded;
   }
 
   private async ensureToken(): Promise<string> {
@@ -466,13 +642,13 @@ export class OpenBaoSecretStore implements SecretStore {
     method: string,
     apiPath: string,
     body?: unknown,
-  ): Promise<Response> {
+  ): Promise<RawOpenBaoResponse> {
     const token = await this.ensureToken();
-    const response = await this.rawFetch(method, apiPath, { token, body });
+    const response = await this.rawRequest(method, apiPath, { token, body });
 
     if (response.status === 403 && this.hasAppRole) {
       const freshToken = await this.reauthenticateAfter403(token);
-      const retryResponse = await this.rawFetch(method, apiPath, { token: freshToken, body });
+      const retryResponse = await this.rawRequest(method, apiPath, { token: freshToken, body });
       if (retryResponse.status === 403) {
         throw new SecretStoreError('auth_failed', 'OpenBao request denied with status 403', {
           status: 403,
@@ -544,7 +720,7 @@ export class OpenBaoSecretStore implements SecretStore {
       );
     }
 
-    const json = await this.readJsonSafe(response);
+    const json = this.parseJsonEnvelope(response.bodyText);
     const record = json?.data?.data;
     if (!isPlainRecord(record)) {
       return null;
@@ -587,7 +763,7 @@ export class OpenBaoSecretStore implements SecretStore {
       );
     }
 
-    const json = await this.readJsonSafe(response);
+    const json = this.parseJsonEnvelope(response.bodyText);
     const record = json?.data?.data;
     if (!isPlainRecord(record)) {
       return null;
@@ -613,17 +789,80 @@ export class OpenBaoSecretStore implements SecretStore {
 
   async set(key: string, value: string): Promise<void> {
     const target = this.resolveTarget(key, { allowField: true });
-    const fieldName = target.field ?? this.defaultField;
     const apiPath = this.kvDataPath(target.mount, target.pathSegments);
-    const response = await this.requestWithAuth('POST', apiPath, {
-      data: { [fieldName]: value },
-    });
 
-    if (!response.ok) {
+    if (target.field === undefined) {
+      const response = await this.requestWithAuth('POST', apiPath, {
+        data: { [this.defaultField]: value },
+      });
+
+      if (!response.ok) {
+        throw new SecretStoreError(
+          'request_failed',
+          `OpenBao KV v2 write failed with status ${response.status}`,
+          { status: response.status },
+        );
+      }
+      return;
+    }
+
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
+      const readResponse = await this.requestWithAuth('GET', apiPath);
+      let existingData: Record<string, unknown> = {};
+      let cas: number | undefined;
+
+      if (readResponse.status === 404) {
+        const errJson = this.parseJsonEnvelope(readResponse.bodyText);
+        const deletedVersion = errJson?.data?.metadata?.version;
+        cas =
+          typeof deletedVersion === 'number' &&
+          Number.isInteger(deletedVersion) &&
+          deletedVersion >= 0
+            ? deletedVersion
+            : 0;
+      } else if (!readResponse.ok) {
+        throw new SecretStoreError(
+          'request_failed',
+          `OpenBao KV v2 read failed with status ${readResponse.status}`,
+          { status: readResponse.status },
+        );
+      } else {
+        const json = this.parseJsonEnvelope(readResponse.bodyText);
+        const record = json?.data?.data;
+        if (isPlainRecord(record)) {
+          existingData = { ...record };
+        }
+        const version = json?.data?.metadata?.version;
+        if (typeof version === 'number' && Number.isInteger(version) && version >= 0) {
+          cas = version;
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        data: { ...existingData, [target.field]: value },
+        ...(cas !== undefined ? { options: { cas } } : {}),
+      };
+
+      const writeResponse = await this.requestWithAuth('POST', apiPath, payload);
+      if (writeResponse.ok) {
+        return;
+      }
+
+      if (
+        cas !== undefined &&
+        isCasConflictResponse(writeResponse.status, this.parseJsonEnvelope(writeResponse.bodyText)) &&
+        attempt + 1 < MAX_CAS_ATTEMPTS
+      ) {
+        const delayMs =
+          CAS_RETRY_BASE_MS * 2 ** attempt + Math.floor(Math.random() * CAS_RETRY_BASE_MS);
+        await sleep(delayMs);
+        continue;
+      }
+
       throw new SecretStoreError(
         'request_failed',
-        `OpenBao KV v2 write failed with status ${response.status}`,
-        { status: response.status },
+        `OpenBao KV v2 write failed with status ${writeResponse.status}`,
+        { status: writeResponse.status },
       );
     }
   }
@@ -680,7 +919,7 @@ export class OpenBaoSecretStore implements SecretStore {
       );
     }
 
-    const json = await this.readJsonSafe(response);
+    const json = this.parseJsonEnvelope(response.bodyText);
     const keys = json?.data?.keys;
     if (!Array.isArray(keys)) return [];
     return keys.filter((item): item is string => typeof item === 'string');
@@ -709,9 +948,10 @@ export class OpenBaoSecretStore implements SecretStore {
   async healthCheck(): Promise<SecretStoreHealth> {
     const started = Date.now();
     try {
-      const response = await this.rawFetch(
+      const response = await this.rawRequest(
         'GET',
         '/v1/sys/health?standbyok=true&perfstandbyok=true',
+        { readBody: false },
       );
       return {
         ok: HEALTHY_SYS_HEALTH_STATUSES.has(response.status),
