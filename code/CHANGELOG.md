@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.1 — Security hardening, shared auth/db/config/mcp helpers, and `@agent-fabric/models@0.1.1`
+
+### `@agent-fabric/core`
+
+- **Net (`@agent-fabric/core/net`)**
+  - Hardened `isBlockedAddress()` to block IPv4-translated addresses (`::ffff:0:0:0/96`), IPv6 site-local addresses (`fec0::/10`), and Teredo (`2001::/32`) addresses whose server or XOR-obfuscated client IPv4 is in a blocked range.
+- **DB (`@agent-fabric/core/db`)**
+  - Re-exported `writeAuditLog`, `buildAuditLogRow`, `createAuditWriter`, `createInMemoryAuditStore`, and audit types from `@agent-fabric/core/db` (keeping `@agent-fabric/core/auth` exports intact).
+  - Added `createDbAuditStore`, `writeMutationAudit`, and `createMutationAuditor` for dual-backend `audit_logs` mutation auditing with automatic redaction and `tenantId` propagation.
+- **MCP (`@agent-fabric/core/mcp`)**
+  - Added `SEP-2640` (`io.modelcontextprotocol/skills`) extension capability advertisement, `skills/list` and `skills/get` handlers (with file manifest `size` and `sha256` digests), and per-skill `scopes` / `requiredScopes` filtering across `skills/list`, `skills/get`, `resources/list`, `skill://index.json`, and `skill://<name>/...` reads.
+- **Config (`@agent-fabric/core/config`)**
+  - Added shared placeholder and minimum-length secret validation (`MIN_SECRET_CHARS`, `SecretValidationError`, `isPlaceholderSecret`, `validateSecret`, `requireValidSecretEnv`) and integrated it into `requireEncryptionKey()`.
+- **Auth (`@agent-fabric/core/auth`)**
+  - Extracted shared login CSRF + `Content-Type: application/json` (`415`) guards (`buildLoginAllowedOrigins`, `checkLoginCsrfAndMediaType`, `guardLoginRequest`), per-account login throttler helpers (`resolveUnknownIpRpm`, `createLocalLoginThrottler`), and OIDC token revocation helpers (`buildOidcRevocationRequest`, `revokeOidcToken`, `OidcClient.revokeToken`).
+  - Updated `af-template` `/api/auth/login` route to use the shared `@agent-fabric/core/auth` helpers.
+
+### `@agent-fabric/models` (`0.1.1`)
+
+- Added `SystemOneClient`, `decideSystemOne`, and `SystemOneError` for `POST /v1/systemone` decision calls.
+- Added `RerankerClient` and `rerankDocuments` for `POST /rerank` calls reusing `@agent-fabric/core/ai` guardrails (`MAX_RERANK_DOCS`, `MAX_RERANK_DOC_CHARS`, `RERANK_TIMEOUT_MS`, `RERANK_SKIP_THRESHOLD`) with strict fail-open fallback.
+
+### Documentation
+
+- Updated `docs/ARCHITECTURE.md` (`CORE-036`) to document `throttleLocalLogin` two-stage per-IP and no-IP global ceiling behavior.
+
 ## 0.2.0 — Suite chrome, local multi-user management, ops/secrets/storage/otel primitives, and `@agent-fabric/models@0.1.0`
 
 ### `@agent-fabric/core`

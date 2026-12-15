@@ -14,15 +14,18 @@
  * `<skill>/SKILL.md` (+ optional `scripts/` and `references/`).
  */
 
+import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { ReadResourceResult, Resource } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, McpError, type ReadResourceResult, type Resource } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
 
 export const SKILL_INDEX_URI = 'skill://index.json';
 export const SKILL_ENTRY_FILE = 'SKILL.md';
 export const SKILL_SUPPORT_DIRS = ['scripts', 'references'] as const;
+export const SKILLS_EXTENSION_ID = 'io.modelcontextprotocol/skills';
 
 /** A single supporting file attached to a skill (`scripts/...` or `references/...`). */
 export interface SkillFile {
@@ -39,6 +42,10 @@ export interface SkillDefinition {
   /** Contents of `SKILL.md`. */
   body: string;
   files?: SkillFile[];
+  /** Scopes the caller must hold to discover or read this skill. */
+  scopes?: readonly string[];
+  /** Alias for `scopes` (`SEP-2640` / frontmatter compatibility). */
+  requiredScopes?: readonly string[];
 }
 
 /** Compact index entry returned by `skill://index.json`. */
@@ -46,6 +53,29 @@ export interface SkillIndexEntry {
   name: string;
   description: string;
   uri: string;
+}
+
+/** File manifest entry returned in `skills/list` and `skills/get` (`SEP-2640`). */
+export interface SkillManifestFile {
+  path: string;
+  uri: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+}
+
+/** Catalog entry returned by `skills/list` and `skills/get` (`SEP-2640`). */
+export interface SkillCatalogEntry {
+  name: string;
+  description: string;
+  uri: string;
+  frontmatter?: string;
+  files: SkillManifestFile[];
+}
+
+/** Optional per-request registration context for {@link SkillProvider.register}. */
+export interface SkillRegisterContext {
+  scopes?: readonly string[];
 }
 
 export interface SkillProviderOptions {
@@ -63,6 +93,8 @@ interface LoadedSkill {
   name: string;
   description: string;
   uri: string;
+  frontmatter?: string;
+  scopes: readonly string[];
   source: SkillSource;
 }
 
@@ -70,9 +102,13 @@ export interface SkillProvider {
   /** Loaded skills in registration order. */
   readonly skills: readonly SkillIndexEntry[];
   /** Compact JSON index (array of `{ name, description, uri }`). */
-  index(): string;
-  /** Registers `skill://index.json` + the `skill://<name>/...` template. */
-  register(server: McpServer): void;
+  index(scopes?: readonly string[]): string;
+  /** Lists authorized skill catalog entries (`SEP-2640` `skills/list`). */
+  list(scopes?: readonly string[]): Promise<SkillCatalogEntry[]>;
+  /** Gets a single skill catalog entry by `skill://` URI or name (`SEP-2640` `skills/get`). */
+  get(uriOrName: string, scopes?: readonly string[]): Promise<SkillCatalogEntry>;
+  /** Registers `skill://index.json`, `skill://<name>/...`, `skills/list`, `skills/get`, and the `SEP-2640` capability. */
+  register(server: McpServer, context?: SkillRegisterContext): void;
 }
 
 const SKILL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -105,25 +141,46 @@ function skillUri(name: string): string {
   return `skill://${name}/${SKILL_ENTRY_FILE}`;
 }
 
+function parseScopeList(raw: string): string[] {
+  const trimmed = raw.trim().replace(/^\[|\]$/g, '');
+  if (!trimmed) return [];
+  return trimmed
+    .split(',')
+    .map((item) => item.trim().replace(/^["']|["']$/g, ''))
+    .filter((item) => item.length > 0);
+}
+
+function extractFrontmatter(body: string): string | undefined {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body);
+  return match ? match[1] : undefined;
+}
+
 /**
- * Extracts `name` / `description` from a leading `---` frontmatter block, or
- * falls back to the first non-heading line of the body.
+ * Extracts `name` / `description` (and optional `scopes` / `requiredScopes`)
+ * from a leading `---` frontmatter block, or falls back to the first
+ * non-heading line of the body.
  */
 export function parseSkillMetadata(
   body: string,
   fallbackName: string,
-): { name: string; description: string } {
+): { name: string; description: string; scopes?: string[] } {
   let name = fallbackName;
   let description = '';
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body);
-  if (frontmatter) {
-    for (const line of frontmatter[1]!.split(/\r?\n/)) {
+  let scopes: string[] | undefined;
+  const frontmatter = extractFrontmatter(body);
+  if (frontmatter !== undefined) {
+    for (const line of frontmatter.split(/\r?\n/)) {
       const match = /^([A-Za-z][A-Za-z0-9_-]*):\s*(.*)$/.exec(line.trim());
       if (!match) continue;
       const key = match[1]!.toLowerCase();
-      const value = match[2]!.trim().replace(/^["']|["']$/g, '');
+      const rawValue = match[2]!.trim();
+      const value = rawValue.replace(/^["']|["']$/g, '');
       if (key === 'name' && value) name = value;
       if (key === 'description' && value) description = value;
+      if (key === 'scopes' || key === 'requiredscopes' || key === 'required_scopes') {
+        const parsed = parseScopeList(rawValue);
+        if (parsed.length > 0) scopes = parsed;
+      }
     }
   }
   if (!description) {
@@ -134,7 +191,7 @@ export function parseSkillMetadata(
       break;
     }
   }
-  return { name, description };
+  return scopes ? { name, description, scopes } : { name, description };
 }
 
 function assertSkillName(name: string): void {
@@ -229,10 +286,20 @@ export async function loadSkillsFromDirectory(
     const metadata = parseSkillMetadata(body, entry.name);
     skills.push({
       root: skillRoot,
-      definition: { name: metadata.name, description: metadata.description, body, files },
+      definition: {
+        name: metadata.name,
+        description: metadata.description,
+        body,
+        files,
+        ...(metadata.scopes ? { scopes: metadata.scopes } : {}),
+      },
     });
   }
   return skills;
+}
+
+function normalizeSkillScopes(definition: SkillDefinition): readonly string[] {
+  return [...new Set([...(definition.scopes ?? []), ...(definition.requiredScopes ?? [])])];
 }
 
 function buildMemorySkill(definition: SkillDefinition): LoadedSkill {
@@ -249,6 +316,8 @@ function buildMemorySkill(definition: SkillDefinition): LoadedSkill {
     name: definition.name,
     description: definition.description,
     uri: skillUri(definition.name),
+    frontmatter: extractFrontmatter(definition.body),
+    scopes: normalizeSkillScopes(definition),
     source: { kind: 'memory', body: definition.body, files },
   };
 }
@@ -267,6 +336,8 @@ function buildFsSkill(root: string, definition: SkillDefinition): LoadedSkill {
     name: definition.name,
     description: definition.description,
     uri: skillUri(definition.name),
+    frontmatter: extractFrontmatter(definition.body),
+    scopes: normalizeSkillScopes(definition),
     source: { kind: 'fs', root, files },
   };
 }
@@ -295,6 +366,95 @@ function textResult(uri: string, text: string, mimeType: string): ReadResourceRe
   return { contents: [{ uri, mimeType, text }] };
 }
 
+function missingSkillScopes(skill: LoadedSkill, callerScopes?: readonly string[]): string[] {
+  if (skill.scopes.length === 0 || callerScopes === undefined) return [];
+  return skill.scopes.filter((scope) => !callerScopes.includes(scope));
+}
+
+function isSkillAuthorized(skill: LoadedSkill, callerScopes?: readonly string[]): boolean {
+  return missingSkillScopes(skill, callerScopes).length === 0;
+}
+
+function digestFile(content: string): { size: number; sha256: string } {
+  const bytes = Buffer.from(content, 'utf8');
+  return {
+    size: bytes.byteLength,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+async function buildCatalogEntry(skill: LoadedSkill): Promise<SkillCatalogEntry> {
+  const files: SkillManifestFile[] = [];
+  const bodyContent = await readSkillEntry(skill);
+  const bodyDigest = digestFile(bodyContent);
+  files.push({
+    path: SKILL_ENTRY_FILE,
+    uri: skill.uri,
+    mimeType: 'text/markdown',
+    size: bodyDigest.size,
+    sha256: bodyDigest.sha256,
+  });
+
+  for (const relative of skillFileList(skill)) {
+    const file = await readSkillFile(skill, relative);
+    if (!file) continue;
+    const digest = digestFile(file.content);
+    files.push({
+      path: relative,
+      uri: `skill://${skill.name}/${relative}`,
+      mimeType: file.mimeType ?? mimeTypeForPath(relative),
+      size: digest.size,
+      sha256: digest.sha256,
+    });
+  }
+
+  return {
+    name: skill.name,
+    description: skill.description,
+    uri: skill.uri,
+    ...(skill.frontmatter !== undefined ? { frontmatter: skill.frontmatter } : {}),
+    files,
+  };
+}
+
+function resolveSkillNameParam(uriOrName: string): string {
+  if (uriOrName.startsWith('skill://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(uriOrName);
+    } catch {
+      throw new McpError(ErrorCode.InvalidParams, `Invalid skill URI ${JSON.stringify(uriOrName)}`);
+    }
+    if (parsed.protocol !== 'skill:' || !parsed.host) {
+      throw new McpError(ErrorCode.InvalidParams, `Invalid skill URI ${JSON.stringify(uriOrName)}`);
+    }
+    const pathname = parsed.pathname.replace(/^\//, '');
+    if (pathname && pathname !== SKILL_ENTRY_FILE) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Invalid skill URI ${JSON.stringify(uriOrName)}: expected skill://<name>/${SKILL_ENTRY_FILE}`,
+      );
+    }
+    return parsed.host;
+  }
+  return uriOrName;
+}
+
+const SkillsListRequestSchema = z.object({
+  method: z.literal('skills/list'),
+  params: z.object({
+    cursor: z.string().optional(),
+  }).optional(),
+});
+
+const SkillsGetRequestSchema = z.object({
+  method: z.literal('skills/get'),
+  params: z.object({
+    uri: z.string().min(1).optional(),
+    name: z.string().min(1).optional(),
+  }),
+});
+
 /**
  * Builds a skill provider from in-memory definitions and/or a directory.
  *
@@ -316,16 +476,46 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     seen.add(skill.name);
   }
 
-  const entries: SkillIndexEntry[] = loaded.map((skill) => ({
+  const toIndexEntry = (skill: LoadedSkill): SkillIndexEntry => ({
     name: skill.name,
     description: skill.description,
     uri: skill.uri,
-  }));
+  });
+
+  const entries: SkillIndexEntry[] = loaded.map(toIndexEntry);
   const byName = new Map(loaded.map((skill) => [skill.name, skill]));
 
-  const listResources = (): Resource[] => {
+  const authorizedSkills = (scopes?: readonly string[]): LoadedSkill[] =>
+    loaded.filter((skill) => isSkillAuthorized(skill, scopes));
+
+  const indexForScopes = (scopes?: readonly string[]): string =>
+    JSON.stringify(authorizedSkills(scopes).map(toIndexEntry));
+
+  const listCatalog = async (scopes?: readonly string[]): Promise<SkillCatalogEntry[]> =>
+    Promise.all(authorizedSkills(scopes).map(buildCatalogEntry));
+
+  const getCatalogEntry = async (uriOrName: string, scopes?: readonly string[]): Promise<SkillCatalogEntry> => {
+    const name = resolveSkillNameParam(uriOrName);
+    if (!SKILL_NAME_PATTERN.test(name)) {
+      throw new McpError(ErrorCode.InvalidParams, `Invalid skill name ${JSON.stringify(name)}`);
+    }
+    const skill = byName.get(name);
+    if (!skill) {
+      throw new McpError(ErrorCode.InvalidParams, `Unknown skill ${JSON.stringify(name)}`);
+    }
+    const missing = missingSkillScopes(skill, scopes);
+    if (missing.length > 0) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Missing required scope(s) for skill ${JSON.stringify(name)}: ${missing.join(', ')}`,
+      );
+    }
+    return buildCatalogEntry(skill);
+  };
+
+  const listResources = (scopes?: readonly string[]): Resource[] => {
     const resources: Resource[] = [];
-    for (const skill of loaded) {
+    for (const skill of authorizedSkills(scopes)) {
       resources.push({
         uri: skill.uri,
         name: `${skill.name}/${SKILL_ENTRY_FILE}`,
@@ -343,15 +533,24 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     return resources;
   };
 
-  const read = async (uri: URL, variables?: Record<string, string>): Promise<ReadResourceResult> => {
+  const read = async (
+    uri: URL,
+    variables?: Record<string, string>,
+    scopes?: readonly string[],
+  ): Promise<ReadResourceResult> => {
     if (uri.toString() === SKILL_INDEX_URI) {
-      return textResult(SKILL_INDEX_URI, JSON.stringify(entries), 'application/json');
+      return textResult(SKILL_INDEX_URI, indexForScopes(scopes), 'application/json');
     }
     const name = variables?.name ?? uri.host;
     const rawFile = variables?.file ?? uri.pathname.replace(/^\//, '');
     assertSkillName(name);
     const skill = byName.get(name);
     if (!skill) throw new Error(`Unknown skill ${JSON.stringify(name)}`);
+
+    const missing = missingSkillScopes(skill, scopes);
+    if (missing.length > 0) {
+      throw new Error(`Missing required scope(s) for skill ${JSON.stringify(name)}: ${missing.join(', ')}`);
+    }
 
     const relative = resolveSkillSegments(rawFile).join('/');
     if (relative === SKILL_ENTRY_FILE) {
@@ -367,8 +566,19 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
 
   return {
     skills: entries,
-    index: () => JSON.stringify(entries),
-    register(server: McpServer): void {
+    index: (scopes?: readonly string[]) => indexForScopes(scopes),
+    list: listCatalog,
+    get: getCatalogEntry,
+    register(server: McpServer, context?: SkillRegisterContext): void {
+      const resolveScopes = (extra?: { authInfo?: { scopes?: readonly string[] } }): readonly string[] | undefined =>
+        context?.scopes ?? extra?.authInfo?.scopes;
+
+      server.server.registerCapabilities({
+        extensions: {
+          [SKILLS_EXTENSION_ID]: {},
+        },
+      });
+
       server.registerResource(
         'skill-index',
         SKILL_INDEX_URI,
@@ -377,11 +587,11 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
           description: 'Compact index of available skills ({ name, description, uri }).',
           mimeType: 'application/json',
         },
-        async () => textResult(SKILL_INDEX_URI, JSON.stringify(entries), 'application/json'),
+        async (_uri, extra) => textResult(SKILL_INDEX_URI, indexForScopes(resolveScopes(extra)), 'application/json'),
       );
 
       const template = new ResourceTemplate('skill://{name}/{+file}', {
-        list: () => ({ resources: listResources() }),
+        list: (extra) => ({ resources: listResources(resolveScopes(extra)) }),
       });
 
       server.registerResource(
@@ -391,8 +601,22 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
           title: 'Skill',
           description: 'Skill body and supporting scripts/references (SEP-2640).',
         },
-        async (uri, variables) => read(uri, variables as Record<string, string>),
+        async (uri, variables, extra) => read(uri, variables as Record<string, string>, resolveScopes(extra)),
       );
+
+      server.server.setRequestHandler(SkillsListRequestSchema, async (_rpc, extra) => ({
+        skills: await listCatalog(resolveScopes(extra)),
+      }));
+
+      server.server.setRequestHandler(SkillsGetRequestSchema, async (rpc, extra) => {
+        const target = rpc.params.uri ?? rpc.params.name;
+        if (!target) {
+          throw new McpError(ErrorCode.InvalidParams, 'Missing required parameter: uri');
+        }
+        return {
+          skill: await getCatalogEntry(target, resolveScopes(extra)),
+        };
+      });
     },
   };
 }

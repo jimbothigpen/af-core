@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { CsrfError, assertCsrf, hasSessionCookie, isBearerAuthenticated } from '../../src/auth/csrf.js';
+import {
+  CsrfError,
+  assertCsrf,
+  buildLoginAllowedOrigins,
+  checkLoginCsrfAndMediaType,
+  guardLoginRequest,
+  hasSessionCookie,
+  isBearerAuthenticated,
+} from '../../src/auth/csrf.js';
 
 const PUBLIC_URL = 'https://af-rsch.example.test';
 const SESSION = 'af_rsch_session';
@@ -149,5 +157,70 @@ describe('assertCsrf', () => {
         allowedOrigins: ['https://admin.example.test'],
       }),
     ).not.toThrow();
+  });
+});
+
+describe('buildLoginAllowedOrigins & checkLoginCsrfAndMediaType', () => {
+  it('collects publicUrl, request.url, host, and x-forwarded-host/proto', () => {
+    const req = new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: {
+        host: 'origin.example.test:3000',
+        'x-forwarded-host': 'app.example.test, proxy.example.test',
+        'x-forwarded-proto': 'https',
+      },
+    });
+    const origins = buildLoginAllowedOrigins(req, 'https://public.example.test/subpath', ['https://extra.example.test']);
+    expect(origins).toContain('https://public.example.test');
+    expect(origins).toContain('https://extra.example.test');
+    expect(origins).toContain('http://localhost:3000');
+    expect(origins).toContain('https://origin.example.test:3000');
+    expect(origins).toContain('https://app.example.test');
+  });
+
+  it('rejects cross-origin Origin with 403 and no-store', async () => {
+    const req = new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
+    });
+    const res = checkLoginCsrfAndMediaType(req, { publicUrl: 'http://localhost:3000' });
+    expect(res?.status).toBe(403);
+    expect(res?.headers.get('cache-control')).toBe('no-store');
+    expect(await res?.json()).toMatchObject({ error: 'csrf_origin_mismatch' });
+  });
+
+  it('rejects cross-site Referer when Origin is omitted', async () => {
+    const req = new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { referer: 'https://evil.example/login.html', 'content-type': 'application/json' },
+    });
+    const res = checkLoginCsrfAndMediaType(req, { publicUrl: 'http://localhost:3000' });
+    expect(res?.status).toBe(403);
+    expect(res?.headers.get('cache-control')).toBe('no-store');
+    expect(await res?.json()).toMatchObject({ error: 'csrf_origin_mismatch' });
+  });
+
+  it('rejects non-JSON Content-Type with 415 and no-store', async () => {
+    const req = new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { origin: 'http://localhost:3000', 'content-type': 'text/plain' },
+    });
+    const res = guardLoginRequest(req, { publicUrl: 'http://localhost:3000' });
+    expect(res?.status).toBe(415);
+    expect(res?.headers.get('cache-control')).toBe('no-store');
+    expect(await res?.json()).toMatchObject({ error: 'unsupported_media_type' });
+  });
+
+  it('allows same-origin application/json with charset and forwarded host', () => {
+    const req = new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: {
+        origin: 'https://app.example.test',
+        'x-forwarded-host': 'app.example.test',
+        'x-forwarded-proto': 'https',
+        'content-type': 'application/json; charset=utf-8',
+      },
+    });
+    expect(checkLoginCsrfAndMediaType(req, { publicUrl: 'http://localhost:3000' })).toBeNull();
   });
 });

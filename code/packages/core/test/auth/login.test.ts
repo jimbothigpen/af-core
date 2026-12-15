@@ -7,11 +7,13 @@ import {
   NO_IP_GLOBAL_BUCKET_KEY,
   clientIp,
   clientIpHash,
+  createLocalLoginThrottler,
   getLoginCapabilities,
   isLocalLoginEnabled,
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
   resolveClientIp,
+  resolveUnknownIpRpm,
   resetLocalLoginThrottle,
   throttleLocalLogin,
 } from '../../src/auth/login.js';
@@ -343,5 +345,40 @@ describe('throttleLocalLogin', () => {
     const adminAttempt = throttleLocalLogin(request(), { ...base, username: 'admin', now: 4_025 });
     expect(adminAttempt.allowed).toBe(true);
     expect(adminAttempt.globalLimit).toBe(20);
+  });
+});
+
+describe('resolveUnknownIpRpm & createLocalLoginThrottler', () => {
+  it('resolves LOCAL_LOGIN_UNKNOWN_IP_RPM with a configurable fallback', () => {
+    expect(resolveUnknownIpRpm({}, 20)).toBe(20);
+    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '' }, 20)).toBe(20);
+    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: 'bogus' }, 20)).toBe(20);
+    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '35' }, 20)).toBe(35);
+    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '0' }, 20)).toBe(0);
+    expect(resolveUnknownIpRpm({})).toBe(DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM);
+  });
+
+  it('creates a throttler with defaultUnknownIpRpm and returns 429 guard responses', async () => {
+    const limiter = new RateLimiter(60_000);
+    const throttler = createLocalLoginThrottler({
+      defaultUnknownIpRpm: 3,
+      rpm: 10,
+      limiter,
+      env: {},
+      now: 5_000,
+    });
+
+    expect(throttler.guard(request(), 'alice')).toBeNull();
+    expect(throttler.guard(request(), 'bob')).toBeNull();
+    expect(throttler.guard(request(), 'carol')).toBeNull();
+
+    const blocked = throttler.guard(request(), 'dave');
+    expect(blocked?.status).toBe(429);
+    expect(blocked?.headers.get('retry-after')).toBeTruthy();
+    expect(await blocked?.json()).toEqual({ error: 'rate_limited' });
+
+    const missing = throttler.guard(request(), '');
+    expect(missing?.status).toBe(400);
+    expect(await missing?.json()).toEqual({ error: 'missing_username' });
   });
 });

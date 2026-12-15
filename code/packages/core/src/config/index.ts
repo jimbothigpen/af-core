@@ -33,3 +33,15 @@ export {
   safeEqual,
   type EncryptionOptions,
 } from './crypto.js';
+
+export {
+  MIN_SECRET_CHARS,
+  SecretValidationError,
+  isPlaceholderSecret,
+  requireValidSecretEnv,
+  validateSecret,
+  type RequireValidSecretEnvOptions,
+  type SecretValidationReason,
+  type SecretValidationResult,
+  type ValidateSecretOptions,
+} from './secret-validation.js';

@@ -5,6 +5,7 @@ export {
   OidcError,
   SUPPORTED_ALGORITHMS,
   WELL_KNOWN_PATH,
+  buildOidcRevocationRequest,
   createOidcClient,
   createPkcePair,
   createRandomToken,
@@ -14,12 +15,14 @@ export {
   mergeUserInfoClaims,
   parseRoleMapping,
   resolveOidcConfig,
+  revokeOidcToken,
   verifyIdToken,
   verifyJwtSignature,
 } from './oidc.js';
 export type {
   AuthorizationRequest,
   AuthorizationRequestResult,
+  BuildOidcRevocationRequestInput,
   ExchangeAndVerifyInput,
   ExchangeAndVerifyResult,
   IdTokenClaims,
@@ -30,8 +33,11 @@ export type {
   OidcClientOptions,
   OidcConfig,
   OidcDiscoveryDocument,
+  OidcRevocationRequest,
   OidcSigningAlgorithm,
+  OidcTokenTypeHint,
   PkcePair,
+  RevokeOidcTokenInput,
   TokenResponse,
   UserInfoClaims,
   VerifiedIdentity,
@@ -124,11 +130,13 @@ export {
   NO_IP_GLOBAL_BUCKET_KEY,
   clientIp,
   clientIpHash,
+  createLocalLoginThrottler,
   getLoginCapabilities,
   isLocalLoginEnabled,
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
   resolveClientIp,
+  resolveUnknownIpRpm,
   resetLocalLoginThrottle,
   throttleLocalLogin,
 } from './login.js';
@@ -138,6 +146,8 @@ export type {
   LoginCapabilities,
   LocalLoginThrottle,
   LocalLoginThrottleOptions,
+  LocalLoginThrottler,
+  LocalLoginThrottlerOptions,
 } from './login.js';
 
 export {
@@ -211,8 +221,16 @@ export type {
   SessionVerifierOptions,
 } from './session.js';
 
-export { CsrfError, assertCsrf, hasSessionCookie, isBearerAuthenticated } from './csrf.js';
-export type { CsrfConfig } from './csrf.js';
+export {
+  CsrfError,
+  assertCsrf,
+  buildLoginAllowedOrigins,
+  checkLoginCsrfAndMediaType,
+  guardLoginRequest,
+  hasSessionCookie,
+  isBearerAuthenticated,
+} from './csrf.js';
+export type { CsrfConfig, LoginCsrfGuardOptions } from './csrf.js';
 
 export {
   DEFAULT_TENANT_ID,

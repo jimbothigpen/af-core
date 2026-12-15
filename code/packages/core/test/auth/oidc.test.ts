@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   OidcError,
+  buildOidcRevocationRequest,
   createOidcClient,
   createPkcePair,
   extractGroups,
@@ -9,6 +10,7 @@ import {
   mergeUserInfoClaims,
   parseRoleMapping,
   resolveOidcConfig,
+  revokeOidcToken,
   verifyIdToken,
   verifyJwtSignature,
 } from '../../src/auth/oidc.js';
@@ -723,5 +725,97 @@ describe('JWKS rotation', () => {
     await expect(c.verifyIdToken(token)).rejects.toThrow(/unknown|No matching/);
     await expect(c.verifyIdToken(token)).rejects.toThrow(/unknown|No matching/);
     expect(jwksCalls).toBe(2); // one initial, one forced refresh, then rate-limited
+  });
+});
+
+describe('OIDC token revocation', () => {
+  it('builds a confidential-client Basic auth revocation request and a public-client form request', () => {
+    const confidential = buildOidcRevocationRequest({
+      endpoint: `${ISSUER}/revoke`,
+      token: 'rt-123',
+      clientId: 'cid',
+      clientSecret: 'csecret',
+      tokenTypeHint: 'refresh_token',
+    });
+    expect(confidential.url).toBe(`${ISSUER}/revoke`);
+    expect(confidential.method).toBe('POST');
+    expect(confidential.headers.authorization).toBe(`Basic ${Buffer.from('cid:csecret').toString('base64')}`);
+    expect(confidential.body.get('token')).toBe('rt-123');
+    expect(confidential.body.get('token_type_hint')).toBe('refresh_token');
+    expect(confidential.body.get('client_id')).toBeNull();
+
+    const pub = buildOidcRevocationRequest({
+      endpoint: `${ISSUER}/revoke`,
+      token: 'at-456',
+      clientId: 'cid',
+    });
+    expect(pub.headers.authorization).toBeUndefined();
+    expect(pub.body.get('client_id')).toBe('cid');
+    expect(pub.body.get('token')).toBe('at-456');
+
+    expect(() =>
+      buildOidcRevocationRequest({ endpoint: `${ISSUER}/revoke`, token: '   ', clientId: 'cid' }),
+    ).toThrow(OidcError);
+    expect(() =>
+      buildOidcRevocationRequest({ endpoint: 'http://idp.example.test/revoke', token: 'at', clientId: 'cid' }),
+    ).toThrow(OidcError);
+  });
+
+  it('revokeOidcToken sends POST and throws OidcError on non-2xx', async () => {
+    let seenMethod = '';
+    let seenBody = '';
+    const okFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seenMethod = init?.method ?? '';
+      seenBody = String(init?.body ?? '');
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+
+    await expect(
+      revokeOidcToken({
+        endpoint: `${ISSUER}/revoke`,
+        token: 'tok-1',
+        clientId: CLIENT_ID,
+        tokenTypeHint: 'access_token',
+        fetch: okFetch,
+      }),
+    ).resolves.toBe(true);
+    expect(seenMethod).toBe('POST');
+    expect(seenBody).toContain('token=tok-1');
+    expect(seenBody).toContain('token_type_hint=access_token');
+
+    const failFetch = (async () => new Response('err', { status: 500 })) as typeof fetch;
+    await expect(
+      revokeOidcToken({
+        endpoint: `${ISSUER}/revoke`,
+        token: 'tok-1',
+        clientId: CLIENT_ID,
+        fetch: failFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'revocation_failed' });
+  });
+
+  it('client.revokeToken returns false when unadvertised and true when revocation_endpoint succeeds', async () => {
+    const withoutRevoke = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri: 'https://app.example.test/callback',
+      fetch: mockFetch({
+        [`${ISSUER}/.well-known/openid-configuration`]: () => json(discovery),
+      }),
+    });
+    await expect(withoutRevoke.revokeToken({ token: 'tok-1' })).resolves.toBe(false);
+
+    const withRevoke = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: 'secret-1',
+      redirectUri: 'https://app.example.test/callback',
+      fetch: mockFetch({
+        [`${ISSUER}/.well-known/openid-configuration`]: () =>
+          json({ ...discovery, revocation_endpoint: `${ISSUER}/revoke` }),
+        [`${ISSUER}/revoke`]: () => new Response(null, { status: 200 }),
+      }),
+    });
+    await expect(withRevoke.revokeToken({ token: 'tok-1', tokenTypeHint: 'refresh_token' })).resolves.toBe(true);
   });
 });

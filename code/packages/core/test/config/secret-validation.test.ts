@@ -1,0 +1,187 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  MIN_ENCRYPTION_KEY_CHARS,
+  MIN_SECRET_CHARS,
+  SecretValidationError,
+  isPlaceholderSecret,
+  requireValidSecretEnv,
+  validateSecret,
+} from '../../src/config/index.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'af-core-secret-validation-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('MIN_SECRET_CHARS', () => {
+  it('matches MIN_ENCRYPTION_KEY_CHARS', () => {
+    expect(MIN_SECRET_CHARS).toBe(16);
+    expect(MIN_ENCRYPTION_KEY_CHARS).toBe(MIN_SECRET_CHARS);
+  });
+});
+
+describe('isPlaceholderSecret', () => {
+  it.each([
+    'changeme',
+    'change-me',
+    'change_me',
+    'placeholder',
+    'replace-me',
+    'replace_me',
+    'your-secret-here',
+    'your_secret_here',
+    'secret',
+    'default',
+    'example',
+    'dev-secret',
+    'test-secret',
+    'dummy',
+    'af-core-development-key-do-not-use-in-production',
+  ])('detects common placeholder %j', (value) => {
+    expect(isPlaceholderSecret(value)).toBe(true);
+  });
+
+  it.each([
+    'CHANGEME',
+    '  Your-Secret-Here  ',
+    'Placeholder',
+    'DEV-SECRET',
+    'AF-CORE-DEVELOPMENT-KEY-DO-NOT-USE-IN-PRODUCTION',
+  ])('matches case-insensitively and ignores outer whitespace: %j', (value) => {
+    expect(isPlaceholderSecret(value)).toBe(true);
+  });
+
+  it.each([
+    'your-jwt-secret-here',
+    'insert_api_key_here',
+    'replace-with-your-secret',
+    'changeme-in-production',
+    'placeholder_token',
+    '<your-secret-here>',
+    '${APP_ENCRYPTION_KEY}',
+  ])('detects placeholder pattern %j', (value) => {
+    expect(isPlaceholderSecret(value)).toBe(true);
+  });
+
+  it('supports extraPlaceholders case-insensitively', () => {
+    expect(isPlaceholderSecret('my-custom-dev-token', ['My-Custom-Dev-Token'])).toBe(true);
+    expect(isPlaceholderSecret('my-custom-dev-token')).toBe(false);
+  });
+
+  it('returns false for empty or whitespace-only values', () => {
+    expect(isPlaceholderSecret('')).toBe(false);
+    expect(isPlaceholderSecret('   \t\n ')).toBe(false);
+  });
+
+  it.each([
+    'correct-horse-battery-staple',
+    'a'.repeat(64),
+    '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    'tok-live-9876543210abcdef',
+  ])('returns false for real secret %j', (value) => {
+    expect(isPlaceholderSecret(value)).toBe(false);
+  });
+});
+
+describe('validateSecret', () => {
+  it('accepts a secret at or above MIN_SECRET_CHARS', () => {
+    expect(validateSecret('a'.repeat(MIN_SECRET_CHARS))).toEqual({ valid: true });
+    expect(validateSecret('correct-horse-battery-staple')).toEqual({ valid: true });
+  });
+
+  it('rejects undefined, empty, and whitespace-only values', () => {
+    for (const input of [undefined, '', '   ', '\t\n']) {
+      const result = validateSecret(input, { name: 'JWT_SECRET' });
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        expect(result.reason).toBe('empty');
+        expect(result.message).toContain('JWT_SECRET');
+      }
+    }
+  });
+
+  it('rejects secrets shorter than the minimum length', () => {
+    const result = validateSecret('x'.repeat(MIN_SECRET_CHARS - 1), { name: 'API_KEY' });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.reason).toBe('too_short');
+      expect(result.message).toContain('API_KEY');
+      expect(result.message).toContain(`${MIN_SECRET_CHARS}`);
+    }
+  });
+
+  it('respects a custom minLength', () => {
+    expect(validateSecret('0123456789', { minLength: 10 })).toEqual({ valid: true });
+    const result = validateSecret('012345678', { minLength: 10 });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.reason).toBe('too_short');
+      expect(result.message).toContain('10');
+    }
+  });
+
+  it('rejects placeholder values as placeholder even when shorter than minLength', () => {
+    const result = validateSecret('changeme', { name: 'ADMIN_SECRET' });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.reason).toBe('placeholder');
+      expect(result.message).toContain('ADMIN_SECRET');
+    }
+  });
+
+  it('rejects long placeholder values', () => {
+    const result = validateSecret('af-core-development-key-do-not-use-in-production');
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.reason).toBe('placeholder');
+    }
+  });
+});
+
+describe('requireValidSecretEnv', () => {
+  it('returns a valid inline secret', () => {
+    const secret = 'super-secure-production-secret-value';
+    expect(requireValidSecretEnv('MY_SECRET', { env: { MY_SECRET: secret } })).toBe(secret);
+  });
+
+  it('reads and validates a secret from <NAME>_FILE', () => {
+    const file = join(dir, 'secret.txt');
+    writeFileSync(file, 'file-based-production-secret-123\n', 'utf8');
+    expect(requireValidSecretEnv('MY_SECRET', { env: { MY_SECRET_FILE: file } })).toBe(
+      'file-based-production-secret-123',
+    );
+  });
+
+  it('throws SecretValidationError with reason empty when missing or whitespace', () => {
+    expect(() => requireValidSecretEnv('MY_SECRET', { env: {} })).toThrow(SecretValidationError);
+    try {
+      requireValidSecretEnv('MY_SECRET', { env: { MY_SECRET: '   ' } });
+    } catch (error) {
+      expect(error).toBeInstanceOf(SecretValidationError);
+      expect((error as SecretValidationError).reason).toBe('empty');
+      expect((error as SecretValidationError).message).toContain('MY_SECRET_FILE');
+    }
+  });
+
+  it('throws SecretValidationError with reason placeholder for placeholder values', () => {
+    try {
+      requireValidSecretEnv('MY_SECRET', { env: { MY_SECRET: 'Your-Secret-Here' } });
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SecretValidationError);
+      expect((error as SecretValidationError).reason).toBe('placeholder');
+    }
+  });
+
+  it('throws SecretValidationError with reason too_short for short values', () => {
+    try {
+      requireValidSecretEnv('MY_SECRET', { env: { MY_SECRET: 'too-short' }, label: 'Custom Secret' });
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SecretValidationError);
+      expect((error as SecretValidationError).reason).toBe('too_short');
+      expect((error as SecretValidationError).message).toContain('Custom Secret');
+    }
+  });
+});

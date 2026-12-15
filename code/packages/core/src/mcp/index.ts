@@ -48,6 +48,7 @@ export {
   SKILL_ENTRY_FILE,
   SKILL_INDEX_URI,
   SKILL_SUPPORT_DIRS,
+  SKILLS_EXTENSION_ID,
   createSkillProvider,
   isSupportPath,
   loadSkillsFromDirectory,
@@ -56,9 +57,12 @@ export {
   resolveSkillSegments,
 } from './skills.js';
 export type {
+  SkillCatalogEntry,
   SkillDefinition,
   SkillFile,
   SkillIndexEntry,
+  SkillManifestFile,
   SkillProvider,
   SkillProviderOptions,
+  SkillRegisterContext,
 } from './skills.js';

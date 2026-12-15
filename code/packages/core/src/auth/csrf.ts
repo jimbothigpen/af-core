@@ -161,3 +161,116 @@ export function assertCsrf(request: Request, config: CsrfConfig = {}): void {
     throw new CsrfError('csrf_rejected', result.reason ?? 'Cross-site request rejected');
   }
 }
+
+export interface LoginCsrfGuardOptions {
+  /** Public base URL; defaults to `process.env.PUBLIC_URL`. */
+  publicUrl?: string | null;
+  /** Additional allowed origins merged into the computed allowlist. */
+  allowedOrigins?: string[];
+  /** Extra headers merged into error responses (`cache-control: no-store` is always set). */
+  headers?: Record<string, string>;
+}
+
+/**
+ * Builds the allowed origin list for a browser login POST from `publicUrl`,
+ * `request.url`, `Host`, and `X-Forwarded-Host` / `X-Forwarded-Proto`.
+ */
+export function buildLoginAllowedOrigins(
+  request: Request,
+  publicUrl?: string | null,
+  extraAllowedOrigins?: string[],
+): string[] {
+  const origins = new Set<string>();
+  const publicOrigin = normalizeOrigin(publicUrl ?? null);
+  if (publicOrigin) origins.add(publicOrigin);
+
+  for (const origin of extraAllowedOrigins ?? []) {
+    const normalized = normalizeOrigin(origin);
+    if (normalized) origins.add(normalized);
+  }
+
+  let requestProtocol = 'http';
+  try {
+    const parsedUrl = new URL(request.url);
+    origins.add(parsedUrl.origin);
+    requestProtocol = parsedUrl.protocol.replace(/:$/, '') || 'http';
+  } catch {
+    /* ignore malformed request URL */
+  }
+
+  const forwardedProto = request.headers
+    .get('x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const proto = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : requestProtocol;
+
+  for (const rawHost of [request.headers.get('host'), request.headers.get('x-forwarded-host')]) {
+    const host = rawHost?.split(',')[0]?.trim();
+    if (!host) continue;
+    const candidate = normalizeOrigin(`${proto}://${host}`);
+    if (candidate) origins.add(candidate);
+  }
+
+  return [...origins];
+}
+
+/**
+ * Shared login-route guard: enforces same-origin CSRF (`Origin`, `Sec-Fetch-Site`,
+ * and `Referer` when `Origin` is omitted, with `prefersBearer: false`) and
+ * `Content-Type: application/json` (415) before body parsing or throttling.
+ *
+ * Returns a `Response` on rejection or `null` when the request may proceed.
+ */
+export function checkLoginCsrfAndMediaType(
+  request: Request,
+  options: LoginCsrfGuardOptions = {},
+): Response | null {
+  const publicUrl = options.publicUrl ?? process.env.PUBLIC_URL;
+  const allowedOrigins = buildLoginAllowedOrigins(request, publicUrl, options.allowedOrigins);
+  const headers: Record<string, string> = { 'cache-control': 'no-store', ...options.headers };
+
+  try {
+    assertCsrf(request, {
+      publicUrl: publicUrl ?? undefined,
+      allowedOrigins,
+      prefersBearer: false,
+    });
+  } catch (error) {
+    if (error instanceof CsrfError) {
+      return Response.json(
+        { error: 'csrf_origin_mismatch', message: error.message },
+        { status: 403, headers },
+      );
+    }
+    throw error;
+  }
+
+  // `assertCsrf` inspects Origin and Sec-Fetch-Site; also guard Referer when Origin is omitted.
+  if (request.headers.get('origin') === null) {
+    const referer = request.headers.get('referer');
+    if (referer !== null) {
+      const refererOrigin = normalizeOrigin(referer);
+      if (!refererOrigin || !allowedOrigins.includes(refererOrigin)) {
+        return Response.json(
+          { error: 'csrf_origin_mismatch', message: 'Cross-site Referer rejected' },
+          { status: 403, headers },
+        );
+      }
+    }
+  }
+
+  const contentType = request.headers.get('content-type') ?? '';
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (mediaType !== 'application/json') {
+    return Response.json(
+      { error: 'unsupported_media_type', message: 'Content-Type must be application/json' },
+      { status: 415, headers },
+    );
+  }
+
+  return null;
+}
+
+/** Alias for {@link checkLoginCsrfAndMediaType}. */
+export const guardLoginRequest = checkLoginCsrfAndMediaType;

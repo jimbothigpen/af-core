@@ -268,6 +268,67 @@ export function resetLocalLoginThrottle(key?: string): void {
   for (const limiter of defaultLimiters.values()) limiter.reset(key);
 }
 
+/**
+ * Resolves `LOCAL_LOGIN_UNKNOWN_IP_RPM` from `env`, falling back to `fallback`
+ * (defaults to {@link DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM}).
+ */
+export function resolveUnknownIpRpm(
+  env: NodeJS.ProcessEnv = process.env,
+  fallback: number = DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
+): number {
+  const raw = env.LOCAL_LOGIN_UNKNOWN_IP_RPM;
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+export interface LocalLoginThrottlerOptions extends Omit<LocalLoginThrottleOptions, 'username'> {
+  /** Fallback for `LOCAL_LOGIN_UNKNOWN_IP_RPM` when neither `unknownIpRpm` nor the env var is set. */
+  defaultUnknownIpRpm?: number;
+}
+
+export interface LocalLoginThrottler {
+  check(
+    request: Request,
+    username: string | null | undefined,
+    overrides?: LocalLoginThrottleOptions,
+  ): LocalLoginThrottle;
+  guard(
+    request: Request,
+    username: string | null | undefined,
+    overrides?: LocalLoginThrottleOptions,
+  ): Response | null;
+}
+
+/**
+ * Creates a reusable per-account + per-IP/unknown-IP login throttler bound to
+ * default options (e.g. a service-specific `defaultUnknownIpRpm`).
+ */
+export function createLocalLoginThrottler(defaults: LocalLoginThrottlerOptions = {}): LocalLoginThrottler {
+  const { defaultUnknownIpRpm, ...baseOptions } = defaults;
+  return {
+    check(request, username, overrides = {}) {
+      const env = overrides.env ?? baseOptions.env ?? process.env;
+      const unknownIpRpm =
+        overrides.unknownIpRpm ??
+        baseOptions.unknownIpRpm ??
+        resolveUnknownIpRpm(env, defaultUnknownIpRpm);
+      return throttleLocalLogin(request, {
+        ...baseOptions,
+        ...overrides,
+        env,
+        username,
+        unknownIpRpm,
+      });
+    },
+    guard(request, username, overrides = {}) {
+      return localLoginThrottleResponse(this.check(request, username, overrides));
+    },
+  };
+}
+
 /** Stable, non-reversible bucket id for logging an address without leaking it raw. */
 export function clientIpHash(ip: string | null): string | null {
   if (!ip) return null;

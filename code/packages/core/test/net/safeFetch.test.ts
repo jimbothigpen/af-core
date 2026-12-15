@@ -420,18 +420,34 @@ describe('isBlockedAddress (X10 range checks)', () => {
     expect(isBlockedAddress('93.184.216.34')).toBe(false);
   });
 
-  it('blocks IPv6 loopback, ULA, link-local, multicast and documentation', () => {
-    for (const address of ['::', '::1', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'ff02::1', '2001:db8::1']) {
+  it('blocks IPv6 loopback, ULA, link-local, site-local, multicast and documentation', () => {
+    for (const address of [
+      '::',
+      '::1',
+      'fc00::1',
+      'fd12:3456::1',
+      'fe80::1',
+      'fec0::1',
+      'feff:ffff::1',
+      'ff02::1',
+      '2001:db8::1',
+    ]) {
       expect(isBlockedAddress(address), address).toBe(true);
     }
     expect(isBlockedAddress('2606:4700:4700::1111')).toBe(false);
   });
 
-  it('blocks IPv4-mapped loopback/private addresses', () => {
+  it('blocks IPv4-mapped and IPv4-translated loopback/private addresses', () => {
     expect(isBlockedAddress('::ffff:127.0.0.1')).toBe(true);
     expect(isBlockedAddress('::ffff:10.0.0.1')).toBe(true); // af-verify-scrub-ignore: deliberate SSRF security fixture
     expect(isBlockedAddress('::ffff:169.254.169.254')).toBe(true);
     expect(isBlockedAddress('::ffff:1.1.1.1')).toBe(false);
+
+    expect(isBlockedAddress('::ffff:0:127.0.0.1')).toBe(true);
+    expect(isBlockedAddress('::ffff:0:10.0.0.1')).toBe(true); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    expect(isBlockedAddress('::ffff:0:169.254.169.254')).toBe(true);
+    expect(isBlockedAddress('::ffff:0:0:0')).toBe(true);
+    expect(isBlockedAddress('::ffff:0:1.1.1.1')).toBe(false);
   });
 
   it('blocks NAT64 with an embedded private address', () => {
@@ -445,6 +461,19 @@ describe('isBlockedAddress (X10 range checks)', () => {
     expect(isBlockedAddress('2002:7f00:1::1')).toBe(true);
     expect(isBlockedAddress('2002:0a00:1::1')).toBe(true);
     expect(isBlockedAddress('2002:0808:0808::1')).toBe(false);
+  });
+
+  it('blocks Teredo with embedded private server or XOR-obfuscated client address', () => {
+    // Server 127.0.0.1 (7f00:0001), client 1.1.1.1 (fefe:fefe)
+    expect(isBlockedAddress('2001:0:7f00:1::fefe:fefe')).toBe(true);
+    // Server 8.8.8.8 (0808:0808), client 127.0.0.1 (80ff:fffe)
+    expect(isBlockedAddress('2001:0:808:808::80ff:fffe')).toBe(true);
+    // Server 8.8.8.8 (0808:0808), client 10.0.0.1 (f5ff:fffe) // af-verify-scrub-ignore: deliberate SSRF security fixture
+    expect(isBlockedAddress('2001:0:808:808::f5ff:fffe')).toBe(true);
+    // Server 8.8.8.8 (0808:0808), client 192.168.1.1 (3f57:fefe) // af-verify-scrub-ignore: deliberate SSRF security fixture
+    expect(isBlockedAddress('2001:0:808:808::3f57:fefe')).toBe(true);
+    // Server 8.8.8.8 (0808:0808), client 1.1.1.1 (fefe:fefe)
+    expect(isBlockedAddress('2001:0:808:808::fefe:fefe')).toBe(false);
   });
 
   it('blocks unparseable input', () => {

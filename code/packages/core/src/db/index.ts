@@ -40,3 +40,24 @@ export {
   type TenantActor,
   type TenantScope,
 } from './tenant.js';
+
+export {
+  buildAuditLogRow,
+  createAuditWriter,
+  createDbAuditStore,
+  createInMemoryAuditStore,
+  createMutationAuditor,
+  writeAuditLog,
+  writeMutationAudit,
+  type AuditEntryInput,
+  type AuditLogRow,
+  type AuditStore,
+  type DbAuditStoreOptions,
+  type DbAuditTarget,
+  type DrizzleAuditDb,
+  type MutationAuditActor,
+  type MutationAuditInput,
+  type MutationAuditOptions,
+  type MutationAuditTarget,
+  type WriteAuditLogOptions,
+} from './audit.js';

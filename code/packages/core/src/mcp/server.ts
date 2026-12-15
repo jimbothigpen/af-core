@@ -417,7 +417,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     };
 
     const server = new McpServer({ name: options.name, version: options.version });
-    options.skills?.register(server);
+    options.skills?.register(server, { scopes: auth.scopes });
     const lowLevel = server.server;
     lowLevel.registerCapabilities({ tools: { listChanged: true } });
 

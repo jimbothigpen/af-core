@@ -148,13 +148,17 @@ export function isBlockedAddress(address: string): boolean {
   if (allZero(groups, 0, 7) && groups[7] === 1) return true; // ::1
   if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
   if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g0 & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
   if ((g0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   if (g0 === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 documentation
   if (g0 === 0x0100 && allZero(groups, 1, 4)) return true; // 100::/64 discard
 
-  // IPv4-mapped ::ffff:0:0/96 and deprecated IPv4-compatible ::/96.
+  // IPv4-mapped ::ffff:0:0/96, IPv4-translated ::ffff:0:0:0/96, and deprecated IPv4-compatible ::/96.
   if (allZero(groups, 0, 5) && (groups[5] === 0xffff || groups[5] === 0)) {
     if (groups[5] === 0 && allZero(groups, 6, 8)) return true;
+    return isBlockedV4(groupsV4(groups, 6));
+  }
+  if (allZero(groups, 0, 4) && groups[4] === 0xffff && groups[5] === 0) {
     return isBlockedV4(groupsV4(groups, 6));
   }
   // NAT64 64:ff9b::/96 and 64:ff9b:1::/48.
@@ -164,8 +168,12 @@ export function isBlockedAddress(address: string): boolean {
   }
   // 6to4 2002::/16 embeds the IPv4 address in groups 1–2.
   if (g0 === 0x2002) return isBlockedV4(groupsV4(groups, 1));
-  // Teredo 2001::/32 embeds the server IPv4 in groups 2–3.
-  if (g0 === 0x2001 && groups[1] === 0x0000) return isBlockedV4(groupsV4(groups, 2));
+  // Teredo 2001::/32 embeds the server IPv4 in groups 2–3 and XOR-obfuscated client IPv4 in groups 6–7.
+  if (g0 === 0x2001 && groups[1] === 0x0000) {
+    const server = groupsV4(groups, 2);
+    const client = groupsV4([groups[6]! ^ 0xffff, groups[7]! ^ 0xffff], 0);
+    return isBlockedV4(server) || isBlockedV4(client);
+  }
   return false;
 }
 

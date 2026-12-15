@@ -45,6 +45,7 @@ export interface OidcDiscoveryDocument {
   jwks_uri: string;
   userinfo_endpoint?: string;
   end_session_endpoint?: string;
+  revocation_endpoint?: string;
   scopes_supported?: string[];
   response_types_supported?: string[];
   code_challenge_methods_supported?: string[];
@@ -473,6 +474,80 @@ export interface OidcClient {
   exchangeAndVerify(input: ExchangeAndVerifyInput): Promise<ExchangeAndVerifyResult>;
   verifyIdToken(idToken: string, input?: { nonce?: string; jwks?: Jwks }): Promise<VerifiedIdentity>;
   buildLogoutUrl(input?: { idTokenHint?: string; postLogoutRedirectUri?: string; state?: string }): Promise<string | null>;
+  /** Revokes an access or refresh token at the provider's RFC 7009 revocation endpoint (`false` if unadvertised). */
+  revokeToken(input: { token: string; tokenTypeHint?: OidcTokenTypeHint }): Promise<boolean>;
+}
+
+export type OidcTokenTypeHint = 'access_token' | 'refresh_token';
+
+export interface BuildOidcRevocationRequestInput {
+  endpoint: string;
+  token: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenTypeHint?: OidcTokenTypeHint;
+}
+
+export interface OidcRevocationRequest {
+  url: string;
+  method: 'POST';
+  headers: Record<string, string>;
+  body: URLSearchParams;
+}
+
+export interface RevokeOidcTokenInput extends BuildOidcRevocationRequestInput {
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}
+
+/**
+ * Builds an RFC 7009 OAuth 2.0 Token Revocation POST request.
+ *
+ * Confidential clients authenticate with HTTP Basic (`client_id:client_secret`);
+ * public clients pass `client_id` in the form body.
+ */
+export function buildOidcRevocationRequest(input: BuildOidcRevocationRequestInput): OidcRevocationRequest {
+  requireHttpsOrLoopback(input.endpoint, 'revocation_endpoint');
+  const token = input.token.trim();
+  if (!token) {
+    throw new OidcError('invalid_token', 'Token to revoke must not be empty');
+  }
+  const body = new URLSearchParams({ token });
+  if (input.tokenTypeHint) {
+    body.set('token_type_hint', input.tokenTypeHint);
+  }
+  const headers: Record<string, string> = {
+    'content-type': 'application/x-www-form-urlencoded',
+    accept: 'application/json',
+  };
+  if (input.clientSecret) {
+    headers.authorization = `Basic ${Buffer.from(`${input.clientId}:${input.clientSecret}`).toString('base64')}`;
+  } else {
+    body.set('client_id', input.clientId);
+  }
+  return {
+    url: input.endpoint,
+    method: 'POST',
+    headers,
+    body,
+  };
+}
+
+/** Sends an RFC 7009 token revocation request to an OIDC provider. */
+export async function revokeOidcToken(input: RevokeOidcTokenInput): Promise<boolean> {
+  const req = buildOidcRevocationRequest(input);
+  const fetchImpl = input.fetch ?? fetch;
+  const timeoutMs = input.timeoutMs ?? DEFAULT_OIDC_REQUEST_TIMEOUT_MS;
+  const response = await fetchImpl(req.url, {
+    method: req.method,
+    headers: req.headers,
+    body: req.body,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) {
+    throw new OidcError('revocation_failed', `Token revocation endpoint returned ${response.status}`);
+  }
+  return true;
 }
 
 function requireHttpsOrLoopback(url: string, label: string): void {
@@ -499,6 +574,7 @@ function validateDiscoveryEndpoints(document: OidcDiscoveryDocument): void {
   requireHttpsOrLoopback(document.jwks_uri, 'jwks_uri');
   requireHttpsOrLoopback(document.token_endpoint, 'token_endpoint');
   if (document.userinfo_endpoint) requireHttpsOrLoopback(document.userinfo_endpoint, 'userinfo_endpoint');
+  if (document.revocation_endpoint) requireHttpsOrLoopback(document.revocation_endpoint, 'revocation_endpoint');
 }
 
 /** Creates an OIDC client from an explicit config or the environment. */
@@ -731,6 +807,20 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
       if (input.postLogoutRedirectUri) url.searchParams.set('post_logout_redirect_uri', input.postLogoutRedirectUri);
       if (input.state) url.searchParams.set('state', input.state);
       return url.toString();
+    },
+
+    async revokeToken(input) {
+      const discovery = await client.discover();
+      if (!discovery.revocation_endpoint) return false;
+      return revokeOidcToken({
+        endpoint: discovery.revocation_endpoint,
+        token: input.token,
+        clientId: config.clientId,
+        clientSecret: config.clientSecret,
+        tokenTypeHint: input.tokenTypeHint,
+        fetch: fetchImpl,
+        timeoutMs: requestTimeoutMs,
+      });
     },
   };
 

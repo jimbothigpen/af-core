@@ -97,3 +97,32 @@ export type {
 
 export { scrubPii } from './piiGuard.js';
 export type { PiiScrubResult } from './piiGuard.js';
+
+export {
+  SystemOneClient,
+  SystemOneError,
+  decideSystemOne,
+} from './systemOne.js';
+export type {
+  SystemOneCallOptions,
+  SystemOneClientOptions,
+  SystemOneDecision,
+  SystemOneErrorCode,
+  SystemOneRequest,
+} from './systemOne.js';
+
+export {
+  MAX_RERANK_DOC_CHARS,
+  MAX_RERANK_DOCS,
+  RERANK_SKIP_THRESHOLD,
+  RERANK_TIMEOUT_MS,
+  RerankerClient,
+  rerankDocuments,
+} from './reranker.js';
+export type {
+  RerankCallOptions,
+  RerankItem,
+  RerankRequest,
+  RerankResult,
+  RerankerClientOptions,
+} from './reranker.js';

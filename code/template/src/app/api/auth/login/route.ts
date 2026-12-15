@@ -1,4 +1,4 @@
-import { CsrfError, assertCsrf } from '@agent-fabric/core/auth';
+import { checkLoginCsrfAndMediaType, resolveUnknownIpRpm } from '@agent-fabric/core/auth';
 import { BodyTooLargeError, InvalidJsonError, readJsonWithLimit } from '@agent-fabric/core/ops';
 import {
   authenticateLocalUser,
@@ -17,101 +17,6 @@ export const dynamic = 'force-dynamic';
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
 const DEFAULT_TEMPLATE_UNKNOWN_IP_RPM = 20;
 
-function resolveUnknownIpRpm(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.LOCAL_LOGIN_UNKNOWN_IP_RPM;
-  if (raw !== undefined && raw.trim() !== '') {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return DEFAULT_TEMPLATE_UNKNOWN_IP_RPM;
-}
-
-function normalizeOrigin(value: string | null | undefined): string | null {
-  if (!value) return null;
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}
-
-function buildLoginAllowedOrigins(request: Request, publicUrl: string): string[] {
-  const origins = new Set<string>();
-  const publicOrigin = normalizeOrigin(publicUrl);
-  if (publicOrigin) origins.add(publicOrigin);
-
-  let requestProtocol = 'http';
-  try {
-    const parsedUrl = new URL(request.url);
-    origins.add(parsedUrl.origin);
-    requestProtocol = parsedUrl.protocol.replace(/:$/, '') || 'http';
-  } catch {
-    /* ignore malformed request URL */
-  }
-
-  const forwardedProto = request.headers
-    .get('x-forwarded-proto')
-    ?.split(',')[0]
-    ?.trim()
-    .toLowerCase();
-  const proto = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : requestProtocol;
-
-  for (const rawHost of [request.headers.get('host'), request.headers.get('x-forwarded-host')]) {
-    const host = rawHost?.split(',')[0]?.trim();
-    if (!host) continue;
-    const candidate = normalizeOrigin(`${proto}://${host}`);
-    if (candidate) origins.add(candidate);
-  }
-
-  return [...origins];
-}
-
-function checkLoginCsrfAndMediaType(request: Request): Response | null {
-  const publicUrl = process.env.PUBLIC_URL ?? config.publicUrl;
-  const allowedOrigins = buildLoginAllowedOrigins(request, publicUrl);
-
-  try {
-    assertCsrf(request, {
-      publicUrl,
-      allowedOrigins,
-      prefersBearer: false,
-    });
-  } catch (error) {
-    if (error instanceof CsrfError) {
-      return Response.json(
-        { error: 'csrf_origin_mismatch', message: error.message },
-        { status: 403, headers: NO_STORE_HEADERS },
-      );
-    }
-    throw error;
-  }
-
-  // `assertCsrf` inspects Origin and Sec-Fetch-Site; also guard Referer when Origin is omitted.
-  if (request.headers.get('origin') === null) {
-    const referer = request.headers.get('referer');
-    if (referer !== null) {
-      const refererOrigin = normalizeOrigin(referer);
-      if (!refererOrigin || !allowedOrigins.includes(refererOrigin)) {
-        return Response.json(
-          { error: 'csrf_origin_mismatch', message: 'Cross-site Referer rejected' },
-          { status: 403, headers: NO_STORE_HEADERS },
-        );
-      }
-    }
-  }
-
-  const contentType = request.headers.get('content-type') ?? '';
-  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-  if (mediaType !== 'application/json') {
-    return Response.json(
-      { error: 'unsupported_media_type', message: 'Content-Type must be application/json' },
-      { status: 415, headers: NO_STORE_HEADERS },
-    );
-  }
-
-  return null;
-}
-
 export async function POST(request: Request): Promise<Response> {
   if (!isLocalLoginEnabled()) {
     return Response.json(
@@ -120,7 +25,9 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const guardFailure = checkLoginCsrfAndMediaType(request);
+  const guardFailure = checkLoginCsrfAndMediaType(request, {
+    publicUrl: process.env.PUBLIC_URL ?? config.publicUrl,
+  });
   if (guardFailure) return guardFailure;
 
   let body: { username?: unknown; password?: unknown; tenantId?: unknown };
@@ -149,7 +56,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const throttle = throttleLocalLogin(request, {
     username,
-    unknownIpRpm: resolveUnknownIpRpm(),
+    unknownIpRpm: resolveUnknownIpRpm(process.env, DEFAULT_TEMPLATE_UNKNOWN_IP_RPM),
   });
   const throttled = localLoginThrottleResponse(throttle);
   if (throttled) return throttled;

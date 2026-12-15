@@ -174,10 +174,11 @@ describe('requireEncryptionKey (X11)', () => {
     expect(() => requireEncryptionKey({ APP_ENCRYPTION_KEY: '   ' })).toThrow(/required/);
   });
 
-  it('refuses the public development seed', () => {
+  it('refuses the public development seed and placeholder values', () => {
     expect(() =>
       requireEncryptionKey({ APP_ENCRYPTION_KEY: 'af-core-development-key-do-not-use-in-production' }),
     ).toThrow(/development key/);
+    expect(() => requireEncryptionKey({ APP_ENCRYPTION_KEY: 'your-secret-here' })).toThrow(EncryptionKeyError);
   });
 
   it('refuses a short key', () => {

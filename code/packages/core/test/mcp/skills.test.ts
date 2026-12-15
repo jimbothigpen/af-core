@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -6,11 +7,13 @@ import { z } from 'zod';
 import { createMcpHandler } from '../../src/mcp/server.js';
 import {
   SKILL_INDEX_URI,
+  SKILLS_EXTENSION_ID,
   createSkillProvider,
   isSupportPath,
   mimeTypeForPath,
   parseSkillMetadata,
   resolveSkillSegments,
+  type SkillCatalogEntry,
   type SkillDefinition,
 } from '../../src/mcp/skills.js';
 
@@ -43,6 +46,7 @@ interface JsonRpcResponse {
 async function rpc(
   handler: (request: Request) => Promise<Response>,
   body: Record<string, unknown>,
+  token = 'token',
 ): Promise<JsonRpcResponse> {
   const response = await handler(
     new Request(ENDPOINT, {
@@ -50,12 +54,16 @@ async function rpc(
       headers: {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
-        authorization: 'Bearer token',
+        authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(body),
     }),
   );
   return (await response.json()) as JsonRpcResponse;
+}
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 function handlerWithSkills(provider: Awaited<ReturnType<typeof createSkillProvider>>) {
@@ -279,5 +287,226 @@ describe('SEP-2640 skill provider (filesystem)', () => {
     const handler = handlerWithSkills(provider);
     const body = await readResource(handler, 'skill://research/references/absent.md');
     expect(body.error?.message).toMatch(/not found/);
+  });
+
+  it('serves skills/list and skills/get for filesystem skills with digests', async () => {
+    const provider = await createSkillProvider({ directory: root });
+    const handler = handlerWithSkills(provider);
+
+    const listResp = await rpc(handler, { jsonrpc: '2.0', id: 10, method: 'skills/list', params: {} });
+    const skills = (listResp.result as { skills: SkillCatalogEntry[] }).skills;
+    expect(skills).toHaveLength(1);
+    expect(skills[0]!.name).toBe('research');
+    expect(skills[0]!.frontmatter).toContain('name: research');
+    const runFile = skills[0]!.files.find((file) => file.path === 'scripts/run.sh');
+    expect(runFile).toEqual({
+      path: 'scripts/run.sh',
+      uri: 'skill://research/scripts/run.sh',
+      mimeType: 'text/x-shellscript',
+      size: Buffer.byteLength('#!/bin/sh\necho disk', 'utf8'),
+      sha256: sha256('#!/bin/sh\necho disk'),
+    });
+
+    const getResp = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'skills/get',
+      params: { uri: 'skill://research/SKILL.md' },
+    });
+    expect((getResp.result as { skill: SkillCatalogEntry }).skill).toEqual(skills[0]);
+  });
+});
+
+describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope filtering', () => {
+  it('advertises io.modelcontextprotocol/skills in initialize capabilities only when skills are configured', async () => {
+    const provider = await createSkillProvider({ skills: inMemorySkills });
+    const withSkills = handlerWithSkills(provider);
+    const initWithSkills = await rpc(withSkills, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    });
+    const capsWith = (initWithSkills.result as { capabilities: { extensions?: Record<string, unknown> } }).capabilities;
+    expect(capsWith.extensions?.[SKILLS_EXTENSION_ID]).toEqual({});
+
+    const withoutSkills = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: () => ({ subject: 'user-1', scopes: [], authMethod: 'api_key' }),
+      tools: [],
+    });
+    const initWithoutSkills = await rpc(withoutSkills, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    });
+    const capsWithout = (initWithoutSkills.result as { capabilities: { extensions?: Record<string, unknown> } })
+      .capabilities;
+    expect(capsWithout.extensions?.[SKILLS_EXTENSION_ID]).toBeUndefined();
+  });
+
+  it('serves skills/list and skills/get with file manifests and sha256 digests', async () => {
+    const provider = await createSkillProvider({ skills: inMemorySkills });
+    const handler = handlerWithSkills(provider);
+
+    const listResp = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'skills/list' });
+    const skills = (listResp.result as { skills: SkillCatalogEntry[] }).skills;
+    expect(skills.map((skill) => skill.name)).toEqual(['research', 'writing']);
+
+    const research = skills[0]!;
+    expect(research.uri).toBe('skill://research/SKILL.md');
+    expect(research.files).toEqual([
+      {
+        path: 'SKILL.md',
+        uri: 'skill://research/SKILL.md',
+        mimeType: 'text/markdown',
+        size: Buffer.byteLength(inMemorySkills[0]!.body, 'utf8'),
+        sha256: sha256(inMemorySkills[0]!.body),
+      },
+      {
+        path: 'scripts/collect.sh',
+        uri: 'skill://research/scripts/collect.sh',
+        mimeType: 'text/x-shellscript',
+        size: Buffer.byteLength('#!/bin/sh\necho collect', 'utf8'),
+        sha256: sha256('#!/bin/sh\necho collect'),
+      },
+      {
+        path: 'references/sources.md',
+        uri: 'skill://research/references/sources.md',
+        mimeType: 'text/markdown',
+        size: Buffer.byteLength('# Sources\n- example', 'utf8'),
+        sha256: sha256('# Sources\n- example'),
+      },
+    ]);
+
+    const getByUri = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'skills/get',
+      params: { uri: 'skill://writing/SKILL.md' },
+    });
+    expect((getByUri.result as { skill: SkillCatalogEntry }).skill).toEqual(skills[1]);
+
+    const getByName = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'skills/get',
+      params: { name: 'writing' },
+    });
+    expect((getByName.result as { skill: SkillCatalogEntry }).skill).toEqual(skills[1]);
+
+    const missing = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'skills/get',
+      params: { uri: 'skill://unknown/SKILL.md' },
+    });
+    expect(missing.error?.message).toMatch(/Unknown skill/);
+  });
+
+  it('filters skills/list, skills/get, skill://index.json, and skill://<name>/... by caller scopes', async () => {
+    const provider = await createSkillProvider({
+      skills: [
+        {
+          name: 'public-skill',
+          description: 'Public skill',
+          body: '# Public',
+        },
+        {
+          name: 'reader-skill',
+          description: 'Requires read scope',
+          body: '# Reader',
+          scopes: ['skills:read'],
+        },
+        {
+          name: 'admin-skill',
+          description: 'Requires admin scope',
+          body: '# Admin',
+          requiredScopes: ['skills:admin'],
+          files: [{ path: 'scripts/nuke.sh', content: '#!/bin/sh\necho admin' }],
+        },
+      ],
+    });
+
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: (request) => {
+        const auth = request.headers.get('authorization');
+        if (auth === 'Bearer reader-token') return { subject: 'reader', scopes: ['skills:read'], authMethod: 'api_key' };
+        if (auth === 'Bearer admin-token') {
+          return { subject: 'admin', scopes: ['skills:read', 'skills:admin'], authMethod: 'api_key' };
+        }
+        return { subject: 'anon', scopes: [], authMethod: 'api_key' };
+      },
+      tools: [],
+      skills: provider,
+    });
+
+    // 1. Reader token: sees public-skill and reader-skill, but NOT admin-skill.
+    const readerList = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'skills/list', params: {} }, 'reader-token');
+    expect((readerList.result as { skills: SkillCatalogEntry[] }).skills.map((s) => s.name)).toEqual([
+      'public-skill',
+      'reader-skill',
+    ]);
+
+    const readerIndex = firstContent(
+      await rpc(handler, { jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: SKILL_INDEX_URI } }, 'reader-token'),
+    );
+    expect(JSON.parse(readerIndex.text).map((s: { name: string }) => s.name)).toEqual(['public-skill', 'reader-skill']);
+
+    const readerResources = await rpc(handler, { jsonrpc: '2.0', id: 3, method: 'resources/list', params: {} }, 'reader-token');
+    const readerUris = (readerResources.result as { resources: { uri: string }[] }).resources.map((r) => r.uri);
+    expect(readerUris).toContain('skill://public-skill/SKILL.md');
+    expect(readerUris).toContain('skill://reader-skill/SKILL.md');
+    expect(readerUris).not.toContain('skill://admin-skill/SKILL.md');
+    expect(readerUris).not.toContain('skill://admin-skill/scripts/nuke.sh');
+
+    const deniedGet = await rpc(
+      handler,
+      { jsonrpc: '2.0', id: 4, method: 'skills/get', params: { uri: 'skill://admin-skill/SKILL.md' } },
+      'reader-token',
+    );
+    expect(deniedGet.error?.message).toMatch(/Missing required scope\(s\).*skills:admin/);
+
+    const deniedRead = await rpc(
+      handler,
+      { jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'skill://admin-skill/SKILL.md' } },
+      'reader-token',
+    );
+    expect(deniedRead.error?.message).toMatch(/Missing required scope\(s\).*skills:admin/);
+
+    const deniedSupportRead = await rpc(
+      handler,
+      { jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri: 'skill://admin-skill/scripts/nuke.sh' } },
+      'reader-token',
+    );
+    expect(deniedSupportRead.error?.message).toMatch(/Missing required scope\(s\).*skills:admin/);
+
+    // 2. Admin token: sees all three skills and can read admin-skill.
+    const adminList = await rpc(handler, { jsonrpc: '2.0', id: 7, method: 'skills/list', params: {} }, 'admin-token');
+    expect((adminList.result as { skills: SkillCatalogEntry[] }).skills.map((s) => s.name)).toEqual([
+      'public-skill',
+      'reader-skill',
+      'admin-skill',
+    ]);
+
+    const allowedGet = await rpc(
+      handler,
+      { jsonrpc: '2.0', id: 8, method: 'skills/get', params: { uri: 'skill://admin-skill/SKILL.md' } },
+      'admin-token',
+    );
+    expect((allowedGet.result as { skill: SkillCatalogEntry }).skill.name).toBe('admin-skill');
+
+    const allowedRead = firstContent(
+      await rpc(
+        handler,
+        { jsonrpc: '2.0', id: 9, method: 'resources/read', params: { uri: 'skill://admin-skill/SKILL.md' } },
+        'admin-token',
+      ),
+    );
+    expect(allowedRead.text).toBe('# Admin');
   });
 });
