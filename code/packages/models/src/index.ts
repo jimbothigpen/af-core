@@ -101,13 +101,17 @@ export type { PiiScrubResult } from './piiGuard.js';
 export {
   SystemOneClient,
   SystemOneError,
+  askSystemOne,
   decideSystemOne,
 } from './systemOne.js';
 export type {
+  SystemOneAnswersResponse,
   SystemOneCallOptions,
   SystemOneClientOptions,
   SystemOneDecision,
   SystemOneErrorCode,
+  SystemOneNoulAnswer,
+  SystemOneQuestion,
   SystemOneRequest,
 } from './systemOne.js';
 

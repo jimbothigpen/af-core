@@ -2,8 +2,29 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SystemOneClient,
   SystemOneError,
+  askSystemOne,
   decideSystemOne,
 } from '../src/index.js';
+
+const SYSTEMONE_QUESTIONS = {
+  skipSearch: {
+    type: 'noul',
+    instructions: 'Can this query be answered from general knowledge?',
+  },
+  needsThinking: {
+    type: 'noul',
+    instructions: 'Does this require multi-step reasoning?',
+  },
+};
+
+const SYSTEMONE_ANSWERS_RESPONSE = {
+  model: 'd3-mini',
+  answers: {
+    skipSearch: { type: 'noul', noul: 0.82 },
+    needsThinking: { type: 'noul', noul: 0.31 },
+  },
+  usage: { input_tokens: 12, output_tokens: 4 },
+};
 
 describe('SystemOneClient', () => {
   it('posts JSON to <baseUrl>/v1/systemone with auth and custom headers', async () => {
@@ -275,5 +296,232 @@ describe('SystemOneClient', () => {
       code: 'NETWORK_ERROR',
       message: 'SystemOne network error: fetch failed: ECONNREFUSED',
     });
+  });
+});
+
+describe('SystemOneClient /v1/systemone { answers } contract', () => {
+  it('normalizes baseUrl variants to <origin>/v1/systemone', async () => {
+    const seen: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      seen.push(String(url));
+      return new Response(JSON.stringify(SYSTEMONE_ANSWERS_RESPONSE), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    for (const baseUrl of [
+      'https://systemone.example.com',
+      'https://systemone.example.com/',
+      'https://systemone.example.com///',
+      'https://systemone.example.com/v1',
+      'https://systemone.example.com/v1/',
+      '  https://systemone.example.com/v1//  ',
+    ]) {
+      const client = new SystemOneClient({
+        baseUrl,
+        fetch: fetchMock as unknown as typeof fetch,
+      });
+      await client.ask({ state: 'User query: hi', questions: SYSTEMONE_QUESTIONS });
+    }
+
+    expect(seen).toEqual(
+      Array.from(
+        { length: 6 },
+        () => 'https://systemone.example.com/v1/systemone',
+      ),
+    );
+  });
+
+  it('posts state and questions and returns the raw { answers } payload', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe('https://systemone.example.com/v1/systemone');
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: 'd3-mini',
+        state: 'User query: hi',
+        questions: SYSTEMONE_QUESTIONS,
+      });
+      return new Response(JSON.stringify(SYSTEMONE_ANSWERS_RESPONSE), {
+        status: 200,
+      });
+    });
+
+    const client = new SystemOneClient({
+      baseUrl: 'https://systemone.example.com/v1',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const response = await client.ask({
+      model: 'd3-mini',
+      state: 'User query: hi',
+      questions: SYSTEMONE_QUESTIONS,
+    });
+
+    expect(response).toEqual(SYSTEMONE_ANSWERS_RESPONSE);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports askSystemOne convenience function', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify(SYSTEMONE_ANSWERS_RESPONSE), { status: 200 }),
+    );
+
+    const response = await askSystemOne(
+      { state: 'User query: hi', questions: SYSTEMONE_QUESTIONS },
+      {
+        baseUrl: 'http://localhost:8080/v1',
+        fetch: fetchMock as unknown as typeof fetch,
+      },
+    );
+
+    expect(response.answers.skipSearch).toEqual({ type: 'noul', noul: 0.82 });
+  });
+
+  it('maps { answers } to a decision in decide() for backwards compatibility', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify(SYSTEMONE_ANSWERS_RESPONSE), { status: 200 }),
+    );
+
+    const client = new SystemOneClient({
+      baseUrl: 'https://systemone.example.com',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const decision = await client.decide<{
+      answers: typeof SYSTEMONE_ANSWERS_RESPONSE.answers;
+    }>({ state: 'User query: hi', questions: SYSTEMONE_QUESTIONS });
+
+    expect(decision.decision).toBe('skipSearch');
+    expect(decision.confidence).toBe(0.82);
+    expect(decision.model).toBe('d3-mini');
+    expect(decision.data).toEqual({ answers: SYSTEMONE_ANSWERS_RESPONSE.answers });
+    expect(decision.usage).toEqual({ input_tokens: 12, output_tokens: 4 });
+  });
+
+  it('falls back to probability and score when noul is absent', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          answers: {
+            a: { probability: 0.4 },
+            b: { score: 0.9 },
+            c: {},
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const client = new SystemOneClient({
+      baseUrl: 'https://systemone.example.com',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const decision = await client.decide({ state: 'x', questions: SYSTEMONE_QUESTIONS });
+    expect(decision.decision).toBe('b');
+    expect(decision.confidence).toBe(0.9);
+  });
+
+  it('validates { answers } response shape', async () => {
+    const makeClient = (body: unknown) =>
+      new SystemOneClient({
+        baseUrl: 'https://systemone.example.com',
+        fetch: vi.fn(
+          async () => new Response(JSON.stringify(body), { status: 200 }),
+        ) as unknown as typeof fetch,
+      });
+
+    await expect(
+      makeClient({ model: 'd3-mini' }).ask({ state: 'x', questions: SYSTEMONE_QUESTIONS }),
+    ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+
+    await expect(
+      makeClient({ answers: 'nope' }).ask({ state: 'x', questions: SYSTEMONE_QUESTIONS }),
+    ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+
+    await expect(
+      makeClient({ answers: { skipSearch: 0.9 } }).ask({
+        state: 'x',
+        questions: SYSTEMONE_QUESTIONS,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+
+    await expect(
+      makeClient({ answers: {}, model: 7 }).ask({
+        state: 'x',
+        questions: SYSTEMONE_QUESTIONS,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+
+    await expect(
+      makeClient({ answers: {}, usage: 'tokens' }).ask({
+        state: 'x',
+        questions: SYSTEMONE_QUESTIONS,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+
+    await expect(
+      makeClient({ answers: {} }).decide({ state: 'x', questions: SYSTEMONE_QUESTIONS }),
+    ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  });
+
+  it('validates state and questions request fields', async () => {
+    const fetchMock = vi.fn();
+    const client = new SystemOneClient({
+      baseUrl: 'https://systemone.example.com',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(
+      client.ask({ state: 42 as unknown as string, questions: SYSTEMONE_QUESTIONS }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    await expect(
+      client.ask({ state: 'x', questions: ['skipSearch'] as unknown as Record<string, never> }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    await expect(
+      client.ask({
+        state: 'x',
+        questions: { skipSearch: { type: 'noul' } } as unknown as typeof SYSTEMONE_QUESTIONS,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    await expect(
+      client.ask({
+        state: 'x',
+        questions: { skipSearch: { type: 'noul', instructions: '   ' } },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    await expect(
+      client.ask({
+        state: 'x',
+        questions: { skipSearch: { type: 1 as unknown as string, instructions: 'q' } },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('surfaces HTTP errors from /v1/systemone without retrying', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response('unsupported', { status: 404, statusText: 'Not Found' }),
+    );
+
+    const client = new SystemOneClient({
+      baseUrl: 'https://systemone.example.com/v1',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(
+      client.ask({ state: 'x', questions: SYSTEMONE_QUESTIONS }),
+    ).rejects.toMatchObject({
+      code: 'HTTP_ERROR',
+      status: 404,
+      responseBody: 'unsupported',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

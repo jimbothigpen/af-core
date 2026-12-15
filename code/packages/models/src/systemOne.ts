@@ -41,11 +41,55 @@ export class SystemOneError extends Error {
   }
 }
 
+/** Single `noul` answer as returned by `POST /v1/systemone`. */
+export interface SystemOneNoulAnswer {
+  /** Answer kind (e.g. `noul`). */
+  type?: string;
+  /** Noul score. */
+  noul?: number;
+  /** Probability score. */
+  probability?: number;
+  /** Generic score. */
+  score?: number;
+  /** Additional service-specific fields. */
+  [key: string]: unknown;
+}
+
+/** Question definition sent in the `questions` map of a SystemOne request. */
+export interface SystemOneQuestion {
+  /** Question kind (e.g. `noul`). */
+  type?: string;
+  /** Natural-language instructions evaluated by the model. */
+  instructions: string;
+  /** Additional service-specific fields. */
+  [key: string]: unknown;
+}
+
+/** `{ answers }` response returned by `POST /v1/systemone`. */
+export interface SystemOneAnswersResponse {
+  /** Model identifier that produced the answers. */
+  model?: string;
+  /** Answers keyed by the question keys sent in the request. */
+  answers: Record<string, SystemOneNoulAnswer>;
+  /** Optional token usage metadata. */
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    [key: string]: unknown;
+  };
+  /** Additional service-specific response fields. */
+  [key: string]: unknown;
+}
+
 export interface SystemOneRequest {
   /** Optional model or policy identifier to evaluate. */
   model?: string;
   /** Primary input text or prompt for the decision. */
   input?: string;
+  /** State text evaluated by the `questions` map (SystemOne `state` field). */
+  state?: string;
+  /** Question map evaluated by SystemOne (`{ key: { type, instructions } }`). */
+  questions?: Record<string, SystemOneQuestion>;
   /** Optional structured context passed to SystemOne. */
   context?: Record<string, unknown>;
   /** Optional candidate actions, routes, or labels to evaluate. */
@@ -124,7 +168,8 @@ function normalizeEndpointUrl(baseUrl: string): string {
     );
   }
 
-  return `${trimmed}/v1/systemone`;
+  const origin = trimmed.replace(/\/v1$/i, '').replace(/\/+$/, '');
+  return `${origin}/v1/systemone`;
 }
 
 function validateTimeoutMs(timeoutMs: number | undefined): number {
@@ -138,6 +183,10 @@ function validateTimeoutMs(timeoutMs: number | undefined): number {
     );
   }
   return timeoutMs;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function validateRequest(request: SystemOneRequest): void {
@@ -171,6 +220,45 @@ function validateRequest(request: SystemOneRequest): void {
       'Invalid SystemOne request: "input" must be a string when provided.',
       { code: 'INVALID_REQUEST' },
     );
+  }
+
+  if (request.state !== undefined && typeof request.state !== 'string') {
+    throw new SystemOneError(
+      'Invalid SystemOne request: "state" must be a string when provided.',
+      { code: 'INVALID_REQUEST' },
+    );
+  }
+
+  if (request.questions !== undefined) {
+    if (!isRecord(request.questions)) {
+      throw new SystemOneError(
+        'Invalid SystemOne request: "questions" must be an object of question definitions when provided.',
+        { code: 'INVALID_REQUEST' },
+      );
+    }
+    for (const [key, question] of Object.entries(request.questions)) {
+      if (key.trim() === '' || !isRecord(question)) {
+        throw new SystemOneError(
+          'Invalid SystemOne request: each "questions" entry must be a named object.',
+          { code: 'INVALID_REQUEST' },
+        );
+      }
+      if (
+        typeof question.instructions !== 'string' ||
+        question.instructions.trim() === ''
+      ) {
+        throw new SystemOneError(
+          `Invalid SystemOne request: questions.${key}.instructions must be a non-empty string.`,
+          { code: 'INVALID_REQUEST' },
+        );
+      }
+      if (question.type !== undefined && typeof question.type !== 'string') {
+        throw new SystemOneError(
+          `Invalid SystemOne request: questions.${key}.type must be a string when provided.`,
+          { code: 'INVALID_REQUEST' },
+        );
+      }
+    }
   }
 
   if (
@@ -222,6 +310,83 @@ function validateDecision<TData>(payload: unknown): SystemOneDecision<TData> {
   }
 
   return record as SystemOneDecision<TData>;
+}
+
+function readAnswerScore(answer: SystemOneNoulAnswer): number {
+  const value = answer.noul ?? answer.probability ?? answer.score ?? 0;
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function validateAnswersResponse(payload: unknown): SystemOneAnswersResponse {
+  if (!isRecord(payload)) {
+    throw new SystemOneError(
+      'Invalid SystemOne response: expected a JSON object.',
+      { code: 'INVALID_RESPONSE' },
+    );
+  }
+
+  if (!isRecord(payload.answers)) {
+    throw new SystemOneError(
+      'Invalid SystemOne response: missing object "answers".',
+      { code: 'INVALID_RESPONSE' },
+    );
+  }
+
+  for (const [key, answer] of Object.entries(payload.answers)) {
+    if (!isRecord(answer)) {
+      throw new SystemOneError(
+        `Invalid SystemOne response: answers.${key} must be an object.`,
+        { code: 'INVALID_RESPONSE' },
+      );
+    }
+  }
+
+  if (payload.model !== undefined && typeof payload.model !== 'string') {
+    throw new SystemOneError(
+      'Invalid SystemOne response: "model" must be a string when provided.',
+      { code: 'INVALID_RESPONSE' },
+    );
+  }
+
+  if (payload.usage !== undefined && !isRecord(payload.usage)) {
+    throw new SystemOneError(
+      'Invalid SystemOne response: "usage" must be an object when provided.',
+      { code: 'INVALID_RESPONSE' },
+    );
+  }
+
+  return payload as SystemOneAnswersResponse;
+}
+
+function answersToDecision<TData>(
+  response: SystemOneAnswersResponse,
+): SystemOneDecision<TData> {
+  let bestKey: string | undefined;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const [key, answer] of Object.entries(response.answers)) {
+    const score = readAnswerScore(answer);
+    if (score > bestScore) {
+      bestKey = key;
+      bestScore = score;
+    }
+  }
+
+  if (bestKey === undefined) {
+    throw new SystemOneError(
+      'Invalid SystemOne response: "answers" must contain at least one answer.',
+      { code: 'INVALID_RESPONSE' },
+    );
+  }
+
+  return {
+    decision: bestKey,
+    confidence: bestScore,
+    ...(response.model !== undefined ? { model: response.model } : {}),
+    data: { answers: response.answers } as TData,
+    ...(response.usage !== undefined
+      ? { usage: response.usage as Record<string, unknown> }
+      : {}),
+  };
 }
 
 function hasHeaderIgnoreCase(
@@ -310,6 +475,33 @@ export class SystemOneClient {
     request: SystemOneRequest,
     callOptions?: SystemOneCallOptions,
   ): Promise<SystemOneDecision<TData>> {
+    const payload = await this.post(request, callOptions);
+    if (
+      isRecord(payload) &&
+      payload.decision === undefined &&
+      isRecord(payload.answers)
+    ) {
+      return answersToDecision<TData>(validateAnswersResponse(payload));
+    }
+    return validateDecision<TData>(payload);
+  }
+
+  /**
+   * Sends a `{ state, questions }` request to `POST /v1/systemone` and returns
+   * the `{ answers }` response unchanged.
+   */
+  async ask(
+    request: SystemOneRequest,
+    callOptions?: SystemOneCallOptions,
+  ): Promise<SystemOneAnswersResponse> {
+    const payload = await this.post(request, callOptions);
+    return validateAnswersResponse(payload);
+  }
+
+  private async post(
+    request: SystemOneRequest,
+    callOptions?: SystemOneCallOptions,
+  ): Promise<unknown> {
     validateRequest(request);
 
     const timeoutMs = validateTimeoutMs(callOptions?.timeoutMs ?? this.timeoutMs);
@@ -398,7 +590,7 @@ export class SystemOneClient {
         );
       }
 
-      return validateDecision<TData>(payload);
+      return payload;
     } finally {
       clearTimeout(timer);
       if (externalSignal) {
@@ -417,4 +609,16 @@ export async function decideSystemOne<TData = Record<string, unknown>>(
 ): Promise<SystemOneDecision<TData>> {
   const client = new SystemOneClient(options);
   return client.decide<TData>(request);
+}
+
+/**
+ * Convenience helper to send a single `{ state, questions }` request to
+ * `POST <baseUrl>/v1/systemone` and return the `{ answers }` response.
+ */
+export async function askSystemOne(
+  request: SystemOneRequest,
+  options: SystemOneClientOptions,
+): Promise<SystemOneAnswersResponse> {
+  const client = new SystemOneClient(options);
+  return client.ask(request);
 }
