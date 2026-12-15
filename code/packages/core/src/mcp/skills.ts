@@ -367,8 +367,9 @@ function textResult(uri: string, text: string, mimeType: string): ReadResourceRe
 }
 
 function missingSkillScopes(skill: LoadedSkill, callerScopes?: readonly string[]): string[] {
-  if (skill.scopes.length === 0 || callerScopes === undefined) return [];
-  return skill.scopes.filter((scope) => !callerScopes.includes(scope));
+  if (skill.scopes.length === 0) return [];
+  const granted = callerScopes ?? [];
+  return skill.scopes.filter((scope) => !granted.includes(scope));
 }
 
 function isSkillAuthorized(skill: LoadedSkill, callerScopes?: readonly string[]): boolean {

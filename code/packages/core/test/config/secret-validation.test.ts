@@ -165,12 +165,14 @@ describe('requireValidSecretEnv', () => {
   });
 
   it('throws SecretValidationError with reason placeholder for placeholder values', () => {
-    try {
-      requireValidSecretEnv('MY_SECRET', { env: { MY_SECRET: 'Your-Secret-Here' } });
-      expect.unreachable('should have thrown');
-    } catch (error) {
-      expect(error).toBeInstanceOf(SecretValidationError);
-      expect((error as SecretValidationError).reason).toBe('placeholder');
+    for (const candidate of ['Your-Secret-Here', 'Change-Me-Please-123']) {
+      try {
+        requireValidSecretEnv('MY_SECRET', { env: { MY_SECRET: candidate } });
+        expect.unreachable('should have thrown');
+      } catch (error) {
+        expect(error).toBeInstanceOf(SecretValidationError);
+        expect((error as SecretValidationError).reason).toBe('placeholder');
+      }
     }
   });
 

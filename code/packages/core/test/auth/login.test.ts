@@ -354,7 +354,8 @@ describe('resolveUnknownIpRpm & createLocalLoginThrottler', () => {
     expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '' }, 20)).toBe(20);
     expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: 'bogus' }, 20)).toBe(20);
     expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '35' }, 20)).toBe(35);
-    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '0' }, 20)).toBe(0);
+    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '0' }, 20)).toBe(20);
+    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '-5' }, 20)).toBe(20);
     expect(resolveUnknownIpRpm({})).toBe(DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM);
   });
 
@@ -367,8 +368,9 @@ describe('resolveUnknownIpRpm & createLocalLoginThrottler', () => {
       env: {},
       now: 5_000,
     });
+    const { guard } = throttler;
 
-    expect(throttler.guard(request(), 'alice')).toBeNull();
+    expect(guard(request(), 'alice')).toBeNull();
     expect(throttler.guard(request(), 'bob')).toBeNull();
     expect(throttler.guard(request(), 'carol')).toBeNull();
 

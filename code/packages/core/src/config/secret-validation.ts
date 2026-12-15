@@ -102,7 +102,7 @@ const PLACEHOLDER_SECRETS: ReadonlySet<string> = new Set([
 const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
   /^(?:your|my|insert|enter|put)[_-].+[_-]here$/,
   /^replace[_-](?:me|this|with[_-].+)$/,
-  /^changeme(?:[_-].*)?$/,
+  /^change[_-]?me(?:[_-].*)?$/,
   /^placeholder(?:[_-].*)?$/,
   /^<[^<>]+>$/,
   /^\$\{[^{}]+\}$/,

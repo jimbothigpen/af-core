@@ -508,5 +508,10 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
       ),
     );
     expect(allowedRead.text).toBe('# Admin');
+
+    // Direct provider calls with undefined scopes must fail closed for scoped skills.
+    expect((await provider.list(undefined)).map((s) => s.name)).toEqual(['public-skill']);
+    expect(JSON.parse(provider.index(undefined)).map((s: { name: string }) => s.name)).toEqual(['public-skill']);
+    await expect(provider.get('admin-skill', undefined)).rejects.toThrow(/Missing required scope/i);
   });
 });

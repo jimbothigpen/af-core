@@ -12,7 +12,7 @@
 - **MCP (`@agent-fabric/core/mcp`)**
   - Added `SEP-2640` (`io.modelcontextprotocol/skills`) extension capability advertisement, `skills/list` and `skills/get` handlers (with file manifest `size` and `sha256` digests), and per-skill `scopes` / `requiredScopes` filtering across `skills/list`, `skills/get`, `resources/list`, `skill://index.json`, and `skill://<name>/...` reads.
 - **Config (`@agent-fabric/core/config`)**
-  - Added shared placeholder and minimum-length secret validation (`MIN_SECRET_CHARS`, `SecretValidationError`, `isPlaceholderSecret`, `validateSecret`, `requireValidSecretEnv`) and integrated it into `requireEncryptionKey()`.
+  - Added shared placeholder and minimum-length secret validation (`MIN_SECRET_CHARS`, `SecretValidationError`, `isPlaceholderSecret`, `validateSecret`, `requireValidSecretEnv`) and integrated it into `requireEncryptionKey()` (which now also rejects placeholder/dev values in addition to short/empty keys).
 - **Auth (`@agent-fabric/core/auth`)**
   - Extracted shared login CSRF + `Content-Type: application/json` (`415`) guards (`buildLoginAllowedOrigins`, `checkLoginCsrfAndMediaType`, `guardLoginRequest`), per-account login throttler helpers (`resolveUnknownIpRpm`, `createLocalLoginThrottler`), and OIDC token revocation helpers (`buildOidcRevocationRequest`, `revokeOidcToken`, `OidcClient.revokeToken`).
   - Updated `af-template` `/api/auth/login` route to use the shared `@agent-fabric/core/auth` helpers.

@@ -521,7 +521,9 @@ export function buildOidcRevocationRequest(input: BuildOidcRevocationRequestInpu
     accept: 'application/json',
   };
   if (input.clientSecret) {
-    headers.authorization = `Basic ${Buffer.from(`${input.clientId}:${input.clientSecret}`).toString('base64')}`;
+    const encodedId = encodeURIComponent(input.clientId);
+    const encodedSecret = encodeURIComponent(input.clientSecret);
+    headers.authorization = `Basic ${Buffer.from(`${encodedId}:${encodedSecret}`).toString('base64')}`;
   } else {
     body.set('client_id', input.clientId);
   }
@@ -542,6 +544,7 @@ export async function revokeOidcToken(input: RevokeOidcTokenInput): Promise<bool
     method: req.method,
     headers: req.headers,
     body: req.body,
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {

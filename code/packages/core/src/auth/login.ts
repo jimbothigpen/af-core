@@ -279,7 +279,7 @@ export function resolveUnknownIpRpm(
   const raw = env.LOCAL_LOGIN_UNKNOWN_IP_RPM;
   if (raw !== undefined && raw.trim() !== '') {
     const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed)) return parsed;
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
   return fallback;
 }
@@ -308,23 +308,24 @@ export interface LocalLoginThrottler {
  */
 export function createLocalLoginThrottler(defaults: LocalLoginThrottlerOptions = {}): LocalLoginThrottler {
   const { defaultUnknownIpRpm, ...baseOptions } = defaults;
+  const check: LocalLoginThrottler['check'] = (request, username, overrides = {}) => {
+    const env = overrides.env ?? baseOptions.env ?? process.env;
+    const unknownIpRpm =
+      overrides.unknownIpRpm ??
+      baseOptions.unknownIpRpm ??
+      resolveUnknownIpRpm(env, defaultUnknownIpRpm);
+    return throttleLocalLogin(request, {
+      ...baseOptions,
+      ...overrides,
+      env,
+      username,
+      unknownIpRpm,
+    });
+  };
   return {
-    check(request, username, overrides = {}) {
-      const env = overrides.env ?? baseOptions.env ?? process.env;
-      const unknownIpRpm =
-        overrides.unknownIpRpm ??
-        baseOptions.unknownIpRpm ??
-        resolveUnknownIpRpm(env, defaultUnknownIpRpm);
-      return throttleLocalLogin(request, {
-        ...baseOptions,
-        ...overrides,
-        env,
-        username,
-        unknownIpRpm,
-      });
-    },
+    check,
     guard(request, username, overrides = {}) {
-      return localLoginThrottleResponse(this.check(request, username, overrides));
+      return localLoginThrottleResponse(check(request, username, overrides));
     },
   };
 }
