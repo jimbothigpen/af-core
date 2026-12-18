@@ -1,0 +1,394 @@
+/**
+ * af-task f0242874: an unavailable or slow af-keys introspector must never be
+ * reported as an inactive key (401). Introspection is tri-state:
+ * active / inactive / unavailable. Unavailable stays fail-closed but maps to
+ * 503 + Retry-After (or 429 for the client throttle) at the service layer.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS,
+  afKeysIntrospectionFailure,
+  apiKeyAuthHeaders,
+  apiKeyAuthToMcp,
+  authenticateApiKey,
+  createAfKeysClient,
+  createInMemoryApiKeyStore,
+  hashApiKey,
+  keyPrefix,
+  type AfKeysClientOptions,
+  type AfKeysIntrospection,
+} from '../../src/auth/apiKeys.js';
+
+const KEY = 'af_live_abc12345';
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+}
+
+type Step = Response | Error | 'hang' | (() => Response | Promise<Response>);
+
+/** Scripted fetch: each call consumes the next step; the last step repeats. */
+function scriptedFetch(steps: Step[]) {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const impl = ((input: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(input), init });
+    const step = steps[Math.min(calls.length - 1, steps.length - 1)] as Step;
+    if (step === 'hang') {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')));
+      });
+    }
+    if (step instanceof Error) return Promise.reject(step);
+    if (typeof step === 'function') return Promise.resolve(step());
+    return Promise.resolve(step.clone());
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+function makeClient(fetchImpl: typeof fetch, extra: Partial<AfKeysClientOptions> = {}) {
+  const sleeps: number[] = [];
+  const client = createAfKeysClient({
+    url: 'https://keys.example.test',
+    introspectToken: 't',
+    fetch: fetchImpl,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    random: () => 0.5,
+    ...extra,
+  });
+  return { client, sleeps };
+}
+
+function bearer(token: string): Request {
+  return new Request('https://app.example.test/api/mcp', { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+}
+
+describe('createAfKeysClient tri-state introspection (f0242874)', () => {
+  it('reports a definitive active answer as status active', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: true, grants: ['x'] })]);
+    const { client } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result).toMatchObject({ status: 'active', active: true });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('reports a definitive inactive answer as status inactive without retrying', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: false })]);
+    const { client, sleeps } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result).toMatchObject({ status: 'inactive', active: false });
+    expect(result.unavailable).toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(sleeps).toHaveLength(0);
+  });
+
+  it('reports a kill-switch answer as inactive with killSwitch', async () => {
+    const { impl } = scriptedFetch([json({ active: true, disabled: true })]);
+    const { client } = makeClient(impl);
+    expect(await client.introspect(KEY, { now: 0 })).toMatchObject({ status: 'inactive', active: false, killSwitch: true });
+  });
+
+  it('maps a timeout to unavailable(timeout) after one retry, never inactive', async () => {
+    const { impl, calls } = scriptedFetch(['hang']);
+    const { client, sleeps } = makeClient(impl, { timeoutMs: 10 });
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result.status).toBe('unavailable');
+    expect(result.active).toBe(false);
+    expect(result.unavailable?.reason).toBe('timeout');
+    expect(result.unavailable?.retryAfter).toBeGreaterThanOrEqual(1);
+    expect(calls).toHaveLength(2);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it('maps a network error to unavailable(network) after one retry', async () => {
+    const { impl, calls } = scriptedFetch([new TypeError('fetch failed')]);
+    const { client } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result).toMatchObject({ status: 'unavailable', active: false });
+    expect(result.unavailable?.reason).toBe('network');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('maps a 5xx to unavailable(upstream_status) after one retry', async () => {
+    const { impl, calls } = scriptedFetch([json({ error: 'boom' }, 503)]);
+    const { client } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result.status).toBe('unavailable');
+    expect(result.unavailable).toMatchObject({ reason: 'upstream_status', upstreamStatus: 503 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('maps an upstream 429 to unavailable(upstream_throttled) honoring Retry-After', async () => {
+    const { impl, calls } = scriptedFetch([json({ error: 'slow down' }, 429, { 'retry-after': '7' })]);
+    const { client } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result.status).toBe('unavailable');
+    expect(result.unavailable).toMatchObject({ reason: 'upstream_throttled', upstreamStatus: 429, retryAfter: 7 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not retry a non-retryable upstream 4xx (introspector misconfiguration) and reports unavailable', async () => {
+    const { impl, calls } = scriptedFetch([json({ error: 'bad introspect token' }, 401)]);
+    const { client, sleeps } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result.status).toBe('unavailable');
+    expect(result.unavailable).toMatchObject({ reason: 'upstream_status', upstreamStatus: 401 });
+    expect(calls).toHaveLength(1);
+    expect(sleeps).toHaveLength(0);
+  });
+
+  it('maps an unparseable 200 body to unavailable(invalid_response)', async () => {
+    const { impl } = scriptedFetch([() => new Response('<html>proxy</html>', { status: 200 })]);
+    const { client } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result.status).toBe('unavailable');
+    expect(result.unavailable?.reason).toBe('invalid_response');
+  });
+
+  it('retries once with bounded jitter and returns the recovered answer', async () => {
+    const { impl, calls } = scriptedFetch([json({}, 502), json({ active: true })]);
+    const { client, sleeps } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result).toMatchObject({ status: 'active', active: true });
+    expect(calls).toHaveLength(2);
+    expect(sleeps).toHaveLength(1);
+    expect(sleeps[0]).toBeGreaterThanOrEqual(50);
+    expect(sleeps[0]).toBeLessThanOrEqual(250);
+  });
+
+  it('uses the random source for jitter within the configured range', async () => {
+    const { impl } = scriptedFetch([json({}, 500), json({ active: true })]);
+    const low = makeClient(impl, { random: () => 0 });
+    await low.client.introspect(KEY, { now: 0 });
+    const high = makeClient(scriptedFetch([json({}, 500), json({ active: true })]).impl, { random: () => 0.999999 });
+    await high.client.introspect(KEY, { now: 0 });
+    expect(low.sleeps[0]).toBe(50);
+    expect(high.sleeps[0]).toBeLessThanOrEqual(250);
+    expect(high.sleeps[0]).toBeGreaterThan(240);
+  });
+
+  it('reports the client throttle as unavailable(throttled) with Retry-After, never inactive', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: false })]);
+    const { client } = makeClient(impl, { introspectionRpm: 1 });
+    await client.introspect('af_live_unknown1', { now: 0 });
+    const result = await client.introspect('af_live_unknown1', { now: 1_000 });
+    expect(result.status).toBe('unavailable');
+    expect(result.active).toBe(false);
+    expect(result.throttled).toBe(true);
+    expect(result.unavailable?.reason).toBe('throttled');
+    expect(result.unavailable?.retryAfter).toBe(59);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('coalesces concurrent cache misses for one key into a single upstream call', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { impl, calls } = scriptedFetch([
+      async () => {
+        await gate;
+        return json({ active: true });
+      },
+    ]);
+    const { client } = makeClient(impl, { introspectionRpm: 1 });
+    const pending = Array.from({ length: 20 }, () => client.introspect(KEY, { now: 0 }));
+    release();
+    const results = await Promise.all(pending);
+    expect(calls).toHaveLength(1);
+    for (const result of results) expect(result).toMatchObject({ status: 'active', active: true });
+  });
+
+  it('does not coalesce calls for different services of the same key', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: true })]);
+    const { client } = makeClient(impl);
+    await Promise.all([client.introspect(KEY, { now: 0, service: 'a' }), client.introspect(KEY, { now: 0, service: 'b' })]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('never caches an unavailable answer', async () => {
+    const { impl, calls } = scriptedFetch([new TypeError('down'), new TypeError('down'), json({ active: true })]);
+    const { client } = makeClient(impl, { staleIfErrorMs: 0 });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('unavailable');
+    expect((await client.introspect(KEY, { now: 1 })).status).toBe('active');
+    expect(calls).toHaveLength(3);
+  });
+});
+
+describe('createAfKeysClient stale-while-error (f0242874)', () => {
+  it('defaults the stale-if-error grace to 30s so total staleness stays within the T3 60s bound', () => {
+    expect(DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS).toBe(30_000);
+  });
+
+  it('serves the last active answer while af-keys is unavailable inside the grace window', async () => {
+    const { impl } = scriptedFetch([json({ active: true, grants: ['g'], subject: 'pm-x' }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 1_000 });
+    await client.introspect(KEY, { now: 0 });
+    const stale = await client.introspect(KEY, { now: 1_500 });
+    expect(stale).toMatchObject({ status: 'active', active: true, stale: true, grants: ['g'], subject: 'pm-x' });
+  });
+
+  it('stops serving stale after ttl + grace and reports unavailable', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 1_000 });
+    await client.introspect(KEY, { now: 0 });
+    const result = await client.introspect(KEY, { now: 2_000 });
+    expect(result.status).toBe('unavailable');
+    expect(result.active).toBe(false);
+    expect(result.stale).toBeUndefined();
+  });
+
+  it('serves stale while throttled inside the grace window', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: true })]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 1_000, introspectionRpm: 1 });
+    await client.introspect(KEY, { now: 0 });
+    const result = await client.introspect(KEY, { now: 1_500 });
+    expect(result).toMatchObject({ status: 'active', active: true, stale: true });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('never resurrects a key after a definitive revocation answer', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), json({ active: false, revoked: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 5_000 });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 1_100 })).status).toBe('inactive');
+    const after = await client.introspect(KEY, { now: 1_200 });
+    expect(after.status).toBe('unavailable');
+    expect(after.active).toBe(false);
+  });
+
+  it('never resurrects a key after a kill-switch answer', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), json({ active: true, kill_switch: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 5_000 });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 1_100 })).killSwitch).toBe(true);
+    expect((await client.introspect(KEY, { now: 1_200 })).active).toBe(false);
+  });
+
+  it('does not serve stale for force:true calls (strict revocation latency)', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 5_000 });
+    await client.introspect(KEY, { now: 0 });
+    const result = await client.introspect(KEY, { now: 10, force: true });
+    expect(result.status).toBe('unavailable');
+    expect(result.active).toBe(false);
+  });
+
+  it('does not serve stale past the key expiresAt', async () => {
+    const { impl } = scriptedFetch([json({ active: true, expires_at: new Date(1_200).toISOString() }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 5_000 });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 1_100 })).status).toBe('active');
+    expect((await client.introspect(KEY, { now: 1_300 })).status).toBe('unavailable');
+  });
+
+  it('staleIfErrorMs: 0 disables stale serving', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 0 });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 1_001 })).status).toBe('unavailable');
+  });
+});
+
+describe('afKeysIntrospectionFailure (f0242874)', () => {
+  it('returns null for an active answer', () => {
+    expect(afKeysIntrospectionFailure({ status: 'active', active: true })).toBeNull();
+  });
+
+  it('maps inactive to 401 revoked and kill-switch to 403', () => {
+    expect(afKeysIntrospectionFailure({ status: 'inactive', active: false })).toMatchObject({ status: 401, code: 'revoked' });
+    expect(afKeysIntrospectionFailure({ status: 'inactive', active: false, killSwitch: true })).toMatchObject({ status: 403, code: 'kill_switch' });
+  });
+
+  it('maps unavailable to 503 + retryAfter and throttled to 429 + retryAfter', () => {
+    expect(
+      afKeysIntrospectionFailure({ status: 'unavailable', active: false, unavailable: { reason: 'timeout', retryAfter: 5 } }),
+    ).toEqual({ status: 503, code: 'introspection_unavailable', message: expect.any(String), retryAfter: 5 });
+    expect(
+      afKeysIntrospectionFailure({ status: 'unavailable', active: false, throttled: true, unavailable: { reason: 'throttled', retryAfter: 9 } }),
+    ).toEqual({ status: 429, code: 'rate_limited', message: expect.any(String), retryAfter: 9 });
+  });
+
+  it('fails closed on a legacy result without status (active false => 401)', () => {
+    expect(afKeysIntrospectionFailure({ active: false })).toMatchObject({ status: 401 });
+    expect(afKeysIntrospectionFailure({ active: false, throttled: true })).toMatchObject({ status: 429 });
+  });
+
+  it('denies a contradictory result (status active but active false)', () => {
+    expect(afKeysIntrospectionFailure({ status: 'active', active: false } as AfKeysIntrospection)).not.toBeNull();
+  });
+});
+
+describe('authenticateApiKey with an unavailable introspector (f0242874)', () => {
+  const failures: Array<[string, Step, Partial<AfKeysClientOptions>]> = [
+    ['timeout', 'hang', { timeoutMs: 10 }],
+    ['network error', new TypeError('fetch failed'), {}],
+    ['5xx', json({ error: 'x' }, 500), {}],
+    ['upstream 429', json({ error: 'x' }, 429, { 'retry-after': '3' }), {}],
+  ];
+
+  for (const [label, step, extra] of failures) {
+    it(`answers 503 + Retry-After (not 401) on ${label}`, async () => {
+      const { client } = makeClient(scriptedFetch([step]).impl, extra);
+      const result = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.status).toBe(503);
+      expect(result.code).toBe('introspection_unavailable');
+      expect(result.retryAfter).toBeGreaterThanOrEqual(1);
+      expect(apiKeyAuthHeaders(result)['retry-after']).toBe(String(result.retryAfter));
+    });
+  }
+
+  it('answers 429 + Retry-After when the client throttle trips', async () => {
+    const { client } = makeClient(scriptedFetch([json({ active: false })]).impl, { introspectionRpm: 1 });
+    await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client, now: () => 0 });
+    const result = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+    expect(result).toMatchObject({ ok: false, status: 429, code: 'rate_limited' });
+    if (result.ok) return;
+    expect(result.retryAfter).toBeGreaterThanOrEqual(1);
+    expect(apiKeyAuthHeaders(result)['retry-after']).toBe(String(result.retryAfter));
+  });
+
+  it('still answers 401 for a revoked key', async () => {
+    const { client } = makeClient(scriptedFetch([json({ active: false, revoked: true })]).impl);
+    const result = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+    expect(result).toMatchObject({ ok: false, status: 401, code: 'revoked' });
+  });
+
+  it('never authorizes on unavailable, even with a valid local record carrying grants', async () => {
+    const store = createInMemoryApiKeyStore([
+      { id: 'k1', keyHash: hashApiKey(KEY), keyPrefix: keyPrefix(KEY), grants: ['admin'] },
+    ]);
+    const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);
+    const result = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client, store });
+    expect(result.ok).toBe(false);
+  });
+
+  it('never authorizes a legacy client result with active:false and no status', async () => {
+    const legacy = { introspect: async () => ({ active: false }) };
+    const result = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: legacy });
+    expect(result).toMatchObject({ ok: false, status: 401 });
+  });
+});
+
+describe('apiKeyAuthToMcp (f0242874)', () => {
+  it('maps success to an MCP auth context', () => {
+    expect(
+      apiKeyAuthToMcp({ ok: true, authMethod: 'af_keys', subject: 's', tenantId: 't', grants: ['g'], scopes: ['a'] }),
+    ).toEqual({ subject: 's', scopes: ['a'], authMethod: 'af_keys', tenantId: 't' });
+  });
+
+  it('maps 503/429 failures to an MCP rejection carrying status and retryAfter', () => {
+    expect(
+      apiKeyAuthToMcp({ ok: false, status: 503, code: 'introspection_unavailable', message: 'm', retryAfter: 5 }),
+    ).toEqual({ reject: { status: 503, code: 'introspection_unavailable', message: 'm', retryAfter: 5 } });
+  });
+
+  it('maps 401 failures to a 401 rejection', () => {
+    expect(apiKeyAuthToMcp({ ok: false, status: 401, code: 'revoked', message: 'm' })).toEqual({
+      reject: { status: 401, code: 'revoked', message: 'm' },
+    });
+  });
+});
