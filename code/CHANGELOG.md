@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — af-keys introspection outages no longer reported as 401
+## 0.2.2 — 2026-12-18 — af-keys introspection outages no longer reported as 401
 
 ### `@agent-fabric/core`
 
