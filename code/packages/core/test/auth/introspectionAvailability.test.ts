@@ -615,6 +615,129 @@ describe('review major: surviving mutants (f0242874 review of 63b5db7)', () => {
   });
 });
 
+describe('review blocker: expiry checked with the post-fetch clock (f0242874 review of 8498e92)', () => {
+  // Times are offsets from the real clock so that, without clock support, the
+  // client's Date.now() reading lands before the injected mid-flight time.
+  const base = Date.now() + 60_000;
+  const iso = (offset: number) => new Date(base + offset).toISOString();
+
+  it('denies a key whose expires_at passes during a slow fetch', async () => {
+    let t = base;
+    const { impl } = scriptedFetch([
+      () => {
+        t = base + 400;
+        return json({ active: true, expires_at: iso(150) });
+      },
+    ]);
+    const { client } = makeClient(impl, { clock: () => t });
+    const result = await client.introspect(KEY);
+    expect(result).toMatchObject({ status: 'inactive', active: false, inactiveReason: 'expired' });
+    t = base;
+    const auth = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+    expect(auth.ok).toBe(false);
+  });
+
+  it('still authorizes a valid key after a slow fetch', async () => {
+    let t = base;
+    const { impl } = scriptedFetch([
+      () => {
+        t = base + 400;
+        return json({ active: true, expires_at: iso(10_000) });
+      },
+    ]);
+    const { client } = makeClient(impl, { clock: () => t });
+    expect((await client.introspect(KEY)).status).toBe('active');
+  });
+
+  it('denies a joiner arriving after expiry while the first caller keeps its computed result', async () => {
+    let t = base;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { impl, calls } = scriptedFetch([
+      async () => {
+        await gate;
+        t = base + 100;
+        return json({ active: true, expires_at: iso(150) });
+      },
+    ]);
+    const { client } = makeClient(impl, { clock: () => t });
+    const first = client.introspect(KEY);
+    const joiner = client.introspect(KEY, { now: base + 250 });
+    release();
+    expect(await first).toMatchObject({ status: 'active', active: true });
+    expect(await joiner).toMatchObject({ status: 'inactive', active: false, inactiveReason: 'expired' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a joiner before expiry gets the shared active result', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { impl, calls } = scriptedFetch([
+      async () => {
+        await gate;
+        return json({ active: true, expires_at: iso(10_000) });
+      },
+    ]);
+    const { client } = makeClient(impl, { clock: () => base + 100 });
+    const first = client.introspect(KEY);
+    const joiner = client.introspect(KEY, { now: base + 200 });
+    release();
+    expect((await first).status).toBe('active');
+    expect((await joiner).status).toBe('active');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('checks stale eligibility with the post-fetch clock', async () => {
+    let t = base;
+    const { impl } = scriptedFetch([
+      json({ active: true, expires_at: iso(5_000) }),
+      () => {
+        t = base + 6_000;
+        throw new TypeError('down');
+      },
+    ]);
+    const { client } = makeClient(impl, { clock: () => t, ttlMs: 1_000, staleIfErrorMs: 30_000, maxRetries: 0 });
+    await client.introspect(KEY);
+    t = base + 2_000;
+    const result = await client.introspect(KEY);
+    expect(result.active).toBe(false);
+  });
+
+  it('does not cache an answer that is already past its TTL when the fetch completes', async () => {
+    let t = base;
+    const { impl, calls } = scriptedFetch([
+      () => {
+        t = base + 2_000;
+        return json({ active: true });
+      },
+    ]);
+    const { client } = makeClient(impl, { clock: () => t, ttlMs: 1_000 });
+    expect((await client.introspect(KEY)).status).toBe('active');
+    await client.introspect(KEY);
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe('review minors (f0242874 review of 8498e92)', () => {
+  it('caps a huge timeoutMs at 30s so requests still work, with a warning', async () => {
+    const warnings: string[] = [];
+    const { impl, calls } = scriptedFetch([json({ active: true })]);
+    const { client } = makeClient(impl, { timeoutMs: 1e308, warn: (message) => warnings.push(message) });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    expect(calls[0]?.init?.signal).toBeInstanceOf(AbortSignal);
+    expect(warnings.some((message) => message.includes('timeoutMs') && message.includes('30000'))).toBe(true);
+  });
+
+  it('treats lowercase t/z expires_at as invalid (only the uppercase toISOString form is accepted)', async () => {
+    const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: '2099-01-01t00:00:00z' })]).impl);
+    expect(await client.introspect(KEY, { now: 0 })).toMatchObject({ status: 'inactive', inactiveReason: 'invalid_expiry' });
+  });
+});
+
 describe('tri-state result type (f0242874 coordinator condition 3)', () => {
   it('narrows on status so unavailable details need no optional chaining', async () => {
     const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);
