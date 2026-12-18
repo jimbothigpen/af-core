@@ -300,6 +300,54 @@ describe('revocation bound during an af-keys outage (f0242874 coordinator condit
   });
 });
 
+describe('review blocker: ttlMs above the 60s bound (f0242874 review of e25663f)', () => {
+  it('clamps the fresh ttl to 60s so a key revoked at t=0 is refused at t=60_000 while af-keys is reachable', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: true }), json({ active: false, revoked: true })]);
+    const { client } = makeClient(impl, { ttlMs: 120_000, warn: () => undefined });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    expect((await client.introspect(KEY, { now: 59_999 })).status).toBe('active');
+    expect(calls).toHaveLength(1);
+    const refused = await client.introspect(KEY, { now: 60_000 });
+    expect(refused).toMatchObject({ status: 'inactive', active: false });
+    expect(calls).toHaveLength(2);
+    expect((await client.introspect(KEY, { now: 100_000 })).active).toBe(false);
+  });
+
+  it('serves no stale answer when the clamped ttl already uses the whole 60s bound', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 120_000, staleIfErrorMs: 30_000, warn: () => undefined });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 60_000 })).status).toBe('unavailable');
+  });
+
+  it('warns once at construction when a configured ttlMs is reduced, without secrets', () => {
+    const warnings: string[] = [];
+    makeClient(scriptedFetch([json({ active: true })]).impl, {
+      ttlMs: 120_000,
+      introspectToken: 'introspect-secret-value-do-not-log',
+      warn: (message) => warnings.push(message),
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('ttlMs');
+    expect(warnings[0]).toContain('60000');
+    expect(warnings[0]).not.toContain('introspect-secret-value-do-not-log');
+    const quiet: string[] = [];
+    makeClient(scriptedFetch([json({ active: true })]).impl, { ttlMs: 60_000, warn: (message) => quiet.push(message) });
+    expect(quiet).toHaveLength(0);
+  });
+});
+
+describe('review fix: unparseable expiresAt (f0242874 review of e25663f)', () => {
+  it('does not serve a stale answer whose expiresAt cannot be parsed (fail closed)', async () => {
+    const { impl } = scriptedFetch([json({ active: true, expires_at: 'not-a-date' }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 5_000 });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    const result = await client.introspect(KEY, { now: 1_500 });
+    expect(result.status).toBe('unavailable');
+    expect(result.active).toBe(false);
+  });
+});
+
 describe('tri-state result type (f0242874 coordinator condition 3)', () => {
   it('narrows on status so unavailable details need no optional chaining', async () => {
     const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);
