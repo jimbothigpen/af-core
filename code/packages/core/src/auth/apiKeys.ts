@@ -383,8 +383,9 @@ export interface AfKeysClientOptions {
   service?: string;
   /**
    * Fresh cache TTL for active answers in milliseconds (default 30s). Values
-   * above {@link MAX_INTROSPECTION_STALENESS_MS} (60s) are reduced to it, with
-   * one `warn` at construction.
+   * above {@link MAX_INTROSPECTION_STALENESS_MS} (60s), including Infinity,
+   * are reduced to it with one `warn` at construction; NaN or a non-number
+   * uses the default with a `warn`; negative means no caching.
    */
   ttlMs?: number;
   /** Maximum number of cached introspections (LRU eviction; default 1000). */
@@ -397,15 +398,17 @@ export interface AfKeysClientOptions {
    * throttle trips. Any definitive inactive or kill-switch answer evicts it at
    * once; `force: true` calls never get stale answers; a stale answer never
    * outlives the key's `expiresAt` (an unparseable `expiresAt` gets no stale
-   * answer). Default {@link DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS}; 0 disables.
-   * Clamped so `ttlMs + staleIfErrorMs <= MAX_INTROSPECTION_STALENESS_MS`.
+   * answer; see the `expires_at` wire contract). Default
+   * {@link DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS}; 0 disables; NaN or a
+   * non-number becomes 0 with a `warn`; negative becomes 0. Clamped so
+   * `ttlMs + staleIfErrorMs <= MAX_INTROSPECTION_STALENESS_MS` for every value.
    */
   staleIfErrorMs?: number;
-  /** Per-key introspection requests per minute; <= 0 disables (default 60). */
+  /** Per-key introspection requests per minute; <= 0 or Infinity disables (default 60). */
   introspectionRpm?: number;
   /** Per-request introspection timeout in milliseconds (default 5000). */
   timeoutMs?: number;
-  /** Retries after a retryable failure (timeout, network, 408, 429, 5xx); default 1. */
+  /** Retries after a retryable failure (timeout, network, 408, 429, 5xx); default 1, capped at 3. */
   maxRetries?: number;
   /** Jitter range `[min, max]` in milliseconds before a retry (default `[50, 250]`). */
   retryJitterMs?: readonly [number, number];
@@ -444,6 +447,7 @@ const DEFAULT_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_NEGATIVE_TTL_MS = 0;
 const DEFAULT_INTROSPECTION_RPM = 60;
 const DEFAULT_MAX_RETRIES = 1;
+const MAX_RETRIES_CAP = 3;
 const DEFAULT_RETRY_JITTER_MS: readonly [number, number] = [50, 250];
 const MAX_UPSTREAM_RETRY_AFTER_SECONDS = 60;
 
@@ -451,10 +455,35 @@ const INTROSPECT_AUTH_WARNING_INTERVAL_MS = 60_000;
 
 interface CachedIntrospection {
   value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection;
+  /** Parsed key expiry (epoch ms), when af-keys sent a valid one. */
+  keyExpiryMs?: number;
+  /** af-keys sent an `expires_at` that is neither null nor ISO-8601: never serve stale. */
+  expiryInvalid: boolean;
   /** End of the fresh window. */
   expiresAt: number;
   /** End of the stale-if-error window (>= expiresAt). */
   staleUntil: number;
+}
+
+/** Full ISO-8601 date-time with seconds and zone, as af-keys emits via `toISOString()`. */
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+interface ParsedExpiry {
+  keyExpiryMs?: number;
+  expiryInvalid: boolean;
+}
+
+/**
+ * Wire contract: af-keys sends `expires_at` as an ISO-8601 string or `null`
+ * (or omits it). `null`/absent means no expiry. Anything else (numbers,
+ * booleans, objects, number-like or date-only strings) is invalid and the
+ * answer is never served stale.
+ */
+function parseExpiry(raw: unknown): ParsedExpiry {
+  if (raw === undefined || raw === null) return { expiryInvalid: false };
+  if (typeof raw !== 'string' || !ISO_DATE_TIME.test(raw)) return { expiryInvalid: true };
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? { keyExpiryMs: ms, expiryInvalid: false } : { expiryInvalid: true };
 }
 
 function normalizeIntrospection(
@@ -510,7 +539,7 @@ function isTimeoutError(error: unknown): boolean {
 }
 
 type AttemptOutcome =
-  | { kind: 'answer'; value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection }
+  | { kind: 'answer'; value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection; expiry: ParsedExpiry }
   | { kind: 'unavailable'; unavailable: AfKeysUnavailable; retryable: boolean };
 
 /**
@@ -526,8 +555,28 @@ type AttemptOutcome =
 export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriStateClient {
   const fetchImpl = options.fetch ?? fetch;
   const warn = options.warn ?? ((message: string) => console.error(message));
-  const configuredTtl = options.ttlMs ?? DEFAULT_INTROSPECTION_TTL_MS;
-  // The fresh window alone must also respect the 60s revocation bound.
+  /**
+   * Reads a numeric option. `undefined` -> `fallback` silently; a non-number
+   * or NaN -> `invalid` with a warning naming the option. NaN never reaches a
+   * comparison below.
+   */
+  const numberOption = (name: string, value: unknown, fallback: number, invalid = fallback): number => {
+    if (value === undefined) return fallback;
+    if (typeof value === 'number' && !Number.isNaN(value)) return value;
+    warn(`[af-keys] introspection option ${name} is not a number; using ${invalid}`);
+    return invalid;
+  };
+  /** Like {@link numberOption} but also replaces non-finite or out-of-range values. */
+  const finiteOption = (name: string, value: unknown, fallback: number, accept: (n: number) => boolean): number => {
+    const read = numberOption(name, value, fallback);
+    if (Number.isFinite(read) && accept(read)) return read;
+    warn(`[af-keys] introspection option ${name} is out of range; using ${fallback}`);
+    return fallback;
+  };
+
+  // Invalid ttlMs falls back to the 30s default; Infinity or > 60s is reduced to
+  // the revocation bound; negative means no positive caching.
+  const configuredTtl = Math.max(0, numberOption('ttlMs', options.ttlMs, DEFAULT_INTROSPECTION_TTL_MS));
   const ttl = Math.min(configuredTtl, MAX_INTROSPECTION_STALENESS_MS);
   if (configuredTtl > MAX_INTROSPECTION_STALENESS_MS) {
     warn(
@@ -535,17 +584,41 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
         + `using ${MAX_INTROSPECTION_STALENESS_MS} (MAX_INTROSPECTION_STALENESS_MS)`,
     );
   }
-  const timeoutMs = options.timeoutMs ?? DEFAULT_INTROSPECTION_TIMEOUT_MS;
-  const maxEntries = Math.max(1, Math.trunc(options.maxEntries ?? DEFAULT_CACHE_MAX_ENTRIES));
-  const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
-  // Clamp against the clamped ttl so ttl + stale never exceeds the 60s bound.
+  const timeoutMs = finiteOption('timeoutMs', options.timeoutMs, DEFAULT_INTROSPECTION_TIMEOUT_MS, (n) => n > 0);
+  const maxEntries = Math.max(
+    1,
+    Math.trunc(finiteOption('maxEntries', options.maxEntries, DEFAULT_CACHE_MAX_ENTRIES, () => true)),
+  );
+  // Negative caching only ever extends a denial; bound it like positive caching.
+  const negativeTtlMs = Math.min(
+    Math.max(0, numberOption('negativeTtlMs', options.negativeTtlMs, DEFAULT_NEGATIVE_TTL_MS)),
+    MAX_INTROSPECTION_STALENESS_MS,
+  );
+  // Invalid staleIfErrorMs falls back to 0 (no stale answers, fail closed).
+  // Clamp against the clamped ttl so ttl + stale stays within the 60s bound.
   const staleIfErrorMs = Math.min(
-    Math.max(0, options.staleIfErrorMs ?? DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS),
+    Math.max(0, numberOption('staleIfErrorMs', options.staleIfErrorMs, DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS, 0)),
     Math.max(0, MAX_INTROSPECTION_STALENESS_MS - ttl),
   );
-  const introspectionRpm = options.introspectionRpm ?? DEFAULT_INTROSPECTION_RPM;
-  const maxRetries = Math.max(0, Math.trunc(options.maxRetries ?? DEFAULT_MAX_RETRIES));
-  const [jitterMin, jitterMax] = options.retryJitterMs ?? DEFAULT_RETRY_JITTER_MS;
+  // <= 0 or Infinity disables the throttle; NaN or non-number uses the default.
+  const introspectionRpm = numberOption('introspectionRpm', options.introspectionRpm, DEFAULT_INTROSPECTION_RPM);
+  const maxRetries = Math.min(
+    MAX_RETRIES_CAP,
+    Math.max(0, Math.trunc(finiteOption('maxRetries', options.maxRetries, DEFAULT_MAX_RETRIES, () => true))),
+  );
+  const jitterOption = options.retryJitterMs;
+  let [jitterMin, jitterMax] = DEFAULT_RETRY_JITTER_MS;
+  if (jitterOption !== undefined) {
+    const [low, high] = Array.isArray(jitterOption) ? jitterOption : [];
+    if (
+      typeof low === 'number' && typeof high === 'number'
+      && Number.isFinite(low) && Number.isFinite(high) && low >= 0 && high >= low
+    ) {
+      [jitterMin, jitterMax] = [low, high];
+    } else {
+      warn(`[af-keys] introspection option retryJitterMs is invalid; using [${jitterMin}, ${jitterMax}]`);
+    }
+  }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const random = options.random ?? Math.random;
   let lastAuthWarningAt = Number.NEGATIVE_INFINITY;
@@ -556,13 +629,14 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
 
   const sweepExpired = (nowMs: number): void => {
     for (const [key, entry] of cache) {
-      if (entry.staleUntil <= nowMs) cache.delete(key);
+      if (!(nowMs < entry.staleUntil)) cache.delete(key);
     }
   };
 
   const remember = (
     cacheKey: string,
     value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection,
+    expiry: ParsedExpiry,
     nowMs: number,
   ): void => {
     // Any definitive answer replaces the previous entry, so a revoked or
@@ -573,7 +647,7 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     if (entryTtl <= 0) return;
     const expiresAt = nowMs + entryTtl;
     const staleUntil = value.active ? expiresAt + staleIfErrorMs : expiresAt;
-    cache.set(cacheKey, { value, expiresAt, staleUntil });
+    cache.set(cacheKey, { value, expiresAt, staleUntil, ...expiry });
     while (cache.size > maxEntries) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
@@ -584,12 +658,10 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
   /** Last active answer still inside its stale window and before key expiry. */
   const staleActive = (cacheKey: string, nowMs: number): AfKeysActiveIntrospection | undefined => {
     const entry = cache.get(cacheKey);
-    if (!entry || entry.value.status !== 'active' || entry.staleUntil <= nowMs) return undefined;
-    if (entry.value.expiresAt !== undefined) {
-      const keyExpiry = Date.parse(entry.value.expiresAt);
-      // Fail closed: an unparseable expiry never earns a stale answer.
-      if (Number.isNaN(keyExpiry) || keyExpiry <= nowMs) return undefined;
-    }
+    // Comparisons are written so a NaN anywhere fails closed.
+    if (!entry || entry.value.status !== 'active' || !(nowMs < entry.staleUntil)) return undefined;
+    if (entry.expiryInvalid) return undefined;
+    if (entry.keyExpiryMs !== undefined && !(nowMs < entry.keyExpiryMs)) return undefined;
     return { ...entry.value, stale: true };
   };
 
@@ -652,7 +724,8 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
         unavailable: { reason: 'invalid_response', retryAfter: DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS },
       };
     }
-    return { kind: 'answer', value: normalizeIntrospection(body as Record<string, unknown>, service) };
+    const record = body as Record<string, unknown>;
+    return { kind: 'answer', value: normalizeIntrospection(record, service), expiry: parseExpiry(record.expires_at) };
   };
 
   const resolve = async (key: string, service: string | undefined): Promise<AttemptOutcome> => {
@@ -670,7 +743,7 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       const service = callOptions.service ?? options.service;
       const tokenHash = hashApiKey(key);
       const cacheKey = JSON.stringify([tokenHash, service]);
-      const nowMs = callOptions.now ?? Date.now();
+      const nowMs = typeof callOptions.now === 'number' && Number.isFinite(callOptions.now) ? callOptions.now : Date.now();
       const force = callOptions.force === true;
       sweepExpired(nowMs);
       if (!force) {
@@ -692,7 +765,7 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       const run = (async (): Promise<AfKeysIntrospectionResult> => {
         const outcome = await resolve(key, service);
         if (outcome.kind === 'answer') {
-          remember(cacheKey, outcome.value, nowMs);
+          remember(cacheKey, outcome.value, outcome.expiry, nowMs);
           return outcome.value;
         }
         if (outcome.unavailable.reason === 'introspect_auth_failed'

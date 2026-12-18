@@ -11,7 +11,8 @@
   - New `afKeysIntrospectionFailure(result)` maps a result to `401`/`403`/`429`/`503` (+ `retryAfter`). `authenticateApiKey` returns `503 introspection_unavailable` and `429 rate_limited` with `retryAfter`; `apiKeyAuthHeaders` emits `Retry-After` for `503`. `ApiKeyAuthResult` failure `status` adds `503`.
   - `401`/`403` from the introspect endpoint report `unavailable` with reason `introspect_auth_failed` (no retry) and a secret-free warning via `warn` (default `console.error`), at most once per minute per client instance.
   - `ttlMs` above `MAX_INTROSPECTION_STALENESS_MS = 60_000` is reduced to it (one `warn` at construction); `staleIfErrorMs` is clamped so `ttlMs + staleIfErrorMs <= 60_000`. Staleness is measured from the start of the last successful introspection request. Revocation latency during an af-keys outage is up to 60s.
-  - A stale answer is never served when the cached `expiresAt` is unparseable (fail closed).
+  - Wire contract: `expires_at` is an ISO-8601 date-time string (`toISOString()`) or `null`/absent (no expiry). Any other value (number, boolean, object, number-like or date-only string) is never served stale (fail closed); non-string values are not exposed as `expiresAt`.
+  - Numeric options are normalized: NaN or non-number `ttlMs` -> 30s default; `staleIfErrorMs` -> 0; `timeoutMs` (non-positive or non-finite), `maxEntries`, `maxRetries` (capped at 3), `introspectionRpm` (Infinity disables) and `retryJitterMs` -> defaults; `negativeTtlMs` clamped to `[0, 60_000]`. Each replacement warns once naming the option, without secrets. A non-finite per-call `now` uses `Date.now()`. Cache comparisons fail closed on NaN.
   - An af-keys `429` maps to `unavailable` (`upstream_throttled`) and therefore `503`; only the client-side throttle maps to `429`.
   - `createAfKeysClient` / `getEnvAfKeysClient` return `AfKeysTriStateClient`; results are the status-discriminated `AfKeysIntrospectionResult` (`AfKeysActiveIntrospection` / `AfKeysInactiveIntrospection` / `AfKeysUnavailableIntrospection`). The `AfKeysClient` injection interface still accepts legacy results without `status`.
   - New `apiKeyAuthToMcp(result)` adapter; exported `DEFAULT_INTROSPECTION_TIMEOUT_MS` and `DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS`.
@@ -22,7 +23,7 @@
 
 - Services that call `afKeys.introspect()` directly and test only `active` still answer `401` during an af-keys outage. Replace those checks with `afKeysIntrospectionFailure(result)` and return its `status`, `code` and `Retry-After`.
 - MCP routes should return `apiKeyAuthToMcp(result)` (or an equivalent `{ reject }`) from `authenticate` instead of `null` for non-401 failures.
-- Code that compared introspection results with `toEqual({ active: false })` must match on `status` instead. Two existing core tests (`test/auth/apiKeys.test.ts` throttle and network-error cases) were loosened from exact `toEqual` to `toMatchObject` on `status`, `active` and `reason` for this reason.
+- Code that compared introspection results with `toEqual({ active: false })` must match on `status` instead. Two existing core tests (`test/auth/apiKeys.test.ts` throttle and network-error cases) were loosened from exact `toEqual` to `toMatchObject` on `status`, `active` and `reason` for this reason, and the "does not cache a failed introspection" test now sets `maxRetries: 0` so the retry does not mask the caching assertion.
 
 ### Follow-ups
 
