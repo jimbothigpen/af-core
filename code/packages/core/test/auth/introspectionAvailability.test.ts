@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS,
+  MAX_INTROSPECTION_STALENESS_MS,
   afKeysIntrospectionFailure,
   apiKeyAuthHeaders,
   apiKeyAuthToMcp,
@@ -128,12 +129,12 @@ describe('createAfKeysClient tri-state introspection (f0242874)', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('does not retry a non-retryable upstream 4xx (introspector misconfiguration) and reports unavailable', async () => {
-    const { impl, calls } = scriptedFetch([json({ error: 'bad introspect token' }, 401)]);
+  it('does not retry a non-retryable upstream 4xx and reports unavailable', async () => {
+    const { impl, calls } = scriptedFetch([json({ error: 'bad request' }, 400)]);
     const { client, sleeps } = makeClient(impl);
     const result = await client.introspect(KEY, { now: 0 });
     expect(result.status).toBe('unavailable');
-    expect(result.unavailable).toMatchObject({ reason: 'upstream_status', upstreamStatus: 401 });
+    expect(result.unavailable).toMatchObject({ reason: 'upstream_status', upstreamStatus: 400 });
     expect(calls).toHaveLength(1);
     expect(sleeps).toHaveLength(0);
   });
@@ -213,6 +214,111 @@ describe('createAfKeysClient tri-state introspection (f0242874)', () => {
     expect((await client.introspect(KEY, { now: 0 })).status).toBe('unavailable');
     expect((await client.introspect(KEY, { now: 1 })).status).toBe('active');
     expect(calls).toHaveLength(3);
+  });
+});
+
+describe('introspect endpoint auth failure (f0242874 coordinator condition 4)', () => {
+  const SECRET = 'introspect-secret-value-do-not-log';
+
+  for (const status of [401, 403]) {
+    it(`maps HTTP ${status} from the introspect endpoint to unavailable(introspect_auth_failed), no retry, loud log without secrets`, async () => {
+      const { impl, calls } = scriptedFetch([json({ error: 'unauthorized' }, status)]);
+      const warnings: string[] = [];
+      const { client, sleeps } = makeClient(impl, { introspectToken: SECRET, warn: (message) => warnings.push(message) });
+      const result = await client.introspect(KEY, { now: 0 });
+      expect(result.status).toBe('unavailable');
+      expect(result.active).toBe(false);
+      expect(result.unavailable).toMatchObject({ reason: 'introspect_auth_failed', upstreamStatus: status });
+      expect(calls).toHaveLength(1);
+      expect(sleeps).toHaveLength(0);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('AF_KEYS_INTROSPECT_TOKEN');
+      expect(warnings[0]).toContain(String(status));
+      expect(warnings.join('\n')).not.toContain(SECRET);
+      expect(warnings.join('\n')).not.toContain(KEY);
+    });
+  }
+
+  it('rate-limits the introspect-auth warning to once per minute', async () => {
+    const warnings: string[] = [];
+    const { client } = makeClient(scriptedFetch([json({}, 401)]).impl, { warn: (message) => warnings.push(message) });
+    await client.introspect('af_live_one', { now: 0 });
+    await client.introspect('af_live_two', { now: 30_000 });
+    expect(warnings).toHaveLength(1);
+    await client.introspect('af_live_three', { now: 60_000 });
+    expect(warnings).toHaveLength(2);
+  });
+
+  it('answers 503 at the service layer for an introspect auth failure', async () => {
+    const { client } = makeClient(scriptedFetch([json({}, 401)]).impl, { warn: () => undefined });
+    const result = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+    expect(result).toMatchObject({ ok: false, status: 503, code: 'introspection_unavailable' });
+  });
+});
+
+describe('revocation bound during an af-keys outage (f0242874 coordinator condition 2)', () => {
+  it('caps ttl + stale at the 60s T3 worst-case bound', () => {
+    expect(MAX_INTROSPECTION_STALENESS_MS).toBe(60_000);
+  });
+
+  it('with defaults, refuses a key revoked during an outage no later than 60s after the last successful introspection', async () => {
+    // t=0 active; af-keys then goes down and the key is revoked meanwhile.
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl);
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    expect((await client.introspect(KEY, { now: 59_999 })).status).toBe('active');
+    const atBound = await client.introspect(KEY, { now: 60_000 });
+    expect(atBound.status).toBe('unavailable');
+    expect(atBound.active).toBe(false);
+  });
+
+  it('refuses a key revoked during an outage as soon as af-keys answers again', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down'), new TypeError('down'), json({ active: false, revoked: true })]);
+    const { client } = makeClient(impl);
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 31_000 })).stale).toBe(true);
+    const recovered = await client.introspect(KEY, { now: 31_500 });
+    expect(recovered).toMatchObject({ status: 'inactive', active: false });
+  });
+
+  it('measures staleness from the last successful introspection, not from the last stale serve', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl);
+    await client.introspect(KEY, { now: 0 });
+    for (const now of [30_001, 40_000, 50_000, 59_000]) {
+      expect((await client.introspect(KEY, { now })).stale).toBe(true);
+    }
+    expect((await client.introspect(KEY, { now: 60_000 })).status).toBe('unavailable');
+  });
+
+  it('clamps staleIfErrorMs so a larger ttl cannot exceed the 60s bound', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 50_000, staleIfErrorMs: 30_000 });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 59_999 })).stale).toBe(true);
+    expect((await client.introspect(KEY, { now: 60_000 })).status).toBe('unavailable');
+  });
+});
+
+describe('tri-state result type (f0242874 coordinator condition 3)', () => {
+  it('narrows on status so unavailable details need no optional chaining', async () => {
+    const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    if (result.status === 'unavailable') {
+      const reason: string = result.unavailable.reason;
+      const active: false = result.active;
+      expect(reason).toBe('network');
+      expect(active).toBe(false);
+    } else if (result.status === 'active') {
+      const active: true = result.active;
+      expect(active).toBe(true);
+    } else {
+      const status: 'inactive' = result.status;
+      // @ts-expect-error inactive results carry no unavailable details
+      expect(result.unavailable).toBeUndefined();
+      expect(status).toBe('inactive');
+    }
+    expect(result.status).toBe('unavailable');
   });
 });
 
