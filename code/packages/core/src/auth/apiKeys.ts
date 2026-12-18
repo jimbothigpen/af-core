@@ -584,6 +584,13 @@ export function staleCacheAnswer(entry: CachedIntrospection, nowMs: number): AfK
   return { ...entry.value, stale: true };
 }
 
+const DENIAL_FLAGS = ['revoked', 'revocation', 'kill_switch', 'killSwitch', 'disabled'] as const;
+
+/** True when any denial flag is present with a non-boolean value (absent and `false` are fine). */
+function hasMalformedDenialFlag(record: Record<string, unknown>): boolean {
+  return DENIAL_FLAGS.some((flag) => Object.hasOwn(record, flag) && typeof record[flag] !== 'boolean');
+}
+
 function normalizeIntrospection(
   raw: Record<string, unknown>,
   service: string | undefined,
@@ -843,7 +850,9 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     const record = body as Record<string, unknown>;
     // A definitive answer carries a boolean `active`; anything else is a malformed
     // upstream reply and must read as unavailable (503), never as a revoked key (401).
-    if (typeof record.active !== 'boolean') {
+    // A denial flag that is present but not a boolean is equally malformed: honoring
+    // it only when `=== true` would authenticate a revoked or kill-switched key.
+    if (typeof record.active !== 'boolean' || hasMalformedDenialFlag(record)) {
       return {
         kind: 'unavailable',
         retryable: false,
