@@ -341,7 +341,8 @@ describe('review fix: unparseable expiresAt (f0242874 review of e25663f)', () =>
   it('does not serve a stale answer whose expiresAt cannot be parsed (fail closed)', async () => {
     const { impl } = scriptedFetch([json({ active: true, expires_at: 'not-a-date' }), new TypeError('down')]);
     const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 5_000 });
-    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    // Since the 63b5db7 review, the fresh answer itself is denied (invalid_expiry).
+    expect((await client.introspect(KEY, { now: 0 })).active).toBe(false);
     const result = await client.introspect(KEY, { now: 1_500 });
     expect(result.status).toBe('unavailable');
     expect(result.active).toBe(false);
@@ -471,7 +472,8 @@ describe('review major: malformed expires_at (f0242874 review of 3db45dd)', () =
     it(`never serves stale for a ${label} expires_at`, async () => {
       const { impl } = scriptedFetch([json({ active: true, expires_at: value }), new TypeError('down')]);
       const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 30_000 });
-      expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+      // Since the 63b5db7 review, the fresh answer itself is denied (invalid_expiry).
+      expect((await client.introspect(KEY, { now: 0 })).active).toBe(false);
       const result = await client.introspect(KEY, { now: 1_500 });
       expect(result.status).toBe('unavailable');
       expect(result.active).toBe(false);

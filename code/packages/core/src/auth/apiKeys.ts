@@ -282,6 +282,8 @@ export interface AfKeysIntrospection {
   active: boolean;
   /** Present when `status` is `unavailable`. */
   unavailable?: AfKeysUnavailable;
+  /** Set on `inactive` results the client denied because of `expires_at`. */
+  inactiveReason?: AfKeysInactiveReason;
   /** True when the client-side introspection throttle rejected the call. */
   throttled?: boolean;
   /**
@@ -316,14 +318,24 @@ export interface AfKeysActiveIntrospection extends AfKeysAnswerFields {
   active: true;
   killSwitch?: false;
   stale?: true;
+  inactiveReason?: undefined;
   unavailable?: undefined;
   throttled?: undefined;
 }
 
 /** Definitive inactive answer: revoked, expired, unknown or kill-switched. Answer 401 (403 on kill-switch). */
+/** Why the client itself turned an active af-keys answer into a denial. */
+export type AfKeysInactiveReason =
+  /** `expires_at` is at or before now. */
+  | 'expired'
+  /** `expires_at` is present, not null, and not an ISO-8601 date-time string. */
+  | 'invalid_expiry';
+
 export interface AfKeysInactiveIntrospection extends AfKeysAnswerFields {
   status: 'inactive';
   active: false;
+  /** Set when the client denied an active answer because of its expiry. */
+  inactiveReason?: AfKeysInactiveReason;
   stale?: undefined;
   unavailable?: undefined;
   throttled?: undefined;
@@ -337,6 +349,7 @@ export interface AfKeysUnavailableIntrospection {
   unavailable: AfKeysUnavailable;
   throttled?: true;
   stale?: undefined;
+  inactiveReason?: undefined;
   // Absent answer fields stay readable (as undefined) so 0.2.x callers compile.
   killSwitch?: undefined;
   grants?: undefined;
@@ -486,9 +499,37 @@ function parseExpiry(raw: unknown): ParsedExpiry {
   return Number.isFinite(ms) ? { keyExpiryMs: ms, expiryInvalid: false } : { expiryInvalid: true };
 }
 
+/**
+ * Denies an active answer whose expiry is invalid or at/before `nowMs`
+ * (inclusive, like af-keys). Inactive answers pass through unchanged.
+ */
+function enforceExpiry(
+  value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection,
+  expiry: ParsedExpiry,
+  nowMs: number,
+): AfKeysActiveIntrospection | AfKeysInactiveIntrospection {
+  if (value.status !== 'active') return value;
+  let reason: AfKeysInactiveReason | undefined;
+  if (expiry.expiryInvalid) reason = 'invalid_expiry';
+  else if (expiry.keyExpiryMs !== undefined && !(nowMs < expiry.keyExpiryMs)) reason = 'expired';
+  if (!reason) return value;
+  return {
+    status: 'inactive',
+    active: false,
+    inactiveReason: reason,
+    killSwitch: false,
+    grants: [],
+    scopes: [],
+    subject: value.subject,
+    tenantId: value.tenantId,
+    expiresAt: value.expiresAt,
+  };
+}
+
 function normalizeIntrospection(
   raw: Record<string, unknown>,
-  service?: string,
+  service: string | undefined,
+  expiry: ParsedExpiry,
 ): AfKeysActiveIntrospection | AfKeysInactiveIntrospection {
   const data = raw;
   const revoked = data.revoked === true || data.revocation === true;
@@ -510,7 +551,8 @@ function normalizeIntrospection(
     tenantId: normalizeTenantId(
       typeof data.tenant_id === 'string' ? data.tenant_id : typeof data.tenantId === 'string' ? data.tenantId : undefined,
     ),
-    expiresAt: typeof data.expires_at === 'string' ? data.expires_at : undefined,
+    // Expose only a valid ISO-8601 expiry; invalid values are never surfaced.
+    expiresAt: expiry.keyExpiryMs !== undefined && typeof data.expires_at === 'string' ? data.expires_at : undefined,
   };
   return active
     ? { status: 'active', active: true, killSwitch: false, ...fields }
@@ -645,8 +687,11 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     sweepExpired(nowMs);
     const entryTtl = value.active ? ttl : negativeTtlMs;
     if (entryTtl <= 0) return;
-    const expiresAt = nowMs + entryTtl;
-    const staleUntil = value.active ? expiresAt + staleIfErrorMs : expiresAt;
+    // An active entry never outlives the key's own expiry (fresh or stale).
+    const keyLimit = value.active && expiry.keyExpiryMs !== undefined ? expiry.keyExpiryMs : Number.POSITIVE_INFINITY;
+    const expiresAt = Math.min(nowMs + entryTtl, keyLimit);
+    const staleUntil = value.active ? Math.min(expiresAt + staleIfErrorMs, keyLimit) : expiresAt;
+    if (!(nowMs < expiresAt)) return;
     cache.set(cacheKey, { value, expiresAt, staleUntil, ...expiry });
     while (cache.size > maxEntries) {
       const oldest = cache.keys().next().value;
@@ -725,7 +770,8 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       };
     }
     const record = body as Record<string, unknown>;
-    return { kind: 'answer', value: normalizeIntrospection(record, service), expiry: parseExpiry(record.expires_at) };
+    const expiry = parseExpiry(record.expires_at);
+    return { kind: 'answer', value: normalizeIntrospection(record, service, expiry), expiry };
   };
 
   const resolve = async (key: string, service: string | undefined): Promise<AttemptOutcome> => {
@@ -749,6 +795,12 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       if (!force) {
         const cached = cache.get(cacheKey);
         if (cached && cached.expiresAt > nowMs) {
+          const checked = enforceExpiry(cached.value, cached, nowMs);
+          if (checked.status !== cached.value.status) {
+            // Defensive: entries are capped at the key expiry, so this should not occur.
+            cache.delete(cacheKey);
+            return checked;
+          }
           cache.delete(cacheKey);
           cache.set(cacheKey, cached);
           return cached.value;
@@ -765,8 +817,9 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       const run = (async (): Promise<AfKeysIntrospectionResult> => {
         const outcome = await resolve(key, service);
         if (outcome.kind === 'answer') {
-          remember(cacheKey, outcome.value, outcome.expiry, nowMs);
-          return outcome.value;
+          const value = enforceExpiry(outcome.value, outcome.expiry, nowMs);
+          remember(cacheKey, value, outcome.expiry, nowMs);
+          return value;
         }
         if (outcome.unavailable.reason === 'introspect_auth_failed'
           && nowMs - lastAuthWarningAt >= INTROSPECT_AUTH_WARNING_INTERVAL_MS) {
@@ -794,7 +847,7 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
 /** A service-layer denial derived from an introspection result. */
 export interface AfKeysIntrospectionFailure {
   status: 401 | 403 | 429 | 503;
-  code: 'revoked' | 'kill_switch' | 'rate_limited' | 'introspection_unavailable';
+  code: 'revoked' | 'expired' | 'invalid_expiry' | 'kill_switch' | 'rate_limited' | 'introspection_unavailable';
   message: string;
   retryAfter?: number;
 }
@@ -827,6 +880,10 @@ export function afKeysIntrospectionFailure(central: AfKeysIntrospection): AfKeys
     return { status: 403, code: 'kill_switch', message: 'API key has been disabled centrally' };
   }
   if (central.active !== true || (central.status !== undefined && central.status !== 'active')) {
+    if (central.inactiveReason === 'expired') return { status: 401, code: 'expired', message: 'API key has expired' };
+    if (central.inactiveReason === 'invalid_expiry') {
+      return { status: 401, code: 'invalid_expiry', message: 'API key expiry is invalid' };
+    }
     return { status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
   }
   return null;

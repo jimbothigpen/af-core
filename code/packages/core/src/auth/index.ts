@@ -176,6 +176,7 @@ export type {
   AfKeysClient,
   AfKeysClientOptions,
   AfKeysInactiveIntrospection,
+  AfKeysInactiveReason,
   AfKeysIntrospectOptions,
   AfKeysIntrospection,
   AfKeysIntrospectionResult,

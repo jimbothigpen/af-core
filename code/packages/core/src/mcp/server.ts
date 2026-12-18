@@ -261,6 +261,9 @@ function rejected(
   };
   if (rejection.retryAfter !== undefined && Number.isFinite(rejection.retryAfter)) {
     headers['retry-after'] = String(Math.max(1, Math.ceil(rejection.retryAfter)));
+  } else if (rejection.status === 429 || rejection.status === 503) {
+    // Always tell retrying clients when to come back.
+    headers['retry-after'] = '1';
   }
   const fallback = rejection.status === 503 ? 'unavailable' : rejection.status === 429 ? 'rate_limited' : 'forbidden';
   return new Response(
