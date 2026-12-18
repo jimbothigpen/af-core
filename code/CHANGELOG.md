@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — malformed introspection replies are unavailable, not revoked
+
+### `@agent-fabric/core`
+
+- **Auth (`@agent-fabric/core/auth`)**
+  - A 200 reply from af-keys introspection that is not an object with a boolean `active` (`{}`, `{"active":"yes"}`, `{"active":null}`, `{"x":1}`; arrays, `null` and non-JSON already behaved this way) is now `unavailable` with reason `invalid_response` (503 with `Retry-After: 5`), not `inactive` (401 "invalid or revoked"). `active:false` stays 401, `active:true` is unchanged. Malformed replies are not cached and are not retried; a bounded stale copy of an earlier active answer is served exactly as for any other outage. Cache TTLs, stale-while-error and exports are unchanged. Intended release: 0.2.3 (adopted in a later wave).
+
 ## Unreleased — af-keys introspection outages no longer reported as 401
 
 ### `@agent-fabric/core`

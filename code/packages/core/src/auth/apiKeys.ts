@@ -841,6 +841,15 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       };
     }
     const record = body as Record<string, unknown>;
+    // A definitive answer carries a boolean `active`; anything else is a malformed
+    // upstream reply and must read as unavailable (503), never as a revoked key (401).
+    if (typeof record.active !== 'boolean') {
+      return {
+        kind: 'unavailable',
+        retryable: false,
+        unavailable: { reason: 'invalid_response', retryAfter: DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS },
+      };
+    }
     const expiry = parseExpiry(record.expires_at);
     return { kind: 'answer', value: normalizeIntrospection(record, service, expiry), expiry };
   };
