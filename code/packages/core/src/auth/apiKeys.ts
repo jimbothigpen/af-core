@@ -487,7 +487,8 @@ export interface CachedIntrospection {
 }
 
 /** Exact `Date.prototype.toISOString()` shape: `YYYY-MM-DDTHH:mm:ss.sssZ`. */
-const TO_ISO_STRING_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/** @internal Exported for the shape-guard test only; not re-exported from the package. */
+export const TO_ISO_STRING_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 interface ParsedExpiry {
   keyExpiryMs?: number;

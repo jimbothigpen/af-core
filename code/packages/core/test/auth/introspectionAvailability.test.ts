@@ -4,8 +4,9 @@
  * active / inactive / unavailable. Unavailable stays fail-closed but maps to
  * 503 + Retry-After (or 429 for the client throttle) at the service layer.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  TO_ISO_STRING_SHAPE,
   DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS,
   MAX_INTROSPECTION_STALENESS_MS,
   afKeysIntrospectionFailure,
@@ -792,6 +793,59 @@ describe('review major 1: only the exact toISOString form is a valid expires_at 
   it('accepts a leap day that exists', async () => {
     const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: '2028-02-29T00:00:00.000Z' })]).impl);
     expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+  });
+});
+
+describe('follow-up guards (f0242874, f382a05 review)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('the TO_ISO_STRING_SHAPE regex itself rejects offsets, short fractions, lowercase and expanded years', () => {
+    const real = new Date(Date.UTC(2099, 0, 31, 23, 59, 59, 999)).toISOString();
+    expect(TO_ISO_STRING_SHAPE.test(real)).toBe(true);
+    for (const value of [
+      '2026-12-18T10:00:00+05:00',
+      '2026-12-18T10:00:00.5Z',
+      '2026-12-18T10:00:00.50Z',
+      '2026-12-18T10:00:00.5000Z',
+      '2026-12-18T10:00:00Z',
+      '2026-12-18t10:00:00.000z',
+      '2026-12-18T10:00:00.000',
+      '2026-12-18',
+      '+010000-01-01T00:00:00.000Z',
+      ' 2026-12-18T10:00:00.000Z',
+      '2026-12-18T10:00:00.000Z\n',
+    ]) {
+      expect(TO_ISO_STRING_SHAPE.test(value), value).toBe(false);
+    }
+  });
+
+  it('a joiner re-checks the shared answer with the production clock (Date.now), not its start time', async () => {
+    // Every Date.now() call advances 100ms. Call order: first caller start (t0),
+    // joiner start (t0+100), first caller fetch completion (t0+200), joiner
+    // after the shared await (t0+300). The key expires at t0+250: the shared
+    // answer is active when computed (t0+200) but expired for the joiner.
+    const t0 = 1_900_000_000_000;
+    let calls = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => t0 + 100 * calls++);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { impl, calls: upstream } = scriptedFetch([
+      async () => {
+        await gate;
+        return json({ active: true, expires_at: new Date(t0 + 250).toISOString() });
+      },
+    ]);
+    const { client } = makeClient(impl);
+    const first = client.introspect(KEY);
+    const joiner = client.introspect(KEY);
+    release();
+    expect(await first).toMatchObject({ status: 'active', active: true });
+    expect(await joiner).toMatchObject({ status: 'inactive', active: false, inactiveReason: 'expired' });
+    expect(upstream).toHaveLength(1);
   });
 });
 

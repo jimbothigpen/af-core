@@ -20,6 +20,7 @@
   - New `apiKeyAuthToMcp(result)` adapter; exported `DEFAULT_INTROSPECTION_TIMEOUT_MS` and `DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS`.
 - **MCP (`@agent-fabric/core/mcp`)**
   - `429`/`503` rejections without `retryAfter` send `Retry-After: 1`.
+  - `unavailable.retryAfter` defaults to `5` seconds (`DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS`) when af-keys answers non-2xx (`500`, `503`, ...) without a usable `Retry-After` header, or on timeout and transport errors; a numeric `Retry-After` header is honored, clamped to `[1, 60]`.
   - `McpAuthenticate` may return `McpAuthRejection` (`{ reject: { status, code?, message?, retryAfter? } }`); `403`/`429`/`503` are answered as-is with `Retry-After`, other statuses as the standard `401` challenge.
 
 ### Upgrade notes
