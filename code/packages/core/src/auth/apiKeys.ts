@@ -327,7 +327,7 @@ export interface AfKeysActiveIntrospection extends AfKeysAnswerFields {
 export type AfKeysInactiveReason =
   /** `expires_at` is at or before now. */
   | 'expired'
-  /** `expires_at` is present, not null, and not an ISO-8601 date-time string. */
+  /** `expires_at` is present, not null, and not an exact round-tripping `toISOString()` value. */
   | 'invalid_expiry';
 
 /** Definitive inactive answer: revoked, expired, unknown or kill-switched. Answer 401 (403 on kill-switch). */
@@ -486,8 +486,8 @@ export interface CachedIntrospection {
   staleUntil: number;
 }
 
-/** Full ISO-8601 date-time with seconds and zone, as af-keys emits via `toISOString()`. */
-const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+/** Exact `Date.prototype.toISOString()` shape: `YYYY-MM-DDTHH:mm:ss.sssZ`. */
+const TO_ISO_STRING_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 interface ParsedExpiry {
   keyExpiryMs?: number;
@@ -495,17 +495,21 @@ interface ParsedExpiry {
 }
 
 /**
- * Wire contract: af-keys sends `expires_at` as an ISO-8601 string or `null`
- * (or omits it), uppercase `T` and `Z` only (RFC 3339 lowercase forms are
- * rejected). `null`/absent means no expiry. Anything else (numbers,
- * booleans, objects, number-like or date-only strings) is invalid and the
- * answer is never served stale.
+ * Wire contract: af-keys sends `expires_at` exactly as `Date.prototype.toISOString()`
+ * produces it (`YYYY-MM-DDTHH:mm:ss.sssZ`: uppercase `T` and `Z`, exactly three
+ * fractional digits, no offset) or `null`, or omits it. `null`/absent means no
+ * expiry. A string is valid only if it round-trips:
+ * `new Date(Date.parse(raw)).toISOString() === raw`, which rejects impossible
+ * dates such as `2030-02-30` or `24:00`. Anything else is invalid
+ * (`invalid_expiry`).
  */
 function parseExpiry(raw: unknown): ParsedExpiry {
   if (raw === undefined || raw === null) return { expiryInvalid: false };
-  if (typeof raw !== 'string' || !ISO_DATE_TIME.test(raw)) return { expiryInvalid: true };
+  if (typeof raw !== 'string' || !TO_ISO_STRING_SHAPE.test(raw)) return { expiryInvalid: true };
   const ms = Date.parse(raw);
-  return Number.isFinite(ms) ? { keyExpiryMs: ms, expiryInvalid: false } : { expiryInvalid: true };
+  // Round trip rejects calendar-impossible values that Date.parse normalizes.
+  if (!Number.isFinite(ms) || new Date(ms).toISOString() !== raw) return { expiryInvalid: true };
+  return { keyExpiryMs: ms, expiryInvalid: false };
 }
 
 /**

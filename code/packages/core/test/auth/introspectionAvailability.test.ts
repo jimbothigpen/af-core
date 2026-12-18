@@ -782,6 +782,13 @@ describe('review major 1: only the exact toISOString form is a valid expires_at 
     expect(result).toMatchObject({ status: 'active', active: true, expiresAt: value });
   });
 
+  it('rejects expanded-year values that round-trip but are not the 4-digit shape (shape guard)', async () => {
+    const value = new Date(Date.UTC(10_000, 0, 1)).toISOString();
+    expect(value.startsWith('+')).toBe(true);
+    const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: value })]).impl);
+    expect(await client.introspect(KEY, { now: 0 })).toMatchObject({ status: 'inactive', inactiveReason: 'invalid_expiry' });
+  });
+
   it('accepts a leap day that exists', async () => {
     const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: '2028-02-29T00:00:00.000Z' })]).impl);
     expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
