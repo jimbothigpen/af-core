@@ -755,6 +755,50 @@ describe('review minors (f0242874 review of 8498e92)', () => {
   });
 });
 
+describe('review major 1: only the exact toISOString form is a valid expires_at (f0242874 review of 5ea87ff)', () => {
+  const rejected = [
+    '2030-02-30T00:00:00.000Z',
+    '2026-13-01T00:00:00.000Z',
+    '2026-12-18T24:00:00.000Z',
+    '2026-12-18T10:00:00+05:00',
+    '2026-12-18T10:00:00.5Z',
+    '2026-12-18T10:00:00Z',
+    '2030-02-28T00:00:60.000Z',
+  ];
+
+  for (const value of rejected) {
+    it(`treats ${value} as invalid_expiry`, async () => {
+      const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: value })]).impl);
+      const result = await client.introspect(KEY, { now: 0 });
+      expect(result).toMatchObject({ status: 'inactive', active: false, inactiveReason: 'invalid_expiry' });
+      expect(result.expiresAt).toBeUndefined();
+    });
+  }
+
+  it('still authorizes a real toISOString value and exposes it unchanged', async () => {
+    const value = new Date(Date.UTC(2099, 0, 31, 23, 59, 59, 999)).toISOString();
+    const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: value })]).impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    expect(result).toMatchObject({ status: 'active', active: true, expiresAt: value });
+  });
+
+  it('accepts a leap day that exists', async () => {
+    const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: '2028-02-29T00:00:00.000Z' })]).impl);
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+  });
+});
+
+describe('review major 2: default Retry-After on upstream non-2xx (f0242874 review of 5ea87ff)', () => {
+  for (const status of [500, 503]) {
+    it(`reports retryAfter 5 for an upstream ${status} without a Retry-After header`, async () => {
+      const { client } = makeClient(scriptedFetch([json({ error: 'x' }, status)]).impl);
+      const result = await client.introspect(KEY, { now: 0 });
+      expect(result.status).toBe('unavailable');
+      expect(result.unavailable).toMatchObject({ reason: 'upstream_status', upstreamStatus: status, retryAfter: 5 });
+    });
+  }
+});
+
 describe('tri-state result type (f0242874 coordinator condition 3)', () => {
   it('narrows on status so unavailable details need no optional chaining', async () => {
     const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);
