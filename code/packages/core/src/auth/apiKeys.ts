@@ -381,7 +381,11 @@ export interface AfKeysClientOptions {
   /** Introspection token sent as a bearer credential. */
   introspectToken: string;
   service?: string;
-  /** Cache TTL in milliseconds. */
+  /**
+   * Fresh cache TTL for active answers in milliseconds (default 30s). Values
+   * above {@link MAX_INTROSPECTION_STALENESS_MS} (60s) are reduced to it, with
+   * one `warn` at construction.
+   */
   ttlMs?: number;
   /** Maximum number of cached introspections (LRU eviction; default 1000). */
   maxEntries?: number;
@@ -392,8 +396,9 @@ export interface AfKeysClientOptions {
    * served (marked `stale: true`) while af-keys is unavailable or the client
    * throttle trips. Any definitive inactive or kill-switch answer evicts it at
    * once; `force: true` calls never get stale answers; a stale answer never
-   * outlives the key's `expiresAt`. Default {@link DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS};
-   * 0 disables. Worst-case acceptance of a revoked key is `ttlMs + staleIfErrorMs`.
+   * outlives the key's `expiresAt` (an unparseable `expiresAt` gets no stale
+   * answer). Default {@link DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS}; 0 disables.
+   * Clamped so `ttlMs + staleIfErrorMs <= MAX_INTROSPECTION_STALENESS_MS`.
    */
   staleIfErrorMs?: number;
   /** Per-key introspection requests per minute; <= 0 disables (default 60). */
@@ -411,9 +416,10 @@ export interface AfKeysClientOptions {
   /** Injectable `[0, 1)` random source for retry jitter (tests). */
   random?: () => number;
   /**
-   * Sink for operator-facing warnings (introspect token rejected). Messages
-   * never contain token or key values. Defaults to `console.error`; emitted
-   * at most once per minute.
+   * Sink for operator-facing warnings: introspect token rejected (at most once
+   * per minute per client instance) and a reduced `ttlMs` (once at
+   * construction). Messages never contain token or key values. Defaults to
+   * `console.error`.
    */
   warn?: (message: string) => void;
 }
@@ -425,9 +431,10 @@ export interface AfKeysClientOptions {
  */
 export const DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS = 30_000;
 /**
- * Absolute cap on `ttlMs + staleIfErrorMs` (60s): the worst-case revocation
- * latency in the af-keys revocation and cache contract. `staleIfErrorMs` is
- * clamped so the sum never exceeds it.
+ * Absolute cap (60s) on how long an active answer is accepted after the start
+ * of the introspection request that produced it: the worst-case revocation
+ * latency in the af-keys revocation and cache contract. `ttlMs` is reduced to
+ * it, and `staleIfErrorMs` is clamped so `ttlMs + staleIfErrorMs` never exceeds it.
  */
 export const MAX_INTROSPECTION_STALENESS_MS = 60_000;
 /** Retry-After (seconds) reported for unavailability without an upstream hint. */
@@ -518,11 +525,20 @@ type AttemptOutcome =
  */
 export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriStateClient {
   const fetchImpl = options.fetch ?? fetch;
-  const ttl = options.ttlMs ?? DEFAULT_INTROSPECTION_TTL_MS;
+  const warn = options.warn ?? ((message: string) => console.error(message));
+  const configuredTtl = options.ttlMs ?? DEFAULT_INTROSPECTION_TTL_MS;
+  // The fresh window alone must also respect the 60s revocation bound.
+  const ttl = Math.min(configuredTtl, MAX_INTROSPECTION_STALENESS_MS);
+  if (configuredTtl > MAX_INTROSPECTION_STALENESS_MS) {
+    warn(
+      `[af-keys] introspection ttlMs ${configuredTtl} exceeds the revocation bound; `
+        + `using ${MAX_INTROSPECTION_STALENESS_MS} (MAX_INTROSPECTION_STALENESS_MS)`,
+    );
+  }
   const timeoutMs = options.timeoutMs ?? DEFAULT_INTROSPECTION_TIMEOUT_MS;
   const maxEntries = Math.max(1, Math.trunc(options.maxEntries ?? DEFAULT_CACHE_MAX_ENTRIES));
   const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
-  // Clamp so ttl + stale never exceeds the 60s revocation bound.
+  // Clamp against the clamped ttl so ttl + stale never exceeds the 60s bound.
   const staleIfErrorMs = Math.min(
     Math.max(0, options.staleIfErrorMs ?? DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS),
     Math.max(0, MAX_INTROSPECTION_STALENESS_MS - ttl),
@@ -532,7 +548,6 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
   const [jitterMin, jitterMax] = options.retryJitterMs ?? DEFAULT_RETRY_JITTER_MS;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const random = options.random ?? Math.random;
-  const warn = options.warn ?? ((message: string) => console.error(message));
   let lastAuthWarningAt = Number.NEGATIVE_INFINITY;
   const cache = new Map<string, CachedIntrospection>();
   const inflight = new Map<string, Promise<AfKeysIntrospectionResult>>();
@@ -572,7 +587,8 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     if (!entry || entry.value.status !== 'active' || entry.staleUntil <= nowMs) return undefined;
     if (entry.value.expiresAt !== undefined) {
       const keyExpiry = Date.parse(entry.value.expiresAt);
-      if (!Number.isNaN(keyExpiry) && keyExpiry <= nowMs) return undefined;
+      // Fail closed: an unparseable expiry never earns a stale answer.
+      if (Number.isNaN(keyExpiry) || keyExpiry <= nowMs) return undefined;
     }
     return { ...entry.value, stale: true };
   };
@@ -714,7 +730,7 @@ export interface AfKeysIntrospectionFailure {
  * Maps an introspection result to the HTTP denial a service should return, or
  * `null` when the key is definitively active. Use this instead of checking
  * `active` alone so an unavailable introspector yields 503 + Retry-After (429
- * when throttled) rather than 401, which clients treat as a bad credential.
+ * when throttled) rather than 401, which signals a bad credential.
  * Fails closed: anything other than a definitive active answer is a denial.
  */
 export function afKeysIntrospectionFailure(central: AfKeysIntrospection): AfKeysIntrospectionFailure | null {
