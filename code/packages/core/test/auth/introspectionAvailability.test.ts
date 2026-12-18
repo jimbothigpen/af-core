@@ -865,6 +865,61 @@ describe('f80b3e20: a 200 body without a boolean active is unavailable, not revo
   });
 });
 
+describe('f80b3e20 delta: non-boolean revoked/kill-switch flags are unavailable, not authenticated', () => {
+  const FLAGS = ['revoked', 'revocation', 'kill_switch', 'killSwitch', 'disabled'] as const;
+  const BAD: Array<[string, unknown]> = [
+    ['"true"', 'true'],
+    ['"yes"', 'yes'],
+    ['"false"', 'false'],
+    ['1', 1],
+    ['0', 0],
+    ['null', null],
+    ['{}', {}],
+    ['[]', []],
+  ];
+
+  for (const flag of FLAGS) {
+    for (const [label, value] of BAD) {
+      it(`maps active:true with ${flag}=${label} to unavailable invalid_response (503)`, async () => {
+        const { impl, calls } = scriptedFetch([json({ active: true, [flag]: value })]);
+        const { client } = makeClient(impl, { maxRetries: 2 });
+        const result = await client.introspect(KEY, { now: 0 });
+        expect(result).toMatchObject({
+          status: 'unavailable',
+          active: false,
+          unavailable: { reason: 'invalid_response', retryAfter: 5 },
+        });
+        expect(afKeysIntrospectionFailure(result)).toMatchObject({ status: 503, retryAfter: 5 });
+        expect(calls).toHaveLength(1);
+      });
+    }
+
+    it(`keeps ${flag} absent or false as today and ${flag}=true as a denial`, async () => {
+      const absent = makeClient(scriptedFetch([json({ active: true })]).impl);
+      expect(await absent.client.introspect(KEY, { now: 0 })).toMatchObject({ status: 'active', active: true });
+      const off = makeClient(scriptedFetch([json({ active: true, [flag]: false })]).impl);
+      expect(await off.client.introspect(KEY, { now: 0 })).toMatchObject({ status: 'active', active: true });
+      const on = makeClient(scriptedFetch([json({ active: true, [flag]: true })]).impl);
+      const denied = await on.client.introspect(KEY, { now: 0 });
+      expect(denied).toMatchObject({ status: 'inactive', active: false });
+      expect(afKeysIntrospectionFailure(denied)).toMatchObject({ status: flag === 'revoked' || flag === 'revocation' ? 401 : 403 });
+    });
+  }
+
+  it('does not cache a malformed-flag reply and still bounds stale serving', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), json({ active: true, revoked: 'true' })]);
+    const { client } = makeClient(impl, { maxRetries: 0, ttlMs: 1_000, staleIfErrorMs: 30_000 });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    expect(await client.introspect(KEY, { now: 2_000 })).toMatchObject({ status: 'active', stale: true });
+    expect((await client.introspect(KEY, { now: 40_000 })).status).toBe('unavailable');
+  });
+
+  it('a malformed flag on an inactive answer is also unavailable', async () => {
+    const { client } = makeClient(scriptedFetch([json({ active: false, revoked: 'yes' })]).impl);
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('unavailable');
+  });
+});
+
 describe('follow-up guards (f0242874, f382a05 review)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
