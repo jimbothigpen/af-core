@@ -348,6 +348,162 @@ describe('review fix: unparseable expiresAt (f0242874 review of e25663f)', () =>
   });
 });
 
+describe('review blocker: non-finite and non-number options (f0242874 review of 3db45dd)', () => {
+  const SECRET = 'introspect-secret-value-do-not-log';
+
+  /** Active at 0, af-keys down afterwards; returns what is served at `at`. */
+  async function servedDuringOutage(extra: Record<string, unknown>, at: number) {
+    const warnings: string[] = [];
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl, {
+      introspectToken: SECRET,
+      warn: (message) => warnings.push(message),
+      ...(extra as Partial<AfKeysClientOptions>),
+    });
+    await client.introspect(KEY, { now: 0 });
+    return { result: await client.introspect(KEY, { now: at }), warnings };
+  }
+
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ['NaN ttlMs', { ttlMs: Number.NaN }, 'ttlMs'],
+    ['NaN staleIfErrorMs', { staleIfErrorMs: Number.NaN }, 'staleIfErrorMs'],
+    ['NaN staleIfErrorMs with ttlMs 120000', { ttlMs: 120_000, staleIfErrorMs: Number.NaN }, 'staleIfErrorMs'],
+    ['string ttlMs', { ttlMs: '120000' }, 'ttlMs'],
+    ['string staleIfErrorMs', { staleIfErrorMs: '30000' }, 'staleIfErrorMs'],
+    ['null staleIfErrorMs', { staleIfErrorMs: null }, 'staleIfErrorMs'],
+  ];
+
+  for (const [label, extra, option] of cases) {
+    it(`${label}: serves no active answer at or after 60s during an outage and warns naming ${option}`, async () => {
+      for (const at of [60_000, 200_000]) {
+        const { result, warnings } = await servedDuringOutage(extra, at);
+        expect(result.active).toBe(false);
+        expect(result.status).toBe('unavailable');
+        expect(warnings.some((message) => message.includes(option))).toBe(true);
+        expect(warnings.join('\n')).not.toContain(SECRET);
+      }
+    });
+  }
+
+  it('NaN staleIfErrorMs falls back to 0 (no stale answers at all)', async () => {
+    const { result } = await servedDuringOutage({ staleIfErrorMs: Number.NaN, ttlMs: 1_000 }, 1_001);
+    expect(result.status).toBe('unavailable');
+  });
+
+  it('NaN ttlMs falls back to the 30s default', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: true })]);
+    const { client } = makeClient(impl, { ttlMs: Number.NaN, warn: () => undefined });
+    await client.introspect(KEY, { now: 0 });
+    await client.introspect(KEY, { now: 29_999 });
+    expect(calls).toHaveLength(1);
+    await client.introspect(KEY, { now: 30_000 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('undefined options use defaults without warnings', async () => {
+    const warnings: string[] = [];
+    makeClient(scriptedFetch([json({ active: true })]).impl, {
+      ttlMs: undefined,
+      staleIfErrorMs: undefined,
+      negativeTtlMs: undefined,
+      timeoutMs: undefined,
+      maxRetries: undefined,
+      introspectionRpm: undefined,
+      maxEntries: undefined,
+      warn: (message) => warnings.push(message),
+    });
+    expect(warnings).toHaveLength(0);
+  });
+
+  it('normalizes NaN negativeTtlMs, timeoutMs, maxRetries, introspectionRpm, maxEntries and retryJitterMs with warnings', async () => {
+    const warnings: string[] = [];
+    const { impl, calls } = scriptedFetch([json({}, 503), json({ active: false })]);
+    const { client, sleeps } = makeClient(impl, {
+      negativeTtlMs: Number.NaN,
+      timeoutMs: Number.NaN,
+      maxRetries: Number.NaN,
+      introspectionRpm: Number.NaN,
+      maxEntries: Number.NaN,
+      retryJitterMs: [Number.NaN, Number.NaN],
+      warn: (message) => warnings.push(message),
+    });
+    for (const option of ['negativeTtlMs', 'timeoutMs', 'maxRetries', 'introspectionRpm', 'maxEntries', 'retryJitterMs']) {
+      expect(warnings.some((message) => message.includes(option))).toBe(true);
+    }
+    const result = await client.introspect(KEY, { now: 0 });
+    // maxRetries -> default 1, jitter -> default range, negative cache -> default 0.
+    expect(calls).toHaveLength(2);
+    expect(result.status).toBe('inactive');
+    expect(sleeps[0]).toBeGreaterThanOrEqual(50);
+    expect(sleeps[0]).toBeLessThanOrEqual(250);
+    await client.introspect(KEY, { now: 1 });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('bounds the cache when maxEntries is NaN', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: true })]);
+    const { client } = makeClient(impl, { maxEntries: Number.NaN, warn: () => undefined });
+    for (let index = 0; index < 1_001; index += 1) await client.introspect(`af_live_k${index}`, { now: 0 });
+    await client.introspect('af_live_k0', { now: 1 });
+    expect(calls).toHaveLength(1_002);
+  });
+
+  it('treats a non-finite per-call now as the current time and never serves stale forever', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), new TypeError('down')]);
+    const { client } = makeClient(impl);
+    await client.introspect(KEY, { now: 0 });
+    const result = await client.introspect(KEY, { now: Number.NaN });
+    expect(result.status).toBe('unavailable');
+  });
+});
+
+describe('review major: malformed expires_at (f0242874 review of 3db45dd)', () => {
+  const malformed: Array<[string, unknown]> = [
+    ['numeric', 40_000],
+    ['boolean', true],
+    ['object', { at: '2027-01-01T00:00:00Z' }],
+    ['number-like string', '40000'],
+    ['date-only string', '2099-01-01'],
+    ['empty string', ''],
+  ];
+
+  for (const [label, value] of malformed) {
+    it(`never serves stale for a ${label} expires_at`, async () => {
+      const { impl } = scriptedFetch([json({ active: true, expires_at: value }), new TypeError('down')]);
+      const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 30_000 });
+      expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+      const result = await client.introspect(KEY, { now: 1_500 });
+      expect(result.status).toBe('unavailable');
+      expect(result.active).toBe(false);
+    });
+  }
+
+  for (const [label, body] of [
+    ['null', { active: true, expires_at: null }],
+    ['absent', { active: true }],
+  ] as const) {
+    it(`treats a ${label} expires_at as no expiry and still serves bounded stale`, async () => {
+      const { impl } = scriptedFetch([json(body), new TypeError('down')]);
+      const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 30_000 });
+      await client.introspect(KEY, { now: 0 });
+      expect((await client.introspect(KEY, { now: 1_500 })).stale).toBe(true);
+    });
+  }
+
+  it('serves stale for a valid ISO-8601 expires_at until that instant', async () => {
+    const { impl } = scriptedFetch([json({ active: true, expires_at: new Date(5_000).toISOString() }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 1_000, staleIfErrorMs: 30_000 });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 4_999 })).stale).toBe(true);
+    expect((await client.introspect(KEY, { now: 5_000 })).status).toBe('unavailable');
+  });
+
+  it('does not expose a non-string expires_at as expiresAt', async () => {
+    const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: 40_000 })]).impl);
+    expect((await client.introspect(KEY, { now: 0 })).expiresAt).toBeUndefined();
+  });
+});
+
 describe('tri-state result type (f0242874 coordinator condition 3)', () => {
   it('narrows on status so unavailable details need no optional chaining', async () => {
     const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);
