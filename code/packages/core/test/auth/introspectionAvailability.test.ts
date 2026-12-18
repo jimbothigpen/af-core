@@ -722,6 +722,23 @@ describe('review blocker: expiry checked with the post-fetch clock (f0242874 rev
   });
 });
 
+describe('mutant guard: no cache entry when the TTL ended during the fetch (f0242874)', () => {
+  it('offers no stale copy of an answer whose fresh window was over when its fetch completed', async () => {
+    let t = 0;
+    const { impl } = scriptedFetch([
+      () => {
+        t = 2_000;
+        return json({ active: true });
+      },
+      new TypeError('down'),
+    ]);
+    const { client } = makeClient(impl, { clock: () => t, ttlMs: 1_000, staleIfErrorMs: 30_000, maxRetries: 0 });
+    expect((await client.introspect(KEY)).status).toBe('active');
+    t = 3_000;
+    expect((await client.introspect(KEY)).status).toBe('unavailable');
+  });
+});
+
 describe('review minors (f0242874 review of 8498e92)', () => {
   it('caps a huge timeoutMs at 30s so requests still work, with a warning', async () => {
     const warnings: string[] = [];
