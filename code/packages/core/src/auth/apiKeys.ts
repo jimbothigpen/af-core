@@ -238,11 +238,55 @@ export class RateLimiter {
   }
 }
 
+/** Outcome of one introspection: a definitive answer, or no answer at all. */
+export type AfKeysIntrospectionStatus = 'active' | 'inactive' | 'unavailable';
+
+/** Why introspection produced no definitive answer. */
+export type AfKeysUnavailableReason =
+  /** Per-request timeout elapsed. */
+  | 'timeout'
+  /** Connection refused/reset, DNS failure, or another transport error. */
+  | 'network'
+  /** af-keys answered a non-2xx status other than 429. */
+  | 'upstream_status'
+  /** af-keys answered 429. */
+  | 'upstream_throttled'
+  /** af-keys answered 2xx with a body that is not a JSON object. */
+  | 'invalid_response'
+  /** The client-side per-key introspection throttle rejected the call. */
+  | 'throttled';
+
+export interface AfKeysUnavailable {
+  reason: AfKeysUnavailableReason;
+  /** Seconds the caller should wait before retrying (always >= 1). */
+  retryAfter: number;
+  /** HTTP status af-keys answered, for `upstream_status` / `upstream_throttled`. */
+  upstreamStatus?: number;
+}
+
 export interface AfKeysIntrospection {
-  /** False when the key is revoked, unknown, or disabled by a kill-switch. */
+  /**
+   * Tri-state outcome. `unavailable` means af-keys gave no definitive answer;
+   * it never authorizes and must not be reported as an invalid key (use 503,
+   * or 429 when `throttled`). Absent only on results from legacy clients;
+   * treat absent as `active ? 'active' : 'inactive'`.
+   */
+  status?: AfKeysIntrospectionStatus;
+  /**
+   * True only for a definitive active answer. False when the key is revoked,
+   * unknown, or disabled by a kill-switch, and also (fail closed) when
+   * `status` is `unavailable`.
+   */
   active: boolean;
-  /** True when the pre-introspection client throttle rejected the call. */
+  /** Present when `status` is `unavailable`. */
+  unavailable?: AfKeysUnavailable;
+  /** True when the client-side introspection throttle rejected the call. */
   throttled?: boolean;
+  /**
+   * True when this active answer was served from cache past its TTL because
+   * af-keys was unavailable or throttled (bounded by `staleIfErrorMs`).
+   */
+  stale?: boolean;
   /** Explicit central kill-switch; always denies when true. */
   killSwitch?: boolean;
   /** Central grants (roles/scopes) to merge with local grants. */
@@ -270,26 +314,57 @@ export interface AfKeysClientOptions {
   maxEntries?: number;
   /** TTL for cached inactive answers; 0 disables negative caching (default 0). */
   negativeTtlMs?: number;
+  /**
+   * Extra time past `ttlMs` during which the last definitive ACTIVE answer is
+   * served (marked `stale: true`) while af-keys is unavailable or the client
+   * throttle trips. Any definitive inactive or kill-switch answer evicts it at
+   * once; `force: true` calls never get stale answers; a stale answer never
+   * outlives the key's `expiresAt`. Default {@link DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS};
+   * 0 disables. Worst-case acceptance of a revoked key is `ttlMs + staleIfErrorMs`.
+   */
+  staleIfErrorMs?: number;
   /** Per-key introspection requests per minute; <= 0 disables (default 60). */
   introspectionRpm?: number;
   /** Per-request introspection timeout in milliseconds (default 5000). */
   timeoutMs?: number;
+  /** Retries after a retryable failure (timeout, network, 408, 429, 5xx); default 1. */
+  maxRetries?: number;
+  /** Jitter range `[min, max]` in milliseconds before a retry (default `[50, 250]`). */
+  retryJitterMs?: readonly [number, number];
   /** Injectable fetch for tests. */
   fetch?: typeof fetch;
+  /** Injectable delay for tests. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Injectable `[0, 1)` random source for retry jitter (tests). */
+  random?: () => number;
 }
+
+/**
+ * Default stale-if-error grace (30s). With the 30s positive TTL a consumer
+ * accepts a revoked key for at most 60s, the worst-case bound in the af-keys
+ * revocation and cache contract.
+ */
+export const DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS = 30_000;
+/** Retry-After (seconds) reported for unavailability without an upstream hint. */
+export const DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 
 const DEFAULT_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_NEGATIVE_TTL_MS = 0;
 const DEFAULT_INTROSPECTION_RPM = 60;
+const DEFAULT_MAX_RETRIES = 1;
+const DEFAULT_RETRY_JITTER_MS: readonly [number, number] = [50, 250];
+const MAX_UPSTREAM_RETRY_AFTER_SECONDS = 60;
 
 interface CachedIntrospection {
   value: AfKeysIntrospection;
+  /** End of the fresh window. */
   expiresAt: number;
+  /** End of the stale-if-error window (>= expiresAt). */
+  staleUntil: number;
 }
 
-function normalizeIntrospection(raw: unknown, service?: string): AfKeysIntrospection {
-  if (typeof raw !== 'object' || raw === null) return { active: false };
-  const data = raw as Record<string, unknown>;
+function normalizeIntrospection(raw: Record<string, unknown>, service?: string): AfKeysIntrospection {
+  const data = raw;
   const revoked = data.revoked === true || data.revocation === true;
   const killSwitch = data.kill_switch === true || data.killSwitch === true || data.disabled === true;
   const active = data.active === true && !revoked && !killSwitch;
@@ -303,6 +378,7 @@ function normalizeIntrospection(raw: unknown, service?: string): AfKeysIntrospec
     : data.grants ?? data.scopes;
   const grants = Array.isArray(selected) ? selected.filter((item): item is string => typeof item === 'string') : [];
   return {
+    status: active ? 'active' : 'inactive',
     active,
     killSwitch,
     grants,
@@ -315,30 +391,74 @@ function normalizeIntrospection(raw: unknown, service?: string): AfKeysIntrospec
   };
 }
 
-/** Creates an `af_live_*` introspection client with a bounded short-TTL cache. */
+function unavailableResult(unavailable: AfKeysUnavailable, throttled = false): AfKeysIntrospection {
+  return throttled
+    ? { status: 'unavailable', active: false, throttled: true, unavailable }
+    : { status: 'unavailable', active: false, unavailable };
+}
+
+/** Parses a delta-seconds `Retry-After` header into `[1, 60]`, or undefined. */
+function parseRetryAfter(header: string | null): number | undefined {
+  if (!header || !/^\s*\d+\s*$/.test(header)) return undefined;
+  const seconds = Number.parseInt(header, 10);
+  return Math.min(MAX_UPSTREAM_RETRY_AFTER_SECONDS, Math.max(1, seconds));
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+type AttemptOutcome =
+  | { kind: 'answer'; value: AfKeysIntrospection }
+  | { kind: 'unavailable'; unavailable: AfKeysUnavailable; retryable: boolean };
+
+/**
+ * Creates an `af_live_*` introspection client with a bounded short-TTL cache.
+ *
+ * Results are tri-state (`status`): a definitive `active` / `inactive` answer
+ * from af-keys, or `unavailable` when af-keys gave none (timeout, transport
+ * error, non-2xx, unparseable body, or the client throttle). `unavailable`
+ * always has `active: false` (fail closed) and is never cached. Retryable
+ * failures are retried `maxRetries` times after a jittered delay. Concurrent
+ * misses for one key and service share a single upstream call.
+ */
 export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
   const fetchImpl = options.fetch ?? fetch;
   const ttl = options.ttlMs ?? DEFAULT_INTROSPECTION_TTL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_INTROSPECTION_TIMEOUT_MS;
   const maxEntries = Math.max(1, Math.trunc(options.maxEntries ?? DEFAULT_CACHE_MAX_ENTRIES));
   const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
+  const staleIfErrorMs = Math.max(0, options.staleIfErrorMs ?? DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS);
   const introspectionRpm = options.introspectionRpm ?? DEFAULT_INTROSPECTION_RPM;
+  const maxRetries = Math.max(0, Math.trunc(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  const [jitterMin, jitterMax] = options.retryJitterMs ?? DEFAULT_RETRY_JITTER_MS;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const random = options.random ?? Math.random;
   const cache = new Map<string, CachedIntrospection>();
+  const inflight = new Map<string, Promise<AfKeysIntrospection>>();
   const throttle = new RateLimiter(60_000);
   const endpoint = options.url.replace(/\/+$/, '');
 
   const sweepExpired = (nowMs: number): void => {
     for (const [key, entry] of cache) {
-      if (entry.expiresAt <= nowMs) cache.delete(key);
+      if (entry.staleUntil <= nowMs) cache.delete(key);
     }
   };
 
   const remember = (cacheKey: string, value: AfKeysIntrospection, nowMs: number): void => {
-    const entryTtl = value.active === false ? negativeTtlMs : ttl;
-    sweepExpired(nowMs);
+    // Any definitive answer replaces the previous entry, so a revoked or
+    // kill-switched key can never be resurrected from a stale positive entry.
     cache.delete(cacheKey);
+    sweepExpired(nowMs);
+    const entryTtl = value.active ? ttl : negativeTtlMs;
     if (entryTtl <= 0) return;
-    cache.set(cacheKey, { value, expiresAt: nowMs + entryTtl });
+    const expiresAt = nowMs + entryTtl;
+    const staleUntil = value.active ? expiresAt + staleIfErrorMs : expiresAt;
+    cache.set(cacheKey, { value, expiresAt, staleUntil });
     while (cache.size > maxEntries) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
@@ -346,46 +466,172 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
     }
   };
 
+  /** Last active answer still inside its stale window and before key expiry. */
+  const staleActive = (cacheKey: string, nowMs: number): AfKeysIntrospection | undefined => {
+    const entry = cache.get(cacheKey);
+    if (!entry || !entry.value.active || entry.staleUntil <= nowMs) return undefined;
+    if (entry.value.expiresAt !== undefined) {
+      const keyExpiry = Date.parse(entry.value.expiresAt);
+      if (!Number.isNaN(keyExpiry) && keyExpiry <= nowMs) return undefined;
+    }
+    return { ...entry.value, stale: true };
+  };
+
+  const attempt = async (key: string, service: string | undefined): Promise<AttemptOutcome> => {
+    let response: Response;
+    try {
+      response = await fetchImpl(`${endpoint}/api/keys/introspect`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+          authorization: `Bearer ${options.introspectToken}`,
+        },
+        body: JSON.stringify({ token: key, service }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      return {
+        kind: 'unavailable',
+        retryable: true,
+        unavailable: {
+          reason: isTimeoutError(error) ? 'timeout' : 'network',
+          retryAfter: DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS,
+        },
+      };
+    }
+    if (!response.ok) {
+      // Release the body without waiting: cancel() can stay pending (e.g. on a
+      // tee'd stream) and must never delay the auth decision.
+      response.body?.cancel().catch(() => undefined);
+      const throttledUpstream = response.status === 429;
+      return {
+        kind: 'unavailable',
+        retryable: isRetryableStatus(response.status),
+        unavailable: {
+          reason: throttledUpstream ? 'upstream_throttled' : 'upstream_status',
+          upstreamStatus: response.status,
+          retryAfter: parseRetryAfter(response.headers.get('retry-after')) ?? DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS,
+        },
+      };
+    }
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch (error) {
+      return {
+        kind: 'unavailable',
+        retryable: isTimeoutError(error),
+        unavailable: {
+          reason: isTimeoutError(error) ? 'timeout' : 'invalid_response',
+          retryAfter: DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS,
+        },
+      };
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return {
+        kind: 'unavailable',
+        retryable: false,
+        unavailable: { reason: 'invalid_response', retryAfter: DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS },
+      };
+    }
+    return { kind: 'answer', value: normalizeIntrospection(body as Record<string, unknown>, service) };
+  };
+
+  const resolve = async (key: string, service: string | undefined): Promise<AttemptOutcome> => {
+    let outcome = await attempt(key, service);
+    for (let retry = 0; retry < maxRetries && outcome.kind === 'unavailable' && outcome.retryable; retry += 1) {
+      const span = Math.max(0, jitterMax - jitterMin);
+      await sleep(Math.round(jitterMin + random() * span));
+      outcome = await attempt(key, service);
+    }
+    return outcome;
+  };
+
   return {
     async introspect(key, callOptions = {}) {
       const service = callOptions.service ?? options.service;
-      const cacheKey = JSON.stringify([hashApiKey(key), service]);
+      const tokenHash = hashApiKey(key);
+      const cacheKey = JSON.stringify([tokenHash, service]);
       const nowMs = callOptions.now ?? Date.now();
+      const force = callOptions.force === true;
       sweepExpired(nowMs);
-      if (!callOptions.force) {
+      if (!force) {
         const cached = cache.get(cacheKey);
         if (cached && cached.expiresAt > nowMs) {
           cache.delete(cacheKey);
           cache.set(cacheKey, cached);
           return cached.value;
         }
+        // Share one upstream call between concurrent misses (not for forced calls).
+        const pending = inflight.get(cacheKey);
+        if (pending) return pending;
       }
-      const admission = throttle.check(hashApiKey(key), introspectionRpm, nowMs);
-      if (!admission.allowed) return { active: false, throttled: true };
-      try {
-        const response = await fetchImpl(`${endpoint}/api/keys/introspect`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            accept: 'application/json',
-            authorization: `Bearer ${options.introspectToken}`,
-          },
-          body: JSON.stringify({ token: key, service }),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!response.ok) {
-          // Fail closed: an unreachable/denied introspector never grants access.
-          return { active: false };
+      const admission = throttle.check(tokenHash, introspectionRpm, nowMs);
+      if (!admission.allowed) {
+        return (!force && staleActive(cacheKey, nowMs))
+          || unavailableResult({ reason: 'throttled', retryAfter: admission.info?.retryAfter ?? 1 }, true);
+      }
+      const run = (async (): Promise<AfKeysIntrospection> => {
+        const outcome = await resolve(key, service);
+        if (outcome.kind === 'answer') {
+          remember(cacheKey, outcome.value, nowMs);
+          return outcome.value;
         }
-        const value = normalizeIntrospection(await response.json(), service);
-        remember(cacheKey, value, nowMs);
-        return value;
-      } catch {
-        // Fail closed: network errors and per-request timeouts never grant access.
-        return { active: false };
+        // Fail closed: no definitive answer never authorizes, except a bounded
+        // stale copy of a definitive active answer for non-forced calls.
+        return (!force && staleActive(cacheKey, nowMs)) || unavailableResult(outcome.unavailable);
+      })();
+      if (force) return run;
+      inflight.set(cacheKey, run);
+      try {
+        return await run;
+      } finally {
+        if (inflight.get(cacheKey) === run) inflight.delete(cacheKey);
       }
     },
   };
+}
+
+/** A service-layer denial derived from an introspection result. */
+export interface AfKeysIntrospectionFailure {
+  status: 401 | 403 | 429 | 503;
+  code: 'revoked' | 'kill_switch' | 'rate_limited' | 'introspection_unavailable';
+  message: string;
+  retryAfter?: number;
+}
+
+/**
+ * Maps an introspection result to the HTTP denial a service should return, or
+ * `null` when the key is definitively active. Use this instead of checking
+ * `active` alone so an unavailable introspector yields 503 + Retry-After (429
+ * when throttled) rather than 401, which clients treat as a bad credential.
+ * Fails closed: anything other than a definitive active answer is a denial.
+ */
+export function afKeysIntrospectionFailure(central: AfKeysIntrospection): AfKeysIntrospectionFailure | null {
+  if (central.throttled === true) {
+    return {
+      status: 429,
+      code: 'rate_limited',
+      message: 'API key introspection rate limit exceeded',
+      retryAfter: central.unavailable?.retryAfter ?? 1,
+    };
+  }
+  if (central.status === 'unavailable') {
+    return {
+      status: 503,
+      code: 'introspection_unavailable',
+      message: 'API key introspection is temporarily unavailable; retry later',
+      retryAfter: central.unavailable?.retryAfter ?? DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS,
+    };
+  }
+  if (central.killSwitch) {
+    return { status: 403, code: 'kill_switch', message: 'API key has been disabled centrally' };
+  }
+  if (central.active !== true || (central.status !== undefined && central.status !== 'active')) {
+    return { status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
+  }
+  return null;
 }
 
 /** Reads `AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`, returning `null` when unset. */
@@ -413,7 +659,7 @@ export type ApiKeyAuthResult =
     }
   | {
       ok: false;
-      status: 401 | 403 | 429;
+      status: 401 | 403 | 429 | 503;
       code: string;
       message: string;
       retryAfter?: number;
@@ -521,14 +767,11 @@ export async function authenticateApiKey(
       return { ok: false, status: 401, code: 'central_keys_disabled', message: 'af_live_* keys are not accepted by this service' };
     }
     const central = await options.afKeys.introspect(token, { service: options.service });
-    if (central.throttled === true) {
-      return { ok: false, status: 429, code: 'rate_limited', message: 'API key introspection rate limit exceeded' };
-    }
-    if (central.killSwitch) {
-      return { ok: false, status: 403, code: 'kill_switch', message: 'API key has been disabled centrally' };
-    }
-    if (!central.active) {
-      return { ok: false, status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
+    const failure = afKeysIntrospectionFailure(central);
+    if (failure) {
+      return failure.retryAfter === undefined
+        ? { ok: false, status: failure.status, code: failure.code, message: failure.message }
+        : { ok: false, status: failure.status, code: failure.code, message: failure.message, retryAfter: failure.retryAfter };
     }
     let localRecord: ApiKeyRecord | undefined;
     if (options.store) {
@@ -616,10 +859,35 @@ export function apiKeyAuthHeaders(result: ApiKeyAuthResult): Record<string, stri
     }
     return headers;
   }
-  if (result.status === 429 && result.retryAfter !== undefined) {
+  if ((result.status === 429 || result.status === 503) && result.retryAfter !== undefined) {
     return { 'retry-after': String(result.retryAfter) };
   }
   return {};
+}
+
+/**
+ * Structural MCP authenticator rejection (see `McpAuthenticate` in
+ * `@agent-fabric/core/mcp`). A 401 keeps the Bearer challenge; 403/429/503
+ * are answered as-is with `Retry-After` when present.
+ */
+export interface ApiKeyMcpRejection {
+  reject: { status: number; code?: string; message?: string; retryAfter?: number };
+}
+
+/**
+ * Adapts an {@link ApiKeyAuthResult} to an MCP `authenticate` return value so
+ * MCP routes answer 503/429 for an unavailable or throttled introspector
+ * instead of a forced 401. Success maps `scopes` (not local additive grants).
+ */
+export function apiKeyAuthToMcp(
+  result: ApiKeyAuthResult,
+): { subject?: string; scopes: string[]; authMethod: string; tenantId: string } | ApiKeyMcpRejection {
+  if (result.ok) {
+    return { subject: result.subject, scopes: [...result.scopes], authMethod: result.authMethod, tenantId: result.tenantId };
+  }
+  const reject: ApiKeyMcpRejection['reject'] = { status: result.status, code: result.code, message: result.message };
+  if (result.retryAfter !== undefined) reject.retryAfter = result.retryAfter;
+  return { reject };
 }
 
 /** Minimal in-memory store for tests and single-tenant standalone installs. */

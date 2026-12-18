@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — af-keys introspection outages no longer reported as 401
+
+### `@agent-fabric/core`
+
+- **Auth (`@agent-fabric/core/auth`)**
+  - `createAfKeysClient().introspect()` returns a tri-state `status` (`active` / `inactive` / `unavailable`). Timeouts, network errors, non-2xx answers, unparseable bodies and the client throttle now yield `unavailable` with `unavailable: { reason, retryAfter, upstreamStatus? }` instead of `{ active: false }`. `active` stays `false` on `unavailable` (fail closed).
+  - One retry with `50-250ms` jitter on timeout, network, `408`, `429` and `5xx` (`maxRetries`, `retryJitterMs`). Concurrent misses per key and service share one upstream call.
+  - Bounded stale-while-error (`staleIfErrorMs`, default `DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS = 30_000`): the last active answer is served with `stale: true` while af-keys is unavailable or throttled; never after a definitive inactive/kill-switch answer, past `expiresAt`, or for `force: true`.
+  - New `afKeysIntrospectionFailure(result)` maps a result to `401`/`403`/`429`/`503` (+ `retryAfter`). `authenticateApiKey` returns `503 introspection_unavailable` and `429 rate_limited` with `retryAfter`; `apiKeyAuthHeaders` emits `Retry-After` for `503`. `ApiKeyAuthResult` failure `status` adds `503`.
+  - New `apiKeyAuthToMcp(result)` adapter; exported `DEFAULT_INTROSPECTION_TIMEOUT_MS` and `DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS`.
+- **MCP (`@agent-fabric/core/mcp`)**
+  - `McpAuthenticate` may return `McpAuthRejection` (`{ reject: { status, code?, message?, retryAfter? } }`); `403`/`429`/`503` are answered as-is with `Retry-After`, other statuses as the standard `401` challenge.
+
+### Upgrade notes
+
+- Services that call `afKeys.introspect()` directly and test only `active` still answer `401` during an af-keys outage. Replace those checks with `afKeysIntrospectionFailure(result)` and return its `status`, `code` and `Retry-After`.
+- MCP routes should return `apiKeyAuthToMcp(result)` (or an equivalent `{ reject }`) from `authenticate` instead of `null` for non-401 failures.
+- Code that compared introspection results with `toEqual({ active: false })` must match on `status` instead.
+
 ## 0.2.1 — Security hardening, shared auth/db/config/mcp helpers, and `@agent-fabric/models@0.1.1`
 
 ### `@agent-fabric/core`

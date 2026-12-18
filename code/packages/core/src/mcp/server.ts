@@ -46,14 +46,27 @@ export interface McpAuthContext {
 }
 
 /**
+ * Explicit authenticator rejection. `401` (or any status outside
+ * `401 | 403 | 429 | 503`) answers the standard `401` + `WWW-Authenticate`
+ * challenge; `403`, `429` and `503` are answered as-is with `Retry-After`
+ * when `retryAfter` is set. Return `503` when the credential could not be
+ * checked (e.g. af-keys unavailable) so clients retry instead of treating the
+ * credential as invalid.
+ */
+export interface McpAuthRejection {
+  reject: { status: number; code?: string; message?: string; retryAfter?: number };
+}
+
+/**
  * Authenticates an inbound MCP request.
  *
- * Return an `McpAuthContext` to allow the request, or `null` to reject it with
- * `401` + `WWW-Authenticate: Bearer`.
+ * Return an `McpAuthContext` to allow the request, `null` to reject it with
+ * `401` + `WWW-Authenticate: Bearer`, or an {@link McpAuthRejection} to reject
+ * it with a specific status. A thrown error answers `401`.
  */
 export type McpAuthenticate = (
   request: Request,
-) => McpAuthContext | null | Promise<McpAuthContext | null>;
+) => McpAuthContext | McpAuthRejection | null | Promise<McpAuthContext | McpAuthRejection | null>;
 
 /** Per-call context handed to a tool handler. */
 export interface McpToolContext {
@@ -230,6 +243,32 @@ function unauthorized(
   });
 }
 
+const PASS_THROUGH_REJECTION_STATUSES = new Set([403, 429, 503]);
+
+function isAuthRejection(value: McpAuthContext | McpAuthRejection): value is McpAuthRejection {
+  return typeof (value as McpAuthRejection).reject === 'object' && (value as McpAuthRejection).reject !== null;
+}
+
+function rejected(
+  request: Request,
+  rejection: McpAuthRejection['reject'],
+  protectedResourceMetadata?: ProtectedResourceMetadataOptions | boolean,
+): Response {
+  if (!PASS_THROUGH_REJECTION_STATUSES.has(rejection.status)) return unauthorized(request, protectedResourceMetadata);
+  const headers: Record<string, string> = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  };
+  if (rejection.retryAfter !== undefined && Number.isFinite(rejection.retryAfter)) {
+    headers['retry-after'] = String(Math.max(1, Math.ceil(rejection.retryAfter)));
+  }
+  const fallback = rejection.status === 503 ? 'unavailable' : rejection.status === 429 ? 'rate_limited' : 'forbidden';
+  return new Response(
+    JSON.stringify({ error: rejection.code ?? fallback, message: rejection.message ?? 'Request rejected' }),
+    { status: rejection.status, headers },
+  );
+}
+
 function toolError(message: string): CallToolResult {
   return { content: [{ type: 'text', text: message }], isError: true };
 }
@@ -325,13 +364,15 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   return async function mcpHandler(request: Request): Promise<Response> {
     if (request.method !== 'POST') return methodNotAllowed();
 
-    let auth: McpAuthContext | null;
+    let authResult: McpAuthContext | McpAuthRejection | null;
     try {
-      auth = await options.authenticate(request);
+      authResult = await options.authenticate(request);
     } catch {
       return unauthorized(request, options.protectedResourceMetadata);
     }
-    if (!auth) return unauthorized(request, options.protectedResourceMetadata);
+    if (!authResult) return unauthorized(request, options.protectedResourceMetadata);
+    if (isAuthRejection(authResult)) return rejected(request, authResult.reject, options.protectedResourceMetadata);
+    const auth: McpAuthContext = authResult;
 
     const policy = requestPolicy(request);
     const catalog = await options.catalog(auth);

@@ -488,7 +488,12 @@ describe('createAfKeysClient', () => {
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', introspectionRpm: 1, fetch: impl });
     expect((await client.introspect('af_live_first', { now: 0 })).active).toBe(true);
     expect((await client.introspect('af_live_first', { now: 1 })).active).toBe(true);
-    await expect(client.introspect('af_live_first', { now: 2, force: true, service: 'other' })).resolves.toEqual({ active: false, throttled: true });
+    await expect(client.introspect('af_live_first', { now: 2, force: true, service: 'other' })).resolves.toMatchObject({
+      status: 'unavailable',
+      active: false,
+      throttled: true,
+      unavailable: { reason: 'throttled' },
+    });
     expect(calls).toHaveLength(1);
     expect((await client.introspect('af_live_first', { now: 60_000, force: true })).active).toBe(true);
     expect(calls).toHaveLength(2);
@@ -524,7 +529,11 @@ describe('createAfKeysClient', () => {
       throw new TypeError('fetch failed');
     }) as typeof fetch;
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
-    await expect(client.introspect('af_live_abc12345')).resolves.toEqual({ active: false });
+    await expect(client.introspect('af_live_abc12345')).resolves.toMatchObject({
+      status: 'unavailable',
+      active: false,
+      unavailable: { reason: 'network' },
+    });
   });
 
   it('passes an AbortSignal and fails closed when introspection times out', async () => {
@@ -557,7 +566,8 @@ describe('createAfKeysClient', () => {
         headers: { 'content-type': 'application/json' },
       });
     }) as typeof fetch;
-    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
+    // maxRetries: 0 isolates caching from the one-retry behavior (f0242874).
+    const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', maxRetries: 0, fetch: impl });
     expect((await client.introspect('af_live_abc12345', { now: 0 })).active).toBe(false);
     expect((await client.introspect('af_live_abc12345', { now: 1 })).active).toBe(true);
     expect(calls).toBe(2);

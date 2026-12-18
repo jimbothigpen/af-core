@@ -14,6 +14,7 @@ export type {
   LazyMcpGatewayOptions,
   McpAuthContext,
   McpAuthenticate,
+  McpAuthRejection,
   McpHandler,
   McpHandlerOptions,
   McpToolAuditEvent,
