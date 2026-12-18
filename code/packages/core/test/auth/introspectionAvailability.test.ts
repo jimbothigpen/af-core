@@ -314,11 +314,19 @@ describe('tri-state result type (f0242874 coordinator condition 3)', () => {
       expect(active).toBe(true);
     } else {
       const status: 'inactive' = result.status;
-      // @ts-expect-error inactive results carry no unavailable details
-      expect(result.unavailable).toBeUndefined();
+      const details: undefined = result.unavailable;
+      expect(details).toBeUndefined();
       expect(status).toBe('inactive');
     }
     expect(result.status).toBe('unavailable');
+  });
+
+  it('keeps 0.2.x property reads compiling on every variant', async () => {
+    const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);
+    const result = await client.introspect(KEY, { now: 0 });
+    const legacy: { tenantId?: string; grants?: string[]; subject?: string; killSwitch?: boolean; expiresAt?: string; active: boolean } = result;
+    expect(legacy.active).toBe(false);
+    expect(legacy.tenantId).toBeUndefined();
   });
 });
 

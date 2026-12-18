@@ -30,6 +30,12 @@ Requires Node.js `>=22.18.0`. React 19 (`react`, `react-dom`) is an optional pee
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 
+## af-keys Introspection Availability
+
+`createAfKeysClient().introspect()` returns a status-discriminated result: `active`, `inactive` (revoked, expired, unknown or kill-switched) or `unavailable` (timeout, network error, af-keys `5xx`/`429`, unparseable body, client throttle, or `introspect_auth_failed` when af-keys rejects `AF_KEYS_INTROSPECT_TOKEN`). `unavailable` never authorizes and keeps `active: false`. Map results with `afKeysIntrospectionFailure()`: `401` inactive, `403` kill-switch, `429` throttled, `503` unavailable, with `Retry-After`. Never answer `401` for `unavailable`; MCP clients treat `401` as a bad credential and stop reconnecting.
+
+**Revocation latency:** with the defaults (`ttlMs` 30s, `staleIfErrorMs` 30s) a revoked key is accepted for at most 30s while af-keys is reachable and **up to 60s during an af-keys outage**, measured from the last successful introspection. `ttlMs + staleIfErrorMs` is capped at `MAX_INTROSPECTION_STALENESS_MS` (60s), the af-keys revocation contract bound. A stale answer is served only for a key whose last answer was active, never past its `expiresAt`, never for `force: true`, and any definitive inactive or kill-switch answer evicts it at once. Set `staleIfErrorMs: 0` to disable stale serving.
+
 ## Reverse Proxy & Login Throttling
 
 When deploying behind a reverse proxy (such as Traefik or Nginx), set `TRUST_PROXY=1` (or the exact trusted proxy hop count) so `clientIp()` and `throttleLocalLogin()` resolve the real client IP from `X-Forwarded-For` and isolate login rate limits per client IP instead of falling back to the shared unknown-IP ceiling. Leave `TRUST_PROXY=0` (default) when directly exposed so client-supplied `X-Forwarded-For` headers are ignored.

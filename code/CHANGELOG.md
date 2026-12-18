@@ -9,6 +9,9 @@
   - One retry with `50-250ms` jitter on timeout, network, `408`, `429` and `5xx` (`maxRetries`, `retryJitterMs`). Concurrent misses per key and service share one upstream call.
   - Bounded stale-while-error (`staleIfErrorMs`, default `DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS = 30_000`): the last active answer is served with `stale: true` while af-keys is unavailable or throttled; never after a definitive inactive/kill-switch answer, past `expiresAt`, or for `force: true`.
   - New `afKeysIntrospectionFailure(result)` maps a result to `401`/`403`/`429`/`503` (+ `retryAfter`). `authenticateApiKey` returns `503 introspection_unavailable` and `429 rate_limited` with `retryAfter`; `apiKeyAuthHeaders` emits `Retry-After` for `503`. `ApiKeyAuthResult` failure `status` adds `503`.
+  - `401`/`403` from the introspect endpoint report `unavailable` with reason `introspect_auth_failed` (no retry) and a secret-free warning via `warn` (default `console.error`), at most once per minute.
+  - `ttlMs + staleIfErrorMs` is clamped to `MAX_INTROSPECTION_STALENESS_MS = 60_000`; staleness is measured from the last successful introspection. Revocation latency during an af-keys outage is up to 60s.
+  - `createAfKeysClient` / `getEnvAfKeysClient` return `AfKeysTriStateClient`; results are the status-discriminated `AfKeysIntrospectionResult` (`AfKeysActiveIntrospection` / `AfKeysInactiveIntrospection` / `AfKeysUnavailableIntrospection`). The `AfKeysClient` injection interface still accepts legacy results without `status`.
   - New `apiKeyAuthToMcp(result)` adapter; exported `DEFAULT_INTROSPECTION_TIMEOUT_MS` and `DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS`.
 - **MCP (`@agent-fabric/core/mcp`)**
   - `McpAuthenticate` may return `McpAuthRejection` (`{ reject: { status, code?, message?, retryAfter? } }`); `403`/`429`/`503` are answered as-is with `Retry-After`, other statuses as the standard `401` challenge.

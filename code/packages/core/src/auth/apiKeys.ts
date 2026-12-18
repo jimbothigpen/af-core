@@ -247,8 +247,10 @@ export type AfKeysUnavailableReason =
   | 'timeout'
   /** Connection refused/reset, DNS failure, or another transport error. */
   | 'network'
-  /** af-keys answered a non-2xx status other than 429. */
+  /** af-keys answered a non-2xx status other than 401, 403 or 429. */
   | 'upstream_status'
+  /** af-keys rejected the introspect token (401/403): `AF_KEYS_INTROSPECT_TOKEN` is wrong. */
+  | 'introspect_auth_failed'
   /** af-keys answered 429. */
   | 'upstream_throttled'
   /** af-keys answered 2xx with a body that is not a JSON object. */
@@ -260,7 +262,7 @@ export interface AfKeysUnavailable {
   reason: AfKeysUnavailableReason;
   /** Seconds the caller should wait before retrying (always >= 1). */
   retryAfter: number;
-  /** HTTP status af-keys answered, for `upstream_status` / `upstream_throttled`. */
+  /** HTTP status af-keys answered, for `upstream_*` and `introspect_auth_failed`. */
   upstreamStatus?: number;
 }
 
@@ -298,8 +300,79 @@ export interface AfKeysIntrospection {
   expiresAt?: string;
 }
 
+/** Fields of a definitive answer from af-keys. */
+interface AfKeysAnswerFields {
+  killSwitch?: boolean;
+  grants?: string[];
+  scopes?: string[];
+  subject?: string;
+  tenantId?: string;
+  expiresAt?: string;
+}
+
+/** Definitive active answer (possibly a bounded stale copy). */
+export interface AfKeysActiveIntrospection extends AfKeysAnswerFields {
+  status: 'active';
+  active: true;
+  killSwitch?: false;
+  stale?: true;
+  unavailable?: undefined;
+  throttled?: undefined;
+}
+
+/** Definitive inactive answer: revoked, expired, unknown or kill-switched. Answer 401 (403 on kill-switch). */
+export interface AfKeysInactiveIntrospection extends AfKeysAnswerFields {
+  status: 'inactive';
+  active: false;
+  stale?: undefined;
+  unavailable?: undefined;
+  throttled?: undefined;
+}
+
+/** No definitive answer. Never authorize; answer 503 (429 when `throttled`) with `Retry-After`, never 401. */
+export interface AfKeysUnavailableIntrospection {
+  status: 'unavailable';
+  /** Always false so callers that read only `active` still fail closed. */
+  active: false;
+  unavailable: AfKeysUnavailable;
+  throttled?: true;
+  stale?: undefined;
+  // Absent answer fields stay readable (as undefined) so 0.2.x callers compile.
+  killSwitch?: undefined;
+  grants?: undefined;
+  scopes?: undefined;
+  subject?: undefined;
+  tenantId?: undefined;
+  expiresAt?: undefined;
+}
+
+/**
+ * Status-discriminated result returned by {@link createAfKeysClient}. Switch
+ * on `status`; map with {@link afKeysIntrospectionFailure}.
+ */
+export type AfKeysIntrospectionResult =
+  | AfKeysActiveIntrospection
+  | AfKeysInactiveIntrospection
+  | AfKeysUnavailableIntrospection;
+
+export interface AfKeysIntrospectOptions {
+  force?: boolean;
+  now?: number;
+  service?: string;
+}
+
+/**
+ * Injectable introspector contract (accepts legacy implementations whose
+ * results lack `status`). Prefer {@link AfKeysTriStateClient} when reading
+ * results directly.
+ */
 export interface AfKeysClient {
-  introspect(key: string, options?: { force?: boolean; now?: number; service?: string }): Promise<AfKeysIntrospection>;
+  introspect(key: string, options?: AfKeysIntrospectOptions): Promise<AfKeysIntrospection>;
+}
+
+/** The client returned by {@link createAfKeysClient}: results always carry `status`. */
+export interface AfKeysTriStateClient extends AfKeysClient {
+  introspect(key: string, options?: AfKeysIntrospectOptions): Promise<AfKeysIntrospectionResult>;
 }
 
 export interface AfKeysClientOptions {
@@ -337,6 +410,12 @@ export interface AfKeysClientOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Injectable `[0, 1)` random source for retry jitter (tests). */
   random?: () => number;
+  /**
+   * Sink for operator-facing warnings (introspect token rejected). Messages
+   * never contain token or key values. Defaults to `console.error`; emitted
+   * at most once per minute.
+   */
+  warn?: (message: string) => void;
 }
 
 /**
@@ -345,6 +424,12 @@ export interface AfKeysClientOptions {
  * revocation and cache contract.
  */
 export const DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS = 30_000;
+/**
+ * Absolute cap on `ttlMs + staleIfErrorMs` (60s): the worst-case revocation
+ * latency in the af-keys revocation and cache contract. `staleIfErrorMs` is
+ * clamped so the sum never exceeds it.
+ */
+export const MAX_INTROSPECTION_STALENESS_MS = 60_000;
 /** Retry-After (seconds) reported for unavailability without an upstream hint. */
 export const DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 
@@ -355,15 +440,20 @@ const DEFAULT_MAX_RETRIES = 1;
 const DEFAULT_RETRY_JITTER_MS: readonly [number, number] = [50, 250];
 const MAX_UPSTREAM_RETRY_AFTER_SECONDS = 60;
 
+const INTROSPECT_AUTH_WARNING_INTERVAL_MS = 60_000;
+
 interface CachedIntrospection {
-  value: AfKeysIntrospection;
+  value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection;
   /** End of the fresh window. */
   expiresAt: number;
   /** End of the stale-if-error window (>= expiresAt). */
   staleUntil: number;
 }
 
-function normalizeIntrospection(raw: Record<string, unknown>, service?: string): AfKeysIntrospection {
+function normalizeIntrospection(
+  raw: Record<string, unknown>,
+  service?: string,
+): AfKeysActiveIntrospection | AfKeysInactiveIntrospection {
   const data = raw;
   const revoked = data.revoked === true || data.revocation === true;
   const killSwitch = data.kill_switch === true || data.killSwitch === true || data.disabled === true;
@@ -377,10 +467,7 @@ function normalizeIntrospection(raw: Record<string, unknown>, service?: string):
       : []
     : data.grants ?? data.scopes;
   const grants = Array.isArray(selected) ? selected.filter((item): item is string => typeof item === 'string') : [];
-  return {
-    status: active ? 'active' : 'inactive',
-    active,
-    killSwitch,
+  const fields = {
     grants,
     scopes: scoped ? grants : Array.isArray(data.scopes) ? data.scopes.filter((item): item is string => typeof item === 'string') : undefined,
     subject: typeof data.subject === 'string' ? data.subject : undefined,
@@ -389,9 +476,12 @@ function normalizeIntrospection(raw: Record<string, unknown>, service?: string):
     ),
     expiresAt: typeof data.expires_at === 'string' ? data.expires_at : undefined,
   };
+  return active
+    ? { status: 'active', active: true, killSwitch: false, ...fields }
+    : { status: 'inactive', active: false, killSwitch, ...fields };
 }
 
-function unavailableResult(unavailable: AfKeysUnavailable, throttled = false): AfKeysIntrospection {
+function unavailableResult(unavailable: AfKeysUnavailable, throttled = false): AfKeysUnavailableIntrospection {
   return throttled
     ? { status: 'unavailable', active: false, throttled: true, unavailable }
     : { status: 'unavailable', active: false, unavailable };
@@ -413,7 +503,7 @@ function isTimeoutError(error: unknown): boolean {
 }
 
 type AttemptOutcome =
-  | { kind: 'answer'; value: AfKeysIntrospection }
+  | { kind: 'answer'; value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection }
   | { kind: 'unavailable'; unavailable: AfKeysUnavailable; retryable: boolean };
 
 /**
@@ -426,20 +516,26 @@ type AttemptOutcome =
  * failures are retried `maxRetries` times after a jittered delay. Concurrent
  * misses for one key and service share a single upstream call.
  */
-export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
+export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriStateClient {
   const fetchImpl = options.fetch ?? fetch;
   const ttl = options.ttlMs ?? DEFAULT_INTROSPECTION_TTL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_INTROSPECTION_TIMEOUT_MS;
   const maxEntries = Math.max(1, Math.trunc(options.maxEntries ?? DEFAULT_CACHE_MAX_ENTRIES));
   const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
-  const staleIfErrorMs = Math.max(0, options.staleIfErrorMs ?? DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS);
+  // Clamp so ttl + stale never exceeds the 60s revocation bound.
+  const staleIfErrorMs = Math.min(
+    Math.max(0, options.staleIfErrorMs ?? DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS),
+    Math.max(0, MAX_INTROSPECTION_STALENESS_MS - ttl),
+  );
   const introspectionRpm = options.introspectionRpm ?? DEFAULT_INTROSPECTION_RPM;
   const maxRetries = Math.max(0, Math.trunc(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   const [jitterMin, jitterMax] = options.retryJitterMs ?? DEFAULT_RETRY_JITTER_MS;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const random = options.random ?? Math.random;
+  const warn = options.warn ?? ((message: string) => console.error(message));
+  let lastAuthWarningAt = Number.NEGATIVE_INFINITY;
   const cache = new Map<string, CachedIntrospection>();
-  const inflight = new Map<string, Promise<AfKeysIntrospection>>();
+  const inflight = new Map<string, Promise<AfKeysIntrospectionResult>>();
   const throttle = new RateLimiter(60_000);
   const endpoint = options.url.replace(/\/+$/, '');
 
@@ -449,7 +545,11 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
     }
   };
 
-  const remember = (cacheKey: string, value: AfKeysIntrospection, nowMs: number): void => {
+  const remember = (
+    cacheKey: string,
+    value: AfKeysActiveIntrospection | AfKeysInactiveIntrospection,
+    nowMs: number,
+  ): void => {
     // Any definitive answer replaces the previous entry, so a revoked or
     // kill-switched key can never be resurrected from a stale positive entry.
     cache.delete(cacheKey);
@@ -467,9 +567,9 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
   };
 
   /** Last active answer still inside its stale window and before key expiry. */
-  const staleActive = (cacheKey: string, nowMs: number): AfKeysIntrospection | undefined => {
+  const staleActive = (cacheKey: string, nowMs: number): AfKeysActiveIntrospection | undefined => {
     const entry = cache.get(cacheKey);
-    if (!entry || !entry.value.active || entry.staleUntil <= nowMs) return undefined;
+    if (!entry || entry.value.status !== 'active' || entry.staleUntil <= nowMs) return undefined;
     if (entry.value.expiresAt !== undefined) {
       const keyExpiry = Date.parse(entry.value.expiresAt);
       if (!Number.isNaN(keyExpiry) && keyExpiry <= nowMs) return undefined;
@@ -505,11 +605,12 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
       // tee'd stream) and must never delay the auth decision.
       response.body?.cancel().catch(() => undefined);
       const throttledUpstream = response.status === 429;
+      const authFailed = response.status === 401 || response.status === 403;
       return {
         kind: 'unavailable',
         retryable: isRetryableStatus(response.status),
         unavailable: {
-          reason: throttledUpstream ? 'upstream_throttled' : 'upstream_status',
+          reason: authFailed ? 'introspect_auth_failed' : throttledUpstream ? 'upstream_throttled' : 'upstream_status',
           upstreamStatus: response.status,
           retryAfter: parseRetryAfter(response.headers.get('retry-after')) ?? DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS,
         },
@@ -549,7 +650,7 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
   };
 
   return {
-    async introspect(key, callOptions = {}) {
+    async introspect(key: string, callOptions: AfKeysIntrospectOptions = {}): Promise<AfKeysIntrospectionResult> {
       const service = callOptions.service ?? options.service;
       const tokenHash = hashApiKey(key);
       const cacheKey = JSON.stringify([tokenHash, service]);
@@ -572,11 +673,19 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysClient {
         return (!force && staleActive(cacheKey, nowMs))
           || unavailableResult({ reason: 'throttled', retryAfter: admission.info?.retryAfter ?? 1 }, true);
       }
-      const run = (async (): Promise<AfKeysIntrospection> => {
+      const run = (async (): Promise<AfKeysIntrospectionResult> => {
         const outcome = await resolve(key, service);
         if (outcome.kind === 'answer') {
           remember(cacheKey, outcome.value, nowMs);
           return outcome.value;
+        }
+        if (outcome.unavailable.reason === 'introspect_auth_failed'
+          && nowMs - lastAuthWarningAt >= INTROSPECT_AUTH_WARNING_INTERVAL_MS) {
+          lastAuthWarningAt = nowMs;
+          warn(
+            `[af-keys] introspection endpoint rejected this service's credential (HTTP ${outcome.unavailable.upstreamStatus}); `
+              + 'every af_live_* request is answered 503 until AF_KEYS_INTROSPECT_TOKEN is fixed',
+          );
         }
         // Fail closed: no definitive answer never authorizes, except a bounded
         // stale copy of a definitive active answer for non-forced calls.
@@ -638,7 +747,7 @@ export function afKeysIntrospectionFailure(central: AfKeysIntrospection): AfKeys
 export function getEnvAfKeysClient(
   env: NodeJS.ProcessEnv = process.env,
   overrides: Partial<AfKeysClientOptions> = {},
-): AfKeysClient | null {
+): AfKeysTriStateClient | null {
   const url = getEnvOrFile('AF_KEYS_URL', env)?.trim();
   const introspectToken = getEnvOrFile('AF_KEYS_INTROSPECT_TOKEN', env)?.trim();
   if (!url || !introspectToken) return null;

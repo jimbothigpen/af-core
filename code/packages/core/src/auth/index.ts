@@ -157,6 +157,7 @@ export {
   DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS,
   DEFAULT_KEY_PREFIX_LENGTH,
   DEFAULT_LIMITER_MAX_KEYS,
+  MAX_INTROSPECTION_STALENESS_MS,
   DEFAULT_API_KEY_HEADERS,
   RateLimiter,
   afKeysIntrospectionFailure,
@@ -171,9 +172,15 @@ export {
   keyPrefix,
 } from './apiKeys.js';
 export type {
+  AfKeysActiveIntrospection,
   AfKeysClient,
   AfKeysClientOptions,
+  AfKeysInactiveIntrospection,
+  AfKeysIntrospectOptions,
   AfKeysIntrospection,
+  AfKeysIntrospectionResult,
+  AfKeysTriStateClient,
+  AfKeysUnavailableIntrospection,
   AfKeysIntrospectionFailure,
   AfKeysIntrospectionStatus,
   AfKeysUnavailable,
