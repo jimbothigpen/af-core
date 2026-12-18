@@ -504,6 +504,115 @@ describe('review major: malformed expires_at (f0242874 review of 3db45dd)', () =
   });
 });
 
+describe('review blocker: expires_at enforced on fresh answers and cache hits (f0242874 review of 63b5db7)', () => {
+  const invalid: Array<[string, unknown]> = [
+    ['malformed string', 'not-a-date'],
+    ['number-like string', '40000'],
+    ['number', 40_000],
+    ['boolean', true],
+    ['object', { at: '2099-01-01T00:00:00Z' }],
+    ['empty string', ''],
+  ];
+
+  it('refuses an active answer whose ISO expires_at is already past (inactive, expired)', async () => {
+    const { impl } = scriptedFetch([json({ active: true, expires_at: new Date(1_000).toISOString() })]);
+    const { client } = makeClient(impl);
+    const result = await client.introspect(KEY, { now: 2_000 });
+    expect(result).toMatchObject({ status: 'inactive', active: false, inactiveReason: 'expired' });
+    const auth = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+    expect(auth).toMatchObject({ ok: false, status: 401 });
+  });
+
+  it('refuses an active answer expiring exactly now (expiry is inclusive)', async () => {
+    const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: new Date(2_000).toISOString() })]).impl);
+    expect((await client.introspect(KEY, { now: 2_000 })).active).toBe(false);
+  });
+
+  for (const [label, value] of invalid) {
+    it(`fails closed on a ${label} expires_at (inactive, invalid_expiry)`, async () => {
+      const { client } = makeClient(scriptedFetch([json({ active: true, expires_at: value })]).impl);
+      const result = await client.introspect(KEY, { now: 0 });
+      expect(result).toMatchObject({ status: 'inactive', active: false, inactiveReason: 'invalid_expiry' });
+      expect(result.expiresAt).toBeUndefined();
+      const auth = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+      expect(auth.ok).toBe(false);
+    });
+  }
+
+  it('stops serving a cached active answer once expires_at passes inside the cache window', async () => {
+    const expiry = new Date(10_000).toISOString();
+    const { impl } = scriptedFetch([json({ active: true, expires_at: expiry })]);
+    const { client } = makeClient(impl, { ttlMs: 30_000 });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    expect((await client.introspect(KEY, { now: 9_999 })).status).toBe('active');
+    const after = await client.introspect(KEY, { now: 10_000 });
+    expect(after.active).toBe(false);
+    expect(after.status).not.toBe('active');
+  });
+
+  it('caps a cache entry at the key expiry so no stale answer outlives it either', async () => {
+    const { impl } = scriptedFetch([json({ active: true, expires_at: new Date(10_000).toISOString() }), new TypeError('down')]);
+    const { client } = makeClient(impl, { ttlMs: 30_000, staleIfErrorMs: 30_000 });
+    await client.introspect(KEY, { now: 0 });
+    expect((await client.introspect(KEY, { now: 10_000 })).active).toBe(false);
+    expect((await client.introspect(KEY, { now: 40_000 })).active).toBe(false);
+  });
+
+  for (const [label, body] of [
+    ['null', { active: true, expires_at: null }],
+    ['absent', { active: true }],
+  ] as const) {
+    it(`a ${label} expires_at still authorizes (no expiry)`, async () => {
+      const { client } = makeClient(scriptedFetch([json(body)]).impl);
+      expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+      const auth = await authenticateApiKey(bearer(KEY), { service: 'svc', afKeys: client });
+      expect(auth.ok).toBe(true);
+    });
+  }
+
+  it('maps expired and invalid_expiry answers to distinct 401 codes', () => {
+    expect(afKeysIntrospectionFailure({ status: 'inactive', active: false, inactiveReason: 'expired' })).toMatchObject({ status: 401, code: 'expired' });
+    expect(afKeysIntrospectionFailure({ status: 'inactive', active: false, inactiveReason: 'invalid_expiry' })).toMatchObject({ status: 401, code: 'invalid_expiry' });
+  });
+});
+
+describe('review major: surviving mutants (f0242874 review of 63b5db7)', () => {
+  it('caps maxRetries at 3 (M8)', async () => {
+    const { impl, calls } = scriptedFetch([json({}, 503)]);
+    const { client, sleeps } = makeClient(impl, { maxRetries: 10 });
+    await client.introspect(KEY, { now: 0 });
+    expect(calls).toHaveLength(4);
+    expect(sleeps).toHaveLength(3);
+  });
+
+  it('replaces timeoutMs Infinity with the default so requests still work (M12)', async () => {
+    const warnings: string[] = [];
+    const { impl, calls } = scriptedFetch([json({ active: true })]);
+    const { client } = makeClient(impl, { timeoutMs: Number.POSITIVE_INFINITY, warn: (message) => warnings.push(message) });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    expect(calls[0]?.init?.signal).toBeInstanceOf(AbortSignal);
+    expect(warnings.some((message) => message.includes('timeoutMs'))).toBe(true);
+  });
+
+  it('clamps negativeTtlMs to 60s (M14)', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: false })]);
+    const { client } = makeClient(impl, { negativeTtlMs: 120_000 });
+    await client.introspect(KEY, { now: 0 });
+    await client.introspect(KEY, { now: 59_999 });
+    expect(calls).toHaveLength(1);
+    await client.introspect(KEY, { now: 60_000 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('uses the real clock for a NaN per-call now, so a fresh entry is still a cache hit (M10)', async () => {
+    const { impl, calls } = scriptedFetch([json({ active: true })]);
+    const { client } = makeClient(impl);
+    await client.introspect(KEY);
+    expect((await client.introspect(KEY, { now: Number.NaN })).status).toBe('active');
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe('tri-state result type (f0242874 coordinator condition 3)', () => {
   it('narrows on status so unavailable details need no optional chaining', async () => {
     const { client } = makeClient(scriptedFetch([new TypeError('down')]).impl);

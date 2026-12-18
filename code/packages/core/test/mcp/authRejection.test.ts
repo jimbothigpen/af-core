@@ -53,6 +53,15 @@ describe('MCP authenticator rejections (f0242874)', () => {
       expect(response.headers.get('retry-after')).toBe('9');
     });
 
+    it(`${kind}: sends a default Retry-After of 1 for 429 and 503 rejections without retryAfter`, async () => {
+      for (const status of [429, 503]) {
+        const handler = handlers(() => ({ reject: { status } }))[kind];
+        const response = await handler(ping());
+        expect(response.status).toBe(status);
+        expect(response.headers.get('retry-after')).toBe('1');
+      }
+    });
+
     it(`${kind}: answers 403 for a kill-switch rejection`, async () => {
       const handler = handlers(() => ({ reject: { status: 403, code: 'kill_switch', message: 'disabled' } }))[kind];
       const response = await handler(ping());
