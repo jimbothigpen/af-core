@@ -796,6 +796,75 @@ describe('review major 1: only the exact toISOString form is a valid expires_at 
   });
 });
 
+describe('f80b3e20: a 200 body without a boolean active is unavailable, not revoked', () => {
+  const malformed: Array<[string, unknown]> = [
+    ['{}', {}],
+    ['{"active":"yes"}', { active: 'yes' }],
+    ['{"active":"true"}', { active: 'true' }],
+    ['{"active":null}', { active: null }],
+    ['{"active":1}', { active: 1 }],
+    ['{"active":{}}', { active: {} }],
+    ['{"x":1}', { x: 1 }],
+    ['[]', []],
+    ['null', null],
+  ];
+
+  for (const [label, body] of malformed) {
+    it(`maps ${label} to unavailable invalid_response (503), never inactive`, async () => {
+      const { client } = makeClient(scriptedFetch([json(body)]).impl, { maxRetries: 0 });
+      const result = await client.introspect(KEY, { now: 0 });
+      expect(result).toMatchObject({
+        status: 'unavailable',
+        active: false,
+        unavailable: { reason: 'invalid_response', retryAfter: 5 },
+      });
+      expect(afKeysIntrospectionFailure(result)).toMatchObject({ status: 503, retryAfter: 5 });
+    });
+  }
+
+  it('does not cache a malformed body and never serves it stale as active', async () => {
+    const { impl, calls } = scriptedFetch([json({}), json({ active: true })]);
+    const { client } = makeClient(impl, { maxRetries: 0 });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('unavailable');
+    expect((await client.introspect(KEY, { now: 1 })).status).toBe('active');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not replace a cached active answer with a malformed body (stale-while-error still bounded)', async () => {
+    const { impl } = scriptedFetch([json({ active: true }), json({})]);
+    const { client } = makeClient(impl, { maxRetries: 0, ttlMs: 1_000, staleIfErrorMs: 30_000 });
+    expect((await client.introspect(KEY, { now: 0 })).status).toBe('active');
+    const during = await client.introspect(KEY, { now: 2_000 });
+    expect(during).toMatchObject({ status: 'active', stale: true });
+  });
+
+  it('keeps active:false as inactive (401), regardless of other fields', async () => {
+    for (const body of [{ active: false }, { active: false, revoked: true }]) {
+      const { client } = makeClient(scriptedFetch([json(body)]).impl);
+      const result = await client.introspect(KEY, { now: 0 });
+      expect(result).toMatchObject({ status: 'inactive', active: false });
+      expect(afKeysIntrospectionFailure(result)).toMatchObject({ status: 401 });
+    }
+  });
+
+  it('keeps active:true valid, and a boolean active with revoked/kill_switch flags unchanged', async () => {
+    const ok = makeClient(scriptedFetch([json({ active: true, subject: 's' })]).impl);
+    expect(await ok.client.introspect(KEY, { now: 0 })).toMatchObject({ status: 'active', active: true });
+    const kill = makeClient(scriptedFetch([json({ active: true, kill_switch: true })]).impl);
+    const result = await kill.client.introspect(KEY, { now: 0 });
+    expect(result).toMatchObject({ status: 'inactive', killSwitch: true });
+    expect(afKeysIntrospectionFailure(result)).toMatchObject({ status: 403 });
+  });
+
+  it('leaves outage and throttle mapping unchanged', async () => {
+    const down = makeClient(scriptedFetch([new TypeError('down')]).impl, { maxRetries: 0 });
+    expect(afKeysIntrospectionFailure(await down.client.introspect(KEY, { now: 0 }))).toMatchObject({ status: 503 });
+    const limited = makeClient(scriptedFetch([json({ active: true }), json({ active: true })]).impl, { introspectionRpm: 1 });
+    await limited.client.introspect(KEY, { now: 0, force: true });
+    expect(afKeysIntrospectionFailure(await limited.client.introspect(KEY, { now: 1, force: true }))).toMatchObject({ status: 429 });
+  });
+});
+
 describe('follow-up guards (f0242874, f382a05 review)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
