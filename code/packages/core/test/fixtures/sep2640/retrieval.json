@@ -1,0 +1,7 @@
+{
+  "_comment": "Direct-URI retrieval (resources/read): bytes served for each URI must equal the bytes the manifest digest and size cover.",
+  "cases": [
+    { "uri": "skill://pdf-processing/SKILL.md", "contentFile": "content/pdf-processing/SKILL.md", "digest": "sha256:77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528", "size": 173 },
+    { "uri": "skill://pdf-processing/references/FORMS.md", "contentFile": "content/pdf-processing/references/FORMS.md", "digest": "sha256:fcb5fa504bde0a56efbc626bf8e33bc33cfc67ee7bd45f1c8c8938e2f4caf146", "size": 49 }
+  ]
+}

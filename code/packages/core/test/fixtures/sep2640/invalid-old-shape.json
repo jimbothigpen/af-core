@@ -1,0 +1,87 @@
+{
+  "_comment": "OLD pre-Final af-core shape (SkillCatalogEntry at 4005414): string frontmatter, files[{uri,size,sha256}] with bare hex. Must FAIL Final validation.",
+  "entries": {
+    "old-full": {
+      "name": "pdf-processing",
+      "description": "Extract, fill, and assemble PDF documents",
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": "---\nname: pdf-processing\ndescription: Extract, fill, and assemble PDF documents\n---\n",
+      "files": [
+        { "path": "SKILL.md", "uri": "skill://pdf-processing/SKILL.md", "size": 173, "sha256": "77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528" },
+        { "path": "references/FORMS.md", "uri": "skill://pdf-processing/references/FORMS.md", "size": 49, "sha256": "fcb5fa504bde0a56efbc626bf8e33bc33cfc67ee7bd45f1c8c8938e2f4caf146" }
+      ]
+    },
+    "string-frontmatter-only": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": "---\nname: pdf-processing\n---\n",
+      "resources": [
+        { "uri": "skill://pdf-processing/SKILL.md", "digest": "sha256:77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528", "size": 173 }
+      ]
+    },
+    "files-instead-of-resources": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "files": [
+        { "uri": "skill://pdf-processing/SKILL.md", "size": 173, "sha256": "77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528" }
+      ]
+    },
+    "sha256-key-in-resources": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "resources": [
+        { "uri": "skill://pdf-processing/SKILL.md", "sha256": "77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528", "size": 173 }
+      ]
+    },
+    "bare-hex-digest": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "resources": [
+        { "uri": "skill://pdf-processing/SKILL.md", "digest": "77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528", "size": 173 }
+      ]
+    },
+    "uppercase-hex-digest": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "resources": [
+        { "uri": "skill://pdf-processing/SKILL.md", "digest": "sha256:77884534C258E6CE42345D98E0AA87CEEA623A0B96DB2D04E49DC81C01C21528", "size": 173 }
+      ]
+    },
+    "short-digest": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "resources": [
+        { "uri": "skill://pdf-processing/SKILL.md", "digest": "sha256:a1b2c3d4", "size": 173 }
+      ]
+    },
+    "missing-size": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "resources": [
+        { "uri": "skill://pdf-processing/SKILL.md", "digest": "sha256:77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528" }
+      ]
+    },
+    "missing-resources": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" }
+    },
+    "resources-bad-string": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "resources": "static"
+    },
+    "resources-omit-skill-md": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "pdf-processing", "description": "d" },
+      "resources": [
+        { "uri": "skill://pdf-processing/references/FORMS.md", "digest": "sha256:fcb5fa504bde0a56efbc626bf8e33bc33cfc67ee7bd45f1c8c8938e2f4caf146", "size": 49 }
+      ]
+    },
+    "frontmatter-name-mismatch": {
+      "uri": "skill://pdf-processing/SKILL.md",
+      "frontmatter": { "name": "other", "description": "d" },
+      "resources": [
+        { "uri": "skill://pdf-processing/SKILL.md", "digest": "sha256:77884534c258e6ce42345d98e0aa87ceea623a0b96db2d04e49dc81c01c21528", "size": 173 }
+      ]
+    }
+  }
+}
