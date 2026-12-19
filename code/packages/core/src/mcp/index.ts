@@ -50,12 +50,17 @@ export {
   SKILL_INDEX_URI,
   SKILL_SUPPORT_DIRS,
   SKILLS_EXTENSION_ID,
+  MAX_SKILL_FRONTMATTER_BYTES,
   createSkillProvider,
   isSupportPath,
   loadSkillsFromDirectory,
   mimeTypeForPath,
+  parseSkillFrontmatter,
   parseSkillMetadata,
   resolveSkillSegments,
+  sha256HexToWireDigest,
+  toSkillWireEntry,
+  wireDigestToSha256Hex,
 } from './skills.js';
 export type {
   SkillCatalogEntry,
@@ -66,4 +71,6 @@ export type {
   SkillProvider,
   SkillProviderOptions,
   SkillRegisterContext,
+  SkillWireEntry,
+  SkillWireResource,
 } from './skills.js';
