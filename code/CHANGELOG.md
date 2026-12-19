@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — skill catalog wire shape follows SEP-2640 Final
+
+### `@agent-fabric/core`
+
+- **MCP skills (`@agent-fabric/core/mcp`), breaking on the wire**
+  - `skills/list` and `skills/get` return `{ uri, frontmatter, resources }` with `resultType: "complete"`. `frontmatter` is the `SKILL.md` YAML frontmatter as a JSON object; `resources` is `[{ uri, digest: "sha256:<64 hex>", size }]`. The previous `name`, `description`, string `frontmatter` and `files[{path,uri,mimeType,size,sha256}]` keys are gone from the wire. Clients that pin the bare hex digest must re-pin.
+  - A skill without YAML frontmatter, with invalid YAML (duplicate keys, custom tags, over 65536 bytes), without string `name` and `description`, or whose `name` differs from its URI is left out of `skills/list` (one warning per skill) and rejected by `skills/get` with `-32602`. `resources/read` and `skill://index.json` still serve it.
+  - In-process `list()` / `get()` and `SkillCatalogEntry` are unchanged. New exports in `src/mcp/skills.ts`: `toSkillWireEntry`, `parseSkillFrontmatter`, `sha256HexToWireDigest`, `wireDigestToSha256Hex`, `MAX_SKILL_FRONTMATTER_BYTES`, `SkillWireEntry`, `SkillWireResource` (not yet re-exported from `@agent-fabric/core/mcp`).
+  - New runtime dependency: `js-yaml` 4.3.3 (exact).
+  - `ttlMs` / `cacheScope` are not sent: the MCP SDK does not expose the negotiated protocol version. Intended release: 0.2.3.
+
 ## Unreleased — malformed introspection replies are unavailable, not revoked
 
 ### `@agent-fabric/core`

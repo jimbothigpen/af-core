@@ -17,6 +17,10 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+// js-yaml 4.3.3 ships no type declarations and @types/js-yaml is not a dependency; the
+// bindings are typed locally below (`yamlLoad`).
+// @ts-ignore TS7016: untyped module
+import { JSON_SCHEMA, load as rawYamlLoad } from 'js-yaml';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ErrorCode, McpError, type ReadResourceResult, type Resource } from '@modelcontextprotocol/sdk/types.js';
@@ -71,6 +75,23 @@ export interface SkillCatalogEntry {
   uri: string;
   frontmatter?: string;
   files: SkillManifestFile[];
+}
+
+/** One file of a skill on the `SEP-2640` Final wire (`resources[]`). */
+export interface SkillWireResource {
+  uri: string;
+  /** `sha256:` + 64 lowercase hex of the file's raw bytes. */
+  digest: string;
+  /** Byte length of the file's raw content. */
+  size: number;
+}
+
+/** Skill entry on the `SEP-2640` Final wire (`skills/list` entries and the `skills/get` result). */
+export interface SkillWireEntry {
+  uri: string;
+  /** The `SKILL.md` YAML frontmatter rendered verbatim as a JSON object. */
+  frontmatter: Record<string, unknown>;
+  resources: SkillWireResource[];
 }
 
 /** Optional per-request registration context for {@link SkillProvider.register}. */
@@ -153,6 +174,127 @@ function parseScopeList(raw: string): string[] {
 function extractFrontmatter(body: string): string | undefined {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body);
   return match ? match[1] : undefined;
+}
+
+/** Largest accepted YAML frontmatter block, in UTF-8 bytes. */
+export const MAX_SKILL_FRONTMATTER_BYTES = 65_536;
+/** Largest accepted number of parsed frontmatter nodes (guards against alias expansion). */
+const MAX_FRONTMATTER_NODES = 10_000;
+
+const yamlLoad = rawYamlLoad as (input: string, options: { schema: unknown }) => unknown;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Rejects values that cannot round-trip through JSON without loss. */
+function assertJsonSafe(root: unknown): void {
+  let nodes = 0;
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (++nodes > MAX_FRONTMATTER_NODES) {
+      throw new Error(`frontmatter exceeds ${MAX_FRONTMATTER_NODES} nodes`);
+    }
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') continue;
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new Error('frontmatter contains a non-finite number (.inf/.nan)');
+      if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+        throw new Error('frontmatter contains an integer beyond the safe range');
+      }
+      continue;
+    }
+    if (Array.isArray(value)) {
+      stack.push(...value);
+      continue;
+    }
+    if (isPlainRecord(value)) {
+      stack.push(...Object.values(value));
+      continue;
+    }
+    throw new Error('frontmatter contains a value that is not representable as JSON');
+  }
+}
+
+/**
+ * Parses a `SKILL.md` YAML frontmatter block (the text between the `---` fences)
+ * into a JSON object, verbatim: every author-written field is kept.
+ *
+ * Uses the YAML JSON schema (no custom tags, timestamps or functions), rejects
+ * duplicate keys, blocks over {@link MAX_SKILL_FRONTMATTER_BYTES}, non-mapping
+ * documents and values JSON cannot represent. Never falls back to a lossy parse.
+ */
+export function parseSkillFrontmatter(raw: string): Record<string, unknown> {
+  if (Buffer.byteLength(raw, 'utf8') > MAX_SKILL_FRONTMATTER_BYTES) {
+    throw new Error(`frontmatter exceeds ${MAX_SKILL_FRONTMATTER_BYTES} bytes`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = yamlLoad(raw, { schema: JSON_SCHEMA });
+  } catch (error) {
+    throw new Error(`invalid YAML frontmatter: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+  }
+  if (!isPlainRecord(parsed)) throw new Error('frontmatter must be a YAML mapping');
+  assertJsonSafe(parsed);
+  return parsed;
+}
+
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+const SHA256_WIRE_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+/** Converts an internal digest (64 lowercase hex) to the wire form `sha256:<hex>`. Rejects any other input. */
+export function sha256HexToWireDigest(hex: string): string {
+  if (!SHA256_HEX_PATTERN.test(hex)) {
+    throw new Error('Expected a bare 64-character lowercase hex sha256 (internal form)');
+  }
+  return `sha256:${hex}`;
+}
+
+/** Converts a wire digest `sha256:<hex>` to the internal bare hex form. Rejects any other input. */
+export function wireDigestToSha256Hex(digest: string): string {
+  if (!SHA256_WIRE_PATTERN.test(digest)) {
+    throw new Error('Expected a sha256:<64 lowercase hex> wire digest');
+  }
+  return digest.slice('sha256:'.length);
+}
+
+/**
+ * Converts an internal {@link SkillCatalogEntry} to the `SEP-2640` Final wire entry.
+ *
+ * Throws when the skill cannot be served conformantly: no frontmatter, invalid
+ * YAML, missing `name`/`description`, or a `name` that differs from the skill's
+ * URI path segment.
+ */
+export function toSkillWireEntry(entry: SkillCatalogEntry): SkillWireEntry {
+  if (entry.frontmatter === undefined) {
+    throw new Error(`Skill ${JSON.stringify(entry.name)} has no YAML frontmatter; SEP-2640 requires it`);
+  }
+  let frontmatter: Record<string, unknown>;
+  try {
+    frontmatter = parseSkillFrontmatter(entry.frontmatter);
+  } catch (error) {
+    throw new Error(`Skill ${JSON.stringify(entry.name)}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  for (const key of ['name', 'description'] as const) {
+    const value = frontmatter[key];
+    if (typeof value !== 'string' || value === '') {
+      throw new Error(`Skill ${JSON.stringify(entry.name)}: frontmatter.${key} must be a non-empty string`);
+    }
+  }
+  if (frontmatter.name !== entry.name || entry.uri !== skillUri(entry.name)) {
+    throw new Error(
+      `Skill ${JSON.stringify(entry.name)}: frontmatter.name ${JSON.stringify(frontmatter.name)} must equal the skill name in ${entry.uri}`,
+    );
+  }
+  return {
+    uri: entry.uri,
+    frontmatter,
+    resources: entry.files.map((file) => ({
+      uri: file.uri,
+      digest: sha256HexToWireDigest(file.sha256),
+      size: file.size,
+    })),
+  };
 }
 
 /**
@@ -514,6 +656,13 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     return buildCatalogEntry(skill);
   };
 
+  const warnedIneligible = new Set<string>();
+  const warnIneligible = (name: string, error: unknown): void => {
+    if (warnedIneligible.has(name)) return;
+    warnedIneligible.add(name);
+    console.warn(`skills/list omits an ineligible skill: ${error instanceof Error ? error.message : String(error)}`);
+  };
+
   const listResources = (scopes?: readonly string[]): Resource[] => {
     const resources: Resource[] = [];
     for (const skill of authorizedSkills(scopes)) {
@@ -605,18 +754,32 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
         async (uri, variables, extra) => read(uri, variables as Record<string, string>, resolveScopes(extra)),
       );
 
-      server.server.setRequestHandler(SkillsListRequestSchema, async (_rpc, extra) => ({
-        skills: await listCatalog(resolveScopes(extra)),
-      }));
+      // Wire methods return the SEP-2640 Final shape. Skills that cannot be served
+      // conformantly (no/invalid frontmatter, name mismatch) are left out of the
+      // listing (a partial listing is allowed) and rejected by skills/get.
+      server.server.setRequestHandler(SkillsListRequestSchema, async (_rpc, extra) => {
+        const skills: SkillWireEntry[] = [];
+        for (const entry of await listCatalog(resolveScopes(extra))) {
+          try {
+            skills.push(toSkillWireEntry(entry));
+          } catch (error) {
+            warnIneligible(entry.name, error);
+          }
+        }
+        return { resultType: 'complete' as const, skills };
+      });
 
       server.server.setRequestHandler(SkillsGetRequestSchema, async (rpc, extra) => {
         const target = rpc.params.uri ?? rpc.params.name;
         if (!target) {
           throw new McpError(ErrorCode.InvalidParams, 'Missing required parameter: uri');
         }
-        return {
-          skill: await getCatalogEntry(target, resolveScopes(extra)),
-        };
+        const entry = await getCatalogEntry(target, resolveScopes(extra));
+        try {
+          return { resultType: 'complete' as const, skill: toSkillWireEntry(entry) };
+        } catch (error) {
+          throw new McpError(ErrorCode.InvalidParams, error instanceof Error ? error.message : String(error));
+        }
       });
     },
   };

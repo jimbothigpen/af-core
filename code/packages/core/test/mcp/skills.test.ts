@@ -14,6 +14,7 @@ import {
   parseSkillMetadata,
   resolveSkillSegments,
   type SkillCatalogEntry,
+  type SkillWireEntry,
   type SkillDefinition,
 } from '../../src/mcp/skills.js';
 
@@ -23,7 +24,7 @@ const inMemorySkills: SkillDefinition[] = [
   {
     name: 'research',
     description: 'Evidence-first research workflow',
-    body: '# Research\n\nGather sources before writing.',
+    body: '---\nname: research\ndescription: Evidence-first research workflow\n---\n# Research\n\nGather sources before writing.',
     files: [
       { path: 'scripts/collect.sh', content: '#!/bin/sh\necho collect' },
       { path: 'references/sources.md', content: '# Sources\n- example' },
@@ -32,7 +33,7 @@ const inMemorySkills: SkillDefinition[] = [
   {
     name: 'writing',
     description: 'Drafting and editing guidance',
-    body: '# Writing\n\nPrefer short sentences.',
+    body: '---\nname: writing\ndescription: Drafting and editing guidance\n---\n# Writing\n\nPrefer short sentences.',
   },
 ];
 
@@ -294,17 +295,15 @@ describe('SEP-2640 skill provider (filesystem)', () => {
     const handler = handlerWithSkills(provider);
 
     const listResp = await rpc(handler, { jsonrpc: '2.0', id: 10, method: 'skills/list', params: {} });
-    const skills = (listResp.result as { skills: SkillCatalogEntry[] }).skills;
+    const skills = (listResp.result as { skills: SkillWireEntry[] }).skills;
     expect(skills).toHaveLength(1);
-    expect(skills[0]!.name).toBe('research');
-    expect(skills[0]!.frontmatter).toContain('name: research');
-    const runFile = skills[0]!.files.find((file) => file.path === 'scripts/run.sh');
+    expect(skills[0]!.uri).toBe('skill://research/SKILL.md');
+    expect(skills[0]!.frontmatter).toEqual({ name: 'research', description: 'Filesystem research skill' });
+    const runFile = skills[0]!.resources.find((file) => file.uri === 'skill://research/scripts/run.sh');
     expect(runFile).toEqual({
-      path: 'scripts/run.sh',
       uri: 'skill://research/scripts/run.sh',
-      mimeType: 'text/x-shellscript',
+      digest: `sha256:${sha256('#!/bin/sh\necho disk')}`,
       size: Buffer.byteLength('#!/bin/sh\necho disk', 'utf8'),
-      sha256: sha256('#!/bin/sh\necho disk'),
     });
 
     const getResp = await rpc(handler, {
@@ -313,7 +312,7 @@ describe('SEP-2640 skill provider (filesystem)', () => {
       method: 'skills/get',
       params: { uri: 'skill://research/SKILL.md' },
     });
-    expect((getResp.result as { skill: SkillCatalogEntry }).skill).toEqual(skills[0]);
+    expect((getResp.result as { skill: SkillWireEntry }).skill).toEqual(skills[0]);
   });
 });
 
@@ -352,32 +351,26 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
     const handler = handlerWithSkills(provider);
 
     const listResp = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'skills/list' });
-    const skills = (listResp.result as { skills: SkillCatalogEntry[] }).skills;
-    expect(skills.map((skill) => skill.name)).toEqual(['research', 'writing']);
+    const skills = (listResp.result as { skills: SkillWireEntry[] }).skills;
+    expect(skills.map((skill) => skill.frontmatter.name)).toEqual(['research', 'writing']);
 
     const research = skills[0]!;
     expect(research.uri).toBe('skill://research/SKILL.md');
-    expect(research.files).toEqual([
+    expect(research.resources).toEqual([
       {
-        path: 'SKILL.md',
         uri: 'skill://research/SKILL.md',
-        mimeType: 'text/markdown',
+        digest: `sha256:${sha256(inMemorySkills[0]!.body)}`,
         size: Buffer.byteLength(inMemorySkills[0]!.body, 'utf8'),
-        sha256: sha256(inMemorySkills[0]!.body),
       },
       {
-        path: 'scripts/collect.sh',
         uri: 'skill://research/scripts/collect.sh',
-        mimeType: 'text/x-shellscript',
+        digest: `sha256:${sha256('#!/bin/sh\necho collect')}`,
         size: Buffer.byteLength('#!/bin/sh\necho collect', 'utf8'),
-        sha256: sha256('#!/bin/sh\necho collect'),
       },
       {
-        path: 'references/sources.md',
         uri: 'skill://research/references/sources.md',
-        mimeType: 'text/markdown',
+        digest: `sha256:${sha256('# Sources\n- example')}`,
         size: Buffer.byteLength('# Sources\n- example', 'utf8'),
-        sha256: sha256('# Sources\n- example'),
       },
     ]);
 
@@ -387,7 +380,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
       method: 'skills/get',
       params: { uri: 'skill://writing/SKILL.md' },
     });
-    expect((getByUri.result as { skill: SkillCatalogEntry }).skill).toEqual(skills[1]);
+    expect((getByUri.result as { skill: SkillWireEntry }).skill).toEqual(skills[1]);
 
     const getByName = await rpc(handler, {
       jsonrpc: '2.0',
@@ -395,7 +388,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
       method: 'skills/get',
       params: { name: 'writing' },
     });
-    expect((getByName.result as { skill: SkillCatalogEntry }).skill).toEqual(skills[1]);
+    expect((getByName.result as { skill: SkillWireEntry }).skill).toEqual(skills[1]);
 
     const missing = await rpc(handler, {
       jsonrpc: '2.0',
@@ -412,18 +405,18 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
         {
           name: 'public-skill',
           description: 'Public skill',
-          body: '# Public',
+          body: '---\nname: public-skill\ndescription: Public skill\n---\n# Public',
         },
         {
           name: 'reader-skill',
           description: 'Requires read scope',
-          body: '# Reader',
+          body: '---\nname: reader-skill\ndescription: Requires read scope\n---\n# Reader',
           scopes: ['skills:read'],
         },
         {
           name: 'admin-skill',
           description: 'Requires admin scope',
-          body: '# Admin',
+          body: '---\nname: admin-skill\ndescription: Requires admin scope\n---\n# Admin',
           requiredScopes: ['skills:admin'],
           files: [{ path: 'scripts/nuke.sh', content: '#!/bin/sh\necho admin' }],
         },
@@ -447,7 +440,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
 
     // 1. Reader token: sees public-skill and reader-skill, but NOT admin-skill.
     const readerList = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'skills/list', params: {} }, 'reader-token');
-    expect((readerList.result as { skills: SkillCatalogEntry[] }).skills.map((s) => s.name)).toEqual([
+    expect((readerList.result as { skills: SkillWireEntry[] }).skills.map((s) => s.frontmatter.name)).toEqual([
       'public-skill',
       'reader-skill',
     ]);
@@ -487,7 +480,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
 
     // 2. Admin token: sees all three skills and can read admin-skill.
     const adminList = await rpc(handler, { jsonrpc: '2.0', id: 7, method: 'skills/list', params: {} }, 'admin-token');
-    expect((adminList.result as { skills: SkillCatalogEntry[] }).skills.map((s) => s.name)).toEqual([
+    expect((adminList.result as { skills: SkillWireEntry[] }).skills.map((s) => s.frontmatter.name)).toEqual([
       'public-skill',
       'reader-skill',
       'admin-skill',
@@ -498,7 +491,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
       { jsonrpc: '2.0', id: 8, method: 'skills/get', params: { uri: 'skill://admin-skill/SKILL.md' } },
       'admin-token',
     );
-    expect((allowedGet.result as { skill: SkillCatalogEntry }).skill.name).toBe('admin-skill');
+    expect((allowedGet.result as { skill: SkillWireEntry }).skill.frontmatter.name).toBe('admin-skill');
 
     const allowedRead = firstContent(
       await rpc(
@@ -507,7 +500,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
         'admin-token',
       ),
     );
-    expect(allowedRead.text).toBe('# Admin');
+    expect(allowedRead.text).toBe('---\nname: admin-skill\ndescription: Requires admin scope\n---\n# Admin');
 
     // Direct provider calls with undefined scopes must fail closed for scoped skills.
     expect((await provider.list(undefined)).map((s) => s.name)).toEqual(['public-skill']);
