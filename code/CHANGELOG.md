@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — skill catalog wire shape follows SEP-2640 Final
+## 0.2.3 — 2026-12-19 — SEP-2640 Final skill wire shape; malformed introspection replies are unavailable
 
 ### `@agent-fabric/core`
 
@@ -11,8 +11,6 @@
   - A service whose embedded skills have no frontmatter lists nothing in `skills/list` until those skills gain frontmatter (S03). Do that before adopting this release.
   - New runtime dependency: `js-yaml` 4.3.3 (exact).
   - `ttlMs` / `cacheScope` are not sent: the MCP SDK does not expose the negotiated protocol version. Intended release: 0.2.3.
-
-## Unreleased — malformed introspection replies are unavailable, not revoked
 
 ### `@agent-fabric/core`
 
