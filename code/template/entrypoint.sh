@@ -16,7 +16,7 @@ for file_var in $(env | awk -F= '/_FILE=/{print $1}'); do
     continue
   fi
   if [ ! -r "$path" ]; then
-    echo "entrypoint: secret file $path (for $name) is not readable" >&2
+    echo "entrypoint: secret file for $file_var is not readable" >&2
     exit 1
   fi
   # The file always wins over an inline value.

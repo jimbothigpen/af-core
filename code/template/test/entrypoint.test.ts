@@ -85,11 +85,14 @@ describe('template/entrypoint.sh', () => {
 
   it('fails closed when a secret file is unreadable', () => {
     const dir = tempDir();
+    const missing = join(dir, 'missing');
     const result = runEntrypoint('sh', {
-      env: { INLINE_VAR_FILE: join(dir, 'missing'), NEXT_SERVER: join(dir, 'probe.js') },
+      env: { INLINE_VAR_FILE: missing, NEXT_SERVER: join(dir, 'probe.js') },
     });
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('is not readable');
+    expect(result.stderr).toContain('entrypoint: secret file for INLINE_VAR_FILE is not readable');
+    expect(result.stderr).not.toContain(missing);
+    expect(result.stderr).not.toContain(dir);
   });
 
   it('finds the workspace standalone server at template/server.js', () => {
