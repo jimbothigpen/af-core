@@ -4,27 +4,37 @@
 
 ### Upgrade notes
 
-- **Redis key prefix (`@agent-fabric/core/cache`)** — `buildRedisOptions`
-  passes its `keyPrefix` to ioredis. `resolveRedisConfig` defaults that value
-  to `af:` when `REDIS_KEY_PREFIX` is absent **or empty**. Independently,
-  `createCache` defaults its manual prefix to `af:`. These prefixes compose:
-  the default cache call `cache.get('key')` sends `GET af:af:key`; matching
-  client and cache prefixes do not prevent double-prefixing. ioredis 6.1.1
-  prefixes key arguments such as `GET` and `SET`, but not the `PUBLISH`,
-  `SUBSCRIBE`, or `SCAN` arguments used by these helpers.
+- **Redis key prefix (`@agent-fabric/core/cache`)** — Client prefix wiring is
+  explicitly opt-in and defaults **off**, preserving 0.2.3 behavior with no
+  consumer code or environment changes. Set `enableClientKeyPrefix: true` in
+  `RedisConnectionConfig` passed to `buildRedisOptions` / `createRedisClient`
+  / `createRedisClients`, or set `REDIS_ENABLE_CLIENT_KEY_PREFIX=true` when
+  using `resolveRedisConfig` / `createRedisClientFromEnv`, to pass the configured
+  `keyPrefix` to ioredis. `REDIS_KEY_PREFIX` alone does not enable client
+  prefixing. The resolver still defaults `keyPrefix` to `af:` when
+  `REDIS_KEY_PREFIX` is absent or empty. Explicit ioredis overrides retain
+  precedence, including `keyPrefix: ''` or `keyPrefix: undefined` to disable it.
 
-  Before upgrade, inspect the exact existing namespace and choose one prefix
-  owner. To use the ioredis client prefix, construct the cache with
-  `createCache({ client, keyPrefix: '' })`; it then passes application keys
-  unchanged and a client prefix of `af:` produces `af:key`. To retain the
-  cache's manual prefix, provide a client built with no ioredis `keyPrefix`
-  (for example, pass `{ keyPrefix: undefined }` in `createRedisClient`
-  overrides). `REDIS_KEY_PREFIX=` does not disable the resolver default;
-  supply the client configuration/override explicitly. Prefix strings are
-  concatenated verbatim—no separator is added. Plan a migration or accept a
-  cold cache after checking the actual deployed keys. Pub/sub channels and
-  `SCAN` patterns require their own deployment review because this pinned
-  ioredis behavior does not apply `keyPrefix` to those command arguments.
+  Choose one prefix owner before opting in:
+
+  - **Client-prefix-only:** enable `enableClientKeyPrefix` (or its env flag),
+    remove manual key prefixes, and use `createCache({ client, keyPrefix: '' })`.
+    With client prefix `af:`, `cache.get('key')` sends `GET af:key`.
+  - **Manual-only (default):** leave client prefix wiring off and ioredis
+    `keyPrefix` unwired/undefined; keep existing manual prefixes or the default
+    `createCache({ client })` prefix `af:`. Do not set a client prefix override.
+
+  `createCache` behavior is unchanged: its manual prefix defaults to `af:`.
+  Enabling client prefix `af:` as well sends `GET af:af:key` for
+  `cache.get('key')`; matching prefixes do not prevent double-prefixing.
+  Prefixes concatenate verbatim without adding separators. Inspect existing
+  namespaces before changing prefix ownership; a namespace change may require
+  migration or cause a cold cache.
+
+  Pinned ioredis 6.1.1 prefixes key arguments (for example `GET`, `SET`, `DEL`),
+  not pub/sub channels (`PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`). Channel names
+  must remain explicit in either pattern. `SCAN` match patterns and returned
+  keys are not automatically prefixed/stripped; handle those explicitly too.
 
 ## 0.2.3 — 2026-12-19 — SEP-2640 Final skill wire shape; malformed introspection replies are unavailable
 

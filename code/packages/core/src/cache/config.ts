@@ -18,6 +18,7 @@ export interface RedisConnectionConfig {
   sentinelUsername?: string;
   sentinelPassword?: string;
   keyPrefix?: string;
+  enableClientKeyPrefix?: boolean;
 }
 
 export function parseSentinelHosts(raw: string): { host: string; port: number }[] {
@@ -50,6 +51,7 @@ export function resolveRedisConfig(env: NodeJS.ProcessEnv = process.env): RedisC
     sentinelUsername: getEnvOrFile('REDIS_SENTINEL_USERNAME', env),
     sentinelPassword: getEnvOrFile('REDIS_SENTINEL_PASSWORD', env),
     keyPrefix: getEnvOrFile('REDIS_KEY_PREFIX', env) || 'af:',
+    enableClientKeyPrefix: getEnvBool('REDIS_ENABLE_CLIENT_KEY_PREFIX', false, env),
   };
 }
 
@@ -71,7 +73,7 @@ export function buildRedisOptions(
     username: cfg.username,
     password: cfg.password,
     tls: cfg.tls ? {} : undefined,
-    keyPrefix: cfg.keyPrefix,
+    keyPrefix: cfg.enableClientKeyPrefix === true ? cfg.keyPrefix : undefined,
     connectTimeout: 4000,
     commandTimeout: 3000,
     maxRetriesPerRequest: 1,
