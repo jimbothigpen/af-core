@@ -1,0 +1,71 @@
+{
+  "taskId": "b926d6f8-258b-471f-936f-6f07948633b5",
+  "type": "code",
+  "newBaseSha": "39849d7722314f0c355bdc4e747a8d45e00dfbd7",
+  "oldBaseSha": "28ead4b379b7f15c9958821962f4c63d701c8e68",
+  "components": {
+    "secret": {
+      "branch": "review/b926d6f8-secret-f16bf04",
+      "baseSha": "39849d7722314f0c355bdc4e747a8d45e00dfbd7",
+      "originalRedSha": "e0ae23375d648f3474801b31ba8976f138f2edce",
+      "originalTipSha": "e162eee433e07db04d2ef9ae1de5c359de0cc208",
+      "redSha": "e1c24522e8b5dadf3bab881d0a56d93a811a1123",
+      "fixSha": "f16bf04666e2ec72681ae1c1f5af6a04645221f2",
+      "testCounts": {
+        "focused": "25 passed",
+        "fullCoreSuite": "69 files / 1138 passed",
+        "typecheck": "exit 0",
+        "red": "1 failed / 24 passed"
+      },
+      "rangeDiff": "1: e0ae233 = 1: e1c2452 test(config): cover redacted secret file read errors\n2: e162eee = 2: f16bf04 fix(config): redact secret file read failures"
+    },
+    "listener": {
+      "branch": "review/b926d6f8-listener-d069e14",
+      "baseSha": "39849d7722314f0c355bdc4e747a8d45e00dfbd7",
+      "originalRedSha": "c2de37e12f26f2bf5ff88a17fd41c7a598c4dacc",
+      "originalTipSha": "9dd04b018672335531fef4b2460d4c4f41592c41",
+      "redSha": "158e4c8b2417a82e074b61f61dff43adef205323",
+      "fixSha": "d069e14c98cf3f353b7d307ffa1430f48908d886",
+      "testCounts": {
+        "focused": "9 passed",
+        "fullCoreSuite": "69 files / 1142 passed",
+        "typecheck": "exit 0",
+        "red": "4 failed / 5 passed"
+      },
+      "rangeDiff": "1: c2de37e = 1: 158e4c8 test(cache): cover subscription listener cleanup\n2: 9dd04b0 = 2: d069e14 fix(cache): clean up Redis subscription listeners"
+    },
+    "factory": {
+      "branch": "review/b926d6f8-factory-c838ed1",
+      "baseSha": "39849d7722314f0c355bdc4e747a8d45e00dfbd7",
+      "originalRedSha": "710408d28d89595cf0ce96fe643c03df4f587107",
+      "originalTipSha": "1b85df06fccec3b5767641b3d292634f884b2fa3",
+      "redSha": "acf1d066ef1055d99fa9469a7a826a5a92f25d09",
+      "fixSha": "c838ed1f89ee628ac37f208c57887aa4a6dc4d7f",
+      "testCounts": {
+        "focused": "6 passed",
+        "fullCoreSuite": "70 files / 1144 passed",
+        "typecheck": "exit 0",
+        "red": "6 failed"
+      },
+      "rangeDiff": "1: 710408d = 1: acf1d06 test(cache): failing regression tests for createRedisClientFromEnv\n2: 1b85df0 = 2: c838ed1 feat(cache): create Redis clients from environment"
+    }
+  },
+  "commands": [
+    "git clone git@github.com:jimbothigpen/af-core.git /var/tmp/af-wt/af-core-b926d6f8",
+    "git fetch origin --prune",
+    "git rebase --onto origin/main 28ead4b origin/review/f1fb592b-e162eee",
+    "git rebase --onto origin/main 28ead4b origin/review/f1300582-9dd04b0",
+    "git rebase --onto origin/main 28ead4b origin/review/e4a7a310-1b85df0",
+    "cd code && npm ci",
+    "cd code/packages/core && npx vitest run test/config/env.test.ts",
+    "cd code/packages/core && npx vitest run",
+    "cd code/packages/core && npx tsc --noEmit",
+    "cd code/packages/core && npx vitest run test/cache/client.test.ts",
+    "cd code/packages/core && npx vitest run test/cache/client-from-env.test.ts"
+  ],
+  "whatWasNotVerified": [
+    "No live Redis server, secret provider, or production filesystem.",
+    "Workspace-level npm test not run as a single aggregate; relevant core suites and typechecks run per branch.",
+    "Originals not independently re-reviewed; accepted review branch review/ccdf6ce1-6098357 relied upon."
+  ]
+}
