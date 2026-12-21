@@ -1,0 +1,42 @@
+{
+  "taskId": "ccdf6ce1-0834-4585-8c61-26c5d64b74c3",
+  "type": "recon",
+  "outcome": "accept",
+  "whatWasDone": [
+    "Confirmed origin main and all three exact candidate SHA tips.",
+    "Read the complete candidate diffs and available worker evidence/bundles.",
+    "Audited core *_FILE readers and secret caller propagation.",
+    "Reran focused tests, core suites, and typechecks for the three candidate tips.",
+    "Ran red-commit regressions for all three candidates and a Redis key-prefix removal mutant."
+  ],
+  "decisions": [
+    {"sha": "e162eee433e07db04d2ef9ae1de5c359de0cc208", "recommendation": "accept"},
+    {"sha": "9dd04b018672335531fef4b2460d4c4f41592c41", "recommendation": "accept"},
+    {"sha": "1b85df06fccec3b5767641b3d292634f884b2fa3", "recommendation": "accept"}
+  ],
+  "commands": [
+    {"command": "git fetch origin --prune; git ls-remote origin", "exitCode": 0},
+    {"command": "npm ci", "exitCode": 0},
+    {"command": "npx vitest run test/config/env.test.ts", "sha": "e162eee433e07db04d2ef9ae1de5c359de0cc208", "exitCode": 0, "testCounts": "25 passed"},
+    {"command": "npx vitest run; npx tsc --noEmit", "sha": "e162eee433e07db04d2ef9ae1de5c359de0cc208", "exitCode": 0, "testCounts": "69 files, 1137 passed; typecheck passed"},
+    {"command": "npx vitest run test/config/env.test.ts", "sha": "e0ae23375d648f3474801b31ba8976f138f2edce", "exitCode": 1, "testCounts": "1 failed, 24 passed"},
+    {"command": "npx vitest run test/cache/client.test.ts", "sha": "9dd04b018672335531fef4b2460d4c4f41592c41", "exitCode": 0, "testCounts": "9 passed"},
+    {"command": "npx vitest run; npx tsc --noEmit", "sha": "9dd04b018672335531fef4b2460d4c4f41592c41", "exitCode": 0, "testCounts": "69 files, 1141 passed; typecheck passed"},
+    {"command": "npx vitest run test/cache/client.test.ts", "sha": "c2de37e12f26f2bf5ff88a17fd41c7a598c4dacc", "exitCode": 1, "testCounts": "4 failed, 5 passed"},
+    {"command": "npx vitest run test/cache/client-from-env.test.ts", "sha": "1b85df06fccec3b5767641b3d292634f884b2fa3", "exitCode": 0, "testCounts": "6 passed"},
+    {"command": "npx vitest run; npx tsc --noEmit", "sha": "1b85df06fccec3b5767641b3d292634f884b2fa3", "exitCode": 0, "testCounts": "70 files, 1143 passed; typecheck passed"},
+    {"command": "npx vitest run test/cache/client-from-env.test.ts", "sha": "710408d28d89595cf0ce96fe643c03df4f587107", "exitCode": 1, "testCounts": "6 failed"},
+    {"command": "remove keyPrefix from buildRedisOptions and run focused factory test", "exitCode": 1, "testCounts": "2 failed, 4 passed"}
+  ],
+  "proof": {
+    "baseSha": "28ead4b379b7f15c9958821962f4c63d701c8e68",
+    "branch": "review/ccdf6ce1-28ead4b",
+    "report": "REVIEW-ccdf6ce1.md",
+    "originTipsConfirmed": true
+  },
+  "whatWasNotVerified": [
+    "No live Redis server, secret provider, or production filesystem was used.",
+    "No full workspace test rerun.",
+    "f1300582 bundle/evidence and e4a7a310 evidence JSON were unavailable; no claims from inaccessible evidence were used."
+  ]
+}
