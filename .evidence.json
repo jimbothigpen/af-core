@@ -1,10 +1,13 @@
 {
-  "taskId": "81eff26c-08f7-405d-a021-f042d3f948fb",
+  "taskId": "3b103242-71be-4296-99f0-92dd1dd95c00",
   "type": "recon/docs",
   "baseSha": "8c5cc7f102ba4eeed471bd469e1cf72ae41a4186",
-  "candidate": {
+  "rejectedCandidate": {
     "branch": "review/81eff26c-aed0e00",
-    "tip": "aed0e006dd2fe4be6b52e95a290a4129f9cb29b1",
+    "tip": "aed0e006dd2fe4be6b52e95a290a4129f9cb29b1"
+  },
+  "correctedCandidate": {
+    "branch": "review/3b103242-aed0e00",
     "files": ["code/CHANGELOG.md"]
   },
   "auditReport": "AUDIT-81eff26c.md",
@@ -13,13 +16,16 @@
     "manualRedisClientImplementationsOutsideCacheModule": 0,
     "templateRedisUsages": 0
   },
+  "validated": {
+    "ioredis": "6.1.1",
+    "ioredisCommands": "2.4.0",
+    "commandSerialization": {
+      "executed": 5,
+      "prefixed": ["GET", "SET"],
+      "unprefixed": ["PUBLISH", "SUBSCRIBE", "SCAN"]
+    }
+  },
   "risks": [
-    "Manual key prefixes can combine with ioredis keyPrefix.",
-    "Pub/sub peers using different prefixes do not share a channel.",
-    "External consumers and deployed namespaces were not available in this checkout."
-  ],
-  "tests": {
-    "executed": 0,
-    "reason": "Documentation-only change; git diff --check reviewed."
-  }
+    "External consumers and deployed Redis namespaces remain unverified release blockers."
+  ]
 }
