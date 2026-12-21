@@ -4,16 +4,27 @@
 
 ### Upgrade notes
 
-- **Redis key prefix (`@agent-fabric/core/cache`)** — `REDIS_KEY_PREFIX` now
-  applies to every client built by `buildRedisOptions` (the single client and
-  each `clients` entry), so `createRedisClient`, `createRedisClients` and
-  `createCache` built from those options share the prefix. Remove manual
-  prefixes (per-call `keyPrefix`, or inline `af:` key templates) before
-  enabling the new version, or keys double-prefix (`<prefix>:<prefix>:<key>`)
-  and existing keys are missed. Assess the existing key namespace first
-  (`SCAN MATCH '<prefix>*'`), then unset `REDIS_KEY_PREFIX`, rename keys, or
-  accept a cold cache. Pub/sub channel names are shifted the same way, so
-  publishers and subscribers must keep the same prefix.
+- **Redis key prefix (`@agent-fabric/core/cache`)** — `buildRedisOptions`
+  passes its `keyPrefix` to ioredis. `resolveRedisConfig` defaults that value
+  to `af:` when `REDIS_KEY_PREFIX` is absent **or empty**. Independently,
+  `createCache` defaults its manual prefix to `af:`. These prefixes compose:
+  the default cache call `cache.get('key')` sends `GET af:af:key`; matching
+  client and cache prefixes do not prevent double-prefixing. ioredis 6.1.1
+  prefixes key arguments such as `GET` and `SET`, but not the `PUBLISH`,
+  `SUBSCRIBE`, or `SCAN` arguments used by these helpers.
+
+  Before upgrade, inspect the exact existing namespace and choose one prefix
+  owner. To use the ioredis client prefix, construct the cache with
+  `createCache({ client, keyPrefix: '' })`; it then passes application keys
+  unchanged and a client prefix of `af:` produces `af:key`. To retain the
+  cache's manual prefix, provide a client built with no ioredis `keyPrefix`
+  (for example, pass `{ keyPrefix: undefined }` in `createRedisClient`
+  overrides). `REDIS_KEY_PREFIX=` does not disable the resolver default;
+  supply the client configuration/override explicitly. Prefix strings are
+  concatenated verbatim—no separator is added. Plan a migration or accept a
+  cold cache after checking the actual deployed keys. Pub/sub channels and
+  `SCAN` patterns require their own deployment review because this pinned
+  ioredis behavior does not apply `keyPrefix` to those command arguments.
 
 ## 0.2.3 — 2026-12-19 — SEP-2640 Final skill wire shape; malformed introspection replies are unavailable
 
