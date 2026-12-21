@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+
 import type { Redis } from 'ioredis';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +10,13 @@ import {
   subscribeChannel,
 } from '../../src/cache/client.js';
 import { createCache } from '../../src/cache/index.js';
+
+class FakeRedisClient extends EventEmitter {
+  subscribe = vi.fn().mockResolvedValue(1);
+  unsubscribe = vi.fn().mockResolvedValue(1);
+}
+
+const fakeClient = () => new FakeRedisClient() as unknown as Redis;
 
 describe('cache client helpers', () => {
   it('publishes best effort', async () => {
@@ -36,9 +45,10 @@ describe('cache client helpers', () => {
     const on = vi.fn((event: string, callback: (channel: string, message: string) => void) => {
       if (event === 'message') listener = callback;
     });
+    const removeListener = vi.fn();
     const received: unknown[] = [];
     const log = vi.fn();
-    const stop = subscribeChannel({ subscribe, unsubscribe, on } as unknown as Redis, 'events', (value) => received.push(value), { log });
+    const stop = subscribeChannel({ subscribe, unsubscribe, on, removeListener } as unknown as Redis, 'events', (value) => received.push(value), { log });
     await Promise.resolve();
     listener?.('other', '{"skip":true}');
     listener?.('events', '{"ok":true}');
@@ -48,6 +58,70 @@ describe('cache client helpers', () => {
     stop();
     await Promise.resolve();
     expect(unsubscribe).toHaveBeenCalledWith('events');
+  });
+
+  it('returns listenerCount to baseline after repeated subscribe/unsubscribe cycles', () => {
+    const client = fakeClient();
+    const baseline = client.listenerCount('message');
+
+    const stops = Array.from({ length: 5 }, () => subscribeChannel(client, 'events', () => undefined));
+    expect(client.listenerCount('message')).toBe(baseline + 5);
+
+    for (const stop of stops) stop();
+    expect(client.listenerCount('message')).toBe(baseline);
+  });
+
+  it('treats two same-channel handlers independently', () => {
+    const client = fakeClient();
+    const first: unknown[] = [];
+    const second: unknown[] = [];
+
+    const stopFirst = subscribeChannel(client, 'events', (value) => first.push(value));
+    const stopSecond = subscribeChannel(client, 'events', (value) => second.push(value));
+
+    expect(client.subscribe).toHaveBeenCalledOnce();
+
+    client.emit('message', 'events', '{"n":1}');
+    expect(first).toEqual([{ n: 1 }]);
+    expect(second).toEqual([{ n: 1 }]);
+
+    stopFirst();
+    expect(client.unsubscribe).not.toHaveBeenCalled();
+
+    client.emit('message', 'events', '{"n":2}');
+    expect(first).toEqual([{ n: 1 }]);
+    expect(second).toEqual([{ n: 1 }, { n: 2 }]);
+
+    stopSecond();
+    expect(client.unsubscribe).toHaveBeenCalledWith('events');
+    expect(client.unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('removes only the requested channel listener and unsubscribes the channel after the last one', () => {
+    const client = fakeClient();
+    const stopA = subscribeChannel(client, 'a', () => undefined);
+    const stopB = subscribeChannel(client, 'b', () => undefined);
+
+    stopA();
+    expect(client.unsubscribe).toHaveBeenCalledWith('a');
+    expect(client.unsubscribe).not.toHaveBeenCalledWith('b');
+    expect(client.listenerCount('message')).toBe(1);
+
+    stopB();
+    expect(client.unsubscribe).toHaveBeenCalledWith('b');
+    expect(client.listenerCount('message')).toBe(0);
+  });
+
+  it('is safe to clean up more than once', () => {
+    const client = fakeClient();
+    const stop = subscribeChannel(client, 'events', () => undefined);
+
+    expect(() => stop()).not.toThrow();
+    expect(client.unsubscribe).toHaveBeenCalledOnce();
+
+    expect(() => stop()).not.toThrow();
+    expect(client.unsubscribe).toHaveBeenCalledOnce();
+    expect(client.listenerCount('message')).toBe(0);
   });
 
   it('probes with PING only', async () => {
