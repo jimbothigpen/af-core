@@ -31,6 +31,12 @@ return { options: (first ?? args[1] ?? {}) as Record<string, unknown> };
 });
 }
 
+function firstRecorded(): RecordedRedis {
+const entry = recorded()[0];
+if (!entry) throw new Error('expected a recorded Redis instance');
+return entry;
+}
+
 describe('createRedisClientFromEnv', () => {
 beforeEach(() => {
 mocks.instances.length = 0;
@@ -52,7 +58,7 @@ REDIS_DB: '2',
 REDIS_TLS: 'true',
 });
 expect(client).not.toBeNull();
-const [entry] = recorded();
+const entry = firstRecorded();
 expect(entry.url).toBe('redis://redis.example.test:6379');
 expect(entry.options).toMatchObject({
 keyPrefix: 'ns:',
@@ -66,7 +72,7 @@ tls: {},
 it('applies the default key prefix and sentinel option to a sentinel client', () => {
 const client = createRedisClientFromEnv({ REDIS_SENTINELS: 'a:26379,b' });
 expect(client).not.toBeNull();
-const [entry] = recorded();
+const entry = firstRecorded();
 expect(entry.url).toBeUndefined();
 expect(entry.options).toMatchObject({
 keyPrefix: 'af:',
@@ -83,7 +89,7 @@ REDIS_SENTINEL_USERNAME: 'su',
 REDIS_SENTINEL_PASSWORD: 'sp',
 });
 expect(client).not.toBeNull();
-const [entry] = recorded();
+const entry = firstRecorded();
 expect(entry.options).toMatchObject({
 name: 'primary',
 sentinelUsername: 'su',
@@ -101,7 +107,7 @@ REDIS_SENTINELS: 'a:26379',
 { log },
 );
 expect(client).not.toBeNull();
-const [entry] = recorded();
+const entry = firstRecorded();
 expect(entry.url).toBeUndefined();
 expect(entry.options).toMatchObject({ sentinels: [{ host: 'a', port: 26379 }] });
 

@@ -4,6 +4,7 @@ import {
   buildRedisOptions,
   type RedisConnectionConfig,
   REDIS_SUBSCRIBER_OVERRIDES,
+  resolveRedisConfig,
 } from './config.js';
 
 export type RedisRole = 'publisher' | 'subscriber';
@@ -31,6 +32,20 @@ export function createRedisClient(
 
   client.on('error', (error) => log(`redis client error: ${error.message}`));
   return client;
+}
+
+export function createRedisClientFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: CreateRedisClientOptions = {},
+): Redis | null {
+  const cfg = resolveRedisConfig(env);
+  if (cfg.backend === 'memory') return null;
+
+  const log = options.log ?? console.warn;
+  if (cfg.backend === 'sentinel' && cfg.url) {
+    log('redis: REDIS_SENTINELS is set, using sentinel configuration over REDIS_URL');
+  }
+  return createRedisClient(cfg, options);
 }
 
 export interface RedisClients {
