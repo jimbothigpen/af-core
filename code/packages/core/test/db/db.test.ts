@@ -1,7 +1,8 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import BetterSqlite from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
 import { corePgTables, coreSqliteTables } from '../../src/db/index.js';
 import { coreMigrations, runAdvisoryMigrations } from '../../src/db/migrate.js';
@@ -64,6 +65,22 @@ describe('createDbClient (sqlite)', () => {
     expect(client.sqlite.pragma('journal_mode', { simple: true })).toBe('wal');
     expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(client.sqlite.pragma('busy_timeout', { simple: true })).toBe(5000);
+  });
+
+  it('closes the SQLite handle and rethrows when pragma setup fails', async () => {
+    const error = new Error('pragma setup failed');
+    const close = vi.spyOn(BetterSqlite.prototype, 'close');
+    const pragma = vi.spyOn(BetterSqlite.prototype, 'pragma').mockImplementationOnce(() => {
+      throw error;
+    });
+
+    try {
+      await expect(createDbClient({ env: sqliteEnv() })).rejects.toBe(error);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      pragma.mockRestore();
+      close.mockRestore();
+    }
   });
 
   it('never touches SQLite when DB_BACKEND=postgres', async () => {
