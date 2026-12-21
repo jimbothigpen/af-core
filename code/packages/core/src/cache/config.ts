@@ -71,6 +71,7 @@ export function buildRedisOptions(
     username: cfg.username,
     password: cfg.password,
     tls: cfg.tls ? {} : undefined,
+    keyPrefix: cfg.keyPrefix,
     connectTimeout: 4000,
     commandTimeout: 3000,
     maxRetriesPerRequest: 1,
