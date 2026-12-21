@@ -45,8 +45,22 @@ describe('getEnvOrFile', () => {
     expect(getEnvOrFile('FOO', { FOO: 'inline', FOO_FILE: '' })).toBe('inline');
   });
 
-  it('throws a descriptive error when the secret file is missing', () => {
-    expect(() => getEnvOrFile('FOO', { FOO_FILE: join(dir, 'does-not-exist') })).toThrow(/FOO_FILE/);
+  it('redacts the path and OS error when a secret file cannot be read', () => {
+    const secretPath = join(dir, 'secret-path-must-not-leak');
+    let thrown: unknown;
+    try {
+      getEnvOrFile('FOO', { FOO_FILE: secretPath });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(Error);
+    const error = thrown as Error;
+    expect(error.message).toBe('Failed to read FOO_FILE');
+    expect(error.message).not.toContain(secretPath);
+    expect(error.message).not.toMatch(/ENOENT|no such file/i);
+    expect(String(error.cause ?? '')).not.toContain(secretPath);
+    expect(String(error.cause ?? '')).not.toMatch(/ENOENT|no such file/i);
   });
 });
 
