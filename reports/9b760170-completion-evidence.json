@@ -1,0 +1,26 @@
+{
+  "taskId": "9b760170-b0a9-406c-aa08-6e1d304d6f83",
+  "type": "code",
+  "outcome": "completed",
+  "whatWasDone": "Added a focused regression test and closed the SQLite handle when pragma setup throws, preserving the original error.",
+  "commands": [
+    {"command": "cd code && npm ci", "result": "passed"},
+    {"command": "cd code/packages/core && npx vitest run test/db/db.test.ts", "result": "red: 1 failed, 18 passed; fixed: 19 passed"},
+    {"command": "targeted cleanup-removal mutant and focused test", "result": "failed as expected: 1 failed, 18 passed"},
+    {"command": "cd code/packages/core && npm run typecheck", "result": "passed"},
+    {"command": "cd code/packages/core && npm test", "result": "passed: 69 files, 1138 tests"},
+    {"command": "cd code && npm run typecheck", "result": "failed in af-template due to unresolved @agent-fabric/core exports and existing template typing errors"}
+  ],
+  "proof": {
+    "branch": "review/9b760170-041e847",
+    "baseSha": "28ead4b379b7f15c9958821962f4c63d701c8e68",
+    "redSha": "041e847d487175fb18c48b3943ffa2c2c9c73a38",
+    "fixSha": "39849d7722314f0c355bdc4e747a8d45e00dfbd7",
+    "testCounts": {"focused": "19 passed", "coreSuite": "69 files, 1138 tests passed", "coreTypecheck": "passed", "workspaceTypecheck": "failed outside scoped core change"},
+    "mutant": "Cleanup removal caused focused regression failure with close called 0 times."
+  },
+  "whatWasNotVerified": [
+    "Windows-specific SQLite behavior", 
+    "Workspace-root typecheck, blocked by unrelated af-template package export resolution/type errors"
+  ]
+}
