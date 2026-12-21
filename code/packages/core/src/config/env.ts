@@ -14,9 +14,8 @@ const TRAILING_NEWLINES = /[\r\n]+$/;
 function readSecretFile(path: string, name: string): string {
   try {
     return readFileSync(path, 'utf8').replace(TRAILING_NEWLINES, '');
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to read ${name}_FILE at "${path}": ${reason}`, { cause: error });
+  } catch {
+    throw new Error(`Failed to read ${name}_FILE`);
   }
 }
 
