@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+- **Redis key prefix (`@agent-fabric/core/cache`)** — `REDIS_KEY_PREFIX` now
+  applies to every client built by `buildRedisOptions` (the single client and
+  each `clients` entry), so `createRedisClient`, `createRedisClients` and
+  `createCache` built from those options share the prefix. Remove manual
+  prefixes (per-call `keyPrefix`, or inline `af:` key templates) before
+  enabling the new version, or keys double-prefix (`<prefix>:<prefix>:<key>`)
+  and existing keys are missed. Assess the existing key namespace first
+  (`SCAN MATCH '<prefix>*'`), then unset `REDIS_KEY_PREFIX`, rename keys, or
+  accept a cold cache. Pub/sub channel names are shifted the same way, so
+  publishers and subscribers must keep the same prefix.
+
 ## 0.2.3 — 2026-12-19 — SEP-2640 Final skill wire shape; malformed introspection replies are unavailable
 
 ### `@agent-fabric/core`
