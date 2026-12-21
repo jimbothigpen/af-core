@@ -1,0 +1,25 @@
+{
+  "taskId": "81eff26c-08f7-405d-a021-f042d3f948fb",
+  "type": "recon/docs",
+  "baseSha": "8c5cc7f102ba4eeed471bd469e1cf72ae41a4186",
+  "candidate": {
+    "branch": "review/81eff26c-aed0e00",
+    "tip": "aed0e006dd2fe4be6b52e95a290a4129f9cb29b1",
+    "files": ["code/CHANGELOG.md"]
+  },
+  "auditReport": "AUDIT-81eff26c.md",
+  "auditedConsumers": {
+    "firstPartyProductionCallSitesOutsideCacheModule": 0,
+    "manualRedisClientImplementationsOutsideCacheModule": 0,
+    "templateRedisUsages": 0
+  },
+  "risks": [
+    "Manual key prefixes can combine with ioredis keyPrefix.",
+    "Pub/sub peers using different prefixes do not share a channel.",
+    "External consumers and deployed namespaces were not available in this checkout."
+  ],
+  "tests": {
+    "executed": 0,
+    "reason": "Documentation-only change; git diff --check reviewed."
+  }
+}
