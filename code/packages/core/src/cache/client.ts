@@ -93,6 +93,8 @@ export async function publishChannel(
   }
 }
 
+const channelSubscriptions = new WeakMap<Redis, Map<string, Set<(channel: string, message: string) => void>>>();
+
 export function subscribeChannel(
   client: Redis | null,
   channel: string,
@@ -102,19 +104,38 @@ export function subscribeChannel(
   if (!client) return () => undefined;
 
   const log = options.log ?? console.warn;
-  void client.subscribe(channel).catch((error: unknown) => {
-    log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
-  });
-  client.on('message', (receivedChannel, message) => {
+  const subscriptions = channelSubscriptions.get(client) ?? new Map<string, Set<(channel: string, message: string) => void>>();
+  channelSubscriptions.set(client, subscriptions);
+  const handlers = subscriptions.get(channel) ?? new Set<(channel: string, message: string) => void>();
+  const listener = (receivedChannel: string, message: string) => {
     if (receivedChannel !== channel) return;
     try {
       onMessage(JSON.parse(message));
     } catch {
       onMessage(message);
     }
-  });
+  };
 
+  if (handlers.size === 0) {
+    void client.subscribe(channel).catch((error: unknown) => {
+      log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
+    });
+  }
+  handlers.add(listener);
+  subscriptions.set(channel, handlers);
+  client.on('message', listener);
+
+  let stopped = false;
   return () => {
+    if (stopped) return;
+    stopped = true;
+
+    client.removeListener('message', listener);
+    handlers.delete(listener);
+    if (handlers.size > 0) return;
+
+    subscriptions.delete(channel);
+    if (subscriptions.size === 0) channelSubscriptions.delete(client);
     void client.unsubscribe(channel).catch(() => undefined);
   };
 }
