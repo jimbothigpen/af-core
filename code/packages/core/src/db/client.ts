@@ -119,9 +119,14 @@ async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.Pr
   const { drizzle } = await import('drizzle-orm/better-sqlite3');
 
   const sqlite = new BetterSqlite(path);
-  sqlite.pragma('journal_mode = WAL');
-  sqlite.pragma('foreign_keys = ON');
-  sqlite.pragma('busy_timeout = 5000');
+  try {
+    sqlite.pragma('journal_mode = WAL');
+    sqlite.pragma('foreign_keys = ON');
+    sqlite.pragma('busy_timeout = 5000');
+  } catch (error) {
+    sqlite.close();
+    throw error;
+  }
 
   return {
     backend: 'sqlite',
