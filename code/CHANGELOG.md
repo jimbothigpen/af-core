@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-22
+
+### `@agent-fabric/core` and `@agent-fabric/verify`
+
+- Released core and verification package updates.
+
+
 ### Upgrade notes
 
 - **Redis key prefix (`@agent-fabric/core/cache`)** — Client prefix wiring is
