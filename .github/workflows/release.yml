@@ -1,0 +1,98 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NPM_CONFIG_PROVENANCE: ${{ github.event.repository.private && 'false' || 'true' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test --if-present
+      - run: npm run build --if-present
+      - name: Discover workspace packages and publish unpublished versions
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import path from 'node:path';
+
+          const rootPkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const patterns = Array.isArray(rootPkg.workspaces)
+            ? rootPkg.workspaces
+            : (rootPkg.workspaces?.packages || []);
+          if (!patterns.length) throw new Error('missing workspaces in root package.json');
+
+          const dirs = new Set();
+          for (const pat of patterns) {
+            if (pat.endsWith('/*')) {
+              const base = pat.slice(0, -2);
+              if (fs.existsSync(base)) {
+                for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+                  if (entry.isDirectory()) dirs.add(path.join(base, entry.name));
+                }
+              }
+            } else if (fs.existsSync(pat)) {
+              dirs.add(pat);
+            }
+          }
+
+          const repo = process.env.GITHUB_REPOSITORY;
+          for (const dir of [...dirs].sort()) {
+            const pkgPath = path.join(dir, 'package.json');
+            if (!fs.existsSync(pkgPath)) continue;
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+            if (pkg.private === true) continue;
+            if (!pkg.name || !pkg.version) throw new Error(`missing name/version in ${pkgPath}`);
+            if (repo) {
+              const repository = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+              if (repository !== `git+https://github.com/${repo}.git`) {
+                throw new Error(`repository.url mismatch in ${pkgPath}`);
+              }
+            }
+            let alreadyPublished = false;
+            try {
+              execFileSync('npm', ['view', `${pkg.name}@${pkg.version}`, 'version'], { stdio: 'ignore' });
+              alreadyPublished = true;
+            } catch {
+              alreadyPublished = false;
+            }
+            if (alreadyPublished) {
+              console.log(`Skipping ${pkg.name}@${pkg.version} (already on npm)`);
+              continue;
+            }
+            const tag = pkg.version.includes('-') ? 'next' : 'latest';
+            console.log(`Publishing ${pkg.name}@${pkg.version} (tag=${tag})`);
+            execFileSync('npm', ['publish', '--access', 'public', '--tag', tag], {
+              cwd: dir,
+              stdio: 'inherit',
+            });
+          }
+          NODE
