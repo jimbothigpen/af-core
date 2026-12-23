@@ -2,11 +2,19 @@
 
 ## Unreleased
 
-## 0.3.0 — 2026-12-22
+## 0.3.0 — 2026-12-23
 
-### `@agent-fabric/core` and `@agent-fabric/verify`
+### `@agent-fabric/core`
 
-- Released core and verification package updates.
+- New: `createRedisClientFromEnv`.
+- New: `enableClientKeyPrefix` and `REDIS_ENABLE_CLIENT_KEY_PREFIX`, default off.
+- Fixed: `subscribeChannel` removes its listener and unsubscribes only after the last handler of a channel.
+- Changed: an unreadable `<NAME>_FILE` reports only the variable name. The path and the cause are no longer in the error.
+- Fixed: the SQLite handle closes when a pragma fails.
+
+### `@agent-fabric/verify`
+
+- No code change since 0.2.3. Version bumped with `@agent-fabric/core`.
 
 
 ### Upgrade notes
