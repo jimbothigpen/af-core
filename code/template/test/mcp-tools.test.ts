@@ -6,7 +6,7 @@ import { config } from '../src/lib/server';
 
 const generated = generateApiKey('af-template');
 setApiKeyStore(createInMemoryApiKeyStore([
-  { id: 'k1', keyHash: generated.hash, keyPrefix: generated.prefix, scopes: ['template:mcp:invoke'] },
+  { id: 'k1', keyHash: generated.hash, keyPrefix: generated.prefix, grants: ['template:mcp:invoke'] },
 ]));
 
 async function rpc(method: string, params: unknown = {}) {

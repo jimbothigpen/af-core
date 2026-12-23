@@ -3,7 +3,7 @@
  * (docs/ARCHITECTURE.md §3).
  *
  * Runs the standard gate against a service directory:
- *   tsc --noEmit · eslint · tests · build · public-repo scrub · HTTP/MCP contract
+ *   tsc --noEmit · eslint · tests · build · public-repo scrub · MCP tool prefix · HTTP/MCP contract
  *
  * Each check is independent; all run (unless `--only`/`--skip`) so one failure
  * never hides another. Exits non-zero if any check fails.
@@ -16,6 +16,7 @@ import { parseArgs, usage, ALL_CHECK_NAMES } from './args.js';
 import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
 import { httpCheck } from './http.js';
 import { scrubCheck } from './scrub.js';
+import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
 import { uiCheck } from './ui.js';
 
@@ -57,6 +58,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   }
 
   checks.push({ name: 'scrub', check: scrubCheck([dir, ...options.scrubDirs]) });
+  checks.push({ name: 'tool-prefix', check: toolPrefixCheck(dir) });
   // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
     checks.push({ name: 'adapters', check: adapterCheck(dir) });

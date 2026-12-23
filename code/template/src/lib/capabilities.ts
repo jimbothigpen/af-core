@@ -22,11 +22,15 @@ export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
   { name: 'template:users:manage', description: 'Create, update, disable, and reset local user accounts (admin).' },
 ];
 
+/** Every MCP tool name starts with the service's short name (`af-msgs` → `msgs_…`). */
+export const MCP_TOOL_PREFIX = config.service.replace(/^af-/, '');
+export const ECHO_TOOL_NAME = `${MCP_TOOL_PREFIX}_echo`;
+
 export const echoToolInputSchema = z.object({ message: z.string().min(1).max(500) }).strict();
 
 export const TEMPLATE_MCP_TOOLS: readonly CapabilityMcpToolInput[] = [
   {
-    name: 'echo',
+    name: ECHO_TOOL_NAME,
     description: 'Returns the supplied message. Read-only; used to verify the MCP contract.',
     scopes: ['template:mcp:invoke'],
     annotations: { readOnlyHint: true, destructiveHint: false },

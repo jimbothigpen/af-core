@@ -1,4 +1,4 @@
-import Ajv2020 from 'ajv/dist/2020.js';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { authenticateApiKey, createInMemoryApiKeyStore, generateApiKey, RateLimiter } from '../../src/auth/apiKeys.js';
@@ -98,7 +98,7 @@ describe('formerNames', () => {
   it('shares the caller rate limit with the current name', async () => {
     const generated = generateApiKey('af-msgs');
     const store = createInMemoryApiKeyStore([
-      { id: 'k1', keyHash: generated.hash, keyPrefix: generated.prefix, scopes: ['read'], rateLimitRpm: 2 },
+      { id: 'k1', keyHash: generated.hash, keyPrefix: generated.prefix, grants: ['read'], rateLimitRpm: 2 },
     ]);
     const rateLimiter = new RateLimiter();
     const handler = handlerFor(renamed(), {

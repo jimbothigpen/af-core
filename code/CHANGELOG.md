@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-23 — MCP tool names and a smaller `tools/list`
+
+Additive: a service that sets none of the new options keeps its tool names and
+call behavior.
+
+### `@agent-fabric/core`
+
+- New: `createMcpHandler({ toolPrefix })`. Every tool name must start with
+  `<toolPrefix>_`, or building the handler throws, naming the tool and prefix.
+- New: per-tool `formerNames`. Old names still work in `tools/call`,
+  `?tools=` / `x-mcp-tools` and lazy mode with the same scopes, validation and
+  rate limits, and are never listed. A clash with any current or former name
+  throws. Audit events carry `tool` (current name) and `formerName` when used.
+- Changed: listed input schemas no longer carry `$schema` or the
+  `±9007199254740991` bounds of unbounded integers. `createMcpHandler` now emits
+  JSON Schema 2020-12, the MCP default dialect (tuples list as `prefixItems`).
+  A lazy gateway catalog schema keeps `$schema` only if it uses keywords that
+  2020-12 reads differently. Input validation is unchanged.
+
+### `@agent-fabric/verify`
+
+- New: `tool-prefix` check in the default gate. It notes `createMcpHandler`
+  calls without `toolPrefix` and never fails.
+
+### `af-template`
+
+- The example tool `echo` is now `template_echo`, and the template sets
+  `toolPrefix` from the service name. It depends on `@agent-fabric/core` ^0.3.1.
+
 ## 0.3.0 — 2026-12-23
 
 ### `@agent-fabric/core`

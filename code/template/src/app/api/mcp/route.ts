@@ -1,6 +1,7 @@
 import { createMcpHandler, type McpAuthenticate, type McpToolDefinition } from '@agent-fabric/core/mcp';
 import { authenticateApiKey, type ApiKeyStore } from '@agent-fabric/core/auth';
 import { z } from 'zod';
+import { ECHO_TOOL_NAME, MCP_TOOL_PREFIX } from '@/lib/capabilities';
 import { config, log } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -30,7 +31,7 @@ const authenticate: McpAuthenticate = async (request) => {
 };
 
 const echo: McpToolDefinition = {
-  name: 'echo',
+  name: ECHO_TOOL_NAME,
   description: 'Returns the supplied message. Read-only; used to verify the MCP contract.',
   inputSchema: z.object({ message: z.string().min(1).max(500) }).strict(),
   annotations: { readOnlyHint: true, destructiveHint: false },
@@ -41,6 +42,7 @@ const handler = createMcpHandler({
   name: config.service,
   version: config.version,
   authenticate,
+  toolPrefix: MCP_TOOL_PREFIX,
   tools: [echo],
   onAudit: (event) => log.info('mcp tool call', { ...event }),
 });
