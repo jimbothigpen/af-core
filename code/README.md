@@ -4,7 +4,8 @@ npm workspaces root for the public, deployment-agnostic `af-*` shared code:
 
 | Workspace | Package | Purpose |
 | --- | --- | --- |
-| `packages/core` | `@agent-fabric/core` | Shared libs: `db`, `config`, `auth`, `mcp`, `ops`, `ai`, `agent`, `ui`, `tailwind`, `icons` |
+| `packages/core` | `@agent-fabric/core` | Shared libs: `db`, `config`, `secrets`, `auth`, `ops`, `net`, `cache`, `storage`, `otel`, `mcp`, `ai`, `agent`, `ui`, `icons`, `tailwind`, `styles.css` |
+| `packages/models` | `@agent-fabric/models` | Agent model providers, registry, multimodal specialists, PII guard |
 | `packages/verify` | `@agent-fabric/verify` | `af-verify` pre-release verification CLI |
 | `template` | `af-template` | Reference Next.js service (App Router, standalone) |
 
@@ -30,18 +31,22 @@ npm test
 
 ## `@agent-fabric/core` subpaths
 
-- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary, optional SQLite fallback) + `runAdvisoryMigrations`.
-- `@agent-fabric/core/config` — `getEnvOrFile`, AES-256-GCM `enc:v1:` secrets, `ConfigManager`.
-- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local admin, `<svc>_live_*` keys + `af_live_*` introspection, CSRF, audit.
-- `@agent-fabric/core/mcp` — Streamable HTTP MCP wrapper (strict Zod, output budgets, `SEP-2640` skills).
-- `@agent-fabric/core/ops` — `/api/health`, `/api/ready`, structured redacting JSON logger.
-- `@agent-fabric/core/ai` — provider-agnostic OpenAI-compatible client, `defineServiceRoles`, `FallbackLLM`, shared-GPU reranker/embedding guardrails.
-- `@agent-fabric/core/agent` — single-agent loop (`run()` / `stream()` SSE envelope, tools, MCP tools).
-- `@agent-fabric/core/tailwind` — design tokens + `afPreset`.
+- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary, optional SQLite fallback) + `runAdvisoryMigrations`
+- `@agent-fabric/core/config` — `getEnvOrFile`, AES-256-GCM `enc:v1:` secrets, `ConfigManager`
+- `@agent-fabric/core/secrets` — `encryptSecret`/`decryptSecret` helpers + redaction utilities
+- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local admin, `<svc>_live_*` keys + `af_live_*` introspection, CSRF, audit
+- `@agent-fabric/core/ops` — `/api/health`, `/api/ready`, structured redacting JSON logger
+- `@agent-fabric/core/net` — safeFetch + streaming / retry primitives
+- `@agent-fabric/core/cache` — bounded cache helpers used by HTTP handlers and UI
+- `@agent-fabric/core/storage` — storage abstraction + object-store shims
+- `@agent-fabric/core/otel` — shared OpenTelemetry wiring and spans
+- `@agent-fabric/core/mcp` — Streamable HTTP MCP wrapper (strict Zod, output budgets, `SEP-2640` skills)
+- `@agent-fabric/core/ai` — provider-agnostic OpenAI-compatible client, `defineServiceRoles`, `FallbackLLM`, shared-GPU reranker/embedding guardrails
+- `@agent-fabric/core/agent` — single-agent loop (`run()` / `stream()` SSE envelope, tools, MCP tools)
+- `@agent-fabric/core/ui` — `SuiteShell` + `useSuiteSession`, content primitives, `LocalUsersPanel`, `SettingsDialogue`, `LoginScreen`, `AssistantChat`, `SplitWorkspace`
+- `@agent-fabric/core/icons` — **server/build-time** SVG + PNG favicon/manifest generators (uses `node:zlib`; do not import into client bundles)
+- `@agent-fabric/core/tailwind` — design tokens + `afPreset`
 - `@agent-fabric/core/styles.css` — base surface, typography, and scrollbar CSS (theme-aware via `[data-theme]` / `.dark`).
-- `@agent-fabric/core/ui` — React chrome (`ThemeProvider`, `AppShell`, `Sidebar`, `LoginScreen`, `SettingsDialogue`, `ConfirmDialog`, `StatusPill`) shipped with a `'use client'` boundary.
-- `@agent-fabric/core/icons` — **server/build-time** SVG + PNG favicon/manifest generators (uses `node:zlib`; do not import into client bundles).
-
 ## `@agent-fabric/core/db`
 
 `createDbClient()` selects PostgreSQL whenever `DATABASE_URL` (or `DATABASE_URL_FILE`) is
@@ -68,7 +73,7 @@ The template exposes the normalized contract: `GET /api/health`, `GET /api/ready
 ## `af-verify`
 
 ```bash
-node packages/verify/dist/cli.js [--url http://localhost:3000] [--skip tsc,eslint] [--checks adapters] <serviceDir>
+node packages/verify/dist/cli.js [--url http://localhost:3000] [--skip tsc,eslint] --checks ui,adapters --only scrub <serviceDir>
 ```
 
 Runs `tsc --noEmit`, `eslint`, `npm test`, `npm run build`, the public-repo scrub, and
