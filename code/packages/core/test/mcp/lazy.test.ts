@@ -61,7 +61,7 @@ describe('MCP lazy mode', () => {
     expect(filtered.result!.tools!.map((entry) => entry.name)).toEqual(['read']);
   });
 
-  it('preserves eager wire shape: draft-07 schema, execution hint, listChanged and SDK error text', async () => {
+  it('preserves eager wire shape: no $schema, execution hint, listChanged and SDK error text', async () => {
     const handler = createMcpHandler({ name: 'test', version: '1', authenticate: auth, tools: [tool('read')] });
     const init = await rpc(handler, {
       jsonrpc: '2.0', id: 1, method: 'initialize',
@@ -71,7 +71,7 @@ describe('MCP lazy mode', () => {
 
     const listed = await rpc(handler, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const entry = listed.result!.tools![0] as Record<string, any>;
-    expect(entry.inputSchema.$schema).toBe('http://json-schema.org/draft-07/schema#');
+    expect(entry.inputSchema.$schema).toBeUndefined();
     expect(entry.execution).toEqual({ taskSupport: 'forbidden' });
 
     const bad = await rpc(handler, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'read', arguments: { ...valid, id: 'nope' } } });

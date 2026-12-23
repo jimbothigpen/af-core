@@ -30,7 +30,7 @@ describe('template discovery triad routes', () => {
     expect(body.runtimeFlags.uiEnabled).toBe(true);
     expect(body.runtimeFlags.localLogin).toBe(true);
     expect(body.scopes.map((s) => s.name)).toContain('template:users:manage');
-    expect(body.mcpTools.map((t) => t.name)).toContain('echo');
+    expect(body.mcpTools.map((t) => t.name)).toContain('template_echo');
 
     const hints = Object.values(body.config.uiHints);
     expect(hints.length).toBeGreaterThan(0);
