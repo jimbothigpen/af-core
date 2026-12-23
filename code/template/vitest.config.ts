@@ -8,7 +8,7 @@ export default defineConfig({
       { find: /^@\/(.*)$/, replacement: fileURLToPath(new URL('./src/$1', import.meta.url)) },
       // Test against `@agent-fabric/core` sources so `npm test` does not require a build.
       {
-        find: /^@af\/core\/(.*)$/,
+        find: /^@agent-fabric\/core\/(.*)$/,
         replacement: fileURLToPath(new URL('../packages/core/src/$1/index.ts', import.meta.url)),
       },
     ],

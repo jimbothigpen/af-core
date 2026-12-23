@@ -13,6 +13,10 @@
  * - Tool input schemas must be strict Zod objects; results are compact JSON
  *   capped by a deterministic `maxOutputChars` budget.
  * - Per-tool scope checks run before the handler is invoked.
+ * - Optional `toolPrefix` enforces one name prefix per service, and per-tool
+ *   `formerNames` keep renamed tools callable without listing the old names.
+ * - Listed input schemas are JSON Schema 2020-12 (the MCP default dialect)
+ *   without `$schema` or the safe-integer bounds Zod adds to integers.
  * - Opt-in lazy catalog mode and per-request tool allow-lists shape discovery
  *   without changing the enforced handler path.
  */
@@ -82,6 +86,11 @@ export interface McpToolContext {
 /** A tool exposed over MCP. */
 export interface McpToolDefinition<Schema extends z.ZodObject<z.ZodRawShape> = z.ZodObject<z.ZodRawShape>> {
   name: string;
+  /**
+   * Earlier names of this tool. `tools/call` and allow-lists still accept them;
+   * `tools/list` never shows them. They need not match `toolPrefix`.
+   */
+  formerNames?: readonly string[];
   description: string;
   /** Must be a strict Zod object (unknown keys rejected). */
   inputSchema: Schema;
@@ -102,6 +111,8 @@ export interface McpToolDefinition<Schema extends z.ZodObject<z.ZodRawShape> = z
  */
 export interface LazyMcpCatalogTool {
   name: string;
+  /** Earlier names still accepted by calls and allow-lists, never listed. */
+  formerNames?: readonly string[];
   description: string;
   /** Serialized JSON Schema, trimmed for presentation when returned to clients. */
   inputSchema: Record<string, unknown>;
@@ -136,7 +147,10 @@ export interface LazyMcpGatewayOptions {
 
 /** Audit record emitted for each tool invocation or denial. */
 export interface McpToolAuditEvent {
+  /** Current tool name. */
   tool: string;
+  /** Set only when the call used one of the tool's former names. */
+  formerName?: string;
   subject?: string;
   authMethod?: string;
   /** Resolved tenant scope (defaults to `'default'`). */
@@ -157,6 +171,11 @@ export interface McpHandlerOptions {
   version: string;
   authenticate: McpAuthenticate;
   tools: readonly McpToolDefinition[];
+  /**
+   * When set, every tool name must start with `<toolPrefix>_`, or building the
+   * handler throws. Use the service's short name (e.g. `msgs` for `af-msgs`).
+   */
+  toolPrefix?: string;
   /** Optional `SEP-2640` skill provider. */
   skills?: SkillProvider;
   /** Tool output budget in characters. Defaults to 24 000. */
@@ -295,26 +314,87 @@ export function trimMcpSchemaPatterns(schema: Record<string, unknown>): Record<s
   return visit(schema) as Record<string, unknown>;
 }
 
+const SCHEMA_MAP_KEYS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies']);
+const SCHEMA_DATA_KEYS = new Set(['default', 'const', 'enum', 'examples']);
+
+/**
+ * The input schema as clients see it: long patterns trimmed, the safe-integer
+ * bounds of unbounded integers removed, and `$schema` left out. `$schema` stays
+ * only on a downstream schema whose keywords would mean something else under
+ * 2020-12, the MCP default dialect. Runtime validation is not affected.
+ */
+function presentInputSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  let needsDialect = false;
+  const visit = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(visit);
+    if (node === null || typeof node !== 'object') return node;
+    const source = node as Record<string, unknown>;
+    if (Array.isArray(source.items) || 'additionalItems' in source || 'dependencies' in source
+      || typeof source.exclusiveMinimum === 'boolean' || typeof source.exclusiveMaximum === 'boolean') {
+      needsDialect = true;
+    }
+    const integer = source.type === 'integer' || (Array.isArray(source.type) && source.type.includes('integer'));
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(source)) {
+      if (integer && key === 'minimum' && child === Number.MIN_SAFE_INTEGER) continue;
+      if (integer && key === 'maximum' && child === Number.MAX_SAFE_INTEGER) continue;
+      if (SCHEMA_DATA_KEYS.has(key)) result[key] = child;
+      else if (SCHEMA_MAP_KEYS.has(key) && child !== null && typeof child === 'object') {
+        result[key] = Object.fromEntries(Object.entries(child).map(([name, entry]) => [name, visit(entry)]));
+      } else result[key] = visit(child);
+    }
+    return result;
+  };
+  const { $schema, ...rest } = trimMcpSchemaPatterns(schema);
+  const presented = visit(rest) as Record<string, unknown>;
+  return needsDialect && $schema !== undefined ? { $schema, ...presented } : presented;
+}
+
+/**
+ * Maps every former name to its current name. Throws when a former name is
+ * empty, reserved, or equal to any other current or former name.
+ */
+function indexFormerNames(
+  tools: ReadonlyMap<string, { formerNames?: readonly string[] }>,
+): Map<string, string> {
+  const aliases = new Map<string, string>();
+  for (const [name, tool] of tools) {
+    for (const former of tool.formerNames ?? []) {
+      const where = `${JSON.stringify(former)} (former name of ${JSON.stringify(name)})`;
+      if (!former) throw new Error(`Empty MCP tool name ${where}`);
+      if (RESERVED.has(former)) throw new Error(`Reserved MCP tool name ${where}`);
+      if (tools.has(former) || aliases.has(former)) throw new Error(`Duplicate MCP tool name ${where}`);
+      aliases.set(former, name);
+    }
+  }
+  return aliases;
+}
+
 function parseNames(raw: string | null): Set<string> | undefined {
   if (raw === null) return undefined;
   return new Set(raw.split(',').map((name) => name.trim()).filter((name) => name.length > 0));
 }
 
 /**
- * Reads per-request discovery policy. When both the query string and header
- * supply a tool list, their intersection is used; supplying either one alone
- * uses that list. An explicitly empty list means "no tools".
+ * Reads per-request discovery policy: the tool lists of the query string and
+ * the header (those that were supplied), and whether lazy mode is on.
  */
-function requestPolicy(request: Request): { lazy: boolean; allowlist?: Set<string> } {
+function requestPolicy(request: Request): { lazy: boolean; lists: Set<string>[] } {
   const url = new URL(request.url);
   const query = parseNames(url.searchParams.get('tools'));
   const header = parseNames(request.headers.get('x-mcp-tools'));
-  const allowlist = query && header
-    ? new Set([...query].filter((name) => header.has(name)))
-    : (query ?? header);
   const lazy = url.searchParams.get('mode') === 'lazy'
     || request.headers.get('x-mcp-mode')?.toLowerCase() === 'lazy';
-  return { lazy, allowlist };
+  return { lazy, lists: [query, header].filter((list) => list !== undefined) };
+}
+
+/**
+ * Combines the supplied tool lists. Former names count as their current name;
+ * two lists intersect; an explicitly empty list means "no tools".
+ */
+function resolveAllowlist(lists: Set<string>[], aliases: ReadonlyMap<string, string>): Set<string> | undefined {
+  const [first, ...others] = lists.map((list) => new Set([...list].map((name) => aliases.get(name) ?? name)));
+  return first && new Set([...first].filter((name) => others.every((list) => list.has(name))));
 }
 
 function hasScopes(tool: LazyMcpCatalogTool, auth: McpAuthContext): boolean {
@@ -386,20 +466,35 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       }
       tools.set(tool.name, {
         ...tool,
-        inputSchema: trimMcpSchemaPatterns(tool.inputSchema),
+        inputSchema: presentInputSchema(tool.inputSchema),
         invoke: (args, context) => options.dispatch(tool.name, args, context),
       });
     }
 
+    const aliases = indexFormerNames(tools);
+    const allowlist = resolveAllowlist(policy.lists, aliases);
+    // Looks a tool up by current or former name.
+    const resolve = (name: string): { tool: EngineTool; formerName?: string } | undefined => {
+      const current = aliases.get(name);
+      const tool = tools.get(current ?? name);
+      return tool && { tool, ...(current === undefined ? {} : { formerName: name }) };
+    };
+
     // Allow-lists constrain every path. Scopes constrain discovery in lazy mode;
     // invocation always re-checks them inside `execute` so denials are audited.
-    const listed = [...tools.values()].filter((tool) => isListed(tool, policy.allowlist));
+    const listed = [...tools.values()].filter((tool) => isListed(tool, allowlist));
     const discoverable = policy.lazy ? listed.filter((tool) => hasScopes(tool, auth)) : listed;
     const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
 
-    const auditDenied = (tool: EngineTool, message: string, startedAt: number): Promise<void> =>
+    const auditDenied = (
+      tool: EngineTool,
+      formerName: string | undefined,
+      message: string,
+      startedAt: number,
+    ): Promise<void> =>
       Promise.resolve(options.onAudit?.({
         tool: tool.name,
+        ...(formerName === undefined ? {} : { formerName }),
         subject: auth.subject,
         authMethod: auth.authMethod,
         tenantId,
@@ -411,11 +506,15 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         error: message,
       }));
 
-    const execute = async (tool: EngineTool, args: unknown, extra: McpToolContext): Promise<CallToolResult> => {
+    const execute = async (
+      { tool, formerName }: { tool: EngineTool; formerName?: string },
+      args: unknown,
+      extra: McpToolContext,
+    ): Promise<CallToolResult> => {
       const startedAt = Date.now();
-      if (!isListed(tool, policy.allowlist)) {
+      if (!isListed(tool, allowlist)) {
         const message = `Tool ${tool.name} is not allowed`;
-        await auditDenied(tool, message, startedAt);
+        await auditDenied(tool, formerName, message, startedAt);
         return toolError(message);
       }
       // Validation runs before scope checks so eager denials match the SDK,
@@ -426,13 +525,13 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
           ErrorCode.InvalidParams,
           `Input validation error: Invalid arguments for tool ${tool.name}: ${parsed.error}`,
         ).message;
-        await auditDenied(tool, message, startedAt);
+        await auditDenied(tool, formerName, message, startedAt);
         return toolError(message);
       }
       const missing = (tool.scopes ?? []).filter((scope) => !auth!.scopes.includes(scope));
       if (missing.length > 0) {
         const message = `Missing required scope(s): ${missing.join(', ')}`;
-        await auditDenied(tool, message, startedAt);
+        await auditDenied(tool, formerName, message, startedAt);
         return toolError(message);
       }
       try {
@@ -443,6 +542,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         const budget = applyOutputBudget(raw, maxOutputChars);
         await options.onAudit?.({
           tool: tool.name,
+          ...(formerName === undefined ? {} : { formerName }),
           subject: auth.subject,
           authMethod: auth.authMethod,
           tenantId,
@@ -455,7 +555,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         return { content: [{ type: 'text', text: budget.text }] };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        await auditDenied(tool, message, startedAt);
+        await auditDenied(tool, formerName, message, startedAt);
         return toolError(message);
       }
     };
@@ -509,9 +609,9 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       const args = rpc.params.arguments ?? {};
 
       if (!policy.lazy) {
-        const tool = tools.get(name);
-        if (!tool) return toolError(new McpError(ErrorCode.InvalidParams, `Tool ${name} not found`).message);
-        return execute(tool, args, context);
+        const found = resolve(name);
+        if (!found) return toolError(new McpError(ErrorCode.InvalidParams, `Tool ${name} not found`).message);
+        return execute(found, args, context);
       }
 
       if (name === META_DESCRIBE) {
@@ -531,9 +631,10 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         const requested = new Set(names);
         const described = new Map<string, LazyMcpCatalogTool>();
         for (const requestedName of requested) {
-          const tool = discoverable.find((candidate) => candidate.name === requestedName);
+          const currentName = aliases.get(requestedName) ?? requestedName;
+          const tool = discoverable.find((candidate) => candidate.name === currentName);
           if (!tool) return toolError('Tool not found or forbidden');
-          described.set(requestedName, tool);
+          described.set(currentName, tool);
         }
         return { content: [{ type: 'text', text: JSON.stringify(describeTools([...described.values()])) }] };
       }
@@ -546,9 +647,9 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
             && (typeof args.arguments !== 'object' || args.arguments === null || Array.isArray(args.arguments)))) {
           return toolError('Invalid arguments for mcp_call_tool');
         }
-        const tool = tools.get(args.name);
-        if (!tool) return toolError('Tool not found or forbidden');
-        return execute(tool, args.arguments ?? {}, context);
+        const found = resolve(args.name);
+        if (!found) return toolError('Tool not found or forbidden');
+        return execute(found, args.arguments ?? {}, context);
       }
 
       return toolError(`Tool ${name} not found`);
@@ -613,7 +714,14 @@ export function createLazyMcpGatewayHandler(options: LazyMcpGatewayOptions): Mcp
  */
 export function createMcpHandler(options: McpHandlerOptions): McpHandler {
   const tools = new Map<string, McpToolDefinition>();
+  const { toolPrefix } = options;
+  if (toolPrefix === '') throw new Error('MCP toolPrefix must not be empty; omit it to skip the name check');
   for (const tool of options.tools) {
+    if (toolPrefix !== undefined && !tool.name.startsWith(`${toolPrefix}_`)) {
+      throw new Error(
+        `MCP tool name ${JSON.stringify(tool.name)} must start with ${JSON.stringify(`${toolPrefix}_`)} (toolPrefix ${JSON.stringify(toolPrefix)})`,
+      );
+    }
     if (tools.has(tool.name)) throw new Error(`Duplicate MCP tool name ${JSON.stringify(tool.name)}`);
     if (RESERVED.has(tool.name)) throw new Error(`Reserved MCP tool name ${JSON.stringify(tool.name)}`);
     if (!isStrictObjectSchema(tool.inputSchema)) {
@@ -623,6 +731,7 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     }
     tools.set(tool.name, tool);
   }
+  indexFormerNames(tools);
 
   return makeGatewayHandler({
     name: options.name,
@@ -634,12 +743,15 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     protectedResourceMetadata: options.protectedResourceMetadata,
     catalog: () => [...tools.values()].map((tool) => ({
       name: tool.name,
+      formerNames: tool.formerNames,
       description: tool.description,
-      // Match the SDK's own listing serializer (draft-07, strict unions) so
-      // eager clients see the same schema they saw before lazy mode existed.
-      inputSchema: trimMcpSchemaPatterns(
-        toJsonSchemaCompat(tool.inputSchema, { strictUnions: true, pipeStrategy: 'input' }),
-      ),
+      // The SDK's listing serializer, targeting 2020-12: the listed schema
+      // carries no `$schema`, so clients read it as the MCP default dialect.
+      inputSchema: toJsonSchemaCompat(tool.inputSchema, {
+        strictUnions: true,
+        pipeStrategy: 'input',
+        target: 'draft-2020-12',
+      }),
       annotations: tool.annotations,
       scopes: tool.scopes,
       execution: { taskSupport: 'forbidden' as const },

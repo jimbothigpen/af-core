@@ -9,7 +9,7 @@ export interface CliOptions {
   dir: string;
   /** Running service base URL for the HTTP contract checks. */
   url?: string;
-  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,adapters,http`. */
+  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,adapters,http`. */
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
   only?: Set<string>;
@@ -25,7 +25,7 @@ export interface CliOptions {
   help: boolean;
 }
 
-export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'http'] as const;
+export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'http'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
 export const OPT_IN_CHECK_NAMES = ['adapters', 'ui'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
@@ -127,7 +127,7 @@ export function usage(): string {
     '',
     'Options:',
     '  --url <base-url>       Running service URL for the HTTP contract checks.',
-    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,http).',
+    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,http).',
     '  --only <names>         Only run these checks (overrides --skip).',
     '  --checks <names>       Enable opt-in checks (adapters, ui).',
     '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes.',
