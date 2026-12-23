@@ -59,7 +59,7 @@
   - Key derived from `APP_ENCRYPTION_KEY` (64-char hex raw key or SHA-256 of passphrase; throws when `requireKey: true` and unset).
 - **Runtime Config Manager (`ConfigManager`):**
   - Hydrates `app_config` from DB, supports secret redaction (`********`) for UI/API responses, optional Redis pub/sub invalidation (`config:invalidate`), and `INFRA_CONFIG_LOCKED` enforcement.
-  - **Self-Describing API (`@agent-fabric/core`):** `zodToOpenApi` (from `@agent-fabric/core/ops`) generates OpenAPI 3.1 documents for `GET /api/openapi.json`; `createUiGate` (`@agent-fabric/core/ops/uiGate`) wraps routes to keep `/api/health`, `/api/ready`, `/api/mcp`, `/api/openapi.json`, `/api/capabilities`, and all `/api/*` routes active while returning `404` for gated UI routes when `UI_ENABLED=false`; `GET /api/capabilities` (`createCapabilitiesHandler`) returns the `ConfigManager` JSON Schema + `uiHints` so every `af-*` service is fully self-describing for coding agents and AG-UI builders.
+  - **Self-Describing API (`@agent-fabric/core`):** `zodToOpenApi` (from `@agent-fabric/core/ops`) generates OpenAPI 3.1 documents for `GET /api/openapi.json`; `createUiGate` (`@agent-fabric/core/ops`) wraps routes to keep `/api/health`, `/api/ready`, `/api/mcp`, `/api/openapi.json`, `/api/capabilities`, and all `/api/*` routes active while returning `404` for gated UI routes when `UI_ENABLED=false`; `GET /api/capabilities` (`createCapabilitiesHandler`) returns the `ConfigManager` JSON Schema + `uiHints` so every `af-*` service is fully self-describing for coding agents and AG-UI builders.
 
 ### 2.3 `@agent-fabric/core/auth`
 - **OIDC (`oidc.ts`):**

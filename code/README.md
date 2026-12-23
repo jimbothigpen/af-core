@@ -33,13 +33,13 @@ npm test
 
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary, optional SQLite fallback) + `runAdvisoryMigrations`
 - `@agent-fabric/core/config` — `getEnvOrFile`, AES-256-GCM `enc:v1:` secrets, `ConfigManager`
-- `@agent-fabric/core/secrets` — `encryptSecret`/`decryptSecret` helpers + redaction utilities
+- `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 - `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local admin, `<svc>_live_*` keys + `af_live_*` introspection, CSRF, audit
 - `@agent-fabric/core/ops` — `/api/health`, `/api/ready`, structured redacting JSON logger
-- `@agent-fabric/core/net` — safeFetch + streaming / retry primitives
-- `@agent-fabric/core/cache` — bounded cache helpers used by HTTP handlers and UI
-- `@agent-fabric/core/storage` — storage abstraction + object-store shims
-- `@agent-fabric/core/otel` — shared OpenTelemetry wiring and spans
+- `@agent-fabric/core/net` — SSRF-safe `safeFetch`, URL validation (`assertPublicUrl`), and response size caps.
+- `@agent-fabric/core/cache` — Redis/Sentinel config and fail-open `createCache` / pub-sub helpers.
+- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`).
+- `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/mcp` — Streamable HTTP MCP wrapper (strict Zod, output budgets, `SEP-2640` skills)
 - `@agent-fabric/core/ai` — provider-agnostic OpenAI-compatible client, `defineServiceRoles`, `FallbackLLM`, shared-GPU reranker/embedding guardrails
 - `@agent-fabric/core/agent` — single-agent loop (`run()` / `stream()` SSE envelope, tools, MCP tools)
