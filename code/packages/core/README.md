@@ -30,6 +30,35 @@ Requires Node.js `>=22.18.0`. React 19 (`react`, `react-dom`) is an optional pee
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 
+## Redis Cache Prefix Ownership
+
+Client key prefix wiring defaults **off**, compatible with 0.2.3. `keyPrefix`
+from `RedisConnectionConfig` is passed to ioredis only with
+`enableClientKeyPrefix: true`. For `resolveRedisConfig` /
+`createRedisClientFromEnv`, enable it with `REDIS_ENABLE_CLIENT_KEY_PREFIX=true`.
+`REDIS_KEY_PREFIX` alone does not opt in; the resolver defaults that prefix to
+`af:` when absent or empty. Explicit ioredis `overrides.keyPrefix` still wins,
+including `''` / `undefined` to disable client prefixing.
+
+Choose one safe pattern:
+
+- **Manual-only (default):** leave client prefix wiring off and ioredis
+  `keyPrefix` unwired/undefined, keep manual key prefixes or
+  `createCache({ client })` (manual default `af:`), and do not set a client prefix
+  override.
+- **Client-prefix-only:** opt in, remove manual key prefixes, and construct
+  `createCache({ client, keyPrefix: '' })`. Client prefix `af:` then maps `key`
+  to `af:key`.
+
+`createCache` is unchanged. Opting in with client prefix `af:` while retaining
+its manual default `af:` maps `key` to `af:af:key`; identical prefixes still
+compose. Prefixes concatenate verbatim, so inspect existing namespaces before
+changing ownership.
+
+Pinned ioredis 6.1.1 does not prefix pub/sub channels. Keep explicit channel
+names for `publishChannel` / `subscribeChannel` in both patterns. `SCAN` match
+patterns and returned keys also require explicit handling.
+
 ## af-keys Introspection Availability
 
 `createAfKeysClient().introspect()` returns a status-discriminated result: `active`, `inactive` (revoked, expired, unknown or kill-switched) or `unavailable` (timeout, network error, af-keys `5xx`, af-keys `429` (mapped to `503`, not `429`), unparseable body, client throttle, or `introspect_auth_failed` when af-keys rejects `AF_KEYS_INTROSPECT_TOKEN`). `unavailable` never authorizes and keeps `active: false`. Map results with `afKeysIntrospectionFailure()`: `401` inactive, `403` kill-switch, `429` throttled, `503` unavailable, with `Retry-After`. Never answer `401` for `unavailable`: `401` signals a bad credential. OpenCode was observed to mark a server needs-auth after `401` and not reconnect for the session; other clients' behavior is unverified.

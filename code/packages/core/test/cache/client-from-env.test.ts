@@ -52,6 +52,7 @@ it('applies key prefix and resolved options to a standalone URL client', () => {
 const client = createRedisClientFromEnv({
 REDIS_URL: 'redis://redis.example.test:6379',
 REDIS_KEY_PREFIX: 'ns:',
+REDIS_ENABLE_CLIENT_KEY_PREFIX: 'true',
 REDIS_USERNAME: 'user',
 REDIS_PASSWORD: 'pw',
 REDIS_DB: '2',
@@ -69,13 +70,13 @@ tls: {},
 });
 });
 
-it('applies the default key prefix and sentinel option to a sentinel client', () => {
+it('leaves the default key prefix unwired for a sentinel client', () => {
 const client = createRedisClientFromEnv({ REDIS_SENTINELS: 'a:26379,b' });
 expect(client).not.toBeNull();
 const entry = firstRecorded();
 expect(entry.url).toBeUndefined();
 expect(entry.options).toMatchObject({
-keyPrefix: 'af:',
+keyPrefix: undefined,
 sentinels: [{ host: 'a', port: 26379 }, { host: 'b', port: 26379 }],
 name: 'mymaster',
 });
