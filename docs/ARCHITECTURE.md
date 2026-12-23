@@ -11,17 +11,25 @@
   - `code/packages/core`: `@agent-fabric/core` TypeScript library compiled with `tsup` (ESM + `.d.ts`) exposing subpath exports:
     - `@agent-fabric/core/db`
     - `@agent-fabric/core/config`
+    - `@agent-fabric/core/secrets`
     - `@agent-fabric/core/auth`
-    - `@agent-fabric/core/mcp`
     - `@agent-fabric/core/ops`
+    - `@agent-fabric/core/net`
+    - `@agent-fabric/core/cache`
+    - `@agent-fabric/core/storage`
+    - `@agent-fabric/core/otel`
+    - `@agent-fabric/core/mcp`
     - `@agent-fabric/core/ai`
     - `@agent-fabric/core/agent`
     - `@agent-fabric/core/ui`
+    - `@agent-fabric/core/icons`
     - `@agent-fabric/core/tailwind`
+    - `@agent-fabric/core/styles.css`
+  - `code/packages/models`: `@agent-fabric/models` TypeScript library compiled with `tsup` (ESM + `.d.ts`) exposing model provider registries, multimodal specialists, and PII guard.
   - `code/packages/verify`: `@agent-fabric/verify` (`af-verify` CLI pre-release verification gate).
   - `code/template`: `af-template` reference Next.js service (`node:26.14.0-slim`, `PORT=3000`, `USER node`, `entrypoint.sh`, `instrumentation.ts`).
 - **Distribution Strategy (Zero Private Estate References):**
-  1. **Registry Package (Public `npmjs.org` & Self-Hosted Registry):** Published as a versioned ESM + `.d.ts` npm package. Because public downstream GitHub repos (e.g. `af-rsch`) must `npm install` and `docker build` cleanly without private `.npmrc` credentials, the public release targets **`npmjs.org`** (`npm publish --access public` under an available public npm org/scope — renaming from `@agent-fabric/*` if `@af` is taken on `npmjs.org` prior to Wave 1). Self-hosted registry builds remain supported via optional BuildKit secret (`--mount=type=secret,id=npmrc,target=/root/.npmrc`) so no private registry URLs or tokens are ever committed to `code/` or `docs/`.
+  1. **Registry Package (Public `npmjs.org` & Self-Hosted Registry):** Published as a versioned ESM + `.d.ts` npm package. Because public downstream GitHub repos (e.g. `af-rsch`) must `npm install` and `docker build` cleanly without private `.npmrc` credentials, the public release targets **`npmjs.org`** (`npm publish --access public` under the public `@agent-fabric` npm scope; packages are published on `npmjs.org`). Self-hosted registry builds remain supported via optional BuildKit secret (`--mount=type=secret,id=npmrc,target=/root/.npmrc`) so no private registry URLs or tokens are ever committed to `code/` or `docs/`.
   2. **Public / Offline Fallback:** `npm pack` release tarballs or local `file:` workspace linking / `npm link` for development.
   3. **Package Manager:** All `af-*` Node/Next.js services standardize on `npm` (`package-lock.json` + `npm ci`).
 
@@ -38,6 +46,9 @@
   - Uses `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and a `ran_migrations` table on SQLite.
 - **Shared Core Tables (`corePgTables` / `coreSqliteTables`):**
   - `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs` — each includes `tenant_id TEXT NOT NULL DEFAULT 'default'` (with a lightweight `withTenant(db, actor)` / optional PG `SET LOCAL app.tenant_id` helper so single-tenant homelab deployments work transparently while enabling hard multi-tenant isolation later).
+  - `local_users` (migrations `0002_local_users`, `0003_local_user_revocation`) stores service-owned local users with `password_changed_at` and `session_version` columns; revocation uses `session_version` to invalidate existing sessions on password reset/rotate.
+- **HA Topology Guard (`assertHaTopology` / `resolveHaTopology` / `HaTopologyError`):**
+  - `resolveHaTopology(env)` derives `haMode` and `replicas` from `HA_MODE`/`REPLICAS`; `assertHaTopology({ backend, env })` throws `HaTopologyError` when HA is requested but the store is per-process (SQLite) or misconfigured, preventing split-brain.
 
 ### 2.2 `@agent-fabric/core/config`
 - **Secret-File Env Loader:**
@@ -48,7 +59,7 @@
   - Key derived from `APP_ENCRYPTION_KEY` (64-char hex raw key or SHA-256 of passphrase; throws when `requireKey: true` and unset).
 - **Runtime Config Manager (`ConfigManager`):**
   - Hydrates `app_config` from DB, supports secret redaction (`********`) for UI/API responses, optional Redis pub/sub invalidation (`config:invalidate`), and `INFRA_CONFIG_LOCKED` enforcement.
-  - *Self-Describing API Target (`0.2+`):* `@agent-fabric/core` will provide Zod → OpenAPI 3.1 (`GET /api/openapi.json`) and `ConfigManager` JSON Schema + `uiHints` (`GET /api/capabilities`) helpers so every `af-*` service is fully self-describing for coding agents and AG-UI builders.
+  - **Self-Describing API (`@agent-fabric/core`):** `zodToOpenApi` (from `@agent-fabric/core/ops`) generates OpenAPI 3.1 documents for `GET /api/openapi.json`; `createUiGate` (`@agent-fabric/core/ops`) wraps routes to keep `/api/health`, `/api/ready`, `/api/mcp`, `/api/openapi.json`, `/api/capabilities`, and all `/api/*` routes active while returning `404` for gated UI routes when `UI_ENABLED=false`; `GET /api/capabilities` (`createCapabilitiesHandler`) returns the `ConfigManager` JSON Schema + `uiHints` so every `af-*` service is fully self-describing for coding agents and AG-UI builders.
 
 ### 2.3 `@agent-fabric/core/auth`
 - **OIDC (`oidc.ts`):**
@@ -81,6 +92,9 @@
 - **`/api/health` (`createHealthHandler`):** Returns `200 { status: 'ok', service, version, uptimeSeconds, timestamp }`.
 - **`/api/ready` (`createReadyHandler`):** Runs registered dependency checks (DB, Redis, optional object store/upstream) and returns `200` or `503` `{ status: 'ready' | 'not_ready', service, checks, timestamp }`.
 - **Structured Logger (`createLogger`):** JSON logger (`ts`, `level`, `service`, `msg`, fields) with automatic secret redaction.
+- **`createUiGate`:** Wraps route handlers so unauthenticated/gated UI routes return `404` while `/api/health`, `/api/ready`, `/api/mcp`, `/api/openapi.json`, `/api/capabilities`, and `/api/*` stay active when `UI_ENABLED=false`.
+- **`buildSecurityHeaders`:** Builds the default `Content-Security-Policy` / security headers for service responses, overridable per service.
+- **`readJsonWithLimit`:** Bounded JSON body reader that raises `BodyTooLargeError`/`InvalidJsonError` when a request body exceeds the configured byte limit.
 
 ### 2.5 `@agent-fabric/core/mcp`
 - **Streamable HTTP Wrapper (`createMcpHandler`):**
@@ -116,10 +130,13 @@
   - Accent: `sky-500` / `sky-600`; status: `emerald-500`, `amber-500`, `red-500`, `violet-500`; typography: `Montserrat` (loaded via `next/font` as `--font-montserrat`, with a plain `Montserrat` fallback) + `ui-monospace`.
 - **LoginScreen contract (`0.1.7`):** `service`, `localEnabled`, `oidcEnabled`, `onLocalLogin`, and `onOidcLogin` control one shared login screen. Omitted `localEnabled` preserves callback-based availability; explicit `false` hides local login even when a callback exists. Enabled methods require their corresponding handler. SSO is primary (`Sign in with SSO`); combined mode places `Local admin sign in` behind a collapsed disclosure that opens on errors. Local-only mode shows the form directly (`Sign in`). All controls disable while `busy`. Descriptions are shared for combined, SSO-only, local-only, and unconfigured modes; consumers should not duplicate this copy.
 - Base stylesheet (`@agent-fabric/core/styles.css`): theme-aware `--af-*` surface/text tokens (`[data-theme]` / `.dark` / `prefers-color-scheme`), smooth scrolling, and thin token-matched scrollbars. Import it once from the app's `globals.css` before the Tailwind layers.
+- **Suite Shell & Session (`SuiteShell` + `useSuiteSession`):**
+  - `SuiteShell` + `useSuiteSession` provide the suite layout/session wiring (suite user, service meta, theme, settings trigger) for every `af-*` service; `AppShell` free-layout slots are deprecated in favor of `SuiteShell` layout slots.
 - **Shared Components:**
-  - `ThemeProvider`, `ThemeToggleButton`, `AppShell` + collapsible `Sidebar` (`240px` / `72px`, mobile bottom nav, user badge, settings trigger), `LoginScreen`, `ConfirmDialog`, `StatusPill`, and `SettingsDialogue` modal (built-in `Appearance`, `API Keys`, `Audit Log`, role-scoped `Models & Providers`, and `Config Assistant` tabs + pluggable service tabs).
+  - `ThemeProvider`, `ThemeToggleButton`, `SuiteShell`, collapsible `Sidebar` (`240px` / `72px`, mobile bottom nav, user badge, settings trigger), `LoginScreen`, `ConfirmDialog`, `StatusPill`, and `SettingsDialogue` modal (built-in `Appearance`, `API Keys`, `Audit Log`, role-scoped `Models & Providers`, and `Config Assistant` tabs + pluggable service tabs).
+  - **8 Content Primitives:** `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, and `Toolbar` (from `primitives.tsx`) form the shared content primitive surface exported from `@agent-fabric/core/ui`. `AppShell` free-layout slots are deprecated in favor of `SuiteShell` layout slots.
   - **`Config Assistant` tab (`@agent-fabric/core/agent` + `ConfigManager`):** Natural-language settings chat that reads the service's redacted config + schema, proposes exact setting diffs for human confirmation (`ConfirmDialog` before applying to `ConfigManager`), and—when a request requires code changes beyond configuration—offers to submit a structured feature request to `af-task` / `af-agnt` (Per-Service Maintainer Agent -> Forgejo PR, never self-mutating prod).
-  - **Generative / AG-UI Assistant Primitives *(High-Priority Foundation for `af-agnt` & Domain Apps)*:** Streaming chat pane wired to `@agent-fabric/core/agent`'s `stream()` SSE envelope, a typed `GenerativeWidgetRegistry` (rendering structured agent-emitted cards, tables, charts, forms, and `ConfirmDialog` actions safely), and a `SplitWorkspace` (chat + tailored domain canvas inside `AppShell`) with an `af-template` assistant preset.
+  - **Generative / AG-UI Assistant Primitives *(High-Priority Foundation for `af-agnt` & Domain Apps)*:** Streaming chat pane wired to `@agent-fabric/core/agent`'s `stream()` SSE envelope, a typed `GenerativeWidgetRegistry` (rendering structured agent-emitted cards, tables, charts, forms, and `ConfirmDialog` actions safely), and a `SplitWorkspace` (chat + tailored domain canvas inside `SuiteShell`) with an `af-template` assistant preset.
 - **Unified Suite Favicon & App-Icon System:**
   - Consistent `32x32` rounded-square dark badge (`#0a0a0a`, `#232323` border) + `#38bdf8` (`sky-400`) / `#f8fafc` geometric glyph per service (`af-rsch`, `af-wiki`, `af-mmry`, `af-task`, `af-msgs`, `af-fntn`, `af-schd`, `af-construction-crew`, `af-keys`), with `icon.svg`, `favicon.ico`, PNG icons, and `manifest.json` helpers.
 
@@ -128,6 +145,12 @@
 ## 3. Normalized Env Var Contract & `af-template` / `af-verify`
 
 - **Normalized Env Vars:**
+  - UI: `UI_ENABLED` (default `true`; `createUiGate` returns `404` for gated UI routes when `false`).
+  - HA: `HA_MODE`, `REPLICAS`.
+  - Redis: `REDIS_URL`, `REDIS_SENTINELS`, `REDIS_MASTER_NAME`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS`, `REDIS_DB`, `REDIS_KEY_PREFIX`.
+  - Auth: `AUTH_MODE`, `AUTH_OPEN_DEV_ALLOW_REMOTE`, `SESSION_ALLOW_LEGACY_TOKENS`.
+  - Local login: `LOCAL_LOGIN_GLOBAL_RPM`, `LOCAL_LOGIN_UNKNOWN_IP_RPM`.
+  - OAuth: `AF_OAUTH_AUTHORIZATION_SERVER`.
   - Core: `PORT=3000`, `HOSTNAME=0.0.0.0`, `DATA_DIR`, `PUBLIC_URL`, `DB_BACKEND`, `DATABASE_URL` (+ `_FILE`), `DATABASE_READ_URL`, `APP_ENCRYPTION_KEY` (+ `_FILE`), `AUTH_SESSION_SECRET` (+ `_FILE`), `INFRA_CONFIG_LOCKED`.
   - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `LOCAL_ADMIN_ENABLED` (default `true`), `LOCAL_LOGIN_ENABLED` (default `true`), `LOCAL_LOGIN_RPM` (default `10`), `LOCAL_LOGIN_WINDOW_MS` (default `60000`), `TRUST_PROXY` (integer hop count, default `0`; `N>=1` trusts the Nth `X-Forwarded-For` entry from the right, `0`/unset ignores all proxy headers), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
   - AI: `OPENAI_BASE_URL`, `OPENAI_API_KEY` (+ `_FILE`), `OPENAI_CUSTOM_HEADERS`, `AF_<SVC>_ROLE_<ROLE>`.
