@@ -18,8 +18,9 @@
 
 ### `@agent-fabric/models`
 
-- Changed: depends on `@agent-fabric/core` ^0.3.3 (was ^0.3.0), so an install of
-  models takes the core with the redaction changes above. No source change.
+- Still depends on `@agent-fabric/core` ^0.3.0, as in 0.3.2. The logger redaction
+  fix above (89ea495) reaches a consumer only with core >= 0.3.3; upgrading
+  models alone does not move a core locked at 0.3.0-0.3.2. No source change.
 
 ### `@agent-fabric/verify`
 
