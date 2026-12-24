@@ -158,6 +158,68 @@ describe('redactSensitiveText', () => {
   });
 });
 
+describe('redactSensitiveText whole tokens', () => {
+  const pem = (label: string, end = true) =>
+    [`-----BEGIN ${label}-----`, 'RkFLRUtFWUJPRFk=', ...(end ? [`-----END ${label}-----`] : [])].join('\n');
+
+  it.each([
+    'run the disk-usage-report',
+    'olive_garden_menu',
+    'open the task-management-board',
+    'the risk_assessment_sk-breakdown12 sheet',
+    'alive_and_kicking and deliver_to_customer',
+    'désk-reservation-list',
+    'the flagbearer position',
+    'highp_precision_shader',
+    'my_github_pattern_matcher',
+  ])('leaves %s unchanged', (text) => {
+    expect(redactSensitiveText(text)).toBe(text);
+    expect(redactSensitiveFields({ note: text })).toEqual({ note: text });
+  });
+
+  it.each([
+    ['sk-FAKE1234567890'],
+    ['af_live_FAKE12345678'],
+    ['live_FAKE12345678'],
+    ['AF_live_FAKE12345678'],
+    ['ghp_FAKE1234567890'],
+    ['github_pat_FAKE1234567_FAKE7654321'],
+  ])('redacts %s wherever it is a whole token', (secret) => {
+    expect(redactSensitiveText(secret)).toBe(REDACTED);
+    expect(redactSensitiveText(`key=${secret}, next`)).toBe(`key=${REDACTED}, next`);
+    expect(redactSensitiveText(`"${secret}"\n(${secret}).`)).toBe(`"${REDACTED}"\n(${REDACTED}).`);
+    expect(redactSensitiveText(`キー${secret}`)).toBe(`キー${REDACTED}`);
+    expect(redactSensitiveFields({ note: secret })).toEqual({ note: REDACTED });
+  });
+
+  it.each(['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'ENCRYPTED PRIVATE KEY'])(
+    'redacts a whole %s PEM block inside text',
+    (label) => {
+      expect(redactSensitiveText(`before\n${pem(label)}\nafter`)).toBe(`before\n${REDACTED}\nafter`);
+    },
+  );
+
+  it('redacts each PEM block separately', () => {
+    expect(redactSensitiveText(`${pem('PRIVATE KEY')} mid ${pem('RSA PRIVATE KEY')}`)).toBe(
+      `${REDACTED} mid ${REDACTED}`,
+    );
+  });
+
+  it('redacts a PEM block with escaped newlines', () => {
+    const escaped = JSON.stringify({ k: pem('PRIVATE KEY') });
+    expect(redactSensitiveText(escaped)).toBe(`{"k":"${REDACTED}"}`);
+  });
+
+  it('redacts to the end of the text when a PEM block is cut off', () => {
+    expect(redactSensitiveText(`key: ${pem('PRIVATE KEY', false)}`)).toBe(`key: ${REDACTED}`);
+  });
+
+  it('leaves a public certificate unchanged', () => {
+    const cert = pem('CERTIFICATE');
+    expect(redactSensitiveText(cert)).toBe(cert);
+  });
+});
+
 describe('redactSensitiveFields', () => {
   it('does not mutate the input', () => {
     const input = { password: 'x', nested: { token: 'y' } };
