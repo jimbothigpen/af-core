@@ -1,6 +1,6 @@
 {
   "name": "@agent-fabric/models",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Agent Fabric model providers, registry, multimodal specialists, and PII guard",
   "license": "MIT",
   "author": "Jeremy Jones <jimbothigpen@gmail.com>",

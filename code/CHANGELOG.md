@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.3.3 — 2026-12-24 — whole-token redaction
+
+`@agent-fabric/core`, `@agent-fabric/verify` and `@agent-fabric/models` are all
+0.3.3.
+
+### `@agent-fabric/core`
+
+- Fixed: `redactSensitiveText` (and so the logger, audit rows and OTel error
+  messages) no longer redacts from the middle of a word. `disk-usage-report` and
+  `olive_garden_menu` are left as written. A token joined by `-` or `_` is one
+  word, so a key glued to other text that way (`x-sk-…`) is no longer redacted.
+- Added: `ghp_` and `github_pat_` tokens and PEM private key blocks are redacted
+  inside free text. A block with no END line is redacted to the end of the text.
+
+### `@agent-fabric/models`
+
+- Still depends on `@agent-fabric/core` ^0.3.0, as in 0.3.2. The logger redaction
+  fix above (89ea495) reaches a consumer only with core >= 0.3.3; upgrading
+  models alone does not move a core locked at 0.3.0-0.3.2. No source change.
+
+### `@agent-fabric/verify`
+
+- No code change since 0.3.2. Version bumped with `@agent-fabric/core`.
+
 ## 0.3.2 — 2026-12-23 — one copy of core, and React 18
 
 `@agent-fabric/core`, `@agent-fabric/verify` and `@agent-fabric/models` now share

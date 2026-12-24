@@ -106,13 +106,33 @@ function looksLikeSecret(value: string): boolean {
   return SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(value));
 }
 
-/** Redacts secret-looking substrings inside a free-text string. */
+// A secret must start a token. Letters of the Latin script (accented ones too),
+// digits, `_` and `-` continue a token, so `disk-usage-report` is one word.
+// Other scripts do not: a key written straight after CJK text is still found.
+// A literal `\n`, `\r` or `\t` escape (serialized text) also ends the word.
+const TOKEN_START = String.raw`(?:(?<![\p{Script=Latin}\p{M}0-9_-])|(?<=\\[nrt]))`;
+
+// Each body is greedy over every token character, so a match also ends a token.
+const TEXT_SECRET_PATTERN = new RegExp(
+  `${TOKEN_START}(?:(?:[A-Za-z0-9]+_)*live_|sk-|ghp_|github_pat_)[A-Za-z0-9_-]{8,}`,
+  'gu',
+);
+const TEXT_BEARER_PATTERN = new RegExp(`${TOKEN_START}Bearer\\s+[A-Za-z0-9._~+/=-]+`, 'giu');
+
+// A block with no END line (truncated output) is redacted to the end of the text.
+const TEXT_PEM_PATTERN =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+
+/**
+ * Redacts secrets inside a free-text string: PEM private key blocks, bearer
+ * credentials, and `sk-`, `live_`, `ghp_` and `github_pat_` tokens. Token
+ * prefixes match only at the start of a word, never inside one.
+ */
 export function redactSensitiveText(text: string): string {
-  let out = text;
-  out = out.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`);
-  out = out.replace(/(?:[a-z0-9]+_)*live_[A-Za-z0-9_-]{8,}/g, REDACTED);
-  out = out.replace(/sk-[A-Za-z0-9_-]{8,}/g, REDACTED);
-  return out;
+  return text
+    .replace(TEXT_PEM_PATTERN, REDACTED)
+    .replace(TEXT_BEARER_PATTERN, `Bearer ${REDACTED}`)
+    .replace(TEXT_SECRET_PATTERN, REDACTED);
 }
 
 /**
