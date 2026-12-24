@@ -90,6 +90,7 @@ function fixture(t, packages) {
         status: result.status,
         output: result.stdout + result.stderr,
         published: calls.filter((call) => call.args[0] === 'publish').map((call) => path.basename(call.cwd)),
+        calls,
       };
     },
   };
@@ -183,4 +184,24 @@ test('release.yml runs the check before the publish step, in the npm-release env
   const checkAt = yml.indexOf('node scripts/release.mjs check');
   const publishAt = yml.indexOf('node scripts/release.mjs publish');
   assert.ok(checkAt > 0 && publishAt > checkAt);
+});
+
+test('publish only reads a skipped package, so its latest tag cannot move', (t) => {
+  const result = fixture(t, two).run('publish', { state: { '@example/alpha@1.2.0': 'published' } });
+  assert.equal(result.status, 0, result.output);
+  const changing = result.calls.filter((call) => call.args[0] !== 'view');
+  assert.deepEqual(changing.map((call) => [call.args[0], path.basename(call.cwd)]), [['publish', 'beta']]);
+});
+
+test('release.yml builds before it tests, because models tests import the built core', () => {
+  const yml = fs.readFileSync(workflow, 'utf8');
+  const buildAt = yml.indexOf('- run: npm run build');
+  const testAt = yml.indexOf('- run: npm test');
+  assert.ok(buildAt > 0 && testAt > buildAt);
+});
+
+test('core, verify and models carry one version number', () => {
+  const versions = ['core', 'verify', 'models'].map((name) =>
+    JSON.parse(fs.readFileSync(path.join(here, '..', 'packages', name, 'package.json'), 'utf8')).version);
+  assert.equal(new Set(versions).size, 1, versions.join(', '));
 });

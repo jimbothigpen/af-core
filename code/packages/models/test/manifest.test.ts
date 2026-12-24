@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 function readJson(relative: string) {
@@ -20,5 +22,14 @@ describe('@agent-fabric/models manifest', () => {
   it('has no nested core in the workspace lockfile', () => {
     const lock = readJson('../../../package-lock.json');
     expect(lock.packages['packages/models/node_modules/@agent-fabric/core']).toBeUndefined();
+  });
+
+  it('resolves core from the workspace, not from a nested registry copy', () => {
+    // The same upward node_modules walk that Node does for an import from models.
+    let dir = fileURLToPath(new URL('..', import.meta.url));
+    while (!existsSync(join(dir, 'node_modules/@agent-fabric/core'))) dir = dirname(dir);
+    expect(realpathSync(join(dir, 'node_modules/@agent-fabric/core'))).toBe(
+      realpathSync(fileURLToPath(new URL('../../core', import.meta.url))),
+    );
   });
 });
