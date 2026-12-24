@@ -4,8 +4,7 @@
   "private": true,
   "description": "npm workspace root for @agent-fabric/core, @agent-fabric/verify, and af-template",
   "workspaces": [
-    "packages/*",
-    "template"
+    "packages/*"
   ],
   "engines": {
     "node": ">=22.18.0"
