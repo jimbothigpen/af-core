@@ -192,6 +192,10 @@ describe('redactSensitiveText whole tokens', () => {
     expect(redactSensitiveFields({ note: secret })).toEqual({ note: REDACTED });
   });
 
+  it.each(['\\n', '\\r', '\\t'])('redacts a token straight after a literal %s escape', (escape) => {
+    expect(redactSensitiveText(`a${escape}sk-FAKE1234567890`)).toBe(`a${escape}${REDACTED}`);
+  });
+
   it.each(['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'ENCRYPTED PRIVATE KEY'])(
     'redacts a whole %s PEM block inside text',
     (label) => {

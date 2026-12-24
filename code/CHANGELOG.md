@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### `@agent-fabric/core`
+
+- Fixed: `redactSensitiveText` (and so the logger, audit rows and OTel error
+  messages) no longer redacts from the middle of a word. `disk-usage-report` and
+  `olive_garden_menu` are left as written. A token joined by `-` or `_` is one
+  word, so a key glued to other text that way (`x-sk-…`) is no longer redacted.
+- Added: `ghp_` and `github_pat_` tokens and PEM private key blocks are redacted
+  inside free text. A block with no END line is redacted to the end of the text.
+
 ## 0.3.2 — 2026-12-23 — one copy of core, and React 18
 
 `@agent-fabric/core`, `@agent-fabric/verify` and `@agent-fabric/models` now share
