@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## models 0.1.3 — 2026-12-23 — one copy of core for services on 0.3.x
+
+Models-only release, tag `v0.1.3`. `@agent-fabric/core` and
+`@agent-fabric/verify` stay at 0.3.1 and are not republished.
+
+### `@agent-fabric/models` 0.1.3
+
+- Changed: depends on `@agent-fabric/core` ^0.3.0 (was ^0.2.1). A service on
+  core 0.3.x no longer installs a second, older core under models.
+- Upgrade: a service that uses core and models together needs core 0.3.x to get
+  a single copy. A service still on core 0.2.x would get 0.3.x under models.
+
+### `@agent-fabric/core` (not yet published)
+
+- Changed: the optional `react` and `react-dom` peers accept
+  `^18.0.0 || ^19.0.0` (was `^19.0.0`). This reaches npm with the next core
+  release. Published core 0.3.1 still declares `^19.0.0`.
+
 ## 0.3.1 — 2026-12-23 — MCP tool names and a smaller `tools/list`
 
 Additive: a service that sets none of the new options keeps its tool names and
