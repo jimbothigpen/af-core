@@ -50,7 +50,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@agent-fabric/core": "^0.3.3",
+    "@agent-fabric/core": "^0.3.0",
     "@toolsycc/json-repair": "^0.1.22",
     "ollama": "^0.6.3",
     "openai": "^6.49.0",
