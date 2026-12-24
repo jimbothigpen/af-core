@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.3 — 2026-12-24 — whole-token redaction
+
+`@agent-fabric/core`, `@agent-fabric/verify` and `@agent-fabric/models` are all
+0.3.3.
+
 ### `@agent-fabric/core`
 
 - Fixed: `redactSensitiveText` (and so the logger, audit rows and OTel error
@@ -10,6 +15,15 @@
   word, so a key glued to other text that way (`x-sk-…`) is no longer redacted.
 - Added: `ghp_` and `github_pat_` tokens and PEM private key blocks are redacted
   inside free text. A block with no END line is redacted to the end of the text.
+
+### `@agent-fabric/models`
+
+- Changed: depends on `@agent-fabric/core` ^0.3.3 (was ^0.3.0), so an install of
+  models takes the core with the redaction changes above. No source change.
+
+### `@agent-fabric/verify`
+
+- No code change since 0.3.2. Version bumped with `@agent-fabric/core`.
 
 ## 0.3.2 — 2026-12-23 — one copy of core, and React 18
 
