@@ -2,23 +2,34 @@
 
 ## Unreleased
 
-## models 0.1.3 — 2026-12-23 — one copy of core for services on 0.3.x
+## 0.3.2 — 2026-12-23 — one copy of core, and React 18
 
-Models-only release, tag `v0.1.3`. `@agent-fabric/core` and
-`@agent-fabric/verify` stay at 0.3.1 and are not republished.
+`@agent-fabric/core`, `@agent-fabric/verify` and `@agent-fabric/models` now share
+one version number. `models` moves from 0.1.2 to 0.3.2, and the three are
+released together from here on.
 
-### `@agent-fabric/models` 0.1.3
+### `@agent-fabric/core`
+
+- Changed: the optional `react` and `react-dom` peers accept
+  `^18.0.0 || ^19.0.0` (was `^19.0.0`). Services on React 18 no longer need
+  `--legacy-peer-deps` for this package. No source change.
+
+### `@agent-fabric/models`
 
 - Changed: depends on `@agent-fabric/core` ^0.3.0 (was ^0.2.1). A service on
   core 0.3.x no longer installs a second, older core under models.
-- Upgrade: a service that uses core and models together needs core 0.3.x to get
-  a single copy. A service still on core 0.2.x would get 0.3.x under models.
+- Upgrade: move the service to `@agent-fabric/core` 0.3.x together with models.
+  A service that stays on core 0.2.x would get a second copy, 0.3.x, under
+  models.
 
-### `@agent-fabric/core` (not yet published)
+### `@agent-fabric/verify`
 
-- Changed: the optional `react` and `react-dom` peers accept
-  `^18.0.0 || ^19.0.0` (was `^19.0.0`). This reaches npm with the next core
-  release. Published core 0.3.1 still declares `^19.0.0`.
+- No code change since 0.3.1. Version bumped with `@agent-fabric/core`.
+
+### Release
+
+- Fixed: `npm test` in `models` builds the workspace `core` first. The tests now
+  import that build, and the release job runs tests before its build step.
 
 ## 0.3.1 — 2026-12-23 — MCP tool names and a smaller `tools/list`
 

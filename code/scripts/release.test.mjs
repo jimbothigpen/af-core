@@ -193,11 +193,9 @@ test('publish only reads a skipped package, so its latest tag cannot move', (t) 
   assert.deepEqual(changing.map((call) => [call.args[0], path.basename(call.cwd)]), [['publish', 'beta']]);
 });
 
-test('release.yml builds before it tests, because models tests import the built core', () => {
-  const yml = fs.readFileSync(workflow, 'utf8');
-  const buildAt = yml.indexOf('- run: npm run build');
-  const testAt = yml.indexOf('- run: npm test');
-  assert.ok(buildAt > 0 && testAt > buildAt);
+test('models builds the workspace core before its tests, because release.yml tests before it builds', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(here, '..', 'packages', 'models', 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.pretest, 'npm run build --prefix ../core');
 });
 
 test('core, verify and models carry one version number', () => {
