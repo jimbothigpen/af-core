@@ -8,7 +8,7 @@ Shared TypeScript runtime primitives, security/auth middleware, dual-backend dat
 npm install @agent-fabric/core
 ```
 
-Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an optional peer dependency required only when using `@agent-fabric/core/ui`.
+Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an optional peer dependency required only when using `@agent-fabric/core/ui`; tested with React 18.3.1 and 19.3.1.
 
 `@agent-fabric/core` depends on `better-sqlite3` for its optional standalone SQLite fallback (`@agent-fabric/core/db`). Minimal/slim Debian or Alpine Docker builds installing from npm or source must include `python3`, `make`, and `g++` (for `node-gyp`) in the build/deps image stage.
 
