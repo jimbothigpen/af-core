@@ -32,4 +32,17 @@ describe('@agent-fabric/models manifest', () => {
       realpathSync(fileURLToPath(new URL('../../core', import.meta.url))),
     );
   });
+
+  it('exports ./ui and ./http, with react as optional peers ^18 || ^19', () => {
+    expect(Object.keys(models.exports)).toEqual(expect.arrayContaining(['./ui', './http']));
+    for (const name of ['react', 'react-dom']) {
+      expect(models.peerDependencies[name]).toBe('^18.0.0 || ^19.0.0');
+      expect(models.peerDependenciesMeta[name]).toEqual({ optional: true });
+    }
+  });
+
+  it('ships the ui entry as a client module', () => {
+    const built = new URL('../dist/ui/index.js', import.meta.url);
+    if (existsSync(built)) expect(readFileSync(built, 'utf8').startsWith("'use client';")).toBe(true);
+  });
 });
