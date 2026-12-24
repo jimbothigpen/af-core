@@ -59,6 +59,17 @@ describe('GET /api/providers', () => {
     expect(store.get('p1')!.config).not.toHaveProperty('runtime');
   });
 
+  it('gives runtime() and extra() no secret', async () => {
+    const seen: unknown[] = [];
+    const { handlers } = setup(undefined, {
+      runtime: (p) => (seen.push(p), undefined),
+      extra: (p) => (seen.push(p), []),
+    });
+    await handlers.providers.GET(req('GET', BASE));
+    expect(seen.length).toBeGreaterThan(1);
+    expect(JSON.stringify(seen)).not.toContain(KEY);
+  });
+
   it('passes ctx.roles in the order given and shows a role added later', async () => {
     const roles = ['pm', 'worker', 'coordinator', 'auditor'];
     const extra = vi.fn((_p: unknown, _t: string, ctx: { roles: readonly string[] }) =>

@@ -114,4 +114,11 @@ describe('POST /api/providers/[id]/test', () => {
     expect(result.ok).toBe(false);
     expect(result.error).toContain('401');
   });
+
+  it('does not count or call the registry\'s "error" placeholder as a model', async () => {
+    const record = local();
+    record.chatModels = [{ key: 'error', name: 'listing failed' }];
+    const { result } = await run(record, { fetchImpl: server() });
+    expect(result).toEqual({ ok: true, modelsCount: 2, sample: 'Hello!' });
+  });
 });

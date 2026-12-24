@@ -7,6 +7,8 @@ export default defineConfig({
     registry: 'src/registry.ts',
     specialists: 'src/specialists.ts',
     piiGuard: 'src/piiGuard.ts',
+    'http/index': 'src/http/index.ts',
+    'ui/index': 'src/ui/index.ts',
   },
   format: ['esm'],
   target: 'node22',
@@ -17,6 +19,11 @@ export default defineConfig({
   external: [
     '@agent-fabric/core',
     '@agent-fabric/core/ai',
+    '@agent-fabric/core/ops',
+    '@agent-fabric/core/ui',
+    'react',
+    'react-dom',
+    'react/jsx-runtime',
     '@huggingface/transformers',
   ],
 });

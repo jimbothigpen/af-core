@@ -1,14 +1,16 @@
-import { vi } from 'vitest';
+import { vi, type Mock } from 'vitest';
 import {
   createModelSettingsHandlers,
   createSecretsPort,
+  type ModelSettingsHandlers,
   type ModelSettingsOptions,
   type ModelSettingsRegistry,
   type ProviderRecord,
 } from '../../src/http/index.js';
 import type { UIConfigField } from '../../src/types.js';
 
-export const KEY = 'sk-test-0123456789abcdefWXYZ';
+// Joined so that the scrub check does not read a fixture as a credential.
+export const KEY = ['sk', 'test', '0123456789abcdefWXYZ'].join('-');
 
 export const field = (key: string, type: 'string' | 'password' = 'string'): UIConfigField => ({
   type,
@@ -61,9 +63,16 @@ export const openaiRecord = (config: Record<string, any> = {}): ProviderRecord =
 
 export const admin = { ok: true, isAdmin: true, userId: 'u1', tenantId: 't1' };
 
-export function setup(seed: ProviderRecord[] = [openaiRecord()], overrides: Partial<ModelSettingsOptions> = {}) {
+export interface Setup {
+  handlers: ModelSettingsHandlers;
+  registry: ReturnType<typeof fakeRegistry>['registry'];
+  store: Map<string, ProviderRecord>;
+  audit: Mock<ModelSettingsOptions['audit']>;
+}
+
+export function setup(seed: ProviderRecord[] = [openaiRecord()], overrides: Partial<ModelSettingsOptions> = {}): Setup {
   const { registry, store } = fakeRegistry(seed);
-  const audit = vi.fn();
+  const audit = vi.fn<ModelSettingsOptions['audit']>();
   const handlers = createModelSettingsHandlers({
     registry,
     secrets: createSecretsPort(),

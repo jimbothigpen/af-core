@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.4.0 — shared model settings
+
+Additive: a service that imports none of the new subpaths needs no change beyond
+the version range.
+
+### `@agent-fabric/models`
+
+- New: `@agent-fabric/models/http` — `createModelSettingsHandlers`,
+  `createSecretsPort`, `modelRegistryPort`. Route handlers for
+  `/api/providers`, `/api/providers/[id]`, `/[id]/models` and `/[id]/test`.
+- New: `@agent-fabric/models/ui` — `ModelSettingsPage`, its dialogs,
+  `ModelSelect`, `TestConnectionButton`, `createModelSettingsClient`.
+- New optional peers `react` and `react-dom` (`^18.0.0 || ^19.0.0`), needed only
+  for `./ui`.
+- Changed: depends on `@agent-fabric/core` ^0.4.0. Move the service to core
+  0.4.x together with models.
+
+### `@agent-fabric/core` and `@agent-fabric/verify`
+
+- No code change since 0.3.2. Versions bumped with `@agent-fabric/models`.
+
 ## 0.3.2 — 2026-12-23 — one copy of core, and React 18
 
 `@agent-fabric/core`, `@agent-fabric/verify` and `@agent-fabric/models` now share
