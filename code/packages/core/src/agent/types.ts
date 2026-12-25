@@ -36,6 +36,8 @@ export interface AgentTool<Schema extends z.ZodType = z.ZodType> {
   name: string;
   description: string;
   inputSchema: Schema;
+  /** Optional pre-built JSON Schema sent directly to the model instead of converting `inputSchema`. */
+  parametersJsonSchema?: Record<string, unknown>;
   readOnly?: boolean;
   // Bivariant parameter position so `AgentTool<SpecificSchema>` is assignable to
   // `AgentTool` (which defaults to `z.ZodType`) without losing author-time types.

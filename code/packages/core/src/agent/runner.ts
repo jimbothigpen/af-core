@@ -88,6 +88,13 @@ function safeJsonParse(raw: string | undefined): unknown {
 
 /** Converts a Zod tool schema into an OpenAI function `parameters` object. */
 export function toToolDefinition(tool: AgentTool): ChatToolDefinition {
+  if (tool.parametersJsonSchema !== undefined) {
+    return {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parametersJsonSchema,
+    };
+  }
   let parameters: Record<string, unknown>;
   try {
     const json = z.toJSONSchema(tool.inputSchema, { io: 'input' }) as Record<string, unknown>;
