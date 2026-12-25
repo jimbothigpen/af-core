@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import z from 'zod';
 import {
   AnthropicProvider,
   GeminiProvider,
   GroqProvider,
   LMStudioProvider,
   LemonadeProvider,
+  OllamaLLM,
   OllamaProvider,
   OpenAIProvider,
   TransformerEmbedding,
@@ -225,5 +227,86 @@ describe('providers metadata & helpers', () => {
       await embedder.embedChunks([{ content: 'chunk-1', metadata: {} }]),
     ).toEqual([[0.1, 0.2]]);
     expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends identical complete tool schemas and configurable numCtx in generateText and streamText', async () => {
+    const capturedBodies: Array<Record<string, any>> = [];
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      capturedBodies.push(body);
+      const payload = JSON.stringify({
+        model: body.model,
+        created_at: '2026-01-01T00:00:00Z',
+        message: { role: 'assistant', content: 'ok', tool_calls: [] },
+        done: true,
+      });
+      return new Response(body.stream ? `${payload}\n` : payload, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const tools = [
+      {
+        name: 'search_docs',
+        description: 'Search documents',
+        schema: z.object({
+          query: z.string(),
+          limit: z.number().optional(),
+        }),
+      },
+    ];
+
+    const defaultLlm = new OllamaLLM({
+      baseURL: 'http://127.0.0.1:11434',
+      model: 'llama3.2',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await defaultLlm.generateText({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools,
+    });
+
+    for await (const _chunk of defaultLlm.streamText({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools,
+    })) {
+      // drain stream
+    }
+
+    expect(capturedBodies).toHaveLength(2);
+    const [genBody, streamBody] = capturedBodies;
+    expect(genBody.tools).toEqual(streamBody.tools);
+    expect(genBody.tools[0].function.parameters).toMatchObject({
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string' },
+        limit: { type: 'number' },
+      },
+    });
+    expect(genBody.options.num_ctx).toBe(32000);
+    expect(streamBody.options.num_ctx).toBe(32000);
+
+    const customLlm = new OllamaLLM({
+      baseURL: 'http://127.0.0.1:11434',
+      model: 'llama3.2',
+      options: { numCtx: 8192 },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await customLlm.generateText({
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    for await (const _chunk of customLlm.streamText({
+      messages: [{ role: 'user', content: 'hi' }],
+    })) {
+      // drain stream
+    }
+
+    expect(capturedBodies).toHaveLength(4);
+    expect(capturedBodies[2].options.num_ctx).toBe(8192);
+    expect(capturedBodies[3].options.num_ctx).toBe(8192);
   });
 });
