@@ -12,14 +12,35 @@ import type {
   GenerateTextOutput,
   Message,
   StreamTextOutput,
+  Tool,
 } from '../../types.js';
+
+export type OllamaGenerateOptions = GenerateOptions & {
+  numCtx?: number;
+};
 
 export type OllamaLLMConfig = {
   baseURL: string;
   model: string;
-  options?: GenerateOptions;
+  options?: OllamaGenerateOptions;
+  numCtx?: number;
   fetchImpl?: FetchLike;
 };
+
+export function toOllamaTools(tools?: Tool[]): OllamaTool[] {
+  if (!tools || tools.length === 0) {
+    return [];
+  }
+
+  return tools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: z.toJSONSchema(tool.schema) as any,
+    },
+  }));
+}
 
 const reasoningModels = [
   'gpt-oss',
@@ -71,19 +92,30 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
     });
   }
 
-  async generateText(input: GenerateTextInput): Promise<GenerateTextOutput> {
-    const ollamaTools: OllamaTool[] = [];
+  private buildChatOptions(inputOptions?: GenerateOptions) {
+    const numCtx =
+      (inputOptions as OllamaGenerateOptions | undefined)?.numCtx ??
+      this.config.options?.numCtx ??
+      this.config.numCtx ??
+      32000;
 
-    input.tools?.forEach((tool) => {
-      ollamaTools.push({
-        type: 'function',
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: z.toJSONSchema(tool.schema).properties as any,
-        },
-      });
-    });
+    return {
+      top_p: inputOptions?.topP ?? this.config.options?.topP,
+      temperature:
+        inputOptions?.temperature ?? this.config.options?.temperature ?? 0.7,
+      num_predict: inputOptions?.maxTokens ?? this.config.options?.maxTokens,
+      num_ctx: numCtx,
+      frequency_penalty:
+        inputOptions?.frequencyPenalty ??
+        this.config.options?.frequencyPenalty,
+      presence_penalty:
+        inputOptions?.presencePenalty ?? this.config.options?.presencePenalty,
+      stop: inputOptions?.stopSequences ?? this.config.options?.stopSequences,
+    };
+  }
+
+  async generateText(input: GenerateTextInput): Promise<GenerateTextOutput> {
+    const ollamaTools = toOllamaTools(input.tools);
 
     const res = await this.ollamaClient.chat({
       model: this.config.model,
@@ -92,21 +124,7 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
       ...(reasoningModels.find((m) => this.config.model.includes(m))
         ? { think: false }
         : {}),
-      options: {
-        top_p: input.options?.topP ?? this.config.options?.topP,
-        temperature:
-          input.options?.temperature ?? this.config.options?.temperature ?? 0.7,
-        num_predict: input.options?.maxTokens ?? this.config.options?.maxTokens,
-        num_ctx: 32000,
-        frequency_penalty:
-          input.options?.frequencyPenalty ??
-          this.config.options?.frequencyPenalty,
-        presence_penalty:
-          input.options?.presencePenalty ??
-          this.config.options?.presencePenalty,
-        stop:
-          input.options?.stopSequences ?? this.config.options?.stopSequences,
-      },
+      options: this.buildChatOptions(input.options),
     });
 
     return {
@@ -126,18 +144,7 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
   async *streamText(
     input: GenerateTextInput,
   ): AsyncGenerator<StreamTextOutput> {
-    const ollamaTools: OllamaTool[] = [];
-
-    input.tools?.forEach((tool) => {
-      ollamaTools.push({
-        type: 'function',
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: z.toJSONSchema(tool.schema) as any,
-        },
-      });
-    });
+    const ollamaTools = toOllamaTools(input.tools);
 
     const stream = await this.ollamaClient.chat({
       model: this.config.model,
@@ -147,21 +154,7 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
         ? { think: false }
         : {}),
       tools: ollamaTools.length > 0 ? ollamaTools : undefined,
-      options: {
-        top_p: input.options?.topP ?? this.config.options?.topP,
-        temperature:
-          input.options?.temperature ?? this.config.options?.temperature ?? 0.7,
-        num_ctx: 32000,
-        num_predict: input.options?.maxTokens ?? this.config.options?.maxTokens,
-        frequency_penalty:
-          input.options?.frequencyPenalty ??
-          this.config.options?.frequencyPenalty,
-        presence_penalty:
-          input.options?.presencePenalty ??
-          this.config.options?.presencePenalty,
-        stop:
-          input.options?.stopSequences ?? this.config.options?.stopSequences,
-      },
+      options: this.buildChatOptions(input.options),
     });
 
     for await (const chunk of stream) {
