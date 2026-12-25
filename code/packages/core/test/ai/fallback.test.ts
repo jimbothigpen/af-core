@@ -125,6 +125,66 @@ describe('FallbackLLM.complete', () => {
   it('requires at least one target', () => {
     expect(() => new FallbackLLM({ targets: [] })).toThrow(/at least one target/);
   });
+
+  it('cools down when a configured custom saturation status (502) is returned', async () => {
+    const primary = new FakeChatModel('primary', [apiError(502, { 'retry-after': '15' })]);
+    const secondary = new FakeChatModel('secondary', [
+      completion({ content: 'ok1' }),
+      completion({ content: 'ok2' }),
+    ]);
+    let now = 0;
+    const llm = new FallbackLLM({
+      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      saturationStatuses: [502],
+      now: () => now,
+    });
+
+    const first = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(first.content).toBe('ok1');
+    expect(llm.status()[0]).toMatchObject({ target: 'p', coolingDown: true, remainingMs: 15_000, failures: 1 });
+
+    now = 1_000;
+    const second = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(second.content).toBe('ok2');
+    expect(primary.requests).toHaveLength(1);
+  });
+
+  it('does not cool down on 429 when 429 is removed from saturationStatuses', async () => {
+    const primary = new FakeChatModel('primary', [
+      apiError(429, { 'retry-after': '30' }),
+      completion({ content: 'primary recovered' }),
+    ]);
+    const secondary = new FakeChatModel('secondary', [completion({ content: 'ok' })]);
+    const llm = new FallbackLLM({
+      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      saturationStatuses: [502],
+      now: () => 0,
+    });
+
+    const first = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(first.content).toBe('ok');
+    expect(llm.status()[0]).toMatchObject({ target: 'p', coolingDown: false, remainingMs: 0, failures: 0 });
+
+    const second = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(second.content).toBe('primary recovered');
+    expect(primary.requests).toHaveLength(2);
+  });
+
+  it('makes no further target call when aborted between targets in complete', async () => {
+    const controller = new AbortController();
+    const primary = new FakeChatModel('primary', [apiError(500)]);
+    const secondary = new FakeChatModel('secondary', [completion({ content: 'should not run' })]);
+    const llm = new FallbackLLM({
+      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      onFallback: () => controller.abort(new Error('cancelled')),
+    });
+
+    await expect(
+      llm.complete({ messages: [{ role: 'user', content: 'hi' }], signal: controller.signal }),
+    ).rejects.toThrow('cancelled');
+    expect(primary.requests).toHaveLength(1);
+    expect(secondary.requests).toHaveLength(0);
+  });
 });
 
 describe('FallbackLLM.stream', () => {
@@ -150,5 +210,25 @@ describe('FallbackLLM.stream', () => {
     for await (const chunk of llm.stream({ messages: [{ role: 'user', content: 'hi' }] })) chunks.push(chunk);
     expect(chunks).toEqual([{ contentDelta: 'fallback' }]);
     expect(llm.status()[0]).toMatchObject({ target: 'p', coolingDown: true });
+  });
+
+  it('makes no further target call when aborted between targets in stream', async () => {
+    const controller = new AbortController();
+    const primary = new FakeChatModel('primary', [apiError(500)]);
+    const secondary = new FakeChatModel('secondary');
+    secondary.streamChunks = [{ contentDelta: 'should not run' }];
+    const llm = new FallbackLLM({
+      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      onFallback: () => controller.abort(new Error('stream cancelled')),
+    });
+
+    const consume = async (): Promise<void> => {
+      for await (const _chunk of llm.stream({ messages: [{ role: 'user', content: 'hi' }], signal: controller.signal })) {
+        // no-op
+      }
+    };
+    await expect(consume()).rejects.toThrow('stream cancelled');
+    expect(primary.requests).toHaveLength(1);
+    expect(secondary.requests).toHaveLength(0);
   });
 });

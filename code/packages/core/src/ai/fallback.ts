@@ -92,11 +92,14 @@ export class FallbackLLM implements ChatModel {
   constructor(options: FallbackLlmOptions) {
     if (options.targets.length === 0) throw new Error('FallbackLLM requires at least one target');
     this.defaultSaturation = options.saturationStatuses ?? [429, 503];
-    this.states = options.targets.map((target) => ({
-      target,
-      tracker: new CooldownTracker({ now: options.now }),
-      saturation: new Set(target.saturationStatuses ?? this.defaultSaturation),
-    }));
+    this.states = options.targets.map((target) => {
+      const saturation = new Set(target.saturationStatuses ?? this.defaultSaturation);
+      return {
+        target,
+        tracker: new CooldownTracker({ now: options.now, saturationStatuses: saturation }),
+        saturation,
+      };
+    });
     this.model = this.states.map((state) => state.target.model.model).join(' | ');
     this.maxWaitMs = options.maxWaitMs ?? 0;
     this.now = options.now ?? (() => Date.now());
@@ -130,6 +133,7 @@ export class FallbackLLM implements ChatModel {
     let waited = 0;
 
     for (;;) {
+      request.signal?.throwIfAborted();
       const available = this.states.filter((state) => !state.tracker.isCoolingDown(this.now()));
 
       if (available.length === 0) {
@@ -144,6 +148,7 @@ export class FallbackLLM implements ChatModel {
 
       let cooledThisPass = false;
       for (const state of available) {
+        request.signal?.throwIfAborted();
         try {
           const result = await state.target.model.complete(request);
           state.tracker.recordSuccess();
@@ -155,6 +160,7 @@ export class FallbackLLM implements ChatModel {
         }
       }
 
+      request.signal?.throwIfAborted();
       // Retry only if waiting on a cooldown can plausibly help.
       const waitMs = this.earliestRemaining();
       if (cooledThisPass && waitMs > 0 && this.maxWaitMs > 0 && waited + waitMs <= this.maxWaitMs) {
@@ -169,6 +175,7 @@ export class FallbackLLM implements ChatModel {
   async *stream(request: ChatRequest): AsyncIterable<ChatStreamChunk> {
     const failures: FallbackFailureEvent[] = [];
     for (const state of this.states) {
+      request.signal?.throwIfAborted();
       if (state.tracker.isCoolingDown(this.now())) continue;
       let emitted = false;
       try {
@@ -184,6 +191,7 @@ export class FallbackLLM implements ChatModel {
         if (emitted) throw error;
       }
     }
+    request.signal?.throwIfAborted();
     if (failures.length === 0) {
       throw new AllTargetsFailedError([]);
     }
@@ -193,8 +201,7 @@ export class FallbackLLM implements ChatModel {
   private recordFailure(state: TargetState, error: unknown, attempt: number): FallbackFailureEvent {
     const status = getErrorStatus(error);
     const retryAfterMs = getRetryAfterMs(error, this.now());
-    const saturation =
-      status !== undefined && (state.saturation.has(status) || isSaturationStatus(status));
+    const saturation = isSaturationStatus(status, state.saturation);
 
     let cooldown: CooldownDecision | undefined;
     if (saturation && status !== undefined) {
