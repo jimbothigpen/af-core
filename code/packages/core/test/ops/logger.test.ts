@@ -5,7 +5,8 @@ import {
   isSensitiveKey,
   redactSensitiveFields,
   redactSensitiveText,
-} from '../../src/ops/logger.js';
+  redactText,
+} from '../../src/ops/index.js';
 
 function capture() {
   const lines: string[] = [];
@@ -106,8 +107,38 @@ describe('createLogger', () => {
     const record = JSON.parse(lines[0]!) as Record<string, any>;
     expect(record.error.name).toBe('Error');
     expect(record.error.message).toContain(REDACTED);
-    expect(record.cyclic.self).toBe(REDACTED);
+    expect(record.cyclic.self).toBe('[Circular]');
     expect(record.when).toBe('1970-01-01T00:00:00.000Z');
+  });
+
+  it('handles cyclic arrays and BigInt values without throwing', () => {
+    const { lines, sink } = capture();
+    const log = createLogger('af-schd', { sink, now: fixedNow });
+    const cyclicArr: unknown[] = ['a'];
+    cyclicArr.push(cyclicArr);
+    log.info('values', { cyclicArr, big: 900719925474099312345n });
+    const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(record.cyclicArr).toEqual(['a', '[Circular]']);
+    expect(record.big).toBe('900719925474099312345');
+  });
+
+  it('redacts connection-string keys and URLs with passwords', () => {
+    const { lines, sink } = capture();
+    const log = createLogger('af-db', { sink, now: fixedNow });
+    log.info('connect', {
+      dsn: 'postgres://u:p@host/db',
+      connectionString: 'postgres://u:p@host/db',
+      databaseUrl: 'postgres://u:p@host/db',
+      database_url: 'postgres://u:p@host/db',
+      note: 'connecting to postgres://admin:s3cr3t@db.example.com:5432/app',
+    });
+    const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(record.dsn).toBe(REDACTED);
+    expect(record.connectionString).toBe(REDACTED);
+    expect(record.databaseUrl).toBe(REDACTED);
+    expect(record.database_url).toBe(REDACTED);
+    expect(record.note).toBe(`connecting to postgres://admin:${REDACTED}@db.example.com:5432/app`);
+    expect(lines[0]!).not.toContain('s3cr3t');
   });
 
   it('does not let fields override the reserved keys', () => {
@@ -141,7 +172,22 @@ describe('createLogger', () => {
 
 describe('isSensitiveKey', () => {
   it('matches common secret field names', () => {
-    for (const key of ['password', 'passwordHash', 'apiKey', 'api_key', 'Authorization', 'set-cookie', 'x-csrf-token', 'refreshToken', 'secret', 'clientSecret'])
+    for (const key of [
+      'password',
+      'passwordHash',
+      'apiKey',
+      'api_key',
+      'Authorization',
+      'set-cookie',
+      'x-csrf-token',
+      'refreshToken',
+      'secret',
+      'clientSecret',
+      'dsn',
+      'connectionString',
+      'databaseUrl',
+      'database_url',
+    ])
       expect(isSensitiveKey(key)).toBe(true);
     for (const key of ['user', 'email', 'route', 'status', 'version', 'durationMs'])
       expect(isSensitiveKey(key)).toBe(false);
@@ -230,5 +276,63 @@ describe('redactSensitiveFields', () => {
     const out = redactSensitiveFields(input);
     expect(input.password).toBe('x');
     expect(out).toEqual({ password: REDACTED, nested: { token: REDACTED } });
+  });
+});
+
+describe('redactText', () => {
+  it('aliases redactSensitiveText to redactText', () => {
+    expect(redactSensitiveText).toBe(redactText);
+  });
+
+  it('redacts user:password in URLs inside strings', () => {
+    expect(redactText('postgres://alice:s3cr3t@db.example.com:5432/app')).toBe(
+      `postgres://alice:${REDACTED}@db.example.com:5432/app`,
+    );
+    expect(redactText('redis://:secretpass@redis.internal:6379/0')).toBe(`redis://:${REDACTED}@redis.internal:6379/0`);
+    expect(redactText('https://user:pass123@example.com/path?a=1')).toBe(
+      `https://user:${REDACTED}@example.com/path?a=1`,
+    );
+    expect(redactText('postgres://alice@db.example.com:5432/app')).toBe('postgres://alice@db.example.com:5432/app');
+    expect(redactText('https://example.com/path')).toBe('https://example.com/path');
+  });
+
+  it('leaves ordinary text unchanged', () => {
+    for (const text of ['sk-learn-notes', 'go_live_checklist', 'bearer of news']) {
+      expect(redactText(text)).toBe(text);
+      expect(redactSensitiveFields({ note: text })).toEqual({ note: text });
+    }
+  });
+
+  it('redacts PEM blocks including Proc-Type/DEK-Info without footer', () => {
+    const partial = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,1234\nRkFLRUtFWUJPRFk=';
+    expect(redactText(partial)).toBe(REDACTED);
+  });
+
+  it('redacts Bearer tokens after Authorization or when generated, leaving prose unchanged', () => {
+    expect(redactText('Authorization: Bearer short')).toBe(`Authorization: Bearer ${REDACTED}`);
+    expect(redactText('Bearer tok_12345678')).toBe(`Bearer ${REDACTED}`);
+    expect(redactText('bearer of news')).toBe('bearer of news');
+  });
+
+  it('redacts prefixed keys (sk-, pk-, live_) when generated', () => {
+    expect(redactText('pk-FAKE1234567890')).toBe(REDACTED);
+    expect(redactText('sk-FAKE1234567890')).toBe(REDACTED);
+    expect(redactText('live_FAKE12345678')).toBe(REDACTED);
+  });
+
+  it('redacts whole tokens (GitHub, JWT, enc:v1)', () => {
+    expect(redactText('gho_FAKE1234567890')).toBe(REDACTED);
+    expect(redactText('ghu_FAKE1234567890')).toBe(REDACTED);
+    expect(redactText('ghs_FAKE1234567890')).toBe(REDACTED);
+    expect(redactText('ghr_FAKE1234567890')).toBe(REDACTED);
+    expect(redactText('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig_123')).toBe(REDACTED);
+    expect(redactText('enc:v1:iv:tag:cipher')).toBe(REDACTED);
+  });
+
+  it('redacts labelled values (password=, passwd=, secret=, token=)', () => {
+    expect(redactText('password=hunter2, user=ada')).toBe(`password=${REDACTED}, user=ada`);
+    expect(redactText('CLIENT_SECRET="my secret"')).toBe(`CLIENT_SECRET=${REDACTED}`);
+    expect(redactText("accessToken='tok123'")).toBe(`accessToken=${REDACTED}`);
+    expect(redactText('passwd=abc&other=1')).toBe(`passwd=${REDACTED}&other=1`);
   });
 });
