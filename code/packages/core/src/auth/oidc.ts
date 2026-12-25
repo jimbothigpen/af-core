@@ -506,8 +506,8 @@ export interface RevokeOidcTokenInput extends BuildOidcRevocationRequestInput {
 
 /** Encodes client credentials for HTTP Basic auth per RFC 6749 §2.3.1. */
 function encodeBasicClient(id: string, secret: string): string {
-  const encodedId = encodeURIComponent(id);
-  const encodedSecret = encodeURIComponent(secret);
+  const encodedId = new URLSearchParams({ value: id }).toString().slice('value='.length);
+  const encodedSecret = new URLSearchParams({ value: secret }).toString().slice('value='.length);
   return `Basic ${Buffer.from(`${encodedId}:${encodedSecret}`).toString('base64')}`;
 }
 
