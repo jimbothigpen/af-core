@@ -4,12 +4,20 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking**: A skill file (`SKILL.md`) with invalid YAML or non-mapping frontmatter now throws at load time (`createSkillProvider`, `loadSkillsFromDirectory`); YAML block-list `scopes` / `requiredScopes` are enforced and combined with code scopes. (`core-103`)
 - **Breaking**: `createBlobStorage` throws an error naming missing `S3_ENDPOINT` / `S3_BUCKET` when `S3_ENABLED=true` unless `onIncompleteS3: 'local'` is passed. (`core-112`)
 - Changed: `redactSensitiveFields` marks cyclic objects and cyclic arrays as `'[Circular]'` (was `'[REDACTED]'` for objects) and serializes `BigInt` values as strings. (`core-114`)
 - Fixed: logger and `redactText` (exported from `@agent-fabric/core/ops`, with `redactSensitiveText` as an alias) redact URL `user:password`, `dsn` / `connectionString` / `databaseUrl` / `database_url` keys, and labelled/bearer/prefixed tokens while leaving prose unchanged. (`core-114`)
 - Fixed: `loadMcpTools` preserves remote MCP `tool.inputSchema` in `AgentTool.parametersJsonSchema` and `toToolDefinition` passes it to the model unchanged. (`core-104`)
 - Fixed: `safeFetch` passes `null` as the `Response` body for `204`, `205`, `304`, and `HEAD` responses instead of throwing. (`core-101`)
 - Fixed: `createInMemoryApiKeyStore` populates the prefix map via `add()` so multiple seeded keys sharing a prefix are all retained. (`core-108`)
+- Fixed: `FallbackLLM` and `CooldownTracker` honour configured `saturationStatuses` exclusively and check `AbortSignal` before trying further targets. (`core-115`)
+- Fixed: `createEmbedder` and `createReranker` propagate `AbortSignal` cancellation to providers, remove listeners in `finally`, and reject cancelled calls instead of continuing batches or falling back. (`core-116`)
+- Fixed: `clearSessionCookie` shares the same attribute builder (`name`, `path`, `SameSite`, `Secure`) as `serializeSessionCookie` so custom cookie paths are cleared on logout. (`core-121`)
+
+### `@agent-fabric/models`
+
+- Fixed: `OllamaLLM` unifies `generateText` and `streamText` tool schemas via `toOllamaTools` (full `z.toJSONSchema`) and makes context size configurable via `numCtx` (default `32000`). (`core-117`)
 
 ## 0.3.3 — 2026-12-24 — whole-token redaction
 
