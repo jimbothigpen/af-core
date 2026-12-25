@@ -288,7 +288,7 @@ describe('redactText', () => {
     expect(redactText('postgres://alice:s3cr3t@db.example.com:5432/app')).toBe(
       `postgres://alice:${REDACTED}@db.example.com:5432/app`,
     );
-    expect(redactText('redis://:secretpass@redis.internal:6379/0')).toBe(`redis://:${REDACTED}@redis.internal:6379/0`);
+    expect(redactText('redis://:secretpass@redis.example.com:6379/0')).toBe(`redis://:${REDACTED}@redis.example.com:6379/0`);
     expect(redactText('https://user:pass123@example.com/path?a=1')).toBe(
       `https://user:${REDACTED}@example.com/path?a=1`,
     );
