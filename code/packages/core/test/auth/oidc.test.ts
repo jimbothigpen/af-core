@@ -883,9 +883,9 @@ describe('createOidcClient partial options and Basic auth encoding', () => {
   });
 
   it('produces the same form-encoded Basic auth header in token and revocation calls for id and secret with : and %', async () => {
-    const clientId = 'client:id%1';
-    const clientSecret = 'sec:ret%2';
-    const expectedAuth = `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64')}`;
+    const clientId = "client:id%1 !'()~";
+    const clientSecret = "sec:ret%2 !'()~";
+    const expectedAuth = `Basic ${Buffer.from('client%3Aid%251+%21%27%28%29%7E:sec%3Aret%252+%21%27%28%29%7E').toString('base64')}`;
 
     let tokenAuth: string | undefined;
     let revokeAuth: string | undefined;
