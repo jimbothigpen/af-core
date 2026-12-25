@@ -184,6 +184,13 @@ call behavior.
 - Verify how MCP clients other than OpenCode react to `401` versus `503`; only OpenCode's needs-auth-without-reconnect on `401` was observed.
 - The introspect-auth warning rate limit is per client instance; services that build several clients can log more often.
 
+## `@agent-fabric/models` 0.1.2 — 2026-12-15
+
+### `@agent-fabric/models`
+
+- Added: support for the `{ answers }` response schema of `POST /v1/systemone`.
+- Fixed: a `baseUrl` that ends in `/v1` is normalized.
+
 ## 0.2.1 — Security hardening, shared auth/db/config/mcp helpers, and `@agent-fabric/models@0.1.1`
 
 ### `@agent-fabric/core`

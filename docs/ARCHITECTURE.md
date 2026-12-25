@@ -155,11 +155,13 @@
   - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `LOCAL_ADMIN_ENABLED` (default `true`), `LOCAL_LOGIN_ENABLED` (default `true`), `LOCAL_LOGIN_RPM` (default `10`), `LOCAL_LOGIN_WINDOW_MS` (default `60000`), `TRUST_PROXY` (integer hop count, default `0`; `N>=1` trusts the Nth `X-Forwarded-For` entry from the right, `0`/unset ignores all proxy headers), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
   - AI: `OPENAI_BASE_URL`, `OPENAI_API_KEY` (+ `_FILE`), `OPENAI_CUSTOM_HEADERS`, `AF_<SVC>_ROLE_<ROLE>`.
 - **`af-template`:** `node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `entrypoint.sh` hydrating `*_FILE` secrets, `HEALTHCHECK` on `/api/health`, `instrumentation.ts` boot migrations.
-- **`af-verify`:** CLI gate verifying `tsc --noEmit`, `eslint`, tests, `next build`, public-repo scrub grep, and HTTP contract (`/api/health`, `/api/ready`, `/api/mcp` + `skill://index.json`, CSRF/cookie flags). Opt-in consolidation adapter rule (`--checks adapters`): adapter-path files must carry `// af-verify-adapter`, have a real `import`/`export … from '@agent-fabric/core'` (or subpath; comments/strings stripped, lookalikes rejected) and stay within the ≤50-line adapter budget. Opt-in until the rsch→wiki→mmry swaps land.
+- **`af-verify`:** CLI gate verifying `tsc --noEmit`, `eslint`, tests, `next build`, public-repo scrub grep, and HTTP contract (`/api/health`, `/api/ready`, `/api/mcp` `405`/`401`, and `skill://index.json` when `AF_VERIFY_MCP_TOKEN` is set). Opt-in consolidation adapter rule (`--checks adapters`): adapter-path files must carry `// af-verify-adapter`, have a real `import`/`export … from '@agent-fabric/core'` (or subpath; comments/strings stripped, lookalikes rejected) and stay within the ≤50-line adapter budget. Opt-in until the rsch→wiki→mmry swaps land.
 
 ---
 
 ## 4. Rollout Order (Consumers of `@agent-fabric/core` & `af-template`)
+
+The original adoption plan, not a statement of what each service uses. A service's `package.json`, lockfile and imports show its actual use.
 
 1. **Wave 1 (Brain Trio):** `af-rsch` → `af-mmry` → `af-wiki`
 2. **Wave 2 (Control Plane, Tooling & Keys):** `af-task` → `af-msgs` → `af-fntn` → `af-construction-crew` → `af-keys`
