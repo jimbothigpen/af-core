@@ -277,6 +277,9 @@ describe('providers metadata & helpers', () => {
 
     expect(capturedBodies).toHaveLength(2);
     const [genBody, streamBody] = capturedBodies;
+    if (!genBody || !streamBody) {
+      throw new Error('Expected two captured request bodies');
+    }
     expect(genBody.tools).toEqual(streamBody.tools);
     expect(genBody.tools[0].function.parameters).toMatchObject({
       type: 'object',
@@ -306,7 +309,12 @@ describe('providers metadata & helpers', () => {
     }
 
     expect(capturedBodies).toHaveLength(4);
-    expect(capturedBodies[2].options.num_ctx).toBe(8192);
-    expect(capturedBodies[3].options.num_ctx).toBe(8192);
+    const customGenBody = capturedBodies[2];
+    const customStreamBody = capturedBodies[3];
+    if (!customGenBody || !customStreamBody) {
+      throw new Error('Expected four captured request bodies');
+    }
+    expect(customGenBody.options.num_ctx).toBe(8192);
+    expect(customStreamBody.options.num_ctx).toBe(8192);
   });
 });
