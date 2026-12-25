@@ -254,6 +254,22 @@ describe('authenticateApiKey — service-local keys', () => {
   });
 });
 
+describe('createInMemoryApiKeyStore', () => {
+  it('returns all seeded records that share a prefix from findByPrefix', async () => {
+    const key1 = 'rsch_live_sharedprefix_key_one';
+    const key2 = 'rsch_live_sharedprefix_key_two';
+    const rec1 = recordFor(key1, { id: 'k1' });
+    const rec2 = recordFor(key2, { id: 'k2' });
+    expect(rec1.keyPrefix).toBe(rec2.keyPrefix);
+
+    const store = createInMemoryApiKeyStore([rec1, rec2]);
+    expect(await store.findByPrefix(rec1.keyPrefix)).toEqual([rec1, rec2]);
+
+    expect((await authenticateApiKey(bearerRequest(key1), { service: 'rsch', store })).ok).toBe(true);
+    expect((await authenticateApiKey(bearerRequest(key2), { service: 'rsch', store })).ok).toBe(true);
+  });
+});
+
 describe('authenticateApiKey — af_live_* introspection', () => {
   function afKeys(value: Awaited<ReturnType<AfKeysClient['introspect']>>): AfKeysClient & { calls: number } {
     const client = {
