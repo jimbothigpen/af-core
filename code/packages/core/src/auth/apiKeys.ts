@@ -1262,8 +1262,8 @@ export function apiKeyAuthToMcp(
 export function createInMemoryApiKeyStore(seed: ApiKeyRecord[] = []): ApiKeyStore & {
   add(record: ApiKeyRecord): void;
 } {
-  const records = new Map(seed.map((record) => [record.keyPrefix, [record]]));
-  return {
+  const records = new Map<string, ApiKeyRecord[]>();
+  const store: ApiKeyStore & { add(record: ApiKeyRecord): void } = {
     add(record) {
       const bucket = records.get(record.keyPrefix) ?? [];
       bucket.push(record);
@@ -1276,4 +1276,6 @@ export function createInMemoryApiKeyStore(seed: ApiKeyRecord[] = []): ApiKeyStor
       /* no-op */
     },
   };
+  for (const record of seed) store.add(record);
+  return store;
 }
