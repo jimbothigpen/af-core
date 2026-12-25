@@ -308,10 +308,16 @@ describe('redactText', () => {
     expect(redactText(partial)).toBe(REDACTED);
   });
 
-  it('redacts Bearer tokens after Authorization or when generated, leaving prose unchanged', () => {
+  it('redacts Bearer tokens after Authorization or when token-shaped, leaving prose unchanged', () => {
     expect(redactText('Authorization: Bearer short')).toBe(`Authorization: Bearer ${REDACTED}`);
-    expect(redactText('Bearer tok_12345678')).toBe(`Bearer ${REDACTED}`);
-    expect(redactText('bearer of news')).toBe('bearer of news');
+    expect(redactText('Bearer abc.def.ghi')).toBe(`Bearer ${REDACTED}`);
+    expect(redactText('Created key with Bearer sk-secret-token-value')).toBe(`Created key with Bearer ${REDACTED}`);
+    expect(redactText('Bearer af_live_abcdefgh12345')).toBe(`Bearer ${REDACTED}`);
+    expect(redactText('Bearer abcdefghijklmnopqrst')).toBe(`Bearer ${REDACTED}`);
+    expect(redactText('Bearer tok12345678')).toBe(`Bearer ${REDACTED}`);
+    for (const prose of ['bearer of news', 'the bearer token.', 'bearer tokens expire', 'flagbearer a-b']) {
+      expect(redactText(prose)).toBe(prose);
+    }
   });
 
   it('redacts prefixed keys (sk-, pk-, live_) when generated', () => {

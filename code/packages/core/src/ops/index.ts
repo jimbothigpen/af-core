@@ -17,6 +17,7 @@ export {
   isSensitiveKey,
   redactSensitiveFields,
   redactSensitiveText,
+  redactText,
 } from './logger.js';
 export type { LogLevel, LogRecord, Logger, LoggerOptions } from './logger.js';
 

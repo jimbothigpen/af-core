@@ -35,12 +35,10 @@ const SENSITIVE_SEGMENTS = new Set([
   'salt',
   'sessionid',
   'privatekey',
+  'dsn',
 ]);
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
-  /^bearer\s+/i,
-  /^(?:[a-z0-9]+_)*live_[A-Za-z0-9_-]{8,}$/,
-  /^sk-[A-Za-z0-9_-]{8,}$/,
   /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
   /^enc:v1:/,
   /^-----BEGIN [A-Z ]*PRIVATE KEY-----/,
@@ -93,7 +91,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** True when a field name should be redacted based on its word segments. */
 export function isSensitiveKey(key: string): boolean {
   const compact = key.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
-  if (compact.includes('apikey')) return true;
+  if (compact.includes('apikey') || compact.includes('connectionstring') || compact.includes('databaseurl')) {
+    return true;
+  }
   const segments = key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
@@ -106,63 +106,118 @@ function looksLikeSecret(value: string): boolean {
   return SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(value));
 }
 
-// A secret must start a token. Letters of the Latin script (accented ones too),
-// digits, `_` and `-` continue a token, so `disk-usage-report` is one word.
-// Other scripts do not: a key written straight after CJK text is still found.
-// A literal `\n`, `\r` or `\t` escape (serialized text) also ends the word.
-const TOKEN_START = String.raw`(?:(?<![\p{Script=Latin}\p{M}0-9_-])|(?<=\\[nrt]))`;
-
-// Each body is greedy over every token character, so a match also ends a token.
-const TEXT_SECRET_PATTERN = new RegExp(
-  `${TOKEN_START}(?:(?:[A-Za-z0-9]+_)*live_|sk-|ghp_|github_pat_)[A-Za-z0-9_-]{8,}`,
-  'gu',
-);
-const TEXT_BEARER_PATTERN = new RegExp(`${TOKEN_START}Bearer\\s+[A-Za-z0-9._~+/=-]+`, 'giu');
-
-// A block with no END line (truncated output) is redacted to the end of the text.
-const TEXT_PEM_PATTERN =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+/**
+ * Not in the middle of a word, a hyphenated word or a snake_case name. A line
+ * break written inside a quoted string (`\n`) does not count as part of a word.
+ */
+const START = String.raw`(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))`;
 
 /**
- * Redacts secrets inside a free-text string: PEM private key blocks, bearer
- * credentials, and `sk-`, `live_`, `ghp_` and `github_pat_` tokens. Token
- * prefixes match only at the start of a word, never inside one.
+ * Tells a generated key from a name that happens to share its prefix
+ * (`sk-learn-notes`, `go_live_checklist`): one unbroken part of it is at least
+ * 8 long with a digit or a capital, or at least 16 long.
  */
-export function redactSensitiveText(text: string): string {
+const generated = (body: string) =>
+  body.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 16 || (part.length >= 8 && /[A-Z0-9]/.test(part)));
+
+const PEM_LABEL = '[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----';
+// A line break, also as written inside a quoted string.
+const BREAK = String.raw`(?:\s|\\[rn])`;
+/** Header to footer; without a footer, the header and the key lines that follow it. */
+const PEM = new RegExp(
+  `-----BEGIN ${PEM_LABEL}(?:(?:(?!-----BEGIN )[\\s\\S])*?-----END ${PEM_LABEL}` +
+    `|(?:${BREAK}*(?:(?:Proc-Type|DEK-Info):[ \\t]*[A-Za-z0-9,-]+|[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]{14,}={1,2}))*)`,
+  'g',
+);
+
+const T = '[A-Za-z0-9._~+/=-]';
+
+/** After `Authorization:` anything is a token; elsewhere require a digit, inner symbol, or 16+ chars. */
+const AUTH_BEARER = new RegExp(`(Authorization["']?\\s*[:=]\\s*["']?)${START}(Bearer)[ \\t]+(${T}*[A-Za-z0-9_~+/=-])`, 'gi');
+const BEARER = new RegExp(
+  `(?<![A-Za-z0-9_])(Bearer)\\s+(?=${T}*[0-9]|${T}*[A-Za-z0-9][._~+/=-]+[A-Za-z0-9]|${T}{16,})${T}+`,
+  'giu',
+);
+
+const PREFIXED = new RegExp(`${START}(?:(?:sk|pk)-|(?:[A-Za-z0-9]+_)*live_)([A-Za-z0-9_-]{8,})`, 'g');
+
+const WHOLE = new RegExp(
+  `${START}(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{20,}` +
+    // A JSON web token, and core's encrypted-value form.
+    '|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|enc:v1:[A-Za-z0-9+/=_:-]+)',
+  'g',
+);
+
+/**
+ * `password=`, `token=`, `secret=`, also as the last part of a longer name
+ * (`CLIENT_SECRET=`, `accessToken=`): the `=` makes it a labelled value. An
+ * unquoted value ends at white space, at the next `name=` or before closing punctuation.
+ */
+const LABELLED = new RegExp(
+  '((?:password|passwd|secret|token)[ \\t]*=[ \\t]*)(?!=)' +
+    `("[^"\\n]*"|'[^'\\n]*'|\\[REDACTED\\]` +
+    `|(?:(?![,;&][\\w.-]+=)[^\\s"'])*(?:(?![,;&][\\w.-]+=)[^\\s"',;&.)\\]}]))`,
+  'gi',
+);
+
+/** Redacts the password portion of `scheme://user:password@host` inside free text. */
+const URL_PASSWORD = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@"']*:)([^\s/@"']+)(@)/g;
+
+/**
+ * Redacts secrets inside a free-text string: PEM private key blocks, URL
+ * passwords, bearer credentials, prefixed API keys, GitHub/JWT/enc:v1 tokens,
+ * and labelled secrets (`password=`, `token=`, `secret=`).
+ */
+export function redactText(text: string): string {
   return text
-    .replace(TEXT_PEM_PATTERN, REDACTED)
-    .replace(TEXT_BEARER_PATTERN, `Bearer ${REDACTED}`)
-    .replace(TEXT_SECRET_PATTERN, REDACTED);
+    .replace(PEM, REDACTED)
+    .replace(URL_PASSWORD, `$1${REDACTED}$3`)
+    .replace(AUTH_BEARER, (_all, header: string, word: string) => `${header}${word} ${REDACTED}`)
+    .replace(BEARER, (_all, word: string) => `${word} ${REDACTED}`)
+    .replace(PREFIXED, (all, body: string) => (generated(body) ? REDACTED : all))
+    .replace(WHOLE, REDACTED)
+    .replace(LABELLED, (_all, label: string) => `${label}${REDACTED}`);
 }
+
+/** Alias of {@link redactText} kept for backwards compatibility. */
+export const redactSensitiveText = redactText;
 
 /**
  * Deeply redacts sensitive keys and secret-looking values.
  *
- * Handles cycles, `Error` instances, `Date`s, and plain arrays/objects. The
- * input is never mutated.
+ * Handles cycles (`'[Circular]'`), `BigInt` values, `Error` instances, `Date`s,
+ * and plain arrays/objects. The input is never mutated.
  */
 export function redactSensitiveFields<T>(input: T, seen: WeakSet<object> = new WeakSet()): T {
+  if (typeof input === 'bigint') {
+    return String(input) as unknown as T;
+  }
   if (typeof input === 'string') {
-    return looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactSensitiveText(input) as unknown as T);
+    return looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactText(input) as unknown as T);
   }
   if (input instanceof Date) return input;
   if (input instanceof Error) {
     return {
       name: input.name,
-      message: redactSensitiveText(input.message),
-      ...(input.stack ? { stack: redactSensitiveText(input.stack) } : {}),
+      message: redactText(input.message),
+      ...(input.stack ? { stack: redactText(input.stack) } : {}),
     } as unknown as T;
   }
   if (Array.isArray(input)) {
-    return input.map((item) => redactSensitiveFields(item, seen)) as unknown as T;
+    if (seen.has(input)) return '[Circular]' as unknown as T;
+    seen.add(input);
+    const out = input.map((item) => redactSensitiveFields(item, seen));
+    seen.delete(input);
+    return out as unknown as T;
   }
   if (isPlainObject(input)) {
-    if (seen.has(input)) return (REDACTED as unknown as T);
+    if (seen.has(input)) return '[Circular]' as unknown as T;
     seen.add(input);
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(input)) {
       out[key] = isSensitiveKey(key) ? REDACTED : redactSensitiveFields(value, seen);
     }
+    seen.delete(input);
     return out as T;
   }
   return input;
