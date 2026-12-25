@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { loadMcpTools } from '../../src/agent/mcpTools.js';
-import type { McpToolClient } from '../../src/agent/types.js';
+import { createAgentRunner } from '../../src/agent/runner.js';
+import type { AgentTool, McpToolClient } from '../../src/agent/types.js';
+import { FakeChatModel, completion } from '../ai/fakes.js';
 
 function fakeClient(overrides: Partial<McpToolClient> = {}): McpToolClient {
   return {
@@ -69,5 +72,64 @@ describe('loadMcpTools', () => {
       tools[0]!.execute({}, { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' }),
     ).rejects.toThrow('network down');
     expect(errors).toEqual(['network down']);
+  });
+
+  it('preserves remote inputSchema on the model request while keeping local zod tools unchanged', async () => {
+    const remoteInputSchema = {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Item title' },
+        count: { type: 'number', description: 'Item count' },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    };
+    const client = fakeClient({
+      listTools: async () => ({
+        tools: [
+          {
+            name: 'create_item',
+            description: 'Create an item',
+            inputSchema: remoteInputSchema,
+          },
+        ],
+      }),
+    });
+    const mcpTools = await loadMcpTools(client);
+    const localTool: AgentTool = {
+      name: 'local_ping',
+      description: 'Ping a target',
+      inputSchema: z.object({ target: z.string().min(1) }).strict(),
+      execute: ({ target }) => ({ pong: target }),
+    };
+
+    const model = new FakeChatModel('fake-model', [completion({ content: 'done' })]);
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [localTool],
+      mcpTools,
+    });
+
+    await runner.run('test tools');
+
+    expect(model.requests).toHaveLength(1);
+    expect(model.requests[0]!.tools).toEqual([
+      {
+        name: 'local_ping',
+        description: 'Ping a target',
+        parameters: {
+          type: 'object',
+          properties: { target: { type: 'string', minLength: 1 } },
+          required: ['target'],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: 'create_item',
+        description: 'Create an item',
+        parameters: remoteInputSchema,
+      },
+    ]);
   });
 });
