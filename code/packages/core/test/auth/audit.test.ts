@@ -98,7 +98,7 @@ describe('buildAuditLogRow', () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
     const row = buildAuditLogRow({ action: 'x', detail: circular }, fixedNow);
-    expect(row.detail).toBe('{"self":"[REDACTED]"}');
+    expect(row.detail).toBe('{"self":"[Circular]"}');
   });
 });
 
