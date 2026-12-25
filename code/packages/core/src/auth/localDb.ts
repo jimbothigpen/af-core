@@ -120,6 +120,32 @@ export function createDbLocalUserStore(
   const scopeTenant = (tenantId?: string | null): string =>
     tenantId !== undefined && tenantId !== null ? normalizeTenantId(tenantId) : defaultTenantId;
 
+  const buildNewUserValues = (input: LocalUserCreateInput) => {
+    const username = input.username.trim();
+    if (!username) {
+      throw new Error('Username must not be empty');
+    }
+    if (!input.passwordHash) {
+      throw new Error('Password hash must not be empty');
+    }
+    const tenant = scopeTenant(input.tenantId);
+    const now = new Date();
+    return {
+      id: idFactory(),
+      tenantId: tenant,
+      username,
+      email: input.email ?? null,
+      displayName: input.displayName ?? null,
+      passwordHash: input.passwordHash,
+      role: normalizeRole(input.role),
+      isActive: input.isActive ?? true,
+      passwordChangedAt: null,
+      sessionVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+  };
+
   const compareAndSetPassword = async (
     id: string,
     passwordHash: string,
@@ -211,38 +237,50 @@ export function createDbLocalUserStore(
     },
 
     async createUser(input: LocalUserCreateInput) {
-      const username = input.username.trim();
-      if (!username) {
-        throw new Error('Username must not be empty');
-      }
-      if (!input.passwordHash) {
-        throw new Error('Password hash must not be empty');
-      }
-      const tenant = scopeTenant(input.tenantId);
-      const now = new Date();
-      const values = {
-        id: idFactory(),
-        tenantId: tenant,
-        username,
-        email: input.email ?? null,
-        displayName: input.displayName ?? null,
-        passwordHash: input.passwordHash,
-        role: normalizeRole(input.role),
-        isActive: input.isActive ?? true,
-        passwordChangedAt: null,
-        sessionVersion: 1,
-        createdAt: now,
-        updatedAt: now,
-      };
+      const values = buildNewUserValues(input);
       try {
         const rows = await db.insert(table).values(values).returning();
         return toRecord(rows[0] ?? values);
       } catch (error) {
         if (isUniqueConstraintError(error)) {
-          throw new LocalUserConflictError(`Local user "${username}" already exists`);
+          throw new LocalUserConflictError(`Local user "${values.username}" already exists`);
         }
         throw error;
       }
+    },
+
+    async createFirstUser(input: { username: string; passwordHash: string; role: 'admin' }) {
+      const values = buildNewUserValues(input);
+      if (client.backend === 'postgres') {
+        const lockKey = `af-core:local-first-user:${defaultTenantId}`;
+        return await client.db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+          const rows = await tx
+            .select({ total: count() })
+            .from(pgSchema.localUsers)
+            .where(eq(pgSchema.localUsers.tenantId, defaultTenantId));
+          if (Number(rows[0]?.total ?? 0) > 0) {
+            return false;
+          }
+          await tx.insert(pgSchema.localUsers).values(values);
+          return true;
+        });
+      }
+      return client.db.transaction(
+        (tx) => {
+          const rows = tx
+            .select({ total: count() })
+            .from(sqliteSchema.localUsers)
+            .where(eq(sqliteSchema.localUsers.tenantId, defaultTenantId))
+            .all();
+          if (Number(rows[0]?.total ?? 0) > 0) {
+            return false;
+          }
+          tx.insert(sqliteSchema.localUsers).values(values).run();
+          return true;
+        },
+        { behavior: 'immediate' },
+      );
     },
 
     async updateUser(id: string, patch: LocalUserUpdateInput, tenantId?: string) {

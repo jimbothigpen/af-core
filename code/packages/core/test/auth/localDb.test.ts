@@ -164,16 +164,23 @@ describe('createDbLocalUserStore (SQLite)', () => {
   it('creates only one admin across two parallel bootstrapFirstRunAdmin calls on SQLite', async () => {
     const client = await createMemorySqliteClient();
     const store = createDbLocalUserStore(client);
+    const firstRunStore: FirstRunStore = {
+      countUsers: () => store.countUsers!(),
+      createUser: async (input) => {
+        await store.createUser(input);
+      },
+      createFirstUser: store.createFirstUser,
+    };
 
     const [first, second] = await Promise.all([
       bootstrapFirstRunAdmin({
-        store: store as FirstRunStore,
+        store: firstRunStore,
         username: 'admin-a',
         password: 'pw-a-secret',
         env: {},
       }),
       bootstrapFirstRunAdmin({
-        store: store as FirstRunStore,
+        store: firstRunStore,
         username: 'admin-b',
         password: 'pw-b-secret',
         env: {},

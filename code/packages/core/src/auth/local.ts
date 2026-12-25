@@ -183,6 +183,11 @@ export interface FirstRunStore {
   countUsers(): Promise<number> | number;
   /** Persists the bootstrapped admin. */
   createUser(input: { username: string; passwordHash: string; role: 'admin' }): Promise<void> | void;
+  /**
+   * Atomically creates the first admin only when the store is empty.
+   * Returns `true` if created, `false` if a user already existed.
+   */
+  createFirstUser?(input: { username: string; passwordHash: string; role: 'admin' }): Promise<boolean>;
 }
 
 export interface FirstRunBootstrapOptions {
@@ -211,7 +216,13 @@ export async function bootstrapFirstRunAdmin(
   if (existing > 0) return null;
 
   const passwordHash = await hashPassword(options.password);
-  await options.store.createUser({ username: options.username, passwordHash, role: 'admin' });
+  const user = { username: options.username, passwordHash, role: 'admin' as const };
+  if (options.store.createFirstUser) {
+    const created = await options.store.createFirstUser(user);
+    if (!created) return null;
+  } else {
+    await options.store.createUser(user);
+  }
   return { username: options.username, passwordHash };
 }
 
@@ -357,6 +368,7 @@ export interface LocalUserStore {
   listUsers?(tenantId?: string): Promise<LocalUserRecord[]> | LocalUserRecord[];
   countUsers?(tenantId?: string): Promise<number> | number;
   createUser(input: LocalUserCreateInput): Promise<LocalUserRecord> | LocalUserRecord;
+  createFirstUser?(input: { username: string; passwordHash: string; role: 'admin' }): Promise<boolean>;
   updateUser?(
     id: string,
     patch: LocalUserUpdateInput,
@@ -776,6 +788,17 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       }
       return dbStore.createUser(input);
     },
+
+    ...(dbStore.createFirstUser
+      ? {
+          async createFirstUser(input: { username: string; passwordHash: string; role: 'admin' }) {
+            if (isBreakGlassUsername(input.username, env)) {
+              throw new LocalUserConflictError('Username is reserved for the break-glass local admin');
+            }
+            return await dbStore.createFirstUser!(input);
+          },
+        }
+      : {}),
 
     async updateUser(id, patch, tenantId) {
       await assertMutableId(id, tenantId);
