@@ -39,6 +39,9 @@ const SENSITIVE_SEGMENTS = new Set([
 ]);
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /^bearer\s+/i,
+  /^(?:[a-z0-9]+_)*live_[A-Za-z0-9_-]{8,}$/,
+  /^sk-[A-Za-z0-9_-]{8,}$/,
   /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
   /^enc:v1:/,
   /^-----BEGIN [A-Z ]*PRIVATE KEY-----/,
@@ -121,14 +124,8 @@ const generated = (body: string) =>
   body.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 16 || (part.length >= 8 && /[A-Z0-9]/.test(part)));
 
 const PEM_LABEL = '[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----';
-// A line break, also as written inside a quoted string.
-const BREAK = String.raw`(?:\s|\\[rn])`;
-/** Header to footer; without a footer, the header and the key lines that follow it. */
-const PEM = new RegExp(
-  `-----BEGIN ${PEM_LABEL}(?:(?:(?!-----BEGIN )[\\s\\S])*?-----END ${PEM_LABEL}` +
-    `|(?:${BREAK}*(?:(?:Proc-Type|DEK-Info):[ \\t]*[A-Za-z0-9,-]+|[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]{14,}={1,2}))*)`,
-  'g',
-);
+/** Header to footer; without a footer, redact through the end of the text. */
+const PEM = new RegExp(`-----BEGIN ${PEM_LABEL}[\\s\\S]*?(?:-----END ${PEM_LABEL}|$)`, 'g');
 
 const T = '[A-Za-z0-9._~+/=-]';
 
@@ -142,7 +139,7 @@ const BEARER = new RegExp(
 const PREFIXED = new RegExp(`${START}(?:(?:sk|pk)-|(?:[A-Za-z0-9]+_)*live_)([A-Za-z0-9_-]{8,})`, 'g');
 
 const WHOLE = new RegExp(
-  `${START}(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{20,}` +
+  `${START}(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}` +
     // A JSON web token, and core's encrypted-value form.
     '|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|enc:v1:[A-Za-z0-9+/=_:-]+)',
   'g',
@@ -161,7 +158,7 @@ const LABELLED = new RegExp(
 );
 
 /** Redacts the password portion of `scheme://user:password@host` inside free text. */
-const URL_PASSWORD = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@"']*:)([^\s/@"']+)(@)/g;
+const URL_PASSWORD = /((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^:\s/@"']*:)([^\s/@"']+)(@)/g;
 
 /**
  * Redacts secrets inside a free-text string: PEM private key blocks, URL

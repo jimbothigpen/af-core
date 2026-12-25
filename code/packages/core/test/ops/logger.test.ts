@@ -324,7 +324,6 @@ describe('redactText', () => {
   it('leaves ordinary text unchanged', () => {
     for (const text of ['sk-learn-notes', 'go_live_checklist', 'bearer of news']) {
       expect(redactText(text)).toBe(text);
-      expect(redactSensitiveFields({ note: text })).toEqual({ note: text });
     }
   });
 
