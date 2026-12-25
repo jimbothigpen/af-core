@@ -67,6 +67,28 @@ describe('template/entrypoint.sh', () => {
       expect(observed.fileVar).toBeNull();
     });
 
+    for (const lineBreak of ['\n', '\r\n']) {
+      for (const trailing of ['', '\n', '\r\n', '\r\n\n\r']) {
+        it(`runs under ${shell}: preserves PEM line breaks ${JSON.stringify(lineBreak)} and trims trailing ${JSON.stringify(trailing)}`, () => {
+          if (shell === 'dash' && !hasDash()) return;
+          const dir = tempDir();
+          const secret = join(dir, 'secret');
+          const probe = join(dir, 'probe.js');
+          const out = join(dir, 'out.json');
+          const pem = ['-----BEGIN PRIVATE KEY-----', 'dGVzdA==', '-----END PRIVATE KEY-----'].join(lineBreak);
+          writeFileSync(secret, pem + trailing);
+          writeFileSync(probe, PROBE);
+
+          const result = runEntrypoint(shell, {
+            env: { INLINE_VAR_FILE: secret, PROBE_OUT: out, NEXT_SERVER: probe },
+          });
+
+          expect(result.status).toBe(0);
+          expect(readProbe(out)).toEqual({ value: pem, fileVar: null });
+        });
+      }
+    }
+
     it(`runs under ${shell}: inline value is kept when no *_FILE is set`, () => {
       if (shell === 'dash' && !hasDash()) return;
       const dir = tempDir();
