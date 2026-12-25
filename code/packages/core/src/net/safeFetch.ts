@@ -486,7 +486,8 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       const hopHeaders = stripCredentials ? stripCredentialHeaders(sourceHeaders) : { ...sourceHeaders };
       const response = await requestOnce(target, method, hopHeaders, body, maxBytes, timeoutMs, signal);
       if (!REDIRECT_STATUSES.has(response.status)) {
-        return new Response(new Uint8Array(response.body), {
+        const nullBody = response.status === 204 || response.status === 205 || response.status === 304 || method === 'HEAD';
+        return new Response(nullBody ? null : new Uint8Array(response.body), {
           status: response.status,
           headers: response.headers,
         });
