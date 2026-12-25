@@ -7,6 +7,7 @@ import {
   LocalUserConflictError,
   LocalUserReadOnlyError,
   authenticateLocalUser,
+  bootstrapFirstRunAdmin,
   createCompositeLocalUserStore,
   createDbLocalUserStore,
   hasLocalUserSourceAsync,
@@ -16,6 +17,7 @@ import {
   revokeLocalUserSession,
   toPublicLocalUser,
   verifyPassword,
+  type FirstRunStore,
 } from '../../src/auth/index.js';
 import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
 
@@ -140,6 +142,47 @@ describe('createDbLocalUserStore (SQLite)', () => {
     const reloaded = await store.findById?.(created.id);
     expect(reloaded?.passwordHash).toBe(authed?.passwordHash);
     await expect(verifyPassword('legacy-password', reloaded?.passwordHash)).resolves.toBe(true);
+  }, 60_000);
+
+  it('createFirstUser creates an admin only when the table is empty', async () => {
+    const client = await createMemorySqliteClient();
+    const store = createDbLocalUserStore(client);
+    const hash1 = await hashPassword('pw-first', FAST);
+    const hash2 = await hashPassword('pw-second', FAST);
+
+    await expect(
+      store.createFirstUser!({ username: 'admin1', passwordHash: hash1, role: 'admin' }),
+    ).resolves.toBe(true);
+    await expect(
+      store.createFirstUser!({ username: 'admin2', passwordHash: hash2, role: 'admin' }),
+    ).resolves.toBe(false);
+
+    expect(await store.countUsers?.()).toBe(1);
+    expect((await store.listUsers?.())?.map((u) => u.username)).toEqual(['admin1']);
+  });
+
+  it('creates only one admin across two parallel bootstrapFirstRunAdmin calls on SQLite', async () => {
+    const client = await createMemorySqliteClient();
+    const store = createDbLocalUserStore(client);
+
+    const [first, second] = await Promise.all([
+      bootstrapFirstRunAdmin({
+        store: store as FirstRunStore,
+        username: 'admin-a',
+        password: 'pw-a-secret',
+        env: {},
+      }),
+      bootstrapFirstRunAdmin({
+        store: store as FirstRunStore,
+        username: 'admin-b',
+        password: 'pw-b-secret',
+        env: {},
+      }),
+    ]);
+
+    const created = [first, second].filter((entry) => entry !== null);
+    expect(created).toHaveLength(1);
+    expect(await store.countUsers?.()).toBe(1);
   }, 60_000);
 });
 
