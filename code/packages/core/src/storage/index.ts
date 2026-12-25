@@ -55,6 +55,12 @@ export interface CreateBlobStorageOptions {
   localDir?: string;
   /** Optional S3 client override (primarily for testing). */
   s3Client?: S3ClientLike;
+  /**
+   * Behaviour when `S3_ENABLED=true` but endpoint or bucket is missing:
+   * `'error'` (default) throws an Error naming the missing settings;
+   * `'local'` falls back to {@link LocalStorageProvider}.
+   */
+  onIncompleteS3?: 'error' | 'local';
 }
 
 /** Resolves S3 storage configuration from env / mounted secret files. */
@@ -262,15 +268,28 @@ export class S3StorageProvider implements BlobStorageProvider {
 
 /**
  * Instantiates an S3 provider when enabled and configured with an endpoint
- * and bucket, otherwise falls back to {@link LocalStorageProvider}.
+ * and bucket. Throws when S3 is enabled without endpoint or bucket unless
+ * `onIncompleteS3: 'local'` is passed, and returns {@link LocalStorageProvider}
+ * when S3 is disabled (or on `'local'` fallback).
  */
 export function createBlobStorage(options: CreateBlobStorageOptions = {}): BlobStorageProvider {
   const cfg = options.s3 ?? resolveS3StorageConfig(options.env);
-  if (cfg.enabled && cfg.endpoint && cfg.bucket) {
-    return new S3StorageProvider(
-      cfg,
-      options.s3Client ? { client: options.s3Client } : undefined,
-    );
+  if (cfg.enabled) {
+    const missing: string[] = [];
+    if (!cfg.endpoint.trim()) missing.push('S3_ENDPOINT');
+    if (!cfg.bucket.trim()) missing.push('S3_BUCKET');
+
+    if (missing.length === 0) {
+      return new S3StorageProvider(
+        cfg,
+        options.s3Client ? { client: options.s3Client } : undefined,
+      );
+    }
+    if ((options.onIncompleteS3 ?? 'error') !== 'local') {
+      throw new Error(
+        `S3 storage is enabled (S3_ENABLED=true) but missing required settings: ${missing.join(', ')}`,
+      );
+    }
   }
   const localDir =
     options.localDir ??

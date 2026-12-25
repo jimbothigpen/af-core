@@ -58,6 +58,7 @@ export async function loadMcpTools(
       name: `${prefix}${tool.name}`,
       description: tool.description ?? `MCP tool ${tool.name}`,
       inputSchema: MCP_TOOL_INPUT_SCHEMA,
+      ...(tool.inputSchema !== undefined ? { parametersJsonSchema: tool.inputSchema } : {}),
       execute: async (args: Record<string, unknown>, _context: AgentToolContext) => {
         try {
           const result = await client.callTool({ name: tool.name, arguments: args });

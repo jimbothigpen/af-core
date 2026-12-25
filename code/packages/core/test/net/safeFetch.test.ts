@@ -100,6 +100,52 @@ describe('resolveTarget (X10)', () => {
 });
 
 describe('safeFetch (X10)', () => {
+  it.each([204, 205, 304])('returns a %i response with an empty body', async (status) => {
+    const base = await listen((_req, res) => {
+      res.writeHead(status);
+      res.end();
+    });
+    const response = await safeFetch(`${base}/empty`, {
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(base).port],
+    });
+    expect(response.status).toBe(status);
+    expect(response.body).toBeNull();
+    await expect(response.text()).resolves.toBe('');
+  });
+
+  it('returns a HEAD response with an empty body', async () => {
+    const base = await listen((_req, res) => {
+      res.writeHead(200);
+      res.end();
+    });
+    const response = await safeFetch(`${base}/head`, {
+      method: 'HEAD',
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(base).port],
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toBeNull();
+    await expect(response.text()).resolves.toBe('');
+  });
+
+  it('keeps a 200 response body unchanged', async () => {
+    const base = await listen((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('hello');
+    });
+    const response = await safeFetch(`${base}/ok`, {
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(base).port],
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).not.toBeNull();
+    await expect(response.text()).resolves.toBe('hello');
+  });
+
   it('follows a safe redirect and returns a bounded Response', async () => {
     const base = await listen((req, res) => {
       if (req.url === '/redirect') {

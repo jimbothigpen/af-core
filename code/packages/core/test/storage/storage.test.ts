@@ -211,21 +211,74 @@ describe('resolveS3StorageConfig and createBlobStorage', () => {
     });
   });
 
-  it('falls back to LocalStorageProvider when S3 is disabled or incomplete', async () => {
+  it('returns LocalStorageProvider when S3 is disabled', () => {
     const dir = makeTempDir();
 
-    const disabled = createBlobStorage({
+    const disabledWithConfig = createBlobStorage({
       env: { S3_ENABLED: 'false', S3_ENDPOINT: 'https://s3.example.test', S3_BUCKET: 'b' },
       localDir: dir,
     });
-    expect(disabled.backend).toBe('local');
+    expect(disabledWithConfig.backend).toBe('local');
+
+    const disabledEmpty = createBlobStorage({
+      env: {},
+      localDir: dir,
+    });
+    expect(disabledEmpty.backend).toBe('local');
+  });
+
+  it('throws and names missing settings when S3 is enabled without endpoint or bucket', () => {
+    const dir = makeTempDir();
+
+    expect(() =>
+      createBlobStorage({
+        env: { S3_ENABLED: 'true', S3_BUCKET: 'my-bucket' },
+        localDir: dir,
+      }),
+    ).toThrow(/S3_ENDPOINT/);
+
+    expect(() =>
+      createBlobStorage({
+        env: { S3_ENABLED: 'true', S3_ENDPOINT: 'https://s3.example.test' },
+        localDir: dir,
+      }),
+    ).toThrow(/S3_BUCKET/);
+
+    expect(() =>
+      createBlobStorage({
+        env: { S3_ENABLED: 'true' },
+        localDir: dir,
+      }),
+    ).toThrow(/S3_ENDPOINT.*S3_BUCKET|S3_BUCKET.*S3_ENDPOINT/);
+
+    expect(() =>
+      createBlobStorage({
+        env: { S3_ENABLED: 'true' },
+        localDir: dir,
+        onIncompleteS3: 'error',
+      }),
+    ).toThrow(/S3_ENDPOINT/);
+  });
+
+  it('falls back to LocalStorageProvider when onIncompleteS3 is local', () => {
+    const dir = makeTempDir();
+
+    const missingEndpoint = createBlobStorage({
+      env: { S3_ENABLED: 'true', S3_BUCKET: 'my-bucket' },
+      localDir: dir,
+      onIncompleteS3: 'local',
+    });
+    expect(missingEndpoint.backend).toBe('local');
 
     const missingBucket = createBlobStorage({
       env: { S3_ENABLED: 'true', S3_ENDPOINT: 'https://s3.example.test' },
       localDir: dir,
+      onIncompleteS3: 'local',
     });
     expect(missingBucket.backend).toBe('local');
+  });
 
+  it('returns S3StorageProvider when S3 is enabled with endpoint and bucket', async () => {
     const s3 = createBlobStorage({
       env: {
         S3_ENABLED: 'true',
