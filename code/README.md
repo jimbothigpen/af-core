@@ -17,7 +17,7 @@ Run from `code/`:
 npm install          # install workspace dependencies
 npm run build        # tsup build for every workspace
 npm run typecheck    # tsc --noEmit for every workspace
-npm test             # vitest unit tests for every workspace
+npm test             # release script tests, then vitest in every workspace
 ```
 
 Per-package:
@@ -34,8 +34,8 @@ npm test
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary, optional SQLite fallback) + `runAdvisoryMigrations`
 - `@agent-fabric/core/config` — `getEnvOrFile`, AES-256-GCM `enc:v1:` secrets, `ConfigManager`
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
-- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local admin, `<svc>_live_*` keys + `af_live_*` introspection, CSRF, audit
-- `@agent-fabric/core/ops` — `/api/health`, `/api/ready`, structured redacting JSON logger
+- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local users, `<svc>_live_*` keys + `af_live_*` introspection, CSRF, audit
+- `@agent-fabric/core/ops` — `/api/health`, `/api/ready`, `/api/capabilities`, `/api/openapi.json`, UI gate, security headers, body limits, redacting JSON logger
 - `@agent-fabric/core/net` — SSRF-safe `safeFetch`, URL validation (`assertPublicUrl`), and response size caps.
 - `@agent-fabric/core/cache` — Redis/Sentinel config and fail-open `createCache` / pub-sub helpers.
 - `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`).
@@ -73,11 +73,12 @@ The template exposes the normalized contract: `GET /api/health`, `GET /api/ready
 ## `af-verify`
 
 ```bash
-node packages/verify/dist/cli.js [--url http://localhost:3000] [--skip tsc,eslint] --checks ui,adapters --only scrub <serviceDir>
+node packages/verify/dist/cli.js [--url http://localhost:3000] [--skip tsc,eslint] [--checks ui,adapters] <serviceDir>
+node packages/verify/dist/cli.js --only scrub,tool-prefix <serviceDir>
 ```
 
-Runs `tsc --noEmit`, `eslint`, `npm test`, `npm run build`, the public-repo scrub, and
-(when `--url` is given) the HTTP/MCP contract checks. `--checks adapters` opts into the
+Runs `tsc --noEmit`, `eslint`, `npm test`, `npm run build`, the public-repo scrub, the
+`tool-prefix` note, and (when `--url` is given) the HTTP/MCP contract checks. `--checks adapters` opts into the
 consolidation adapter rule (adapter-path files must be ≤50-line `@agent-fabric/core`
 adapters); it is opt-in until the service swaps land. Exits non-zero if any check fails.
 

@@ -1,4 +1,4 @@
-# Suite Chrome Migration Guide (`@agent-fabric/core` `^0.1.12`)
+# Suite Chrome Migration Guide (`SuiteShell`, `@agent-fabric/core` 0.2.0 and later)
 
 Every Agent Fabric service shares locked application chrome (`SuiteShell`) and token-backed content primitives from `@agent-fabric/core/ui`. Free layout slots on `AppShell` (`header`, `sidebarHeader`, `sidebarFooter`, `topbar`) are deprecated and replaced by declarative data props.
 
@@ -95,7 +95,7 @@ export function ServiceChrome({
 
   return (
     <SuiteShell
-      service={{ slug: 'af-rsch', name: 'af-rsch', version: '0.1.12' }}
+      service={{ slug: 'af-rsch', name: 'af-rsch', version: '1.0.0' }}
       nav={nav}
       activeId={activeId}
       user={user}
