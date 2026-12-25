@@ -162,15 +162,6 @@ function skillUri(name: string): string {
   return `skill://${name}/${SKILL_ENTRY_FILE}`;
 }
 
-function parseScopeList(raw: string): string[] {
-  const trimmed = raw.trim().replace(/^\[|\]$/g, '');
-  if (!trimmed) return [];
-  return trimmed
-    .split(',')
-    .map((item) => item.trim().replace(/^["']|["']$/g, ''))
-    .filter((item) => item.length > 0);
-}
-
 function extractFrontmatter(body: string): string | undefined {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body);
   return match ? match[1] : undefined;
@@ -311,17 +302,21 @@ export function parseSkillMetadata(
   let scopes: string[] | undefined;
   const frontmatter = extractFrontmatter(body);
   if (frontmatter !== undefined) {
-    for (const line of frontmatter.split(/\r?\n/)) {
-      const match = /^([A-Za-z][A-Za-z0-9_-]*):\s*(.*)$/.exec(line.trim());
-      if (!match) continue;
-      const key = match[1]!.toLowerCase();
-      const rawValue = match[2]!.trim();
-      const value = rawValue.replace(/^["']|["']$/g, '');
-      if (key === 'name' && value) name = value;
-      if (key === 'description' && value) description = value;
-      if (key === 'scopes' || key === 'requiredscopes' || key === 'required_scopes') {
-        const parsed = parseScopeList(rawValue);
-        if (parsed.length > 0) scopes = parsed;
+    const metadata = parseSkillFrontmatter(frontmatter);
+    for (const [key, value] of Object.entries(metadata)) {
+      const normalizedKey = key.toLowerCase();
+      if (normalizedKey === 'name' && typeof value === 'string' && value) name = value;
+      if (normalizedKey === 'description' && typeof value === 'string' && value) description = value;
+      if (normalizedKey === 'scopes' || normalizedKey === 'requiredscopes' || normalizedKey === 'required_scopes') {
+        let parsed: string[];
+        if (typeof value === 'string') {
+          parsed = value.split(',').map((scope) => scope.trim()).filter((scope) => scope.length > 0);
+        } else if (Array.isArray(value) && value.every((scope): scope is string => typeof scope === 'string')) {
+          parsed = value;
+        } else {
+          throw new Error(`${key} must be a list of strings or a comma-separated string`);
+        }
+        if (parsed.length > 0) scopes = [...new Set([...(scopes ?? []), ...parsed])];
       }
     }
   }
@@ -441,7 +436,8 @@ export async function loadSkillsFromDirectory(
 }
 
 function normalizeSkillScopes(definition: SkillDefinition): readonly string[] {
-  return [...new Set([...(definition.scopes ?? []), ...(definition.requiredScopes ?? [])])];
+  const metadata = parseSkillMetadata(definition.body, definition.name);
+  return [...new Set([...(definition.scopes ?? []), ...(definition.requiredScopes ?? []), ...(metadata.scopes ?? [])])];
 }
 
 function buildMemorySkill(definition: SkillDefinition): LoadedSkill {
