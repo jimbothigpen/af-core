@@ -110,6 +110,9 @@ export function extractCooldownMsFromError(err: unknown): number {
     return Math.min(HARD_COOLDOWN_MS, err);
   }
   if (err && typeof err === 'object') {
+    if (getErrorStatus(err) === 400) {
+      return 0;
+    }
     const retryAfterMs = getRetryAfterMs(err);
     if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)) {
       return Math.min(HARD_COOLDOWN_MS, Math.max(500, retryAfterMs));
@@ -121,6 +124,9 @@ export function extractCooldownMsFromError(err: unknown): number {
       typeof (err as { message?: unknown }).message === 'string'
         ? String((err as { message?: unknown }).message)
         : '';
+    if (/\bHTTP 400\b/.test(msg)) {
+      return 0;
+    }
     if (/\b(503|429)\b/.test(msg)) {
       return TRANSIENT_COOLDOWN_MS;
     }
@@ -183,6 +189,9 @@ export class RoleCircuitBreaker {
       errOrCooldownMs !== undefined
         ? extractCooldownMsFromError(errOrCooldownMs)
         : HARD_COOLDOWN_MS;
+    if (cooldownMs <= 0) {
+      return 0;
+    }
     this.circuitOpenUntil.set(key, this.now() + cooldownMs);
     return cooldownMs;
   }
@@ -212,15 +221,23 @@ export function createGatewayEndpointResolver(
 ): EndpointResolver {
   return (target: RoleTarget, defaultTimeoutMs = 15000) => {
     const configured = options.getConfiguredProviders();
-    const env = options.env ?? (typeof process !== 'undefined' ? process.env : {});
+    const hasProviderId = Boolean(target.providerId);
 
-    let match = target.providerId
-      ? configured.find((p) => p.id === target.providerId)
-      : configured.find((p) => p.type === 'openai');
-
-    if (!match && !target.providerId) {
-      match = configured.find((p) => Boolean(p.config?.baseURL));
+    let match: ConfigModelProvider | undefined;
+    if (hasProviderId) {
+      match = configured.find((p) => p.id === target.providerId);
+      if (!match) {
+        throw new Error(`unknown provider ${target.providerId}`);
+      }
+    } else {
+      match =
+        configured.find((p) => p.type === 'openai') ??
+        configured.find((p) => Boolean(p.config?.baseURL));
     }
+
+    const env: Record<string, string | undefined> = hasProviderId
+      ? {}
+      : options.env ?? (typeof process !== 'undefined' ? process.env : {});
 
     const baseURL = normalizeBaseURL(
       match?.config?.baseURL || env.OPENAI_BASE_URL || '',
@@ -436,7 +453,13 @@ export class ModelSlotRunner {
     );
     return this.prioritizeByLlamaSlotAvailability(
       healthy.length > 0 ? healthy : targets,
-      (t) => this.resolveEndpoint(t, defaultTimeoutMs),
+      (t) => {
+        try {
+          return this.resolveEndpoint(t, defaultTimeoutMs);
+        } catch {
+          return null;
+        }
+      },
     );
   }
 
@@ -453,10 +476,11 @@ export class ModelSlotRunner {
   ): Promise<T | null> {
     for (const entry of entries) {
       const cKey = circuitKey(entry.role, entry.target);
-      const endpoint = this.resolveEndpoint(entry.target, defaultTimeoutMs);
-      if (!endpoint) continue;
 
       try {
+        const endpoint = this.resolveEndpoint(entry.target, defaultTimeoutMs);
+        if (!endpoint) continue;
+
         const result = await executor({
           role: entry.role,
           target: entry.target,
