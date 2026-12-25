@@ -302,7 +302,12 @@ export function parseSkillMetadata(
   let scopes: string[] | undefined;
   const frontmatter = extractFrontmatter(body);
   if (frontmatter !== undefined) {
-    const metadata = parseSkillFrontmatter(frontmatter);
+    let metadata: Record<string, unknown>;
+    try {
+      metadata = parseSkillFrontmatter(frontmatter);
+    } catch (error) {
+      throw new Error(`Skill ${JSON.stringify(fallbackName)}: invalid YAML frontmatter: ${error instanceof Error ? error.message : String(error)}`);
+    }
     for (const [key, value] of Object.entries(metadata)) {
       const normalizedKey = key.toLowerCase();
       if (normalizedKey === 'name' && typeof value === 'string' && value) name = value;

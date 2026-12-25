@@ -226,21 +226,35 @@ describe('skills that cannot be served conformantly', () => {
   const missingDescription: SkillDefinition = { name: 'nodesc', description: 'x', body: '---\nname: nodesc\n---\n# N' };
 
   it('are omitted from skills/list, never served lossily', async () => {
-    const provider = await createSkillProvider({ skills: [ok, noFrontmatter, badYaml, mismatch, missingDescription] });
+    const provider = await createSkillProvider({ skills: [ok, noFrontmatter, mismatch, missingDescription] });
     const res = await call(handlerFor(provider), 'skills/list');
     expect(res.result.skills.map((s: any) => s.frontmatter.name)).toEqual(['pdf-processing']);
   });
 
   it.each([
     ['plain', /no YAML frontmatter/],
-    ['broken', /invalid YAML frontmatter/],
     ['mismatch', /must equal the skill name/],
     ['nodesc', /frontmatter\.description/],
   ])('skills/get %s returns InvalidParams with a clear reason', async (name, message) => {
-    const provider = await createSkillProvider({ skills: [ok, noFrontmatter, badYaml, mismatch, missingDescription] });
+    const provider = await createSkillProvider({ skills: [ok, noFrontmatter, mismatch, missingDescription] });
     const res = await call(handlerFor(provider), 'skills/get', { name });
     expect(res.error?.code).toBe(-32602);
     expect(res.error?.message).toMatch(message);
+  });
+
+  it('rejects invalid YAML frontmatter at provider load time', async () => {
+    await expect(createSkillProvider({ skills: [badYaml] })).rejects.toThrow(/invalid YAML frontmatter/);
+  });
+
+  it('toSkillWireEntry still rejects invalid YAML frontmatter', () => {
+    const entry: SkillCatalogEntry = {
+      name: 'broken',
+      description: 'Broken',
+      uri: 'skill://broken/SKILL.md',
+      frontmatter: 'name: broken\ndescription: [oops',
+      files: [],
+    };
+    expect(() => toSkillWireEntry(entry)).toThrow(/invalid YAML frontmatter/);
   });
 
   it('toSkillWireEntry throws for an internal entry without frontmatter', () => {
