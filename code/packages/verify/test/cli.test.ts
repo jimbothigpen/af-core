@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -113,4 +114,79 @@ describe('af-verify CLI', () => {
     expect(stdout).toContain('src/lib/auth/oidc.ts');
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('exits 2 when --only http is passed without --url', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      const { code, stderr } = await capture(() => main(['--only', 'http', dir]));
+      expect(code).toBe(2);
+      expect(stderr).toContain('--url');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exits 2 when --only tsc is passed without tsconfig.json', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      const { code, stderr } = await capture(() => main(['--only', 'tsc', dir]));
+      expect(code).toBe(2);
+      expect(stderr).toContain('tsconfig');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exits 2 when a flag is passed without a value', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      const { code, stderr } = await capture(() => main([dir, '--url']));
+      expect(code).toBe(2);
+      expect(stderr.length).toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exits 2 on an empty run when all checks are skipped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      const { code, stderr } = await capture(() =>
+        main(['--skip', 'tsc,eslint,test,build,scrub,tool-prefix,http', dir]),
+      );
+      expect(code).toBe(2);
+      expect(stderr.length).toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails --timeout 1 against an unresponsive server in under 3s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    const server = createServer((_req, _res) => {
+      // Intentionally never respond.
+    });
+    server.unref();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+    const url = `http://127.0.0.1:${address.port}`;
+
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      const started = Date.now();
+      const { code } = await capture(() => main(['--only', 'http', '--url', url, '--timeout', '1', dir]));
+      const elapsedMs = Date.now() - started;
+      expect(code).toBe(1);
+      expect(elapsedMs).toBeLessThan(3000);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

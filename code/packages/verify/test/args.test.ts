@@ -60,6 +60,14 @@ describe('af-verify args', () => {
     expect(parseArgs(['--nope']).errors[0]).toContain('Unknown option');
   });
 
+  it('rejects flags that require a value when none is given', () => {
+    for (const flag of ['--url', '--skip', '--only', '--checks', '--scrub-dir', '--timeout']) {
+      expect(parseArgs([flag]).errors.length, `expected error for ${flag}`).toBeGreaterThan(0);
+    }
+    expect(parseArgs(['--url', '--verbose']).errors.length).toBeGreaterThan(0);
+    expect(parseArgs(['--only', '']).errors.length).toBeGreaterThan(0);
+  });
+
   it('lists every check name in usage', () => {
     const text = usage();
     for (const name of CHECK_NAMES) expect(text).toContain(name);
