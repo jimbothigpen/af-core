@@ -745,7 +745,7 @@ describe('localUsersRoutes', () => {
     expect(await res.json()).toEqual({ error: 'unsupported' });
     expect(setActiveSpy).not.toHaveBeenCalled();
 
-    const unchanged = await dbStore.findById(alice.id);
+    const unchanged = await dbStore.findById?.(alice.id);
     expect(unchanged?.role).toBe('user');
     expect(unchanged?.isActive).toBe(true);
     expect(auditStore.rows).toHaveLength(0);
@@ -758,7 +758,7 @@ describe('localUsersRoutes', () => {
     );
     expect(activeOnlyRes.status).toBe(200);
     expect(setActiveSpy).toHaveBeenCalledTimes(1);
-    const deactivated = await dbStore.findById(alice.id);
+    const deactivated = await dbStore.findById?.(alice.id);
     expect(deactivated?.isActive).toBe(false);
     expect(deactivated?.role).toBe('user');
   });
