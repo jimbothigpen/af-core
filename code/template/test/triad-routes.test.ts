@@ -1,10 +1,15 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET as getCapabilities } from '../src/app/api/capabilities/route';
 import { GET as getOpenApi } from '../src/app/api/openapi.json/route';
 import { GET as getPrm } from '../src/app/.well-known/oauth-protected-resource/route';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.resetModules();
 });
 
 describe('template discovery triad routes', () => {
@@ -106,5 +111,90 @@ describe('template discovery triad routes', () => {
     expect(configured.status).toBe(200);
     const body = (await configured.json()) as { authorization_servers: string[]; resource: string };
     expect(body.authorization_servers).toEqual(['https://auth.example.test']);
+  });
+});
+
+describe('template readiness and migration state', () => {
+  it('GET /api/ready returns 503 while migrations are pending and 200 once done', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'af-template-ready-'));
+    try {
+      vi.resetModules();
+      vi.stubEnv('DATA_DIR', tempDir);
+      vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
+
+      const boot = await import('../src/lib/boot');
+      const { GET: getReady } = await import('../src/app/api/ready/route');
+
+      expect(boot.migrationState()).toBe('pending');
+      const pendingRes = await getReady();
+      expect(pendingRes.status).toBe(503);
+      const pendingBody = (await pendingRes.json()) as {
+        status: string;
+        checks: Record<string, { status: string }>;
+      };
+      expect(pendingBody.status).toBe('not_ready');
+      expect(pendingBody.checks.migrations?.status).toBe('error');
+
+      await boot.runBoot();
+      expect(boot.migrationState()).toBe('done');
+
+      const doneRes = await getReady();
+      expect(doneRes.status).toBe(200);
+      const doneBody = (await doneRes.json()) as {
+        status: string;
+        checks: Record<string, { status: string }>;
+      };
+      expect(doneBody.status).toBe('ready');
+      expect(doneBody.checks.migrations?.status).toBe('ok');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /api/ready returns 503 on migration failure and turns into 200 after a 30s retry succeeds', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'af-template-ready-retry-'));
+    const dataPath = join(tempDir, 'db-dir');
+    try {
+      // Point DATA_DIR at a regular file so real getDb()/migrate() fails first, then replace with a directory.
+      writeFileSync(dataPath, 'not-a-directory');
+
+      vi.useFakeTimers();
+      vi.resetModules();
+      vi.stubEnv('DATA_DIR', dataPath);
+      vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
+
+      const boot = await import('../src/lib/boot');
+      const { GET: getReady } = await import('../src/app/api/ready/route');
+
+      await boot.runBoot();
+      expect(boot.migrationState()).toBe('failed');
+
+      const failedRes = await getReady();
+      expect(failedRes.status).toBe(503);
+      const failedBody = (await failedRes.json()) as {
+        status: string;
+        checks: Record<string, { status: string }>;
+      };
+      expect(failedBody.status).toBe('not_ready');
+      expect(failedBody.checks.migrations?.status).toBe('error');
+
+      // Make the database path valid before the 30s retry fires.
+      rmSync(dataPath, { force: true });
+      mkdirSync(dataPath);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(boot.migrationState()).toBe('done');
+
+      const recoveredRes = await getReady();
+      expect(recoveredRes.status).toBe(200);
+      const recoveredBody = (await recoveredRes.json()) as {
+        status: string;
+        checks: Record<string, { status: string }>;
+      };
+      expect(recoveredBody.status).toBe('ready');
+      expect(recoveredBody.checks.migrations?.status).toBe('ok');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
