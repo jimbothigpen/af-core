@@ -271,6 +271,13 @@ describe('redactSensitiveText whole tokens', () => {
 });
 
 describe('redactSensitiveFields', () => {
+  it.each(['sk-my-master-key', 'af_live_test-key-one', 'Bearer xyz'])(
+    'redacts whole field value %s',
+    (value) => {
+      expect(redactSensitiveFields({ note: value })).toEqual({ note: REDACTED });
+    },
+  );
+
   it('does not mutate the input', () => {
     const input = { password: 'x', nested: { token: 'y' } };
     const out = redactSensitiveFields(input);
@@ -280,6 +287,24 @@ describe('redactSensitiveFields', () => {
 });
 
 describe('redactText', () => {
+  it.each([
+    ['letters', 'a'.repeat(200000)],
+    ['dotted letters', 'a.'.repeat(100000)],
+    ['long bearer', 'Bearer ' + 'a'.repeat(200000)],
+  ])('redacts %s within one second', (_name, text) => {
+    const start = performance.now();
+    redactText(text!);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it('redacts quoted key material after a PEM header without footer', () => {
+    expect(redactText('x -----BEGIN PRIVATE KEY-----\n> MIIEvQIBADANBgkqhkiG9w0BAQ')).toBe(`x ${REDACTED}`);
+  });
+
+  it('redacts a short GitHub fine-grained token', () => {
+    expect(redactText('github_pat_FAKE1234')).toBe(REDACTED);
+  });
+
   it('aliases redactSensitiveText to redactText', () => {
     expect(redactSensitiveText).toBe(redactText);
   });
