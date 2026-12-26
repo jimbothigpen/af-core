@@ -169,26 +169,26 @@ describe('allowedHosts and OUTBOUND_ALLOWED_HOSTS (core-332)', () => {
   it('matches *.domain for one or more labels, never for the domain itself', async () => {
     const opts = {
       env: {},
-      allowedHosts: ['*.internal.test'],
+      allowedHosts: ['*.example.test'],
       resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
     };
-    await expect(resolveTarget(new URL('http://api.internal.test/'), opts)).resolves.toMatchObject({ address: '10.0.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
-    await expect(resolveTarget(new URL('http://v1.api.internal.test/'), opts)).resolves.toMatchObject({ address: '10.0.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
-    await expect(resolveTarget(new URL('http://internal.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
-    await expect(resolveTarget(new URL('http://notinternal.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://api.example.test/'), opts)).resolves.toMatchObject({ address: '10.0.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://v1.api.example.test/'), opts)).resolves.toMatchObject({ address: '10.0.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://example.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://notexample.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
   });
 
   it('matches host:port only on the specified port', async () => {
     const opts = {
       env: {},
-      allowedHosts: ['svc.internal.test:8080', 'tls.internal.test:443'],
+      allowedHosts: ['svc.example.test:8080', 'tls.example.test:443'],
       resolve: async () => [{ address: '192.168.1.10', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
     };
-    await expect(resolveTarget(new URL('http://svc.internal.test:8080/'), opts)).resolves.toMatchObject({ address: '192.168.1.10' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
-    await expect(resolveTarget(new URL('https://tls.internal.test/'), opts)).resolves.toMatchObject({ address: '192.168.1.10' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
-    await expect(resolveTarget(new URL('http://svc.internal.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
-    await expect(resolveTarget(new URL('http://svc.internal.test:9090/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
-    await expect(resolveTarget(new URL('http://tls.internal.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://svc.example.test:8080/'), opts)).resolves.toMatchObject({ address: '192.168.1.10' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('https://tls.example.test/'), opts)).resolves.toMatchObject({ address: '192.168.1.10' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://svc.example.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://svc.example.test:9090/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://tls.example.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
   });
 
   it('reads OUTBOUND_ALLOWED_HOSTS with host, host:port, and *.domain', async () => {
