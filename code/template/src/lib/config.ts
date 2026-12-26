@@ -6,6 +6,7 @@
  */
 
 import { getEnvBool, getEnvInt, getEnvOrFile } from '@agent-fabric/core/config';
+import pkg from '../../package.json';
 
 function trimSlash(value: string): string {
   return value.replace(/\/+$/, '');
@@ -61,7 +62,7 @@ export interface ServiceConfig {
 }
 
 /** Reads the normalized env contract for a service (defaults to `af-template`). */
-export function loadServiceConfig(service = 'af-template', version = '0.2.0'): ServiceConfig {
+export function loadServiceConfig(service = 'af-template', version = pkg.version): ServiceConfig {
   const publicUrlRaw = getEnvOrFile('PUBLIC_URL') ?? `http://localhost:${getEnvInt('PORT', 3000)}`;
   const databaseUrl = getEnvOrFile('DATABASE_URL');
   const dbBackend = resolveDbBackend(getEnvOrFile('DB_BACKEND'), databaseUrl);
