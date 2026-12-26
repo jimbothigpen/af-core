@@ -126,4 +126,43 @@ await click(container.querySelector('[role="dialog"]')!, 'Remove');
 expect(container.querySelector('[role="alert"]')?.textContent).toContain('Denied');
 expect(onChanged).not.toHaveBeenCalled();
 });
+
+it('does not reload on inline api object re-renders and works with a fetch-backed route handler', async () => {
+const rows: typeof server[] = [];
+const listCalls = vi.fn();
+const handler = async (req: Request): Promise<Response> => {
+const url = new URL(req.url);
+if (req.method === 'GET' && url.pathname === '/api/mcp-servers') {
+listCalls();
+return Response.json({ items: rows });
+}
+if (req.method === 'POST' && url.pathname === '/api/mcp-servers') {
+const body = (await req.json()) as { name: string; url: string };
+const created = { ...server, id: 's-route', name: body.name, url: body.url };
+rows.push(created);
+return Response.json(created, { status: 201 });
+}
+return new Response(null, { status: 404 });
+};
+const fetchApi = {
+list: async () => (await (await handler(new Request('http://localhost/api/mcp-servers'))).json()).items,
+create: async (body: unknown) => {
+await handler(new Request('http://localhost/api/mcp-servers', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify(body),
+}));
+},
+update: async () => {},
+remove: async () => {},
+test: async () => ({ ok: true, message: 'OK', tools: [] }),
+};
+const { container } = await mount({ ...fetchApi } as unknown as ReturnType<typeof makeApi>);
+expect(listCalls).toHaveBeenCalledTimes(1);
+await click(container, 'Add server');
+await input(container, 'name', 'Route MCP');
+await input(container, 'url', 'https://mcp.example.com');
+await click(container, 'Save server');
+expect(container.textContent).toContain('Route MCP');
+});
 });

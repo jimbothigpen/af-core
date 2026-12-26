@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { SettingsSchema } from '../config/schema.js';
 import { ConfirmDialog } from './confirm-dialog.js';
@@ -45,6 +45,10 @@ type Editor =
   | null;
 
 export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const loadSeqRef = useRef(0);
+
   const [providers, setProviders] = useState<ProviderListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -57,19 +61,28 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
   const [busy, setBusy] = useState(false);
 
   const reload = useCallback(async (): Promise<void> => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      setProviders([...(await api.list())]);
+      const list = [...(await apiRef.current.list())];
+      if (seq !== loadSeqRef.current) return;
+      setProviders(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (seq !== loadSeqRef.current) return;
+      setError(err instanceof Error && err.message ? err.message : 'Unable to load providers');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [api]);
+  }, []);
 
   useEffect(() => {
     void reload();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [reload]);
 
   const editorType = editor?.kind === 'edit' ? editor.provider.type : editor?.type ?? '';
@@ -82,9 +95,9 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
     const trimmed = name.trim();
     if (!trimmed) throw new Error('Name is required.');
     if (editor.kind === 'create') {
-      await api.create({ type: editor.type, name: trimmed, config: payload });
+      await apiRef.current.create({ type: editor.type, name: trimmed, config: payload });
     } else {
-      await api.update(editor.provider.id, { name: trimmed, config: payload });
+      await apiRef.current.update(editor.provider.id, { name: trimmed, config: payload });
     }
     setEditor(null);
     await reload();
@@ -92,7 +105,7 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
 
   const saveModel = async (model: { key: string; name: string; type: ProviderModelType }): Promise<void> => {
     if (!modelTarget) return;
-    await api.addModel(modelTarget.id, model);
+    await apiRef.current.addModel(modelTarget.id, model);
     setModelTarget(null);
     await reload();
   };
@@ -102,11 +115,11 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
     setBusy(true);
     setError(null);
     try {
-      await api.remove(removeTarget.id);
+      await apiRef.current.remove(removeTarget.id);
       setRemoveTarget(null);
       await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error && err.message ? err.message : 'Unable to remove provider');
     } finally {
       setBusy(false);
     }
@@ -117,14 +130,14 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
     setBusy(true);
     setError(null);
     try {
-      await api.removeModel(modelRemoveTarget.provider.id, {
+      await apiRef.current.removeModel(modelRemoveTarget.provider.id, {
         key: modelRemoveTarget.key,
         type: modelRemoveTarget.type,
       });
       setModelRemoveTarget(null);
       await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error && err.message ? err.message : 'Unable to remove model');
     } finally {
       setBusy(false);
     }

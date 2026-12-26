@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ConfirmDialog } from './confirm-dialog.js';
 import { cx } from './cx.js';
@@ -113,6 +113,12 @@ allowedTools: [],
 
 export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServersPanelProps): ReactNode {
 const idPrefix = useId();
+const apiRef = useRef(api);
+apiRef.current = api;
+const onChangedRef = useRef(onChanged);
+onChangedRef.current = onChanged;
+const loadSeqRef = useRef(0);
+
 const [servers, setServers] = useState<McpServer[]>([]);
 const [loading, setLoading] = useState<boolean>(true);
 const [loadError, setLoadError] = useState<string | null>(null);
@@ -131,20 +137,28 @@ const [rowResults, setRowResults] = useState<Record<string, McpTestResult>>({});
 const [removing, setRemoving] = useState<McpServer | null>(null);
 
 const loadServers = useCallback(async (): Promise<void> => {
+const seq = ++loadSeqRef.current;
 setLoading(true);
 setLoadError(null);
 try {
-const rows = await api.list();
+const rows = await apiRef.current.list();
+if (seq !== loadSeqRef.current) return;
 setServers(Array.isArray(rows) ? rows : []);
 } catch (err) {
-setLoadError(err instanceof Error ? err.message : String(err));
+if (seq !== loadSeqRef.current) return;
+setLoadError(err instanceof Error && err.message ? err.message : 'Unable to load MCP servers');
 } finally {
+if (seq === loadSeqRef.current) {
 setLoading(false);
 }
-}, [api]);
+}
+}, []);
 
 useEffect(() => {
 void loadServers();
+return () => {
+loadSeqRef.current += 1;
+};
 }, [loadServers]);
 
 const clearNotices = (): void => {
@@ -153,7 +167,7 @@ setStatusMessage(null);
 };
 
 const notifyChanged = async (): Promise<void> => {
-await onChanged?.();
+await onChangedRef.current?.();
 await loadServers();
 };
 
@@ -217,10 +231,10 @@ clearNotices();
 setTesting(true);
 setTestResult(null);
 try {
-const result = await api.test(buildInput());
+const result = await apiRef.current.test(buildInput());
 setTestResult(result);
 } catch (err) {
-setError(err instanceof Error ? err.message : String(err));
+setError(err instanceof Error && err.message ? err.message : 'Unable to test MCP server');
 } finally {
 setTesting(false);
 }
@@ -230,10 +244,10 @@ const handleTestRow = async (server: McpServer): Promise<void> => {
 clearNotices();
 setTesting(true);
 try {
-const result = await api.test({ id: server.id });
+const result = await apiRef.current.test({ id: server.id });
 setRowResults((prev) => ({ ...prev, [server.id]: result }));
 } catch (err) {
-setError(err instanceof Error ? err.message : String(err));
+setError(err instanceof Error && err.message ? err.message : 'Unable to test MCP server');
 } finally {
 setTesting(false);
 }
@@ -255,16 +269,16 @@ const input = buildInput();
 if (editingId) {
 const patch: McpServerUpdate = { ...input };
 if (form.authHeaderValue === '') delete patch.authHeaderValue;
-await api.update(editingId, patch);
+await apiRef.current.update(editingId, patch);
 setStatusMessage(`Updated server ${input.name}.`);
 } else {
-await api.create(input);
+await apiRef.current.create(input);
 setStatusMessage(`Added server ${input.name}.`);
 }
 closeForm();
 await notifyChanged();
 } catch (err) {
-setError(err instanceof Error ? err.message : String(err));
+setError(err instanceof Error && err.message ? err.message : 'Unable to save MCP server');
 } finally {
 setBusy(false);
 }
@@ -276,12 +290,12 @@ const target = removing;
 clearNotices();
 setBusy(true);
 try {
-await api.remove(target.id);
+await apiRef.current.remove(target.id);
 setStatusMessage(`Removed server ${target.name}.`);
 setRemoving(null);
 await notifyChanged();
 } catch (err) {
-setError(err instanceof Error ? err.message : String(err));
+setError(err instanceof Error && err.message ? err.message : 'Unable to remove MCP server');
 setRemoving(null);
 } finally {
 setBusy(false);

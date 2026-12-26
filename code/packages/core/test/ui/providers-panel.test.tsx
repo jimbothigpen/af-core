@@ -125,3 +125,49 @@ it('retains model input after an add failure', async () => {
   expect(document.querySelector('dialog [role="alert"]')?.textContent).toBe('Model rejected');
   expect(document.querySelector<HTMLInputElement>('[name="model-key"]')!.value).toBe('bad');
 });
+it('does not reload on inline api object re-renders and works with a fetch-backed route handler', async () => {
+  const rows: any[] = [];
+  const listCalls = vi.fn();
+  const handler = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    if (req.method === 'GET' && url.pathname === '/api/providers') {
+      listCalls();
+      return Response.json({ items: rows });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/providers') {
+      const body = (await req.json()) as { type: string; name: string; config: Record<string, unknown> };
+      rows.push({
+        id: 'p-route',
+        type: body.type,
+        name: body.name,
+        config: { token: { set: Boolean(body.config.token) } },
+        chatModels: [],
+        embeddingModels: [],
+      });
+      return Response.json(rows[0], { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  };
+  const makeFetchApi = () => ({
+    list: async () => (await (await handler(new Request('http://localhost/api/providers'))).json()).items,
+    create: async (input: unknown) => {
+      await handler(new Request('http://localhost/api/providers', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+      }));
+    },
+    update: async () => {},
+    remove: async () => {},
+    addModel: async () => {},
+    removeModel: async () => {},
+  });
+  await mount(<ProvidersPanel api={makeFetchApi()} types={types} />);
+  await mount(<ProvidersPanel api={makeFetchApi()} types={types} />);
+  expect(listCalls).toHaveBeenCalledTimes(2);
+  await click('Add provider');
+  input('provider-name', 'Route Provider');
+  input('token', 'sec-1');
+  await click('Save provider');
+  expect(document.body.textContent).toContain('Route Provider');
+});

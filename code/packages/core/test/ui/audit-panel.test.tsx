@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { createAuditRoutes, type Actor } from '../../src/auth/index.js';
+import { writeAudit } from '../../src/db/index.js';
+import { temporaryDb } from '../../src/testing/index.js';
 import {
   AuditPanel,
   auditApi,
@@ -320,5 +323,59 @@ describe('auditApi', () => {
     await expect(api.list({})).rejects.toThrow('Forbidden');
     const [url] = fetchMock.mock.calls[0] as [string];
     expect(url).toBe('/custom/audit');
+  });
+
+  it('works end-to-end against createAuditRoutes on temporaryDb behind fetch', async () => {
+    const temp = await temporaryDb('sqlite');
+    try {
+      await writeAudit(temp.client, {
+        actor: 'alice',
+        authMethod: 'local',
+        resourceType: 'api_key',
+        resourceId: 'k1',
+        action: 'api_key.create',
+        summary: 'Created key',
+        tenantId: 'default',
+      });
+      await writeAudit(temp.client, {
+        actor: 'bob',
+        authMethod: 'oidc',
+        resourceType: 'settings',
+        resourceId: 's1',
+        action: 'settings.update',
+        summary: 'Updated settings',
+        tenantId: 'default',
+      });
+
+      const actor: Actor = { subject: 'admin', authMethod: 'local', tenantId: 'default', roles: ['admin'] };
+      const handler = createAuditRoutes({
+        client: temp.client,
+        authenticate: () => actor,
+      });
+
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        return handler(new Request(`http://localhost${url}`, init));
+      });
+
+      const container = mount(<AuditPanel api={auditApi()} />);
+      await flushAsync();
+
+      expect(container.textContent).toContain('alice');
+      expect(container.textContent).toContain('bob');
+
+      act(() => {
+        setInputValue(findInputByLabel(container, 'Actor'), 'alice');
+      });
+      await act(async () => {
+        findButton(container, 'Filter').click();
+      });
+      await flushAsync();
+
+      expect(container.textContent).toContain('alice');
+      expect(container.textContent).not.toContain('bob');
+    } finally {
+      await temp.cleanup();
+    }
   });
 });
