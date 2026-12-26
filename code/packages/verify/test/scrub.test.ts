@@ -241,4 +241,40 @@ describe('af-verify scrub', () => {
     expect(scanForSecrets([dir])).toEqual([]);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('scans Dockerfile, Containerfile, .npmrc and entrypoint scripts with any suffix', () => {
+    const dir = tempDir();
+    const secret = ['10', '9', '9', '9'].join('.');
+    const token = ['glpat', 'abcdefghijklmnopqrstuv'].join('-');
+    const files = [
+      ['Dockerfile', `ENV HOST=${secret}\n`],
+      ['Dockerfile.dev', `ENV HOST=${secret}\n`],
+      ['Containerfile', `ENV HOST=${secret}\n`],
+      ['Containerfile.prod', `ENV HOST=${secret}\n`],
+      ['.npmrc', `//registry.example.test/:_authToken=${token}\n`],
+      ['.npmrc.local', `//registry.example.test/:_authToken=${token}\n`],
+      ['entrypoint', `#!/bin/sh\nHOST=${secret}\n`],
+      ['entrypoint-dev', `#!/bin/sh\nHOST=${secret}\n`],
+      ['entrypoint.sh', `#!/bin/sh\nHOST=${secret}\n`],
+    ] as const;
+    for (const [name, content] of files) {
+      writeFileSync(join(dir, name), content);
+    }
+    const foundFiles = scanForSecrets([dir]).map((finding) => finding.file).sort();
+    expect(foundFiles).toEqual(files.map(([name]) => name).sort());
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('keeps node_modules and dist out even for Dockerfile, Containerfile, .npmrc and entrypoint', () => {
+    const dir = tempDir();
+    const secret = ['10', '9', '9', '9'].join('.');
+    mkdirSync(join(dir, 'node_modules'));
+    mkdirSync(join(dir, 'dist'));
+    writeFileSync(join(dir, 'node_modules', 'Dockerfile'), `ENV HOST=${secret}\n`);
+    writeFileSync(join(dir, 'node_modules', '.npmrc'), `token=${secret}\n`);
+    writeFileSync(join(dir, 'dist', 'Containerfile'), `ENV HOST=${secret}\n`);
+    writeFileSync(join(dir, 'dist', 'entrypoint'), `HOST=${secret}\n`);
+    expect(scanForSecrets([dir])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
