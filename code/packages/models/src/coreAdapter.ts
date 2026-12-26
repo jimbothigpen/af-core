@@ -318,10 +318,33 @@ export function toChatModel(
           index: number;
           emittedId: boolean;
           emittedName: boolean;
-          lastArgs: string;
+        }
+      >();
+      const bufferedCalls = new Map<
+        string,
+        {
+          index: number;
+          id?: string;
+          name?: string;
+          arguments: unknown;
         }
       >();
       let nextIndex = 0;
+
+      const flushBufferedCalls = (): ChatStreamChunk | undefined => {
+        if (bufferedCalls.size === 0) return undefined;
+        const deltas: NonNullable<ChatStreamChunk['toolCallDeltas']> = [];
+        for (const entry of bufferedCalls.values()) {
+          deltas.push({
+            index: entry.index,
+            ...(entry.id !== undefined ? { id: entry.id } : {}),
+            ...(entry.name !== undefined ? { name: entry.name } : {}),
+            argumentsDelta: serializeToolArguments(entry.arguments),
+          });
+        }
+        bufferedCalls.clear();
+        return deltas.length > 0 ? { toolCallDeltas: deltas } : undefined;
+      };
 
       try {
         for (;;) {
@@ -337,50 +360,77 @@ export function toChatModel(
           if (chunk.toolCallChunk && chunk.toolCallChunk.length > 0) {
             for (let pos = 0; pos < chunk.toolCallChunk.length; pos += 1) {
               const tc = chunk.toolCallChunk[pos]!;
-              const key = tc.id
-                ? `id:${tc.id}`
-                : tc.name
-                  ? `name:${tc.name}:${pos}`
-                  : `pos:${pos}`;
-              let state = seenCalls.get(key);
-              if (!state) {
-                state = {
-                  index: nextIndex++,
-                  emittedId: false,
-                  emittedName: false,
-                  lastArgs: '',
-                };
-                seenCalls.set(key, state);
-              }
+              const hasStreamingDelta =
+                tc.index !== undefined || tc.argumentsDelta !== undefined;
 
-              const id = !state.emittedId && tc.id ? tc.id : undefined;
-              if (id !== undefined) state.emittedId = true;
-              const name = !state.emittedName && tc.name ? tc.name : undefined;
-              if (name !== undefined) state.emittedName = true;
-
-              let argumentsDelta: string | undefined;
-              if (tc.arguments !== undefined) {
-                const nextArgs = serializeToolArguments(tc.arguments);
-                const delta = nextArgs.startsWith(state.lastArgs)
-                  ? nextArgs.slice(state.lastArgs.length)
-                  : nextArgs;
-                state.lastArgs = nextArgs;
-                if (delta.length > 0) {
-                  argumentsDelta = delta;
+              if (hasStreamingDelta) {
+                const key =
+                  tc.index !== undefined
+                    ? `idx:${tc.index}`
+                    : tc.id
+                      ? `id:${tc.id}`
+                      : tc.name
+                        ? `name:${tc.name}:${pos}`
+                        : `pos:${pos}`;
+                let state = seenCalls.get(key);
+                if (!state) {
+                  const assignedIndex =
+                    tc.index !== undefined ? tc.index : nextIndex++;
+                  nextIndex = Math.max(nextIndex, assignedIndex + 1);
+                  state = {
+                    index: assignedIndex,
+                    emittedId: false,
+                    emittedName: false,
+                  };
+                  seenCalls.set(key, state);
                 }
-              }
 
-              if (
-                id !== undefined ||
-                name !== undefined ||
-                argumentsDelta !== undefined
-              ) {
-                mappedDeltas.push({
-                  index: state.index,
-                  ...(id !== undefined ? { id } : {}),
-                  ...(name !== undefined ? { name } : {}),
-                  ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
-                });
+                const id = !state.emittedId && tc.id ? tc.id : undefined;
+                if (id !== undefined) state.emittedId = true;
+                const name =
+                  !state.emittedName && tc.name ? tc.name : undefined;
+                if (name !== undefined) state.emittedName = true;
+
+                const argumentsDelta =
+                  tc.argumentsDelta !== undefined &&
+                  tc.argumentsDelta.length > 0
+                    ? tc.argumentsDelta
+                    : undefined;
+
+                if (
+                  id !== undefined ||
+                  name !== undefined ||
+                  argumentsDelta !== undefined
+                ) {
+                  mappedDeltas.push({
+                    index: state.index,
+                    ...(id !== undefined ? { id } : {}),
+                    ...(name !== undefined ? { name } : {}),
+                    ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
+                  });
+                }
+              } else {
+                const key = tc.id
+                  ? `id:${tc.id}`
+                  : tc.name
+                    ? `name:${tc.name}:${pos}`
+                    : `pos:${pos}`;
+                let entry = bufferedCalls.get(key);
+                if (!entry) {
+                  entry = {
+                    index: nextIndex++,
+                    ...(tc.id ? { id: tc.id } : {}),
+                    ...(tc.name ? { name: tc.name } : {}),
+                    arguments: tc.arguments ?? {},
+                  };
+                  bufferedCalls.set(key, entry);
+                } else {
+                  if (tc.id && !entry.id) entry.id = tc.id;
+                  if (tc.name && !entry.name) entry.name = tc.name;
+                  if (tc.arguments !== undefined) {
+                    entry.arguments = tc.arguments;
+                  }
+                }
               }
             }
           }
@@ -392,6 +442,13 @@ export function toChatModel(
               ? chunk.additionalInfo.finishReason
               : undefined;
           const usage = extractUsage(chunk.additionalInfo);
+
+          if (finishReason !== undefined) {
+            const flushed = flushBufferedCalls();
+            if (flushed) {
+              yield flushed;
+            }
+          }
 
           const out: ChatStreamChunk = {
             ...(chunk.contentChunk ? { contentDelta: chunk.contentChunk } : {}),
@@ -408,6 +465,11 @@ export function toChatModel(
           ) {
             yield out;
           }
+        }
+
+        const flushed = flushBufferedCalls();
+        if (flushed) {
+          yield flushed;
         }
       } finally {
         void iterator.return?.(undefined).catch(() => {});

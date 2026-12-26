@@ -9,6 +9,8 @@ export type ToolCall = {
   id: string;
   name: string;
   arguments: Record<string, any>;
+  index?: number;
+  argumentsDelta?: string;
 };
 
 export type SystemMessage = {

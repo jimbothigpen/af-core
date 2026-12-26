@@ -57,6 +57,46 @@ const reasoningModels = [
   'glm-4.7-flash',
 ];
 
+type OllamaTokenUsage = {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+};
+
+function normalizeOllamaUsage(
+  promptEvalCount: unknown,
+  evalCount: unknown,
+): OllamaTokenUsage | undefined {
+  const promptTokens =
+    typeof promptEvalCount === 'number' && Number.isFinite(promptEvalCount)
+      ? promptEvalCount
+      : undefined;
+  const completionTokens =
+    typeof evalCount === 'number' && Number.isFinite(evalCount)
+      ? evalCount
+      : undefined;
+  const totalTokens =
+    promptTokens !== undefined && completionTokens !== undefined
+      ? promptTokens + completionTokens
+      : undefined;
+
+  if (promptTokens === undefined && completionTokens === undefined) {
+    return undefined;
+  }
+
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
+}
+
+function normalizeOllamaFinishReason(doneReason: unknown): string | undefined {
+  return typeof doneReason === 'string' && doneReason.length > 0
+    ? doneReason
+    : undefined;
+}
+
 class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
   ollamaClient: Ollama;
 
@@ -200,6 +240,9 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
       options: this.buildChatOptions(input.options),
     });
 
+    const usage = normalizeOllamaUsage(res.prompt_eval_count, res.eval_count);
+    const finishReason = normalizeOllamaFinishReason(res.done_reason);
+
     return {
       content: res.message.content,
       toolCalls:
@@ -210,6 +253,8 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
         })) || [],
       additionalInfo: {
         reasoning: res.message.thinking,
+        ...(finishReason !== undefined ? { finishReason } : {}),
+        ...(usage !== undefined ? { usage } : {}),
       },
     };
   }
@@ -241,27 +286,33 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
+    let nextToolCallIndex = 0;
+
     try {
       for await (const chunk of stream) {
         if (signal?.aborted) {
           throw signal.reason ?? new DOMException('Aborted', 'AbortError');
         }
+        const usage = normalizeOllamaUsage(
+          chunk.prompt_eval_count,
+          chunk.eval_count,
+        );
+        const finishReason = normalizeOllamaFinishReason(chunk.done_reason);
         yield {
           contentChunk: chunk.message.content,
           toolCallChunk:
-            chunk.message.tool_calls?.map((tc, i) => ({
-              id: crypto
-                .createHash('sha256')
-                .update(
-                  `${i}-${tc.function.name}`,
-                ) /* Ollama currently doesn't return a tool call ID so we're creating one based on the index and tool call name */
-                .digest('hex'),
+            chunk.message.tool_calls?.map((tc) => ({
+              id: crypto.randomUUID(),
               name: tc.function.name,
               arguments: tc.function.arguments,
+              index: nextToolCallIndex++,
+              argumentsDelta: JSON.stringify(tc.function.arguments ?? {}),
             })) || [],
           done: chunk.done,
           additionalInfo: {
             reasoning: chunk.message.thinking,
+            ...(finishReason !== undefined ? { finishReason } : {}),
+            ...(usage !== undefined ? { usage } : {}),
           },
         };
       }
