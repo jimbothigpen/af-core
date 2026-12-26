@@ -17,11 +17,11 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`), `assertHaTopology`, and tenant helpers.
 - `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), and `ConfigManager`.
 - `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` session cookies (`createSessionManager`, `createLogoutHandler`), login rate limiting (`throttleLocalLogin`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
-- `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets, and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`) and per-tool `formerNames` (old names stay callable but unlisted).
+- `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`) and per-tool `formerNames` (old names stay callable but unlisted).
 - `@agent-fabric/core/ops` — `/api/health` and `/api/ready`, redacting logger (`createLogger`), `UI_ENABLED` gate (`createUiGate`, `isUiEnabled`), baseline security headers (`buildSecurityHeaders`, `applySecurityHeaders`), bounded body readers (`readJsonWithLimit`), `/api/capabilities` (`createCapabilitiesHandler`), and OpenAPI 3.1 (`createOpenApiDocument`, `createOpenApiHandler`, `zodToOpenApi`).
 - `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities.
-- `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration.
-- `@agent-fabric/core/ui` — `'use client'` React Suite Chrome (`SuiteShell`, `useSuiteSession`, `ThemeProvider`, `LoginScreen`, `LocalUsersPanel`, `SettingsDialogue`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`, `AssistantChat`, `SplitWorkspace`, `GenerativeWidgetView`).
+- `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration, plus Web Standard SSE helpers (`formatSseEvent`, `encodeSseEvent`, `createSseResponse`, `toSseResponse`, `parseSse`, `readAgentSse`).
+- `@agent-fabric/core/ui` — `'use client'` React Suite Chrome (`SuiteShell`, `useSuiteSession`, `ThemeProvider`, `LoginScreen`, `LocalUsersPanel`, `AuthenticationSection`, `SettingsPage`, deprecated `SettingsDialogue`, `Dialog`, `SecretOnceDialog`, `ConfirmDialog`, `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, `RequestState`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`, `AssistantChat`, `SplitWorkspace`, `GenerativeWidgetView`).
 - `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`) and base theme styles.
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
 - `@agent-fabric/core/net` — SSRF-safe `safeFetch`, URL validation (`assertPublicUrl`), and response size caps.
@@ -66,9 +66,41 @@ and tool execution unless `detached: true` is set. `maxQueuedEvents` defaults to
 `1000`. `createAgentRunner` checks `maxTotalTokens` after each model reply,
 before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
 
+`@agent-fabric/core/agent` exports Web Standard SSE helpers (no Node built-ins):
+`formatSseEvent` and `createSseResponse(source, { heartbeatMs, signal, headers })`
+(with `encodeSseEvent` and `toSseResponse` routed through them), plus `parseSse`
+and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core/ui`).
+
 `@agent-fabric/core/agent` also exports `RUN_FILES`, `BriefLimitsSchema`,
 `BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and
 `runFilesJsonSchema()` for run-file validation and JSON Schema generation.
+
+## MCP Handlers and Output Budgets
+
+`createMcpHandler` and `createLazyMcpGatewayHandler` in `@agent-fabric/core/mcp`
+support:
+
+- `enabled` (`boolean | () => boolean`, defaulting to `MCP_ENABLED`, `true` when unset)
+- `scopeMatcher` (`McpScopeMatcher | McpScopeMatcherOptions`, defaulting to exact match plus `admin`/`*` wildcard; `createScopeMatcher({ aliases, adminScopes })` adds scope aliases)
+- `rateLimit` (`{ limiter?, limit, windowMs, key? }`, enforced after authentication)
+- `maxBodyBytes` (`413` on overflow) and `allowedOrigins` (`403` when `Origin` is present and unlisted)
+- `errorMapper` (defaults to `publicError` instead of leaking internal error details)
+- resilient `onAudit` (audit hook failures are logged without failing the tool response)
+- `maxOutputChars` (default `24_000`, minimum `MIN_OUTPUT_BUDGET_CHARS = 200`) applied to tool results, error messages, and descriptions
+
+`applyOutputBudget` and `paginate(items, { cursor, maxChars })` throw `RangeError`
+when `maxChars` is below `200`, and `applyOutputBudget` guarantees valid JSON
+when truncating structured results.
+
+## UI Components
+
+`@agent-fabric/core/ui` exports:
+
+- Primitives: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` (alongside `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`). `PageLayout` no longer applies a double outer margin.
+- Dialogs: keyboard-accessible native `<dialog>` `Dialog` and `SecretOnceDialog`; `ConfirmDialog` is built on `Dialog`.
+- Settings: `SettingsPage` (`?section=id` query routing, responsive section nav, and read-only locked sections). `SettingsDialogue` is deprecated and its placeholder `apiKeys`, `auditLog`, and `models` tabs have been removed.
+- Local users: `LocalUsersPanel` requires `localEnabled`, `isAdmin`, and `canChangeOwnPassword`, and distinguishes `no-access`, `error`, and `empty` states; `AuthenticationSection` wraps authentication settings.
+- Assistant chat: `AssistantChat` sends the last 20 messages (`historyLimit`, default `20`), aborts active requests on unmount, and appends `text_delta` parts using `readAgentSse`.
 
 ## Auth
 
