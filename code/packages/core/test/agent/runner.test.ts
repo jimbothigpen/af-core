@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import type { ChatRequest } from '../../src/ai/client.js';
+import type { AgentRunOptions } from '../../src/agent/runner.js';
 import { z } from 'zod';
 import { buildSystemPrompt, createAgentRunner, toToolDefinition } from '../../src/agent/runner.js';
 import type { AgentEvent, AgentTool } from '../../src/agent/types.js';
@@ -469,7 +473,89 @@ describe('createAgentRunner.run', () => {
   });
 });
 
+describe('bounded event channel', () => {
+  it('merges 5000 consecutive text deltas without losing text', async () => {
+    const source = readFileSync(new URL('../../src/agent/runner.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('function createChannel');
+    const end = source.indexOf('\nfunction createAgentStream', start);
+    const javascript = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
+    const createChannel = new Function(`${javascript}; return createChannel;`)() as
+      (limit: number, onReturn: () => void) => {
+        push(event: AgentEvent): Promise<void>;
+        close(): void;
+        stream: AsyncIterable<AgentEvent>;
+      };
+    const channel = createChannel(3, () => undefined);
+    for (let i = 0; i < 5000; i += 1) await channel.push({ type: 'text_delta', text: `${i},` });
+    channel.close();
+    const events: AgentEvent[] = [];
+    for await (const event of channel.stream) events.push(event);
+    expect(events.length).toBeLessThanOrEqual(3);
+    expect(events.map((event) => event.type === 'text_delta' ? event.text : '').join(''))
+      .toBe(Array.from({ length: 5000 }, (_, i) => `${i},`).join(''));
+  });
+});
+
 describe('createAgentRunner.stream', () => {
+  it.each([false, true])('return() handles detached=%s', async (detached) => {
+    let started!: (signal: AbortSignal) => void;
+    const ready = new Promise<AbortSignal>((resolve) => { started = resolve; });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => ({
+        model: 'pending',
+        stream: async function* () {},
+        complete: async (request: ChatRequest) => {
+          started(request.signal!);
+          await pending;
+          return completion({ content: 'finished' });
+        },
+      }),
+      onAudit: () => audited(),
+    });
+    const iterator = runner.stream('go', { detached } as AgentRunOptions)[Symbol.asyncIterator]();
+    const signal = await ready;
+    await iterator.return!();
+    try {
+      expect(signal.aborted).toBe(!detached);
+    } finally {
+      finish();
+      await done;
+    }
+  });
+
+  it('bounds slow-reader production and preserves 5000 text events', async () => {
+    let calls = 0;
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      maxSteps: 5000,
+      tools: [searchTool()],
+      resolveModel: () => ({
+        model: 'many',
+        stream: async function* () {},
+        complete: async () => {
+          const index = calls++;
+          return completion({ content: `${index},`, toolCalls: index < 4999
+            ? [{ id: `${index}`, name: 'search', arguments: '{"query":"q"}' }] : [] });
+        },
+      }),
+    });
+    const stream = runner.stream('go', { maxQueuedEvents: 4 } as AgentRunOptions);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const ahead = calls;
+    let text = '';
+    let count = 0;
+    for await (const event of stream) {
+      if (event.type === 'text_delta') text += event.text;
+      if (++count % 500 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(ahead).toBeLessThanOrEqual(1);
+    expect(text).toBe(Array.from({ length: 5000 }, (_, i) => `${i},`).join(''));
+  }, 30000);
   async function collect(stream: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
     const events: AgentEvent[] = [];
     for await (const event of stream) events.push(event);
