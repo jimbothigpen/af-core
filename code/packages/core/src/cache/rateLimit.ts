@@ -9,6 +9,7 @@ export interface AsyncRateLimitOptions {
   windowMs: number;
   /** Optional epoch milliseconds override (used in memory mode or error fallback). */
   now?: number;
+  onStoreError?: OnStoreError;
 }
 
 export interface AsyncRateLimitInfo {
@@ -224,7 +225,7 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.log(`redis rate limit check failed key=${redisKey}: ${message}`);
-      if (this.onStoreError === 'open') {
+      if ((options.onStoreError ?? this.onStoreError) === 'open') {
         return { allowed: true };
       }
       return {

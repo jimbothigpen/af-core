@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gte, lt, lte, or, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
@@ -23,7 +23,7 @@ import {
   type WriteAuditLogOptions,
 } from '../auth/audit.js';
 import type { DbBackend, DbClient } from './client.js';
-import { decodeCursor, encodeCursor } from './cursor.js';
+import { decodeCursor, encodeCursor, InvalidCursorError } from './cursor.js';
 import type { Migration } from './migrate.js';
 import * as pgSchema from './schema.pg.js';
 import * as sqliteSchema from './schema.sqlite.js';
@@ -78,7 +78,7 @@ export interface MutationAuditOptions extends DbAuditStoreOptions {
 
 export interface WriteAuditOptions extends MutationAuditOptions {
   /** Error reporter invoked when building or persisting an audit row fails. */
-  onAuditError?: (error: unknown, input: MutationAuditInput) => void;
+  onAuditError?: (error: unknown, input: MutationAuditInput) => void | Promise<void>;
 }
 
 export interface AuditListFilter {
@@ -266,7 +266,7 @@ export async function writeAudit(
     return await writeMutationAudit(target, input, options);
   } catch (error) {
     try {
-      options.onAuditError?.(error, input);
+      await options.onAuditError?.(error, input);
     } catch {
       // Never allow error reporting to throw out of writeAudit.
     }
@@ -306,6 +306,7 @@ export async function listAudit(
   options: ListAuditOptions = {},
 ): Promise<ListAuditResult> {
   const { db, table } = resolveInsertTarget(target, options.backend);
+  const backend = isDbClient(target) ? target.backend : detectBackend(target, options.backend);
   const maxLimit = options.maxLimit ?? MAX_AUDIT_LIST_LIMIT;
   const limit = resolveAuditLimit(params.limit, maxLimit);
   const tenantId = normalizeTenantId(params.tenantId ?? DEFAULT_TENANT_ID);
@@ -324,7 +325,10 @@ export async function listAudit(
 
   if (params.cursor) {
     const { createdAt, id } = decodeCursor(params.cursor);
-    const cursorDate = new Date(createdAt);
+    if (backend === 'postgres' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      throw new InvalidCursorError();
+    }
+    const cursorDate = backend === 'postgres' ? sql`${createdAt}::timestamptz` : new Date(createdAt);
     const cursorCondition = or(
       lt(table.createdAt, cursorDate),
       and(eq(table.createdAt, cursorDate), lt(table.id, id)),
@@ -333,7 +337,12 @@ export async function listAudit(
   }
 
   const rows = await db
-    .select()
+    .select({
+      ...getTableColumns(table),
+      cursorCreatedAt: backend === 'postgres'
+        ? sql<string>`${table.createdAt}::text`
+        : sql<string | null>`null`,
+    })
     .from(table)
     .where(and(...conditions))
     .orderBy(desc(table.createdAt), desc(table.id))
@@ -354,7 +363,7 @@ export async function listAudit(
     createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
   }));
 
-  const last = items[items.length - 1];
-  const nextCursor = hasMore && last ? encodeCursor({ createdAt: last.createdAt, id: last.id }) : null;
+  const last = slice[slice.length - 1];
+  const nextCursor = hasMore && last ? encodeCursor({ createdAt: last.cursorCreatedAt ?? last.createdAt, id: last.id }) : null;
   return { items, nextCursor };
 }

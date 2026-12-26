@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import type { Redis } from 'ioredis';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LOCAL_LOGIN_GLOBAL_RPM,
   DEFAULT_LOCAL_LOGIN_RPM,
@@ -38,6 +39,27 @@ expect(result).toEqual(throttleLocalLogin(request(), { ...options, limiter: new 
     expect((await throttleLocalLoginAsync(request(), { ...second, username: 'alice' })).allowed).toBe(false);
     expect((await throttleLocalLoginAsync(request(), { ...second, username: 'bob' })).allowed).toBe(true);
   });
+
+  it.each([undefined, 'open', 'closed'] as const)(
+    'uses the caller login policy when the failing Redis factory policy is %s',
+    async (factoryPolicy) => {
+      const evalRedis = vi.fn().mockRejectedValue(new Error('Redis unavailable'));
+      const limiter = createRateLimiter({
+        client: { eval: evalRedis } as unknown as Redis,
+        onStoreError: factoryPolicy,
+        log: vi.fn(),
+      });
+      const options = { env: {}, limiter, username: 'alice', rpm: 1, windowMs: 1500, now: 1000 };
+
+      const denied = await throttleLocalLoginAsync(request(), options);
+      expect(denied.allowed).toBe(false);
+      expect(denied.retryAfter).toBeGreaterThanOrEqual(1);
+      expect(localLoginThrottleResponse(denied)?.status).toBe(429);
+      expect((await throttleLocalLoginAsync(request(), { ...options, onStoreError: 'open' })).allowed).toBe(true);
+      expect((await throttleLocalLoginAsync(request(), { ...options, onStoreError: 'closed' })).allowed).toBe(false);
+      expect(evalRedis).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('fails closed by default and allows an explicit open policy on store failure', async () => {
     const limiter = { check: async () => { throw new Error('store unavailable'); } };

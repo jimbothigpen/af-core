@@ -1,4 +1,6 @@
+import type { Redis } from 'ioredis';
 import { describe, expect, it, vi } from 'vitest';
+import { createRateLimiter } from '../../src/cache/rateLimit.js';
 import {
   DEFAULT_LIMITER_MAX_KEYS,
   RateLimiter,
@@ -25,6 +27,30 @@ describe('authenticateApiKey async limits', () => {
     expect((await authenticateApiKey(bearerRequest(key), { ...options })).ok).toBe(true);
     expect(await authenticateApiKey(bearerRequest(key), { ...options })).toMatchObject({ ok: false, status: 429 });
   });
+
+  it.each([undefined, 'open', 'closed'] as const)(
+    'uses the caller API key policy when the failing Redis factory policy is %s',
+    async (factoryPolicy) => {
+      const key = generateApiKey('rsch').key;
+      const store = createInMemoryApiKeyStore([recordFor(key, { rateLimitRpm: 1 })]);
+      const evalRedis = vi.fn().mockRejectedValue(new Error('Redis unavailable'));
+      const rateLimiter = createRateLimiter({
+        client: { eval: evalRedis } as unknown as Redis,
+        onStoreError: factoryPolicy,
+        log: vi.fn(),
+      });
+      const options = { service: 'rsch', store, rateLimiter };
+
+      expect((await authenticateApiKey(bearerRequest(key), options)).ok).toBe(true);
+      expect((await authenticateApiKey(bearerRequest(key), { ...options, onStoreError: 'open' })).ok).toBe(true);
+      expect(await authenticateApiKey(bearerRequest(key), { ...options, onStoreError: 'closed' })).toMatchObject({
+        ok: false,
+        status: 429,
+        code: 'rate_limited',
+      });
+      expect(evalRedis).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('fails open by default, supports closed, and skips the store without a limit', async () => {
     const key = generateApiKey('rsch').key;

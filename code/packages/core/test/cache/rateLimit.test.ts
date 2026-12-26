@@ -115,6 +115,22 @@ describe.skipIf(!testRedisUrl)('AsyncRateLimiter (redis integration)', () => {
 });
 
 describe('AsyncRateLimiter store error handling', () => {
+  it.each([undefined, 'open', 'closed'] as const)(
+    'overrides the %s factory policy per call without changing its default',
+    async (onStoreError) => {
+      const client = { eval: vi.fn().mockRejectedValue(new Error('Connection is closed')) } as unknown as Redis;
+      const limiter = createRateLimiter({ client, onStoreError, log: vi.fn() });
+      const options = { limit: 5, windowMs: 1500, now: 1000 };
+
+      expect(await limiter.check('k1', { ...options, onStoreError: 'open' })).toEqual({ allowed: true });
+      expect(await limiter.check('k1', { ...options, onStoreError: 'closed' })).toEqual({
+        allowed: false,
+        info: { limit: 5, remaining: 0, resetAt: 2500, retryAfter: 2 },
+      });
+      expect((await limiter.check('k1', options)).allowed).toBe(onStoreError === 'open');
+    },
+  );
+
   it('allows on store error when onStoreError is open', async () => {
     const log = vi.fn();
     const brokenRedis = {

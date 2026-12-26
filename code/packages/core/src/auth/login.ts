@@ -254,7 +254,12 @@ export async function throttleLocalLoginAsync(
   const check = async (bucket: string, limit: number): Promise<RateLimitDecision> => {
     if (!limit || limit <= 0 || windowMs <= 0) return { allowed: true };
     try {
-      return await (options.limiter ?? defaultAsyncLimiter).check(bucket, { limit, windowMs, now: options.now });
+      return await (options.limiter ?? defaultAsyncLimiter).check(bucket, {
+        limit,
+        windowMs,
+        now: options.now,
+        onStoreError: options.onStoreError ?? 'closed',
+      });
     } catch {
       return { allowed: options.onStoreError === 'open' };
     }
