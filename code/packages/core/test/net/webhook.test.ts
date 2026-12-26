@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { isDeliverableUrl, sendWebhook } from '../../src/net/index.js';
 
 const servers: Server[] = [];
@@ -56,6 +56,23 @@ const destination = await serve((_req, res) => { called = true; res.end(); });
 const source = await serve((_req, res) => { res.writeHead(307, { location: destination.url }); res.end(); });
 await expect(sendWebhook({ ...source, allowedPorts: [...source.allowedPorts, ...destination.allowedPorts], body: '{}', secret: 'secret' })).rejects.toThrow('Redirect forbidden');
 expect(called).toBe(false);
+});
+
+it.each([
+  { timeoutMs: undefined, expectedTimeoutMs: 10_000 },
+  { timeoutMs: 20_000, expectedTimeoutMs: 20_000 },
+])('aborts a hung receiver with timeoutMs=$timeoutMs using $expectedTimeoutMs ms', async ({ timeoutMs, expectedTimeoutMs }) => {
+  const hanging = await serve(() => {});
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => nativeTimeout(30));
+  try {
+    const delivery = sendWebhook({ ...hanging, body: '{}', secret: 'secret', timeoutMs });
+    void delivery.catch(() => {});
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(expectedTimeoutMs);
+    await expect(delivery).rejects.toMatchObject({ name: 'TimeoutError' });
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 it('honors an explicit timeout and preserves non-success HTTP responses', async () => {

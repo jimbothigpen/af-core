@@ -331,8 +331,9 @@ defaulting to `'public'`, without consulting `OUTBOUND_ALLOWED_HOSTS`), returnin
 delivers signed `POST` JSON webhooks via `createGuardedFetch`, setting
 `X-AF-Timestamp` (Unix seconds) and `X-AF-Signature` (`sha256=<hex>` HMAC-SHA256
 over `${timestamp}.${body}`), with configurable `headerNames` (`signature`,
-`timestamp`), `redirect: 'error'` redirect refusal, opt-in `timeoutMs`
-(`AbortSignal.timeout`), and `WebhookSettings` (`egress`, `allowedPorts`).
+`timestamp`), `redirect: 'error'` redirect refusal, and `timeoutMs` defaulting to
+`10_000` ms (10s) via `AbortSignal.timeout`. An explicit `timeoutMs` overrides
+this default. `WebhookSettings` configures `egress` and `allowedPorts`.
 
 ## OTel
 
