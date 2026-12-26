@@ -123,9 +123,9 @@ Bridge entry points (`core-402`):
 |---|---|---|---|---|---|
 | `af-mmry` | `src/lib/utils/splitText.ts` | `getTokenCount`, `splitText` | `no test` (unimported) | **drop** | Yes |
 | `af-wiki` | `src/lib/utils/splitText.ts` | Re-export shim (`splitText`, `getTokenCount`) | `no test` (unimported) | **drop** | Yes |
-| `af-wiki` | `src/lib/wiki/markdown.ts` | `chunkWikiMarkdown(title, bodyMarkdown, maxChars = 1400)` | `no test` for `chunkWikiMarkdown` | **keep** (wiki heading-prefixed char chunker) | No |
+| `af-wiki` | `src/lib/wiki/markdown.ts` | `chunkWikiMarkdown(title, bodyMarkdown, maxChars = 1400)` | `no test` for `chunkWikiMarkdown` | **keep in service** (one user; stays in `af-wiki`, do not move to `@agent-fabric/core`) | No |
 | `af-rsch` | `src/lib/utils/splitText.ts` | `getTokenCount`, `splitText` | `tests/phase0.test.ts` — `splitText handles oversized segments without infinite looping` | **drop** (use `@agent-fabric/core/ai`) | Yes |
-| `af-rsch` | `src/lib/rag/chunker.ts` | `chunkMarkdown(markdown, opts)` | `tests/phase4.test.ts` | **keep** (heading-path + fenced-code markdown chunker) | No |
+| `af-rsch` | `src/lib/rag/chunker.ts` | `chunkMarkdown(markdown, opts)` | `tests/phase4.test.ts` | **keep in service** (one user; stays in `af-rsch`, do not move to `@agent-fabric/core`) | No |
 
 ---
 
