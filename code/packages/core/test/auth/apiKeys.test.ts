@@ -3,6 +3,7 @@ import {
   DEFAULT_LIMITER_MAX_KEYS,
   RateLimiter,
   apiKeyAuthHeaders,
+  apiKeyAuthToMcp,
   authenticateApiKey,
   createAfKeysClient,
   createInMemoryApiKeyStore,
@@ -304,6 +305,20 @@ describe('authenticateApiKey — service-local keys', () => {
     };
     await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
     expect(touched).toBe(true);
+  });
+});
+
+describe('apiKeyAuthToMcp', () => {
+  it.each([
+    { subject: undefined, expectedSubject: 'k1' },
+    { subject: 'svc-1', expectedSubject: 'svc-1' },
+  ])('maps subject $subject to $expectedSubject', async ({ subject, expectedSubject }) => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { subject })]);
+    const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+
+    expect(result.ok).toBe(true);
+    expect(apiKeyAuthToMcp(result)).toMatchObject({ subject: expectedSubject });
   });
 });
 

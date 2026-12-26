@@ -114,20 +114,31 @@ export function subscribeChannel(
   client: Redis | null,
   channel: string,
   onMessage: (payload: unknown) => void,
-  options: { log?: (message: string) => void } = {},
+  options: { log?: (message: string) => void; onHandlerError?: (error: unknown) => void } = {},
 ): () => void {
   if (!client) return () => undefined;
 
   const log = options.log ?? console.warn;
+  const onHandlerError =
+    options.onHandlerError ??
+    ((error: unknown) => {
+      log(`redis message handler failed channel=${channel}: ${errorMessage(error)}`);
+    });
   const subscriptions = channelSubscriptions.get(client) ?? new Map<string, Set<(channel: string, message: string) => void>>();
   channelSubscriptions.set(client, subscriptions);
   const handlers = subscriptions.get(channel) ?? new Set<(channel: string, message: string) => void>();
   const listener = (receivedChannel: string, message: string) => {
     if (receivedChannel !== channel) return;
+    let payload: unknown;
     try {
-      onMessage(JSON.parse(message));
+      payload = JSON.parse(message);
     } catch {
-      onMessage(message);
+      payload = message;
+    }
+    try {
+      void Promise.resolve(onMessage(payload)).catch(onHandlerError);
+    } catch (error) {
+      onHandlerError(error);
     }
   };
 

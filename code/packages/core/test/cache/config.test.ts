@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -48,5 +52,63 @@ describe('cache Redis configuration', () => {
     expect(options.sentinels).toEqual([{ host: 'a', port: 1 }, { host: 'b', port: 26379 }]);
     expect(options.name).toBe('primary');
     expect(options.sentinelRetryStrategy?.(100)).toBe(5000);
+  });
+
+  it('passes host and port for standalone without url and rejects url with host', () => {
+    const options = buildRedisOptions({ backend: 'standalone', host: 'redis.example.test', port: 6380 });
+    expect(options.host).toBe('redis.example.test');
+    expect(options.port).toBe(6380);
+
+    expect(() =>
+      buildRedisOptions({ backend: 'standalone', url: 'redis://redis.example.test', host: 'redis.example.test' }),
+    ).toThrow(/url.*host|host.*url/i);
+  });
+
+  it('rejects empty sentinel lists, empty hosts, and out-of-range ports', () => {
+    expect(() => parseSentinelHosts('')).toThrow();
+    expect(() => parseSentinelHosts(' ,  ')).toThrow();
+    expect(() => parseSentinelHosts(':26379')).toThrow(/:26379/);
+    expect(() => parseSentinelHosts('a:0')).toThrow(/a:0/);
+    expect(() => parseSentinelHosts('a:65536')).toThrow(/a:65536/);
+  });
+
+  it('loads caFile from REDIS_CA_FILE into tls.ca', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-redis-ca-'));
+    try {
+      const caPath = join(dir, 'ca.pem');
+      const caPem = '-----BEGIN CERTIFICATE-----\ntest-ca\n-----END CERTIFICATE-----\n';
+      writeFileSync(caPath, caPem, 'utf8');
+
+      const config = resolveRedisConfig({ REDIS_URL: 'rediss://redis.example.test', REDIS_CA_FILE: caPath });
+      expect(config.caFile).toBe(caPath);
+
+      const options = buildRedisOptions(config);
+      expect(options.tls).toEqual({ ca: caPem });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports REDIS_BACKEND override and rejects unknown or incomplete backends', () => {
+    expect(resolveRedisConfig({ REDIS_BACKEND: 'memory', REDIS_URL: 'redis://redis.example.test' }).backend).toBe(
+      'memory',
+    );
+    expect(
+      resolveRedisConfig({
+        REDIS_BACKEND: 'standalone',
+        REDIS_URL: 'redis://redis.example.test',
+        REDIS_SENTINELS: 'a:26379',
+      }).backend,
+    ).toBe('standalone');
+    expect(
+      resolveRedisConfig({
+        REDIS_BACKEND: 'sentinel',
+        REDIS_SENTINELS: 'a:26379',
+      }).backend,
+    ).toBe('sentinel');
+
+    expect(() => resolveRedisConfig({ REDIS_BACKEND: 'cluster' })).toThrow(/cluster/);
+    expect(() => resolveRedisConfig({ REDIS_BACKEND: 'standalone' })).toThrow(/standalone|REDIS_URL/);
+    expect(() => resolveRedisConfig({ REDIS_BACKEND: 'sentinel' })).toThrow(/sentinel|REDIS_SENTINELS/);
   });
 });

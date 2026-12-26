@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { RedisOptions } from 'ioredis';
 
 import { getEnvBool, getEnvInt, getEnvOrFile } from '../config/env.js';
@@ -13,6 +14,7 @@ export interface RedisConnectionConfig {
   username?: string;
   password?: string;
   tls?: boolean;
+  caFile?: string;
   sentinelHosts?: string;
   sentinelMaster?: string;
   sentinelUsername?: string;
@@ -22,30 +24,77 @@ export interface RedisConnectionConfig {
 }
 
 export function parseSentinelHosts(raw: string): { host: string; port: number }[] {
-  return raw.split(',').reduce<{ host: string; port: number }[]>((hosts, entry) => {
+  const hosts = raw.split(',').reduce<{ host: string; port: number }[]>((acc, entry) => {
     const value = entry.trim();
-    if (!value) return hosts;
+    if (!value) return acc;
 
     const colon = value.lastIndexOf(':');
-    const host = colon === -1 ? value : value.slice(0, colon);
+    const host = (colon === -1 ? value : value.slice(0, colon)).trim();
+    if (!host) {
+      throw new Error(`Invalid sentinel host entry "${value}": host cannot be empty`);
+    }
+
     const portValue = colon === -1 ? undefined : value.slice(colon + 1);
-    const port = portValue && /^\d+$/.test(portValue) ? Number(portValue) : 26379;
-    hosts.push({ host, port });
-    return hosts;
+    let port = 26379;
+    if (portValue && /^\d+$/.test(portValue)) {
+      port = Number(portValue);
+      if (port < 1 || port > 65535) {
+        throw new Error(`Invalid sentinel host entry "${value}": port must be between 1 and 65535`);
+      }
+    }
+
+    acc.push({ host, port });
+    return acc;
   }, []);
+
+  if (hosts.length === 0) {
+    throw new Error('Sentinel host list cannot be empty');
+  }
+
+  return hosts;
+}
+
+function resolveRedisBackend(
+  rawBackend: string | undefined,
+  url: string | undefined,
+  sentinelHosts: string | undefined,
+): RedisBackend {
+  if (!rawBackend) {
+    return sentinelHosts ? 'sentinel' : url ? 'standalone' : 'memory';
+  }
+  if (rawBackend !== 'memory' && rawBackend !== 'standalone' && rawBackend !== 'sentinel') {
+    throw new Error(`Unknown REDIS_BACKEND "${rawBackend}"; expected memory, standalone, or sentinel`);
+  }
+  if (rawBackend === 'standalone' && !url) {
+    throw new Error('REDIS_BACKEND=standalone requires REDIS_URL');
+  }
+  if (rawBackend === 'sentinel' && !sentinelHosts) {
+    throw new Error('REDIS_BACKEND=sentinel requires REDIS_SENTINELS');
+  }
+  return rawBackend;
 }
 
 export function resolveRedisConfig(env: NodeJS.ProcessEnv = process.env): RedisConnectionConfig {
   const url = getEnvOrFile('REDIS_URL', env);
   const sentinelHosts = getEnvOrFile('REDIS_SENTINELS', env);
+  const backend = resolveRedisBackend(
+    getEnvOrFile('REDIS_BACKEND', env)?.trim().toLowerCase(),
+    url,
+    sentinelHosts,
+  );
+
+  if (backend === 'sentinel') {
+    parseSentinelHosts(sentinelHosts ?? '');
+  }
 
   return {
-    backend: sentinelHosts ? 'sentinel' : url ? 'standalone' : 'memory',
+    backend,
     url,
     db: getEnvInt('REDIS_DB', 0, env),
     username: getEnvOrFile('REDIS_USERNAME', env),
     password: getEnvOrFile('REDIS_PASSWORD', env),
     tls: getEnvBool('REDIS_TLS', false, env),
+    caFile: getEnvOrFile('REDIS_CA_FILE', env)?.trim() || undefined,
     sentinelHosts,
     sentinelMaster: getEnvOrFile('REDIS_MASTER_NAME', env) || 'mymaster',
     sentinelUsername: getEnvOrFile('REDIS_SENTINEL_USERNAME', env),
@@ -68,11 +117,20 @@ export function buildRedisOptions(
   cfg: RedisConnectionConfig,
   overrides: Partial<RedisOptions> = {},
 ): RedisOptions {
+  if (cfg.url && cfg.host) {
+    throw new Error('Redis configuration cannot specify both url and host');
+  }
+
+  const tlsOptions =
+    cfg.tls || cfg.caFile
+      ? { ...(cfg.caFile ? { ca: readFileSync(cfg.caFile, 'utf8') } : {}) }
+      : undefined;
+
   const options: RedisOptions = {
     db: cfg.db ?? 0,
     username: cfg.username,
     password: cfg.password,
-    tls: cfg.tls ? {} : undefined,
+    tls: tlsOptions,
     keyPrefix: cfg.enableClientKeyPrefix === true ? cfg.keyPrefix : undefined,
     connectTimeout: 4000,
     commandTimeout: 3000,
@@ -84,12 +142,17 @@ export function buildRedisOptions(
     retryStrategy: (times) => Math.min(times * 250, 5000),
   };
 
+  if (cfg.backend === 'standalone' && !cfg.url) {
+    if (cfg.host !== undefined) options.host = cfg.host;
+    if (cfg.port !== undefined) options.port = cfg.port;
+  }
+
   if (cfg.backend === 'sentinel') {
     options.sentinels = parseSentinelHosts(cfg.sentinelHosts ?? '');
     options.name = cfg.sentinelMaster ?? 'mymaster';
     options.sentinelUsername = cfg.sentinelUsername;
     options.sentinelPassword = cfg.sentinelPassword;
-    options.sentinelTLS = cfg.tls ? {} : undefined;
+    options.sentinelTLS = tlsOptions;
     options.sentinelRetryStrategy = (times) => Math.min(times * 250, 5000);
   }
 

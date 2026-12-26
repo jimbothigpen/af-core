@@ -1266,7 +1266,7 @@ export function apiKeyAuthToMcp(
   result: ApiKeyAuthResult,
 ): { subject?: string; scopes: string[]; authMethod: string; tenantId: string } | ApiKeyMcpRejection {
   if (result.ok) {
-    return { subject: result.subject, scopes: [...result.scopes], authMethod: result.authMethod, tenantId: result.tenantId };
+    return { subject: result.subject ?? result.keyId, scopes: [...result.scopes], authMethod: result.authMethod, tenantId: result.tenantId };
   }
   const reject: ApiKeyMcpRejection['reject'] = { status: result.status, code: result.code, message: result.message };
   if (result.retryAfter !== undefined) reject.retryAfter = result.retryAfter;

@@ -59,6 +59,17 @@ describe('LocalStorageProvider', () => {
     await expect(provider.deleteObject('nested/missing.txt')).resolves.toBeUndefined();
   });
 
+  it('stores and reads back a 250-character file name', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+    const key = 'a'.repeat(250);
+    const payload = Buffer.from('long file name', 'utf8');
+
+    expect(await provider.putObject(key, payload)).toBe(key);
+    expect(await provider.getObject(key)).toEqual(payload);
+    expect(fs.readdirSync(dir)).toEqual([key]);
+  });
+
   it('rejects path traversal, absolute paths, empty keys, and NUL bytes', async () => {
     const dir = makeTempDir();
     const provider = new LocalStorageProvider(dir);

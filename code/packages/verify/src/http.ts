@@ -31,6 +31,14 @@ async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Pro
   return { status: response.status, headers: response.headers, body };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function rpcResult(body: unknown): Record<string, unknown> | undefined {
+  return isRecord(body) && !('error' in body) && isRecord(body.result) ? body.result : undefined;
+}
+
 interface Failure {
   check: string;
   message: string;
@@ -97,12 +105,33 @@ export function httpCheck(options: HttpCheckOptions): CheckFn {
         const auth = { authorization: `Bearer ${options.mcpToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
         const init = await fetchJson(`${base}/api/mcp`, { method: 'POST', headers: auth, body: initializeBody }, timeoutMs);
         expect('mcp.auth.initialize', init.status === 200, `expected 200, got ${init.status}`);
+        const initialized = rpcResult(init.body);
+        expect('mcp.auth.initialize.result', initialized !== undefined, 'expected JSON-RPC result without error');
         const list = await fetchJson(
           `${base}/api/mcp`,
           { method: 'POST', headers: auth, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) },
           timeoutMs,
         );
         expect('mcp.auth.tools', list.status === 200, `expected 200, got ${list.status}`);
+        const tools = rpcResult(list.body);
+        expect('mcp.auth.tools.result', tools !== undefined && Array.isArray(tools.tools), 'expected JSON-RPC result with tools array and no error');
+
+        const capabilities = initialized?.capabilities;
+        const extensions = isRecord(capabilities) ? capabilities.extensions : undefined;
+        if (isRecord(extensions) && 'io.modelcontextprotocol/skills' in extensions) {
+          const index = await fetchJson(
+            `${base}/api/mcp`,
+            { method: 'POST', headers: auth, body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'skill://index.json' } }) },
+            timeoutMs,
+          );
+          expect('mcp.auth.skills', index.status === 200, `expected 200, got ${index.status}`);
+          const contents = rpcResult(index.body)?.contents;
+          expect(
+            'mcp.auth.skills.result',
+            Array.isArray(contents) && contents.some((content: unknown) => isRecord(content) && content.uri === 'skill://index.json' && typeof content.text === 'string'),
+            'expected JSON-RPC result with readable skill://index.json contents and no error',
+          );
+        }
       }
     } catch (error) {
       failures.push({ check: 'http', message: error instanceof Error ? error.message : String(error) });
