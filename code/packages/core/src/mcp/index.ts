@@ -57,6 +57,8 @@ export {
 } from './budget.js';
 export type { OutputBudgetResult } from './budget.js';
 
+export { DEFAULT_MCP_LIST_TTL_MS } from './protocol.js';
+
 export { paginate } from './paginate.js';
 export type { PaginateOptions, PaginateResult } from './paginate.js';
 

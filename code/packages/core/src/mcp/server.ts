@@ -5,8 +5,8 @@
  * function suitable for a Next.js route handler (`export const POST = ...`).
  *
  * Behaviour (docs/ARCHITECTURE.md §2.5):
- * - Stateless Streamable HTTP transport (`sessionIdGenerator: undefined`) in
- *   JSON-response mode, with a fresh `McpServer` + transport per request.
+ * - Modern per-request MCP and stateless legacy Streamable HTTP serving,
+ *   with legacy single-message responses preserved as JSON.
  * - `POST` only; `GET`/`DELETE` (and anything else) answer `405` with
  *   `Allow: POST`.
  * - Failed authentication answers `401` with `WWW-Authenticate: Bearer`.
@@ -21,7 +21,7 @@
  *   without changing the enforced handler path.
  */
 
-import { McpServer, WebStandardStreamableHTTPServerTransport, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { McpServer, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { CallToolResult, ToolAnnotations, Tool } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
@@ -36,6 +36,7 @@ import {
   validateProtectedResourceMetadataOptions,
   type ProtectedResourceMetadataOptions,
 } from './prm.js';
+import { createAuthenticatedMcpProtocol, DEFAULT_MCP_LIST_TTL_MS } from './protocol.js';
 import type { SkillProvider } from './skills.js';
 
 /** Authentication context attached to every authorized MCP request. */
@@ -171,6 +172,8 @@ export interface LazyMcpGatewayOptions {
   rateLimit?: McpRateLimitOptions;
   /** Optional maximum request body size in bytes (`413` on overflow). */
   maxBodyBytes?: number;
+  listTtlMs?: number;
+  maxSubscriptions?: number;
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
   allowedOrigins?: readonly string[];
   /** Maps uncaught request/tool errors to safe responses; defaults to `publicError`. */
@@ -229,6 +232,8 @@ export interface McpHandlerOptions {
   rateLimit?: McpRateLimitOptions;
   /** Optional maximum request body size in bytes (`413` on overflow). */
   maxBodyBytes?: number;
+  listTtlMs?: number;
+  maxSubscriptions?: number;
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
   allowedOrigins?: readonly string[];
   /** Maps uncaught request/tool errors to safe responses; defaults to `publicError`. */
@@ -618,6 +623,219 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     }
   };
 
+  const serveProtocol = createAuthenticatedMcpProtocol(async (auth, effectiveRequest) => {
+    const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
+    const policy = requestPolicy(effectiveRequest);
+    const catalog = await options.catalog(auth);
+    const tools = new Map<string, EngineTool>();
+    for (const tool of catalog) {
+      if (!tool.name || RESERVED.has(tool.name) || tools.has(tool.name)) {
+        throw new Error(`Invalid or duplicate MCP tool name ${JSON.stringify(tool.name)}`);
+      }
+      tools.set(tool.name, {
+        ...tool,
+        inputSchema: presentInputSchema(tool.inputSchema),
+        invoke: (args, context) => options.dispatch(tool.name, args, context),
+      });
+    }
+
+    const aliases = indexFormerNames(tools);
+    const allowlist = resolveAllowlist(policy.lists, aliases);
+    // Looks a tool up by current or former name.
+    const resolve = (name: string): { tool: EngineTool; formerName?: string } | undefined => {
+      const current = aliases.get(name);
+      const tool = tools.get(current ?? name);
+      return tool && { tool, ...(current === undefined ? {} : { formerName: name }) };
+    };
+
+    // Allow-lists constrain every path. Scopes constrain discovery in lazy mode;
+    // invocation always re-checks them inside `execute` so denials are audited.
+    const listed = [...tools.values()].filter((tool) => isListed(tool, allowlist));
+    const discoverable = policy.lazy ? listed.filter((tool) => hasScopes(tool, auth, scopeMatcher)) : listed;
+
+    const auditDenied = (
+      tool: EngineTool,
+      formerName: string | undefined,
+      message: string,
+      startedAt: number,
+    ): Promise<void> =>
+      emitAudit({
+        tool: tool.name,
+        ...(formerName === undefined ? {} : { formerName }),
+        subject: auth.subject,
+        authMethod: auth.authMethod,
+        tenantId,
+        scopes: auth.scopes,
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        outputChars: 0,
+        truncated: false,
+        error: message,
+      });
+
+    const execute = async (
+      { tool, formerName }: { tool: EngineTool; formerName?: string },
+      args: unknown,
+      extra: McpToolContext,
+    ): Promise<CallToolResult> => {
+      const startedAt = Date.now();
+      if (!isListed(tool, allowlist)) {
+        const message = `Tool ${tool.name} is not allowed`;
+        await auditDenied(tool, formerName, message, startedAt);
+        return budgetedToolError(message, maxOutputChars);
+      }
+      // Validation runs before scope checks so eager denials match the SDK,
+      // which validates arguments before invoking the registered callback.
+      const parsed = tool.validate?.(args);
+      if (parsed && !parsed.success) {
+        const message = `MCP error ${ProtocolErrorCode.InvalidParams}: Input validation error: Invalid arguments for tool ${tool.name}: ${parsed.error}`;
+        await auditDenied(tool, formerName, message, startedAt);
+        return budgetedToolError(message, maxOutputChars);
+      }
+      const missing = (tool.scopes ?? []).filter((scope) => !scopeMatcher(auth.scopes, scope, auth));
+      if (missing.length > 0) {
+        const message = `Missing required scope(s): ${missing.join(', ')}`;
+        await auditDenied(tool, formerName, message, startedAt);
+        return budgetedToolError(message, maxOutputChars);
+      }
+      try {
+        const raw = await tool.invoke(
+          parsed?.success ? parsed.data : (args ?? {}) as Record<string, unknown>,
+          extra,
+        );
+        const budget = applyOutputBudget(raw, maxOutputChars);
+        await emitAudit({
+          tool: tool.name,
+          ...(formerName === undefined ? {} : { formerName }),
+          subject: auth.subject,
+          authMethod: auth.authMethod,
+          tenantId,
+          scopes: auth.scopes,
+          ok: true,
+          durationMs: Date.now() - startedAt,
+          outputChars: budget.text.length,
+          truncated: budget.truncated,
+        });
+        return { content: [{ type: 'text', text: budget.text }] };
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const mappedResponse = await mapError(error, effectiveRequest);
+        const safeMessage = await extractErrorMessage(mappedResponse);
+        await auditDenied(tool, formerName, rawMessage, startedAt);
+        return budgetedToolError(safeMessage, maxOutputChars);
+      }
+    };
+
+    const server = new McpServer({ name: options.name, version: options.version }, {
+      cacheHints: { 'tools/list': { ttlMs: options.listTtlMs ?? DEFAULT_MCP_LIST_TTL_MS, cacheScope: 'private' } },
+    });
+    options.skills?.register(server, { scopes: auth.scopes });
+    const lowLevel = server.server;
+    lowLevel.registerCapabilities({ tools: { listChanged: true } });
+
+    lowLevel.setRequestHandler('tools/list', (): { tools: Tool[] } => {
+      if (!policy.lazy) return { tools: listEagerTools(listed, maxOutputChars) };
+      const describeSummary = `Describe authorized tools. ${indexDescription(discoverable)}`;
+      return {
+        tools: [
+          {
+            name: META_DESCRIBE,
+            description:
+              describeSummary.length > maxOutputChars
+                ? applyOutputBudget(describeSummary, maxOutputChars).text
+                : describeSummary,
+            inputSchema: {
+              type: 'object',
+              properties: {
+                names: { type: 'array', items: { type: 'string' } },
+                name: { type: 'string' },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: META_CALL,
+            description: 'Call one authorized tool by name.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                arguments: { type: 'object', additionalProperties: true },
+              },
+              required: ['name'],
+              additionalProperties: false,
+            },
+          },
+        ],
+      };
+    });
+
+    lowLevel.setRequestHandler('tools/call', async (rpc, extra) => {
+      const context: McpToolContext = {
+        auth: { ...auth, tenantId },
+        tenantId,
+        requestId: extra.mcpReq.id,
+        signal: AbortSignal.any([extra.mcpReq.signal, effectiveRequest.signal]),
+      };
+      const name = rpc.params.name;
+      const args = rpc.params.arguments ?? {};
+
+      if (!policy.lazy) {
+        const found = resolve(name);
+        if (!found) {
+          return budgetedToolError(
+            `MCP error ${ProtocolErrorCode.InvalidParams}: Tool ${name} not found`,
+            maxOutputChars,
+          );
+        }
+        return execute(found, args, context);
+      }
+
+      if (name === META_DESCRIBE) {
+        if (typeof args !== 'object' || args === null || Array.isArray(args)
+          || Object.keys(args).some((key) => key !== 'name' && key !== 'names')) {
+          return budgetedToolError('Invalid arguments for mcp_describe_tool', maxOutputChars);
+        }
+        const names: string[] = [];
+        if (typeof args.name === 'string') names.push(args.name);
+        if (args.names !== undefined) {
+          if (!Array.isArray(args.names) || !args.names.every((item) => typeof item === 'string')) {
+            return budgetedToolError('Invalid arguments for mcp_describe_tool', maxOutputChars);
+          }
+          names.push(...(args.names as string[]));
+        }
+        if (names.length === 0) return budgetedToolError('Provide name or names', maxOutputChars);
+        const requested = new Set(names);
+        const described = new Map<string, LazyMcpCatalogTool>();
+        for (const requestedName of requested) {
+          const currentName = aliases.get(requestedName) ?? requestedName;
+          const tool = discoverable.find((candidate) => candidate.name === currentName);
+          if (!tool) return budgetedToolError('Tool not found or forbidden', maxOutputChars);
+          described.set(currentName, tool);
+        }
+        const budget = applyOutputBudget(describeTools([...described.values()]), maxOutputChars);
+        return { content: [{ type: 'text', text: budget.text }] };
+      }
+
+      if (name === META_CALL) {
+        if (typeof args !== 'object' || args === null || Array.isArray(args)
+          || Object.keys(args).some((key) => key !== 'name' && key !== 'arguments')
+          || typeof args.name !== 'string'
+          || (args.arguments !== undefined
+            && (typeof args.arguments !== 'object' || args.arguments === null || Array.isArray(args.arguments)))) {
+          return budgetedToolError('Invalid arguments for mcp_call_tool', maxOutputChars);
+        }
+        const found = resolve(args.name);
+        if (!found) return budgetedToolError('Tool not found or forbidden', maxOutputChars);
+        return execute(found, args.arguments ?? {}, context);
+      }
+
+      return budgetedToolError(`Tool ${name} not found`, maxOutputChars);
+    });
+
+    return server;
+  }, { maxSubscriptions: options.maxSubscriptions });
+
   return async function mcpHandler(request: Request): Promise<Response> {
     if (!isMcpEnabled(options.enabled)) {
       return apiError(404, 'mcp_disabled', 'MCP endpoint is disabled');
@@ -664,233 +882,11 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
           method: request.method,
           headers: request.headers,
           body: new Uint8Array(bytes),
+          signal: request.signal,
         });
       }
 
-      const policy = requestPolicy(effectiveRequest);
-      const catalog = await options.catalog(auth);
-      const tools = new Map<string, EngineTool>();
-      for (const tool of catalog) {
-        if (!tool.name || RESERVED.has(tool.name) || tools.has(tool.name)) {
-          throw new Error(`Invalid or duplicate MCP tool name ${JSON.stringify(tool.name)}`);
-        }
-        tools.set(tool.name, {
-          ...tool,
-          inputSchema: presentInputSchema(tool.inputSchema),
-          invoke: (args, context) => options.dispatch(tool.name, args, context),
-        });
-      }
-
-      const aliases = indexFormerNames(tools);
-      const allowlist = resolveAllowlist(policy.lists, aliases);
-      // Looks a tool up by current or former name.
-      const resolve = (name: string): { tool: EngineTool; formerName?: string } | undefined => {
-        const current = aliases.get(name);
-        const tool = tools.get(current ?? name);
-        return tool && { tool, ...(current === undefined ? {} : { formerName: name }) };
-      };
-
-      // Allow-lists constrain every path. Scopes constrain discovery in lazy mode;
-      // invocation always re-checks them inside `execute` so denials are audited.
-      const listed = [...tools.values()].filter((tool) => isListed(tool, allowlist));
-      const discoverable = policy.lazy ? listed.filter((tool) => hasScopes(tool, auth, scopeMatcher)) : listed;
-
-      const auditDenied = (
-        tool: EngineTool,
-        formerName: string | undefined,
-        message: string,
-        startedAt: number,
-      ): Promise<void> =>
-        emitAudit({
-          tool: tool.name,
-          ...(formerName === undefined ? {} : { formerName }),
-          subject: auth.subject,
-          authMethod: auth.authMethod,
-          tenantId,
-          scopes: auth.scopes,
-          ok: false,
-          durationMs: Date.now() - startedAt,
-          outputChars: 0,
-          truncated: false,
-          error: message,
-        });
-
-      const execute = async (
-        { tool, formerName }: { tool: EngineTool; formerName?: string },
-        args: unknown,
-        extra: McpToolContext,
-      ): Promise<CallToolResult> => {
-        const startedAt = Date.now();
-        if (!isListed(tool, allowlist)) {
-          const message = `Tool ${tool.name} is not allowed`;
-          await auditDenied(tool, formerName, message, startedAt);
-          return budgetedToolError(message, maxOutputChars);
-        }
-        // Validation runs before scope checks so eager denials match the SDK,
-        // which validates arguments before invoking the registered callback.
-        const parsed = tool.validate?.(args);
-        if (parsed && !parsed.success) {
-          const message = `MCP error ${ProtocolErrorCode.InvalidParams}: Input validation error: Invalid arguments for tool ${tool.name}: ${parsed.error}`;
-          await auditDenied(tool, formerName, message, startedAt);
-          return budgetedToolError(message, maxOutputChars);
-        }
-        const missing = (tool.scopes ?? []).filter((scope) => !scopeMatcher(auth.scopes, scope, auth));
-        if (missing.length > 0) {
-          const message = `Missing required scope(s): ${missing.join(', ')}`;
-          await auditDenied(tool, formerName, message, startedAt);
-          return budgetedToolError(message, maxOutputChars);
-        }
-        try {
-          const raw = await tool.invoke(
-            parsed?.success ? parsed.data : (args ?? {}) as Record<string, unknown>,
-            extra,
-          );
-          const budget = applyOutputBudget(raw, maxOutputChars);
-          await emitAudit({
-            tool: tool.name,
-            ...(formerName === undefined ? {} : { formerName }),
-            subject: auth.subject,
-            authMethod: auth.authMethod,
-            tenantId,
-            scopes: auth.scopes,
-            ok: true,
-            durationMs: Date.now() - startedAt,
-            outputChars: budget.text.length,
-            truncated: budget.truncated,
-          });
-          return { content: [{ type: 'text', text: budget.text }] };
-        } catch (error) {
-          const rawMessage = error instanceof Error ? error.message : String(error);
-          const mappedResponse = await mapError(error, effectiveRequest);
-          const safeMessage = await extractErrorMessage(mappedResponse);
-          await auditDenied(tool, formerName, rawMessage, startedAt);
-          return budgetedToolError(safeMessage, maxOutputChars);
-        }
-      };
-
-      const server = new McpServer({ name: options.name, version: options.version });
-      options.skills?.register(server, { scopes: auth.scopes });
-      const lowLevel = server.server;
-      lowLevel.registerCapabilities({ tools: { listChanged: true } });
-
-      lowLevel.setRequestHandler('tools/list', (): { tools: Tool[] } => {
-        if (!policy.lazy) return { tools: listEagerTools(listed, maxOutputChars) };
-        const describeSummary = `Describe authorized tools. ${indexDescription(discoverable)}`;
-        return {
-          tools: [
-            {
-              name: META_DESCRIBE,
-              description:
-                describeSummary.length > maxOutputChars
-                  ? applyOutputBudget(describeSummary, maxOutputChars).text
-                  : describeSummary,
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  names: { type: 'array', items: { type: 'string' } },
-                  name: { type: 'string' },
-                },
-                additionalProperties: false,
-              },
-            },
-            {
-              name: META_CALL,
-              description: 'Call one authorized tool by name.',
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  name: { type: 'string' },
-                  arguments: { type: 'object', additionalProperties: true },
-                },
-                required: ['name'],
-                additionalProperties: false,
-              },
-            },
-          ],
-        };
-      });
-
-      lowLevel.setRequestHandler('tools/call', async (rpc, extra) => {
-        const context: McpToolContext = {
-          auth: { ...auth, tenantId },
-          tenantId,
-          requestId: extra.mcpReq.id,
-          signal: extra.mcpReq.signal,
-        };
-        const name = rpc.params.name;
-        const args = rpc.params.arguments ?? {};
-
-        if (!policy.lazy) {
-          const found = resolve(name);
-          if (!found) {
-            return budgetedToolError(
-              `MCP error ${ProtocolErrorCode.InvalidParams}: Tool ${name} not found`,
-              maxOutputChars,
-            );
-          }
-          return execute(found, args, context);
-        }
-
-        if (name === META_DESCRIBE) {
-          if (typeof args !== 'object' || args === null || Array.isArray(args)
-            || Object.keys(args).some((key) => key !== 'name' && key !== 'names')) {
-            return budgetedToolError('Invalid arguments for mcp_describe_tool', maxOutputChars);
-          }
-          const names: string[] = [];
-          if (typeof args.name === 'string') names.push(args.name);
-          if (args.names !== undefined) {
-            if (!Array.isArray(args.names) || !args.names.every((item) => typeof item === 'string')) {
-              return budgetedToolError('Invalid arguments for mcp_describe_tool', maxOutputChars);
-            }
-            names.push(...(args.names as string[]));
-          }
-          if (names.length === 0) return budgetedToolError('Provide name or names', maxOutputChars);
-          const requested = new Set(names);
-          const described = new Map<string, LazyMcpCatalogTool>();
-          for (const requestedName of requested) {
-            const currentName = aliases.get(requestedName) ?? requestedName;
-            const tool = discoverable.find((candidate) => candidate.name === currentName);
-            if (!tool) return budgetedToolError('Tool not found or forbidden', maxOutputChars);
-            described.set(currentName, tool);
-          }
-          const budget = applyOutputBudget(describeTools([...described.values()]), maxOutputChars);
-          return { content: [{ type: 'text', text: budget.text }] };
-        }
-
-        if (name === META_CALL) {
-          if (typeof args !== 'object' || args === null || Array.isArray(args)
-            || Object.keys(args).some((key) => key !== 'name' && key !== 'arguments')
-            || typeof args.name !== 'string'
-            || (args.arguments !== undefined
-              && (typeof args.arguments !== 'object' || args.arguments === null || Array.isArray(args.arguments)))) {
-            return budgetedToolError('Invalid arguments for mcp_call_tool', maxOutputChars);
-          }
-          const found = resolve(args.name);
-          if (!found) return budgetedToolError('Tool not found or forbidden', maxOutputChars);
-          return execute(found, args.arguments ?? {}, context);
-        }
-
-        return budgetedToolError(`Tool ${name} not found`, maxOutputChars);
-      });
-
-      const transport = new WebStandardStreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        enableJsonResponse: true,
-      });
-      try {
-        await server.connect(transport);
-        return await transport.handleRequest(effectiveRequest, {
-          authInfo: {
-            token: '',
-            clientId: auth.subject ?? 'anonymous',
-            scopes: auth.scopes,
-            extra: { authMethod: auth.authMethod, tenantId },
-          },
-        });
-      } finally {
-        // Stateless: the transport cannot be reused, so release it per request.
-        await server.close().catch(() => undefined);
-      }
+      return await serveProtocol(effectiveRequest, { ...auth, tenantId });
     } catch (error) {
       return await mapError(error, request);
     }
@@ -962,6 +958,8 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     scopeMatcher: options.scopeMatcher,
     rateLimit: options.rateLimit,
     maxBodyBytes: options.maxBodyBytes,
+    listTtlMs: options.listTtlMs,
+    maxSubscriptions: options.maxSubscriptions,
     allowedOrigins: options.allowedOrigins,
     errorMapper: options.errorMapper,
     logger: options.logger,
