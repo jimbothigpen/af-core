@@ -46,6 +46,9 @@ export function LoginView({ service, localEnabled, oidcEnabled }: LoginViewProps
     <LoginScreen
       service={service}
       oidcEnabled={oidcEnabled}
+      onOidcLogin={oidcEnabled ? (returnTo) => {
+        window.location.assign(new URL(`/api/auth/oidc/login?return_to=${encodeURIComponent(returnTo)}`, window.location.origin).href);
+      } : undefined}
       localEnabled={localEnabled}
       onLocalLogin={localEnabled ? handleLocalLogin : undefined}
       error={error}

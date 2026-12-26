@@ -55,8 +55,8 @@ describe('template discovery triad routes', () => {
     expect(updated.runtimeFlags.ui).toBe(false);
     expect(updated.runtimeFlags.uiEnabled).toBe(false);
     expect(updated.runtimeFlags.localLogin).toBe(false);
-    expect(updated.runtimeFlags.oidc).toBe(false);
-    expect(updated.runtimeFlags.oidcEnabled).toBe(false);
+    expect(updated.runtimeFlags.oidc).toBe(true);
+    expect(updated.runtimeFlags.oidcEnabled).toBe(true);
   });
 
   it('GET /api/openapi.json returns an OpenAPI 3.1.0 document covering all template routes', async () => {

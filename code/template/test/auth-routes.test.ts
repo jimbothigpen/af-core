@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { generateTestKey, signJwt, futureClaims, pkceChallenge } from '../../packages/core/test/auth/jwt-helpers';
 import { DEFAULT_SCRYPT_PARAMS, hashPassword, resetLocalLoginThrottle, resetLocalUsersRateLimit } from '@agent-fabric/core/auth';
 
 let tempDir: string;
@@ -224,10 +225,17 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
 
     // CORE-025: DB-backed user logout revokes sessionVersion immediately so copied cookies fail
+    const adminReloginRes = await postLogin(new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'breakglass-admin', password: adminPassword }),
+    }));
+    expect(adminReloginRes.status).toBe(200);
+    const freshAdminCookie = extractCookiePair(adminReloginRes.headers.get('set-cookie'));
     const bobCreateRes = await createUser(
       new Request('http://localhost:3000/api/auth/local-users', {
         method: 'POST',
-        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        headers: { cookie: freshAdminCookie, 'content-type': 'application/json' },
         body: JSON.stringify({
           username: 'bob',
           password: 'bob-password-123',
@@ -427,6 +435,71 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(await (await session(new Request('http://localhost:3000/api/auth/session', {
       headers: { cookie },
     }))).json()).toEqual({ authenticated: false, user: null });
+  });
+
+  it('signs in through the fake OIDC provider, hydrates the session, and revokes it on logout', async () => {
+    const issuer = 'https://template-idp.example.test';
+    vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', issuer);
+    vi.stubEnv('OIDC_CLIENT_ID', 'template-client');
+    vi.stubEnv('OIDC_DEFAULT_ROLE', 'user');
+    const key = generateTestKey('RS256');
+    let nonce = '';
+    let challenge = '';
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/.well-known/openid-configuration')) return Response.json({
+        issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
+      });
+      if (url === `${issuer}/jwks`) return Response.json({ keys: [key.publicJwk] });
+      if (url === `${issuer}/token`) {
+        const body = new URLSearchParams(String(init?.body));
+        expect(pkceChallenge(body.get('code_verifier')!)).toBe(challenge);
+        expect(body.get('redirect_uri')).toBe('http://localhost:3000/api/auth/oidc/callback');
+        return Response.json({ access_token: 'provider-secret', token_type: 'Bearer', id_token: signJwt(futureClaims({
+          iss: issuer, aud: 'template-client', sub: 'oidc-template-user', nonce, name: 'OIDC User', email: 'oidc@example.test',
+        }), key) });
+      }
+      throw new Error(`Unexpected provider URL: ${url}`);
+    });
+    try {
+      const { GET: login } = await import('../src/app/api/auth/oidc/login/route');
+      const { GET: callback } = await import('../src/app/api/auth/oidc/callback/route');
+      const { POST: logout } = await import('../src/app/api/auth/oidc/logout/route');
+      const { GET: session } = await import('../src/app/api/auth/session/route');
+      const start = await login(new Request('http://localhost:3000/api/auth/oidc/login?returnTo=/settings'));
+      expect(start.status).toBe(302);
+      const authUrl = new URL(start.headers.get('location')!);
+      nonce = authUrl.searchParams.get('nonce')!;
+      challenge = authUrl.searchParams.get('code_challenge')!;
+      expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
+      const cookie = extractCookiePair(start.headers.get('set-cookie'));
+      const result = await callback(new Request(`http://localhost:3000/api/auth/oidc/callback?code=fake-code&state=${authUrl.searchParams.get('state')}`, { headers: { cookie } }));
+      expect(result.status).toBe(302);
+      expect(result.headers.get('location')).toBe('/settings');
+      const sessionCookie = extractCookiePair(result.headers.get('set-cookie'));
+      const hydrated = await (await session(new Request('http://localhost:3000/api/auth/session', { headers: { cookie: sessionCookie } }))).json();
+      expect(hydrated).toMatchObject({ authenticated: true, user: { id: 'oidc-template-user', displayName: 'OIDC User', role: 'user' } });
+      expect(JSON.stringify(hydrated)).not.toContain('provider-secret');
+      expect((await logout(new Request('http://localhost:3000/api/auth/oidc/logout', { method: 'POST', headers: { cookie: sessionCookie, origin: 'https://evil.example' } }))).status).toBe(403);
+      expect((await logout(new Request('http://localhost:3000/api/auth/oidc/logout', { method: 'POST', headers: { cookie: sessionCookie } }))).status).toBe(204);
+      expect(await (await session(new Request('http://localhost:3000/api/auth/session', { headers: { cookie: sessionCookie } }))).json()).toEqual({ authenticated: false, user: null });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('uses the tenant-scoped core API key database adapter without leaking stored hashes', async () => {
+    const { getApiKeyStore } = await import('../src/lib/auth');
+    const { authenticateApiKey } = await import('@agent-fabric/core/auth');
+    const store = await getApiKeyStore();
+    const issued = await store.create({ name: 'template-test', scopes: ['template:mcp:invoke'] });
+    expect(JSON.stringify(issued.record)).not.toContain('keyHash');
+    const request = new Request('http://localhost:3000/api/mcp', { headers: { authorization: `Bearer ${issued.key}` } });
+    expect((await authenticateApiKey(request, { service: 'af-template', store })).ok).toBe(true);
+    expect((await authenticateApiKey(request, { service: 'af-template', store: await getApiKeyStore('other-tenant') })).ok).toBe(false);
+    await store.revoke(issued.record.id);
+    expect((await authenticateApiKey(request, { service: 'af-template', store })).ok).toBe(false);
   });
 
   it('throttles repeated failed local login attempts with 429 and Retry-After', async () => {
