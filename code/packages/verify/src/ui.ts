@@ -13,7 +13,8 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
-import ts from 'typescript';
+import { createRequire } from 'node:module';
+import type * as ts from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
 
 export type UiFindingSeverity = 'error' | 'warning';
@@ -260,7 +261,13 @@ function findCustomChromeDefinitions(cleaned: string): Array<{ line: number; nam
   return results;
 }
 
+function getTs(): typeof ts {
+  const require = createRequire(import.meta.url);
+  return require('typescript') as typeof ts;
+}
+
 function layoutRendersSuiteShell(dir: string, layoutRel: string): boolean {
+  const ts = getTs();
   const root = resolve(dir);
   const configPath = ts.findConfigFile(root, ts.sys.fileExists);
   let options: ts.CompilerOptions = {};
