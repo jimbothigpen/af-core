@@ -363,14 +363,14 @@ Services previously implemented custom `api_keys` SQL queries, used custom prefi
 Use `authenticateApiKey`, `createDbApiKeyStore`, `createApiKeyRoutes`, `getEnvAfKeysClient`, `apiKeyAuthToMcp`, `sha256`, and `hmacSha256` from `@agent-fabric/core/auth`:
 
 ```ts
-import { createHmac } from 'node:crypto';
 import {
   apiKeyAuthToMcp,
   authenticateApiKey,
   createApiKeyRoutes,
   createDbApiKeyStore,
   getEnvAfKeysClient,
-  hashApiKey,
+  hmacSha256,
+  sha256,
   type Actor,
 } from '@agent-fabric/core/auth';
 import type { AsyncRateLimiter } from '@agent-fabric/core/cache';
@@ -391,15 +391,11 @@ export function setupApiKeys(
     acceptWildcardGrants: false,
   });
 
-  const hmacHasher = pepper
-    ? (key: string) => createHmac('sha256', pepper).update(key, 'utf8').digest('hex')
-    : undefined;
-
   async function authenticateKey(request: Request) {
     const result = await authenticateApiKey(request, {
       service: 'example',
       localKeyPrefixes: ['example_live_', 'ex_live_'],
-      hashers: hmacHasher ? [hashApiKey, hmacHasher] : [hashApiKey],
+      hashers: pepper ? [sha256, hmacSha256(pepper)] : [sha256],
       store: keyStore,
       afKeys,
       rateLimiter: limiter,
