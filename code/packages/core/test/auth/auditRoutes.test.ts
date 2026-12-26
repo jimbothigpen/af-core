@@ -39,6 +39,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         actor?: Actor | null;
         canRead?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
         mapResponse?: (payload: unknown) => unknown;
+        onError?: (error: unknown, context: { step: 'audit' }) => void;
       } = {}) {
         let currentActor: Actor | null = options.actor ?? null;
         const router = createAuditRoutes({
