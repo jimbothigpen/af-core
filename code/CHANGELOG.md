@@ -4,7 +4,7 @@
 
 ### `@agent-fabric/core`
 
-- **Non-breaking**: migrated `createMcpClient` (`@agent-fabric/core/mcp`) to `@modelcontextprotocol/client` (`^2.6.0`) with automatic `1.x`/`2026-07-28` protocol negotiation, `-32022` reconnect-and-retry, `safeFetch` outbound safeguards, and explicit `McpProtocolError` on `input_required` (`core-336`).
+- **Non-breaking**: migrated `createMcpClient` (`@agent-fabric/core/mcp`) to `@modelcontextprotocol/client` (`^2.6.0`) with automatic `1.x`/`2026-07-28` protocol negotiation, `-32022` reconnect-and-retry, `safeFetch` outbound safeguards, and explicit `McpProtocolError` on `input_required` (`core-336`, `core-352`).
 - **Non-breaking**: added optional `events` and `mcpProtocolVersions` fields to `createCapabilitiesHandler` and `buildCapabilitiesPayload` in `@agent-fabric/core/ops` (`core-341`).
 - **Non-breaking**: added `eventOptions` (`McpEventOptions`: `checkIntervalMs` default `2000`, `heartbeatMs` default `30000`, `pollSubscriptionTtlMs`, `maxSubscriptions`) for MCP Events and logged unexpected `check()` errors so clients get a neutral error without leaking error text (`core-342`, `core-353`).
 - **Non-breaking**: added SEP-3415 `events` option and `defineMcpEvent` to `createMcpHandler` and `createLazyMcpGatewayHandler` with per-event scope checks, `[tenantId, subject]` principal binding, and audit logging on refusal (`core-337`).

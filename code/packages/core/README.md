@@ -251,7 +251,9 @@ and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core
 with automatic protocol negotiation and `safeFetch` outbound safeguards. Each
 client lazily discovers its server's supported protocol and reuses the
 negotiated connection; an unsupported-version error triggers fresh negotiation
-and one retry. Legacy `1.x` and modern `2.x` (`2026-07-28`) servers are
+and one retry. A session `404` after a server restart or a protocol-rollback
+refusal (`400`, JSON-RPC `-32000`) also triggers fresh negotiation and one retry.
+Legacy `1.x` and modern `2.x` (`2026-07-28`) servers are
 supported.
 
 - `timeoutMs`, `maxResultBytes`, egress checks, authentication headers,
