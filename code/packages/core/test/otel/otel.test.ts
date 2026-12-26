@@ -150,6 +150,89 @@ describe('exportSpansFailOpen', () => {
     expect(timeoutWarnings).toHaveLength(1);
     expect(timeoutWarnings[0]).toContain('Aborted due to timeout');
   });
+
+  it('redacts URL passwords in string attributes before export', async () => {
+    const payloads: Array<{
+      attributes: Array<{ key: string; value: Record<string, unknown> }>;
+    }> = [];
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      const parsed = JSON.parse(init!.body as string);
+      payloads.push(parsed.resourceSpans[0].scopeSpans[0].spans[0]);
+      return new Response(null, { status: 200 });
+    });
+
+    await exportSpansFailOpen(
+      [
+        {
+          ...sampleSpan,
+          attributes: {
+            dbUrl: 'postgres://appuser:super-secret-pass@db.example.test:5432/app',
+            count: 2,
+          },
+        },
+      ],
+      {
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example.test' },
+        fetchImpl,
+      },
+    );
+
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]!.attributes).toEqual([
+      {
+        key: 'dbUrl',
+        value: { stringValue: 'postgres://appuser:[REDACTED]@db.example.test:5432/app' },
+      },
+      { key: 'count', value: { intValue: '2' } },
+    ]);
+  });
+
+  it('filters attributes to attributeAllowList and still redacts allowed values', async () => {
+    const payloads: Array<{
+      attributes: Array<{ key: string; value: Record<string, unknown> }>;
+    }> = [];
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      const parsed = JSON.parse(init!.body as string);
+      payloads.push(parsed.resourceSpans[0].scopeSpans[0].spans[0]);
+      return new Response(null, { status: 200 });
+    });
+
+    await exportSpansFailOpen(
+      [
+        {
+          ...sampleSpan,
+          attributes: {
+            safeKey: 'hello',
+            droppedSecret: 'should-not-leave',
+            url: 'https://user:pass123@example.test/path',
+          },
+        },
+      ],
+      {
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example.test' },
+        fetchImpl,
+        attributeAllowList: ['safeKey', 'url'],
+      },
+    );
+
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]!.attributes).toEqual([
+      { key: 'safeKey', value: { stringValue: 'hello' } },
+      {
+        key: 'url',
+        value: { stringValue: 'https://user:[REDACTED]@example.test/path' },
+      },
+    ]);
+
+    await exportSpansFailOpen([sampleSpan], {
+      env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example.test' },
+      fetchImpl,
+      attributeAllowList: [],
+    });
+
+    expect(payloads).toHaveLength(2);
+    expect(payloads[1]!.attributes).toEqual([]);
+  });
 });
 
 describe('withTelemetrySpan', () => {
@@ -211,5 +294,36 @@ describe('withTelemetrySpan', () => {
     await vi.waitFor(() => expect(payloads).toHaveLength(1));
     expect(payloads[0]!.parentSpanId).toBe(parentSpan);
     expect(payloads[0]!.status).toEqual({ code: 2, message: 'downstream exploded' });
+  });
+
+  it('redacts API keys in error status messages before export', async () => {
+    const payloads: Array<{ status: { code: number; message?: string } }> = [];
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      const parsed = JSON.parse(init!.body as string);
+      payloads.push(parsed.resourceSpans[0].scopeSpans[0].spans[0]);
+      return new Response(null, { status: 200 });
+    });
+
+    const apiKey = 'sk-proj1234567890abcdef';
+
+    await expect(
+      withTelemetrySpan(
+        'op.secretError',
+        { step: 3 },
+        async () => {
+          throw new Error(`upstream failed with key ${apiKey}`);
+        },
+        undefined,
+        {
+          env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example.test' },
+          fetchImpl,
+        },
+      ),
+    ).rejects.toThrow(`upstream failed with key ${apiKey}`);
+
+    await vi.waitFor(() => expect(payloads).toHaveLength(1));
+    expect(payloads[0]!.status.code).toBe(2);
+    expect(payloads[0]!.status.message).toBe('upstream failed with key [REDACTED]');
+    expect(payloads[0]!.status.message).not.toContain(apiKey);
   });
 });
