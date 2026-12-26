@@ -144,6 +144,8 @@ export type {
   GenerativeWidgetKind,
   GenerativeWidgetRenderer,
   GenerativeWidgetViewProps,
+  InvalidGenerativeWidget,
+  ParsedGenerativeWidget,
   TableWidget,
 } from './generative-widget-registry.js';
 
