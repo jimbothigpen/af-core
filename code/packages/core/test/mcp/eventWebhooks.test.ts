@@ -978,7 +978,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
     const tracker = makeSecretTracker();
     const deliveredEvents: unknown[] = [];
-    const seenAuths: Array<{ scopes: readonly string[]; authMethod: string }> = [];
+    const seenAuths: Array<{ scopes: readonly string[]; authMethod: string | undefined }> = [];
 
     const receiver = await startLocalReceiver(async (request) => {
       const verified = await verifyWebhookRequest(request, tracker.secrets);
