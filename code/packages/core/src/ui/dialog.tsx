@@ -34,8 +34,21 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   );
 }
 
+interface DeactivatedEntry {
+  count: number;
+  prevAriaHidden: string | null;
+  hadInert: boolean;
+}
+
+const openDialogStack: HTMLDialogElement[] = [];
+const deactivatedElements = new Map<HTMLElement, DeactivatedEntry>();
+
+function isTopmostDialog(dialog: HTMLDialogElement): boolean {
+  return openDialogStack[openDialogStack.length - 1] === dialog;
+}
+
 function deactivateBackground(dialog: HTMLElement): () => void {
-  const restore: Array<() => void> = [];
+  const touched: HTMLElement[] = [];
   let current: HTMLElement | null = dialog;
 
   while (current && current !== document.body && current.parentElement) {
@@ -43,22 +56,35 @@ function deactivateBackground(dialog: HTMLElement): () => void {
     if (!parent) break;
     for (const sibling of Array.from(parent.children)) {
       if (sibling === current || !(sibling instanceof HTMLElement)) continue;
-      const prevAriaHidden = sibling.getAttribute('aria-hidden');
-      const hadInert = sibling.hasAttribute('inert');
-      sibling.setAttribute('aria-hidden', 'true');
-      sibling.setAttribute('inert', '');
-      restore.push(() => {
-        if (prevAriaHidden === null) sibling.removeAttribute('aria-hidden');
-        else sibling.setAttribute('aria-hidden', prevAriaHidden);
-        if (!hadInert) sibling.removeAttribute('inert');
-      });
+      const existing = deactivatedElements.get(sibling);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        deactivatedElements.set(sibling, {
+          count: 1,
+          prevAriaHidden: sibling.getAttribute('aria-hidden'),
+          hadInert: sibling.hasAttribute('inert'),
+        });
+        sibling.setAttribute('aria-hidden', 'true');
+        sibling.setAttribute('inert', '');
+      }
+      touched.push(sibling);
     }
     current = parent;
   }
 
   return () => {
-    for (let i = restore.length - 1; i >= 0; i--) {
-      restore[i]!();
+    for (let i = touched.length - 1; i >= 0; i--) {
+      const el = touched[i]!;
+      const entry = deactivatedElements.get(el);
+      if (!entry) continue;
+      entry.count -= 1;
+      if (entry.count <= 0) {
+        deactivatedElements.delete(el);
+        if (entry.prevAriaHidden === null) el.removeAttribute('aria-hidden');
+        else el.setAttribute('aria-hidden', entry.prevAriaHidden);
+        if (!entry.hadInert) el.removeAttribute('inert');
+      }
     }
   };
 }
@@ -122,6 +148,7 @@ export function Dialog({
       dialog.setAttribute('open', '');
     }
 
+    openDialogStack.push(dialog);
     const restoreBackground = deactivateBackground(dialog);
 
     const initialTarget =
@@ -129,6 +156,8 @@ export function Dialog({
     initialTarget.focus();
 
     const handleKeyDown = (event: KeyboardEvent): void => {
+      if (!isTopmostDialog(dialog)) return;
+
       if (event.key === 'Escape') {
         if (closeOnEscape) {
           event.preventDefault();
@@ -164,6 +193,7 @@ export function Dialog({
     };
 
     const handleFocusIn = (event: FocusEvent): void => {
+      if (!isTopmostDialog(dialog)) return;
       if (event.target instanceof Node && !dialog.contains(event.target)) {
         const target = getFocusableElements(dialog)[0] ?? dialog;
         target.focus();
@@ -176,6 +206,8 @@ export function Dialog({
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true);
       document.removeEventListener('focusin', handleFocusIn, true);
+      const stackIndex = openDialogStack.lastIndexOf(dialog);
+      if (stackIndex !== -1) openDialogStack.splice(stackIndex, 1);
       restoreBackground();
       try {
         if (typeof dialog.close === 'function' && dialog.open) {
@@ -184,12 +216,26 @@ export function Dialog({
       } catch {
         // Ignore close errors during teardown.
       }
-      if (
-        previousFocus &&
-        previousFocus.isConnected &&
-        typeof previousFocus.focus === 'function'
-      ) {
-        previousFocus.focus();
+      if (openDialogStack.length === 0) {
+        if (
+          previousFocus &&
+          previousFocus.isConnected &&
+          typeof previousFocus.focus === 'function'
+        ) {
+          previousFocus.focus();
+        }
+      } else {
+        const topDialog = openDialogStack[openDialogStack.length - 1]!;
+        if (
+          previousFocus &&
+          previousFocus.isConnected &&
+          topDialog.contains(previousFocus) &&
+          typeof previousFocus.focus === 'function'
+        ) {
+          previousFocus.focus();
+        } else if (!(document.activeElement instanceof Node && topDialog.contains(document.activeElement))) {
+          (getFocusableElements(topDialog)[0] ?? topDialog).focus();
+        }
       }
     };
   }, [open, closeOnEscape]);
@@ -198,11 +244,13 @@ export function Dialog({
 
   const handleNativeCancel = (event: SyntheticEvent<HTMLDialogElement>): void => {
     event.preventDefault();
-    if (closeOnEscape) onCloseRef.current();
+    const dialog = dialogRef.current;
+    if (closeOnEscape && dialog && isTopmostDialog(dialog)) onCloseRef.current();
   };
 
   const handleBackdropClick = (event: MouseEvent<HTMLDialogElement>): void => {
-    if (closeOnBackdropClick && event.target === dialogRef.current) {
+    const dialog = dialogRef.current;
+    if (closeOnBackdropClick && dialog && event.target === dialog && isTopmostDialog(dialog)) {
       onCloseRef.current();
     }
   };
