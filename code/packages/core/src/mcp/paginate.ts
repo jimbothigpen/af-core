@@ -5,6 +5,7 @@
  * `{ items, nextCursor? }` fits within `maxChars`.
  */
 
+import { InvalidCursorError } from '../db/cursor.js';
 import { DEFAULT_MAX_OUTPUT_CHARS, assertOutputBudget, compactJson } from './budget.js';
 
 export interface PaginateOptions {
@@ -27,11 +28,11 @@ const NEXT_CURSOR_OVERHEAD_CHARS = 16; // ',"nextCursor":""'.length
 function parseCursor(cursor: string | undefined): number {
   if (cursor === undefined) return 0;
   if (!/^\d+$/.test(cursor)) {
-    throw new RangeError(`Invalid pagination cursor: ${cursor}`);
+    throw new InvalidCursorError();
   }
   const index = Number(cursor);
   if (!Number.isSafeInteger(index)) {
-    throw new RangeError(`Invalid pagination cursor: ${cursor}`);
+    throw new InvalidCursorError();
   }
   return index;
 }
@@ -44,8 +45,8 @@ function serializedItemLength(item: unknown): number {
 /**
  * Returns a single page of `items` whose JSON representation fits within `maxChars`.
  *
- * Throws `RangeError` if `maxChars` is below 200, if `cursor` is invalid, or if
- * a single item cannot fit within `maxChars`.
+ * Throws `InvalidCursorError` if `cursor` is invalid. Throws `RangeError` if
+ * `maxChars` is below 200 or a single item cannot fit within `maxChars`.
  */
 export function paginate<T>(items: readonly T[], options: PaginateOptions = {}): PaginateResult<T> {
   const maxChars = options.maxChars ?? DEFAULT_MAX_OUTPUT_CHARS;
