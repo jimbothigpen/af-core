@@ -4,6 +4,8 @@ import { z } from 'zod';
 import {
   type ConfigUiHint,
   buildCapabilitiesPayload,
+  coreErrorSchema,
+  coreRoutes,
   createCapabilitiesHandler,
   createOpenApiDocument,
   createOpenApiHandler,
@@ -510,5 +512,177 @@ describe('createOpenApiDocument & createOpenApiHandler', () => {
     expect(treeSchemaRef).toBeDefined();
     expect(commentSchemaRef).toBeDefined();
     expect(treeSchemaRef).not.toBe(commentSchemaRef);
+  });
+
+  it('includes coreRoutes once with the service cookie name and real HTTP methods', async () => {
+    expect(coreRoutes.length).toBeGreaterThanOrEqual(17);
+    expect(zodToOpenApi(coreErrorSchema)).toMatchObject({
+      type: 'object',
+      properties: {
+        error: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['error'],
+    });
+
+    const handler = createOpenApiHandler({
+      service: 'af-task',
+      version: '1.2.3',
+      includeCoreRoutes: true,
+      routes: [
+        {
+          method: 'GET',
+          path: '/api/tasks',
+          responses: { 200: z.object({ items: z.array(z.string()) }) },
+        },
+      ],
+    });
+
+    const res = handler();
+    expect(res.status).toBe(200);
+    const doc = (await res.json()) as {
+      openapi: string;
+      paths: Record<string, Record<string, { parameters?: unknown[]; responses?: Record<string, unknown> }>>;
+      components?: { securitySchemes?: Record<string, { type?: string; in?: string; name?: string }> };
+    };
+
+    expect(doc.openapi).toBe('3.1.0');
+    expect(doc.components?.securitySchemes?.cookieAuth).toMatchObject({
+      type: 'apiKey',
+      in: 'cookie',
+      name: 'af_task_session',
+    });
+
+    const expectedCoreOps: Array<[string, string]> = [
+      ['/api/health', 'get'],
+      ['/api/ready', 'get'],
+      ['/api/capabilities', 'get'],
+      ['/api/mcp', 'post'],
+      ['/.well-known/oauth-protected-resource', 'get'],
+      ['/api/auth/capabilities', 'get'],
+      ['/api/auth/login', 'post'],
+      ['/api/auth/session', 'get'],
+      ['/api/auth/logout', 'post'],
+      ['/api/auth/oidc/login', 'get'],
+      ['/api/auth/oidc/callback', 'get'],
+      ['/api/auth/oidc/logout', 'post'],
+      ['/api/auth/local-users', 'get'],
+      ['/api/auth/local-users', 'post'],
+      ['/api/auth/local-users/password', 'post'],
+      ['/api/auth/local-users/{id}', 'patch'],
+      ['/api/auth/local-users/{id}/reset-password', 'post'],
+    ];
+
+    for (const [path, method] of expectedCoreOps) {
+      expect(doc.paths[path]?.[method]).toBeDefined();
+    }
+    expect(doc.paths['/api/tasks']?.get).toBeDefined();
+    expect(doc.paths['/api/auth/login']?.post?.responses?.['401']).toBeDefined();
+    expect(doc.paths['/api/auth/local-users/{id}']?.patch?.parameters).toMatchObject([
+      { name: 'id', in: 'path', required: true },
+    ]);
+
+    const customCookieHandler = createOpenApiHandler({
+      service: 'af-task',
+      version: '1.2.3',
+      includeCoreRoutes: true,
+      coreRouteOptions: { cookieName: 'custom_sid' },
+    });
+    const customDoc = (await customCookieHandler().json()) as {
+      components?: { securitySchemes?: Record<string, { name?: string }> };
+    };
+    expect(customDoc.components?.securitySchemes?.cookieAuth?.name).toBe('custom_sid');
+  });
+
+  it('converts tuple items and boolean exclusiveMinimum/Maximum to OpenAPI 3.1 and refuses other old schema forms', () => {
+    const doc = createOpenApiDocument({
+      service: 'af-test',
+      version: '1.0.0',
+      routes: [
+        {
+          method: 'POST',
+          path: '/api/legacy-ok',
+          requestBody: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              pair: {
+                type: 'array',
+                items: [{ type: 'string' }, { type: 'number' }],
+                additionalItems: false,
+              },
+              coords: {
+                type: 'array',
+                items: [{ type: 'number' }, { type: 'number' }],
+              },
+              positive: {
+                type: 'number',
+                minimum: 0,
+                exclusiveMinimum: true,
+              },
+              inclusive: {
+                type: 'number',
+                minimum: 1,
+                exclusiveMinimum: false,
+              },
+              boundedMax: {
+                type: 'number',
+                maximum: 100,
+                exclusiveMaximum: true,
+              },
+            },
+          },
+          responses: { 200: { description: 'OK' } },
+        },
+      ],
+    });
+
+    const props = doc.paths['/api/legacy-ok']?.post?.requestBody?.content?.['application/json']?.schema
+      ?.properties as Record<string, Record<string, unknown>>;
+
+    expect(props.id).toEqual({ type: 'string' });
+    expect(props.pair).toEqual({
+      type: 'array',
+      prefixItems: [{ type: 'string' }, { type: 'number' }],
+      items: false,
+    });
+    expect(props.coords).toEqual({
+      type: 'array',
+      prefixItems: [{ type: 'number' }, { type: 'number' }],
+    });
+    expect(props.positive).toEqual({
+      type: 'number',
+      exclusiveMinimum: 0,
+    });
+    expect(props.inclusive).toEqual({
+      type: 'number',
+      minimum: 1,
+    });
+    expect(props.boundedMax).toEqual({
+      type: 'number',
+      exclusiveMaximum: 100,
+    });
+
+    for (const badSchema of [
+      { type: 'string', nullable: true },
+      { type: 'object', properties: { a: { type: 'string' } }, dependencies: { a: ['b'] } },
+      { type: 'array', items: { type: 'string' }, additionalItems: false },
+      { type: 'number', exclusiveMinimum: true },
+      { id: 'http://example.com/draft4', type: 'object' },
+    ]) {
+      expect(() =>
+        createOpenApiDocument({
+          service: 'af-test',
+          version: '1.0.0',
+          routes: [
+            {
+              method: 'POST',
+              path: '/api/legacy-bad',
+              requestBody: badSchema,
+            },
+          ],
+        }),
+      ).toThrow();
+    }
   });
 });
