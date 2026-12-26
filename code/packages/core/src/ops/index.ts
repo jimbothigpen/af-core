@@ -20,7 +20,11 @@ export type {
   ReadyErrorDetail,
   ReadyHandlerOptions,
   ReadyPayload,
+  ReadyStatus,
 } from './health.js';
+
+export { CORE_VERSION, resolveVersion } from './version.js';
+export type { ResolveVersionOptions, VersionInfo } from './version.js';
 
 export {
   LOG_LEVELS,
