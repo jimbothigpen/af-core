@@ -307,8 +307,11 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
         <SettingsDialogue open onClose={() => undefined} />
       </ThemeProvider>,
     );
-    for (const label of ['Appearance', 'API Keys', 'Audit Log', 'Models &amp; Providers', 'Config Assistant']) {
+    for (const label of ['Appearance', 'Config Assistant']) {
       expect(html).toContain(label);
+    }
+    for (const removed of ['API Keys', 'Audit Log', 'Models &amp; Providers']) {
+      expect(html).not.toContain(removed);
     }
   });
 
@@ -325,10 +328,10 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
     expect(html).not.toContain('first');
   });
 
-  it('defaultSettingsTabs returns the five built-ins', () => {
+  it('defaultSettingsTabs returns the two built-ins', () => {
     const tabs = defaultSettingsTabs();
-    expect(tabs).toHaveLength(5);
-    expect(tabs.map((tab) => tab.id)).toEqual(['appearance', 'apiKeys', 'auditLog', 'models', 'configAssistant']);
+    expect(tabs).toHaveLength(2);
+    expect(tabs.map((tab) => tab.id)).toEqual(['appearance', 'configAssistant']);
     expect(tabs.every((tab) => isValidElement(tab.content))).toBe(true);
   });
 });

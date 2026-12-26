@@ -23,7 +23,7 @@ export interface SettingsTab {
 }
 
 /** Built-in tab ids, in display order. */
-export const BUILT_IN_SETTINGS_TAB_IDS = ['appearance', 'apiKeys', 'auditLog', 'models', 'configAssistant'] as const;
+export const BUILT_IN_SETTINGS_TAB_IDS = ['appearance', 'configAssistant'] as const;
 
 /** In-memory config used by the default (unwired) Config Assistant tab. */
 function defaultAssistantConfig(): ConfigAssistantConfig {
@@ -34,7 +34,10 @@ function defaultAssistantConfig(): ConfigAssistantConfig {
   };
 }
 
-/** Default (placeholder) built-in tabs; services should override content. */
+/**
+ * Default built-in tabs; services should override content.
+ * @deprecated Use {@link SettingsPage} instead.
+ */
 export function defaultSettingsTabs(): SettingsTab[] {
   return [
     {
@@ -48,21 +51,6 @@ export function defaultSettingsTabs(): SettingsTab[] {
       ),
     },
     {
-      id: 'apiKeys',
-      label: 'API Keys',
-      content: <p className="text-sm text-af-dark-300 dark:text-af-light-300">Manage service API keys.</p>,
-    },
-    {
-      id: 'auditLog',
-      label: 'Audit Log',
-      content: <p className="text-sm text-af-dark-300 dark:text-af-light-300">Recent audit events.</p>,
-    },
-    {
-      id: 'models',
-      label: 'Models & Providers',
-      content: <p className="text-sm text-af-dark-300 dark:text-af-light-300">Role-scoped model configuration.</p>,
-    },
-    {
       id: 'configAssistant',
       label: 'Config Assistant',
       content: <ConfigAssistantPanel config={defaultAssistantConfig()} />,
@@ -70,6 +58,7 @@ export function defaultSettingsTabs(): SettingsTab[] {
   ];
 }
 
+/** @deprecated Use {@link SettingsPageProps} with {@link SettingsPage} instead. */
 export interface SettingsDialogueProps {
   open: boolean;
   onClose(): void;
@@ -91,6 +80,7 @@ export interface SettingsDialogueProps {
   localUsers?: ReactNode;
 }
 
+/** @deprecated Use {@link SettingsPage} instead. */
 export function SettingsDialogue({
   open,
   onClose,
