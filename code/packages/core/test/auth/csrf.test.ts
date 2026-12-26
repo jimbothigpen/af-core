@@ -135,6 +135,18 @@ describe('assertCsrf', () => {
     ).not.toThrow();
   });
 
+  it('bypasses the default API key header without cookies', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://evil.example.test', 'x-api-key': 'key' })),
+    ).not.toThrow();
+  });
+
+  it.each(['authorization', 'x-api-key'])('checks cookies without a configured cookie name with %s', (header) => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://evil.example.test', cookie: `${SESSION}=v1.a.b`, [header]: 'Bearer key' })),
+    ).toThrow(CsrfError);
+  });
+
   it('does not bypass unconfigured API key headers', () => {
     expect(() =>
       assertCsrf(mutation({ origin: 'https://evil.example.test', 'x-custom-key': 'key' }), { publicUrl: PUBLIC_URL }),
