@@ -4,6 +4,10 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added normalized refusal `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'unknown' | 'unavailable'`) on failed `ApiKeyAuthResult` values and propagated `role` and `groups` from `af-keys` introspection replies on accepted central keys. (`core-331`)
+- **Non-breaking**: added `FieldRenderer` to `@agent-fabric/core/ui` for schema-driven settings forms from `defineSettings` (`string`, `number`/`int`, `boolean`, `choice`, `secret`, `json`/`document`, and optional `onTest`). (`core-504`)
+- **Breaking** (`@agent-fabric/core/ui`): removed deprecated `AppShell` slots (`header`, `sidebarHeader`, `sidebarFooter`, `topbar`); added `userLabel(session)` and updated `SuiteShell` with a small-screen account menu, single Settings entry ownership, longest-path active nav matching, and optional `/api/health` version/build hydration. (`core-506`)
+- **Non-breaking**: added `ConfigConflictError` (`409`) and `ConfigManager.setIfUnchanged()` in `@agent-fabric/core/config`, and updated `ConfigAssistantPanel` to validate proposals against `schema`, derive `secret` from the definition, send redacted current settings to `runner.stream()`, and render the escalation hand-over button only when `onEscalate` is provided. (`core-507`)
 - **Non-breaking**: added `defineSettings` / `UnknownSettingError` schema enforcement, `getDocument` / `setDocument` / `getFreshDocument` nested JSON documents with per-field secret encryption, non-clearing `invalidate()` reloads with `getFresh()`, and `invalidationChannel` on `ConfigManager`. (`core-209`)
 - **Non-breaking**: added `createConfigInvalidation(redis, subscriber)` in `@agent-fabric/core/cache` and `ConfigManager.unsubscribe()` for real `ioredis` pub/sub cache invalidation across replicas. (`core-210`)
 - **Breaking** (`@agent-fabric/core/auth`): `authenticateApiKey` defaults `grantMode` to `'intersect'`, adds `localKeyPrefixes`, `hashers` (`sha256`, `hmacSha256(pepper)`), `ApiKeyStore.findByHash`, `expiresAt` / `ownerActive` enforcement, `acceptWildcardGrants` (default `false`), and per-configuration caching in `getEnvAfKeysClient`. (`core-307`)
@@ -89,6 +93,7 @@
 
 ### `@agent-fabric/verify`
 
+- **Non-breaking**: updated `ui` check to scan CSS files for own colours (`css-own-color`) and global style overrides (`css-global-override`), accept `ui.exceptions` in `af-verify.json`, and default `gallery` to `/settings`, `/users`, and `/states` at 1440px/390px in light/dark themes. (`core-605`)
 - **Non-breaking**: added `af-verify --checks adapters` contract checks for `db`, `secrets`, `auth`, `mcp`, `ai`, `logger`, `audit`, `storage`, and `cache` adapters against core contracts. (`core-604`)
 - Fixed: `httpCheck` rejects authenticated MCP `initialize`/`tools/list` JSON-RPC error envelopes even on HTTP 200, requires a `tools` array, and verifies advertised `skill://index.json` is readable. (`core-132`)
 - Fixed: CLI rejects missing check/flag values and enforces a per-check deadline. (`core-130`)

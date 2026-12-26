@@ -32,7 +32,7 @@ npx af-verify [options] <serviceDir>
 - **`tsc` / `eslint` / `test` / `build`** — Runs standard TypeScript, ESLint, unit test, and build scripts when present.
 - **`scrub`** — Scans tracked source, docs, and config for internal domains, private LAN/CGNAT IPs, banned usernames, private paths, credentials, and non-public email addresses.
 - **`tool-prefix`** — Looks for `createMcpHandler({ … })` calls without `toolPrefix` and prints a note naming each one. It never fails the gate.
-- **`ui`** (opt-in) — Verifies `<SuiteShell>` usage in root layout and guards against custom chrome or raw Tailwind token drift.
+- **`ui`** (opt-in) — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason }`).
 - **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports and stay within the adapter line budget using a TypeScript AST/scanner masker.
 - **`http`** — Verifies `/api/health`, `/api/ready`, `/api/mcp` (`405` on `GET`, `401` + `WWW-Authenticate: Bearer` on unauthenticated `POST`), and optional authenticated MCP calls via `AF_VERIFY_MCP_TOKEN`.
 

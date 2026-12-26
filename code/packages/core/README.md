@@ -258,6 +258,8 @@ when truncating structured results.
 - Settings: `SettingsPage` (`?section=id` query routing, responsive section nav, and read-only locked sections). `SettingsDialogue` is deprecated and its placeholder `apiKeys`, `auditLog`, and `models` tabs have been removed.
 - Local users: `LocalUsersPanel` requires `localEnabled`, `isAdmin`, and `canChangeOwnPassword`, and distinguishes `no-access`, `error`, and `empty` states; `AuthenticationSection` wraps authentication settings.
 - Assistant chat: `AssistantChat` sends the last 20 messages (`historyLimit`, default `20`), aborts active requests on unmount, and appends `text_delta` parts using `readAgentSse`.
+- Schema-driven settings & assistant: `FieldRenderer` renders forms from `defineSettings` (`string`, `number`/`int`, `boolean`, `choice`, `secret`, `json`/`document`, optional `onTest`). `ConfigManager.setIfUnchanged(key, expectedBefore, nextValue, options?)` throws `ConfigConflictError` (`409`, `'config_conflict'`) when changed, and `ConfigAssistantPanel` validates proposals against `schema`, sends redacted current settings to `runner.stream()`, and shows the hand-over button only when `onEscalate` is provided.
+- Page frame & labels: `SuiteShell` owns the single Settings entry, provides a small-screen account menu (`Settings`, `ThemeToggleButton`, `Sign out`), matches active nav items by longest `href` prefix, loads optional `version`/`build` from `/api/health` (or `health`), and uses `userLabel(session)`. `AppShell` no longer accepts the deprecated `header`, `sidebarHeader`, `sidebarFooter`, or `topbar` slots.
 - Generative widgets: `isGenerativeWidget`, `parseGenerativeWidgets`, `GenerativeWidgetRegistry` (`createGenerativeWidgetRegistry`, `getDefaultGenerativeWidgetRegistry`), and `GenerativeWidgetView` validate and render structured `card`, `table`, `chart`, `form`, and `confirm` widgets. `parseGenerativeWidgets` preserves widget order and replaces invalid entries with `{ kind: 'invalid' }` placeholders so `GenerativeWidgetView` renders an `Invalid widget payload.` notice in place alongside valid widgets. Payload limits reject `card` widgets with more than `50` actions, `table` widgets with more than `50` columns or `200` rows, `chart` widgets with more than `200` data points, and `form` widgets with more than `50` fields.
 
 ## Auth
@@ -295,7 +297,7 @@ in the past or `ownerActive: false` are rejected (`401`). For `af_live_*` keys,
 unless `acceptWildcardGrants: true` is set, and `getEnvAfKeysClient` caches one
 client instance per configuration. Use `createDbApiKeyStore(client, { tenantId, service })`
 for Drizzle-backed `api_keys` persistence (`create`, `list`, `revoke`, `findByHash`,
-`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; `findByHash` enforces `users.is_active`).
+`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; `findByHash` enforces `users.is_active`). Failed `authenticateApiKey` results include a normalized `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'unknown' | 'unavailable'`) alongside `status` and `code`, and accepted central (`af_live_*`) results include `role` and `groups` from `af-keys` when present.
 
 ## Ops Errors and Body Limits
 
