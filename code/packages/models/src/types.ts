@@ -144,13 +144,33 @@ export type ConfigModelProvider = {
   hash?: string;
 };
 
+export type ChatToolChoice =
+  | 'auto'
+  | 'none'
+  | 'required'
+  | { name: string }
+  | { type: 'function'; function: { name: string } };
+
+export type ChatResponseFormat =
+  | { type: 'text' | 'json_object' }
+  | {
+      type: 'json_schema';
+      name: string;
+      schema: Record<string, unknown>;
+      strict?: boolean;
+    };
+
 export type GenerateOptions = {
+  model?: string;
   temperature?: number;
   maxTokens?: number;
   topP?: number;
   stopSequences?: string[];
   frequencyPenalty?: number;
   presencePenalty?: number;
+  toolChoice?: ChatToolChoice;
+  responseFormat?: ChatResponseFormat;
+  timeoutMs?: number;
   signal?: AbortSignal;
 };
 

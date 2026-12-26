@@ -104,9 +104,9 @@ export interface AgentAuditSummary {
   tenantId: string;
   steps: number;
   toolCalls: number;
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
   durationMs: number;
   finishReason: AgentFinishReason;
   error?: string;
