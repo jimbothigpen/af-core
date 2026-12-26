@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  AuthenticationSection,
   LocalUsersPanel,
   SettingsDialogue,
   ThemeProvider,
@@ -74,14 +75,71 @@ const SAMPLE_USERS: LocalUserListItem[] = [
 ];
 
 describe('LocalUsersPanel', () => {
+  it('fails typecheck when required props are omitted', () => {
+    // @ts-expect-error localEnabled, isAdmin, and canChangeOwnPassword are required
+    const missingAll = () => <LocalUsersPanel />;
+    // @ts-expect-error isAdmin is required
+    const missingIsAdmin = () => <LocalUsersPanel localEnabled canChangeOwnPassword />;
+    // @ts-expect-error localEnabled is required
+    const missingLocalEnabled = () => <LocalUsersPanel isAdmin canChangeOwnPassword />;
+    // @ts-expect-error canChangeOwnPassword is required
+    const missingCanChangeOwnPassword = () => <LocalUsersPanel localEnabled isAdmin />;
+    expect([missingAll, missingIsAdmin, missingLocalEnabled, missingCanChangeOwnPassword]).toHaveLength(4);
+  });
+
   it('renders null in OIDC-only mode (localEnabled=false)', () => {
-    const html = renderToStaticMarkup(<LocalUsersPanel localEnabled={false} users={SAMPLE_USERS} />);
+    const html = renderToStaticMarkup(
+      <LocalUsersPanel localEnabled={false} isAdmin={true} canChangeOwnPassword={true} users={SAMPLE_USERS} />,
+    );
     expect(html).toBe('');
   });
 
+  it.each([
+    { localEnabled: false, isAdmin: false, canChangeOwnPassword: false, expectAdmin: false, expectPassword: false },
+    { localEnabled: false, isAdmin: false, canChangeOwnPassword: true, expectAdmin: false, expectPassword: false },
+    { localEnabled: false, isAdmin: true, canChangeOwnPassword: false, expectAdmin: false, expectPassword: false },
+    { localEnabled: false, isAdmin: true, canChangeOwnPassword: true, expectAdmin: false, expectPassword: false },
+    { localEnabled: true, isAdmin: false, canChangeOwnPassword: false, expectAdmin: false, expectPassword: false },
+    { localEnabled: true, isAdmin: false, canChangeOwnPassword: true, expectAdmin: false, expectPassword: true },
+    { localEnabled: true, isAdmin: true, canChangeOwnPassword: false, expectAdmin: true, expectPassword: false },
+    { localEnabled: true, isAdmin: true, canChangeOwnPassword: true, expectAdmin: true, expectPassword: true },
+  ])(
+    'handles prop combination localEnabled=$localEnabled isAdmin=$isAdmin canChangeOwnPassword=$canChangeOwnPassword',
+    ({ localEnabled, isAdmin, canChangeOwnPassword, expectAdmin, expectPassword }) => {
+      const fetchMock = vi.fn(async () => Response.json({ users: SAMPLE_USERS }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const container = mount(
+        <LocalUsersPanel
+          localEnabled={localEnabled}
+          isAdmin={isAdmin}
+          canChangeOwnPassword={canChangeOwnPassword}
+          users={SAMPLE_USERS}
+        />,
+      );
+
+      const hasCreateButton = Array.from(container.querySelectorAll('button')).some(
+        (btn) => btn.textContent?.trim() === 'Create user',
+      );
+      const hasPasswordForm = Array.from(container.querySelectorAll('button')).some(
+        (btn) => btn.textContent?.trim() === 'Change password',
+      );
+
+      expect(hasCreateButton).toBe(expectAdmin);
+      expect(hasPasswordForm).toBe(expectPassword);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
   it('renders user rows with status pills, self badge, and read-only protection', () => {
     const container = mount(
-      <LocalUsersPanel users={SAMPLE_USERS} currentUserId="u-admin" />,
+      <LocalUsersPanel
+        localEnabled={true}
+        isAdmin={true}
+        canChangeOwnPassword={true}
+        users={SAMPLE_USERS}
+        currentUserId="u-admin"
+      />,
     );
 
     expect(container.textContent).toContain('admin');
@@ -112,6 +170,9 @@ describe('LocalUsersPanel', () => {
 
     const container = mount(
       <LocalUsersPanel
+        localEnabled={true}
+        isAdmin={true}
+        canChangeOwnPassword={true}
         users={SAMPLE_USERS}
         currentUserId="u-admin"
         onCreateUser={onCreateUser}
@@ -235,7 +296,9 @@ describe('LocalUsersPanel', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const container = mount(<LocalUsersPanel />);
+    const container = mount(
+      <LocalUsersPanel localEnabled={true} isAdmin={true} canChangeOwnPassword={true} />,
+    );
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -249,13 +312,75 @@ describe('LocalUsersPanel', () => {
     expect(container.textContent).toContain('alice');
   });
 
+  it('renders distinct no-access (403), not-reachable (network error), and empty states', async () => {
+    // 1. 403 -> no-access state
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ error: 'Forbidden' }, { status: 403 })),
+    );
+    const forbiddenContainer = mount(
+      <LocalUsersPanel localEnabled={true} isAdmin={true} canChangeOwnPassword={false} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const noAccessEl = forbiddenContainer.querySelector('[data-state="no-access"]');
+    expect(noAccessEl).not.toBeNull();
+    expect(forbiddenContainer.querySelector('[data-state="error"]')).toBeNull();
+    expect(forbiddenContainer.querySelector('[data-state="empty"]')).toBeNull();
+
+    // 2. Network error -> not-reachable / error state with retry
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+    const networkContainer = mount(
+      <LocalUsersPanel localEnabled={true} isAdmin={true} canChangeOwnPassword={false} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errorEl = networkContainer.querySelector('[data-state="error"]');
+    expect(errorEl).not.toBeNull();
+    expect(networkContainer.querySelector('[data-state="no-access"]')).toBeNull();
+    expect(networkContainer.querySelector('[data-state="empty"]')).toBeNull();
+    expect(errorEl?.textContent).not.toBe(noAccessEl?.textContent);
+    expect(findButton(networkContainer, 'Retry')).toBeTruthy();
+
+    // 3. Empty list -> empty state
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ users: [] })),
+    );
+    const emptyContainer = mount(
+      <LocalUsersPanel localEnabled={true} isAdmin={true} canChangeOwnPassword={false} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(emptyContainer.querySelector('[data-state="empty"]')).not.toBeNull();
+    expect(emptyContainer.textContent).toContain('No local users');
+  });
+
   it('integrates optionally into SettingsDialogue via the localUsers prop', () => {
     const container = mount(
       <ThemeProvider>
         <SettingsDialogue
           open
           onClose={() => undefined}
-          localUsers={<LocalUsersPanel users={SAMPLE_USERS} />}
+          localUsers={
+            <LocalUsersPanel
+              localEnabled={true}
+              isAdmin={true}
+              canChangeOwnPassword={true}
+              users={SAMPLE_USERS}
+            />
+          }
         />
       </ThemeProvider>,
     );
@@ -264,5 +389,45 @@ describe('LocalUsersPanel', () => {
     act(() => tab.click());
     expect(container.textContent).toContain('Create user');
     expect(container.textContent).toContain('alice');
+  });
+});
+
+describe('AuthenticationSection', () => {
+  it('combines OIDC settings, user panel, and own password for local users', () => {
+    const container = mount(
+      <AuthenticationSection
+        oidcEnabled={true}
+        localEnabled={true}
+        isAdmin={true}
+        authMethod="local"
+        canChangeOwnPassword={true}
+        users={SAMPLE_USERS}
+        oidcSettings={<div>OIDC Issuer: https://idp.example.com</div>}
+      />,
+    );
+
+    expect(container.textContent).toContain('OIDC enabled');
+    expect(container.textContent).toContain('Local login enabled');
+    expect(container.textContent).toContain('OIDC Issuer: https://idp.example.com');
+    expect(container.textContent).toContain('Create user');
+    expect(container.textContent).toContain('Change password');
+  });
+
+  it('hides own password form for OIDC users even when canChangeOwnPassword is true', () => {
+    const container = mount(
+      <AuthenticationSection
+        oidcEnabled={true}
+        localEnabled={true}
+        isAdmin={true}
+        authMethod="oidc"
+        canChangeOwnPassword={true}
+        users={SAMPLE_USERS}
+      />,
+    );
+
+    expect(container.textContent).toContain('OIDC enabled');
+    expect(container.textContent).toContain('Create user');
+    expect(container.textContent).not.toContain('Change password');
+    expect(container.textContent).not.toContain('Change my password');
   });
 });
