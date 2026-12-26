@@ -127,6 +127,16 @@ it after the core migrations in `runAdvisoryMigrations(client, {
 migrations: [...coreMigrations, auditAppendOnly] })` to install PostgreSQL or
 SQLite triggers that reject row updates and deletes on `audit_logs`.
 
+### Transactional Event Log (`createEventLog`, `toCheck`)
+
+`createEventLog({ client, retentionDays: 7 })` stores events in `af_events` (and pruning watermarks in `af_event_marks`, created by `coreMigrations` `0007_events`) for both PostgreSQL and SQLite:
+
+- `append({ tenantId, name, subject, data }, { tx })` writes inside the caller's transaction (`pg_advisory_xact_lock(hashtext(tenantId), hashtext(name))` on PostgreSQL) so business state and events commit or roll back together in strict per-scope `id` order. `data` is limited to 64 KB (`EventDataTooLargeError`).
+- `read({ tenantId, name, subject?, cursor, limit })` returns `{ events, cursor, hasMore, truncated }`. `cursor: null` starts from now; cursors are opaque (`{ v: 1, k, id }`) and throw `EventCursorError` (`status: 400`, `code: 'invalid_event_cursor'`) if malformed or used for another `tenantId` or `name`.
+- `prune()` deletes rows older than `retentionDays` in batches of 1000 at most once per hour per process, updating `af_event_marks` so `read()` sets `truncated: true` when events after the cursor were pruned.
+- `toCheck(log, { name, subjectOf })` builds an MCP event check callback (`core-337`). If `subjectOf` is provided and returns `null`, `undefined`, or `''`, it throws instead of falling back to all events.
+- **Payload rule:** `data` must **not** contain secrets. Put the relevant IDs and a short summary text in `data` so readers do not need to query again.
+
 ## Config and Crypto
 
 `ConfigManager.set()` preserves existing `isSecret` when `secret` is omitted.

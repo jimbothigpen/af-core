@@ -339,6 +339,21 @@ describe('auditApi', () => {
     expect(container.textContent).toContain('Unexpected reply from the audit list');
   });
 
+  it('shows Unexpected reply from the audit list when Load more returns missing items', async () => {
+    const api = makeApi(async (query) => {
+      if (!query?.cursor) return { items: [ITEM_1], nextCursor: 'c1' };
+      return {} as AuditListResult;
+    });
+    const container = mount(<AuditPanel api={api} />);
+    await flushAsync();
+    await act(async () => {
+      findButton(container, 'Load more').click();
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Unexpected reply from the audit list');
+    expect(container.textContent).toContain('alice');
+  });
+
   it('works end-to-end against createAuditRoutes on temporaryDb behind fetch', async () => {
     const temp = await temporaryDb('sqlite');
     try {
