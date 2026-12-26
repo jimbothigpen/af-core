@@ -608,7 +608,10 @@ function listEagerTools(tools: readonly EngineTool[], maxOutputChars: number): T
   }));
 }
 
-function assertNonNegativeIntegerOption(name: 'listTtlMs' | 'maxSubscriptions', value: unknown): void {
+function assertNonNegativeIntegerOption(
+  name: 'listTtlMs' | 'maxSubscriptions' | 'recheckAuthMs',
+  value: unknown,
+): void {
   if (value === undefined) return;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
     throw new RangeError(`MCP option "${name}" must be a non-negative integer`);
@@ -624,6 +627,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   assertNonNegativeIntegerOption('listTtlMs', options.listTtlMs);
   assertNonNegativeIntegerOption('maxSubscriptions', options.maxSubscriptions);
   assertNonNegativeIntegerOption('maxSubscriptions', options.eventOptions?.maxSubscriptions);
+  assertNonNegativeIntegerOption('recheckAuthMs', options.eventOptions?.recheckAuthMs);
   if (options.protectedResourceMetadata && typeof options.protectedResourceMetadata === 'object') {
     validateProtectedResourceMetadataOptions(options.protectedResourceMetadata);
   }
@@ -659,6 +663,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       events: options.events,
       maxSubscriptions: options.maxSubscriptions,
       eventOptions: options.eventOptions,
+      authenticate: options.authenticate,
       logger,
       scopeMatcher,
       onAudit: emitAudit,
@@ -932,7 +937,11 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
 
       const resolvedAuth = { ...auth, tenantId };
       return eventsController
-        ? await eventsController.runWithAuth(resolvedAuth, () => serveProtocol(effectiveRequest, resolvedAuth))
+        ? await eventsController.runWithAuth(
+          resolvedAuth,
+          () => serveProtocol(effectiveRequest, resolvedAuth),
+          effectiveRequest,
+        )
         : await serveProtocol(effectiveRequest, resolvedAuth);
     } catch (error) {
       return await mapError(error, request);
