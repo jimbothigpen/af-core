@@ -185,6 +185,58 @@ describe('createOidcHandlers', () => {
     expect(logoutRes.headers.getSetCookie().some((c) => c.includes('Max-Age=0'))).toBe(true);
   });
 
+  it('enforces resolveOidcAccess (no_role -> 403, firstUserAdmin -> admin)', async () => {
+    const provider = createFakeProvider();
+    const client = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: REDIRECT_URI,
+      fetch: provider.fetchImpl,
+      defaultRole: 'none',
+    });
+    const sessions = createSessionManager({ service: 'test-app', secret: SESSION_SECRET });
+
+    const deniedHandlers = createOidcHandlers({
+      client,
+      sessions,
+      access: { firstUserAdmin: true },
+      isFirstUser: () => false,
+    });
+    const loginRes = await deniedHandlers.login(new Request('https://app.example.test/api/auth/login'));
+    const txCookie = extractCookiePair(loginRes.headers.getSetCookie()[0]!);
+    const { code, state } = provider.authorize(loginRes.headers.get('location')!);
+    const deniedRes = await deniedHandlers.callback(
+      new Request(
+        `https://app.example.test/api/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+        { headers: { cookie: txCookie } },
+      ),
+    );
+    expect(deniedRes.status).toBe(403);
+
+    const firstHandlers = createOidcHandlers({
+      client,
+      sessions,
+      access: { firstUserAdmin: true },
+      isFirstUser: () => true,
+    });
+    const l2 = await firstHandlers.login(new Request('https://app.example.test/api/auth/login'));
+    const tc2 = extractCookiePair(l2.headers.getSetCookie()[0]!);
+    const a2 = provider.authorize(l2.headers.get('location')!);
+    const okRes = await firstHandlers.callback(
+      new Request(
+        `https://app.example.test/api/auth/callback?code=${encodeURIComponent(a2.code)}&state=${encodeURIComponent(a2.state)}`,
+        { headers: { cookie: tc2 } },
+      ),
+    );
+    expect(okRes.status).toBe(302);
+    const sessCookie = extractCookiePair(
+      okRes.headers.getSetCookie().find((c) => c.startsWith(`${sessions.cookieName}=`))!,
+    );
+    const session = await sessions.get(new Request('https://app.example.test/', { headers: { cookie: sessCookie } }));
+    expect(session?.data?.roles).toEqual(['admin']);
+  });
+
   it('sanitizes unsafe returnTo values to /', async () => {
     const { provider, handlers } = setup();
     const loginRes = await handlers.login(

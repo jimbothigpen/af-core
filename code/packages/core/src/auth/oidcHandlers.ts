@@ -9,6 +9,7 @@
 
 import { createHmac, randomBytes } from 'node:crypto';
 import { jsonResponse } from '../ops/response.js';
+import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
 import { safeReturnPath } from './returnPath.js';
 import { isSecureCookie, type AsyncSessionManager, type SessionData, type SessionManager } from './session.js';
@@ -43,6 +44,10 @@ export interface OidcHandlersOptions {
   paths?: OidcHandlerPaths;
   /** Token endpoint client authentication method (`'client_secret_basic'` or `'client_secret_post'`). */
   tokenAuthMethod?: OidcTokenAuthMethod;
+  /** Optional `resolveOidcAccess` settings overrides (defaults to `client.config`). */
+  access?: Omit<OidcAccessSettings, 'isFirstUser'>;
+  /** Optional predicate to determine whether this sign-in is the service's first user. */
+  isFirstUser?: (identity: ExchangeAndVerifyResult, request: Request) => Promise<boolean> | boolean;
   /** Optional hook to map or gate the verified OIDC identity before creating the session. */
   onUser?: (
     identity: ExchangeAndVerifyResult,
@@ -265,15 +270,31 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         return callbackError('oidc_error', 'OIDC authentication failed', 502);
       }
 
+      const access = resolveOidcAccess(identity.claims, {
+        groupsClaim: client.config.groupsClaim,
+        allowedGroups: client.config.allowedGroups,
+        roleMapping: client.config.roleMapping,
+        defaultRole: client.config.defaultRole ?? null,
+        ...(options.access ?? {}),
+        isFirstUser: options.isFirstUser ? await options.isFirstUser(identity, request) : false,
+      });
+      if (!access.allowed) {
+        return callbackError(access.reason, 'User sign-in rejected', 403);
+      }
+      const resolvedIdentity: ExchangeAndVerifyResult = {
+        ...identity,
+        roles: [access.role],
+      };
+
       let sessionData: SessionData;
       if (onUser) {
-        const userResult = await onUser(identity, request);
+        const userResult = await onUser(resolvedIdentity, request);
         if (userResult === null || userResult === false) {
           return callbackError('access_denied', 'User sign-in rejected', 403);
         }
-        sessionData = userResult ?? defaultSessionData(identity);
+        sessionData = userResult ?? defaultSessionData(resolvedIdentity);
       } else {
-        sessionData = defaultSessionData(identity);
+        sessionData = defaultSessionData(resolvedIdentity);
       }
 
       const { setCookie } = await sessions.create(sessionData);
