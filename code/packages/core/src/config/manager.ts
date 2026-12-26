@@ -43,6 +43,8 @@ export interface ConfigManagerOptions {
 
 export interface SetConfigOptions {
   secret?: boolean;
+  /** Must be `true` to clear `isSecret` on an existing secret row. */
+  declassify?: boolean;
 }
 
 export class ConfigLockedError extends Error {
@@ -65,7 +67,10 @@ export class ConfigManager {
     this.store = options.store;
     this.redis = options.redis;
     this.env = options.env ?? process.env;
-    this.encryption = options.encryption ?? {};
+    this.encryption = {
+      ...options.encryption,
+      env: options.encryption?.env ?? this.env,
+    };
   }
 
   /** True when the deployment has locked runtime configuration. */
@@ -138,11 +143,28 @@ export class ConfigManager {
     }));
   }
 
-  /** Sets a value, encrypting it first when `secret` is true. */
+  /** Sets a value, preserving secret state unless explicitly changed. */
   async set(key: string, value: string, options: SetConfigOptions = {}): Promise<void> {
     this.assertUnlocked();
-    const isSecret = options.secret === true;
-    const stored = isSecret && !isEncryptedSecret(value) ? encryptSecret(value, this.encryption) : value;
+    const existing = this.cache.get(key);
+    const wasSecret = existing?.isSecret === true;
+
+    if (wasSecret && options.secret === false && options.declassify !== true) {
+      throw new Error(`Cannot clear secret flag on "${key}" without { declassify: true }`);
+    }
+
+    const isSecret = options.secret ?? wasSecret;
+
+    if (value === REDACTED && (!existing || isSecret === wasSecret)) {
+      return;
+    }
+
+    // When REDACTED is passed alongside a secret-state change, preserve the
+    // existing value instead of storing the redaction sentinel.
+    const resolvedValue = value === REDACTED ? this.decryptRow(existing!) : value;
+    const stored = isSecret && !isEncryptedSecret(resolvedValue)
+      ? encryptSecret(resolvedValue, this.encryption)
+      : resolvedValue;
     const row: ConfigRow = { key, value: stored, isSecret, updatedAt: new Date() };
     // Only publish the new value once it is durable: a failed write must not
     // leave the in-process cache ahead of the store.
