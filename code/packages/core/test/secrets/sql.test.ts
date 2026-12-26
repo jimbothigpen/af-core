@@ -232,6 +232,43 @@ if (pgUrl) {
     await schema?.drop();
   });
 
+  describe('PostgreSQL secret concurrency', () => {
+    beforeEach(async () => {
+      await schema.reset();
+    });
+
+    it('appends all eight parallel same-key writes with sequential versions', async () => {
+      const client = await schema.createClient();
+      const store = createSqlSecretStore(client, { env: TEST_ENV });
+      await store.init();
+      await client.pool.query(`CREATE FUNCTION slow_secret_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_sleep(0.05); RETURN NEW; END $$`);
+      await client.pool.query('CREATE TRIGGER slow_secret_insert BEFORE INSERT ON app_secrets FOR EACH ROW EXECUTE FUNCTION slow_secret_insert()');
+      const values = Array.from({ length: 8 }, (_, i) => `value-${i}`);
+      const outcomes = await Promise.allSettled(values.map(value => store.set('shared/key', value)));
+      expect(outcomes.map(outcome => outcome.status)).toEqual(values.map(() => 'fulfilled'));
+      const { rows } = await client.pool.query<{ version: number; value: string }>(
+        'SELECT version, value FROM app_secrets WHERE key = $1 ORDER BY version', ['shared/key'],
+      );
+      expect(rows.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(new Set(rows.map(row => row.value)).size).toBe(8);
+    });
+
+    it('seeds once when four replicas initialize concurrently', async () => {
+      const clients = await Promise.all(Array.from({ length: 4 }, () => schema.createClient()));
+      const stores = clients.map(client => createSqlSecretStore(client, { env: TEST_ENV }));
+      await stores[0]!.init();
+      await clients[0]!.pool.query(`CREATE FUNCTION slow_seed_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_sleep(0.05); RETURN NEW; END $$`);
+      await clients[0]!.pool.query('CREATE TRIGGER slow_seed_insert BEFORE INSERT ON app_secrets FOR EACH ROW EXECUTE FUNCTION slow_seed_insert()');
+      const outcomes = await Promise.allSettled(stores.map(store => store.init({ 'seed/key': 'initial' })));
+      expect(outcomes.map(outcome => outcome.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']);
+      const { rows } = await clients[0]!.pool.query('SELECT version FROM app_secrets WHERE key = $1', ['seed/key']);
+      expect(rows).toEqual([{ version: 1 }]);
+      expect(await stores[0]!.get('seed/key')).toBe('initial');
+    });
+  });
+
   runSharedSecretStoreSuite({
     name: 'postgres',
     async create(env = {}) {

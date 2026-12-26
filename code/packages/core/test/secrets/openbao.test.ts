@@ -241,6 +241,40 @@ describe('resolveOpenBaoConfig', () => {
 });
 
 describe('OpenBaoSecretStore with local HTTP server', () => {
+  it('lists from the prefix folder with a service-scoped policy', async () => {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      seen.push(url.pathname);
+      const match = /^\/v1\/secret\/(metadata|data)\/svc\/me(?:\/(.*))?$/.exec(url.pathname);
+      if (!match) {
+        sendJson(res, 403, { errors: ['permission denied'] });
+        return;
+      }
+      const path = match[2] ?? '';
+      if (match[1] === 'metadata') {
+        sendJson(res, 200, { data: { keys: path === '' ? ['alpha', 'beta', 'nested/'] : ['alpha'] } });
+      } else {
+        sendJson(res, 200, { data: { data: { value: 'v' }, metadata: { version: 1 } } });
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const store = new OpenBaoSecretStore({
+        addr: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        token: 'scoped-token', mount: 'secret', approleMount: 'approle',
+        allowInsecureHttp: false, timeoutMs: 2000,
+      });
+      expect(await store.list('svc/me/')).toEqual(['svc/me/alpha', 'svc/me/beta', 'svc/me/nested/alpha']);
+      expect(await store.list('svc/me/a')).toEqual(['svc/me/alpha']);
+      expect(await store.list('bao:secret/svc/me/a')).toEqual(['svc/me/alpha']);
+      expect(seen.every(path => /^\/v1\/secret\/(metadata|data)\/svc\/me(?:\/|$)/.test(path))).toBe(true);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('authenticates with AppRole and performs KV v2 CRUD, list, bao: refs, and healthCheck', async () => {
     const kv = new Map<string, Record<string, unknown>>();
     const activeTokens = new Set<string>();
