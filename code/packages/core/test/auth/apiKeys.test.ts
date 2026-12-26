@@ -15,6 +15,32 @@ import {
   type ApiKeyRecord,
 } from '../../src/auth/apiKeys.js';
 
+describe('authenticateApiKey async limits', () => {
+  it('awaits a shared limiter across callers', async () => {
+    const key = generateApiKey('rsch').key;
+    const store = createInMemoryApiKeyStore([recordFor(key, { rateLimitRpm: 1 })]);
+    const memory = new RateLimiter();
+    const rateLimiter = { check: async (bucket: string, options: { limit: number }) => memory.check(bucket, options.limit) };
+    const options = { service: 'rsch', store, rateLimiter };
+    expect((await authenticateApiKey(bearerRequest(key), { ...options })).ok).toBe(true);
+    expect(await authenticateApiKey(bearerRequest(key), { ...options })).toMatchObject({ ok: false, status: 429 });
+  });
+
+  it('fails open by default, supports closed, and skips the store without a limit', async () => {
+    const key = generateApiKey('rsch').key;
+    const check = vi.fn(async () => { throw new Error('store unavailable'); });
+    const rateLimiter = { check };
+    const store = createInMemoryApiKeyStore([recordFor(key, { rateLimitRpm: 1 })]);
+    const options = { service: 'rsch', store, rateLimiter };
+    expect((await authenticateApiKey(bearerRequest(key), options)).ok).toBe(true);
+    expect(await authenticateApiKey(bearerRequest(key), { ...options, onStoreError: 'closed' })).toMatchObject({ ok: false, status: 429 });
+    check.mockClear();
+    const unlimited = createInMemoryApiKeyStore([recordFor(key)]);
+    expect((await authenticateApiKey(bearerRequest(key), { ...options, store: unlimited })).ok).toBe(true);
+    expect(check).not.toHaveBeenCalled();
+  });
+});
+
 function bearerRequest(token: string | null, url = 'https://app.example.test/api/mcp'): Request {
   return new Request(url, {
     method: 'POST',

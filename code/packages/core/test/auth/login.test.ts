@@ -16,8 +16,28 @@ import {
   resolveUnknownIpRpm,
   resetLocalLoginThrottle,
   throttleLocalLogin,
+  throttleLocalLoginAsync,
 } from '../../src/auth/login.js';
 import { RateLimiter } from '../../src/auth/apiKeys.js';
+import { createRateLimiter } from '../../src/cache/rateLimit.js';
+
+describe('throttleLocalLoginAsync', () => {
+  it('shares one budget across callers and isolates users without a trusted address', async () => {
+    const limiter = createRateLimiter();
+    const first = { env: {}, limiter, rpm: 1, unknownIpRpm: 1, now: 1000 };
+    const second = { ...first };
+    expect((await throttleLocalLoginAsync(request(), { ...first, username: 'alice' })).allowed).toBe(true);
+    expect((await throttleLocalLoginAsync(request(), { ...second, username: 'alice' })).allowed).toBe(false);
+    expect((await throttleLocalLoginAsync(request(), { ...second, username: 'bob' })).allowed).toBe(true);
+  });
+
+  it('fails closed by default and allows an explicit open policy on store failure', async () => {
+    const limiter = { check: async () => { throw new Error('store unavailable'); } };
+    const options = { env: {}, limiter, username: 'alice', rpm: 1 };
+    expect((await throttleLocalLoginAsync(request(), options)).allowed).toBe(false);
+    expect((await throttleLocalLoginAsync(request(), { ...options, onStoreError: 'open' })).allowed).toBe(true);
+  });
+});
 
 function request(headers: Record<string, string> = {}, url = 'https://app.example.test/api/auth/local'): Request {
   return new Request(url, { method: 'POST', headers });
