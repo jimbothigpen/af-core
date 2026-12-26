@@ -1,3 +1,5 @@
+import { PublicError } from './errors.js';
+
 /**
  * Bounded request body and JSON reader for `@agent-fabric/core/ops`.
  *
@@ -12,6 +14,8 @@ export const DEFAULT_MAX_JSON_BYTES = 1024 * 1024;
 export interface ReadBodyOptions {
   /** Maximum permitted payload size in bytes; defaults to `DEFAULT_MAX_JSON_BYTES` (1 MiB). */
   maxBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface ReadJsonOptions extends ReadBodyOptions {
@@ -85,10 +89,14 @@ export async function readBodyWithLimit(
   options: ReadBodyOptions = {},
 ): Promise<Uint8Array> {
   const maxBytes = resolveMaxBytes(options.maxBytes);
+  const timeoutMs = options.timeoutMs ?? 30000;
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) {
+    throw new RangeError('timeoutMs must be between 0 and 2147483647');
+  }
   const declaredLength = parseContentLength(request.headers.get('content-length'));
 
   if (declaredLength !== undefined && declaredLength > maxBytes) {
-    await request.body?.cancel().catch(() => undefined);
+    void request.body?.cancel().catch(() => undefined);
     throw new BodyTooLargeError(maxBytes, declaredLength);
   }
 
@@ -99,24 +107,45 @@ export async function readBodyWithLimit(
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
+  let stopped = false;
+  let rejectStopped!: (reason: unknown) => void;
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    rejectStopped = reject;
+  });
+  const stop = (reason: unknown): void => {
+    if (stopped) return;
+    stopped = true;
+    rejectStopped(reason);
+    void reader.cancel(reason).catch(() => undefined);
+  };
+  const onAbort = (): void => stop(options.signal!.reason);
+  const timer = setTimeout(() => {
+    stop(new PublicError(408, 'request_timeout', 'Request body timed out'));
+  }, timeoutMs);
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+  if (options.signal?.aborted) onAbort();
 
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      const chunk = value instanceof Uint8Array
-        ? value
-        : new Uint8Array(value as ArrayBufferLike);
-      totalBytes += chunk.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new BodyTooLargeError(maxBytes, totalBytes);
+    return await Promise.race([interrupted, (async () => {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const chunk = value instanceof Uint8Array
+          ? value
+          : new Uint8Array(value as ArrayBufferLike);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          void reader.cancel().catch(() => undefined);
+          throw new BodyTooLargeError(maxBytes, totalBytes);
+        }
+        chunks.push(chunk);
       }
-      chunks.push(chunk);
-    }
-    return concatChunks(chunks, totalBytes);
+      return concatChunks(chunks, totalBytes);
+    })()]);
   } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
     try {
       reader.releaseLock();
     } catch {
