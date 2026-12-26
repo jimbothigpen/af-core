@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `af-mcp-events` CLI bin to `@agent-fabric/core` for subscribing to MCP events from non-TypeScript programs (`core-347`).
 - **Non-breaking**: added `createFileCursorStore` and `createSqlCursorStore` (`af_event_cursors` via `0009_event_cursors` migration) in `@agent-fabric/core/mcp` for persistent `subscribeMcpEvents` cursors (`core-346`).
 - **Non-breaking**: added optional SEP-3415 MCP webhook event delivery via `eventOptions.webhooks` (`store`, `ttlMs`, `trustedOrigins`) using `nodeWebhookSender` and periodic expired-subscription pruning (`core-344`).
 - **Non-breaking**: added `subscribeMcpEvents` and `createInMemoryCursorStore` in `@agent-fabric/core/mcp` for resilient single-call SEP-3415 event subscriptions (`core-340`).
