@@ -2,7 +2,7 @@
  * Shared types, errors, and OpenBao reference parsing for `@agent-fabric/core/secrets`.
  */
 
-export type SecretBackend = 'local' | 'openbao';
+export type SecretBackend = 'local' | 'sql' | 'openbao';
 
 export type SecretStoreErrorCode =
   | 'invalid_config'
@@ -45,6 +45,7 @@ export interface SecretStoreHealth {
 
 export interface SecretStore {
   readonly backend: SecretBackend;
+  init?(seed?: Record<string, string>): Promise<void>;
   get(key: string): Promise<string | null>;
   getJson?(path: string): Promise<Record<string, unknown> | null>;
   set(key: string, value: string): Promise<void>;

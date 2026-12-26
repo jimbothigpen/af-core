@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { encryptSecret, isEncryptedSecret } from '../../src/config/crypto.js';
-import { createDbClient, type DbClient, type PgDbClient, type SqliteDbClient } from '../../src/db/index.js';
+import { createDbClient, type SqliteDbClient } from '../../src/db/index.js';
 import {
   LocalSecretStore,
   SecretStoreError,
@@ -241,7 +241,7 @@ if (pgUrl) {
       return {
         store,
         cleanup: async () => {
-          await client.close();
+          // schema.reset() and schema.drop() close all open clients; avoid double-ending pool.
         },
       };
     },
@@ -324,7 +324,7 @@ describe('SqlSecretStore persistence, versions, soft delete, and async seed atom
       expect(await store.list()).toEqual([]);
 
       const rowsAfterDelete = client.sqlite
-        .prepare<[], { version: number; deleted_at: number | null }>(
+        .prepare<[string], { version: number; deleted_at: number | null }>(
           'SELECT version, deleted_at FROM app_secrets WHERE key = ? ORDER BY version',
         )
         .all('k');
@@ -334,7 +334,7 @@ describe('SqlSecretStore persistence, versions, soft delete, and async seed atom
       await store.set('k', 'v4');
       expect(await store.get('k')).toBe('v4');
       const rowsAfterRestore = client.sqlite
-        .prepare<[], { version: number; deleted_at: number | null }>(
+        .prepare<[string], { version: number; deleted_at: number | null }>(
           'SELECT version, deleted_at FROM app_secrets WHERE key = ? ORDER BY version',
         )
         .all('k');
