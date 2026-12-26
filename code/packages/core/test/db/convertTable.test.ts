@@ -279,7 +279,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       .prepare(
         `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run('u1', 'idp', 'sub1', 'a@b.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
 
     const beforeCols = client.sqlite.prepare('PRAGMA table_info(users)').all();
     const beforeRows = client.sqlite.prepare('SELECT * FROM users').all();
@@ -306,7 +306,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
     expect(afterRows).toEqual(beforeRows);
 
     const coreRows = client.sqlite.prepare('SELECT id, email FROM users_core').all();
-    expect(coreRows).toEqual([{ id: 'u1', email: 'a@b.com' }]);
+    expect(coreRows).toEqual([{ id: 'u1', email: 'a@example.com' }]);
   });
 
   it('changes nothing when a converter throws', async () => {
@@ -315,7 +315,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       .prepare(
         `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run('u1', 'idp', 'sub1', 'a@b.com', 'bad-date', '2025-01-01T00:00:00.000Z');
+      .run('u1', 'idp', 'sub1', 'a@example.com', 'bad-date', '2025-01-01T00:00:00.000Z');
 
     await expect(
       withTransaction(client, async (tx) => {
