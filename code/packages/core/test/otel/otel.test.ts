@@ -304,7 +304,7 @@ describe('withTelemetrySpan', () => {
       return new Response(null, { status: 200 });
     });
 
-    const apiKey = 'sk-proj1234567890abcdef';
+    const apiKey = 'sk-' + 'proj1234567890abcdef';
 
     await expect(
       withTelemetrySpan(
