@@ -58,7 +58,7 @@ function makeHandler(audit: McpToolAuditEvent[] = [], maxOutputChars?: number) {
         inputSchema: z.object({}).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false },
         handler: () => {
-          throw new Error('handler blew up');
+          throw new PublicError(500, 'handler_error', 'handler blew up');
         },
       },
     ],
