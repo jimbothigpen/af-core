@@ -606,4 +606,335 @@ describe('coreAdapter', () => {
       }),
     ).rejects.toThrow(/toolChoice/i);
   });
+
+  it('streams OpenAI split-number and interleaved tool calls from a local HTTP server', async () => {
+    const sseChunks = [
+      {
+        id: 'chatcmpl-1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'gpt-4o-mini',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: 'assistant',
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_1',
+                  type: 'function',
+                  function: { name: 'calc', arguments: '{"x":1' },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'chatcmpl-1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'gpt-4o-mini',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  function: { arguments: '2,"y":' },
+                },
+                {
+                  index: 1,
+                  id: 'call_2',
+                  type: 'function',
+                  function: { name: 'lookup', arguments: '{"q":"he' },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'chatcmpl-1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'gpt-4o-mini',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  function: { arguments: '"ok"}' },
+                },
+                {
+                  index: 1,
+                  function: { arguments: 'llo"}' },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'chatcmpl-1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'gpt-4o-mini',
+        choices: [
+          {
+            index: 0,
+            delta: {},
+            finish_reason: 'tool_calls',
+          },
+        ],
+      },
+    ];
+
+    const server = createServer((_req, res) => {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      for (const chunk of sseChunks) {
+        res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    try {
+      const openaiLlm = new OpenAILLM({
+        apiKey: 'test-key',
+        model: 'gpt-4o-mini',
+        baseURL: `http://127.0.0.1:${port}/v1`,
+      });
+      const chatModel = toChatModel(new FakeProvider(openaiLlm), 'gpt-4o-mini');
+
+      const chunks = [];
+      for await (const chunk of chatModel.stream!({
+        messages: [{ role: 'user', content: 'run tools' }],
+        tools: [
+          {
+            name: 'calc',
+            description: 'Calculate',
+            parameters: { type: 'object' },
+          },
+          {
+            name: 'lookup',
+            description: 'Lookup',
+            parameters: { type: 'object' },
+          },
+        ],
+      })) {
+        chunks.push(chunk);
+      }
+
+      const joinedArgs = new Map<number, string>();
+      const ids = new Map<number, string>();
+      const names = new Map<number, string>();
+      let finishReason: string | undefined;
+
+      for (const chunk of chunks) {
+        if (chunk.finishReason !== undefined) {
+          finishReason = chunk.finishReason;
+        }
+        for (const delta of chunk.toolCallDeltas ?? []) {
+          if (delta.id !== undefined) ids.set(delta.index, delta.id);
+          if (delta.name !== undefined) names.set(delta.index, delta.name);
+          if (delta.argumentsDelta !== undefined) {
+            joinedArgs.set(
+              delta.index,
+              (joinedArgs.get(delta.index) ?? '') + delta.argumentsDelta,
+            );
+          }
+        }
+      }
+
+      expect(finishReason).toBe('tool_calls');
+      expect(ids.get(0)).toBe('call_1');
+      expect(names.get(0)).toBe('calc');
+      expect(ids.get(1)).toBe('call_2');
+      expect(names.get(1)).toBe('lookup');
+      expect(JSON.parse(joinedArgs.get(0)!)).toEqual({ x: 12, y: 'ok' });
+      expect(JSON.parse(joinedArgs.get(1)!)).toEqual({ q: 'hello' });
+    } finally {
+      server.close();
+    }
+  });
+
+  it('streams and completes Ollama same-tool calls, usage, and finishReason from a local HTTP server', async () => {
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}') as {
+          stream?: boolean;
+          messages?: Array<{ content?: string }>;
+        };
+        const omitUsage = parsed.messages?.some((m) => m.content === 'no-usage');
+
+        if (parsed.stream) {
+          res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+          res.write(
+            `${JSON.stringify({
+              model: 'llama3.2',
+              created_at: '2026-01-01T00:00:00Z',
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  { function: { name: 'search', arguments: { q: 'first' } } },
+                ],
+              },
+              done: false,
+            })}\n`,
+          );
+          res.write(
+            `${JSON.stringify({
+              model: 'llama3.2',
+              created_at: '2026-01-01T00:00:00Z',
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  { function: { name: 'search', arguments: { q: 'second' } } },
+                ],
+              },
+              done: false,
+            })}\n`,
+          );
+          res.write(
+            `${JSON.stringify({
+              model: 'llama3.2',
+              created_at: '2026-01-01T00:00:00Z',
+              message: { role: 'assistant', content: '' },
+              done: true,
+              done_reason: 'stop',
+              ...(omitUsage
+                ? {}
+                : { prompt_eval_count: 18, eval_count: 7 }),
+            })}\n`,
+          );
+          res.end();
+          return;
+        }
+
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: 'llama3.2',
+            created_at: '2026-01-01T00:00:00Z',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [
+                { function: { name: 'search', arguments: { q: 'first' } } },
+                { function: { name: 'search', arguments: { q: 'second' } } },
+              ],
+            },
+            done: true,
+            done_reason: 'stop',
+            ...(omitUsage ? {} : { prompt_eval_count: 18, eval_count: 7 }),
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    try {
+      const ollamaLlm = new OllamaLLM({
+        baseURL: `http://127.0.0.1:${port}`,
+        model: 'llama3.2',
+      });
+      const chatModel = toChatModel(new FakeProvider(ollamaLlm), 'llama3.2');
+
+      // 1. Streaming with usage & finishReason
+      const chunks = [];
+      for await (const chunk of chatModel.stream!({
+        messages: [{ role: 'user', content: 'run twice' }],
+        tools: [
+          {
+            name: 'search',
+            description: 'Search',
+            parameters: { type: 'object' },
+          },
+        ],
+      })) {
+        chunks.push(chunk);
+      }
+
+      const joinedArgs = new Map<number, string>();
+      const ids = new Map<number, string>();
+      const names = new Map<number, string>();
+      let finishReason: string | undefined;
+      let usage: { promptTokens?: number; completionTokens?: number; totalTokens?: number } | undefined;
+
+      for (const chunk of chunks) {
+        if (chunk.finishReason !== undefined) finishReason = chunk.finishReason;
+        if (chunk.usage !== undefined) usage = chunk.usage;
+        for (const delta of chunk.toolCallDeltas ?? []) {
+          if (delta.id !== undefined) ids.set(delta.index, delta.id);
+          if (delta.name !== undefined) names.set(delta.index, delta.name);
+          if (delta.argumentsDelta !== undefined) {
+            joinedArgs.set(
+              delta.index,
+              (joinedArgs.get(delta.index) ?? '') + delta.argumentsDelta,
+            );
+          }
+        }
+      }
+
+      expect(ids.get(0)).toBeTruthy();
+      expect(ids.get(1)).toBeTruthy();
+      expect(ids.get(0)).not.toBe(ids.get(1));
+      expect(names.get(0)).toBe('search');
+      expect(names.get(1)).toBe('search');
+      expect(JSON.parse(joinedArgs.get(0)!)).toEqual({ q: 'first' });
+      expect(JSON.parse(joinedArgs.get(1)!)).toEqual({ q: 'second' });
+      expect(finishReason).toBe('stop');
+      expect(usage).toEqual({
+        promptTokens: 18,
+        completionTokens: 7,
+        totalTokens: 25,
+      });
+
+      // 2. Non-streaming complete() with usage & finishReason
+      const completed = await chatModel.complete({
+        messages: [{ role: 'user', content: 'run twice' }],
+      });
+      expect(completed.toolCalls).toHaveLength(2);
+      expect(completed.toolCalls[0]?.id).not.toBe(completed.toolCalls[1]?.id);
+      expect(completed.finishReason).toBe('stop');
+      expect(completed.usage).toEqual({
+        promptTokens: 18,
+        completionTokens: 7,
+        totalTokens: 25,
+      });
+
+      // 3. Missing usage stays undefined (never 0)
+      const noUsageCompleted = await chatModel.complete({
+        messages: [{ role: 'user', content: 'no-usage' }],
+      });
+      expect(noUsageCompleted.usage).toBeUndefined();
+    } finally {
+      server.close();
+    }
+  });
 });
