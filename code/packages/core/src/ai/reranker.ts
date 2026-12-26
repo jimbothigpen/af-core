@@ -126,30 +126,43 @@ async function runWithTimeout<T>(
   timeoutMs: number,
   external?: AbortSignal,
 ): Promise<T> {
+  if (external?.aborted) {
+    throw external.reason ?? new Error('aborted');
+  }
+
   const controller = new AbortController();
-  const work = fn(controller.signal);
-  // Avoid an unhandled rejection if the timeout wins the race.
-  work.catch(() => undefined);
-
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller.abort(new Error('timed out'));
-      reject(new Error(`rerank timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-
-  const aborted = external
-    ? new Promise<never>((_, reject) => {
-        if (external.aborted) reject(external.reason);
-        else external.addEventListener('abort', () => reject(external.reason), { once: true });
-      })
-    : undefined;
+  let onAbort: (() => void) | undefined;
 
   try {
+    const aborted = external
+      ? new Promise<never>((_, reject) => {
+          onAbort = () => {
+            const reason = external.reason ?? new Error('aborted');
+            controller.abort(reason);
+            reject(reason);
+          };
+          external.addEventListener('abort', onAbort, { once: true });
+        })
+      : undefined;
+
+    const work = fn(controller.signal);
+    // Avoid an unhandled rejection if the timeout wins the race.
+    work.catch(() => undefined);
+
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort(new Error('timed out'));
+        reject(new Error(`rerank timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+
     return await (aborted ? Promise.race([work, timeout, aborted]) : Promise.race([work, timeout]));
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (external && onAbort) {
+      external.removeEventListener('abort', onAbort);
+    }
   }
 }
 
@@ -163,6 +176,10 @@ export function createReranker(defaultModel?: ChatModel): Reranker {
   return {
     model: defaultModel,
     async rerank(options: RerankOptions): Promise<RerankResult> {
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new Error('aborted');
+      }
+
       const count = options.documents.length;
       const original = options.documents.map((document, index) => ({
         index,
@@ -208,6 +225,9 @@ export function createReranker(defaultModel?: ChatModel): Reranker {
         merged.sort((a, b) => b.score - a.score || a.index - b.index);
         return { results: merged, skipped: false, failOpen: false };
       } catch (error) {
+        if (options.signal?.aborted) {
+          throw error;
+        }
         const reason = error instanceof Error ? error.message : String(error);
         return { results: original, skipped: false, failOpen: true, reason };
       }

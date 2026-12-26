@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { EMBED_BATCH_SIZE, EMBED_TIMEOUT_MS, createEmbedder } from '../../src/ai/embeddings.js';
 import { FakeEmbeddingModel } from './fakes.js';
@@ -80,5 +81,67 @@ describe('createEmbedder', () => {
     const result = await embedder.embed(inputs(2), { timeoutMs: 10 });
     expect(result.degraded).toBe(true);
     expect(result.errors[0]?.reason).toContain('timed out');
+  });
+
+  it('makes no request and removes listeners when already aborted', async () => {
+    const model = new FakeEmbeddingModel();
+    const embedder = createEmbedder(model);
+    const controller = new AbortController();
+    controller.abort(new Error('cancelled'));
+
+    await expect(embedder.embed(inputs(4), { signal: controller.signal })).rejects.toThrow('cancelled');
+    expect(model.calls).toHaveLength(0);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('aborts the provider request and starts no further batch on cancel', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const model = {
+      model: 'hang',
+      embed: ({ signal }: { input: string[]; signal?: AbortSignal }) => {
+        signals.push(signal);
+        return new Promise<never>(() => undefined);
+      },
+    };
+    const embedder = createEmbedder(model as never);
+    const controller = new AbortController();
+
+    const promise = embedder.embed(inputs(4), { batchSize: 2, signal: controller.signal });
+    controller.abort(new Error('cancelled'));
+
+    await expect(promise).rejects.toThrow('cancelled');
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('starts no further batch when aborted between batches', async () => {
+    const controller = new AbortController();
+    const model = new FakeEmbeddingModel('embed', [
+      (batch) => {
+        controller.abort(new Error('stop between batches'));
+        return { model: 'embed', embeddings: batch.map(() => [1]) };
+      },
+      (batch) => ({ model: 'embed', embeddings: batch.map(() => [2]) }),
+    ]);
+    const embedder = createEmbedder(model);
+
+    await expect(embedder.embed(inputs(4), { batchSize: 2, signal: controller.signal })).rejects.toThrow(
+      'stop between batches',
+    );
+    expect(model.calls).toHaveLength(1);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('brings listener count back to zero after completion or provider error', async () => {
+    const controller = new AbortController();
+    const okEmbedder = createEmbedder(new FakeEmbeddingModel());
+    await okEmbedder.embed(inputs(4), { batchSize: 2, signal: controller.signal });
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+
+    const failEmbedder = createEmbedder(new FakeEmbeddingModel('embed', [new Error('gpu busy')]));
+    const result = await failEmbedder.embed(inputs(2), { signal: controller.signal });
+    expect(result.degraded).toBe(true);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   });
 });

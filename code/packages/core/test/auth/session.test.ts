@@ -77,8 +77,28 @@ describe('cookie flags', () => {
   it('clears the cookie with Max-Age=0', () => {
     const cookie = clearSessionCookie('rsch', { publicUrl: 'https://af-rsch.example.test' });
     expect(cookie).toContain('af_rsch_session=');
+    expect(cookie).toContain('Path=/');
     expect(cookie).toContain('Max-Age=0');
     expect(cookie).toContain('Secure');
+  });
+
+  it('uses the same attributes for set and clear with a custom path and defaults to /', () => {
+    const setDefault = serializeSessionCookie('rsch', 'tok', { publicUrl: 'https://af-rsch.example.test' });
+    const clearDefault = clearSessionCookie('rsch', { publicUrl: 'https://af-rsch.example.test' });
+    expect(setDefault.split('; ').slice(1)).toEqual(['Path=/', 'HttpOnly', 'SameSite=Lax', 'Secure']);
+    expect(clearDefault.split('; ').slice(1)).toEqual(['Path=/', 'HttpOnly', 'SameSite=Lax', 'Secure', 'Max-Age=0']);
+
+    const opts = { publicUrl: 'https://af-rsch.example.test', path: '/app', sameSite: 'strict' as const };
+    const setCustom = serializeSessionCookie('rsch', 'tok', opts);
+    const clearCustom = clearSessionCookie('rsch', opts);
+    expect(setCustom.split('; ').slice(1)).toEqual(['Path=/app', 'HttpOnly', 'SameSite=Strict', 'Secure']);
+    expect(clearCustom.split('; ').slice(1)).toEqual([
+      'Path=/app',
+      'HttpOnly',
+      'SameSite=Strict',
+      'Secure',
+      'Max-Age=0',
+    ]);
   });
 });
 
@@ -162,6 +182,18 @@ describe('createLogoutHandler', () => {
     const response = handler(new Request('https://af-rsch.example.test/api/auth/logout', { method: 'POST' }));
     expect(response.status).toBe(204);
     expect(response.headers.get('set-cookie')).toContain('af_rsch_session=');
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('clears the cookie with the configured path on logout', () => {
+    const appLogout = createLogoutHandler({
+      service: 'rsch',
+      publicUrl: 'https://af-rsch.example.test',
+      path: '/app',
+    });
+    const response = appLogout(new Request('https://af-rsch.example.test/app/api/auth/logout', { method: 'POST' }));
+    expect(response.status).toBe(204);
+    expect(response.headers.get('set-cookie')).toContain('Path=/app');
     expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
   });
 

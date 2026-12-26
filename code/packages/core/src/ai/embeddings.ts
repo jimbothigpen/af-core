@@ -49,29 +49,42 @@ async function withTimeout<T>(
   timeoutMs: number,
   external?: AbortSignal,
 ): Promise<T> {
+  if (external?.aborted) {
+    throw external.reason ?? new Error('aborted');
+  }
+
   const controller = new AbortController();
-  const work = fn(controller.signal);
-  work.catch(() => undefined);
-
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller.abort(new Error('timed out'));
-      reject(new Error(`embedding batch timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-
-  const aborted = external
-    ? new Promise<never>((_, reject) => {
-        if (external.aborted) reject(external.reason);
-        else external.addEventListener('abort', () => reject(external.reason), { once: true });
-      })
-    : undefined;
+  let onAbort: (() => void) | undefined;
 
   try {
+    const aborted = external
+      ? new Promise<never>((_, reject) => {
+          onAbort = () => {
+            const reason = external.reason ?? new Error('aborted');
+            controller.abort(reason);
+            reject(reason);
+          };
+          external.addEventListener('abort', onAbort, { once: true });
+        })
+      : undefined;
+
+    const work = fn(controller.signal);
+    work.catch(() => undefined);
+
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort(new Error('timed out'));
+        reject(new Error(`embedding batch timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+
     return await (aborted ? Promise.race([work, timeout, aborted]) : Promise.race([work, timeout]));
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (external && onAbort) {
+      external.removeEventListener('abort', onAbort);
+    }
   }
 }
 
@@ -91,6 +104,10 @@ export function createEmbedder(defaultModel?: EmbeddingModel): Embedder {
   return {
     model: defaultModel,
     async embed(inputs: readonly string[], options: EmbedOptions = {}): Promise<EmbedResult> {
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new Error('aborted');
+      }
+
       const vectors: Array<number[] | null> = new Array<number[] | null>(inputs.length).fill(null);
       const embeddings: Array<{ index: number; vector: number[] }> = [];
       const errors: Array<{ batch: number; reason: string }> = [];
@@ -113,6 +130,9 @@ export function createEmbedder(defaultModel?: EmbeddingModel): Embedder {
 
       let offset = 0;
       for (let batch = 0; batch < batches.length; batch += 1) {
+        if (options.signal?.aborted) {
+          throw options.signal.reason ?? new Error('aborted');
+        }
         const items = batches[batch]!;
         const start = offset;
         offset += items.length;
@@ -130,6 +150,9 @@ export function createEmbedder(defaultModel?: EmbeddingModel): Embedder {
             embeddings.push({ index: start + i, vector });
           });
         } catch (error) {
+          if (options.signal?.aborted) {
+            throw error;
+          }
           errors.push({ batch, reason: error instanceof Error ? error.message : String(error) });
         }
       }

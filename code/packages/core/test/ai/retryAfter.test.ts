@@ -55,6 +55,12 @@ describe('parseRetryAfter (via getRetryAfterMs)', () => {
     expect(isSaturationStatus(500)).toBe(false);
     expect(isSaturationStatus(undefined)).toBe(false);
   });
+
+  it('respects custom saturationStatuses in isSaturationStatus', () => {
+    expect(isSaturationStatus(502, [502])).toBe(true);
+    expect(isSaturationStatus(429, [502])).toBe(false);
+    expect(isSaturationStatus(429, [])).toBe(false);
+  });
 });
 
 describe('computeCooldown', () => {
@@ -85,6 +91,15 @@ describe('computeCooldown', () => {
   it('promotes to hard when Retry-After is at least the hard window', () => {
     const decision = computeCooldown({ status: 429, retryAfterMs: HARD_COOLDOWN_MS, now: 0 });
     expect(decision).toMatchObject({ kind: 'hard', cooldownMs: HARD_COOLDOWN_MS });
+  });
+
+  it('respects custom saturationStatuses', () => {
+    expect(computeCooldown({ status: 502, saturationStatuses: [502], now: 0 })).toMatchObject({
+      kind: 'transient',
+      status: 502,
+      cooldownMs: TRANSIENT_COOLDOWN_MS,
+    });
+    expect(computeCooldown({ status: 429, saturationStatuses: [502], now: 0 })).toBeNull();
   });
 });
 
@@ -132,5 +147,17 @@ describe('CooldownTracker', () => {
     const tracker = new CooldownTracker({ now: () => 0 });
     const decision = tracker.recordFailure(429, 12_000);
     expect(decision?.cooldownMs).toBe(12_000);
+  });
+
+  it('uses custom saturationStatuses exclusively', () => {
+    const tracker = new CooldownTracker({ now: () => 0, saturationStatuses: [502] });
+    expect(tracker.recordFailure(429)).toBeNull();
+    expect(tracker.isCoolingDown()).toBe(false);
+    expect(tracker.consecutiveFailures).toBe(0);
+
+    const decision = tracker.recordFailure(502);
+    expect(decision).toMatchObject({ kind: 'transient', status: 502, cooldownMs: TRANSIENT_COOLDOWN_MS });
+    expect(tracker.isCoolingDown()).toBe(true);
+    expect(tracker.consecutiveFailures).toBe(1);
   });
 });

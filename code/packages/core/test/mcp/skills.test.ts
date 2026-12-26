@@ -129,6 +129,19 @@ describe('skill path helpers', () => {
     expect(mimeTypeForPath('a.unknownext')).toBe('text/plain');
   });
 
+  it.each(['5', 'null', 'false', '{ read: true }', '[skills:read, 5]'])('rejects invalid scope value %s', (value) => {
+    expect(() => parseSkillMetadata(`---\nscopes: ${value}\n---\n# Body`, 'scoped')).toThrow(/scopes must be/);
+  });
+
+  it.each(['name: [broken', '- not-a-mapping'])('names the skill when frontmatter is invalid: %s', (yaml) => {
+    expect(() => parseSkillMetadata(`---\n${yaml}\n---\n# Body`, 'scoped')).toThrow(/Skill "scoped": invalid YAML frontmatter/);
+  });
+
+  it('combines frontmatter scope aliases', () => {
+    const body = '---\nscopes: [a]\nrequiredScopes:\n  - b\nrequired_scopes: c, d\n---\n# Body';
+    expect(parseSkillMetadata(body, 'scoped').scopes).toEqual(['a', 'b', 'c', 'd']);
+  });
+
   it('parses YAML frontmatter and falls back to the first body line', () => {
     expect(parseSkillMetadata('---\nname: custom\ndescription: From frontmatter\n---\n# Body', 'dir')).toEqual({
       name: 'custom',
@@ -138,6 +151,15 @@ describe('skill path helpers', () => {
       name: 'dir',
       description: 'First real line.',
     });
+  });
+
+  it.each([
+    ['block list', 'scopes:\n  - skills:read\n  - skills:write'],
+    ['inline list', 'scopes: [skills:read, skills:write]'],
+    ['comma string', 'scopes: skills:read, skills:write'],
+  ])('parses scopes from a YAML %s', (_format, scopeYaml) => {
+    const body = `---\nname: custom\ndescription: Scoped skill\n${scopeYaml}\n---\n# Body`;
+    expect(parseSkillMetadata(body, 'dir').scopes).toEqual(['skills:read', 'skills:write']);
   });
 });
 
@@ -222,6 +244,47 @@ describe('SEP-2640 skill provider (in-memory)', () => {
       }),
     ).rejects.toThrow(/must live under scripts\/ or references\//);
   });
+
+  it.each([
+    ['block list', 'scopes:\n  - skills:read\n  - skills:write'],
+    ['inline list', 'scopes: [skills:read, skills:write]'],
+    ['comma string', 'scopes: skills:read, skills:write'],
+  ])('requires scopes written as a YAML %s for discovery and reads', async (_format, scopeYaml) => {
+    const body = `---\nname: scoped\ndescription: Scoped skill\n${scopeYaml}\n---\n# Scoped`;
+    const provider = await createSkillProvider({
+      skills: [{ name: 'scoped', description: 'Scoped skill', body }],
+    });
+    const handler = handlerWithSkills(provider);
+
+    expect(provider.index()).toBe('[]');
+    expect(await provider.list()).toEqual([]);
+    expect((await listResources(handler)).map((resource) => resource.uri)).not.toContain('skill://scoped/SKILL.md');
+    await expect(provider.get('scoped')).rejects.toThrow(/Missing required scope/);
+    expect((await readResource(handler, 'skill://scoped/SKILL.md')).error?.message).toMatch(/Missing required scope/);
+
+    expect(JSON.parse(provider.index(['skills:read', 'skills:write']))).toEqual([
+      { name: 'scoped', description: 'Scoped skill', uri: 'skill://scoped/SKILL.md' },
+    ]);
+  });
+
+  it('rejects numeric frontmatter scopes at load time', async () => {
+    const body = '---\nname: scoped\ndescription: Scoped skill\nscopes: 5\n---\n# Scoped';
+    await expect(
+      createSkillProvider({ skills: [{ name: 'scoped', description: 'Scoped skill', body }] }),
+    ).rejects.toThrow(/scopes must be a list of strings or a comma-separated string/);
+  });
+
+  it('combines scopes supplied in code and frontmatter', async () => {
+    const body = '---\nname: scoped\ndescription: Scoped skill\nscopes: [file:read]\n---\n# Scoped';
+    const provider = await createSkillProvider({
+      skills: [{ name: 'scoped', description: 'Scoped skill', body, scopes: ['code:read'] }],
+    });
+
+    expect(provider.index(['code:read'])).toBe('[]');
+    expect(provider.index(['file:read'])).toBe('[]');
+    await expect(provider.get('scoped', ['code:read'])).rejects.toThrow(/file:read/);
+    expect((await provider.get('scoped', ['code:read', 'file:read'])).name).toBe('scoped');
+  });
 });
 
 describe('SEP-2640 skill provider (filesystem)', () => {
@@ -248,6 +311,30 @@ describe('SEP-2640 skill provider (filesystem)', () => {
 
   afterAll(async () => {
     if (root) await rm(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['block list', 'scopes:\n  - skills:read'],
+    ['invalid value', 'scopes: 5'],
+  ])('enforces filesystem frontmatter scopes: %s', async (_label, scopeYaml) => {
+    const scopedRoot = await mkdtemp(path.join(tmpdir(), 'af-core-scoped-skills-'));
+    try {
+      await mkdir(path.join(scopedRoot, 'scoped'));
+      await writeFile(
+        path.join(scopedRoot, 'scoped', 'SKILL.md'),
+        `---\nname: scoped\ndescription: Scoped skill\n${scopeYaml}\n---\n# Scoped`,
+      );
+      if (scopeYaml === 'scopes: 5') {
+        await expect(createSkillProvider({ directory: scopedRoot })).rejects.toThrow(/scopes must be/);
+      } else {
+        const provider = await createSkillProvider({ directory: scopedRoot });
+        expect(provider.index()).toBe('[]');
+        await expect(provider.get('scoped')).rejects.toThrow(/Missing required scope/);
+        expect((await provider.get('scoped', ['skills:read'])).name).toBe('scoped');
+      }
+    } finally {
+      await rm(scopedRoot, { recursive: true, force: true });
+    }
   });
 
   it('loads skills from <skill>/SKILL.md and lists support files', async () => {

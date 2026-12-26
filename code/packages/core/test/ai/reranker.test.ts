@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_RERANK_DOC_CHARS,
@@ -146,5 +147,53 @@ describe('createReranker', () => {
       documentIds: ['a', 'b', 'c', 'd'],
     });
     expect(result.results[0]).toMatchObject({ index: 3, id: 'd' });
+  });
+
+  it('makes no request and rejects when already aborted', async () => {
+    const model = new FakeChatModel('rerank');
+    const reranker = createReranker(model);
+    const controller = new AbortController();
+    controller.abort(new Error('cancelled'));
+
+    await expect(
+      reranker.rerank({ query: QUERY, documents: docs(5), signal: controller.signal }),
+    ).rejects.toThrow('cancelled');
+    expect(model.requests).toHaveLength(0);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('aborts the provider request and rejects on cancel instead of falling back', async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const hanging = {
+      model: 'hang',
+      complete: ({ signal }: { signal?: AbortSignal }) => {
+        receivedSignal = signal;
+        return new Promise<never>(() => undefined);
+      },
+    };
+    const reranker = createReranker(hanging as never);
+    const controller = new AbortController();
+
+    const promise = reranker.rerank({ query: QUERY, documents: docs(5), signal: controller.signal });
+    controller.abort(new Error('cancelled'));
+
+    await expect(promise).rejects.toThrow('cancelled');
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('brings listener count back to zero after completion or provider error', async () => {
+    const controller = new AbortController();
+    const okModel = new FakeChatModel('rerank', [completion({ content: '{"scores":[]}' })]);
+    const okReranker = createReranker(okModel);
+    await okReranker.rerank({ query: QUERY, documents: docs(4), signal: controller.signal });
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+
+    const failModel = new FakeChatModel('rerank', [new Error('gpu exploded')]);
+    const failReranker = createReranker(failModel);
+    const result = await failReranker.rerank({ query: QUERY, documents: docs(5), signal: controller.signal });
+    expect(result.failOpen).toBe(true);
+    expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3, 4]);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   });
 });

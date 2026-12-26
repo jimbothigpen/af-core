@@ -230,30 +230,37 @@ export function verifySessionToken(
   return payload;
 }
 
+function sessionCookieAttributes(
+  service: string,
+  value: string,
+  options: Omit<SessionCookieOptions, 'service'> = {},
+): string[] {
+  const path = options.path && options.path !== '/' ? options.path : '/';
+  const attributes = [
+    `${sessionCookieName(service)}=${value}`,
+    `Path=${path}`,
+    'HttpOnly',
+    `SameSite=${capitalize(options.sameSite ?? 'lax')}`,
+  ];
+  if (options.secure ?? isSecureCookie(options.publicUrl)) attributes.push('Secure');
+  return attributes;
+}
+
 /** Serializes a session cookie header value with the required attributes. */
 export function serializeSessionCookie(
   service: string,
   token: string,
   options: Omit<SessionCookieOptions, 'service'> = {},
 ): string {
-  const attributes = [
-    `${sessionCookieName(service)}=${token}`,
-    'Path=/',
-    'HttpOnly',
-    `SameSite=${capitalize(options.sameSite ?? 'lax')}`,
-  ];
-  if (options.path && options.path !== '/') {
-    attributes[1] = `Path=${options.path}`;
-  }
-  if (options.secure ?? isSecureCookie(options.publicUrl)) attributes.push('Secure');
+  const attributes = sessionCookieAttributes(service, token, options);
   if (options.maxAgeSeconds !== undefined) attributes.push(`Max-Age=${Math.max(0, Math.floor(options.maxAgeSeconds))}`);
   return attributes.join('; ');
 }
 
 /** Serializes the cookie header that clears the session. */
 export function clearSessionCookie(service: string, options: Omit<SessionCookieOptions, 'service'> = {}): string {
-  const attributes = [`${sessionCookieName(service)}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
-  if (options.secure ?? isSecureCookie(options.publicUrl)) attributes.push('Secure');
+  const attributes = sessionCookieAttributes(service, '', options);
+  attributes.push('Max-Age=0');
   return attributes.join('; ');
 }
 
@@ -316,6 +323,7 @@ export function createSessionManager(options: SessionOptions): SessionManager {
         publicUrl: options.publicUrl,
         secure: options.secure,
         path: options.path,
+        sameSite: options.sameSite,
       });
     },
   };

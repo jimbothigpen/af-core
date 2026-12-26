@@ -94,8 +94,13 @@ export function getRetryAfterMs(error: unknown, now: number = Date.now()): numbe
 }
 
 /** True when `status` is a shared-GPU saturation signal. */
-export function isSaturationStatus(status: number | undefined): boolean {
-  return status === 429 || status === 503;
+export function isSaturationStatus(
+  status: number | undefined,
+  saturationStatuses?: readonly number[] | ReadonlySet<number>,
+): boolean {
+  if (status === undefined) return false;
+  if (saturationStatuses === undefined) return status === 429 || status === 503;
+  return 'has' in saturationStatuses ? saturationStatuses.has(status) : saturationStatuses.includes(status);
 }
 
 export interface ComputeCooldownInput {
@@ -106,6 +111,8 @@ export interface ComputeCooldownInput {
   failures?: number;
   /** Clock injection. */
   now?: number;
+  /** Statuses treated as saturation (default `[429, 503]`). */
+  saturationStatuses?: readonly number[] | ReadonlySet<number>;
 }
 
 /**
@@ -116,7 +123,7 @@ export interface ComputeCooldownInput {
  * failure streak) promotes the decision to `hard` (`180s`).
  */
 export function computeCooldown(input: ComputeCooldownInput): CooldownDecision | null {
-  if (!isSaturationStatus(input.status)) return null;
+  if (!isSaturationStatus(input.status, input.saturationStatuses)) return null;
   const now = input.now ?? Date.now();
   const failures = Math.max(1, input.failures ?? 1);
   const retryAfterMs = input.retryAfterMs;
@@ -138,6 +145,8 @@ export function computeCooldown(input: ComputeCooldownInput): CooldownDecision |
 
 export interface CooldownTrackerOptions {
   now?: () => number;
+  /** Statuses treated as saturation (default `[429, 503]`). */
+  saturationStatuses?: readonly number[] | ReadonlySet<number>;
 }
 
 /**
@@ -148,12 +157,14 @@ export interface CooldownTrackerOptions {
  */
 export class CooldownTracker {
   private readonly now: () => number;
+  private readonly saturationStatuses: ReadonlySet<number>;
   private failures = 0;
   private until = 0;
   private last: CooldownDecision | undefined;
 
   constructor(options: CooldownTrackerOptions = {}) {
     this.now = options.now ?? (() => Date.now());
+    this.saturationStatuses = new Set(options.saturationStatuses ?? [429, 503]);
   }
 
   /**
@@ -163,7 +174,7 @@ export class CooldownTracker {
    * value.
    */
   recordFailure(status: number, retryAfter?: string | number): CooldownDecision | null {
-    if (!isSaturationStatus(status)) return null;
+    if (!isSaturationStatus(status, this.saturationStatuses)) return null;
     this.failures += 1;
     const retryAfterMs =
       typeof retryAfter === 'number' ? retryAfter : parseRetryAfter(retryAfter ?? undefined, this.now());
@@ -172,6 +183,7 @@ export class CooldownTracker {
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
       failures: this.failures,
       now: this.now(),
+      saturationStatuses: this.saturationStatuses,
     });
     if (decision) {
       this.until = decision.until;
