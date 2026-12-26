@@ -37,7 +37,7 @@ import {
   type ProtectedResourceMetadataOptions,
 } from './prm.js';
 import { createAuthenticatedMcpProtocol, DEFAULT_MCP_LIST_TTL_MS } from './protocol.js';
-import { createMcpEventsController, type McpEventDefinition } from './events.js';
+import { createMcpEventsController, type McpEventDefinition, type McpEventOptions } from './events.js';
 import type { SkillProvider } from './skills.js';
 
 /** Authentication context attached to every authorized MCP request. */
@@ -181,6 +181,8 @@ export interface LazyMcpGatewayOptions {
    * `@modelcontextprotocol/server`'s default.
    */
   maxSubscriptions?: number;
+  /** Optional stream and subscription options for SEP-3415 events. */
+  eventOptions?: McpEventOptions;
   /** Optional SEP-3415 event definitions offered on protocol `2026-07-28`. */
   events?: readonly McpEventDefinition<unknown, unknown>[];
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
@@ -249,6 +251,8 @@ export interface McpHandlerOptions {
    * `@modelcontextprotocol/server`'s default.
    */
   maxSubscriptions?: number;
+  /** Optional stream and subscription options for SEP-3415 events. */
+  eventOptions?: McpEventOptions;
   /** Optional SEP-3415 event definitions offered on protocol `2026-07-28`. */
   events?: readonly McpEventDefinition<unknown, unknown>[];
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
@@ -619,6 +623,7 @@ function assertNonNegativeIntegerOption(name: 'listTtlMs' | 'maxSubscriptions', 
 function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   assertNonNegativeIntegerOption('listTtlMs', options.listTtlMs);
   assertNonNegativeIntegerOption('maxSubscriptions', options.maxSubscriptions);
+  assertNonNegativeIntegerOption('maxSubscriptions', options.eventOptions?.maxSubscriptions);
   if (options.protectedResourceMetadata && typeof options.protectedResourceMetadata === 'object') {
     validateProtectedResourceMetadataOptions(options.protectedResourceMetadata);
   }
@@ -653,6 +658,8 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     ? createMcpEventsController({
       events: options.events,
       maxSubscriptions: options.maxSubscriptions,
+      eventOptions: options.eventOptions,
+      logger,
       scopeMatcher,
       onAudit: emitAudit,
     })
@@ -1000,6 +1007,7 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     maxBodyBytes: options.maxBodyBytes,
     listTtlMs: options.listTtlMs,
     maxSubscriptions: options.maxSubscriptions,
+    eventOptions: options.eventOptions,
     events: options.events,
     allowedOrigins: options.allowedOrigins,
     errorMapper: options.errorMapper,

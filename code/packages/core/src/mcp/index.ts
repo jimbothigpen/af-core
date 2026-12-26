@@ -64,6 +64,7 @@ export type {
   McpEventContext,
   McpEventDefinition,
   McpEventInput,
+  McpEventOptions,
   McpEventResult,
 } from './events.js';
 

@@ -19,7 +19,24 @@ import {
   type EventResult,
 } from '@modelcontextprotocol/server/ext/events';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import type { ErrorLogger } from '../ops/errors.js';
+import { redactSensitiveFields } from '../ops/logger.js';
 import type { McpAuthContext, McpScopeMatcher, McpToolAuditEvent } from './server.js';
+
+export const DEFAULT_EVENT_CHECK_INTERVAL_MS = 2_000;
+export const DEFAULT_EVENT_HEARTBEAT_MS = 30_000;
+
+/** Stream and subscription options forwarded to `EventsExtension`. */
+export interface McpEventOptions {
+  /** Interval between push `check` runs in milliseconds. Defaults to `2000`. */
+  checkIntervalMs?: number;
+  /** Push heartbeat interval in milliseconds. Defaults to `30000`. */
+  heartbeatMs?: number;
+  /** How long a poll subscription lives without a poll in milliseconds. */
+  pollSubscriptionTtlMs?: number;
+  /** Maximum number of open subscriptions/listen streams in one process. */
+  maxSubscriptions?: number;
+}
 
 const EVENT_NAME_PATTERN = /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/;
 
@@ -126,6 +143,8 @@ function missingScopes(
 export function createMcpEventsController(options: {
   events: readonly McpEventDefinition<unknown, unknown>[];
   maxSubscriptions?: number;
+  eventOptions?: McpEventOptions;
+  logger?: ErrorLogger;
   scopeMatcher: McpScopeMatcher;
   onAudit: (event: McpToolAuditEvent) => Promise<void>;
 }): McpEventsController {
@@ -174,9 +193,24 @@ export function createMcpEventsController(options: {
     return { ...auth, tenantId };
   }
 
+  const checkIntervalMs = options.eventOptions?.checkIntervalMs ?? DEFAULT_EVENT_CHECK_INTERVAL_MS;
+  const heartbeatMs = options.eventOptions?.heartbeatMs ?? DEFAULT_EVENT_HEARTBEAT_MS;
+  const pollSubscriptionTtlMs = options.eventOptions?.pollSubscriptionTtlMs;
+  const maxSubscriptions = options.eventOptions?.maxSubscriptions ?? options.maxSubscriptions;
+
   const extension = new EventsExtension({
-    ...(options.maxSubscriptions !== undefined && options.maxSubscriptions > 0
-      ? { maxSubscriptions: options.maxSubscriptions }
+    checkIntervalMs,
+    heartbeatMs,
+    ...(pollSubscriptionTtlMs !== undefined ? { pollSubscriptionTtlMs } : {}),
+    ...(maxSubscriptions !== undefined && maxSubscriptions > 0
+      ? { maxSubscriptions }
+      : {}),
+    ...(options.logger
+      ? {
+        onerror: (error) => {
+          options.logger!.error('MCP events error', { error: redactSensitiveFields(error) });
+        },
+      }
       : {}),
     getPrincipal: () => {
       const auth = authStorage.getStore();
@@ -198,7 +232,7 @@ export function createMcpEventsController(options: {
       payloadSchema: event.payloadSchema as StandardSchema,
       onSubscribe: async (ctx) => {
         const auth = authStorage.getStore();
-        if (options.maxSubscriptions === 0) {
+        if (maxSubscriptions === 0) {
           throw new EventsError('resourceExhausted', 'Subscription limit reached', {
             limit: 'subscriptions',
             max: 0,
@@ -217,7 +251,7 @@ export function createMcpEventsController(options: {
       onUnsubscribe: (ctx) => {
         subscriptions.delete(ctx.subscriptionId);
       },
-      check: (ctx: CheckContext, args: Record<string, unknown>, cursor: string | null) => {
+      check: async (ctx: CheckContext, args: Record<string, unknown>, cursor: string | null) => {
         const auth = ctx.mode === 'poll'
           ? authStorage.getStore()
           : subscriptions.get(ctx.subscriptionId);
@@ -225,17 +259,29 @@ export function createMcpEventsController(options: {
           throw new EventsError('forbidden', 'Missing subscription authentication context');
         }
         const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
-        return event.check(
-          {
-            auth: { ...auth, tenantId },
-            tenantId,
+        try {
+          return await event.check(
+            {
+              auth: { ...auth, tenantId },
+              tenantId,
+              subscriptionId: ctx.subscriptionId,
+              signal: ctx.signal,
+              maxEvents: ctx.maxEvents,
+            },
+            args,
+            cursor,
+          );
+        } catch (err) {
+          if (err instanceof EventsError) throw err;
+          options.logger?.error('MCP event check failed', {
+            event: event.name,
             subscriptionId: ctx.subscriptionId,
-            signal: ctx.signal,
-            maxEvents: ctx.maxEvents,
-          },
-          args,
-          cursor,
-        );
+            tenantId,
+            mode: ctx.mode,
+            error: redactSensitiveFields(err),
+          });
+          return { events: [], cursor };
+        }
       },
     });
   }
