@@ -5,7 +5,7 @@
  * one DB client / logger / config instance per process.
  */
 
-import { createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
+import { apiKeysMigrations, coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
 import { createLogger } from '@agent-fabric/core/ops';
 import { loadServiceConfig } from './config';
 import pkg from '../../package.json';
@@ -36,7 +36,10 @@ export function migrate(): Promise<void> {
   migrationsPromise ??= (async () => {
     try {
       const db = await getDb();
-      await runAdvisoryMigrations(db, { lockKey: `af-core:${config.service}` });
+      await runAdvisoryMigrations(db, {
+        lockKey: `af-core:${config.service}`,
+        migrations: [...coreMigrations, ...apiKeysMigrations],
+      });
       log.info('migrations complete', { backend: db.backend });
     } catch (error) {
       migrationsPromise = undefined;

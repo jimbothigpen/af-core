@@ -8,11 +8,12 @@ export interface LoginViewProps {
   service: string;
   localEnabled: boolean;
   oidcEnabled: boolean;
+  initialError?: string;
 }
 
-export function LoginView({ service, localEnabled, oidcEnabled }: LoginViewProps) {
+export function LoginView({ service, localEnabled, oidcEnabled, initialError }: LoginViewProps) {
   const router = useRouter();
-  const [error, setError] = useState<string | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(initialError);
   const [busy, setBusy] = useState<boolean>(false);
 
   const handleLocalLogin = async (credentials: { username: string; password: string }): Promise<void> => {

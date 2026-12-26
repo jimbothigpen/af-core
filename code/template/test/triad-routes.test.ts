@@ -51,6 +51,8 @@ describe('template discovery triad routes', () => {
     vi.stubEnv('UI_ENABLED', 'false');
     vi.stubEnv('LOCAL_LOGIN_ENABLED', 'false');
     vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', 'https://idp.example.test');
+    vi.stubEnv('OIDC_CLIENT_ID', 'client-123');
     const updated = (await getCapabilities().json()) as { runtimeFlags: Record<string, unknown> };
     expect(updated.runtimeFlags.ui).toBe(false);
     expect(updated.runtimeFlags.uiEnabled).toBe(false);

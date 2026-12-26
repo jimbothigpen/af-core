@@ -1,4 +1,5 @@
 import { getTemplateOidcHandlers, isTemplateOidcEnabled } from '@/lib/auth';
+import { config } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -6,5 +7,14 @@ export async function GET(request: Request): Promise<Response> {
   if (!isTemplateOidcEnabled()) {
     return Response.json({ error: 'oidc_disabled' }, { status: 403, headers: { 'cache-control': 'no-store' } });
   }
-  return (await getTemplateOidcHandlers()).login(request);
+  const publicUrl = (process.env.PUBLIC_URL ?? config.publicUrl).replace(/\/+$/, '');
+  try {
+    const res = await (await getTemplateOidcHandlers()).login(request);
+    if (res.status === 502) {
+      return Response.redirect(`${publicUrl}/login?error=provider_unavailable`, 302);
+    }
+    return res;
+  } catch {
+    return Response.redirect(`${publicUrl}/login?error=provider_unavailable`, 302);
+  }
 }

@@ -1,11 +1,12 @@
-import { getAuthenticatedPublicUser } from '@/lib/auth';
+import { createSessionInfoHandler } from '@agent-fabric/core/auth';
+import { authenticateRequest } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
+const handler = createSessionInfoHandler({
+  authenticate: authenticateRequest,
+});
+
 export async function GET(request: Request): Promise<Response> {
-  const user = await getAuthenticatedPublicUser(request);
-  return Response.json(
-    { authenticated: user !== null, user },
-    { status: 200, headers: { 'cache-control': 'no-store' } },
-  );
+  return handler(request);
 }
