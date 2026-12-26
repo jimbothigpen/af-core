@@ -765,7 +765,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       cacheHints: { 'tools/list': { ttlMs: options.listTtlMs ?? DEFAULT_MCP_LIST_TTL_MS, cacheScope: 'private' } },
       ...(eventsController ? { extensions: [eventsController.extension] } : {}),
     });
-    eventsController?.filterListForServer(server, { ...auth, tenantId });
+    eventsController?.installEventsAuthMiddleware(server, { ...auth, tenantId });
     options.skills?.register(server, { scopes: auth.scopes });
     const lowLevel = server.server;
     lowLevel.registerCapabilities({ tools: { listChanged: true } });

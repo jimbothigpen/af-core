@@ -212,6 +212,7 @@ export type {
   ApiKeyAuthOptions,
   ApiKeyMcpRejection,
   ApiKeyAuthResult,
+  ApiKeyHasher,
   ApiKeyRecord,
   ApiKeyStore,
   GeneratedApiKey,

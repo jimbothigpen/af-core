@@ -103,7 +103,7 @@ export function defineMcpEvent<
 export interface McpEventsController {
   readonly extension: EventsExtension;
   runWithAuth<T>(auth: McpAuthContext, fn: () => Promise<T>): Promise<T>;
-  filterListForServer(server: McpServer, auth: McpAuthContext): void;
+  installEventsAuthMiddleware(server: McpServer, auth: McpAuthContext): void;
 }
 
 function hasSubject(auth: McpAuthContext | undefined): auth is McpAuthContext & { subject: string } {
@@ -133,6 +133,47 @@ export function createMcpEventsController(options: {
   const subscriptions = new Map<string, McpAuthContext>();
   const eventsByName = new Map<string, McpEventDefinition<unknown, unknown>>();
 
+  async function authorize(
+    event: McpEventDefinition<unknown, unknown>,
+    auth: McpAuthContext | undefined,
+  ): Promise<McpAuthContext & { subject: string }> {
+    const tenantId = normalizeTenantId(auth?.tenantId ?? DEFAULT_TENANT_ID);
+    if (!hasSubject(auth)) {
+      const message = 'Event subscriptions require an authenticated subject';
+      await options.onAudit({
+        tool: event.name,
+        subject: auth?.subject,
+        authMethod: auth?.authMethod,
+        tenantId,
+        scopes: auth?.scopes ?? [],
+        ok: false,
+        durationMs: 0,
+        outputChars: 0,
+        truncated: false,
+        error: message,
+      });
+      throw new EventsError('forbidden', message);
+    }
+    const missing = missingScopes(event, auth, options.scopeMatcher);
+    if (missing.length > 0) {
+      const message = `Missing required scope(s): ${missing.join(', ')}`;
+      await options.onAudit({
+        tool: event.name,
+        subject: auth.subject,
+        authMethod: auth.authMethod,
+        tenantId,
+        scopes: auth.scopes,
+        ok: false,
+        durationMs: 0,
+        outputChars: 0,
+        truncated: false,
+        error: message,
+      });
+      throw new EventsError('forbidden', message);
+    }
+    return { ...auth, tenantId };
+  }
+
   const extension = new EventsExtension({
     ...(options.maxSubscriptions !== undefined && options.maxSubscriptions > 0
       ? { maxSubscriptions: options.maxSubscriptions }
@@ -157,60 +198,36 @@ export function createMcpEventsController(options: {
       payloadSchema: event.payloadSchema as StandardSchema,
       onSubscribe: async (ctx) => {
         const auth = authStorage.getStore();
-        const tenantId = normalizeTenantId(auth?.tenantId ?? DEFAULT_TENANT_ID);
-        if (!hasSubject(auth)) {
-          const message = 'Event subscriptions require an authenticated subject';
-          await options.onAudit({
-            tool: event.name,
-            subject: auth?.subject,
-            authMethod: auth?.authMethod,
-            tenantId,
-            scopes: auth?.scopes ?? [],
-            ok: false,
-            durationMs: 0,
-            outputChars: 0,
-            truncated: false,
-            error: message,
-          });
-          throw new EventsError('forbidden', message);
-        }
         if (options.maxSubscriptions === 0) {
           throw new EventsError('resourceExhausted', 'Subscription limit reached', {
             limit: 'subscriptions',
             max: 0,
           });
         }
-        const missing = missingScopes(event, auth, options.scopeMatcher);
-        if (missing.length > 0) {
-          const message = `Missing required scope(s): ${missing.join(', ')}`;
-          await options.onAudit({
-            tool: event.name,
-            subject: auth.subject,
-            authMethod: auth.authMethod,
-            tenantId,
-            scopes: auth.scopes,
-            ok: false,
-            durationMs: 0,
-            outputChars: 0,
-            truncated: false,
-            error: message,
-          });
-          throw new EventsError('forbidden', message);
+        if (ctx.mode !== 'poll') {
+          const authorized = await authorize(event, auth);
+          subscriptions.set(ctx.subscriptionId, authorized);
+          return;
         }
-        subscriptions.set(ctx.subscriptionId, { ...auth, tenantId });
+        const tenantId = normalizeTenantId(auth?.tenantId ?? DEFAULT_TENANT_ID);
+        if (hasSubject(auth)) {
+          subscriptions.set(ctx.subscriptionId, { ...auth, tenantId });
+        }
       },
       onUnsubscribe: (ctx) => {
         subscriptions.delete(ctx.subscriptionId);
       },
       check: (ctx: CheckContext, args: Record<string, unknown>, cursor: string | null) => {
-        const auth = subscriptions.get(ctx.subscriptionId);
+        const auth = ctx.mode === 'poll'
+          ? authStorage.getStore()
+          : subscriptions.get(ctx.subscriptionId);
         if (!auth) {
           throw new EventsError('forbidden', 'Missing subscription authentication context');
         }
         const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
         return event.check(
           {
-            auth,
+            auth: { ...auth, tenantId },
             tenantId,
             subscriptionId: ctx.subscriptionId,
             signal: ctx.signal,
@@ -226,7 +243,7 @@ export function createMcpEventsController(options: {
   return {
     extension,
     runWithAuth: (auth, fn) => authStorage.run(auth, fn),
-    filterListForServer: (server, auth) => {
+    installEventsAuthMiddleware: (server, auth) => {
       server.server.use('events/list', async (request, ctx, next) => {
         const result = await next(request, ctx) as {
           events: Array<{ name: string }>;
@@ -243,6 +260,17 @@ export function createMcpEventsController(options: {
             return missingScopes(event, auth, options.scopeMatcher).length === 0;
           }),
         };
+      });
+      server.server.use('events/poll', async (request, ctx, next) => {
+        const params = (request as { params?: unknown }).params;
+        const name = params && typeof params === 'object'
+          ? (params as { name?: unknown }).name
+          : undefined;
+        const event = typeof name === 'string' ? eventsByName.get(name) : undefined;
+        if (event) {
+          await authorize(event, auth);
+        }
+        return next(request, ctx);
       });
     },
   };
