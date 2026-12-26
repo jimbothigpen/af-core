@@ -51,6 +51,63 @@ export function getEnvInt(name: string, fallback: number, env: NodeJS.ProcessEnv
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+export interface EnvIntStrictOptions {
+  fallback: number;
+  min?: number;
+  max?: number;
+}
+
+export interface EnvBoolStrictOptions {
+  fallback: boolean;
+}
+
+const DIGITS_ONLY = /^\d+$/;
+
+/**
+ * Parses an integer env var strictly: digits only, a safe integer and inside
+ * the bounds. Unset returns the fallback; anything else throws naming the setting.
+ */
+export function getEnvIntStrict(
+  name: string,
+  options: EnvIntStrictOptions,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = getEnvOrFile(name, env);
+  if (raw === undefined) return options.fallback;
+  const trimmed = raw.trim();
+  if (!DIGITS_ONLY.test(trimmed)) {
+    throw new Error(`Invalid integer for ${name}`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`Invalid integer for ${name}: not a safe integer`);
+  }
+  if (options.min !== undefined && parsed < options.min) {
+    throw new Error(`Invalid integer for ${name}: below minimum ${options.min}`);
+  }
+  if (options.max !== undefined && parsed > options.max) {
+    throw new Error(`Invalid integer for ${name}: above maximum ${options.max}`);
+  }
+  return parsed;
+}
+
+/**
+ * Parses a boolean env var strictly from 1/0, true/false, yes/no or on/off.
+ * Unset returns the fallback; anything else throws naming the setting.
+ */
+export function getEnvBoolStrict(
+  name: string,
+  options: EnvBoolStrictOptions,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = getEnvOrFile(name, env);
+  if (raw === undefined) return options.fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (TRUE_VALUES.has(normalized)) return true;
+  if (FALSE_VALUES.has(normalized)) return false;
+  throw new Error(`Invalid boolean for ${name}`);
+}
+
 /** Returns the value when non-empty, otherwise throws a descriptive error. */
 export function requireEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env): string {
   const value = getEnvOrFile(name, env);
