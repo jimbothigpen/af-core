@@ -285,6 +285,23 @@ Use `subscribeMcpEvents({ url, headers, event, args, cursorStore, onEvent, onGap
 
 - Persistent cursor stores for `subscribeMcpEvents`: `createFileCursorStore({ path, onError? })` writes atomically with mode `0600` (damaged/unparseable files report to `onError` and return `null`, while unreadable files other than `ENOENT` reject), and `createSqlCursorStore({ client, name, tenantId? })` stores cursors in `af_event_cursors` (`coreMigrations` `0009_event_cursors`) keyed by `(tenantId, name)`.
 
+### `af-mcp-events` CLI
+
+`@agent-fabric/core` ships an `af-mcp-events` binary so non-TypeScript programs can subscribe to MCP events:
+
+```bash
+AF_MCP_KEY=your-key af-mcp-events \
+  --url https://service.example.com/api/mcp \
+  --event ops.incident \
+  --args '{"channel":"prod"}' \
+  --cursor-file /var/lib/my-app/cursor.json
+```
+
+- Prints one JSON line per event on `stdout`; all diagnostics, gaps, and errors go to `stderr`.
+- Supply the Bearer key via `--key-file <path>` or `AF_MCP_KEY` (fallback `AF_MCP_TOKEN`); passing a key as a CLI argument is rejected.
+- Exits `0` on `SIGTERM` (and `SIGINT`) after persisting the latest cursor.
+- Ends with a non-zero exit code on permanent refusals or bad usage: HTTP `401`, HTTP `403`, unknown event (or other non-internal JSON-RPC protocol errors), and wrong arguments (invalid CLI flags/options exit `2`; rejected subscription arguments exit `1`). Temporary failures such as HTTP `404`, `5xx`, network outages, or `EventsError('resourceExhausted')` are retried without exiting.
+
 ## MCP Handlers and Output Budgets
 
 `createMcpHandler` and `createLazyMcpGatewayHandler` in `@agent-fabric/core/mcp`
