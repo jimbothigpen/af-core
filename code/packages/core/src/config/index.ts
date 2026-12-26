@@ -18,7 +18,17 @@ export {
   type ConfigStore,
   type RedisInvalidationHook,
   type SetConfigOptions,
+  type SetDocumentOptions,
 } from './manager.js';
+
+export {
+  UnknownSettingError,
+  defineSettings,
+  type SettingFieldDefinition,
+  type SettingType,
+  type SettingsDefinition,
+  type SettingsSchema,
+} from './schema.js';
 
 export {
   ENCRYPTED_PREFIX,
