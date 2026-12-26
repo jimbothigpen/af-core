@@ -1,4 +1,7 @@
-import type { DbClient, PgDbClient, SqliteDbClient } from './client.js';
+import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
+import type { DbBackend, DbClient, PgDbClient, SqliteDbClient } from './client.js';
+import type { TransactionClient } from './transaction.js';
+import * as pgSchema from './schema.pg.js';
 
 /**
  * Boot-time migrations guarded by a cross-process lock so that N replicas
@@ -14,12 +17,15 @@ export interface Migration {
   pg: string[];
   /** Statements executed on SQLite. */
   sqlite: string[];
+  run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => void | Promise<void>;
 }
 
 export interface RunMigrationsOptions {
   /** Advisory lock key; defaults to `af_core_migrations`. */
   lockKey?: string;
   migrations?: Migration[];
+  env?: NodeJS.ProcessEnv;
+  dryRun?: boolean;
 }
 
 const LEDGER_PG = `
@@ -234,6 +240,24 @@ export const coreMigrations: Migration[] = [
 export interface MigrationResult {
   applied: string[];
   skipped: string[];
+  pending?: string[];
+}
+
+export async function pendingMigrations(client: DbClient, migrations: Migration[]): Promise<string[]> {
+  let ids: string[];
+  if (client.backend === 'postgres') {
+    const exists = await client.pool.query<{ ledger: string | null }>("SELECT to_regclass('ran_migrations')::text AS ledger");
+    ids = exists.rows[0]?.ledger
+      ? (await client.pool.query<{ id: string }>('SELECT id FROM ran_migrations')).rows.map((row) => row.id)
+      : [];
+  } else {
+    const exists = client.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ran_migrations'").get();
+    ids = exists
+      ? client.sqlite.prepare<[], { id: string }>('SELECT id FROM ran_migrations').all().map((row) => row.id)
+      : [];
+  }
+  const done = new Set(ids);
+  return migrations.filter((migration) => !done.has(migration.id)).map((migration) => migration.id);
 }
 
 async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions): Promise<MigrationResult> {
@@ -256,6 +280,14 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       await connection.query('BEGIN');
       try {
         for (const statement of migration.pg) await connection.query(statement);
+        if (migration.run) {
+          await migration.run({
+            backend: 'postgres',
+            db: drizzlePg(connection, { schema: pgSchema }),
+            pool: client.pool,
+            client: connection,
+          }, { backend: 'postgres', env: options.env ?? process.env });
+        }
         await connection.query('INSERT INTO ran_migrations (id) VALUES ($1)', [migration.id]);
         await connection.query('COMMIT');
         applied.push(migration.id);
@@ -295,6 +327,14 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
         continue;
       }
       for (const statement of migration.sqlite) sqlite.exec(statement);
+      const result = migration.run?.(
+        { backend: 'sqlite', db: client.db, sqlite },
+        { backend: 'sqlite', env: options.env ?? process.env },
+      );
+      if (result && typeof result.then === 'function') {
+        void Promise.resolve(result).catch(() => {});
+        throw new Error(`SQLite migration ${migration.id} run must be synchronous`);
+      }
       insert.run(migration.id, Date.now());
       applied.push(migration.id);
     }
@@ -312,5 +352,11 @@ export async function runAdvisoryMigrations(
   client: DbClient,
   options: RunMigrationsOptions = {},
 ): Promise<MigrationResult> {
+  if (options.dryRun) {
+    const migrations = options.migrations ?? coreMigrations;
+    const pending = await pendingMigrations(client, migrations);
+    const pendingIds = new Set(pending);
+    return { applied: [], skipped: migrations.filter((migration) => !pendingIds.has(migration.id)).map((migration) => migration.id), pending };
+  }
   return client.backend === 'postgres' ? runPgMigrations(client, options) : runSqliteMigrations(client, options);
 }
