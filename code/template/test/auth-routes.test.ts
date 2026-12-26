@@ -396,15 +396,37 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(await ready.json()).toMatchObject({ status: 'ready' });
   });
 
-  it('CORE-030: reports oidcEnabled=false on auth capabilities even when OIDC_ENABLED=true', async () => {
+  it('CORE-030: reports configured OIDC sign-in on auth capabilities', async () => {
     vi.stubEnv('OIDC_ENABLED', 'true');
     const { GET: getAuthCaps } = await import('../src/app/api/auth/capabilities/route');
     const { isTemplateOidcEnabled } = await import('../src/lib/auth');
 
-    expect(isTemplateOidcEnabled()).toBe(false);
+    expect(isTemplateOidcEnabled()).toBe(true);
     const res = getAuthCaps();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ oidcEnabled: false, localEnabled: true });
+    expect(await res.json()).toEqual({ oidcEnabled: true, localEnabled: true });
+  });
+
+  it('stores opaque sessions and revokes copied break-glass cookies on logout', async () => {
+    const password = 'opaque-admin-password';
+    vi.stubEnv('LOCAL_ADMIN_USERNAME', 'opaque-admin');
+    vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', await hashPassword(password, { ...DEFAULT_SCRYPT_PARAMS, N: 1024 }));
+    const { POST: login } = await import('../src/app/api/auth/login/route');
+    const { POST: logout } = await import('../src/app/api/auth/logout/route');
+    const { GET: session } = await import('../src/app/api/auth/session/route');
+    const response = await login(new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'opaque-admin', password }),
+    }));
+    expect(response.status).toBe(200);
+    const cookie = extractCookiePair(response.headers.get('set-cookie'));
+    expect(cookie.split('=')[1]).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect((await logout(new Request('http://localhost:3000/api/auth/logout', {
+      method: 'POST', headers: { cookie },
+    }))).status).toBe(204);
+    expect(await (await session(new Request('http://localhost:3000/api/auth/session', {
+      headers: { cookie },
+    }))).json()).toEqual({ authenticated: false, user: null });
   });
 
   it('throttles repeated failed local login attempts with 429 and Retry-After', async () => {
