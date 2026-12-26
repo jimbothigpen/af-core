@@ -142,6 +142,18 @@ which sets the `app_config` primary key to `(tenant_id, key)`).
 `codec` option. For `enc:v2:` key-id rotation, configure `keys: [{ id, key }]`;
 `writeFormat` defaults to `'enc:v1'`, so opt into `'enc:v2'` for new writes.
 
+`defineSettings({ key: { type, secret?, secretPaths?, default?, env? } })`
+declares known configuration keys for `ConfigManager({ schema })` so unknown
+keys are refused with `UnknownSettingError` and `env`/`default` fallbacks apply
+automatically. `ConfigManager.getDocument(key)` and `setDocument(key, doc, { secretPaths? })`
+store nested JSON documents as one row while encrypting secret fields
+individually. `invalidate()` reloads from the backing store without clearing
+readable cached values during the reload, `getFresh(key)` / `getFreshDocument(key)`
+wait for any in-flight reload, and `invalidationChannel` overrides `'config:invalidate'`.
+Use `createConfigInvalidation(redis, subscriber)` from `@agent-fabric/core/cache`
+to wire `ConfigManager` pub/sub invalidation over real `ioredis` clients, and
+`ConfigManager.unsubscribe()` to detach the listener.
+
 ## Secrets
 
 **Breaking (`core-212`):** `createSecretStore()` without configuration now throws
@@ -273,6 +285,17 @@ unknown-IP common bucket is removed; `unknownIpRpm` no longer imposes a shared
 ceiling. With a trusted IP, buckets remain `<ip>:<username>` plus the `g:<ip>`
 ceiling across usernames. Await the async helper before authenticating, and use
 `localLoginThrottleResponse` to reject missing usernames or denied attempts.
+
+`authenticateApiKey` accepts `localKeyPrefixes` (default `[`${service}_live_`]`),
+`hashers` (default `[sha256]`; `hmacSha256(pepper)` is also exported), and stores
+implementing `findByHash` and/or `findByPrefix`. Local records with `expiresAt`
+in the past or `ownerActive: false` are rejected (`401`). For `af_live_*` keys,
+`grantMode` defaults to `'intersect'` so a local row never widens central grants.
+`createAfKeysClient` drops wildcard (`'*'`) `serviceGrants` entries with a warning
+unless `acceptWildcardGrants: true` is set, and `getEnvAfKeysClient` caches one
+client instance per configuration. Use `createDbApiKeyStore(client, { tenantId })`
+for Drizzle-backed `api_keys` persistence (`create`, `list`, `revoke`, `findByHash`,
+`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations`.
 
 ## Ops Errors and Body Limits
 

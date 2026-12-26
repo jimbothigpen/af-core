@@ -4,6 +4,10 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `defineSettings` / `UnknownSettingError` schema enforcement, `getDocument` / `setDocument` / `getFreshDocument` nested JSON documents with per-field secret encryption, non-clearing `invalidate()` reloads with `getFresh()`, and `invalidationChannel` on `ConfigManager`. (`core-209`)
+- **Non-breaking**: added `createConfigInvalidation(redis, subscriber)` in `@agent-fabric/core/cache` and `ConfigManager.unsubscribe()` for real `ioredis` pub/sub cache invalidation across replicas. (`core-210`)
+- **Breaking** (`@agent-fabric/core/auth`): `authenticateApiKey` defaults `grantMode` to `'intersect'`, adds `localKeyPrefixes`, `hashers` (`sha256`, `hmacSha256(pepper)`), `ApiKeyStore.findByHash`, `expiresAt` / `ownerActive` enforcement, `acceptWildcardGrants` (default `false`), and per-configuration caching in `getEnvAfKeysClient`. (`core-307`)
+- **Non-breaking**: added `createDbApiKeyStore(client, { tenantId })` in `@agent-fabric/core/auth` for Drizzle-backed `api_keys` persistence on PostgreSQL and SQLite. (`core-308`)
 - **Non-breaking**: added `sendWebhook` and `isDeliverableUrl` to `@agent-fabric/core/net` for signed POST webhook delivery (`X-AF-Timestamp`, `X-AF-Signature`, configurable `headerNames`, redirect refusal, default timeout of 10 s (`10_000` ms) overridable via `timeoutMs`, and save-time egress/port validation). (`core-319`)
 - **Non-breaking**: `safeFetch` `allowedHosts` and `OUTBOUND_ALLOWED_HOSTS` (with `SCRAPER_ALLOWED_INTERNAL_HOSTS` fallback) accept `host`, `host:port`, and `*.domain` (matching one or more subdomain labels, never the bare domain); listed hosts may resolve to private ranges while metadata and link-local addresses remain refused, and 6to4/NAT64 addresses are judged by their embedded IPv4 address. (`core-332`)
 - **Breaking** (`@agent-fabric/core/ai`): `ChatCompletionResult.usage` and `TokenUsage` fields are now optional (`undefined` when unknown, never `0`). (`core-402`)
@@ -73,6 +77,7 @@
 
 ### `@agent-fabric/models`
 
+- **Breaking**: added bounded `provider.discover({ timeoutMs = 8000, signal })`, moved Gemini discovery API key to `x-goog-api-key` header, ran `Provider.parseAndValidate` before persisting in `addProvider` / `updateProvider`, and reported provider discovery failures via `status: 'error'` and `error` fields instead of a synthetic model entry. (`core-404`)
 - **Breaking**: `OllamaLLM` supports cancellation via `AbortSignal`, reports `usage` from `prompt_eval_count` / `eval_count` and `finishReason` from `done_reason`, generates random tool call IDs, and rejects explicit `toolChoice` values other than `'auto'`. (`core-402`)
 - **Non-breaking**: `StreamTextOutput` tool calls add optional `index` and `argumentsDelta` fields for streamed tool call assembly. (`core-402`)
 - **Breaking**: `OpenAILLM` forwards `signal?: AbortSignal` on `GenerateTextInput` / `GenerateObjectInput` / `GenerateOptions`, reads token `usage` from replies and streams (`stream_options: { include_usage: true }`, omitting unknown fields instead of `0`), throws `InvalidToolArgumentsError` on non-JSON tool arguments (instead of `{}`), and `OpenAIProvider` throws on invalid `customHeaders` at creation. (`core-403`)
