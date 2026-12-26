@@ -401,6 +401,45 @@ export const coreMigrations: Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0008_event_webhooks',
+    pg: [
+      `CREATE TABLE IF NOT EXISTS af_event_webhooks (
+        id text NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
+        subject text,
+        key_id text,
+        principal text NOT NULL,
+        name text NOT NULL,
+        arguments jsonb NOT NULL,
+        url text NOT NULL,
+        secret_key text NOT NULL,
+        expires_at timestamptz NOT NULL,
+        created_at timestamptz NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS af_event_webhooks_tenant_name_idx ON af_event_webhooks (tenant_id, name)`,
+      `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
+    ],
+    sqlite: [
+      `CREATE TABLE IF NOT EXISTS af_event_webhooks (
+        id text NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
+        subject text,
+        key_id text,
+        principal text NOT NULL,
+        name text NOT NULL,
+        arguments text NOT NULL,
+        url text NOT NULL,
+        secret_key text NOT NULL,
+        expires_at integer NOT NULL,
+        created_at integer NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS af_event_webhooks_tenant_name_idx ON af_event_webhooks (tenant_id, name)`,
+      `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
+    ],
+  },
 ];
 
 const USERS_MANAGED_INDEXES = new Set(['users_email_key', 'users_tenant_email_key']);

@@ -190,6 +190,28 @@ export const afEventMarks = pgTable(
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
 );
 
+export const afEventWebhooks = pgTable(
+  'af_event_webhooks',
+  {
+    id: text('id').notNull(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    subject: text('subject'),
+    keyId: text('key_id'),
+    principal: text('principal').notNull(),
+    name: text('name').notNull(),
+    arguments: jsonb('arguments').notNull(),
+    url: text('url').notNull(),
+    secretKey: text('secret_key').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.id] }),
+    index('af_event_webhooks_tenant_name_idx').on(table.tenantId, table.name),
+    index('af_event_webhooks_expires_at_idx').on(table.expiresAt),
+  ],
+);
+
 export const corePgTables = {
   appConfig,
   users,
@@ -202,6 +224,7 @@ export const corePgTables = {
   auditLogsExtended,
   afEvents,
   afEventMarks,
+  afEventWebhooks,
 } as const;
 
 export type CorePgTables = typeof corePgTables;

@@ -101,7 +101,7 @@ function runSharedWebhookStoreTests(
     });
 
     it('saves, reads, and lists subscriptions with tenant, subject, and key id', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', encryptionKey });
+      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
@@ -151,7 +151,7 @@ function runSharedWebhookStoreTests(
     });
 
     it('updates an existing subscription including rotated secret and previousSecret', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', encryptionKey });
+      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
@@ -179,7 +179,7 @@ function runSharedWebhookStoreTests(
 
     it('expires subscriptions via pruneExpired and cleans up their secrets', async () => {
       let nowMs = 1_700_000_000_000;
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', encryptionKey });
+      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
@@ -202,7 +202,7 @@ function runSharedWebhookStoreTests(
     });
 
     it('deletes subscriptions and their secrets', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', encryptionKey });
+      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
@@ -220,8 +220,8 @@ function runSharedWebhookStoreTests(
     });
 
     it('isolates tenants so another tenant sees nothing and cannot overwrite', async () => {
-      const secretsA = createSqlSecretStore(client, { tenantId: 'tenant-a', encryptionKey });
-      const secretsB = createSqlSecretStore(client, { tenantId: 'tenant-b', encryptionKey });
+      const secretsA = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
+      const secretsB = createSqlSecretStore(client, { tenantId: 'tenant-b', key: encryptionKey });
       const storeA = createSqlWebhookSubscriptionStore({
         client,
         secrets: secretsA,
@@ -259,7 +259,7 @@ function runSharedWebhookStoreTests(
     });
 
     it('does not store plaintext secrets in af_event_webhooks or app_secrets', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', encryptionKey });
+      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
@@ -316,7 +316,7 @@ function runSharedWebhookStoreTests(
 
       const secondClient = await createSecondClient();
       try {
-        const secrets = createSqlSecretStore(secondClient, { tenantId: 'tenant-a', encryptionKey });
+        const secrets = createSqlSecretStore(secondClient, { tenantId: 'tenant-a', key: encryptionKey });
         const store = createSqlWebhookSubscriptionStore({
           client: secondClient,
           secrets,
@@ -357,7 +357,7 @@ import { createSqlSecretStore } from ${JSON.stringify(resolve(coreRoot, 'src/sec
 async function main() {
   const c = await createDbClient({ backend: 'sqlite', sqlitePath: ${JSON.stringify(sqlitePath)} });
   try {
-    const secrets = createSqlSecretStore(c, { tenantId: ${JSON.stringify(tenantId)}, encryptionKey: ${JSON.stringify(encryptionKey)} });
+    const secrets = createSqlSecretStore(c, { tenantId: ${JSON.stringify(tenantId)}, key: ${JSON.stringify(encryptionKey)} });
     const store = createSqlWebhookSubscriptionStore({ client: c, secrets, tenantId: ${JSON.stringify(tenantId)} });
     await store.put(${JSON.stringify(record)});
   } finally {
@@ -415,7 +415,7 @@ import { createSqlSecretStore } from ${JSON.stringify(resolve(coreRoot, 'src/sec
 async function main() {
   const c = await createDbClient({ backend: 'postgres', databaseUrl: ${JSON.stringify(schema.databaseUrl)}, assertHa: false });
   try {
-    const secrets = createSqlSecretStore(c, { tenantId: ${JSON.stringify(tenantId)}, encryptionKey: ${JSON.stringify(encryptionKey)} });
+    const secrets = createSqlSecretStore(c, { tenantId: ${JSON.stringify(tenantId)}, key: ${JSON.stringify(encryptionKey)} });
     const store = createSqlWebhookSubscriptionStore({ client: c, secrets, tenantId: ${JSON.stringify(tenantId)} });
     await store.put(${JSON.stringify(record)});
   } finally {
