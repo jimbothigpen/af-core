@@ -1,3 +1,13 @@
+export { json } from './response.js';
+
+export { PublicError, apiError, publicError } from './errors.js';
+export type {
+  ApiErrorOptions,
+  ErrorLogger,
+  PublicErrorHandlerOptions,
+  PublicErrorOptions,
+} from './errors.js';
+
 export { createHealthHandler, createReadyHandler } from './health.js';
 export type {
   HealthHandlerOptions,
