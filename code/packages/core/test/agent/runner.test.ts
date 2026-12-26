@@ -269,6 +269,88 @@ describe('createAgentRunner.run', () => {
     expect(model.requests).toHaveLength(0);
   });
 
+  it('does not call resolveModel when options.signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('already aborted'));
+    let resolveModelCalled = false;
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => {
+        resolveModelCalled = true;
+        return Promise.reject(new Error('should not reject unhandled'));
+      },
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const result = await runner.run('x', { signal: controller.signal });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(result.finishReason).toBe('aborted');
+      expect(resolveModelCalled).toBe(false);
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('handles resolveModel aborting options.signal and then rejecting without unhandledRejection', async () => {
+    const controller = new AbortController();
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => {
+        controller.abort(new Error('abort during resolveModel'));
+        return Promise.reject(new Error('resolveModel failed after abort'));
+      },
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const result = await runner.run('x', { signal: controller.signal });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(result.finishReason).toBe('aborted');
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('handles a tool aborting options.signal and then rejecting without unhandledRejection', async () => {
+    const controller = new AbortController();
+    const model = baseModel();
+    model.push(
+      completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [
+        searchTool(() => {
+          controller.abort(new Error('abort during tool'));
+          return Promise.reject(new Error('tool failed after abort'));
+        }),
+      ],
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const result = await runner.run('x', { signal: controller.signal });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(result.finishReason).toBe('aborted');
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('times out a hung model', async () => {
     const hanging = { model: 'hang', complete: () => new Promise<never>(() => undefined) };
     const runner = createAgentRunner({

@@ -180,6 +180,9 @@ async function executeTool(
   }
 
   try {
+    if (signal.aborted) {
+      throw signal.reason ?? new Error('aborted');
+    }
     const output = await raceAbort(
       Promise.resolve(tool.execute(validation.data, { signal, step, toolCallId: call.id, tenantId })),
       signal,
@@ -211,7 +214,10 @@ function isRetryableStatus(status: number | undefined, extra: readonly number[])
 
 /** Races a promise against an abort signal so a hung model cannot block. */
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(signal.reason ?? new Error('aborted'));
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(signal.reason ?? new Error('aborted'));
     signal.addEventListener('abort', onAbort, { once: true });
@@ -280,6 +286,9 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   emit({ type: 'status', status: 'started' });
 
   try {
+    if (signal.aborted) {
+      throw signal.reason ?? new Error('aborted');
+    }
     model = await raceAbort(Promise.resolve(config.resolveModel(config.modelRole)), signal);
 
     const performTurn = async (request: ChatRequest): Promise<ChatCompletionResult> => {
