@@ -26,6 +26,20 @@ describe('getCookie', () => {
     expect(getCookie(req, 'missing')).toBeUndefined();
     expect(getCookie(new Request('https://api.example.test/'), 'session')).toBeUndefined();
   });
+
+  it('does not leak Object.prototype properties for toString, constructor, or __proto__', () => {
+    const empty = new Request('https://api.example.test/', { headers: { cookie: 'a=1' } });
+    expect(getCookie(empty, 'toString')).toBeUndefined();
+    expect(getCookie(empty, 'constructor')).toBeUndefined();
+    expect(getCookie(empty, '__proto__')).toBeUndefined();
+
+    const withProtoNames = new Request('https://api.example.test/', {
+      headers: { cookie: 'toString=ts; constructor=ct; __proto__=pr' },
+    });
+    expect(getCookie(withProtoNames, 'toString')).toBe('ts');
+    expect(getCookie(withProtoNames, 'constructor')).toBe('ct');
+    expect(getCookie(withProtoNames, '__proto__')).toBe('pr');
+  });
 });
 
 describe('parseBearer', () => {

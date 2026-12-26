@@ -287,6 +287,8 @@ when truncating structured results.
 
 `parseCookies(header)`, `getCookie(request, name)`, and `parseBearer(header)` are exported from `@agent-fabric/core/auth`. `parseBearer` accepts the `Bearer` scheme in any case and returns the token only when exactly one token is present, otherwise `null`.
 
+Use `resolveOidcAccess(claims, settings)` to evaluate `OIDC_ALLOWED_GROUPS`, `OIDC_ROLE_MAPPING`, `OIDC_DEFAULT_ROLE`, and `OIDC_FIRST_USER_ADMIN` (`true` required for first-user admin promotion) consistently across services, and `deriveKeyRole(scopes, service)` to grant `'admin'` only when `<service>:admin` is present in `scopes`.
+
 ### Session stores
 
 `createSessionManager` accepts an optional `store` (`createSqlSessionStore(db, { tenantId })` on `user_sessions` for PostgreSQL/SQLite, or `createRedisSessionStore(redis, { prefix, tenantId })`), `cookieName`, `idleTimeoutSeconds`, and `secrets: [current, previous?]` for key rotation (`assertSecrets` validates secrets on creation; cookies default `Secure: true` unless `publicUrl` starts with `'http://'`). `createSqlSessionStore` cleans expired rows on `create()` at most once per minute (best-effort), and `createRedisSessionStore` updates `lastAccessedAt` atomically with `SET ... PX ... XX`. `createLocalUserSession`, `createLocalSessionAuthenticator`, `createLocalUsersRouter`, and `createLogoutHandler` all accept `SessionManager | AsyncSessionManager` (`createLogoutHandler` returns `503` with a clearing cookie and invokes `onError` if the store fails).

@@ -201,19 +201,40 @@ function isJsonMediaType(header: string | null): boolean {
   return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/.test(mediaType);
 }
 
+const MAX_VALIDATION_PATHS = 10;
+const MAX_VALIDATION_PATH_LEN = 100;
+
+function sanitizePath(raw: string): string {
+  // Strip ASCII control characters so caller-controlled keys cannot inject newlines/ANSI escapes.
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, ' ');
+  return cleaned.length > MAX_VALIDATION_PATH_LEN
+    ? `${cleaned.slice(0, MAX_VALIDATION_PATH_LEN)}…`
+    : cleaned;
+}
+
 function validationFieldPaths(error: unknown): string[] {
   if (typeof error !== 'object' || error === null) return [];
   const issues = (error as { issues?: unknown }).issues;
   if (!Array.isArray(issues)) return [];
-  const paths: string[] = [];
+  const seen = new Set<string>();
+  const shown: string[] = [];
   for (const issue of issues) {
     if (typeof issue !== 'object' || issue === null) continue;
     const path = (issue as { path?: unknown }).path;
     if (!Array.isArray(path) || path.length === 0) continue;
-    const joined = path.map((segment) => String(segment)).join('.');
-    if (joined && !paths.includes(joined)) paths.push(joined);
+    const joined = sanitizePath(path.map((segment) => String(segment)).join('.'));
+    if (!joined || seen.has(joined)) continue;
+    seen.add(joined);
+    if (shown.length < MAX_VALIDATION_PATHS) {
+      shown.push(joined);
+    }
   }
-  return paths;
+  const extra = seen.size - shown.length;
+  if (extra > 0) {
+    shown.push(`and ${extra} more`);
+  }
+  return shown;
 }
 
 /**

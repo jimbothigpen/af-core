@@ -322,4 +322,26 @@ describe('parseJsonBody', () => {
       code: 'payload_too_large',
     });
   });
+
+  it('bounds long validation field paths, strips control chars, and caps reported paths at 10', async () => {
+    const RecSchema = z.record(z.string(), z.number());
+    const longKey = `k\n\x1b[31m${'a'.repeat(5000)}`;
+    const err1 = (await parseJsonBody(jsonRequest({ [longKey]: 'bad' }), RecSchema).catch(
+      (e: unknown) => e,
+    )) as PublicError;
+    expect(err1.status).toBe(400);
+    expect(err1.message.length).toBeLessThan(150);
+    expect(err1.message).toContain('…');
+    expect(err1.message).not.toContain('\n');
+    expect(err1.message).not.toContain('\x1b');
+
+    const manyBad: Record<string, string> = {};
+    for (let i = 0; i < 50; i += 1) manyBad[`f${i}`] = 'bad';
+    const err2 = (await parseJsonBody(jsonRequest(manyBad), RecSchema).catch(
+      (e: unknown) => e,
+    )) as PublicError;
+    expect(err2.status).toBe(400);
+    expect(err2.message).toContain('and 40 more');
+    expect(err2.message).not.toContain('f10');
+  });
 });

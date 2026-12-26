@@ -32,7 +32,7 @@ export function timingSafeEqualString(a: string, b: string): boolean {
 
 /** Parses a `Cookie` request header into a name→value record. */
 export function parseCookies(header: string | null | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
   if (!header) return out;
   for (const part of header.split(';')) {
     const index = part.indexOf('=');

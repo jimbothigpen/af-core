@@ -4,6 +4,8 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `resolveOidcAccess` and `deriveKeyRole` in `@agent-fabric/core/auth` for unified OIDC group/role/first-user evaluation and `<service>:admin` API-key role derivation. (`core-311`)
+
 - **Non-breaking**: added `parseCookies`, `getCookie`, and `parseBearer` to `@agent-fabric/core/auth` and `parseJsonBody` to `@agent-fabric/core/ops`, enforcing `application/json`/`+json` Content-Type (`415`), bounded reads (`413`), valid JSON (`400 invalid_json`), and schema validation (`400 invalid_request` naming field paths without input values). (`core-327`)
 
 - **Non-breaking**: added optional `accountRpm` to `throttleLocalLoginAsync`, added `peek()` on `AsyncRateLimiter` (in-memory & Redis), and added `createFailedAttemptLimiter` in `@agent-fabric/core/auth` for shared per-credential (SHA-256) and per-address failed-attempt limiting without counting successful sign-ins. (`core-326`)
