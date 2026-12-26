@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { defineSettings } from '../../src/config/index.js';
@@ -377,8 +377,8 @@ describe('FieldRenderer', () => {
 
   it('does not reset typed draft when inline object values prop has identical deep content', async () => {
     const s = defineSettings({
-      name: { type: 'string', label: 'Name' },
-      d: { type: 'json', label: 'Data' },
+      name: { type: 'string' },
+      d: { type: 'json' },
     });
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -403,14 +403,14 @@ describe('FieldRenderer', () => {
 
   it('preserves typed secrets and unformatted JSON when parent echoes onChange payload back into values', async () => {
     const s = defineSettings({
-      name: { type: 'string', label: 'Name' },
-      token: { type: 'secret', label: 'Token' },
-      meta: { type: 'json', label: 'Meta' },
+      name: { type: 'string' },
+      token: { type: 'string', secret: true },
+      meta: { type: 'json' },
     });
     const latestValues: Array<Record<string, unknown>> = [];
 
     function ControlledWrapper() {
-      const [val, setVal] = React.useState<Record<string, unknown>>({
+      const [val, setVal] = useState<Record<string, unknown>>({
         name: 'init',
         meta: { a: 1 },
       });
