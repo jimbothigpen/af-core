@@ -5,8 +5,8 @@ export const RUN_FILES = ['brief.json', 'token', 'proxy.json', 'rpc.in'] as cons
 
 export type RunFileName = (typeof RUN_FILES)[number];
 
-const HTTP_URL_RE = /^https?:\/\/[^/\s?#]+(?:[/?#]\S*)?$/i;
-const BASE_URL_V1_RE = /^https?:\/\/[^/\s?#]+(?:\/\S*)?\/v1$/i;
+const HTTP_URL_RE = /^https?:\/\/[^/\s?#]+(?:[/?#]\S*)?$/;
+const BASE_URL_V1_RE = /^https?:\/\/[^/\s?#]+(?:\/\S*)?\/v1$/;
 const NO_SPACES_RE = /^\S+$/;
 
 /** Resource and timeout limits inside `brief.json` (extensible with further keys). */
@@ -24,7 +24,7 @@ export const BriefFileSchema = z.object({
   brief: z.string().min(1),
   limits: BriefLimitsSchema.optional(),
   ttlSeconds: z.number().int().positive().optional(),
-});
+}).passthrough();
 
 export type BriefFile = z.infer<typeof BriefFileSchema>;
 
@@ -35,6 +35,7 @@ export const ProxyFileSchema = z
     baseUrl: z.string().regex(BASE_URL_V1_RE, 'baseUrl must be an http or https address ending in /v1').optional(),
     model: z.string().regex(NO_SPACES_RE, 'model must be non-empty text without spaces').optional(),
   })
+  .passthrough()
   .refine((data) => (data.baseUrl === undefined) === (data.model === undefined), {
     message: 'baseUrl and model must only be provided together',
   });

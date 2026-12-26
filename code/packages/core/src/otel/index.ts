@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
-import { REDACTED, redactText } from '../ops/logger.js';
+import { isSensitiveKey, REDACTED, redactText } from '../ops/logger.js';
 
 export type TelemetryConfig = {
   enabled: boolean;
@@ -96,6 +96,9 @@ function toOtlpAttributes(
   return Object.entries(attrs)
     .filter(([key]) => allowList === undefined || allowList.has(key))
     .map(([key, val]) => {
+      if (isSensitiveKey(key)) {
+        return { key, value: { stringValue: REDACTED } };
+      }
       if (typeof val === 'boolean') {
         return { key, value: { boolValue: val } };
       }

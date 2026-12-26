@@ -49,7 +49,7 @@ export interface SetConfigOptions {
 }
 
 export class ConfigLockedError extends Error {
-readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
 readonly status = 409 as const;
 readonly code = 'config_locked' as const;
   constructor() {

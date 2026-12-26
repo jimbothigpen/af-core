@@ -36,7 +36,7 @@ export interface CsrfConfig {
 }
 
 export class CsrfError extends Error {
-readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 403 as const;
   readonly code: string;
   constructor(code: string, message: string) {

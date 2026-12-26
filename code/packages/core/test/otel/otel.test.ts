@@ -151,6 +151,43 @@ describe('exportSpansFailOpen', () => {
     expect(timeoutWarnings[0]).toContain('Aborted due to timeout');
   });
 
+  it.each([
+    { attributeAllowList: undefined },
+    { attributeAllowList: ['password', 'http.request.header.authorization', 'apiKey', 'sessionToken', 'safe'] },
+  ])(
+    'redacts sensitive attribute keys with allow list $attributeAllowList', async ({ attributeAllowList }) => {
+      const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+        const payload = JSON.parse(init!.body as string);
+        expect(payload.resourceSpans[0].scopeSpans[0].spans[0].attributes).toEqual([
+          { key: 'password', value: { stringValue: '[REDACTED]' } },
+          { key: 'http.request.header.authorization', value: { stringValue: '[REDACTED]' } },
+          { key: 'apiKey', value: { stringValue: '[REDACTED]' } },
+          { key: 'sessionToken', value: { stringValue: '[REDACTED]' } },
+          { key: 'safe', value: { stringValue: 'hello' } },
+        ]);
+        return new Response(null, { status: 200 });
+      });
+      const warnings = vi.fn();
+      await exportSpansFailOpen([{
+        ...sampleSpan,
+        attributes: {
+          password: 'hunter2hunter2',
+          'http.request.header.authorization': 'Basic dXNlcjpwYXNz',
+          apiKey: 12345,
+          sessionToken: true,
+          safe: 'hello',
+        },
+      }], {
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example.test' },
+        fetchImpl,
+        attributeAllowList,
+        logger: warnings,
+      });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(warnings).not.toHaveBeenCalled();
+    },
+  );
+
   it('redacts URL passwords in string attributes before export', async () => {
     const payloads: Array<{
       attributes: Array<{ key: string; value: Record<string, unknown> }>;

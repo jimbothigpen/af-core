@@ -5,7 +5,7 @@
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 
 export class InvalidCursorError extends Error {
-readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
 readonly status = 400 as const;
 readonly code = 'invalid_cursor' as const;
   constructor(message = 'Invalid pagination cursor') {

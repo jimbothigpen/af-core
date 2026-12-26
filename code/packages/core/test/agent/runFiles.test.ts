@@ -14,6 +14,29 @@ import {
 describe('agent run files', () => {
   const ajv = new Ajv2020({ strict: false });
 
+  const parityExamples = [
+    { file: 'brief.json', label: 'extra top-level key', input: { brief: 'ok', extra: true }, valid: true },
+    { file: 'proxy.json', label: 'extra top-level key', input: { url: 'http://x', extra: true }, valid: true },
+    { file: 'proxy.json', label: 'lowercase http', input: { url: 'http://x' }, valid: true },
+    { file: 'proxy.json', label: 'lowercase https', input: { url: 'https://x', baseUrl: 'https://x/v1', model: 'test' }, valid: true },
+    { file: 'proxy.json', label: 'uppercase HTTP url', input: { url: 'HTTP://x' }, valid: false },
+    { file: 'proxy.json', label: 'mixed-case HTTPS url', input: { url: 'Https://x' }, valid: false },
+    { file: 'proxy.json', label: 'uppercase HTTP baseUrl', input: { url: 'http://x', baseUrl: 'HTTP://x/v1', model: 'test' }, valid: false },
+    { file: 'proxy.json', label: 'uppercase HTTPS baseUrl', input: { url: 'http://x', baseUrl: 'HTTPS://x/v1', model: 'test' }, valid: false },
+  ] as const;
+  const schemas = { 'brief.json': BriefFileSchema, 'proxy.json': ProxyFileSchema };
+  const jsonSchemas = runFilesJsonSchema();
+
+  describe.each(['Zod', 'JSON Schema'] as const)('%s parity', (validator) => {
+    it.each(parityExamples)('$file: $label', ({ file, input, valid }) => {
+      const accepted = validator === 'Zod'
+        ? schemas[file].safeParse(input).success
+        : ajv.compile(jsonSchemas[file])(input);
+      expect(accepted).toBe(valid);
+      if (valid && validator === 'Zod') expect(schemas[file].parse(input)).toEqual(input);
+    });
+  });
+
   it('defines RUN_FILES in canonical order', () => {
     expect(RUN_FILES).toEqual(['brief.json', 'token', 'proxy.json', 'rpc.in']);
   });

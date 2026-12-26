@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- Fixed: `withTransaction` releases the PostgreSQL connection with the error after a failed `ROLLBACK`, so the pool discards the broken connection. (`core-204b`)
 - Added: `createRateLimiter` (`AsyncRateLimiter`) and `createLock` (`Lock`) in `@agent-fabric/core/cache` supporting in-memory (default), Redis shared counters/fenced locks, PostgreSQL advisory locks, and `onStoreError: 'open' | 'closed'`. (`core-304`)
 - Added: `taskSaltHash` (`af-task`) and `msgsScrypt` (`af-msgs`) legacy password verifiers in `verifyPassword(..., { legacy })` with automatic `rehashOnLogin`, plus case-insensitive local username matching (`LocalUserConflictError` on collisions). (`core-306`)
 - Fixed: OTLP span string attributes and error `statusMessage` pass `redactText` before export, and added `ExportSpansOptions.attributeAllowList`. (`core-322`)
