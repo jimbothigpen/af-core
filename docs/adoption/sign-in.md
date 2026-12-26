@@ -12,12 +12,14 @@ Services previously signed stateless cookies without server-side revocation (so 
 
 ### Core call that replaces it
 
-Use `createSessionManager`, `createSqlSessionStore`, `createRedisSessionStore`, `createSessionInfoHandler`, `createLoginCapabilitiesHandler`, `createLogoutHandler`, `parseCookies`, `getCookie`, `parseBearer` from `@agent-fabric/core/auth`, and `parseJsonBody` from `@agent-fabric/core/ops`:
+Use `createSessionManager`, `createSqlSessionStore`, `createRedisSessionStore`, `createDbLocalUserStore`, `createLocalSessionAuthenticator`, `createSessionInfoHandler`, `createLoginCapabilitiesHandler`, `createLogoutHandler`, `parseCookies`, `getCookie`, `parseBearer` from `@agent-fabric/core/auth`, and `parseJsonBody` from `@agent-fabric/core/ops`:
 
 ```ts
 import type { Redis } from 'ioredis';
 import { z } from 'zod';
 import {
+  createDbLocalUserStore,
+  createLocalSessionAuthenticator,
   createLoginCapabilitiesHandler,
   createLogoutHandler,
   createRedisSessionStore,
@@ -38,6 +40,7 @@ export function createSessions(client: DbClient, redis: Redis | null, secret: st
   const store = redis
     ? createRedisSessionStore(redis, { prefix: 'af:sess', tenantId: 'default' })
     : createSqlSessionStore(client, { tenantId: 'default' });
+  const userStore = createDbLocalUserStore(client, { tenantId: 'default' });
 
   const sessions = createSessionManager({
     service: 'example',
@@ -49,17 +52,30 @@ export function createSessions(client: DbClient, redis: Redis | null, secret: st
     publicUrl: process.env.PUBLIC_URL,
   });
 
+  const authenticateLocalSession = createLocalSessionAuthenticator({
+    sessionManager: sessions,
+    store: userStore,
+  });
+
   const logoutHandler = createLogoutHandler({ sessionManager: sessions });
   const sessionInfoHandler = createSessionInfoHandler({
     authenticate: async (request): Promise<Actor | null> => {
       const session = await sessions.get(request);
       if (!session) return null;
+      if (session.data?.authMethod === 'local') {
+        return authenticateLocalSession(request);
+      }
+      const roles = Array.isArray(session.data?.roles)
+        ? session.data.roles.filter((r): r is string => typeof r === 'string')
+        : typeof session.data?.role === 'string'
+          ? [session.data.role]
+          : [];
       return {
         subject: session.sub,
         tenantId: session.tenantId,
-        roles: ['user'],
+        roles,
         scopes: [],
-        authMethod: 'session',
+        authMethod: typeof session.data?.authMethod === 'string' ? session.data.authMethod : 'session',
       };
     },
   });
@@ -115,23 +131,22 @@ Services previously queried `users` with case-sensitive usernames, wrote non-ato
 
 ### Core call that replaces it
 
-Use `createDbLocalUserStore`, `bootstrapFirstRunAdmin`, `verifyPassword` (with `taskSaltHash` / `msgsScrypt`), `throttleLocalLoginAsync`, `createFailedAttemptLimiter`, `createLocalLoginHandler`, and `createLocalUsersRouter` from `@agent-fabric/core/auth`, plus `createRateLimiter` from `@agent-fabric/core/cache`:
+Use `createDbLocalUserStore`, `bootstrapFirstRunAdmin`, `authenticateLocalUser`, `throttleLocalLoginAsync`, `createFailedAttemptLimiter`, `createLocalLoginHandler`, and `createLocalUsersRouter` from `@agent-fabric/core/auth`, `createRateLimiter` from `@agent-fabric/core/cache`, and `requireEnvOrFile` from `@agent-fabric/core/config`:
 
 ```ts
 import type { Redis } from 'ioredis';
 import {
+  authenticateLocalUser,
   bootstrapFirstRunAdmin,
   createDbLocalUserStore,
   createFailedAttemptLimiter,
   createLocalLoginHandler,
   createLocalUsersRouter,
-  msgsScrypt,
-  taskSaltHash,
   throttleLocalLoginAsync,
-  verifyPassword,
   type AsyncSessionManager,
 } from '@agent-fabric/core/auth';
 import { createRateLimiter } from '@agent-fabric/core/cache';
+import { requireEnvOrFile } from '@agent-fabric/core/config';
 import type { DbClient } from '@agent-fabric/core/db';
 
 export async function setupLocalAuth(
@@ -150,8 +165,8 @@ export async function setupLocalAuth(
         },
         createFirstUser: userStore.createFirstUser?.bind(userStore),
       },
-      username: 'admin',
-      password: 'initial-strong-password-1234',
+      username: process.env.BOOTSTRAP_ADMIN_USERNAME ?? 'admin',
+      password: requireEnvOrFile('BOOTSTRAP_ADMIN_PASSWORD'),
     });
   }
 
@@ -175,14 +190,8 @@ export async function setupLocalAuth(
         accountRpm: 20,
         onStoreError: 'closed',
       }),
-    verify: async ({ username, password }) => {
-      const user = await userStore.findByUsername(username);
-      if (!user || !user.isActive) return null;
-      const ok = await verifyPassword(password, user.passwordHash, {
-        legacy: [taskSaltHash, msgsScrypt],
-      });
-      return ok ? user : null;
-    },
+    verify: ({ username, password, tenantId }) =>
+      authenticateLocalUser(userStore, { username, password, tenantId }),
   });
 
   const usersRouter = createLocalUsersRouter({
