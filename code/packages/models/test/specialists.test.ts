@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as coreAi from '@agent-fabric/core/ai';
 import {
   ModelSlotRunner,
   RoleCircuitBreaker,
   circuitKey,
   createGatewayEndpointResolver,
   createHttpStatusError,
+  extractCooldownMsFromError,
   parseRetryAfterMs,
   parseRoleTargetsEnv,
   type RoleSlotConfig,
@@ -424,5 +426,264 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
 
     expect(await extractTextWithOcr(Buffer.from('img'), 'image/png', runner)).toBeNull();
     expect(breaker.isOpen(key)).toBe(false);
+  });
+
+  it('slotRunner delegates cooldown filtering and failover to core/ai', async () => {
+    const core = coreAi as unknown as {
+      TargetCircuitBreaker: typeof RoleCircuitBreaker;
+      extractTargetCooldownMs: (err: unknown) => number;
+    };
+    expect(core.TargetCircuitBreaker).toBeTypeOf('function');
+    expect(core.extractTargetCooldownMs).toBeTypeOf('function');
+
+    let now = 20_000;
+    const breaker = new RoleCircuitBreaker({ now: () => now });
+    const primary = { providerId: 'gw1', modelKey: 'm1' };
+    const secondary = { providerId: 'gw1', modelKey: 'm2' };
+    const missing = { providerId: 'missing', modelKey: 'm3' };
+    const primaryKey = circuitKey('ocr', primary);
+    const secondaryKey = circuitKey('ocr', secondary);
+    const missingKey = circuitKey('ocr', missing);
+
+    expect(core.extractTargetCooldownMs({ status: 404 })).toBe(0);
+    expect(core.extractTargetCooldownMs({ status: 400 })).toBe(0);
+    expect(core.extractTargetCooldownMs({ status: 429 })).toBe(5000);
+    expect(extractCooldownMsFromError({ status: 404 })).toBe(0);
+    expect(breaker).toBeInstanceOf(core.TargetCircuitBreaker);
+
+    const breakerKeys: string[] = [];
+    const isOpenSpy = vi.spyOn(breaker, 'isOpen').mockImplementation((key) => {
+      breakerKeys.push(key);
+      return key === primaryKey;
+    });
+    const resolveEndpoint = createGatewayEndpointResolver({
+      getConfiguredProviders: () => [],
+      env: { OPENAI_BASE_URL: 'https://gateway.example.com/v1' },
+    });
+    const runner = new ModelSlotRunner({
+      getRoleSlot: () => undefined,
+      resolveEndpoint: (target, timeoutMs) =>
+        target === missing ? null : resolveEndpoint({ modelKey: target.modelKey }, timeoutMs),
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+      circuitBreaker: breaker,
+      enableSlotProbing: false,
+    });
+    const ordered = await runner.orderedCandidates(
+      'ocr',
+      [primary, secondary],
+      15_000,
+    );
+    expect(ordered).toEqual([secondary]);
+    expect(breakerKeys).toContain(primaryKey);
+    expect(breakerKeys).toContain(secondaryKey);
+    isOpenSpy.mockRestore();
+
+    const executor = vi.fn(async ({ target }: { target: { modelKey: string } }) => {
+      if (target.modelKey === 'm1') {
+        throw new Error('primary failed');
+      }
+      return target.modelKey;
+    });
+    const errors: Array<{ modelKey: string; message: string }> = [];
+    const result = await runner.runEntries(
+      [
+        { role: 'ocr', target: primary },
+        { role: 'ocr', target: missing },
+        { role: 'ocr', target: secondary },
+      ],
+      15_000,
+      executor,
+      (entry, err) => {
+        errors.push({
+          modelKey: entry.target.modelKey,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      },
+    );
+
+    expect(result).toBe('m2');
+    expect(executor).toHaveBeenCalledTimes(2);
+    expect(errors).toEqual([{ modelKey: 'm1', message: 'primary failed' }]);
+    expect(breaker.isOpen(primaryKey)).toBe(true);
+    expect(breaker.isOpen(secondaryKey)).toBe(false);
+    expect(breaker.isOpen(missingKey)).toBe(false);
+    expect(runner.circuitBreaker).toBe(breaker);
+
+    now += 180_001;
+    expect(breaker.isOpen(primaryKey)).toBe(false);
+  });
+
+  it('slotRunner delegation preserves null exhaustion and propagates onError throws', async () => {
+    const runner = createRunner({});
+    const primary = { role: 'ocr', target: { modelKey: 'm1' } };
+    const secondary = { role: 'ocr', target: { modelKey: 'm2' } };
+    const upstreamError = new Error('upstream failed');
+    const callbackError = new Error('callback failed');
+    const executor = vi.fn(async () => {
+      throw upstreamError;
+    });
+    const onError = vi.fn(() => {
+      throw callbackError;
+    });
+
+    await expect(
+      runner.runEntries([primary, secondary], 15_000, executor, onError),
+    ).rejects.toBe(callbackError);
+    expect(executor).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(primary, upstreamError);
+
+    const reportError = vi.fn();
+    expect(
+      await runner.runEntries([primary, secondary], 15_000, executor, reportError),
+    ).toBeNull();
+    expect(reportError).toHaveBeenCalledTimes(2);
+    expect(await runner.runEntries([], 15_000, executor, reportError)).toBeNull();
+
+    const skippedRunner = new ModelSlotRunner({
+      getRoleSlot: () => undefined,
+      resolveEndpoint: () => null,
+      enableSlotProbing: false,
+    });
+    executor.mockClear();
+    reportError.mockClear();
+    expect(
+      await skippedRunner.runEntries([primary, secondary], 15_000, executor, reportError),
+    ).toBeNull();
+    expect(executor).not.toHaveBeenCalled();
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it('timeout backoff starts at 5s, doubles to 180s, and resets on success', () => {
+    const core = coreAi as unknown as {
+      TargetCircuitBreaker: new (options?: { now?: () => number }) => {
+        isOpen(key: string): boolean;
+        recordFailure(key: string, error?: unknown): number;
+        recordSuccess(key: string): void;
+      };
+    };
+    let now = 30_000;
+    const breaker = new core.TargetCircuitBreaker({ now: () => now });
+    const key = 'ocr:default:m1';
+    const error = new Error('timeout');
+    const expected = [5000, 10_000, 20_000, 40_000, 80_000, 160_000, 180_000];
+
+    for (const ms of expected) {
+      expect(breaker.recordFailure(key, error)).toBe(ms);
+      expect(breaker.isOpen(key)).toBe(true);
+      now += ms - 1;
+      expect(breaker.isOpen(key)).toBe(true);
+      now += 1;
+      expect(breaker.isOpen(key)).toBe(false);
+    }
+
+    expect(breaker.recordFailure(key, error)).toBe(180_000);
+    now += 180_000;
+    breaker.recordSuccess(key);
+    expect(breaker.isOpen(key)).toBe(false);
+    expect(breaker.recordFailure(key, error)).toBe(5000);
+
+    const roleBreaker = new RoleCircuitBreaker({ now: () => now });
+    expect(roleBreaker.recordFailure(key, error)).toBe(5000);
+    now += 5000;
+    expect(roleBreaker.recordFailure(key, error)).toBe(10_000);
+    roleBreaker.recordSuccess(key);
+    expect(roleBreaker.recordFailure(key, error)).toBe(5000);
+  });
+
+  it.each([401, 403, 404, 405])('/slots idle-first probing is flag-gated and caches %s for 10 minutes', async (status) => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const slots = vi.fn(async (url: string | URL | Request) => {
+        if (String(url).startsWith('https://busy.example.com/slots')) {
+          return new Response(
+            JSON.stringify([
+              { is_processing: true },
+              { is_processing: false },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (String(url).startsWith('https://idle.example.com/slots')) {
+          return new Response(JSON.stringify([{ is_processing: false }]), {
+            status: 200,
+          });
+        }
+        return new Response('not found', { status: 404 });
+      });
+      const baseContext = {
+        getRoleSlot: () => undefined,
+        resolveEndpoint: (target: { modelKey: string }) => ({
+          baseURL:
+            target.modelKey === 'busy'
+              ? 'https://busy.example.com/v1'
+              : 'https://idle.example.com/v1',
+          apiKey: 'not-needed',
+          headers: {},
+          modelKey: target.modelKey,
+          timeoutMs: 15_000,
+        }),
+        fetchImpl: slots as unknown as typeof fetch,
+      };
+      const disabled = new ModelSlotRunner({
+        ...baseContext,
+        enableSlotProbing: false,
+      });
+      expect(
+        await disabled.prioritizeByLlamaSlotAvailability(
+          [{ modelKey: 'busy' }, { modelKey: 'idle' }],
+          (target) => {
+            const endpoint = disabled.resolveEndpoint(target, 15_000);
+            return endpoint
+              ? {
+                  baseURL: endpoint.baseURL,
+                  modelKey: endpoint.modelKey,
+                  headers: endpoint.headers,
+                }
+              : null;
+          },
+        ),
+      ).toEqual([{ modelKey: 'busy' }, { modelKey: 'idle' }]);
+      expect(slots).not.toHaveBeenCalled();
+
+      const enabled = new ModelSlotRunner({
+        ...baseContext,
+        enableSlotProbing: true,
+      });
+      const ordered = await enabled.prioritizeByLlamaSlotAvailability(
+        [{ modelKey: 'busy' }, { modelKey: 'idle' }],
+        (target) => {
+          const endpoint = enabled.resolveEndpoint(target, 15_000);
+          return endpoint
+            ? {
+                baseURL: endpoint.baseURL,
+                modelKey: endpoint.modelKey,
+                headers: endpoint.headers,
+              }
+            : null;
+        },
+      );
+      expect(ordered).toEqual([{ modelKey: 'idle' }, { modelKey: 'busy' }]);
+
+      slots.mockClear();
+      slots.mockImplementation(async () => new Response('not found', { status }));
+      expect(
+        await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1'),
+      ).toBeNull();
+      expect(slots).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(1_000_000 + 10 * 60_000 - 1);
+      expect(
+        await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1'),
+      ).toBeNull();
+      expect(slots).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(1_000_000 + 10 * 60_000);
+      expect(
+        await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1'),
+      ).toBeNull();
+      expect(slots).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
