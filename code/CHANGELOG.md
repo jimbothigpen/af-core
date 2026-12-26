@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `createGuardedFetch` to `@agent-fabric/core/net` for SSRF-guarded native `fetch` requests (`Request`, `URL`, `Headers`, `FormData`, `Blob`), streamed replies, per-hop redirect validation with cross-origin credential stripping, and `AbortSignal` cancellation. (`core-318`)
 - Fixed: `withTransaction`, `runAdvisoryMigrations` (PostgreSQL), and `PostgresAdvisoryLock` acquire pool clients via `connectWithErrorGuard`, attaching an `'error'` listener so unexpected backend disconnects do not crash the process and releasing errored/poisoned connections via `client.release(err)` so the pool discards them. (`core-204c`)
 - **Non-breaking**: added opt-in shared table migrations (`usersMigrations` with `sqliteForeignKeysOff: true`, `apiKeysMigrations`, `auditMigrations`), extended Drizzle schemas (`usersExtended`, `apiKeysExtended`, `auditLogsExtended`), and `checkTableShape` / `TableShapeError` in `@agent-fabric/core/db`. (`core-206`)
 - **Breaking** (primary key): added `0004_tenant_app_config` migration in `coreMigrations` changing `app_config` primary key to `(tenant_id, key)`, and exported `createDbConfigStore(client, { tenantId })` (`DbConfigStoreOptions`) from `@agent-fabric/core/config` for tenant-scoped settings rows. (`core-207`)
