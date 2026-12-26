@@ -30,6 +30,8 @@ export {
 } from './tableShape.js';
 
 export {
+  afEventMarks as afEventMarksPg,
+  afEvents as afEventsPg,
   apiKeysExtended as apiKeysExtendedPg,
   auditLogsExtended as auditLogsExtendedPg,
   corePgTables,
@@ -37,6 +39,8 @@ export {
   type CorePgTables,
 } from './schema.pg.js';
 export {
+  afEventMarks as afEventMarksSqlite,
+  afEvents as afEventsSqlite,
   apiKeysExtended as apiKeysExtendedSqlite,
   auditLogsExtended as auditLogsExtendedSqlite,
   coreSqliteTables,
@@ -129,3 +133,28 @@ export {
   type RevertTableOptions,
   type RevertTableResult,
 } from './convertTable.js';
+
+export {
+  DEFAULT_EVENT_READ_LIMIT,
+  DEFAULT_EVENT_RETENTION_DAYS,
+  EVENT_PRUNE_BATCH_SIZE,
+  EVENT_PRUNE_INTERVAL_MS,
+  EventCursorError,
+  EventDataTooLargeError,
+  MAX_EVENT_DATA_BYTES,
+  MAX_EVENT_READ_LIMIT,
+  createEventLog,
+  toCheck,
+  type AppendEventInput,
+  type AppendEventOptions,
+  type CreateEventLogOptions,
+  type EventCheckContext,
+  type EventCheckEvent,
+  type EventCheckResult,
+  type EventLog,
+  type EventLogEntry,
+  type PruneEventsResult,
+  type ReadEventsInput,
+  type ReadEventsResult,
+  type ToCheckOptions,
+} from './eventLog.js';

@@ -232,8 +232,11 @@ export function AuditPanel<T extends AuditListItem = AuditListItem>({
         to: appliedFilters.to,
       });
       if (seq !== requestSeqRef.current) return;
+      if (!result || !Array.isArray(result.items)) {
+        throw new Error('Unexpected reply from the audit list');
+      }
       setItems((prev) => [...prev, ...result.items]);
-      setNextCursor(result.nextCursor);
+      setNextCursor(result.nextCursor ?? null);
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
       setLoadMoreError(toErrorMessage(err));
