@@ -2,6 +2,7 @@ import { createMcpHandler, type McpAuthenticate, type McpToolDefinition } from '
 import { apiKeyAuthToMcp, authenticateApiKey, type ApiKeyStore } from '@agent-fabric/core/auth';
 import { z } from 'zod';
 import { ECHO_TOOL_NAME, MCP_TOOL_PREFIX } from '@/lib/capabilities';
+import { exampleCreatedEvent, exampleCreateTool } from '@/lib/examples';
 import { config, log } from '@/lib/server';
 import { getApiKeyStore } from '@/lib/auth';
 
@@ -30,7 +31,8 @@ const handler = createMcpHandler({
   version: config.version,
   authenticate,
   toolPrefix: MCP_TOOL_PREFIX,
-  tools: [echo],
+  tools: [echo, exampleCreateTool],
+  events: [exampleCreatedEvent],
   onAudit: (event) => log.info('mcp tool call', { ...event }),
 });
 

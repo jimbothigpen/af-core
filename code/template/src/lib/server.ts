@@ -36,9 +36,10 @@ export function migrate(): Promise<void> {
   migrationsPromise ??= (async () => {
     try {
       const db = await getDb();
+      const { exampleMigrations } = await import('./examples');
       await runAdvisoryMigrations(db, {
         lockKey: `af-core:${config.service}`,
-        migrations: [...coreMigrations, ...apiKeysMigrations],
+        migrations: [...coreMigrations, ...apiKeysMigrations, ...exampleMigrations],
       });
       log.info('migrations complete', { backend: db.backend });
     } catch (error) {

@@ -25,8 +25,11 @@ export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
 /** Every MCP tool name starts with the service's short name (`af-msgs` → `msgs_…`). */
 export const MCP_TOOL_PREFIX = config.service.replace(/^af-/, '');
 export const ECHO_TOOL_NAME = `${MCP_TOOL_PREFIX}_echo`;
+export const EXAMPLE_CREATE_TOOL_NAME = `${MCP_TOOL_PREFIX}_example_create`;
+export const EXAMPLE_CREATED_EVENT = 'example.created';
 
 export const echoToolInputSchema = z.object({ message: z.string().min(1).max(500) }).strict();
+export const exampleCreateInputSchema = z.object({ title: z.string().min(1).max(200) }).strict();
 
 export const TEMPLATE_MCP_TOOLS: readonly CapabilityMcpToolInput[] = [
   {
@@ -35,6 +38,13 @@ export const TEMPLATE_MCP_TOOLS: readonly CapabilityMcpToolInput[] = [
     scopes: ['template:mcp:invoke'],
     annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: echoToolInputSchema,
+  },
+  {
+    name: EXAMPLE_CREATE_TOOL_NAME,
+    description: 'Saves an example and reports the event example.created.',
+    scopes: ['template:mcp:invoke'],
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: exampleCreateInputSchema,
   },
 ];
 
