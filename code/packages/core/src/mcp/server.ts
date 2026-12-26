@@ -50,6 +50,8 @@ export interface McpAuthContext {
   authMethod?: string;
   /** Tenant scope from the authenticated actor; defaults to `'default'`. */
   tenantId?: string;
+  /** Optional key identifier filled by `authenticate` for key-based auth. */
+  keyId?: string;
 }
 
 /**
@@ -628,6 +630,10 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   assertNonNegativeIntegerOption('maxSubscriptions', options.maxSubscriptions);
   assertNonNegativeIntegerOption('maxSubscriptions', options.eventOptions?.maxSubscriptions);
   assertNonNegativeIntegerOption('recheckAuthMs', options.eventOptions?.recheckAuthMs);
+  if (options.eventOptions?.webhooks !== undefined
+    && typeof options.eventOptions.webhooks.isStillAllowed !== 'function') {
+    throw new TypeError('eventOptions.webhooks.isStillAllowed is required when webhooks are enabled');
+  }
   if (options.protectedResourceMetadata && typeof options.protectedResourceMetadata === 'object') {
     validateProtectedResourceMetadataOptions(options.protectedResourceMetadata);
   }

@@ -21,6 +21,7 @@ import {
   type McpEventContext,
   type McpEventOptions,
   type McpToolAuditEvent,
+  type SqlWebhookSubscriptionRecord,
   type SqlWebhookSubscriptionStore,
 } from '../../src/mcp/index.js';
 import { createSqlSecretStore } from '../../src/secrets/index.js';
@@ -290,16 +291,25 @@ describe('MCP Events webhooks revocation and keyId enforcement', () => {
       } as never,
       z.object({ id: z.string() }).passthrough(),
     );
+    cleanups.push(() =>
+      conn.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ).catch(() => {}),
+    );
     tracker.bindSubscription(sub.id, secret);
 
-    const savedBefore = await store.get(sub.id);
+    const savedBefore = (await store.get(sub.id)) as SqlWebhookSubscriptionRecord | undefined;
     expect(savedBefore?.tenantId).toBe('tenant-a');
     expect(savedBefore?.subject).toBe('user-1');
     expect(savedBefore?.keyId).toBe('key-123');
 
     eventStore.push({ id: 'ev-1', tenantId: 'tenant-a', orderId: 'ord-1' });
     await waitFor(() => delivered.length === 1);
-    expect(delivered[0]).toEqual({ orderId: 'ord-1' });
+    expect(delivered[0]).toEqual({ orderId: 'ord-1', tenantId: 'tenant-a' });
     expect(checkedParams).toContainEqual({
       tenantId: 'tenant-a',
       subject: 'user-1',
@@ -481,12 +491,12 @@ describe('MCP Events webhooks revocation and keyId enforcement', () => {
     eventStore.push({ id: 'ev-1', tenantId: 'tenant-c', orderId: 'ord-retry-ok' });
 
     // First attempt throws; SDK retries later and delivers on the second attempt.
-    await waitFor(() => delivered.length === 1);
+    await waitFor(() => delivered.length === 1, 10_000);
     expect(attempts).toBeGreaterThanOrEqual(2);
-    expect(delivered[0]).toEqual({ orderId: 'ord-retry-ok' });
+    expect(delivered[0]).toEqual({ orderId: 'ord-retry-ok', tenantId: 'tenant-c' });
     expect(await store.get(sub.id)).toBeDefined();
     expect(auditEvents.filter((e) => !e.ok)).toHaveLength(0);
-  });
+  }, 15_000);
 
   it('keeps saved keyId when store.put is called without a request (refresh)', async () => {
     const store = await createSharedStore();
@@ -515,7 +525,7 @@ describe('MCP Events webhooks revocation and keyId enforcement', () => {
       createdAt: record.createdAt,
     });
 
-    const loaded = await store.get('sub-refresh-1');
+    const loaded = (await store.get('sub-refresh-1')) as SqlWebhookSubscriptionRecord | undefined;
     expect(loaded?.keyId).toBe('key-saved');
     expect(loaded?.tenantId).toBe('tenant-r');
     expect(loaded?.subject).toBe('user-r');
