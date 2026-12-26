@@ -394,10 +394,10 @@ describe('ConfigManager schema enforcement (unknown key, defaults, env)', () => 
 
   it('falls back to env and schema defaults when not in store, and encrypts schema secrets automatically', async () => {
     const store = memoryStore();
-    const withEnv = { ...env, APP_HOST: 'api.internal' } as NodeJS.ProcessEnv;
+    const withEnv = { ...env, APP_HOST: 'api.example.com' } as NodeJS.ProcessEnv;
     const manager = new ConfigManager({ store, env: withEnv, schema });
 
-    expect(manager.get('host')).toBe('api.internal');
+    expect(manager.get('host')).toBe('api.example.com');
     expect(manager.getInt('port', 0)).toBe(3000);
     expect(manager.getBool('enabled')).toBe(true);
 
