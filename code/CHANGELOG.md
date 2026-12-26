@@ -4,6 +4,8 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added interface adoption guide `docs/adoption/interface.md` and linked to it from `docs/SUITE_CHROME_MIGRATION.md`. (`core-615`)
+- **Non-breaking**: added browser-safe `@agent-fabric/core/config/schema` entrypoint exporting `defineSettings`, `UnknownSettingError`, and schema types (`core-623`).
 - **Non-breaking**: widened `Migration.run` return type to `unknown` in `@agent-fabric/core/db` so migrations returning `convertTable` or `revertTable` compile cleanly and are awaited on PostgreSQL. (`core-622`)
 
 - **Non-breaking**: exported `sha256` and `hmacSha256` from `@agent-fabric/core/auth` (`core-617`) and added adoption guides `docs/adoption/settings-data.md` and `docs/adoption/sign-in.md` (`core-614`, `core-618`, `core-619`).

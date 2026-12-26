@@ -1,0 +1,777 @@
+# Interface Adoption Guide (`@agent-fabric/core/ui`, `af-template`, `af-verify`)
+
+This guide shows how to move a service's pages, theme, settings, tables, sign-in flow, and verification checks onto the shared `@agent-fabric/core` UI primitives and `af-template` conventions.
+
+All symbol names, props, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.3.3, `@agent-fabric/verify` 0.3.3, `af-template` 0.2.1).
+
+---
+
+## 1. Page Frame
+
+### Old pattern
+
+Services rendered `<AppShell>` with free layout slots (`sidebarHeader`, `sidebarFooter`, `topbar`, `header`), imported `Sidebar` directly, or built custom `AppChrome` wrappers with raw Tailwind colors (`bg-white`, `bg-gray-900`, `text-slate-600`).
+
+```text
+// Old pattern (removed slots on AppShell):
+// <AppShell
+//   items={NAV}
+//   activeId="home"
+//   sidebarHeader={<div>af-example v0.1.0</div>}
+//   header="Example Service"
+//   topbar={<ThemeToggleButton />}
+//   sidebarFooter={<span>Custom footer</span>}
+// >
+//   {children}
+// </AppShell>
+```
+
+### Core replacement
+
+Replace `AppShell` with `<SuiteShell>` (and `useSuiteSession` when hydrating session state on the client). Compose page content with `PageLayout`, `PageHeader`, `Section`, `Card`, `RequestState`, `SplitWorkspace`, `AssistantChat`, and `GenerativeWidgetView`.
+
+```tsx
+'use client';
+
+import type { ReactNode } from 'react';
+import {
+  Card,
+  PageHeader,
+  PageLayout,
+  RequestState,
+  Section,
+  SuiteShell,
+  useSuiteSession,
+  type NavItem,
+} from '@agent-fabric/core/ui';
+
+const NAV: readonly NavItem[] = [
+  { id: 'home', label: 'Home', href: '/' },
+  { id: 'assistant', label: 'Assistant', href: '/assistant' },
+];
+
+export function ServiceFrame({
+  currentPath,
+  children,
+}: {
+  currentPath: string;
+  children: ReactNode;
+}) {
+  const { user } = useSuiteSession('/api/auth/session');
+
+  return (
+    <SuiteShell
+      service={{ slug: 'af-example', name: 'af-example', version: '1.0.0' }}
+      nav={NAV}
+      currentPath={currentPath}
+      user={user}
+    >
+      {children}
+    </SuiteShell>
+  );
+}
+
+export function ServiceOverviewPage({
+  loading,
+  error,
+  onRetry,
+}: {
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  return (
+    <PageLayout assistantPanel={<p className="text-sm">Assistant panel</p>}>
+      <PageHeader title="Overview" description="Workspace status and recent activity." />
+      <Section title="Status">
+        <Card title="Runtime">
+          <RequestState loading={loading} error={error} onRetry={onRetry}>
+            <p className="text-sm">Service is healthy.</p>
+          </RequestState>
+        </Card>
+      </Section>
+    </PageLayout>
+  );
+}
+```
+
+For split chat + generated widget workspaces, use `SplitWorkspace`, `AssistantChat`, and `GenerativeWidgetView`:
+
+```tsx
+'use client';
+
+import { useState } from 'react';
+import type { AgentEvent } from '@agent-fabric/core/agent';
+import {
+  AssistantChat,
+  GenerativeWidgetView,
+  SplitWorkspace,
+  createGenerativeWidgetRegistry,
+  parseGenerativeWidgets,
+  type ParsedGenerativeWidget,
+} from '@agent-fabric/core/ui';
+
+export function AssistantWorkspace({
+  stream,
+}: {
+  stream: (input: string, options?: { signal?: AbortSignal }) => AsyncIterable<AgentEvent>;
+}) {
+  const [widgets, setWidgets] = useState<ParsedGenerativeWidget[]>([]);
+  const registry = createGenerativeWidgetRegistry();
+
+  return (
+    <SplitWorkspace
+      chatLabel="Assistant"
+      canvasLabel="Generated workspace"
+      chat={
+        <AssistantChat
+          title="Assistant"
+          stream={stream}
+          onEvent={(event) => {
+            if (event.type === 'tool_call' && event.name === 'render_widgets') {
+              const args = event.arguments as { widgets?: unknown } | null;
+              const next = parseGenerativeWidgets(args?.widgets);
+              if (next.length > 0) setWidgets(next);
+            }
+          }}
+        />
+      }
+      canvas={
+        <div className="space-y-3">
+          {widgets.map((widget, index) => (
+            <GenerativeWidgetView
+              key={widget.id ?? `${widget.kind}-${index}`}
+              widget={widget}
+              registry={registry}
+            />
+          ))}
+        </div>
+      }
+    />
+  );
+}
+```
+
+### Settings and defaults
+
+`SuiteShell` (`SuiteShellProps`):
+- `service`: `{ slug, name, version?, build?, icon? }` (required). Resolves the SVG icon via `createIconSvg(service.slug, { size: 28 })` unless `service.icon` is provided.
+- `nav`: `readonly NavItem[]` (required). Any item with `id === 'settings'` or `href === '/settings'` (or matching `settingsHref`) is filtered out because `SuiteShell` owns the Settings link in the footer.
+- `activeId`: `string | undefined` (optional; when omitted, longest-prefix matches `currentPath` or `window.location.pathname`).
+- `currentPath`: `string | undefined` (optional).
+- `user`: `SuiteUser | null` (required; `{ label: string; role?: string }`).
+- `logoutUrl`: defaults to `'/api/auth/logout'` (POST with `credentials: 'same-origin'`).
+- `onLogout` / `onLogoutComplete`: optional callbacks; default reloads the page on `res.ok`.
+- `settingsHref`: defaults to `'/settings'`; pass `null` to omit.
+- `onOpenSettings`: optional callback overriding the `settingsHref` link.
+- `healthUrl`: defaults to `'/api/health'`; pass `null` to disable polling.
+- `health`: optional pre-loaded `{ version?: string; build?: string }`; skips fetching `healthUrl` when provided.
+- `defaultCollapsed`: defaults to `false` (desktop sidebar width `240px`, collapsed `72px`).
+
+`useSuiteSession(endpoint = '/api/auth/session')`:
+- Returns `{ user, loading, error, refresh }`.
+
+`PageLayout` (`PageLayoutProps`):
+- `assistantLabel`: defaults to `'Assistant'`. Renders `max-w-7xl` container with an optional `lg:w-96` right-hand `assistantPanel`.
+
+### What changes for users
+
+- Every service displays the same brand block (canonical SVG icon, service name, version/build), collapsible desktop sidebar (`240px` / `72px`), mobile bottom navigation, user pill with optional role badge, single Settings link, theme toggle, and Sign out button when `user !== null`.
+- Duplicate `Settings` links in `nav` are automatically removed so Settings only appears once in the footer.
+
+### How to go back
+
+- `AppShell`, `Sidebar`, and `MobileNav` remain exported from `@agent-fabric/core/ui` if a service must temporarily revert to custom slots, though `af-verify --checks ui` will fail until `<SuiteShell` is restored in `layout.tsx`.
+
+---
+
+## 2. Theme
+
+### Old pattern
+
+Services managed `document.documentElement.classList` and `localStorage` manually or hardcoded Tailwind palette classes (`bg-white`, `dark:bg-slate-900`) without the shared preset.
+
+### Core replacement
+
+Wrap the root HTML body in `<ThemeProvider>` and import `@agent-fabric/core/styles.css` in `globals.css` alongside `afPreset` from `@agent-fabric/core/tailwind` in `tailwind.config.mjs`. Read or mutate theme state with `useTheme()`, and render `ThemeToggleButton` (already included in `SuiteShell`'s footer).
+
+```tsx
+'use client';
+
+import type { ReactNode } from 'react';
+import { ThemeProvider, ThemeToggleButton, useTheme } from '@agent-fabric/core/ui';
+
+export function ThemedApp({ children }: { children: ReactNode }) {
+  return (
+    <ThemeProvider defaultMode="system" darkMode="data-attribute" persist>
+      {children}
+    </ThemeProvider>
+  );
+}
+
+export function ThemeStatus() {
+  const { mode, resolved, setMode } = useTheme();
+  return (
+    <div className="flex items-center gap-2 text-sm text-af-dark-primary dark:text-af-light-primary">
+      <span>
+        Mode: {mode} (resolved: {resolved})
+      </span>
+      <ThemeToggleButton />
+      <button type="button" onClick={() => setMode('system')}>
+        Reset to system
+      </button>
+    </div>
+  );
+}
+```
+
+### Settings and defaults
+
+`ThemeProvider` (`ThemeProviderProps`):
+- `defaultMode`: `'light' | 'dark' | 'system'` — defaults to `'system'`.
+- `darkMode`: `'class' | 'data-attribute'` — defaults to `'data-attribute'` (writes `data-theme="light" | "dark"` on `<html>`; `'class'` also toggles the `.dark` class).
+- `persist`: `boolean` — defaults to `true` (persists under `localStorage` key `'af-theme'`).
+
+`ThemeToggleButton` (`ThemeToggleButtonProps`):
+- `label`: defaults to `'Toggle theme'`.
+
+`afPreset` (`@agent-fabric/core/tailwind`):
+- Configures `af-*` color tokens (`af-light-*`, `af-dark-*`, `af-accent-*`, `af-status-*`), `rounded-af`, and `font-sans`.
+- Pair with `darkMode: ['class', '[data-theme="dark"]']` in `tailwind.config.mjs`.
+
+### What changes for users
+
+- Theme preference (`light`, `dark`, `system`) is SSR-safe (no hydration mismatch), persists across reloads via `localStorage` (`af-theme`), and tracks OS `prefers-color-scheme` changes when set to `system`.
+
+### How to go back
+
+- Remove `<ThemeProvider>` and manage `data-theme` / `.dark` in a custom client provider if needed; `useTheme()` will throw if called outside `<ThemeProvider>`.
+
+---
+
+## 3. Settings Page and Its Panels
+
+### Old pattern
+
+Services rendered `<SettingsDialogue>` (a modal dialog) or hand-rolled `/settings` pages with custom tabs, user tables, API key forms, and provider forms.
+
+### Core replacement
+
+Replace `SettingsDialogue` with `<SettingsPage>` and compose the shared panels exported by `@agent-fabric/core/ui`:
+- `AuthenticationSection` and `LocalUsersPanel`
+- `ApiKeysPanel`
+- `AuditPanel`
+- `ConfigAssistantPanel`
+- `ProvidersPanel` and `FieldRenderer`
+- `McpServersPanel`
+- `ModelRolesPanel`
+
+Import `defineSettings` from `@agent-fabric/core/config/schema` (not `@agent-fabric/core/config`) so one schema file works for both server and browser without pulling Node built-ins into client bundles.
+
+```tsx
+'use client';
+
+import { useMemo } from 'react';
+import { defineSettings } from '@agent-fabric/core/config/schema';
+import {
+  ApiKeysPanel,
+  AuditPanel,
+  AuthenticationSection,
+  ConfigAssistantPanel,
+  FieldRenderer,
+  McpServersPanel,
+  ModelRolesPanel,
+  ProvidersPanel,
+  SettingsPage,
+  auditApi,
+  type ConfigAssistantConfig,
+  type McpServersApi,
+  type ModelRolesApi,
+  type ProvidersPanelApi,
+  type SettingsSection,
+} from '@agent-fabric/core/ui';
+
+const customSchema = defineSettings({
+  endpoint: { type: 'string', default: 'https://example.invalid', description: 'Upstream URL' },
+});
+
+export function FullSettingsExample({
+  isAdmin,
+  localEnabled,
+  oidcEnabled,
+  userId,
+  values,
+  onSave,
+  providersApi,
+  mcpApi,
+  modelRolesApi,
+}: {
+  isAdmin: boolean;
+  localEnabled: boolean;
+  oidcEnabled: boolean;
+  userId?: string;
+  values: Record<string, unknown>;
+  onSave: (values: Record<string, unknown>) => void | Promise<void>;
+  providersApi: ProvidersPanelApi;
+  mcpApi: McpServersApi;
+  modelRolesApi: ModelRolesApi;
+}) {
+  const audit = useMemo(() => auditApi('/api/audit'), []);
+  const assistantConfig = useMemo<ConfigAssistantConfig>(
+    () => ({
+      toPublicEntries: () => [{ key: 'service', value: 'af-example', isSecret: false }],
+      isLocked: true,
+    }),
+    [],
+  );
+
+  const sections: SettingsSection[] = [
+    {
+      id: 'auth',
+      title: 'Sign-in',
+      render: () => (
+        <AuthenticationSection
+          localEnabled={localEnabled}
+          oidcEnabled={oidcEnabled}
+          isAdmin={isAdmin}
+          currentUserId={userId}
+        />
+      ),
+    },
+    {
+      id: 'api-keys',
+      title: 'API Keys',
+      render: () => <ApiKeysPanel canManageAll={isAdmin} />,
+    },
+    {
+      id: 'providers',
+      title: 'Providers',
+      render: () => (
+        <ProvidersPanel
+          api={providersApi}
+          types={[{ key: 'openai', name: 'OpenAI', fields: customSchema }]}
+        />
+      ),
+    },
+    {
+      id: 'model-roles',
+      title: 'Model Roles',
+      render: () => (
+        <ModelRolesPanel
+          api={modelRolesApi}
+          categoryLabels={{ chat: 'Chat', embedding: 'Embeddings' }}
+        />
+      ),
+    },
+    {
+      id: 'mcp-servers',
+      title: 'MCP Servers',
+      render: () => <McpServersPanel api={mcpApi} isAdmin={isAdmin} />,
+    },
+    {
+      id: 'service-config',
+      title: 'Service Config',
+      render: () => <FieldRenderer schema={customSchema} values={values} onSave={onSave} />,
+    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'audit',
+            title: 'Audit Log',
+            render: () => <AuditPanel api={audit} />,
+          },
+        ]
+      : []),
+    {
+      id: 'assistant',
+      title: 'Assistant',
+      render: () => <ConfigAssistantPanel config={assistantConfig} service="af-example" />,
+    },
+  ];
+
+  return <SettingsPage title="Settings" sections={sections} />;
+}
+```
+
+### Settings and defaults
+
+- `SettingsPage` (`SettingsPageProps`):
+  - `title`: defaults to `'Settings'`.
+  - `queryParam`: defaults to `'section'` (`?section=<id>` URL query parameter).
+  - `emptyTitle`: defaults to `'No settings available'`.
+  - `sections[i].canEdit`: defaults to `true`; when `false`, wraps the panel in a disabled `<fieldset>` and displays `lockedReason` (default `'This section is read-only.'`). `canEdit` is for read-only; leaving the section out (e.g. `...(isAdmin ? [...] : [])`) is for no access so the panel does not mount or call `/api/audit`.
+- `SettingsDialogue` (`@deprecated`):
+  - `defaultTabId`: defaults to first tab (`BUILT_IN_SETTINGS_TAB_IDS` = `['appearance', 'configAssistant']`).
+  - `title`: defaults to `'Settings'`.
+- `AuthenticationSection` (`AuthenticationSectionProps`):
+  - `loginHref`: defaults to `'/login'`.
+  - `canChangeOwnPassword`: suppressed automatically when `authMethod` is non-`'local'`; otherwise defaults to `Boolean(currentUserId)`.
+  - Already renders `LocalUsersPanel` inside it; use `LocalUsersPanel` alone only without `AuthenticationSection`.
+- `LocalUsersPanel` (`LocalUsersPanelProps`):
+  - `baseUrl`: defaults to `'/api/auth/local-users'`.
+  - `minPasswordLength`: defaults to `8`.
+  - Renders `null` when `localEnabled === false`.
+- `ApiKeysPanel` (`ApiKeysPanelProps`):
+  - `api`: defaults to `apiKeysApi` (`'/api/keys'`).
+- `AuditPanel` (`AuditPanelProps`):
+  - `api`: required (`auditApi(baseUrl = '/api/audit')` provides the default `GET` client).
+- `ProvidersPanel` (`ProvidersPanelProps`):
+  - `api`: required (`ProvidersPanelApi`), `types`: required (`readonly ProviderTypeDefinition[]`).
+- `FieldRenderer` (`FieldRendererProps`):
+  - Renders `SettingsSchema` fields (`string`, `number`, `int`, `boolean`, `choice`, `secret`, `json`, `document`) with optional `fieldOptions` overrides and `onSave`/`onTest`.
+- `McpServersPanel` (`McpServersPanelProps`):
+  - `api`: required (`McpServersApi`), `isAdmin`: required (`boolean`).
+- `ModelRolesPanel` (`ModelRolesPanelProps`):
+  - `api`: required (`ModelRolesApi`), `categoryLabels`: required (`Readonly<Record<string, string>>`).
+- `ConfigAssistantPanel` (`ConfigAssistantPanelProps`):
+  - `config`: required (`ConfigAssistantConfig`), optional `runner` (`ConfigAssistantRunner`), `schema`, `applyDiff`, `onEscalate`.
+
+### What changes for users
+
+- Settings opens on `/settings` instead of a modal dialog, supports deep-linking via `?section=<id>` and browser back/forward navigation, and disables read-only sections consistently.
+- Every service shares identical user management, API key creation (`SecretOnceDialog`), audit filtering, provider/model-role editing, MCP server configuration, and config assistant diff confirmation (`ConfirmDialog`).
+
+### How to go back
+
+- `SettingsDialogue` and `defaultSettingsTabs` remain exported (marked `@deprecated`) if a service still mounts a modal trigger via `SuiteShell`'s `onOpenSettings`.
+
+---
+
+## 4. Tables
+
+### Old pattern
+
+Services rendered raw `<table>` elements with custom sorting state, ad-hoc filter bars, inline loading text, and raw Tailwind border/color classes.
+
+### Core replacement
+
+Use `DataTable`, `Toolbar`, `EmptyState`, `StatusPill`, and `ConfirmDialog` (built on `Dialog` / `SecretOnceDialog`).
+
+```tsx
+'use client';
+
+import { useState } from 'react';
+import {
+  Button,
+  ConfirmDialog,
+  DataTable,
+  EmptyState,
+  StatusPill,
+  Toolbar,
+  type DataTableColumn,
+} from '@agent-fabric/core/ui';
+
+interface JobRow {
+  id: string;
+  name: string;
+  status: 'success' | 'warning' | 'error' | 'info';
+}
+
+export function JobsTable({
+  rows,
+  loading,
+  onDelete,
+}: {
+  rows: readonly JobRow[];
+  loading?: boolean;
+  onDelete: (id: string) => void;
+}) {
+  const [target, setTarget] = useState<JobRow | null>(null);
+
+  const columns: readonly DataTableColumn<JobRow>[] = [
+    { key: 'name', header: 'Name', sortable: true },
+    {
+      key: 'status',
+      header: 'Status',
+      sortable: true,
+      render: (row) => <StatusPill status={row.status}>{row.status}</StatusPill>,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (row) => (
+        <Button size="sm" variant="danger" onClick={() => setTarget(row)}>
+          Delete
+        </Button>
+      ),
+    },
+  ];
+
+  if (!loading && rows.length === 0) {
+    return <EmptyState title="No jobs" description="Create a job to see results here." />;
+  }
+
+  return (
+    <div className="space-y-3">
+      <Toolbar actions={<span className="text-xs">{rows.length} total</span>}>
+        <span className="text-sm font-medium">Jobs</span>
+      </Toolbar>
+      <DataTable
+        columns={columns}
+        rows={rows}
+        loading={loading}
+        defaultSort={{ key: 'name', direction: 'asc' }}
+        getRowKey={(row) => row.id}
+      />
+      <ConfirmDialog
+        open={target !== null}
+        title="Delete job?"
+        destructive
+        onCancel={() => setTarget(null)}
+        onConfirm={() => {
+          if (target) onDelete(target.id);
+          setTarget(null);
+        }}
+      >
+        This action cannot be undone.
+      </ConfirmDialog>
+    </div>
+  );
+}
+```
+
+### Settings and defaults
+
+`DataTable` (`DataTableProps<T>`):
+- `emptyMessage`: defaults to `'No data available.'`.
+- `loading`: defaults to `false` (renders a `Loading…` row with `aria-busy="true"`).
+- `defaultSort` / `sort` / `onSortChange`: supports both uncontrolled (`defaultSort`) and controlled (`sort` + `onSortChange`) sorting.
+
+`StatusPill` (`StatusPillProps`):
+- `status`: `'success' | 'warning' | 'error' | 'info'`.
+- `dot`: defaults to `true`.
+
+`ConfirmDialog` (`ConfirmDialogProps`):
+- `confirmLabel`: defaults to `'Confirm'`.
+- `cancelLabel`: defaults to `'Cancel'`.
+- `destructive`: defaults to `false`.
+- `busy`: defaults to `false`.
+
+### What changes for users
+
+- Tables gain consistent header sorting (`aria-sort`), keyboard-accessible sort buttons, token-backed hover/border styling, uniform empty/loading states, and standardized confirmation modals.
+
+### How to go back
+
+- Replace `<DataTable>` with a native `<table>` using `af-*` tokens if a table requires custom row spanning or virtualization not yet supported by `DataTable`.
+
+---
+
+## 5. Sign-in Page
+
+### Old pattern
+
+Services wrote custom `/login` forms, manually parsed `return_to` query parameters (risking open redirects), and implemented ad-hoc client-side session checks that flashed protected content before redirecting.
+
+### Core replacement
+
+Wrap protected pages in `<AuthGate>` (reading session/capabilities via `useSession()`), and render `<LoginScreen>` on `/login`. `LoginScreen` sanitizes `returnTo` with `safeReturnPath` and collapses the local admin form behind a disclosure when OIDC is enabled. Use `userLabel()` to format user display names consistently.
+
+```tsx
+'use client';
+
+import { useState } from 'react';
+import { AuthGate, LoginScreen, useSession, userLabel } from '@agent-fabric/core/ui';
+
+export function ProtectedContent() {
+  const { user } = useSession();
+  const display = user ? userLabel(user) : 'Guest';
+  return <p className="text-sm">Signed in as {display}</p>;
+}
+
+export function ProtectedPage() {
+  return (
+    <AuthGate loginPath="/login">
+      <ProtectedContent />
+    </AuthGate>
+  );
+}
+
+export function ServiceLoginPage({
+  oidcEnabled,
+  localEnabled,
+}: {
+  oidcEnabled: boolean;
+  localEnabled: boolean;
+}) {
+  const [error, setError] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <LoginScreen
+      service="af-example"
+      oidcEnabled={oidcEnabled}
+      localEnabled={localEnabled}
+      error={error}
+      busy={busy}
+      onOidcLogin={(returnTo) => {
+        window.location.assign(`/api/auth/oidc/login?return_to=${encodeURIComponent(returnTo)}`);
+      }}
+      onLocalLogin={async ({ username, password, returnTo }) => {
+        setBusy(true);
+        setError(undefined);
+        try {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          if (!res.ok) {
+            setError(`Sign-in failed (${res.status})`);
+            return;
+          }
+          window.location.assign(returnTo);
+        } catch {
+          setError('Could not reach the server. Try again.');
+        } finally {
+          setBusy(false);
+        }
+      }}
+    />
+  );
+}
+```
+
+### Settings and defaults
+
+`AuthGate` (`AuthGateProps`):
+- `sessionUrl`: defaults to `'/api/auth/session'`.
+- `capabilitiesUrl`: defaults to `'/api/auth/capabilities'`.
+- `loginPath`: defaults to `'/login'`.
+- `sessionTimeoutMs`: defaults to `10_000`.
+- `onRedirect`: defaults to `window.location.assign`.
+
+`LoginScreen` (`LoginScreenProps`):
+- `oidcEnabled`: defaults to `false`.
+- `localEnabled`: defaults to `Boolean(onLocalLogin)`.
+- `oidcLabel`: defaults to `'Sign in with SSO'`.
+- `busy`: defaults to `false`.
+- `returnTo`: defaults to the `return_to` query parameter sanitized via `safeReturnPath`.
+
+### What changes for users
+
+- Protected pages never flash before redirecting to `/login?return_to=...`, and network errors show a retryable error state instead of an infinite redirect loop.
+- When OIDC is enabled, SSO is the primary action and the local admin form is tucked under `Local admin sign in` (auto-expanding on error).
+
+### How to go back
+
+- Replace `<AuthGate>` with a server-side `redirect('/login')` in Next.js server components or replace `<LoginScreen>` with a custom form while keeping `safeReturnPath` from `@agent-fabric/core/auth`.
+
+---
+
+## 6. Template (`code/template`)
+
+### Old pattern
+
+Services copied older layouts from `af-template` that had `AppShell`, a duplicate `Settings` item in `NAV`, modal settings dialogs, or custom CSS variables in `globals.css`.
+
+### Core replacement
+
+Follow the reference structure in `code/template/`:
+- `src/app/globals.css`: `@import '@agent-fabric/core/styles.css';` plus Tailwind directives.
+- `tailwind.config.mjs`: `presets: [afPreset]` and `darkMode: ['class', '[data-theme="dark"]']`.
+- `src/components/TemplateShell.tsx`: client wrapper passing `usePathname()` as `currentPath` and `settingsHref="/settings"` to `<SuiteShell>`.
+- `src/app/layout.tsx`: server layout reading `getCurrentPublicUser(cookieStore)` → `toSuiteUser(...)`, wrapping `<TemplateShell>` inside `<ThemeProvider>`. `NAV` contains only service routes (no `settings` entry).
+- `src/components/settings-panel.tsx` and `src/app/settings/page.tsx`: `<AuthGate>` wrapping `<SettingsPanel>` (`SettingsPage` with `AuthenticationSection`, `ApiKeysPanel`, admin-only `AuditPanel`, and `ConfigAssistantPanel`).
+- `src/components/login-view.tsx` and `src/app/login/page.tsx`: `<LoginScreen>` wired to `/api/auth/login` and `/api/auth/oidc/login`, mapping OIDC error query codes.
+- `src/app/assistant/page.tsx`: `<AuthGate>` wrapping `<SplitWorkspace>` + `<AssistantChat>` + `<GenerativeWidgetView>`.
+
+```tsx
+// Minimal template shell wrapper (mirrors code/template/src/components/TemplateShell.tsx)
+'use client';
+
+import type { ReactNode } from 'react';
+import { SuiteShell, type NavItem, type SuiteServiceMeta, type SuiteUser } from '@agent-fabric/core/ui';
+
+export function ServiceShell({
+  service,
+  nav,
+  currentPath,
+  user,
+  children,
+}: {
+  service: SuiteServiceMeta;
+  nav: readonly NavItem[];
+  currentPath: string;
+  user: SuiteUser | null;
+  children: ReactNode;
+}) {
+  return (
+    <SuiteShell
+      service={service}
+      nav={nav}
+      currentPath={currentPath}
+      settingsHref="/settings"
+      user={user}
+    >
+      {children}
+    </SuiteShell>
+  );
+}
+```
+
+### Settings and defaults
+
+- `af-template` runs on Next.js 16 (`dynamic = 'force-dynamic'` on SSR pages) with `ThemeProvider` defaults (`defaultMode="system"`, `darkMode="data-attribute"`, `persist={true}`) and `SuiteShell` defaults (`settingsHref="/settings"`, `healthUrl="/api/health"`, `logoutUrl="/api/auth/logout"`).
+- `src/app/states/page.tsx` is gated behind `AF_STATES_PAGE=true` (or `ENABLE_STATES_PAGE=true`) and returns `notFound()` otherwise.
+
+### What changes for users
+
+- New services scaffolded from `code/template` start with full Suite Chrome, `/settings` deep-linking, `/login` OIDC + local admin support, and `/assistant` split workspace out of the box.
+
+### How to go back
+
+- Existing services do not need to adopt every template route at once; adopt `globals.css`, `tailwind.config.mjs`, and `SuiteShell` in `layout.tsx` first, then migrate `/login` and `/settings`.
+
+---
+
+## 7. `af-verify`
+
+### Old pattern
+
+Services ran `tsc`, `eslint`, `test`, and `build` manually without checking Suite Chrome compliance, raw Tailwind token usage, or visual regression screenshots across themes/viewports.
+
+### Core replacement
+
+Run `af-verify` with `--checks ui` (or `--only ui`), optionally adding `--strict-ui-tokens`, and capture visual galleries with `af-verify gallery` (or `buildGalleryHtml` / `captureSuiteGallery` from `@agent-fabric/verify`).
+
+```bash
+# Run standard gate plus Suite Chrome UI check
+af-verify --checks ui .
+
+# Run only the UI check
+af-verify --only ui .
+
+# Fail on raw Tailwind color classes or arbitrary sizes
+af-verify --only ui --strict-ui-tokens .
+
+# Capture 1440px and 390px light/dark gallery screenshots
+af-verify gallery --url http://127.0.0.1:3000 --out gallery
+```
+
+For programmatic gallery generation inside `af-core`, `packages/verify/src/gallery.ts` exports `buildGalleryHtml(entries, options)` and `captureSuiteGallery(options)` (which lazily imports `playwright`).
+
+### Settings and defaults
+
+`af-verify` (`parseArgs` / `uiCheck`):
+- Default checks (`ALL_CHECK_NAMES`): `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http` (when `--url` is given).
+- Opt-in checks (`OPT_IN_CHECK_NAMES`): `adapters`, `ui` (enabled via `--checks ui` or `--only ui`).
+- `--strict-ui-tokens` (`uiCheck` option `strictUiTokens`): defaults to `false` (raw Tailwind color classes and arbitrary-size classes emit warnings; `true` turns them into errors).
+- `--timeout`: defaults to `600` seconds per check.
+- `uiCheck` always fails if `src/app/layout.tsx` (or `app/layout.tsx`) does not render `<SuiteShell`, or if `src/app` / `src/components` imports `Sidebar` directly, passes `AppShell` free slots (`sidebarHeader`, `sidebarFooter`, `topbar`, `header`), or defines a custom `AppChrome` / `Sidebar`.
+
+`af-verify gallery` (`captureSuiteGallery` / `runGalleryCommand`):
+- `--out`: defaults to `'gallery'`.
+- `--routes` (`DEFAULT_GALLERY_ROUTES`): defaults to `['/settings', '/users', '/states']`.
+- `--viewports` (`DEFAULT_GALLERY_VIEWPORTS`): defaults to `[1440, 390]`.
+- `--themes` (`DEFAULT_GALLERY_THEMES`): defaults to `['light', 'dark']`.
+- `waitUntil`: defaults to `'networkidle'` in `captureSuiteGallery`.
+
+### What changes for users
+
+- No runtime change for end users; CI and release gates catch missing `SuiteShell`, forbidden `AppShell` slots, and un-tokenized Tailwind classes before deployment.
+
+### How to go back
+
+- Omit `--checks ui` (or pass `--skip ui` if enabled) or omit `--strict-ui-tokens` to downgrade token findings back to warnings while finishing a migration.

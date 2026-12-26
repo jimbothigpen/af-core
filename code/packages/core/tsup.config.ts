@@ -18,6 +18,7 @@ export default defineConfig([
     entry: {
       'db/index': 'src/db/index.ts',
       'config/index': 'src/config/index.ts',
+      'config/schema': 'src/config/schema.ts',
       'auth/index': 'src/auth/index.ts',
       'mcp/index': 'src/mcp/index.ts',
       'ops/index': 'src/ops/index.ts',
