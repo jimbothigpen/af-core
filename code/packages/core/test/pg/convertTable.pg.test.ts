@@ -539,4 +539,60 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
     );
     expect(idxRows).toEqual([{ tablename: 'users', indexname: 'users_email_key' }]);
   });
+
+  it('preserves DEFERRABLE INITIALLY DEFERRED on rewired foreign keys across convertTable and revertTable', async () => {
+    const client = await schema.createClient();
+    await createAfWikiPgTables(client);
+    await client.pool.query(`
+      CREATE TABLE wiki_notes (
+        id text PRIMARY KEY,
+        author_id text CONSTRAINT wiki_notes_author_fkey REFERENCES users(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+      )
+    `);
+
+    const u1 = '11111111-1111-4111-8111-111111111111';
+    await client.pool.query(
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ($1, 'idp', 's1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
+      [u1],
+    );
+    await client.pool.query(`INSERT INTO wiki_notes (id, author_id) VALUES ('n1', $1)`, [u1]);
+
+    const getFkDef = async () => {
+      const { rows } = await client.pool.query<{ def: string }>(
+        `SELECT pg_get_constraintdef(c.oid) AS def
+         FROM pg_constraint c
+         JOIN pg_class rel ON rel.oid = c.conrelid
+         JOIN pg_namespace ns ON ns.oid = rel.relnamespace
+         WHERE ns.nspname = $1 AND rel.relname = 'wiki_notes' AND c.conname = 'wiki_notes_author_fkey'`,
+        [schema.schemaName],
+      );
+      return rows[0]?.def;
+    };
+
+    const defBefore = await getFkDef();
+    expect(defBefore).toContain('DEFERRABLE INITIALLY DEFERRED');
+
+    await withTransaction(client, async (tx) => {
+      await convertTable(tx, {
+        table: 'users',
+        rewireForeignKeys: true,
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.created_at),
+          updated_at: (r) => isoTextToTimestamp(r.last_login_at),
+        },
+      });
+    });
+
+    const defAfterConvert = await getFkDef();
+    expect(defAfterConvert).toContain('DEFERRABLE INITIALLY DEFERRED');
+
+    await withTransaction(client, async (tx) => {
+      await revertTable(tx, 'users');
+    });
+
+    const defAfterRevert = await getFkDef();
+    expect(defAfterRevert).toBe(defBefore);
+  });
 });

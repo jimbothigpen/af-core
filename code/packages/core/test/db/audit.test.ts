@@ -432,6 +432,16 @@ const cursor = encodeCursor({ createdAt: new Date(), id: 'not-a-uuid' });
 await expect(listAudit(pgClient, { cursor })).rejects.toBeInstanceOf(InvalidCursorError);
 });
 
+it('rejects a PostgreSQL cursor whose createdAt is not a strict ISO-8601 timestamp with InvalidCursorError', async () => {
+  const pgClient = await schema.createClient();
+  await runAdvisoryMigrations(pgClient);
+  const cursor = encodeCursor({
+    createdAt: '1',
+    id: '00000000-0000-4000-8000-000000000001',
+  });
+  await expect(listAudit(pgClient, { cursor })).rejects.toBeInstanceOf(InvalidCursorError);
+});
+
 it('refuses update and delete on PostgreSQL while allowing inserts', async () => {
     const pgClient = await schema.createClient();
     await runAdvisoryMigrations(pgClient, { migrations: [...coreMigrations, auditAppendOnly] });
