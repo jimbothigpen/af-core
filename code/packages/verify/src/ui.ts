@@ -43,7 +43,9 @@ const LAYOUT_CANDIDATES = [
 ] as const;
 
 const UI_SOURCE_DIRS = ['src/app', 'src/components', 'app', 'components'] as const;
+const CSS_SOURCE_DIRS = ['src/app', 'src/components', 'app', 'components', 'src/styles', 'styles'] as const;
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
+const CSS_EXTENSIONS = new Set(['.css']);
 const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', '__tests__']);
 const TEST_FILE_RE = /\.(?:test|spec)\.[jt]sx?$/i;
 
@@ -54,6 +56,17 @@ const RAW_TAILWIND_COLOR_RE =
 
 const ARBITRARY_SIZE_RE =
   /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:w|min-w|max-w|h|min-h|max-h|size|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|gap-x|gap-y|space-x|space-y|text|rounded|top|right|bottom|left|inset)-\[(?!#|rgb|hsl|oklch|oklab)[^\]]+\](?![A-Za-z0-9_-])/g;
+
+const CSS_GLOBAL_SELECTOR_RE =
+  /(?:^|[},{;])\s*(?::root\b|html(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|body(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|\*(?:::[a-z-]+)?)\s*(?:,|\{)/g;
+
+const CSS_AF_VAR_OVERRIDE_RE = /--af-[a-z0-9-]+\s*:/gi;
+
+const CSS_HEX_COLOR_RE =
+  /(?<=:\s*[^;{}]*)#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![0-9a-fA-F_-])/g;
+
+const CSS_FUNC_COLOR_RE =
+  /(?<![A-Za-z0-9_-])(?:rgb|rgba|hsl|hsla|oklch|oklab)\s*\([^)]*\)/gi;
 
 /** Replaces comments with spaces while keeping line breaks intact for accurate line numbers. */
 function stripCommentsKeepLines(source: string): string {
@@ -107,6 +120,95 @@ function stripCommentsKeepLines(source: string): string {
   return out;
 }
 
+/** Strips CSS `/* ... * /` comments while keeping line breaks and string literals intact. */
+function stripCssCommentsKeepLines(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) {
+        out += source[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < n) {
+        out += '  ';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < n) {
+        const c = source[i]!;
+        out += c;
+        i += 1;
+        if (c === '\\' && i < n) {
+          out += source[i]!;
+          i += 1;
+          continue;
+        }
+        if (c === quote) break;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function normalizeRelPath(rel: string): string {
+  return rel.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+interface UiExceptionEntry {
+  file?: unknown;
+  reason?: unknown;
+}
+
+function loadUiExceptions(dir: string): { exceptions: Map<string, string>; error?: string } {
+  const exceptions = new Map<string, string>();
+  const configPath = join(dir, 'af-verify.json');
+  if (!existsSync(configPath)) return { exceptions };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+  } catch (error) {
+    return {
+      exceptions,
+      error: `invalid af-verify.json: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object') return { exceptions };
+  const record = parsed as Record<string, unknown>;
+  const uiCfg = record.ui;
+  const rawList =
+    uiCfg && typeof uiCfg === 'object' && Array.isArray((uiCfg as Record<string, unknown>).exceptions)
+      ? ((uiCfg as Record<string, unknown>).exceptions as unknown[])
+      : Array.isArray(record.uiExceptions)
+        ? (record.uiExceptions as unknown[])
+        : [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as UiExceptionEntry;
+    if (typeof entry.file === 'string' && typeof entry.reason === 'string' && entry.reason.trim().length > 0) {
+      exceptions.set(normalizeRelPath(entry.file), entry.reason.trim());
+    }
+  }
+
+  return { exceptions };
+}
+
 function lineNumberAt(text: string, index: number): number {
   let line = 1;
   for (let i = 0; i < index && i < text.length; i += 1) {
@@ -115,7 +217,11 @@ function lineNumberAt(text: string, index: number): number {
   return line;
 }
 
-function collectUiFiles(rootDir: string): string[] {
+function collectFilesWithExtensions(
+  rootDir: string,
+  dirs: readonly string[],
+  extensions: ReadonlySet<string>,
+): string[] {
   const seen = new Set<string>();
   const results: string[] = [];
 
@@ -140,9 +246,9 @@ function collectUiFiles(rootDir: string): string[] {
         continue;
       }
       if (!st.isFile()) continue;
-      if (!SOURCE_EXTENSIONS.has(extname(name).toLowerCase())) continue;
+      if (!extensions.has(extname(name).toLowerCase())) continue;
       if (TEST_FILE_RE.test(name)) continue;
-      const rel = relative(rootDir, full);
+      const rel = normalizeRelPath(relative(rootDir, full));
       if (!seen.has(rel)) {
         seen.add(rel);
         results.push(rel);
@@ -150,11 +256,19 @@ function collectUiFiles(rootDir: string): string[] {
     }
   };
 
-  for (const relDir of UI_SOURCE_DIRS) {
+  for (const relDir of dirs) {
     const abs = join(rootDir, relDir);
     if (existsSync(abs)) walk(abs);
   }
   return results;
+}
+
+function collectUiFiles(rootDir: string): string[] {
+  return collectFilesWithExtensions(rootDir, UI_SOURCE_DIRS, SOURCE_EXTENSIONS);
+}
+
+function collectCssFiles(rootDir: string): string[] {
+  return collectFilesWithExtensions(rootDir, CSS_SOURCE_DIRS, CSS_EXTENSIONS);
 }
 
 function findDirectSidebarImports(cleaned: string): number[] {
@@ -375,6 +489,15 @@ function layoutRendersSuiteShell(dir: string, layoutRel: string): boolean {
 export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiFinding[] {
   const findings: UiFinding[] = [];
   const tokenSeverity: UiFindingSeverity = options.strictUiTokens ? 'error' : 'warning';
+  const { exceptions, error: configError } = loadUiExceptions(dir);
+  if (configError) {
+    findings.push({
+      file: 'af-verify.json',
+      kind: 'invalid-config',
+      severity: 'error',
+      message: configError,
+    });
+  }
 
   const layoutRel = LAYOUT_CANDIDATES.find((candidate) => existsSync(join(dir, candidate)));
   if (!layoutRel) {
@@ -444,9 +567,82 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
+    if (exceptions.has(rel)) continue;
+
     const lines = cleaned.split(/\r?\n/);
     lines.forEach((lineText, idx) => {
       const lineNo = idx + 1;
+      for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
+        findings.push({
+          file: rel,
+          line: lineNo,
+          kind: 'raw-tailwind-color',
+          severity: tokenSeverity,
+          message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
+        });
+      }
+      for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
+        findings.push({
+          file: rel,
+          line: lineNo,
+          kind: 'arbitrary-size-class',
+          severity: tokenSeverity,
+          message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
+        });
+      }
+    });
+  }
+
+  for (const rel of collectCssFiles(dir)) {
+    if (exceptions.has(rel)) continue;
+    let raw: string;
+    try {
+      raw = readFileSync(join(dir, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    const cleaned = stripCssCommentsKeepLines(raw);
+
+    for (const match of cleaned.matchAll(CSS_GLOBAL_SELECTOR_RE)) {
+      findings.push({
+        file: rel,
+        line: lineNumberAt(cleaned, match.index ?? 0),
+        kind: 'css-global-override',
+        severity: tokenSeverity,
+        message: 'global CSS selector override — prefer @agent-fabric/core/styles.css or add an exception with a reason in af-verify.json',
+      });
+    }
+
+    const lines = cleaned.split(/\r?\n/);
+    lines.forEach((lineText, idx) => {
+      const lineNo = idx + 1;
+      for (const match of lineText.matchAll(CSS_AF_VAR_OVERRIDE_RE)) {
+        findings.push({
+          file: rel,
+          line: lineNo,
+          kind: 'css-global-override',
+          severity: tokenSeverity,
+          message: `override of core CSS variable "${match[0].replace(/:$/, '').trim()}" — prefer @agent-fabric/core/styles.css or add an exception in af-verify.json`,
+        });
+      }
+      for (const match of lineText.matchAll(CSS_HEX_COLOR_RE)) {
+        findings.push({
+          file: rel,
+          line: lineNo,
+          kind: 'css-own-color',
+          severity: tokenSeverity,
+          message: `own CSS color "${match[0]}" — prefer @agent-fabric/core tokens or add an exception in af-verify.json`,
+        });
+      }
+      for (const match of lineText.matchAll(CSS_FUNC_COLOR_RE)) {
+        findings.push({
+          file: rel,
+          line: lineNo,
+          kind: 'css-own-color',
+          severity: tokenSeverity,
+          message: `own CSS color "${match[0]}" — prefer @agent-fabric/core tokens or add an exception in af-verify.json`,
+        });
+      }
       for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
         findings.push({
           file: rel,
