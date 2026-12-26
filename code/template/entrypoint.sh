@@ -20,7 +20,18 @@ for file_var in $(env | awk -F= '/_FILE=/{print $1}'); do
     exit 1
   fi
   # The file always wins over an inline value.
-  export "$name=$(tr -d '\r\n' < "$path")"
+  value="$(cat "$path")"
+  cr="$(printf '\r')"
+  lf='
+'
+  while :; do
+    case "$value" in
+      *"$cr") value="${value%"$cr"}" ;;
+      *"$lf") value="${value%"$lf"}" ;;
+      *) break ;;
+    esac
+  done
+  export "$name=$value"
   unset "$file_var"
 done
 
