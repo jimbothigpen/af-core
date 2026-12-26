@@ -4,6 +4,7 @@ import {
   RoleCircuitBreaker,
   circuitKey,
   createGatewayEndpointResolver,
+  createHttpStatusError,
   parseRetryAfterMs,
   parseRoleTargetsEnv,
   type RoleSlotConfig,
@@ -224,6 +225,149 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     expect(breaker.isOpen(key)).toBe(true);
 
     breaker.recordSuccess(key);
+    expect(breaker.isOpen(key)).toBe(false);
+  });
+
+  it('rejects unknown provider id without falling back to env and continues to next target', async () => {
+    const resolveEndpoint = createGatewayEndpointResolver({
+      getConfiguredProviders: () => [
+        {
+          id: 'gw1',
+          name: 'Gateway',
+          type: 'openai',
+          chatModels: [],
+          embeddingModels: [],
+          config: {
+            baseURL: 'https://gateway.example.com/v1',
+            apiKey: 'secret-token',
+          },
+        },
+        {
+          id: 'empty-gw',
+          name: 'Empty Gateway',
+          type: 'openai',
+          chatModels: [],
+          embeddingModels: [],
+          config: {},
+        },
+      ],
+      env: {
+        OPENAI_BASE_URL: 'https://env.example.com/v1',
+        OPENAI_API_KEY: 'env-secret',
+      },
+    });
+
+    expect(() =>
+      resolveEndpoint({ providerId: 'missing-provider', modelKey: 'm1' }, 15_000),
+    ).toThrow(/unknown provider missing-provider/);
+
+    // Known provider without baseURL must not fall back to env
+    expect(
+      resolveEndpoint({ providerId: 'empty-gw', modelKey: 'm1' }, 15_000),
+    ).toBeNull();
+
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      expect(String(url)).toMatch(/^https:\/\/gateway\.example\.com\/v1/);
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'ok' } }],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const runner = new ModelSlotRunner({
+      getRoleSlot: (role) =>
+        role === 'ocr'
+          ? {
+              enabled: true,
+              targets: [
+                { providerId: 'missing-provider', modelKey: 'm1' },
+                { providerId: 'gw1', modelKey: 'm2' },
+              ],
+              failOpen: true,
+            }
+          : undefined,
+      resolveEndpoint,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      enableSlotProbing: true,
+    });
+
+    const errors: string[] = [];
+    const ordered = await runner.orderedCandidates(
+      'ocr',
+      [
+        { providerId: 'missing-provider', modelKey: 'm1' },
+        { providerId: 'gw1', modelKey: 'm2' },
+      ],
+      15_000,
+    );
+    const result = await runner.runEntries(
+      ordered.map((target) => ({ role: 'ocr', target })),
+      15_000,
+      async ({ endpoint, fetchFn }) => {
+        const res = await fetchFn(`${endpoint.baseURL}/chat/completions`, {
+          method: 'POST',
+        });
+        return (await res.json()) as { choices: Array<{ message: { content: string } }> };
+      },
+      (_entry, err) => {
+        errors.push(err instanceof Error ? err.message : String(err));
+      },
+    );
+
+    expect(errors).toEqual(['unknown provider missing-provider']);
+    expect(result?.choices?.[0]?.message?.content).toBe('ok');
+    expect(fetchMock).toHaveBeenCalled();
+    for (const [url] of fetchMock.mock.calls) {
+      expect(String(url)).not.toContain('env.example.com');
+    }
+  });
+
+  it('uses environment settings when target names no provider', () => {
+    const resolveEndpoint = createGatewayEndpointResolver({
+      getConfiguredProviders: () => [],
+      env: {
+        OPENAI_BASE_URL: 'https://env.example.com/v1',
+        OPENAI_API_KEY: 'env-secret',
+      },
+    });
+
+    const endpoint = resolveEndpoint({ modelKey: 'env-model' }, 15_000);
+    expect(endpoint).toEqual({
+      baseURL: 'https://env.example.com/v1',
+      apiKey: 'env-secret',
+      headers: { Authorization: 'Bearer env-secret' },
+      modelKey: 'env-model',
+      timeoutMs: 15_000,
+    });
+  });
+
+  it('does not cool down a model on HTTP 400', async () => {
+    const breaker = new RoleCircuitBreaker();
+    const key = circuitKey('ocr', { providerId: 'gw1', modelKey: 'm1' });
+
+    expect(breaker.recordFailure(key, { status: 400 })).toBe(0);
+    expect(breaker.isOpen(key)).toBe(false);
+
+    const http400 = createHttpStatusError(new Response('bad request', { status: 400 }));
+    expect(breaker.recordFailure(key, http400)).toBe(0);
+    expect(breaker.isOpen(key)).toBe(false);
+
+    const fetchMock = vi.fn(async () => new Response('bad request', { status: 400 }));
+    const runner = createRunner(
+      {
+        ocr: {
+          enabled: true,
+          targets: [{ providerId: 'gw1', modelKey: 'm1' }],
+          failOpen: true,
+        },
+      },
+      fetchMock as unknown as typeof fetch,
+      breaker,
+    );
+
+    expect(await extractTextWithOcr(Buffer.from('img'), 'image/png', runner)).toBeNull();
     expect(breaker.isOpen(key)).toBe(false);
   });
 });

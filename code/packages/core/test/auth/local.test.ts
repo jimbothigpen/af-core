@@ -191,6 +191,40 @@ describe('first-run bootstrap', () => {
       needsFirstRunBootstrap({ countUsers: () => 0 }, { LOCAL_ADMIN_USERNAME: 'a', LOCAL_ADMIN_PASSWORD_HASH: 'b' }),
     ).resolves.toBe(false);
   });
+
+  it('uses createFirstUser when present and returns null on false', async () => {
+    const createUser = vi.fn();
+    const createFirstUser = vi.fn().mockResolvedValue(false);
+    const s = {
+      countUsers: () => 0,
+      createUser,
+      createFirstUser,
+    };
+    const result = await bootstrapFirstRunAdmin({ store: s, username: 'admin', password: 'pw', env: {} });
+    expect(result).toBeNull();
+    expect(createFirstUser).toHaveBeenCalledTimes(1);
+    expect(createFirstUser).toHaveBeenCalledWith({
+      username: 'admin',
+      passwordHash: expect.any(String),
+      role: 'admin',
+    });
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it('returns credentials when createFirstUser returns true', async () => {
+    const createUser = vi.fn();
+    const createFirstUser = vi.fn().mockResolvedValue(true);
+    const s = {
+      countUsers: () => 0,
+      createUser,
+      createFirstUser,
+    };
+    const result = await bootstrapFirstRunAdmin({ store: s, username: 'admin', password: 'pw', env: {} });
+    expect(result?.username).toBe('admin');
+    expect(createFirstUser).toHaveBeenCalledTimes(1);
+    expect(createUser).not.toHaveBeenCalled();
+    await expect(verifyPassword('pw', result?.passwordHash)).resolves.toBe(true);
+  });
 });
 
 describe('LocalUserStore', () => {

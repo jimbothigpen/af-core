@@ -14,10 +14,18 @@
 - Fixed: `FallbackLLM` and `CooldownTracker` honour configured `saturationStatuses` exclusively and check `AbortSignal` before trying further targets. (`core-115`)
 - Fixed: `createEmbedder` and `createReranker` propagate `AbortSignal` cancellation to providers, remove listeners in `finally`, and reject cancelled calls instead of continuing batches or falling back. (`core-116`)
 - Fixed: `clearSessionCookie` shares the same attribute builder (`name`, `path`, `SameSite`, `Secure`) as `serializeSessionCookie` so custom cookie paths are cleared on logout. (`core-121`)
+- Fixed: `bootstrapFirstRunAdmin` uses optional `FirstRunStore.createFirstUser` (implemented in `localDb.ts` with PostgreSQL `pg_advisory_xact_lock` and SQLite `immediate` transaction) so concurrent first starts create at most one admin. (`core-124`)
+- Fixed: `handleUpdateLocalUser` returns `501 { error: 'unsupported' }` before any write when the store lacks `updateUser` and the request includes fields beyond `isActive`. (`core-123`)
+- Fixed: `createOidcClient` merges partial options field-by-field with environment config before validating, and shares form-encoded `encodeBasicClient` between token and revocation requests. (`core-122`)
 
 ### `@agent-fabric/models`
 
 - Fixed: `OllamaLLM` unifies `generateText` and `streamText` tool schemas via `toOllamaTools` (full `z.toJSONSchema`) and makes context size configurable via `numCtx` (default `32000`). (`core-117`)
+- Fixed: `createGatewayEndpointResolver` and `ModelSlotRunner` throw `unknown provider <id>` without falling back to `OPENAI_*` env vars when `providerId` is unknown, and `RoleCircuitBreaker` skips cooldown on HTTP 400. (`core-118`)
+
+### `af-template`
+
+- Fixed: `/api/ready` reports `503` until boot migrations succeed, `boot.ts` exports `migrationState()` and retries failed migrations every 30 s, and `server.ts` resets `dbPromise`/`migrationsPromise` on failure. (`core-125`)
 
 ## 0.3.3 — 2026-12-24 — whole-token redaction
 

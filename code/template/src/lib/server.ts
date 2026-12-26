@@ -21,6 +21,9 @@ export function getDb(): Promise<DbClient> {
     databaseUrl: config.databaseUrl,
     readUrl: config.databaseReadUrl,
     dataDir: config.dataDir,
+  }).catch((error) => {
+    dbPromise = undefined;
+    throw error;
   });
   return dbPromise;
 }
@@ -30,9 +33,14 @@ let migrationsPromise: Promise<void> | undefined;
 /** Runs advisory-locked boot migrations exactly once per process. */
 export function migrate(): Promise<void> {
   migrationsPromise ??= (async () => {
-    const db = await getDb();
-    await runAdvisoryMigrations(db, { lockKey: `af-core:${config.service}` });
-    log.info('migrations complete', { backend: db.backend });
+    try {
+      const db = await getDb();
+      await runAdvisoryMigrations(db, { lockKey: `af-core:${config.service}` });
+      log.info('migrations complete', { backend: db.backend });
+    } catch (error) {
+      migrationsPromise = undefined;
+      throw error;
+    }
   })();
   return migrationsPromise;
 }

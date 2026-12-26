@@ -1,0 +1,137 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const templateDir = fileURLToPath(new URL('..', import.meta.url));
+const hasNextBuild = existsSync(join(templateDir, '.next'));
+const require = createRequire(import.meta.url);
+const nextBin = require.resolve('next/dist/bin/next');
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as AddressInfo | null;
+      if (!addr) {
+        server.close(() => reject(new Error('Failed to obtain free port')));
+        return;
+      }
+      const { port } = addr;
+      server.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+async function stopChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+      resolve();
+    }, 3_000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function pollReady(
+  url: string,
+  child: ChildProcess,
+  predicate: (res: Response) => boolean,
+  timeoutMs = 20_000,
+): Promise<Response> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`next start exited early with code ${child.exitCode}`);
+    }
+    try {
+      const res = await fetch(url);
+      if (predicate(res)) {
+        return res;
+      }
+      lastError = new Error(`Unexpected status ${res.status}`);
+    } catch (err) {
+      lastError = err;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out waiting for ${url}: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+}
+
+function startNextApp(port: number, extraEnv: Record<string, string>): ChildProcess {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    NODE_ENV: 'production',
+    PORT: String(port),
+    HOSTNAME: '127.0.0.1',
+    AUTH_SESSION_SECRET: randomBytes(32).toString('hex'),
+    ...extraEnv,
+  };
+  return spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(port)], {
+    cwd: templateDir,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () => {
+  it(
+    'GET /api/ready returns 200 within 20s when started with SQLite',
+    async () => {
+      const port = await getFreePort();
+      const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-sqlite-'));
+      const child = startNextApp(port, { DATA_DIR: tempDir });
+      try {
+        const res = await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 200, 20_000);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { status: string; checks: Record<string, { status: string }> };
+        expect(body.status).toBe('ready');
+        expect(body.checks.migrations?.status).toBe('ok');
+      } finally {
+        await stopChild(child);
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'GET /api/ready returns 503 when configured with an unreachable PostgreSQL address',
+    async () => {
+      const port = await getFreePort();
+      const deadPgPort = await getFreePort();
+      const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-pg-'));
+      const child = startNextApp(port, {
+        DATA_DIR: tempDir,
+        DB_BACKEND: 'postgres',
+        DATABASE_URL: `postgres://postgres:postgres@127.0.0.1:${deadPgPort}/af_template`,
+      });
+      try {
+        const res = await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 503, 20_000);
+        expect(res.status).toBe(503);
+        const body = (await res.json()) as { status: string };
+        expect(body.status).toBe('not_ready');
+      } finally {
+        await stopChild(child);
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
