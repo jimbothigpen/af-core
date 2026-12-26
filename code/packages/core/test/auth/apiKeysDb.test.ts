@@ -88,15 +88,16 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         const afterTouch = await store.list();
         expect(afterTouch[0]?.lastUsedAt?.getTime()).toBe(touchedAt.getTime());
 
-        const authOk = await authenticateApiKey({
-          headers: new Headers({ authorization: `Bearer ${created.key}` }),
-          store,
-          localKeyPrefixes: ['svc_live_'],
-        });
+        const authOk = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${created.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'] },
+        );
         expect(authOk.ok).toBe(true);
         if (authOk.ok) {
-          expect(authOk.actor.tenantId).toBe('acme');
-          expect(authOk.actor.grants).toEqual(['read:jobs', 'write:logs']);
+          expect(authOk.tenantId).toBe('acme');
+          expect(authOk.grants).toEqual(['read:jobs', 'write:logs']);
         }
 
         const revokedAt = new Date('2026-01-15T13:00:00.000Z');
@@ -110,11 +111,12 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(await store.list({ includeRevoked: false })).toEqual([]);
         expect(await store.list()).toHaveLength(1);
 
-        const authRevoked = await authenticateApiKey({
-          headers: new Headers({ authorization: `Bearer ${created.key}` }),
-          store,
-          localKeyPrefixes: ['svc_live_'],
-        });
+        const authRevoked = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${created.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'] },
+        );
         expect(authRevoked.ok).toBe(false);
         if (!authRevoked.ok) {
           expect(authRevoked.status).toBe(401);
@@ -160,11 +162,12 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(await storeB.revoke(keyA.record.id)).toBeNull();
         expect((await storeA.list())[0]?.revokedAt).toBeNull();
 
-        const crossAuth = await authenticateApiKey({
-          headers: new Headers({ authorization: `Bearer ${keyA.key}` }),
-          store: storeB,
-          localKeyPrefixes: ['svc_live_'],
-        });
+        const crossAuth = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${keyA.key}` },
+          }),
+          { service: 'svc', store: storeB, localKeyPrefixes: ['svc_live_'] },
+        );
         expect(crossAuth.ok).toBe(false);
       });
 
@@ -182,24 +185,24 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(await store.findByHash(hashApiKey(active.key))).toBeNull();
         expect((await store.findByHash(hasher(active.key)))?.id).toBe(active.record.id);
 
-        const authHmac = await authenticateApiKey({
-          headers: new Headers({ authorization: `Bearer ${active.key}` }),
-          store,
-          localKeyPrefixes: ['svc_live_'],
-          hashers: [hasher],
-        });
+        const authHmac = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${active.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'], hashers: [hasher] },
+        );
         expect(authHmac.ok).toBe(true);
 
         const expired = await store.create({
           name: 'already-expired',
           expiresAt: new Date(Date.now() - 10_000),
         });
-        const authExpired = await authenticateApiKey({
-          headers: new Headers({ authorization: `Bearer ${expired.key}` }),
-          store,
-          localKeyPrefixes: ['svc_live_'],
-          hashers: [hasher],
-        });
+        const authExpired = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${expired.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'], hashers: [hasher] },
+        );
         expect(authExpired.ok).toBe(false);
       });
     },
