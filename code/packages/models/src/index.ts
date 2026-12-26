@@ -95,7 +95,7 @@ export type {
   SpeechTranscriptionResult,
 } from './specialists.js';
 
-export { scrubPii } from './piiGuard.js';
+export { PiiUnavailableError, scrubPii } from './piiGuard.js';
 export type { PiiScrubResult } from './piiGuard.js';
 
 export {

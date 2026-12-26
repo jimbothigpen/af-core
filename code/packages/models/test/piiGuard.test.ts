@@ -3,11 +3,11 @@ import { PiiUnavailableError, scrubPii } from '../src/piiGuard.js';
 import { ModelSlotRunner, type RoleSlotConfig } from '../src/slotRunner.js';
 
 function createRunner(options: {
-  slot?: RoleSlotConfig;
+  slot?: Omit<RoleSlotConfig, 'failOpen'> & { failOpen?: boolean };
   fetchImpl?: typeof fetch;
 }) {
   return new ModelSlotRunner({
-    getRoleSlot: (role) => (role === 'piiGuard' ? options.slot : undefined),
+    getRoleSlot: (role) => (role === 'piiGuard' ? options.slot as RoleSlotConfig | undefined : undefined),
     resolveEndpoint: (target, defaultTimeoutMs) => ({
       baseURL: 'https://gateway.example.com/v1',
       apiKey: 'test-key',
@@ -46,7 +46,7 @@ describe('scrubPii', () => {
   it.each([undefined, false, true])('handles an enabled slot without usable endpoints with failOpen=%s', async (failOpen) => {
     const fetchMock = vi.fn();
     const runner = new ModelSlotRunner({
-      getRoleSlot: () => ({ enabled: true, targets: [{ modelKey: 'unavailable' }], failOpen }),
+      getRoleSlot: () => ({ enabled: true, targets: [{ modelKey: 'unavailable' }], failOpen } as RoleSlotConfig),
       resolveEndpoint: () => null,
       fetchImpl: fetchMock as unknown as typeof fetch,
       enableSlotProbing: false,
