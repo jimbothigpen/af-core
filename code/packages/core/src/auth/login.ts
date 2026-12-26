@@ -21,8 +21,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 import { createRateLimiter, type AsyncRateLimiter, type OnStoreError } from '../cache/rateLimit.js';
-import { getEnvBool, getEnvInt } from '../config/env.js';
+import { getEnvBool, getEnvInt, getEnvOrFile } from '../config/env.js';
 import { RateLimiter, type RateLimitDecision } from './apiKeys.js';
 
 /** Default local-login attempts per window. */
@@ -57,11 +58,13 @@ function headerOf(input: ClientIpInput, name: string): string | null {
 
 export interface ClientIpOptions {
   /**
-   * Trusted proxy hop count. `N >= 1` uses the Nth `X-Forwarded-For` entry from
-   * the right (behind Traefik, `N = 1`). `0`/unset/invalid ignores all proxy
-   * headers. Defaults to the `TRUST_PROXY` env var.
+   * Trusted proxy hop count or comma-separated list of trusted proxy
+   * addresses/CIDR networks. `N >= 1` uses the Nth `X-Forwarded-For` entry from
+   * the right (behind Traefik, `N = 1`). `0`/unset ignores all proxy headers. A
+   * list selects the first entry from the right not in the list. Defaults to
+   * the `TRUST_PROXY` env var.
    */
-  trustProxy?: number | boolean;
+  trustProxy?: number | boolean | string;
   env?: NodeJS.ProcessEnv;
   /**
    * Runtime-provided socket peer address, when the server can supply one. It is
@@ -70,11 +73,78 @@ export interface ClientIpOptions {
   socketAddress?: string | null;
 }
 
-function resolveTrustProxyHops(value: number | boolean | undefined, env: NodeJS.ProcessEnv): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.trunc(value));
-  if (value === true) return 1;
-  if (value === false) return 0;
-  return Math.max(0, getEnvInt('TRUST_PROXY', 0, env));
+type TrustProxyConfig =
+  | { kind: 'hops'; hops: number }
+  | { kind: 'list'; blockList: BlockList };
+
+function parseTrustProxyString(raw: string): TrustProxyConfig {
+  const trimmed = raw.trim();
+  if (trimmed === '') return { kind: 'hops', hops: 0 };
+  if (/^\d+$/.test(trimmed)) {
+    const hops = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(hops)) {
+      throw new Error(`Invalid TRUST_PROXY entry: "${trimmed}"`);
+    }
+    return { kind: 'hops', hops };
+  }
+
+  const blockList = new BlockList();
+  for (const part of trimmed.split(',')) {
+    const entry = part.trim();
+    if (entry === '') {
+      throw new Error(`Invalid TRUST_PROXY entry: "${entry}"`);
+    }
+    const slashIdx = entry.indexOf('/');
+    if (slashIdx !== -1) {
+      if (entry.indexOf('/', slashIdx + 1) !== -1) {
+        throw new Error(`Invalid TRUST_PROXY entry: "${entry}"`);
+      }
+      const addr = entry.slice(0, slashIdx).trim();
+      const prefixStr = entry.slice(slashIdx + 1).trim();
+      const family = isIP(addr);
+      if (family === 0 || !/^\d+$/.test(prefixStr)) {
+        throw new Error(`Invalid TRUST_PROXY entry: "${entry}"`);
+      }
+      const prefix = Number.parseInt(prefixStr, 10);
+      const maxPrefix = family === 4 ? 32 : 128;
+      if (prefix < 0 || prefix > maxPrefix) {
+        throw new Error(`Invalid TRUST_PROXY entry: "${entry}"`);
+      }
+      blockList.addSubnet(addr, prefix, family === 4 ? 'ipv4' : 'ipv6');
+    } else {
+      const family = isIP(entry);
+      if (family === 0) {
+        throw new Error(`Invalid TRUST_PROXY entry: "${entry}"`);
+      }
+      blockList.addAddress(entry, family === 4 ? 'ipv4' : 'ipv6');
+    }
+  }
+  return { kind: 'list', blockList };
+}
+
+function resolveTrustProxy(value: number | boolean | string | undefined, env: NodeJS.ProcessEnv): TrustProxyConfig {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return { kind: 'hops', hops: Math.max(0, Math.trunc(value)) };
+  }
+  if (value === true) return { kind: 'hops', hops: 1 };
+  if (value === false) return { kind: 'hops', hops: 0 };
+  if (typeof value === 'string') return parseTrustProxyString(value);
+  const raw = getEnvOrFile('TRUST_PROXY', env);
+  if (raw === undefined) return { kind: 'hops', hops: 0 };
+  return parseTrustProxyString(raw);
+}
+
+function isTrustedAddress(blockList: BlockList, candidate: string): boolean {
+  const family = isIP(candidate);
+  if (family === 0) return false;
+  if (blockList.check(candidate, family === 4 ? 'ipv4' : 'ipv6')) return true;
+  if (family === 6 && candidate.toLowerCase().startsWith('::ffff:')) {
+    const v4 = candidate.slice(7);
+    if (isIP(v4) === 4) {
+      return blockList.check(v4, 'ipv4');
+    }
+  }
+  return false;
 }
 
 /**
@@ -82,25 +152,59 @@ function resolveTrustProxyHops(value: number | boolean | undefined, env: NodeJS.
  *
  * With `TRUST_PROXY` unset/`0`, proxy headers are ignored, so a forged
  * `X-Forwarded-For`/`X-Real-IP` cannot influence the result. With `N >= 1`, the
- * Nth `X-Forwarded-For` entry from the right is used; `X-Real-IP` is never used
- * (a bare proxy may pass a client-supplied value through).
+ * Nth `X-Forwarded-For` entry from the right is used; with a comma list of
+ * addresses/CIDRs, the first entry from the right not in the list is used.
+ * `X-Real-IP` is never used (a bare proxy may pass a client-supplied value through).
  */
 export function clientIp(input: ClientIpInput, options: ClientIpOptions = {}): string | null {
   const env = options.env ?? process.env;
-  const hops = resolveTrustProxyHops(options.trustProxy, env);
-  if (hops >= 1) {
-    const forwarded = headerOf(input, 'x-forwarded-for');
-    if (forwarded) {
-      const entries = forwarded
-        .split(',')
-        .map((entry) => entry.trim())
-        .filter(Boolean);
-      const selected = entries[entries.length - hops];
-      if (selected) return selected;
+  const trustProxy = resolveTrustProxy(options.trustProxy, env);
+  const socket = options.socketAddress?.trim() || null;
+
+  if (trustProxy.kind === 'hops') {
+    if (trustProxy.hops >= 1) {
+      const forwarded = headerOf(input, 'x-forwarded-for');
+      if (forwarded) {
+        const entries = forwarded
+          .split(',')
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        const selected = entries[entries.length - trustProxy.hops];
+        if (selected) return selected;
+      }
+    }
+    return socket;
+  }
+
+  if (socket && !isTrustedAddress(trustProxy.blockList, socket)) {
+    return socket;
+  }
+  const forwarded = headerOf(input, 'x-forwarded-for');
+  if (forwarded) {
+    const entries = forwarded
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i]!;
+      if (!isTrustedAddress(trustProxy.blockList, entry)) {
+        return entry;
+      }
     }
   }
-  const socket = options.socketAddress?.trim();
-  return socket || null;
+  return socket;
+}
+
+/**
+ * Resolves the trusted client address from `request`, optional `peerAddress`,
+ * and `env` using `TRUST_PROXY` (hop count or comma-separated IP/CIDR list).
+ */
+export function resolveClientAddress(
+  request: ClientIpInput,
+  peerAddress?: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  return clientIp(request, { socketAddress: peerAddress, env });
 }
 
 /** Backwards-compatible alias for {@link clientIp} (0.1.9 pre-audit name). */

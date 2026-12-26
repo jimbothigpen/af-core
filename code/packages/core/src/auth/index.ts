@@ -139,6 +139,7 @@ export {
   isLocalLoginEnabled,
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
+  resolveClientAddress,
   resolveClientIp,
   resolveUnknownIpRpm,
   resetLocalLoginThrottle,
