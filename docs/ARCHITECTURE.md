@@ -106,7 +106,7 @@
 - **`SEP-2640` (`io.modelcontextprotocol/skills`) Support:**
   - Registers `skill://index.json` + `skill://<name>/SKILL.md` (and optional `scripts/`/`references/`) via `registerResource` for progressive disclosure.
 - **`SEP-3415` Webhook Subscription Store (`createSqlWebhookSubscriptionStore`):**
-  - SQL-backed `WebhookSubscriptionStore` (`af_event_webhooks` via `coreMigrations` `0008_event_webhooks`) for PostgreSQL and SQLite. Stores `tenant_id`, `subject`, and `key_id` per subscription and encrypts signing secrets via `SecretStore`.
+  - SQL-backed `WebhookSubscriptionStore` (`af_event_webhooks` via `coreMigrations` `0008_event_webhooks`) for PostgreSQL and SQLite. Stores `tenant_id`, `subject`, and `key_id` per subscription and encrypts signing secrets via `SecretStore`. One store serves all tenants of a service, deriving each subscription's tenant and subject from `record.principal` and returning them on reads.
 
 ### 2.6 `@agent-fabric/core/ai`
 - **Provider-Agnostic OpenAI-Compatible Client:**

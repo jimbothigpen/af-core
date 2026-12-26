@@ -13,19 +13,25 @@ import {
   runAdvisoryMigrations,
   type DbClient,
 } from '../../src/db/index.js';
-import { createSqlWebhookSubscriptionStore } from '../../src/mcp/index.js';
+import {
+  createSqlWebhookSubscriptionStore,
+  type SqlWebhookSubscriptionRecord,
+} from '../../src/mcp/index.js';
 import { createSqlSecretStore } from '../../src/secrets/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const coreRoot = resolve(testDir, '../..');
 
-function makeRecord(overrides: Partial<WebhookSubscriptionRecord> = {}): WebhookSubscriptionRecord {
+function makeRecord(overrides: Partial<SqlWebhookSubscriptionRecord> = {}): SqlWebhookSubscriptionRecord {
   const id = overrides.id ?? `sub-${randomBytes(4).toString('hex')}`;
   const createdAt = overrides.createdAt ?? 1_700_000_000_000;
   return {
     id,
-    principal: JSON.stringify(['tenant-a', 'alice', 'key-1']),
+    principal: JSON.stringify(['tenant-a', 'alice']),
+    tenantId: 'tenant-a',
+    subject: 'alice',
+    keyId: 'key-1',
     name: 'order.created',
     arguments: { region: 'us-east', minAmount: 10 },
     url: 'https://hooks.example.com/mcp',
@@ -70,8 +76,7 @@ function runSharedWebhookStoreTests(
     encryptionKey: string;
     createSecondClient: () => Promise<DbClient>;
     spawnProcessWrite: (opts: {
-      tenantId: string;
-      record: WebhookSubscriptionRecord;
+      record: SqlWebhookSubscriptionRecord;
     }) => Promise<void>;
     cleanup: () => Promise<void>;
   }>,
@@ -81,8 +86,7 @@ function runSharedWebhookStoreTests(
     let encryptionKey: string;
     let createSecondClient: () => Promise<DbClient>;
     let spawnProcessWrite: (opts: {
-      tenantId: string;
-      record: WebhookSubscriptionRecord;
+      record: SqlWebhookSubscriptionRecord;
     }) => Promise<void>;
     let cleanup: () => Promise<void>;
 
@@ -101,18 +105,19 @@ function runSharedWebhookStoreTests(
     });
 
     it('saves, reads, and lists subscriptions with tenant, subject, and key id', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
-        tenantId: 'tenant-a',
       });
 
       const rec1 = makeRecord({ id: 'sub-1', name: 'order.created' });
       const rec2 = makeRecord({
         id: 'sub-2',
         name: 'order.created',
-        principal: JSON.stringify(['tenant-a', 'bob', 'key-2']),
+        principal: JSON.stringify(['tenant-a', 'bob']),
+        subject: 'bob',
+        keyId: 'key-2',
         secret: 'whsec_second_secret',
       });
       const recOtherName = makeRecord({ id: 'sub-3', name: 'invoice.paid' });
@@ -151,17 +156,16 @@ function runSharedWebhookStoreTests(
     });
 
     it('updates an existing subscription including rotated secret and previousSecret', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
-        tenantId: 'tenant-a',
       });
 
       const initial = makeRecord({ id: 'sub-update' });
       await store.put(initial);
 
-      const updated: WebhookSubscriptionRecord = {
+      const updated: SqlWebhookSubscriptionRecord = {
         ...initial,
         url: 'https://hooks.example.com/v2',
         secret: 'whsec_rotated_new_secret',
@@ -179,11 +183,10 @@ function runSharedWebhookStoreTests(
 
     it('expires subscriptions via pruneExpired and cleans up their secrets', async () => {
       let nowMs = 1_700_000_000_000;
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
-        tenantId: 'tenant-a',
         now: () => nowMs,
       });
 
@@ -202,11 +205,10 @@ function runSharedWebhookStoreTests(
     });
 
     it('deletes subscriptions and their secrets', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
-        tenantId: 'tenant-a',
       });
 
       const rec = makeRecord({ id: 'sub-del' });
@@ -222,10 +224,12 @@ function runSharedWebhookStoreTests(
     it('serves two tenants through one store with each subscription owner', async () => {
       const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({ client, secrets });
-      const recA = makeRecord({ id: 'tenant-a-sub' });
+      const recA = makeRecord({ id: 'tenant-a-sub', tenantId: undefined, subject: undefined });
       const recB = makeRecord({
         id: 'tenant-b-sub',
         principal: JSON.stringify(['tenant-b', 'bob']),
+        tenantId: undefined,
+        subject: undefined,
         secret: 'whsec_secret_b',
       });
       await store.put(recA);
@@ -284,11 +288,10 @@ function runSharedWebhookStoreTests(
     });
 
     it('does not store plaintext secrets in af_event_webhooks or app_secrets', async () => {
-      const secrets = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
         secrets,
-        tenantId: 'tenant-a',
       });
 
       const secretVal = 'whsec_plaintext_must_never_appear_in_db';
@@ -337,15 +340,14 @@ function runSharedWebhookStoreTests(
         name: 'deploy.finished',
         secret: 'whsec_cross_process_secret',
       });
-      await spawnProcessWrite({ tenantId: 'tenant-a', record: rec });
+      await spawnProcessWrite({ record: rec });
 
       const secondClient = await createSecondClient();
       try {
-        const secrets = createSqlSecretStore(secondClient, { tenantId: 'tenant-a', key: encryptionKey });
+        const secrets = createSqlSecretStore(secondClient, { key: encryptionKey });
         const store = createSqlWebhookSubscriptionStore({
           client: secondClient,
           secrets,
-          tenantId: 'tenant-a',
         });
 
         expect(await store.get('sub-cross-proc')).toEqual(rec);
@@ -370,7 +372,7 @@ runSharedWebhookStoreTests('sqlite', async () => {
     client,
     encryptionKey,
     createSecondClient: () => createDbClient({ backend: 'sqlite', sqlitePath }),
-    spawnProcessWrite: async ({ tenantId, record }) => {
+    spawnProcessWrite: async ({ record }) => {
       const procDir = mkdtempSync(join(tmpdir(), 'af-core-wh-sqlite-proc-'));
       try {
         await runChildScript(
@@ -382,8 +384,8 @@ import { createSqlSecretStore } from ${JSON.stringify(resolve(coreRoot, 'src/sec
 async function main() {
   const c = await createDbClient({ backend: 'sqlite', sqlitePath: ${JSON.stringify(sqlitePath)} });
   try {
-    const secrets = createSqlSecretStore(c, { tenantId: ${JSON.stringify(tenantId)}, key: ${JSON.stringify(encryptionKey)} });
-    const store = createSqlWebhookSubscriptionStore({ client: c, secrets, tenantId: ${JSON.stringify(tenantId)} });
+    const secrets = createSqlSecretStore(c, { key: ${JSON.stringify(encryptionKey)} });
+    const store = createSqlWebhookSubscriptionStore({ client: c, secrets });
     await store.put(${JSON.stringify(record)});
   } finally {
     await c.close();
@@ -428,7 +430,7 @@ describe.skipIf(!testDbUrl)('eventWebhookStore (PostgreSQL)', () => {
       encryptionKey,
       createSecondClient: () =>
         createDbClient({ backend: 'postgres', databaseUrl: schema.databaseUrl, assertHa: false }),
-      spawnProcessWrite: async ({ tenantId, record }) => {
+      spawnProcessWrite: async ({ record }) => {
         const procDir = mkdtempSync(join(tmpdir(), 'af-core-wh-pg-proc-'));
         try {
           await runChildScript(
@@ -440,8 +442,8 @@ import { createSqlSecretStore } from ${JSON.stringify(resolve(coreRoot, 'src/sec
 async function main() {
   const c = await createDbClient({ backend: 'postgres', databaseUrl: ${JSON.stringify(schema.databaseUrl)}, assertHa: false });
   try {
-    const secrets = createSqlSecretStore(c, { tenantId: ${JSON.stringify(tenantId)}, key: ${JSON.stringify(encryptionKey)} });
-    const store = createSqlWebhookSubscriptionStore({ client: c, secrets, tenantId: ${JSON.stringify(tenantId)} });
+    const secrets = createSqlSecretStore(c, { key: ${JSON.stringify(encryptionKey)} });
+    const store = createSqlWebhookSubscriptionStore({ client: c, secrets });
     await store.put(${JSON.stringify(record)});
   } finally {
     await c.close();
