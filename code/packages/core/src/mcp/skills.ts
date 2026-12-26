@@ -21,9 +21,8 @@ import path from 'node:path';
 // bindings are typed locally below (`yamlLoad`).
 // @ts-ignore TS7016: untyped module
 import { JSON_SCHEMA, load as rawYamlLoad } from 'js-yaml';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ErrorCode, McpError, type ReadResourceResult, type Resource } from '@modelcontextprotocol/sdk/types.js';
+import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
+import { ResourceTemplate, ProtocolErrorCode, ProtocolError, type ReadResourceResult, type Resource } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
 export const SKILL_INDEX_URI = 'skill://index.json';
@@ -561,21 +560,24 @@ async function buildCatalogEntry(skill: LoadedSkill): Promise<SkillCatalogEntry>
   };
 }
 
+function skillError(message: string): ProtocolError {
+  return new ProtocolError(ProtocolErrorCode.InvalidParams, `MCP error ${ProtocolErrorCode.InvalidParams}: ${message}`);
+}
+
 function resolveSkillNameParam(uriOrName: string): string {
   if (uriOrName.startsWith('skill://')) {
     let parsed: URL;
     try {
       parsed = new URL(uriOrName);
     } catch {
-      throw new McpError(ErrorCode.InvalidParams, `Invalid skill URI ${JSON.stringify(uriOrName)}`);
+      throw skillError(`Invalid skill URI ${JSON.stringify(uriOrName)}`);
     }
     if (parsed.protocol !== 'skill:' || !parsed.host) {
-      throw new McpError(ErrorCode.InvalidParams, `Invalid skill URI ${JSON.stringify(uriOrName)}`);
+      throw skillError(`Invalid skill URI ${JSON.stringify(uriOrName)}`);
     }
     const pathname = parsed.pathname.replace(/^\//, '');
     if (pathname && pathname !== SKILL_ENTRY_FILE) {
-      throw new McpError(
-        ErrorCode.InvalidParams,
+      throw skillError(
         `Invalid skill URI ${JSON.stringify(uriOrName)}: expected skill://<name>/${SKILL_ENTRY_FILE}`,
       );
     }
@@ -584,19 +586,13 @@ function resolveSkillNameParam(uriOrName: string): string {
   return uriOrName;
 }
 
-const SkillsListRequestSchema = z.object({
-  method: z.literal('skills/list'),
-  params: z.object({
-    cursor: z.string().optional(),
-  }).optional(),
-});
+const SkillsListParamsSchema = z.object({
+  cursor: z.string().optional(),
+}).optional();
 
-const SkillsGetRequestSchema = z.object({
-  method: z.literal('skills/get'),
-  params: z.object({
-    uri: z.string().min(1).optional(),
-    name: z.string().min(1).optional(),
-  }),
+const SkillsGetParamsSchema = z.object({
+  uri: z.string().min(1).optional(),
+  name: z.string().min(1).optional(),
 });
 
 /**
@@ -641,16 +637,15 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
   const getCatalogEntry = async (uriOrName: string, scopes?: readonly string[]): Promise<SkillCatalogEntry> => {
     const name = resolveSkillNameParam(uriOrName);
     if (!SKILL_NAME_PATTERN.test(name)) {
-      throw new McpError(ErrorCode.InvalidParams, `Invalid skill name ${JSON.stringify(name)}`);
+      throw skillError(`Invalid skill name ${JSON.stringify(name)}`);
     }
     const skill = byName.get(name);
     if (!skill) {
-      throw new McpError(ErrorCode.InvalidParams, `Unknown skill ${JSON.stringify(name)}`);
+      throw skillError(`Unknown skill ${JSON.stringify(name)}`);
     }
     const missing = missingSkillScopes(skill, scopes);
     if (missing.length > 0) {
-      throw new McpError(
-        ErrorCode.InvalidParams,
+      throw skillError(
         `Missing required scope(s) for skill ${JSON.stringify(name)}: ${missing.join(', ')}`,
       );
     }
@@ -721,8 +716,8 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     list: listCatalog,
     get: getCatalogEntry,
     register(server: McpServer, context?: SkillRegisterContext): void {
-      const resolveScopes = (extra?: { authInfo?: { scopes?: readonly string[] } }): readonly string[] | undefined =>
-        context?.scopes ?? extra?.authInfo?.scopes;
+      const resolveScopes = (extra?: ServerContext): readonly string[] | undefined =>
+        context?.scopes ?? extra?.http?.authInfo?.scopes;
 
       server.server.registerCapabilities({
         extensions: {
@@ -758,7 +753,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       // Wire methods return the SEP-2640 Final shape. Skills that cannot be served
       // conformantly (no/invalid frontmatter, name mismatch) are left out of the
       // listing (a partial listing is allowed) and rejected by skills/get.
-      server.server.setRequestHandler(SkillsListRequestSchema, async (_rpc, extra) => {
+      server.server.setRequestHandler('skills/list', { params: SkillsListParamsSchema }, async (_rpc, extra) => {
         const skills: SkillWireEntry[] = [];
         for (const entry of await listCatalog(resolveScopes(extra))) {
           try {
@@ -770,16 +765,16 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
         return { resultType: 'complete' as const, skills };
       });
 
-      server.server.setRequestHandler(SkillsGetRequestSchema, async (rpc, extra) => {
-        const target = rpc.params.uri ?? rpc.params.name;
+      server.server.setRequestHandler('skills/get', { params: SkillsGetParamsSchema }, async (rpc, extra) => {
+        const target = rpc.uri ?? rpc.name;
         if (!target) {
-          throw new McpError(ErrorCode.InvalidParams, 'Missing required parameter: uri');
+          throw skillError('Missing required parameter: uri');
         }
         const entry = await getCatalogEntry(target, resolveScopes(extra));
         try {
           return { resultType: 'complete' as const, skill: toSkillWireEntry(entry) };
         } catch (error) {
-          throw new McpError(ErrorCode.InvalidParams, error instanceof Error ? error.message : String(error));
+          throw skillError(error instanceof Error ? error.message : String(error));
         }
       });
     },
