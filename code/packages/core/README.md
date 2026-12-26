@@ -66,6 +66,17 @@ and tool execution unless `detached: true` is set. `maxQueuedEvents` defaults to
 `1000`. `createAgentRunner` checks `maxTotalTokens` after each model reply,
 before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
 
+`@agent-fabric/core/agent` also exports `RUN_FILES`, `BriefLimitsSchema`,
+`BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and
+`runFilesJsonSchema()` for run-file validation and JSON Schema generation.
+
+## Auth
+
+Use `verifyPassword(..., { legacy: [taskSaltHash, msgsScrypt] })` to accept
+legacy `af-task` and `af-msgs` password hashes with automatic `rehashOnLogin`.
+Local usernames match case-insensitively; collisions raise
+`LocalUserConflictError`.
+
 ## Ops Errors and Body Limits
 
 `@agent-fabric/core/ops` exports `PUBLIC_ERROR_SYMBOL` (`Symbol.for('@agent-fabric/core/public-error')`).
@@ -80,6 +91,34 @@ be exposed to callers. Unmarked errors remain `500 internal_error`, even with
 the public `json()` response helper. `readBodyWithLimit` / `readJsonWithLimit`
 accept `timeoutMs` (default `30000`) and `signal`, in addition to byte limits;
 stalled body streams are cancelled with `PublicError` status `408`.
+
+## Browser Security Headers
+
+`buildSecurityHeaders` / `applySecurityHeaders` infer
+`Strict-Transport-Security` (HSTS) from an HTTPS `publicUrl` and accept
+per-response `formAction` CSP sources. The template forwards `PUBLIC_URL`.
+
+## Networking
+
+`safeFetch` accepts `egress: 'public' | 'private' | 'any'` and always refuses
+cloud metadata and link-local addresses. `OUTBOUND_ALLOW_PRIVATE=true` maps
+to `'private'`; `SCRAPER_ALLOW_INTERNAL_URLS=true` is a deprecated warn-once
+alias. `allowedPorts` is an exact allow-list, defaulting to `[80, 443]`.
+`@agent-fabric/core/net` also exports `blockedAddressRanges`, `metadataHosts`,
+and `parseIpLiteral`.
+
+## OTel
+
+`@agent-fabric/core/otel` applies `redactText` to span string attributes and
+error `statusMessage` before OTLP export. Use
+`ExportSpansOptions.attributeAllowList` to restrict exported attributes.
+
+## Cache Rate Limiting and Locks
+
+`@agent-fabric/core/cache` exports `createRateLimiter` (`AsyncRateLimiter`)
+and `createLock` (`Lock`), with in-memory storage by default, Redis shared
+counters/fenced locks, and PostgreSQL advisory locks. Configure store-error
+behavior with `onStoreError: 'open' | 'closed'`.
 
 ## Redis Configuration and Pub/Sub
 

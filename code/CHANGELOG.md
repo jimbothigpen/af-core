@@ -4,6 +4,14 @@
 
 ### `@agent-fabric/core`
 
+- Added: `createRateLimiter` (`AsyncRateLimiter`) and `createLock` (`Lock`) in `@agent-fabric/core/cache` supporting in-memory (default), Redis shared counters/fenced locks, PostgreSQL advisory locks, and `onStoreError: 'open' | 'closed'`. (`core-304`)
+- Added: `taskSaltHash` (`af-task`) and `msgsScrypt` (`af-msgs`) legacy password verifiers in `verifyPassword(..., { legacy })` with automatic `rehashOnLogin`, plus case-insensitive local username matching (`LocalUserConflictError` on collisions). (`core-306`)
+- Fixed: OTLP span string attributes and error `statusMessage` pass `redactText` before export, and added `ExportSpansOptions.attributeAllowList`. (`core-322`)
+- Added: `buildSecurityHeaders` / `applySecurityHeaders` infer `Strict-Transport-Security` from HTTPS `publicUrl` and support per-response `formAction` CSP sources; template forwards `PUBLIC_URL`. (`core-325`)
+- **Breaking**: `safeFetch` adds `egress: 'public' | 'private' | 'any'` (always refusing cloud metadata and link-local addresses), maps `OUTBOUND_ALLOW_PRIVATE=true` and `SCRAPER_ALLOW_INTERNAL_URLS=true` (deprecated warn-once alias) to `'private'`, treats `allowedPorts` as an exact allow-list (default `[80, 443]`), and exports `blockedAddressRanges`, `metadataHosts`, and `parseIpLiteral`. (`core-317`)
+- Added: `RUN_FILES`, `BriefLimitsSchema`, `BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and `runFilesJsonSchema()` in `@agent-fabric/core/agent`. (`core-323`)
+- Added: `PUBLIC_ERROR_SYMBOL` common caller-facing error mark in `@agent-fabric/core/ops` and caller-facing mappings for `InvalidCursorError` (`400 invalid_cursor`) and `ConfigLockedError` (`409 config_locked`). (`core-301c`)
+
 - **Breaking**: `createAgentRunner` checks `maxTotalTokens` after each model reply before executing tool calls, ending the run with `finishReason: 'budget'`. (`core-106`)
 - **Breaking**: `createAgentRunner.stream()` closing/cancelling the stream reader now aborts active model/tool execution unless `detached: true` is set; queued events are bounded by `maxQueuedEvents` (default `1000`). (`core-107`)
 - **Breaking**: `resolveRedisConfig`, `parseSentinelHosts`, and `buildRedisOptions` add `REDIS_BACKEND` (`memory | standalone | sentinel`), `REDIS_CA_FILE`, and standalone `host`/`port` (rejecting `url` + `host`); strict sentinel validation rejects empty lists, empty hosts, and non-numeric/empty/out-of-range ports, and strips IPv6 brackets (`[::1]:26379` -> `::1`). (`core-110`)
