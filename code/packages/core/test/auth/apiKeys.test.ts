@@ -19,6 +19,7 @@ import {
   type ApiKeyRecord,
   type ApiKeyStore,
 } from '../../src/auth/apiKeys.js';
+import { hmacSha256 as indexHmacSha256, sha256 as indexSha256 } from '../../src/auth/index.js';
 
 describe('authenticateApiKey async limits', () => {
   it('awaits a shared limiter across callers', async () => {
@@ -1015,5 +1016,24 @@ describe('core-331: refusal reasons and central role/groups', () => {
       expect('role' in absentResult).toBe(false);
       expect('groups' in absentResult).toBe(false);
     }
+  });
+
+  it('exports sha256 and hmacSha256 from auth/index for use with apiKeys hashers', async () => {
+    expect(indexSha256).toBe(sha256);
+    expect(typeof indexHmacSha256).toBe('function');
+
+    const peppered = indexHmacSha256('test-pepper');
+    const plainKey = generateApiKey('rsch').key;
+    const hmacKey = generateApiKey('rsch').key;
+    const store = createInMemoryApiKeyStore([
+      { id: 'k-sha', name: 'sha', keyHash: indexSha256(plainKey), keyPrefix: keyPrefix(plainKey) },
+      { id: 'k-hmac', name: 'hmac', keyHash: peppered(hmacKey), keyPrefix: keyPrefix(hmacKey) },
+    ]);
+
+    const hashers = [indexSha256, peppered];
+    const shaResult = await authenticateApiKey(bearerRequest(plainKey), { service: 'rsch', store, hashers });
+    const hmacResult = await authenticateApiKey(bearerRequest(hmacKey), { service: 'rsch', store, hashers });
+    expect(shaResult).toMatchObject({ ok: true, keyId: 'k-sha' });
+    expect(hmacResult).toMatchObject({ ok: true, keyId: 'k-hmac' });
   });
 });

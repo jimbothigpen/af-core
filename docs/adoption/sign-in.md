@@ -1,0 +1,447 @@
+# Adoption Guide: Sessions, Local Users, Single Sign-On, Roles, and Keys
+
+This guide shows how to replace per-service copies of session management, local user auth, OIDC single sign-on, role mapping, and API key handling with `@agent-fabric/core`.
+
+---
+
+## 1. Sessions
+
+### Old code pattern in our services
+
+Services previously signed stateless cookies without server-side revocation (so logout did not invalidate stolen cookies), parsed `Cookie` / `Authorization` headers by hand, or defaulted `Secure` to `false` in production.
+
+### Core call that replaces it
+
+Use `createSessionManager`, `createSqlSessionStore`, `createRedisSessionStore`, `createDbLocalUserStore`, `createLocalSessionAuthenticator`, `createSessionInfoHandler`, `createLoginCapabilitiesHandler`, `createLogoutHandler`, `parseCookies`, `getCookie`, `parseBearer` from `@agent-fabric/core/auth`, and `parseJsonBody` from `@agent-fabric/core/ops`:
+
+```ts
+import type { Redis } from 'ioredis';
+import { z } from 'zod';
+import {
+  createDbLocalUserStore,
+  createLocalSessionAuthenticator,
+  createLoginCapabilitiesHandler,
+  createLogoutHandler,
+  createRedisSessionStore,
+  createSessionInfoHandler,
+  createSessionManager,
+  createSqlSessionStore,
+  getCookie,
+  parseBearer,
+  parseCookies,
+  type Actor,
+} from '@agent-fabric/core/auth';
+import type { DbClient } from '@agent-fabric/core/db';
+import { parseJsonBody } from '@agent-fabric/core/ops';
+
+const PayloadSchema = z.object({ name: z.string().min(1) });
+
+export function createSessions(client: DbClient, redis: Redis | null, secret: string) {
+  const store = redis
+    ? createRedisSessionStore(redis, { prefix: 'af:sess', tenantId: 'default' })
+    : createSqlSessionStore(client, { tenantId: 'default' });
+  const userStore = createDbLocalUserStore(client, { tenantId: 'default' });
+
+  const sessions = createSessionManager({
+    service: 'example',
+    cookieName: 'af_example_session',
+    store,
+    secrets: [secret],
+    idleTimeoutSeconds: 1800,
+    maxAgeSeconds: 7 * 24 * 60 * 60,
+    publicUrl: process.env.PUBLIC_URL,
+  });
+
+  const authenticateLocalSession = createLocalSessionAuthenticator({
+    sessionManager: sessions,
+    store: userStore,
+  });
+
+  const logoutHandler = createLogoutHandler({ sessionManager: sessions });
+  const sessionInfoHandler = createSessionInfoHandler({
+    authenticate: async (request): Promise<Actor | null> => {
+      const session = await sessions.get(request);
+      if (!session) return null;
+      if (session.data?.authMethod === 'local') {
+        return authenticateLocalSession(request);
+      }
+      const roles = Array.isArray(session.data?.roles)
+        ? session.data.roles.filter((r): r is string => typeof r === 'string')
+        : typeof session.data?.role === 'string'
+          ? [session.data.role]
+          : [];
+      return {
+        subject: session.sub,
+        tenantId: session.tenantId,
+        roles,
+        scopes: [],
+        authMethod: typeof session.data?.authMethod === 'string' ? session.data.authMethod : 'session',
+      };
+    },
+  });
+  const capabilitiesHandler = createLoginCapabilitiesHandler({ env: process.env });
+
+  async function handleExampleRequest(request: Request) {
+    const allCookies = parseCookies(request.headers.get('cookie'));
+    const sessionCookie = getCookie(request, sessions.cookieName);
+    const bearer = parseBearer(request.headers.get('authorization'));
+    const body = await parseJsonBody(request, PayloadSchema, { maxBytes: 65_536, timeoutMs: 5_000 });
+    return { allCookies, sessionCookie, bearer, body };
+  }
+
+  return { sessions, logoutHandler, sessionInfoHandler, capabilitiesHandler, handleExampleRequest };
+}
+```
+
+### Settings and options with defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `createSessionManager` | `cookieName`, `service` | `af_<svc>_session` | `cookieName` overrides `sessionCookieName(service)` |
+| `createSessionManager` | `store` | `undefined` (stateless) | With `store`, cookie holds a random ID and store persists its SHA-256 hash |
+| `createSessionManager` | `secrets` / `secret` | — | `[current, previous?]`; runs `assertSecrets` on `AUTH_SESSION_SECRET` |
+| `createSessionManager` | `idleTimeoutSeconds`, `maxAgeSeconds` | `undefined`, `604_800` (7d) | `idleTimeoutSeconds` requires `store` |
+| `createSessionManager` | `publicUrl`, `secure`, `path`, `sameSite` | `secure: true` unless `publicUrl` starts with `http://`, `path: '/'`, `sameSite: 'lax'` | `clearSessionCookie` uses the same `path`, `sameSite`, and `secure` attributes |
+| `createSessionManager` | `allowLegacyTokens` / `SESSION_ALLOW_LEGACY_TOKENS` | `false` | Accepts `v1` tokens without `typ` claim for one-release migration |
+| `createSqlSessionStore` | `tenantId`, `now` | `'default'`, `() => new Date()` | Uses `user_sessions` table |
+| `createRedisSessionStore` | `prefix`, `tenantId`, `now` | `'af:sess'`, `'default'`, `() => new Date()` | Stores hashed session IDs with TTL |
+| `createSessionInfoHandler` | `authenticate`, `mapResponse`, `onError` | — | Always returns `200 { authenticated, user }` |
+| `createLoginCapabilitiesHandler` | `env`, `store`, `local`, `oidc`, `bootstrap`, `mapResponse`, `onError` | `env: process.env` | Returns `{ local, oidc, bootstrap }` |
+| `parseJsonBody` | `maxBytes`, `timeoutMs` | `bodyLimit` defaults | Requires `application/json` or `+json` (`415`); returns `400 invalid_json` or `400 invalid_request` (field paths only) |
+
+### What changes for users
+
+- Signing out revokes the session on the server; replaying an old cookie fails immediately.
+- `Secure` cookies default to `true`; local HTTP development must pass `publicUrl: 'http://...'` or `secure: false`.
+- `AUTH_SESSION_SECRET` is validated by `assertSecrets` when creating the session manager.
+
+### How to go back
+
+- Set `SESSION_ALLOW_LEGACY_TOKENS=true` (or `allowLegacyTokens: true`) temporarily to accept `v1` session cookies during rollout.
+- Omit `store` on `createSessionManager` to fall back to stateless signed tokens.
+- Use `mapResponse` on `createSessionInfoHandler` / `createLoginCapabilitiesHandler` to keep legacy JSON keys for one release.
+
+---
+
+## 2. Local Users
+
+### Old code pattern in our services
+
+Services previously queried `users` with case-sensitive usernames, wrote non-atomic first-run bootstrap code, used per-process rate limiters, or maintained custom `/api/auth/login` and `/api/local-users` handlers.
+
+### Core call that replaces it
+
+Use `createDbLocalUserStore`, `bootstrapFirstRunAdmin`, `authenticateLocalUser`, `throttleLocalLoginAsync`, `createFailedAttemptLimiter`, `createLocalLoginHandler`, and `createLocalUsersRouter` from `@agent-fabric/core/auth`, `createRateLimiter` from `@agent-fabric/core/cache`, and `requireEnvOrFile` from `@agent-fabric/core/config`:
+
+```ts
+import type { Redis } from 'ioredis';
+import {
+  authenticateLocalUser,
+  bootstrapFirstRunAdmin,
+  createDbLocalUserStore,
+  createFailedAttemptLimiter,
+  createLocalLoginHandler,
+  createLocalUsersRouter,
+  throttleLocalLoginAsync,
+  type AsyncSessionManager,
+} from '@agent-fabric/core/auth';
+import { createRateLimiter } from '@agent-fabric/core/cache';
+import { requireEnvOrFile } from '@agent-fabric/core/config';
+import type { DbClient } from '@agent-fabric/core/db';
+
+export async function setupLocalAuth(
+  client: DbClient,
+  redis: Redis | null,
+  sessions: AsyncSessionManager,
+) {
+  const userStore = createDbLocalUserStore(client, { tenantId: 'default' });
+
+  if (userStore.countUsers && (await userStore.countUsers()) === 0) {
+    await bootstrapFirstRunAdmin({
+      store: {
+        countUsers: () => userStore.countUsers!(),
+        createUser: async (input) => {
+          await userStore.createUser({ ...input, passwordHash: input.passwordHash });
+        },
+        createFirstUser: userStore.createFirstUser?.bind(userStore),
+      },
+      username: process.env.BOOTSTRAP_ADMIN_USERNAME ?? 'admin',
+      password: requireEnvOrFile('BOOTSTRAP_ADMIN_PASSWORD'),
+    });
+  }
+
+  const sharedLimiter = createRateLimiter({ client: redis, onStoreError: 'closed' });
+  const failedKeys = createFailedAttemptLimiter({
+    limiter: sharedLimiter,
+    perCredential: 10,
+    perAddress: 30,
+    windowMs: 60_000,
+    onStoreError: 'closed',
+  });
+
+  const loginHandler = createLocalLoginHandler({
+    sessions,
+    throttle: (request, username) =>
+      throttleLocalLoginAsync(request, {
+        username,
+        limiter: sharedLimiter,
+        rpm: 10,
+        globalRpm: 60,
+        accountRpm: 20,
+        onStoreError: 'closed',
+      }),
+    verify: ({ username, password, tenantId }) =>
+      authenticateLocalUser(userStore, { username, password, tenantId }),
+  });
+
+  const usersRouter = createLocalUsersRouter({
+    store: userStore,
+    sessionManager: sessions,
+  });
+
+  return { userStore, failedKeys, loginHandler, usersRouter };
+}
+```
+
+### Settings and options with defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `createDbLocalUserStore` | `tenantId`, `idFactory` | `'default'`, `randomUUID` | Implements atomic `createFirstUser`; usernames are compared case-insensitively |
+| `bootstrapFirstRunAdmin` | `store`, `username`, `password`, `env` | `env: process.env` | Env `LOCAL_ADMIN_ENABLED` (`true`), `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` |
+| `verifyPassword` | `legacy` | `undefined` | Pass `[taskSaltHash, msgsScrypt]` to accept legacy hashes; `rehashOnLogin` defaults to `true` in `authenticateLocalUser` |
+| `throttleLocalLoginAsync` | `limiter`, `rpm`, `globalRpm`, `accountRpm`, `windowMs`, `onStoreError` | `rpm: 10` (`LOCAL_LOGIN_RPM`), `globalRpm: 60` (`LOCAL_LOGIN_GLOBAL_RPM`), `accountRpm: undefined` (off), `windowMs: 60_000`, `onStoreError: 'closed'` | Without a trusted IP (`TRUST_PROXY`), only per-user limits apply |
+| `createFailedAttemptLimiter` | `limiter`, `perCredential`, `perAddress`, `windowMs`, `onStoreError` | `windowMs: 60_000`, `onStoreError: 'closed'` | `0` disables that limit; stores only SHA-256 of credential; `isBlocked` never increments |
+| `createLocalLoginHandler` | `sessions`, `verify`, `throttle`, `onSignedIn`, `mapResponse`, `csrf`, `publicUrl`, `allowedOrigins`, `maxBodyBytes`, `trustProxy`, `onError` | — | Enforces core-303 CSRF/media-type checks and returns `429` with `Retry-After` |
+| `createLocalUsersRouter` | `store`, `sessionManager`, `authenticate`, `requireRevocationClaims`, `csrf` | `requireRevocationClaims: true`, `csrf: {}` | Returns `501 { error: 'unsupported' }` if `updateUser` is missing and non-`isActive` fields are sent |
+
+### What changes for users
+
+- Concurrent first-run startups create exactly one admin user.
+- Legacy `af-task` and `af-msgs` password hashes sign in seamlessly and upgrade to `scrypt$` on login.
+- Failed login limits are shared across replicas via Redis and can cap attempts per account (`accountRpm`) across all IPs.
+
+### How to go back
+
+- Keep `legacy: [taskSaltHash, msgsScrypt]` in `verifyPassword` until all active accounts have signed in and rehashed.
+- Use `mapResponse` on `createLocalLoginHandler` to keep legacy login response shapes for one release.
+
+---
+
+## 3. Single Sign-On
+
+### Old code pattern in our services
+
+Services previously implemented OIDC authorization URLs, state cookies, PKCE, nonce verification, discovery caching, and `return_to` validation inline, often exposing open-redirect or cross-browser state bugs.
+
+### Core call that replaces it
+
+Use `createOidcClient`, `createOidcHandlers`, and `safeReturnPath` from `@agent-fabric/core/auth`:
+
+```ts
+import {
+  createOidcClient,
+  createOidcHandlers,
+  safeReturnPath,
+  type AsyncSessionManager,
+} from '@agent-fabric/core/auth';
+
+export function setupOidc(sessions: AsyncSessionManager, env: NodeJS.ProcessEnv = process.env) {
+  const client = createOidcClient({
+    env,
+    // Partial options merge field-by-field with OIDC_* env vars
+    scopes: ['openid', 'profile', 'email', 'groups'],
+    tokenAuthMethod: 'client_secret_basic',
+  });
+
+  const oidcHandlers = createOidcHandlers({
+    client,
+    sessions,
+    tokenAuthMethod: 'client_secret_basic',
+    paths: {
+      afterLogin: '/',
+      afterLogout: '/login',
+      error: '/login',
+    },
+    onUser: async (identity) => ({
+      sub: identity.subject,
+      tenantId: identity.tenantId,
+      role: identity.roles[0] ?? 'user',
+      groups: identity.groups,
+    }),
+  });
+
+  const safeTarget = safeReturnPath('/settings?section=keys');
+  return { client, oidcHandlers, safeTarget };
+}
+```
+
+### Settings and options with defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `createOidcClient` | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI` | — | Partial options merge field-by-field with env; public clients without `clientSecret` are allowed |
+| `createOidcClient` | `discoveryTtlMs`, `requestTimeoutMs`, `userInfoTimeoutMs`, `clockSkewSeconds`, `jwksRefreshIntervalMs` | `3_600_000` (1h), `10_000`, `5_000`, `60`, `30_000` | One client cached per configuration |
+| `createOidcHandlers` | `client`, `sessions`, `paths`, `tokenAuthMethod`, `access`, `isFirstUser`, `onUser` | `afterLogin: '/'`, `tokenAuthMethod: 'client_secret_basic'` | PKCE (`S256`), `nonce`, and browser-bound state cookie are always on; `tokenAuthMethod`: `'client_secret_basic' \| 'client_secret_post'` |
+| `createOidcHandlers` | `txCookieName`, `txTtlSeconds`, `txSecret`, `publicUrl`, `secure`, `cookiePath`, `onError` | `<sessions.cookieName>_oidc_tx`, `600`, `AUTH_SESSION_SECRET`, `cookiePath: '/'` | `logout` returns `303` redirect when `afterLogout` is set, else `204` |
+| `safeReturnPath` | `value` | `'/'` | Rejects `//`, `\`, control chars, encoded variants, and paths > 1024 chars |
+
+### What changes for users
+
+- OIDC discovery documents are cached for 1 hour (`DISCOVERY_CACHE_MS = 3_600_000`).
+- Invalid or cross-site `return_to` parameters fall back to `'/'` instead of redirecting off-site.
+- `OIDC_ENABLED` defaults to enabled when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set (set `OIDC_ENABLED=false` to disable).
+
+### How to go back
+
+- Set `OIDC_ENABLED=false` to turn off OIDC capability advertising without removing OIDC env configuration.
+- Switch `tokenAuthMethod` between `'client_secret_basic'` and `'client_secret_post'` if an identity provider requires form-body client credentials.
+
+---
+
+## 4. Roles
+
+### Old code pattern in our services
+
+Services previously interpreted `OIDC_ALLOWED_GROUPS`, `OIDC_ROLE_MAPPING`, and `OIDC_DEFAULT_ROLE` differently, promoted the first OIDC user unconditionally, or granted `'admin'` to API keys with any broad scope.
+
+### Core call that replaces it
+
+Use `resolveOidcAccess` and `deriveKeyRole` from `@agent-fabric/core/auth`:
+
+```ts
+import { deriveKeyRole, resolveOidcAccess } from '@agent-fabric/core/auth';
+
+export function evaluateRoles(
+  claims: Record<string, unknown>,
+  keyScopes: string[],
+  isFirstUser: boolean,
+) {
+  const oidcAccess = resolveOidcAccess(claims, {
+    isFirstUser,
+    firstUserAdmin: false,
+    env: process.env,
+  });
+
+  const apiKeyRole = deriveKeyRole(keyScopes, 'example');
+  return { oidcAccess, apiKeyRole };
+}
+```
+
+### Settings and options with defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `resolveOidcAccess` | `groupsClaim` / `OIDC_GROUPS_CLAIM` | `'groups'` | Claim name containing group memberships |
+| `resolveOidcAccess` | `allowedGroups` / `OIDC_ALLOWED_GROUPS` | `[]` | Accepts CSV or JSON array `["a","b"]`; mistyped values throw `OidcError` |
+| `resolveOidcAccess` | `roleMapping` / `OIDC_ROLE_MAPPING` | `{}` | `'admin'` wins over other mapped roles regardless of group order |
+| `resolveOidcAccess` | `defaultRole` / `OIDC_DEFAULT_ROLE` | `'user'` | `'none'` (any case) or `null` disables default role (`no_role` denial) |
+| `resolveOidcAccess` | `firstUserAdmin` / `OIDC_FIRST_USER_ADMIN`, `isFirstUser` | `false` | First-user admin promotion only happens when explicitly `true` |
+| `deriveKeyRole` | `scopes`, `service` | `'user'` | Returns `'admin'` only when `scopes` includes `'<service>:admin'` |
+
+### What changes for users
+
+- The first OIDC user is no longer promoted to `'admin'` unless `OIDC_FIRST_USER_ADMIN=true` is explicitly configured.
+- Setting `OIDC_DEFAULT_ROLE=none` denies users who have no mapped group (`reason: 'no_role'`).
+- API keys only receive `'admin'` role when they explicitly carry `'<service>:admin'`.
+
+### How to go back
+
+- Set `OIDC_FIRST_USER_ADMIN=true` if a deployment expects automatic first-user OIDC admin promotion.
+- Set `OIDC_DEFAULT_ROLE=user` (or omit it) to restore default `'user'` access for authenticated OIDC users without a mapped group.
+
+---
+
+## 5. Keys
+
+### Old code pattern in our services
+
+Services previously implemented custom `api_keys` SQL queries, used custom prefixes or HMAC peppers without core support, omitted expiration/owner-active checks, or called `af-keys` a second time for role/group metadata.
+
+### Core call that replaces it
+
+Use `authenticateApiKey`, `createDbApiKeyStore`, `createApiKeyRoutes`, `getEnvAfKeysClient`, `apiKeyAuthToMcp`, `sha256`, and `hmacSha256` from `@agent-fabric/core/auth`:
+
+```ts
+import {
+  apiKeyAuthToMcp,
+  authenticateApiKey,
+  createApiKeyRoutes,
+  createDbApiKeyStore,
+  getEnvAfKeysClient,
+  hmacSha256,
+  sha256,
+  type Actor,
+} from '@agent-fabric/core/auth';
+import type { AsyncRateLimiter } from '@agent-fabric/core/cache';
+import type { DbClient } from '@agent-fabric/core/db';
+
+export function setupApiKeys(
+  client: DbClient,
+  limiter: AsyncRateLimiter,
+  pepper: string | undefined,
+  authenticateSession: (request: Request) => Promise<Actor | null>,
+) {
+  const keyStore = createDbApiKeyStore(client, {
+    service: 'example',
+    tenantId: 'default',
+  });
+
+  const afKeys = getEnvAfKeysClient(process.env, {
+    acceptWildcardGrants: false,
+  });
+
+  async function authenticateKey(request: Request) {
+    const result = await authenticateApiKey(request, {
+      service: 'example',
+      localKeyPrefixes: ['example_live_', 'ex_live_'],
+      hashers: pepper ? [sha256, hmacSha256(pepper)] : [sha256],
+      store: keyStore,
+      afKeys,
+      rateLimiter: limiter,
+      onStoreError: 'open',
+      grantMode: 'intersect',
+      onTouchError: (err) => console.warn('touchLastUsed failed:', err),
+    });
+
+    if (!result.ok) {
+      // result.reason: 'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'unknown' | 'unavailable'
+      return { ok: false as const, mcpError: apiKeyAuthToMcp(result) };
+    }
+    return { ok: true as const, actor: result };
+  }
+
+  const keyRoutes = createApiKeyRoutes({
+    store: keyStore,
+    authenticate: authenticateSession,
+    allowedScopes: ['example:read', 'example:write', 'example:admin'],
+    canManageAll: (actor) => actor.roles?.includes('admin') ?? false,
+    basePath: '/api/keys',
+  });
+
+  return { keyStore, authenticateKey, keyRoutes };
+}
+```
+
+### Settings and options with defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `authenticateApiKey` | `service`, `localKeyPrefixes`, `hashers`, `headers` | `['<service>_live_']`, `[sha256]`, `['bearer']` | `hashers` are tried in order (`sha256`, `hmacSha256(pepper)`) |
+| `authenticateApiKey` | `grantMode`, `onStoreError`, `onTouchError` | `'intersect'`, `'open'`, warning log | `'intersect'` prevents local rows from widening central `af_live_*` grants; `touchLastUsed` errors never reject |
+| `authenticateApiKey` | Refusal `reason`, accepted `role` / `groups` | — | `reason`: `'introspection_throttled' \| 'key_limit' \| 'expired' \| 'revoked' \| 'owner_inactive' \| 'unknown' \| 'unavailable'` |
+| `getEnvAfKeysClient` | `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN`, `acceptWildcardGrants` | `acceptWildcardGrants: false` | Returns one cached client per configuration; drops `'*'` grants unless `acceptWildcardGrants: true` |
+| `createDbApiKeyStore` | `service`, `tenantId`, `hasher`, `hashKind`, `prefixLength` | `'default'`, `hashApiKey`, `'sha256'`, `16` | Plaintext `key` is returned only by `create()` |
+| `createApiKeyRoutes` | `store`, `authenticate`, `allowedScopes`, `canManageAll`, `audit`, `basePath`, `csrf`, `mapResponse` | `canManageAll: false`, `basePath: '/api/keys'`, `csrf: {}` | Callers cannot grant scopes they do not hold (`403`); foreign tenant/key returns `404` |
+
+### What changes for users
+
+- Expired keys and keys belonging to inactive owners are rejected (`reason: 'expired' | 'owner_inactive'`).
+- Wildcard `'*'` grants from `af-keys` are dropped by default unless `acceptWildcardGrants: true` is set.
+- `apiKeyAuthToMcp` maps rate-limited keys to `429` with `Retry-After`.
+
+### How to go back
+
+- Pass `grantMode: 'additive'` if a service temporarily relies on local rows extending central `af_live_*` grants.
+- Pass `acceptWildcardGrants: true` to `getEnvAfKeysClient` if a service still depends on wildcard `'*'` grants from `af-keys`.
+- Pass `localKeyPrefixes` and `hashers: [sha256, hmacSha256(pepper)]` so existing service-specific keys continue authenticating without re-issuing.

@@ -33,7 +33,7 @@ export interface Migration {
   sqliteForeignKeysOff?: boolean;
   /** Optional core table whose shape is verified before the migration runs. */
   targetTable?: CoreTableName;
-  run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => void | Promise<void>;
+  run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => unknown;
 }
 
 export interface RunMigrationsOptions {
@@ -759,7 +759,7 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
           { backend: 'sqlite', db: client.db, sqlite },
           { backend: 'sqlite', env: options.env ?? process.env },
         );
-        if (result && typeof result.then === 'function') {
+        if (result && typeof (result as { then?: unknown }).then === 'function') {
           void Promise.resolve(result).catch(() => {});
           throw new Error(`SQLite migration ${migration.id} run must be synchronous`);
         }

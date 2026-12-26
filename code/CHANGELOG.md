@@ -4,6 +4,9 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: widened `Migration.run` return type to `unknown` in `@agent-fabric/core/db` so migrations returning `convertTable` or `revertTable` compile cleanly and are awaited on PostgreSQL. (`core-622`)
+
+- **Non-breaking**: exported `sha256` and `hmacSha256` from `@agent-fabric/core/auth` (`core-617`) and added adoption guides `docs/adoption/settings-data.md` and `docs/adoption/sign-in.md` (`core-614`, `core-618`, `core-619`).
 - **BREAKING (own `SkillProvider`)**: migrated MCP server (`@agent-fabric/core/mcp`) to `@modelcontextprotocol/server` 2.6 with unchanged public API, tool/OpenAPI schemas, permissions, and wire replies for all valid requests (`core-334`):
   - `SkillProvider.register(server)` now receives `McpServer` from `@modelcontextprotocol/server`. Custom providers that call `server.server.setRequestHandler(<zod schema>, ...)` in the 1.x form will cause every MCP request to return `500` — use `setRequestHandler('skills/list', { params: schema }, handler)` and import `ResourceTemplate` and errors from `@modelcontextprotocol/server`. Providers created via `createSkillProvider` need no change.
   - Malformed requests (missing or wrongly typed params) now answer JSON-RPC `-32602` instead of `-32603`; unknown resource URIs answer `"Resource not found: <uri>"` with `data.uri`; a `task` field in `tools/call` is ignored instead of refused.

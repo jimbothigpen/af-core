@@ -193,6 +193,7 @@ export {
   hashApiKey,
   keyPrefix,
 } from './apiKeys.js';
+export { hmacSha256, sha256 } from './apiKeys.js';
 export type {
   AfKeysActiveIntrospection,
   AfKeysClient,
