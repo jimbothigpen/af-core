@@ -2,7 +2,7 @@
  * `@agent-fabric/core/mcp` — standards-compliant MCP surface (docs/ARCHITECTURE.md §2.5).
  *
  * - `createMcpHandler`: stateless Streamable HTTP wrapper around
- *   `@modelcontextprotocol/sdk` with Bearer auth, strict Zod schemas, tool
+ *   `@modelcontextprotocol/server` with Bearer auth, strict Zod schemas, tool
  *   annotations, per-tool scope checks, compact JSON, and output budgets.
  * - `createSkillProvider`: `SEP-2640` (`io.modelcontextprotocol/skills`)
  *   `skill://` progressive-disclosure resources.

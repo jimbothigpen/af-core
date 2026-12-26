@@ -46,7 +46,7 @@ export interface AgentTool<Schema extends z.ZodType = z.ZodType> {
   }['bivarianceHack'];
 }
 
-/** A minimal MCP client surface (matches `@modelcontextprotocol/sdk` `Client`). */
+/** A minimal MCP client surface (matches `@modelcontextprotocol/server` / `@modelcontextprotocol/client` `Client`). */
 export interface McpToolClient {
   listTools(params?: Record<string, unknown>): Promise<{
     tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
