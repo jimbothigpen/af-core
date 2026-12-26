@@ -8,8 +8,9 @@
 import { createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
 import { createLogger } from '@agent-fabric/core/ops';
 import { loadServiceConfig } from './config';
+import pkg from '../../package.json';
 
-export const config = loadServiceConfig('af-template', '0.2.0');
+export const config = loadServiceConfig('af-template', pkg.version);
 export const log = createLogger(config.service);
 
 let dbPromise: Promise<DbClient> | undefined;

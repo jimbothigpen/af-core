@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LIMITER_MAX_KEYS,
   RateLimiter,
@@ -238,6 +238,59 @@ describe('authenticateApiKey — service-local keys', () => {
     const headers = apiKeyAuthHeaders(result);
     expect(headers['x-ratelimit-limit']).toBe('10');
     expect(headers['x-ratelimit-remaining']).toBe('9');
+  });
+
+  it.each(['sync', 'async'] as const)('authenticates and reports a %s touchLastUsed failure once', async (mode) => {
+    const generated = generateApiKey('rsch');
+    const error = new Error('last-used write failed');
+    const onTouchError = vi.fn();
+    const store = {
+      findByPrefix: () => [recordFor(generated.key, { grants: ['reader'], tenantId: 'tenant-1' })],
+      touchLastUsed: vi.fn(() => {
+        if (mode === 'sync') throw error;
+        return Promise.reject(error);
+      }),
+    };
+    const options = { service: 'rsch', store, onTouchError, now: () => 1234 };
+    await expect(authenticateApiKey(bearerRequest(generated.key), options)).resolves.toMatchObject({
+      ok: true,
+      authMethod: 'api_key',
+      keyId: 'k1',
+      tenantId: 'tenant-1',
+      grants: ['reader'],
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(store.touchLastUsed).toHaveBeenCalledExactlyOnceWith('k1', new Date(1234));
+    expect(onTouchError).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  it('does not wait for touchLastUsed to settle', async () => {
+    const generated = generateApiKey('rsch');
+    const store = {
+      findByPrefix: () => [recordFor(generated.key)],
+      touchLastUsed: () => new Promise<void>(() => {}),
+    };
+    await expect(authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store })).resolves.toMatchObject({ ok: true });
+  });
+
+  it.each(['sync', 'async'] as const)('logs one warning by default for a %s touchLastUsed failure', async (mode) => {
+    const generated = generateApiKey('rsch');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const store = {
+        findByPrefix: () => [recordFor(generated.key)],
+        touchLastUsed: () => {
+          const error = new Error(generated.key);
+          if (mode === 'sync') throw error;
+          return Promise.reject(error);
+        },
+      };
+      await expect(authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store })).resolves.toMatchObject({ ok: true });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[api-keys] Failed to update last-used timestamp');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('touches lastUsedAt on success', async () => {

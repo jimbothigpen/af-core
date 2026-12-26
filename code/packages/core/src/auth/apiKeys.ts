@@ -1055,6 +1055,7 @@ export interface ApiKeyAuthOptions {
    * a hard ceiling. Use `intersect` when the central directory is authoritative.
    */
   grantMode?: 'additive' | 'intersect';
+  onTouchError?: (error: unknown) => void;
   now?: () => number;
 }
 
@@ -1203,7 +1204,21 @@ export async function authenticateApiKey(
     };
   }
 
-  options.store.touchLastUsed?.(record.id, new Date(options.now?.() ?? Date.now()));
+  const onTouchError = (error: unknown): void => {
+    try {
+      const result = options.onTouchError
+        ? options.onTouchError(error)
+        : console.warn('[api-keys] Failed to update last-used timestamp');
+      void Promise.resolve(result).catch(() => undefined);
+    } catch {
+      return;
+    }
+  };
+  try {
+    void Promise.resolve(options.store.touchLastUsed?.(record.id, new Date(options.now?.() ?? Date.now()))).catch(onTouchError);
+  } catch (error) {
+    onTouchError(error);
+  }
   return {
     ok: true,
     authMethod: 'api_key',

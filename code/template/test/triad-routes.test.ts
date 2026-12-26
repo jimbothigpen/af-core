@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import pkg from '../package.json';
 import { GET as getCapabilities } from '../src/app/api/capabilities/route';
 import { GET as getOpenApi } from '../src/app/api/openapi.json/route';
 import { GET as getPrm } from '../src/app/.well-known/oauth-protected-resource/route';
@@ -33,7 +34,7 @@ describe('template discovery triad routes', () => {
     };
 
     expect(body.service).toBe('af-template');
-    expect(body.version).toBe('0.2.0');
+    expect(body.version).toBe(pkg.version);
     expect(body.runtimeFlags.ui).toBe(true);
     expect(body.runtimeFlags.uiEnabled).toBe(true);
     expect(body.runtimeFlags.localLogin).toBe(true);
@@ -69,7 +70,7 @@ describe('template discovery triad routes', () => {
     };
     expect(doc.openapi).toBe('3.1.0');
     expect(doc.info.title).toBe('af-template');
-    expect(doc.info.version).toBe('0.2.0');
+    expect(doc.info.version).toBe(pkg.version);
 
     for (const path of [
       '/api/health',

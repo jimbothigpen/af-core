@@ -28,6 +28,7 @@ function makeTempDir(prefix = 'af-storage-test-'): string {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -82,6 +83,63 @@ describe('LocalStorageProvider', () => {
 
     // Sibling prefix trick must also fail
     expect(() => provider.resolvePath(`../${path.basename(dir)}-sibling/x.txt`)).toThrow();
+  });
+
+  it('overwrites existing file atomically on the normal path without leaving temp files', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+
+    await provider.putObject('nested/doc.txt', Buffer.from('original content', 'utf8'));
+    await provider.putObject('nested/doc.txt', Buffer.from('updated content', 'utf8'));
+
+    expect(await provider.getObject('nested/doc.txt')).toEqual(
+      Buffer.from('updated content', 'utf8'),
+    );
+    expect(fs.readdirSync(path.join(dir, 'nested'))).toEqual(['doc.txt']);
+  });
+
+  it('leaves old content and removes temp file when write fails during overwrite', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+    const original = Buffer.from('original complete content', 'utf8');
+    await provider.putObject('nested/doc.txt', original);
+
+    const targetDir = path.join(dir, 'nested');
+    const targetPath = path.join(targetDir, 'doc.txt');
+    const realWriteFileSync = fs.writeFileSync.bind(fs);
+
+    vi.spyOn(fs, 'writeFileSync').mockImplementationOnce((filePath, ...rest) => {
+      expect(filePath).not.toBe(targetPath);
+      expect(path.dirname(String(filePath))).toBe(targetDir);
+      // Simulate partial write before failure
+      realWriteFileSync(filePath, Buffer.from('partial', 'utf8'));
+      throw new Error('ENOSPC: no space left on device');
+    });
+
+    await expect(
+      provider.putObject('nested/doc.txt', Buffer.from('new content', 'utf8')),
+    ).rejects.toThrow('ENOSPC');
+
+    expect(await provider.getObject('nested/doc.txt')).toEqual(original);
+    expect(fs.readdirSync(targetDir)).toEqual(['doc.txt']);
+  });
+
+  it('leaves old content and removes temp file when rename fails during overwrite', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+    const original = Buffer.from('original complete content', 'utf8');
+    await provider.putObject('nested/doc.txt', original);
+
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('EACCES: permission denied');
+    });
+
+    await expect(
+      provider.putObject('nested/doc.txt', Buffer.from('new content', 'utf8')),
+    ).rejects.toThrow('EACCES');
+
+    expect(await provider.getObject('nested/doc.txt')).toEqual(original);
+    expect(fs.readdirSync(path.join(dir, 'nested'))).toEqual(['doc.txt']);
   });
 });
 
