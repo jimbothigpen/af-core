@@ -32,4 +32,30 @@ describe('loadServiceConfig', () => {
     vi.stubEnv('DATABASE_URL', 'postgres://inline:inline@inline.example.test:5432/inline');
     expect(loadServiceConfig().databaseUrl).toBe('postgres://inline:inline@inline.example.test:5432/inline');
   });
+
+  it.each([
+    ['postgres', 'postgres'],
+    ['postgresql', 'postgres'],
+    ['pg', 'postgres'],
+    ['sqlite', 'sqlite'],
+  ] as const)('accepts DB_BACKEND=%s as %s', (raw, expected) => {
+    vi.stubEnv('DB_BACKEND', raw);
+    expect(loadServiceConfig().dbBackend).toBe(expected);
+  });
+
+  it('infers dbBackend from DATABASE_URL when DB_BACKEND is unset or empty', () => {
+    vi.stubEnv('DATABASE_URL', '');
+    expect(loadServiceConfig().dbBackend).toBe('sqlite');
+
+    vi.stubEnv('DB_BACKEND', '');
+    expect(loadServiceConfig().dbBackend).toBe('sqlite');
+
+    vi.stubEnv('DATABASE_URL', 'postgres://app:secret@db.example.test:5432/app');
+    expect(loadServiceConfig().dbBackend).toBe('postgres');
+  });
+
+  it('throws and names the value when DB_BACKEND is misspelt', () => {
+    vi.stubEnv('DB_BACKEND', 'postgre');
+    expect(() => loadServiceConfig()).toThrow(/postgre/);
+  });
 });
