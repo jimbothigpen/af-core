@@ -8,7 +8,7 @@
 
 'use client';
 
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { SettingFieldDefinition, SettingType, SettingsSchema } from '../config/schema.js';
 import { cx } from './cx.js';
@@ -66,6 +66,34 @@ function isSecretValueSet(value: unknown): boolean {
   return value !== undefined && value !== null && value !== '' && value !== false;
 }
 
+function parseConfigBool(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+    if (['0', 'false', 'no', 'off', ''].includes(normalized)) return false;
+  }
+  return Boolean(value);
+}
+
+function areValuesEqual(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.hasOwn(b, key) || !Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizeOptions(options?: readonly (SelectOption | string)[]): SelectOption[] {
   if (!options) return [];
   return options.map((opt) => (typeof opt === 'string' ? { value: opt, label: opt } : opt));
@@ -117,14 +145,23 @@ function buildPayload(
 
     if (!(key in draft) || draft[key] === undefined) continue;
     const raw = draft[key];
+    if (raw === null) {
+      payload[key] = null;
+      continue;
+    }
     if ((field.type === 'json' || field.type === 'document') && typeof raw === 'string') {
       const trimmed = raw.trim();
-      if (trimmed === '') continue;
+      if (trimmed === '') {
+        payload[key] = null;
+        continue;
+      }
       try {
         payload[key] = JSON.parse(trimmed);
       } catch {
         payload[key] = raw;
       }
+    } else if (field.type === 'boolean') {
+      payload[key] = parseConfigBool(raw);
     } else {
       payload[key] = raw;
     }
@@ -158,9 +195,27 @@ export function FieldRenderer({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<FieldRendererTestResult | null>(null);
   const [internalSaving, setInternalSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const lastSchemaRef = useRef(schema);
+  const lastValuesRef = useRef(values);
+  const draftRef = useRef(draft);
+  const secretInputsRef = useRef(secretInputs);
+  const clearedSecretsRef = useRef(clearedSecrets);
+  draftRef.current = draft;
+  secretInputsRef.current = secretInputs;
+  clearedSecretsRef.current = clearedSecrets;
 
   useEffect(() => {
-    setDraft(buildInitialDraft(schema, values, fieldOptions));
+    if (lastSchemaRef.current === schema && areValuesEqual(lastValuesRef.current, values)) {
+      return;
+    }
+    lastSchemaRef.current = schema;
+    lastValuesRef.current = values;
+    const nextDraft = buildInitialDraft(schema, values, fieldOptions);
+    draftRef.current = nextDraft;
+    secretInputsRef.current = {};
+    clearedSecretsRef.current = {};
+    setDraft(nextDraft);
     setSecretInputs({});
     setClearedSecrets({});
   }, [schema, values, fieldOptions]);
@@ -175,36 +230,45 @@ export function FieldRenderer({
   };
 
   const updateField = (key: string, nextValue: unknown): void => {
-    setDraft((prev) => {
-      const nextDraft = { ...prev, [key]: nextValue };
-      emitChange(nextDraft, secretInputs, clearedSecrets);
-      return nextDraft;
-    });
+    const nextDraft = { ...draftRef.current, [key]: nextValue };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    emitChange(nextDraft, secretInputsRef.current, clearedSecretsRef.current);
   };
 
   const updateSecret = (key: string, nextValue: string): void => {
-    const nextSecretInputs = { ...secretInputs, [key]: nextValue };
-    const nextCleared = nextValue !== '' ? { ...clearedSecrets, [key]: false } : clearedSecrets;
+    const nextSecretInputs = { ...secretInputsRef.current, [key]: nextValue };
+    const nextCleared =
+      nextValue !== '' ? { ...clearedSecretsRef.current, [key]: false } : clearedSecretsRef.current;
+    secretInputsRef.current = nextSecretInputs;
+    clearedSecretsRef.current = nextCleared;
     setSecretInputs(nextSecretInputs);
     setClearedSecrets(nextCleared);
-    emitChange(draft, nextSecretInputs, nextCleared);
+    emitChange(draftRef.current, nextSecretInputs, nextCleared);
   };
 
   const clearSecret = (key: string): void => {
-    const nextSecretInputs = { ...secretInputs, [key]: '' };
-    const nextCleared = { ...clearedSecrets, [key]: true };
+    const nextSecretInputs = { ...secretInputsRef.current, [key]: '' };
+    const nextCleared = { ...clearedSecretsRef.current, [key]: true };
+    secretInputsRef.current = nextSecretInputs;
+    clearedSecretsRef.current = nextCleared;
     setSecretInputs(nextSecretInputs);
     setClearedSecrets(nextCleared);
-    emitChange(draft, nextSecretInputs, nextCleared);
+    emitChange(draftRef.current, nextSecretInputs, nextCleared);
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (!onSave || disabled || saving || internalSaving) return;
     const payload = buildPayload(schema, draft, secretInputs, clearedSecrets, fieldOptions);
+    setSaveError(null);
     setInternalSaving(true);
     try {
       await onSave(payload);
+      setSecretInputs({});
+      setClearedSecrets({});
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
       setInternalSaving(false);
     }
@@ -316,8 +380,8 @@ export function FieldRenderer({
           );
         }
 
-        const options = normalizeOptions(override?.options);
-        const isChoice = override?.type === 'choice' || options.length > 0;
+        const options = normalizeOptions(override?.options ?? field.options);
+        const isChoice = override?.type === 'choice' || field.type === 'choice' || options.length > 0;
         const currentValue = draft[key];
 
         if (isChoice) {
@@ -364,7 +428,7 @@ export function FieldRenderer({
                 hint={hint}
                 required={required}
                 disabled={fieldDisabled}
-                checked={Boolean(currentValue)}
+                checked={parseConfigBool(currentValue)}
                 onCheckedChange={(checked) => updateField(key, checked)}
               />
             </div>
@@ -390,7 +454,7 @@ export function FieldRenderer({
                 onChange={(event) => {
                   const raw = event.target.value;
                   if (raw === '') {
-                    updateField(key, undefined);
+                    updateField(key, null);
                     return;
                   }
                   const parsed = Number(raw);
@@ -433,11 +497,23 @@ export function FieldRenderer({
               disabled={fieldDisabled}
               placeholder={override?.placeholder}
               value={currentValue === undefined || currentValue === null ? '' : String(currentValue)}
-              onChange={(event) => updateField(key, event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                updateField(key, next === '' ? null : next);
+              }}
             />
           </div>
         );
       })}
+
+      {saveError ? (
+        <div
+          role="alert"
+          className="rounded-af border border-af-status-error/30 bg-af-status-error/10 px-3 py-2 text-xs text-af-status-error"
+        >
+          {saveError}
+        </div>
+      ) : null}
 
       {(onSave || onTest) ? (
         <div className="flex flex-wrap items-center gap-2 pt-2">

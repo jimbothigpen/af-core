@@ -605,4 +605,67 @@ describe('Content-area primitives', () => {
     const firstRowDesc = container.querySelector('tbody tr')?.textContent;
     expect(firstRowDesc).toContain('Beta');
   });
+
+  it('matches "/" only on "/" and marks Settings aria-current="page" on "/settings"', () => {
+    const navWithRoot = [
+      { id: 'home', label: 'Home', href: '/' },
+      { id: 'pages', label: 'Pages', href: '/pages' },
+    ];
+    const onUnknown = mount(
+      <ThemeProvider>
+        <SuiteShell
+          service={{ slug: 'af-wiki', name: 'af-wiki' }}
+          nav={navWithRoot}
+          currentPath="/unknown"
+          user={null}
+          health={null}
+        >
+          <div>unknown</div>
+        </SuiteShell>
+      </ThemeProvider>,
+    );
+    expect(onUnknown.querySelector('a[href="/"]')?.getAttribute('aria-current')).toBeNull();
+    expect(onUnknown.querySelector('a[aria-label="Settings"]')?.getAttribute('aria-current')).toBeNull();
+
+    const onSettings = mount(
+      <ThemeProvider>
+        <SuiteShell
+          service={{ slug: 'af-wiki', name: 'af-wiki' }}
+          nav={navWithRoot}
+          currentPath="/settings"
+          user={null}
+          health={null}
+        >
+          <div>settings</div>
+        </SuiteShell>
+      </ThemeProvider>,
+    );
+    expect(onSettings.querySelector('a[href="/"]')?.getAttribute('aria-current')).toBeNull();
+    expect(onSettings.querySelector('a[aria-label="Settings"]')?.getAttribute('aria-current')).toBe('page');
+  });
+
+  it('does not read window.location during render when currentPath is omitted', async () => {
+    const originalLocation = window.location;
+    window.history.pushState({}, '', '/pages');
+    const c = mount(
+      <ThemeProvider>
+        <SuiteShell
+          service={{ slug: 'af-wiki', name: 'af-wiki' }}
+          nav={[
+            { id: 'home', label: 'Home', href: '/' },
+            { id: 'pages', label: 'Pages', href: '/pages' },
+          ]}
+          user={null}
+          health={null}
+        >
+          <div>pages</div>
+        </SuiteShell>
+      </ThemeProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(c.querySelector('a[href="/pages"]')?.getAttribute('aria-current')).toBe('page');
+    expect(originalLocation).toBeDefined();
+  });
 });

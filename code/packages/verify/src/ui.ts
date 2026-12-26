@@ -60,13 +60,80 @@ const ARBITRARY_SIZE_RE =
 const CSS_GLOBAL_SELECTOR_RE =
   /(?:^|[},{;])\s*(?::root\b|html(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|body(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|\*(?:::[a-z-]+)?)\s*(?:,|\{)/g;
 
-const CSS_AF_VAR_OVERRIDE_RE = /--af-[a-z0-9-]+\s*:/gi;
-
 const CSS_HEX_COLOR_RE =
-  /(?<=:\s*[^;{}]*)#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![0-9a-fA-F_-])/g;
+  /#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![0-9a-fA-F_-])/g;
 
 const CSS_FUNC_COLOR_RE =
-  /(?<![A-Za-z0-9_-])(?:rgb|rgba|hsl|hsla|oklch|oklab)\s*\([^)]*\)/gi;
+  /(?<![A-Za-z0-9_-])(?:rgb|rgba|hsl|hsla|oklch|oklab)\s*\(([^)]*)\)/gi;
+
+const CSS_COLOR_PROPERTY_RE =
+  /^(?:color|background|background-color|background-image|border|border-top|border-right|border-bottom|border-left|border-color|border-top-color|border-right-color|border-bottom-color|border-left-color|outline|outline-color|fill|stroke|box-shadow|text-shadow|accent-color|caret-color|stop-color|flood-color|lighting-color|text-decoration-color|column-rule-color|--.+)$/i;
+
+const CSS_NAMED_COLOR_RE =
+  /\b(?:aliceblue|antiquewhite|aqua|aquamarine|azure|beige|bisque|black|blanchedalmond|blue|blueviolet|brown|burlywood|cadetblue|chartreuse|chocolate|coral|cornflowerblue|cornsilk|crimson|cyan|darkblue|darkcyan|darkgoldenrod|darkgray|darkgreen|darkgrey|darkkhaki|darkmagenta|darkolivegreen|darkorange|darkorchid|darkred|darksalmon|darkseagreen|darkslateblue|darkslategray|darkslategrey|darkturquoise|darkviolet|deeppink|deepskyblue|dimgray|dimgrey|dodgerblue|firebrick|floralwhite|forestgreen|fuchsia|gainsboro|ghostwhite|gold|goldenrod|gray|green|greenyellow|grey|honeydew|hotpink|indianred|indigo|ivory|khaki|lavender|lavenderblush|lawngreen|lemonchiffon|lightblue|lightcoral|lightcyan|lightgoldenrodyellow|lightgray|lightgreen|lightgrey|lightpink|lightsalmon|lightseagreen|lightskyblue|lightslategray|lightslategrey|lightsteelblue|lightyellow|lime|limegreen|linen|magenta|maroon|mediumaquamarine|mediumblue|mediumorchid|mediumpurple|mediumseagreen|mediumslateblue|mediumspringgreen|mediumturquoise|mediumvioletred|midnightblue|mintcream|mistyrose|moccasin|navajowhite|navy|oldlace|olive|olivedrab|orange|orangered|orchid|palegoldenrod|palegreen|paleturquoise|palevioletred|papayawhip|peachpuff|peru|pink|plum|powderblue|purple|rebeccapurple|red|rosybrown|royalblue|saddlebrown|salmon|sandybrown|seagreen|seashell|sienna|silver|skyblue|slateblue|slategray|slategrey|snow|springgreen|steelblue|tan|teal|thistle|tomato|turquoise|violet|wheat|white|whitesmoke|yellow|yellowgreen)\b/gi;
+
+function extractCssDeclarations(cleaned: string): Array<{ prop: string; value: string; offset: number }> {
+  const results: Array<{ prop: string; value: string; offset: number }> = [];
+  let i = 0;
+  const n = cleaned.length;
+  while (i < n) {
+    if (cleaned[i] !== '{') {
+      i += 1;
+      continue;
+    }
+    i += 1;
+    let declStart = i;
+    let parenDepth = 0;
+    let quote: string | null = null;
+    while (i < n) {
+      const ch = cleaned[i]!;
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '(') {
+        parenDepth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === ')') {
+        if (parenDepth > 0) parenDepth -= 1;
+        i += 1;
+        continue;
+      }
+      if ((ch === ';' || ch === '}') && parenDepth === 0) {
+        const segment = cleaned.slice(declStart, i);
+        const colonIdx = segment.indexOf(':');
+        if (colonIdx > 0) {
+          const propRaw = segment.slice(0, colonIdx);
+          const prop = propRaw.trim();
+          const value = segment.slice(colonIdx + 1);
+          if (prop && !prop.startsWith('@')) {
+            const leadingWs = propRaw.length - propRaw.trimStart().length;
+            results.push({ prop, value, offset: declStart + leadingWs });
+          }
+        }
+        declStart = i + 1;
+        if (ch === '}') {
+          i += 1;
+          break;
+        }
+      }
+      i += 1;
+    }
+  }
+  return results;
+}
 
 /** Replaces comments with spaces while keeping line breaks intact for accurate line numbers. */
 function stripCommentsKeepLines(source: string): string {
@@ -199,11 +266,20 @@ function loadUiExceptions(dir: string): { exceptions: Map<string, string>; error
         : [];
 
   for (const item of rawList) {
-    if (!item || typeof item !== 'object') continue;
-    const entry = item as UiExceptionEntry;
-    if (typeof entry.file === 'string' && typeof entry.reason === 'string' && entry.reason.trim().length > 0) {
-      exceptions.set(normalizeRelPath(entry.file), entry.reason.trim());
+    if (!item || typeof item !== 'object') {
+      return { exceptions, error: 'invalid af-verify.json: ui.exceptions entries must be objects' };
     }
+    const entry = item as UiExceptionEntry;
+    if (typeof entry.file !== 'string' || entry.file.trim().length === 0) {
+      return { exceptions, error: 'invalid af-verify.json: ui.exceptions entry missing file' };
+    }
+    if (typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
+      return {
+        exceptions,
+        error: `invalid af-verify.json: ui.exceptions entry for "${entry.file}" requires a non-empty reason`,
+      };
+    }
+    exceptions.set(normalizeRelPath(entry.file), entry.reason.trim());
   }
 
   return { exceptions };
@@ -613,36 +689,61 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
+    for (const { prop, value, offset } of extractCssDeclarations(cleaned)) {
+      const declLine = lineNumberAt(cleaned, offset);
+      if (/^--af-[a-z0-9-]+$/i.test(prop)) {
+        findings.push({
+          file: rel,
+          line: declLine,
+          kind: 'css-global-override',
+          severity: tokenSeverity,
+          message: `override of core CSS variable "${prop}" — prefer @agent-fabric/core/styles.css or add an exception in af-verify.json`,
+        });
+      }
+
+      const withoutUrls = value.replace(/url\s*\([^)]*\)/gi, 'url()');
+      for (const match of withoutUrls.matchAll(CSS_HEX_COLOR_RE)) {
+        findings.push({
+          file: rel,
+          line: declLine,
+          kind: 'css-own-color',
+          severity: tokenSeverity,
+          message: `own CSS color "${match[0]}" — prefer @agent-fabric/core tokens or add an exception in af-verify.json`,
+        });
+      }
+      const withoutVarCalls = withoutUrls.replace(/var\s*\([^()]*\)/gi, '');
+      for (const match of withoutVarCalls.matchAll(CSS_FUNC_COLOR_RE)) {
+        const inner = (match[1] ?? '').trim();
+        if (!inner) {
+          continue;
+        }
+        findings.push({
+          file: rel,
+          line: declLine,
+          kind: 'css-own-color',
+          severity: tokenSeverity,
+          message: `own CSS color "${match[0]}" — prefer @agent-fabric/core tokens or add an exception in af-verify.json`,
+        });
+      }
+      if (CSS_COLOR_PROPERTY_RE.test(prop)) {
+        const withoutVarsAndUrls = withoutUrls
+          .replace(/var\s*\([^)]*\)/gi, '')
+          .replace(/['"][^'"]*['"]/g, '');
+        for (const match of withoutVarsAndUrls.matchAll(CSS_NAMED_COLOR_RE)) {
+          findings.push({
+            file: rel,
+            line: declLine,
+            kind: 'css-own-color',
+            severity: tokenSeverity,
+            message: `own CSS color "${match[0]}" — prefer @agent-fabric/core tokens or add an exception in af-verify.json`,
+          });
+        }
+      }
+    }
+
     const lines = cleaned.split(/\r?\n/);
     lines.forEach((lineText, idx) => {
       const lineNo = idx + 1;
-      for (const match of lineText.matchAll(CSS_AF_VAR_OVERRIDE_RE)) {
-        findings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'css-global-override',
-          severity: tokenSeverity,
-          message: `override of core CSS variable "${match[0].replace(/:$/, '').trim()}" — prefer @agent-fabric/core/styles.css or add an exception in af-verify.json`,
-        });
-      }
-      for (const match of lineText.matchAll(CSS_HEX_COLOR_RE)) {
-        findings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'css-own-color',
-          severity: tokenSeverity,
-          message: `own CSS color "${match[0]}" — prefer @agent-fabric/core tokens or add an exception in af-verify.json`,
-        });
-      }
-      for (const match of lineText.matchAll(CSS_FUNC_COLOR_RE)) {
-        findings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'css-own-color',
-          severity: tokenSeverity,
-          message: `own CSS color "${match[0]}" — prefer @agent-fabric/core tokens or add an exception in af-verify.json`,
-        });
-      }
       for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
         findings.push({
           file: rel,

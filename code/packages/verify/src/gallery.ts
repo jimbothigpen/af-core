@@ -235,7 +235,10 @@ export async function captureSuiteGallery(
           try {
             await page.setViewportSize({ width: viewport, height });
             await page.emulateMedia({ colorScheme: theme });
-            await page.goto(targetUrl, { waitUntil });
+            const response = await page.goto(targetUrl, { waitUntil });
+            if (response && response.status() >= 400) {
+              throw new Error(`gallery: ${route} returned HTTP ${response.status()}`);
+            }
             await page.evaluate((nextTheme: GalleryTheme) => {
               const doc = (
                 globalThis as {
@@ -323,27 +326,42 @@ export async function runGalleryCommand(
         break;
       case '--routes': {
         const val = takeValue();
-        if (val) routes = val.split(',').map((s) => s.trim()).filter(Boolean);
+        const parsed = val ? val.split(',').map((s) => s.trim()).filter(Boolean) : [];
+        if (parsed.length === 0) {
+          process.stderr.write('gallery: --routes requires one or more route paths\n');
+          return 2;
+        }
+        routes = parsed;
         break;
       }
       case '--viewports': {
         const val = takeValue();
-        if (val) {
-          viewports = val
-            .split(',')
-            .map((s) => Number(s.trim()))
-            .filter((n) => Number.isFinite(n) && n > 0);
+        const parsed = val
+          ? val
+              .split(',')
+              .map((s) => Number(s.trim()))
+              .filter((n) => Number.isFinite(n) && n > 0)
+          : [];
+        if (parsed.length === 0) {
+          process.stderr.write('gallery: --viewports requires one or more positive widths\n');
+          return 2;
         }
+        viewports = parsed;
         break;
       }
       case '--themes': {
         const val = takeValue();
-        if (val) {
-          themes = val
-            .split(',')
-            .map((s) => s.trim())
-            .filter((t): t is GalleryTheme => t === 'light' || t === 'dark');
+        const parsed = val
+          ? val
+              .split(',')
+              .map((s) => s.trim())
+              .filter((t): t is GalleryTheme => t === 'light' || t === 'dark')
+          : [];
+        if (parsed.length === 0) {
+          process.stderr.write('gallery: --themes requires light and/or dark\n');
+          return 2;
         }
+        themes = parsed;
         break;
       }
       default:

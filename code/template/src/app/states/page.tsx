@@ -1,0 +1,30 @@
+import { notFound } from 'next/navigation';
+import { EmptyState, PageHeader, RequestState, Section } from '@agent-fabric/core/ui';
+
+export const dynamic = 'force-dynamic';
+
+export default function StatesReferencePage() {
+  const enabled =
+    process.env.AF_STATES_PAGE === 'true' || process.env.ENABLE_STATES_PAGE === 'true';
+  if (!enabled) {
+    notFound();
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="States"
+        description="Reference empty, loading, and error states."
+      />
+      <Section title="Empty">
+        <EmptyState title="No items yet" description="Create an item to get started." />
+      </Section>
+      <Section title="Request states">
+        <div className="space-y-3">
+          <RequestState status="loading" loadingMessage="Loading items..." />
+          <RequestState status="error" error="Unable to load items." />
+        </div>
+      </Section>
+    </div>
+  );
+}

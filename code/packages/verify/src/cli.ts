@@ -18,6 +18,7 @@ import { httpCheck } from './http.js';
 import { scrubCheck } from './scrub.js';
 import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
+import { runGalleryCommand } from './gallery.js';
 import { uiCheck } from './ui.js';
 
 interface NamedCheck {
@@ -131,6 +132,10 @@ function printResult(result: CheckResult, verbose: boolean): void {
 }
 
 export async function main(argv: readonly string[]): Promise<number> {
+  if (argv[0] === 'gallery') {
+    return runGalleryCommand(argv.slice(1));
+  }
+
   const { options, errors } = parseArgs(argv);
 
   if (options.help) {

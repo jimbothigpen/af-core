@@ -36,6 +36,11 @@ export interface ConfigStore {
   loadAll(): Promise<ConfigRow[]>;
   upsert(row: ConfigRow): Promise<void>;
   remove(key: string): Promise<void>;
+  /**
+   * Atomically writes `row` only if the current stored value equals
+   * `expectedStoredValue` (or if the row does not exist when `null`).
+   */
+  compareAndSet?(row: ConfigRow, expectedStoredValue: string | null): Promise<boolean>;
 }
 
 /** Pub/sub invalidation hook (e.g. from `createConfigInvalidation(redis, subscriber)`). */
@@ -205,7 +210,12 @@ function redactDocumentLeaves(
   return value;
 }
 
-function validateValueForSchemaType(key: string, value: string, type: string): void {
+function validateValueForSchemaType(
+  key: string,
+  value: string,
+  type: string,
+  options?: readonly string[],
+): void {
   const trimmed = value.trim();
   switch (type) {
     case 'string':
@@ -230,6 +240,11 @@ function validateValueForSchemaType(key: string, value: string, type: string): v
         JSON.parse(value);
       } catch {
         throw new Error(`Invalid value for setting "${key}" of type "json"`);
+      }
+      return;
+    case 'choice':
+      if (!options?.includes(value)) {
+        throw new Error(`Invalid value for setting "${key}" of type "choice"`);
       }
       return;
     default:
@@ -425,7 +440,7 @@ export class ConfigManager {
     // existing value instead of storing the redaction sentinel.
     const resolvedValue = value === REDACTED ? this.decryptRow(existing!) : value;
     if (fieldDef) {
-      validateValueForSchemaType(key, resolvedValue, fieldDef.type);
+      validateValueForSchemaType(key, resolvedValue, fieldDef.type, fieldDef.options);
     }
     const stored = isSecret && !isEncryptedSecret(resolvedValue)
       ? encryptSecret(resolvedValue, this.encryption)
@@ -442,8 +457,9 @@ export class ConfigManager {
   }
 
   /**
-   * Sets `key` only if its current authoritative value matches `expectedBefore`;
-   * otherwise throws {@link ConfigConflictError} (HTTP 409).
+   * Sets `key` atomically only if its current authoritative value (or non-secret
+   * `updatedAt` mark for secret rows) matches `expectedBefore`; otherwise throws
+   * {@link ConfigConflictError} (HTTP 409).
    */
   async setIfUnchanged(
     key: string,
@@ -453,14 +469,61 @@ export class ConfigManager {
   ): Promise<void> {
     this.assertUnlocked();
     this.assertKnownKey(key);
-    const existing = this.store
-      ? (await this.store.loadAll()).find((r) => r.key === key)
-      : this.cache.get(key);
-    const current = existing ? this.decryptRow(existing) : undefined;
-    if (current !== expectedBefore) {
+    if (!this.store?.compareAndSet) {
+      throw new Error('ConfigStore does not support atomic compareAndSet for setIfUnchanged');
+    }
+
+    const fieldDef = this.schema?.get(key);
+    if (fieldDef?.type === 'document') {
+      throw new Error(`Setting "${key}" is a document setting; use setDocument()`);
+    }
+
+    const existing = (await this.store.loadAll()).find((r) => r.key === key);
+    const schemaSecret = this.schema?.isSecret(key) === true;
+    const wasSecret = existing?.isSecret === true || schemaSecret;
+
+    if (wasSecret && options.secret === false && options.declassify !== true) {
+      throw new Error(`Cannot clear secret flag on "${key}" without { declassify: true }`);
+    }
+
+    if (wasSecret) {
+      const currentMark = existing
+        ? (existing.updatedAt ? new Date(existing.updatedAt).toISOString() : '')
+        : undefined;
+      if (currentMark !== expectedBefore) {
+        throw new ConfigConflictError(key);
+      }
+    } else {
+      const current = existing ? this.decryptRow(existing) : undefined;
+      if (current !== expectedBefore) {
+        throw new ConfigConflictError(key);
+      }
+    }
+
+    const isSecret = options.secret ?? wasSecret;
+    if (nextValue === REDACTED && (!existing || isSecret === (existing.isSecret === true))) {
+      return;
+    }
+
+    const resolvedValue = nextValue === REDACTED ? this.decryptRow(existing!) : nextValue;
+    if (fieldDef) {
+      validateValueForSchemaType(key, resolvedValue, fieldDef.type, fieldDef.options);
+    }
+    const stored =
+      isSecret && !isEncryptedSecret(resolvedValue)
+        ? encryptSecret(resolvedValue, this.encryption)
+        : resolvedValue;
+    const row: ConfigRow = { key, value: stored, isSecret, updatedAt: new Date() };
+
+    this.writeVersion += 1;
+    const applied = await this.store.compareAndSet(row, existing ? existing.value : null);
+    this.writeVersion += 1;
+    if (!applied) {
       throw new ConfigConflictError(key);
     }
-    await this.set(key, nextValue, options);
+    this.cache.set(key, row);
+    await this.publishInvalidation();
+    this.emit();
   }
 
   /**

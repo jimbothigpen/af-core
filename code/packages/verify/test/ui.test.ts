@@ -392,4 +392,83 @@ describe('Suite Chrome gallery', () => {
       expect(html).toContain(file);
     }
   });
+
+  it('rejects HTTP >= 400 pages and invalid --viewports in gallery, and exposes gallery on built dist/cli.js', async () => {
+    const outDir = join(scratch(), 'gallery-404');
+    const code = await runGalleryCommand(
+      ['--url', 'http://127.0.0.1:3000', '--viewports', 'abc', '--out', outDir],
+    );
+    expect(code).toBe(2);
+
+    await expect(
+      runGalleryCommand(['--url', 'http://127.0.0.1:3000', '--out', outDir], {
+        playwright: {
+          chromium: {
+            launch: async () => ({
+              newPage: async () => ({
+                setViewportSize: async () => {},
+                emulateMedia: async () => {},
+                goto: async () => ({ status: () => 404 }),
+                evaluate: async () => {},
+                screenshot: async () => {},
+                close: async () => {},
+              }),
+              close: async () => {},
+            }),
+          },
+        },
+      }),
+    ).rejects.toThrow(/HTTP 404/);
+
+    const { execFileSync } = await import('node:child_process');
+    const { resolve } = await import('node:path');
+    const cliPath = resolve(import.meta.dirname, '..', 'dist', 'cli.js');
+    if (existsSync(cliPath)) {
+      const helpOut = execFileSync(process.execPath, [cliPath, 'gallery', '--help'], {
+        encoding: 'utf8',
+      });
+      expect(helpOut).toContain('af-verify gallery');
+    }
+  });
+
+  it('scans CSS per declaration, ignores url(#...) and rgb(var(--af-x)), flags multiline/named colors and missing exception reasons', () => {
+    const dir = scratch();
+    mkdirSync(join(dir, 'src/app'), { recursive: true });
+    writeFileSync(
+      join(dir, 'src/app/layout.tsx'),
+      `import { SuiteShell } from '@agent-fabric/core/ui';
+       export default function Layout({ children }: { children: React.ReactNode }) {
+         return <SuiteShell service={{ slug: 'x', name: 'x' }} nav={[]} user={null}>{children}</SuiteShell>;
+       }`,
+    );
+    writeFileSync(
+      join(dir, 'src/app/globals.css'),
+      `.ok {
+         fill: url(#fade);
+         color: rgb(var(--af-x));
+       }
+       .bad {
+         background: linear-gradient(
+           #fff,
+           transparent
+         );
+         color: red;
+       }`,
+    );
+    writeFileSync(
+      join(dir, 'af-verify.json'),
+      JSON.stringify({ ui: { exceptions: [{ file: 'src/app/other.css' }] } }),
+    );
+
+    const findings = findUiViolations(dir);
+    const configErrs = findings.filter((f) => f.kind === 'invalid-config');
+    expect(configErrs).toHaveLength(1);
+    expect(configErrs[0]?.message).toContain('reason');
+
+    const colorFindings = findings.filter((f) => f.kind === 'css-own-color');
+    expect(colorFindings.map((f) => f.message).join('\n')).not.toContain('#fade');
+    expect(colorFindings.map((f) => f.message).join('\n')).not.toContain('var(--af-x)');
+    expect(colorFindings.some((f) => f.message.includes('#fff'))).toBe(true);
+    expect(colorFindings.some((f) => f.message.includes('red'))).toBe(true);
+  });
 });

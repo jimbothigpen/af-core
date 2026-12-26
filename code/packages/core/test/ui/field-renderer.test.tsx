@@ -17,9 +17,16 @@ function mount(node: ReactNode): HTMLDivElement {
   return container;
 }
 
-function setInputValue(input: HTMLInputElement | HTMLSelectElement, value: string): void {
+function setInputValue(
+  input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  value: string,
+): void {
   const proto =
-    input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    input instanceof HTMLSelectElement
+      ? HTMLSelectElement.prototype
+      : input instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
   const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
   descriptor?.set?.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -256,5 +263,115 @@ describe('FieldRenderer', () => {
   it('omits Test button when onTest is not provided', () => {
     const container = mount(<FieldRenderer schema={schema} fieldOptions={fieldOptions} />);
     expect(container.querySelector('button[data-action="test-settings"]')).toBeNull();
+  });
+
+  it('parses ConfigManager boolean strings ("false", "0", "no", "off") as unchecked', () => {
+    const boolSchema = defineSettings({
+      enabled: { type: 'boolean', default: true },
+    });
+    const cFalse = mount(<FieldRenderer schema={boolSchema} values={{ enabled: 'false' }} />);
+    const swFalse = cFalse.querySelector('button[role="switch"]')!;
+    expect(swFalse.getAttribute('aria-checked')).toBe('false');
+
+    const cYes = mount(<FieldRenderer schema={boolSchema} values={{ enabled: 'yes' }} />);
+    const swYes = cYes.querySelector('button[role="switch"]')!;
+    expect(swYes.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('does not reset draft when parent passes a new values object with same content on onChange', async () => {
+    const textSchema = defineSettings({
+      host: { type: 'string' },
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      let current: Record<string, unknown> = { host: '' };
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      const renderParent = () => {
+        act(() => {
+          root.render(
+            <FieldRenderer
+              schema={textSchema}
+              values={{ ...current }}
+              onChange={(next) => {
+                current = next;
+                renderParent();
+              }}
+            />,
+          );
+        });
+      };
+      renderParent();
+
+      const input = container.querySelector('input[name="host"]') as HTMLInputElement;
+      await act(async () => {
+        setInputValue(input, 'a');
+      });
+      await act(async () => {
+        setInputValue(input, 'ab');
+      });
+      await act(async () => {
+        setInputValue(input, 'abc');
+      });
+      expect(input.value).toBe('abc');
+      expect(
+        errorSpy.mock.calls.some((args) => String(args[0]).includes('Cannot update a component')),
+      ).toBe(false);
+
+      act(() => root.unmount());
+      container.remove();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('sends null for cleared number/json fields, displays save errors with role=alert, and clears secrets on save', async () => {
+    const s = defineSettings({
+      port: { type: 'int' },
+      meta: { type: 'json' },
+      token: { type: 'string', secret: true },
+      choiceField: { type: 'choice', options: ['a', 'b'] },
+    });
+    const onSave = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Save failed'))
+      .mockResolvedValueOnce(undefined);
+
+    const container = mount(
+      <FieldRenderer
+        schema={s}
+        values={{ port: 8080, meta: { x: 1 }, token: '********', choiceField: 'a' }}
+        onSave={onSave}
+      />,
+    );
+
+    const portInput = container.querySelector('input[name="port"]') as HTMLInputElement;
+    const metaArea = container.querySelector('textarea[name="meta"]') as HTMLTextAreaElement;
+    const secretInput = container.querySelector('input[name="token"]') as HTMLInputElement;
+
+    await act(async () => {
+      setInputValue(portInput, '');
+      setInputValue(metaArea, '');
+      setInputValue(secretInput, 'new-secret');
+    });
+
+    const form = container.querySelector('form')!;
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Save failed');
+    expect(secretInput.value).toBe('new-secret');
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ port: null, meta: null, token: 'new-secret' }),
+    );
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(secretInput.value).toBe('');
   });
 });

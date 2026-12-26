@@ -1,6 +1,6 @@
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 
-export type SettingType = 'string' | 'boolean' | 'number' | 'int' | 'json' | 'document';
+export type SettingType = 'string' | 'boolean' | 'number' | 'int' | 'json' | 'document' | 'choice';
 
 const VALID_SETTING_TYPES = new Set<SettingType>([
   'string',
@@ -9,6 +9,7 @@ const VALID_SETTING_TYPES = new Set<SettingType>([
   'int',
   'json',
   'document',
+  'choice',
 ]);
 
 export interface SettingFieldDefinition {
@@ -16,6 +17,8 @@ export interface SettingFieldDefinition {
   secret?: boolean;
   /** Dot-separated paths (or leaf keys) inside a `json`/`document` setting to encrypt individually. */
   secretPaths?: readonly string[];
+  /** Allowed option values when `type` is `'choice'`. */
+  options?: readonly string[];
   default?: unknown;
   env?: string;
   description?: string;
@@ -46,6 +49,7 @@ export interface SettingsSchema<T extends SettingsDefinition = SettingsDefinitio
   getSecretPaths(key: string): readonly string[];
   getDefault(key: string): unknown;
   getEnvName(key: string): string | undefined;
+  getOptions(key: string): readonly string[] | undefined;
 }
 
 /**
@@ -77,10 +81,20 @@ export function defineSettings<T extends SettingsDefinition>(definition: T): Set
     ) {
       throw new Error(`Invalid secretPaths for setting "${key}"`);
     }
+    if (field.type === 'choice') {
+      if (
+        !Array.isArray(field.options) ||
+        field.options.length === 0 ||
+        field.options.some((o) => typeof o !== 'string' || o.length === 0)
+      ) {
+        throw new Error(`Setting "${key}" of type "choice" requires a non-empty options array`);
+      }
+    }
 
     const cloned: SettingFieldDefinition = {
       ...field,
       ...(field.secretPaths ? { secretPaths: Object.freeze([...field.secretPaths]) } : {}),
+      ...(field.options ? { options: Object.freeze([...field.options]) } : {}),
     };
     frozenEntries[key] = Object.freeze(cloned);
     keys.push(key);
@@ -115,6 +129,9 @@ export function defineSettings<T extends SettingsDefinition>(definition: T): Set
     },
     getEnvName(key: string): string | undefined {
       return keySet.has(key) ? frozenDefinition[key]?.env : undefined;
+    },
+    getOptions(key: string): readonly string[] | undefined {
+      return keySet.has(key) ? frozenDefinition[key]?.options : undefined;
     },
   };
 }

@@ -31,6 +31,17 @@ function memoryStore(initial: ConfigRow[] = []): ConfigStore & { rows: Map<strin
     async remove(key) {
       rows.delete(key);
     },
+    async compareAndSet(row, expectedStoredValue) {
+      const current = rows.get(row.key);
+      if (expectedStoredValue === null) {
+        if (current !== undefined) return false;
+        rows.set(row.key, row);
+        return true;
+      }
+      if (!current || current.value !== expectedStoredValue) return false;
+      rows.set(row.key, row);
+      return true;
+    },
   };
 }
 
@@ -799,5 +810,46 @@ describe('ConfigManager read during reload, getFresh, and custom invalidationCha
     await expect(manager.setIfUnchanged('new.key', undefined, 'overwrite')).rejects.toBeInstanceOf(
       ConfigConflictError,
     );
+  });
+
+  it('refuses setIfUnchanged when store lacks compareAndSet and allows only one concurrent writer', async () => {
+    const basicStore: ConfigStore = {
+      async loadAll() {
+        return [{ key: 'k', value: '1' }];
+      },
+      async upsert() {},
+      async remove() {},
+    };
+    const basicMgr = new ConfigManager({ store: basicStore, env });
+    await basicMgr.load();
+    await expect(basicMgr.setIfUnchanged('k', '1', '2')).rejects.toThrow(/compareAndSet/);
+
+    const store = memoryStore([{ key: 'k', value: '1' }]);
+    const m1 = new ConfigManager({ store, env });
+    const m2 = new ConfigManager({ store, env });
+    await Promise.all([m1.load(), m2.load()]);
+    const [r1, r2] = await Promise.allSettled([
+      m1.setIfUnchanged('k', '1', '2'),
+      m2.setIfUnchanged('k', '1', '3'),
+    ]);
+    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConfigConflictError);
+  });
+
+  it('validates choice settings in defineSettings and ConfigManager.set()', async () => {
+    const schema = defineSettings({
+      mode: { type: 'choice', options: ['fast', 'accurate'], default: 'fast' },
+    });
+    expect(() =>
+      defineSettings({ bad: { type: 'choice', options: [] } }),
+    ).toThrow(/options/);
+
+    const mgr = new ConfigManager({ store: memoryStore(), env, schema });
+    await mgr.set('mode', 'accurate');
+    expect(mgr.get('mode')).toBe('accurate');
+    await expect(mgr.set('mode', 'invalid')).rejects.toThrow(/choice/);
   });
 });

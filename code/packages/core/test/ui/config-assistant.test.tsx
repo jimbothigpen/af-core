@@ -462,4 +462,57 @@ describe('ConfigAssistantPanel safety and validation (core-507)', () => {
     });
     expect(onEscalate).toHaveBeenCalledTimes(1);
   });
+
+  it('uses snapshot entries for before (and updatedAt for secrets), validates choice, and keeps unapplied diffs on mid-apply conflict', async () => {
+    const choiceSchema: ConfigAssistantSchemaEntry[] = [
+      { key: 'mode', type: 'choice', options: ['fast', 'accurate'] },
+      { key: 'apiKey', type: 'secret', secret: true },
+    ];
+    const setIfUnchanged = vi.fn(async (key: string) => {
+      if (key === 'apiKey') {
+        throw new ConfigConflictError('apiKey');
+      }
+    });
+    let currentEntries = [
+      { key: 'mode', value: 'fast', isSecret: false, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { key: 'apiKey', value: '********', isSecret: true, updatedAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    const config: ConfigAssistantConfig = {
+      toPublicEntries: () => currentEntries,
+      setIfUnchanged,
+    };
+    const { runner } = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't-choice',
+        name: CONFIG_DIFF_TOOL,
+        arguments: {
+          diffs: [
+            { key: 'mode', before: 'wrong-model-before', after: 'accurate' },
+            { key: 'apiKey', before: '********', after: 'sk-new' },
+          ],
+        },
+      },
+    ]);
+
+    const container = mountPanel({ config, runner, schema: choiceSchema });
+    await submitPrompt(container, 'Switch to accurate and update key');
+
+    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Apply')!;
+    await act(async () => {
+      applyBtn.click();
+    });
+
+    expect(setIfUnchanged).toHaveBeenNthCalledWith(1, 'mode', 'fast', 'accurate', { secret: false });
+    expect(setIfUnchanged).toHaveBeenNthCalledWith(
+      2,
+      'apiKey',
+      '2026-01-01T00:00:00.000Z',
+      'sk-new',
+      { secret: true },
+    );
+    expect(container.textContent).toContain('Applied mode');
+    expect(container.textContent).not.toContain('fast → accurate');
+    expect(container.textContent).toContain('apiKey');
+  });
 });

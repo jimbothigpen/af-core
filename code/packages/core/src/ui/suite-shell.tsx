@@ -185,10 +185,9 @@ function resolveActiveNavId(
   currentPath: string | undefined,
 ): string | undefined {
   if (activeId !== undefined) return activeId;
-  const rawPath = currentPath ?? (typeof window !== 'undefined' ? window.location.pathname : undefined);
-  if (!rawPath) return undefined;
+  if (!currentPath) return undefined;
 
-  const target = normalizePath(rawPath);
+  const target = normalizePath(currentPath);
   let bestId: string | undefined;
   let bestLength = -1;
 
@@ -197,7 +196,7 @@ function resolveActiveNavId(
     const candidate = normalizePath(item.href);
     const matches =
       candidate === '/'
-        ? target.startsWith('/')
+        ? target === '/'
         : target === candidate || target.startsWith(`${candidate}/`);
     if (matches && candidate.length > bestLength) {
       bestLength = candidate.length;
@@ -297,12 +296,14 @@ function SettingsControl({
   onOpenSettings,
   settingsHref,
   collapsed,
+  active,
   className,
   onNavigate,
 }: {
   onOpenSettings?(): void;
   settingsHref: string | null;
   collapsed: boolean;
+  active?: boolean;
   className: string;
   onNavigate?(): void;
 }): ReactNode {
@@ -331,6 +332,7 @@ function SettingsControl({
         href={settingsHref}
         onClick={onNavigate}
         aria-label="Settings"
+        aria-current={active ? 'page' : undefined}
         title={collapsed ? 'Settings' : undefined}
         className={className}
       >
@@ -371,11 +373,28 @@ export function SuiteShell({
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [fetchedHealth, setFetchedHealth] = useState<SuiteHealthData | null>(null);
+  const [clientPath, setClientPath] = useState<string | undefined>(undefined);
 
+  useEffect(() => {
+    if (currentPath !== undefined || activeId !== undefined || typeof window === 'undefined') {
+      return;
+    }
+    setClientPath(window.location.pathname);
+  }, [currentPath, activeId]);
+
+  const effectivePath = currentPath ?? clientPath;
   const isCollapsed = collapsed ?? internalCollapsed;
   const resolvedSettingsHref = settingsHref ?? null;
   const filteredNav = nav.filter((item) => !isSettingsNavItem(item, resolvedSettingsHref));
-  const resolvedActiveId = resolveActiveNavId(filteredNav, activeId, currentPath);
+  const resolvedActiveId = resolveActiveNavId(filteredNav, activeId, effectivePath);
+  const normalizedEffectivePath = effectivePath ? normalizePath(effectivePath) : undefined;
+  const normalizedSettingsHref = resolvedSettingsHref ? normalizePath(resolvedSettingsHref) : undefined;
+  const isSettingsActive =
+    activeId === 'settings' ||
+    (normalizedEffectivePath !== undefined &&
+      normalizedSettingsHref !== undefined &&
+      (normalizedEffectivePath === normalizedSettingsHref ||
+        normalizedEffectivePath.startsWith(`${normalizedSettingsHref}/`)));
   const effectiveHealth = health !== undefined ? health : fetchedHealth;
 
   useEffect(() => {
@@ -531,6 +550,7 @@ export function SuiteShell({
             onOpenSettings={onOpenSettings}
             settingsHref={resolvedSettingsHref}
             collapsed={isCollapsed}
+            active={isSettingsActive}
             className={footerControlClass}
           />
 
@@ -584,6 +604,7 @@ export function SuiteShell({
               onOpenSettings={onOpenSettings}
               settingsHref={resolvedSettingsHref}
               collapsed={false}
+              active={isSettingsActive}
               className={mobileControlClass}
               onNavigate={() => setMobileMenuOpen(false)}
             />

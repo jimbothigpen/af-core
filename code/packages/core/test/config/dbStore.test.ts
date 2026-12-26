@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ConfigManager, REDACTED, createDbConfigStore } from '../../src/config/index.js';
+import { ConfigConflictError, ConfigManager, REDACTED, createDbConfigStore } from '../../src/config/index.js';
 import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
@@ -99,6 +99,31 @@ if (backend === 'postgres') {
     } finally {
       await pgClient.pool.query(`REVOKE ALL ON app_config FROM "${roleName}"`).catch(() => {});
       await pgClient.pool.query(`DROP ROLE IF EXISTS "${roleName}"`);
+    }
+  });
+
+  it('allows only one of two PostgreSQL connections calling setIfUnchanged concurrently', async () => {
+    await runAdvisoryMigrations(client);
+    const client2 = await schema!.createClient({ env: {} });
+    try {
+      const store1 = createDbConfigStore(client, { tenantId: 't1' });
+      const store2 = createDbConfigStore(client2, { tenantId: 't1' });
+      const m1 = new ConfigManager({ store: store1 });
+      const m2 = new ConfigManager({ store: store2 });
+      await m1.set('k', '1');
+      await Promise.all([m1.load(), m2.load()]);
+
+      const [r1, r2] = await Promise.allSettled([
+        m1.setIfUnchanged('k', '1', '2'),
+        m2.setIfUnchanged('k', '1', '3'),
+      ]);
+      const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+      const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConfigConflictError);
+    } finally {
+      await client2.close();
     }
   });
 }
