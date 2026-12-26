@@ -470,7 +470,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const envPartsClient = await createPgClientMod({
       env: {
-        DB_HOST: 'pg.internal',
+        DB_HOST: 'pg.example.test',
         DB_PORT: '5433',
         DB_NAME: 'appdb',
         DB_USER: 'appuser',
@@ -478,7 +478,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
       },
     });
     expect(poolConfigs[0]).toMatchObject({
-      host: 'pg.internal',
+      host: 'pg.example.test',
       port: 5433,
       database: 'appdb',
       user: 'appuser',
@@ -488,15 +488,15 @@ describe('createDbClient (postgres pool options & errors)', () => {
     if (envPartsClient.backend === 'postgres') await envPartsClient.close();
 
     const optsPartsClient = await createPgClientMod({
-      env: { DB_HOST: 'ignored.internal' },
-      host: 'opt.internal',
+      env: { DB_HOST: 'ignored.example.test' },
+      host: 'opt.example.test',
       port: 5434,
       database: 'optdb',
       user: 'optuser',
       password: 'optpassword',
     } as never);
     expect(poolConfigs[1]).toMatchObject({
-      host: 'opt.internal',
+      host: 'opt.example.test',
       port: 5434,
       database: 'optdb',
       user: 'optuser',
@@ -508,7 +508,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
       createPgClientMod({
         env: {
           DATABASE_URL: 'postgres://u:p@localhost:5432/app',
-          DB_HOST: 'pg.internal',
+          DB_HOST: 'pg.example.test',
         },
       }),
     ).rejects.toThrow(/DATABASE_URL|address|parts/i);
@@ -516,7 +516,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
     await expect(
       createPgClientMod({
         databaseUrl: 'postgres://u:p@localhost:5432/app',
-        host: 'pg.internal',
+        host: 'pg.example.test',
       } as never),
     ).rejects.toThrow(/DATABASE_URL|address|parts/i);
   });
