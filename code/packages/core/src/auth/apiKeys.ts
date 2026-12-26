@@ -1131,7 +1131,12 @@ async function checkApiKeyLimit(
   try {
     return limiter instanceof RateLimiter
       ? limiter.check(key, rpm, options.now?.() ?? Date.now())
-      : await limiter.check(key, { limit: rpm, windowMs: options.rateLimitWindowMs ?? 60_000, now: options.now?.() });
+      : await limiter.check(key, {
+        limit: rpm,
+        windowMs: options.rateLimitWindowMs ?? 60_000,
+        now: options.now?.(),
+        onStoreError: options.onStoreError ?? 'open',
+      });
   } catch {
     return { allowed: options.onStoreError !== 'closed' };
   }
