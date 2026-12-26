@@ -30,7 +30,7 @@ describe('template MCP tool names', () => {
 
   it('lists only prefixed tools, matching the advertised capabilities', async () => {
     const names = (await rpc('tools/list')).result.tools!.map((tool) => tool.name);
-    expect(names).toEqual(['template_echo']);
+    expect(names).toEqual(['template_echo', 'template_example_create']);
     expect(TEMPLATE_MCP_TOOLS.map((tool) => tool.name)).toEqual(names);
   });
 
