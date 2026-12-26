@@ -700,4 +700,66 @@ describe('localUsersRoutes', () => {
     returnedActor = { subject: 'oidc-admin', tenantId: 'default', authMethod: 'oidc', roles: ['admin'] };
     expect((await handleListLocalUsers(reqFor('GET'), opts)).status).toBe(200);
   });
+
+  it('core-123: returns 501 {error:"unsupported"} and changes nothing when store lacks updateUser and patch holds more than isActive', async () => {
+    const { store, dbStore, auditStore } = await setupRouter();
+    const admin = await dbStore.createUser({
+      username: 'admin-1',
+      passwordHash: await hashPassword('admin-password-1', FAST),
+      role: 'admin',
+    });
+    const alice = await dbStore.createUser({
+      username: 'alice',
+      passwordHash: await hashPassword('alice-password-1', FAST),
+      role: 'user',
+      isActive: true,
+    });
+
+    const reducedStore: LocalUserStore = {
+      findByUsername: store.findByUsername.bind(store),
+      findById: store.findById!.bind(store),
+      listUsers: store.listUsers!.bind(store),
+      createUser: store.createUser.bind(store),
+      setActive: store.setActive!.bind(store),
+      setPassword: store.setPassword!.bind(store),
+    };
+    const setActiveSpy = vi.spyOn(reducedStore, 'setActive');
+
+    const router = createLocalUsersRouter({
+      store: reducedStore,
+      authenticate: () => ({
+        ...createActor({ subject: admin.id, roles: ['admin'], authMethod: 'local' }),
+        issuedAtMs: Date.now(),
+      }),
+      auditStore,
+      scryptParams: FAST,
+    });
+
+    const res = await router(
+      jsonReq(`/api/auth/local-users/${alice.id}`, 'PATCH', {
+        role: 'admin',
+        isActive: false,
+      }),
+    );
+    expect(res.status).toBe(501);
+    expect(await res.json()).toEqual({ error: 'unsupported' });
+    expect(setActiveSpy).not.toHaveBeenCalled();
+
+    const unchanged = await dbStore.findById?.(alice.id);
+    expect(unchanged?.role).toBe('user');
+    expect(unchanged?.isActive).toBe(true);
+    expect(auditStore.rows).toHaveLength(0);
+
+    // isActive-only patch still uses setActive on the reduced store.
+    const activeOnlyRes = await router(
+      jsonReq(`/api/auth/local-users/${alice.id}`, 'PATCH', {
+        isActive: false,
+      }),
+    );
+    expect(activeOnlyRes.status).toBe(200);
+    expect(setActiveSpy).toHaveBeenCalledTimes(1);
+    const deactivated = await dbStore.findById?.(alice.id);
+    expect(deactivated?.isActive).toBe(false);
+    expect(deactivated?.role).toBe('user');
+  });
 });

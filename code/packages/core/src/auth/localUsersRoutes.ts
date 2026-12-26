@@ -554,9 +554,14 @@ export async function handleUpdateLocalUser(
       }
     }
 
+    const hasNonActiveFields =
+      patch.role !== undefined || patch.email !== undefined || patch.displayName !== undefined;
+
     let updated: LocalUserRecord | null = null;
     if (options.store.updateUser) {
       updated = await options.store.updateUser(existing.id, patch, guard.tenantId);
+    } else if (hasNonActiveFields) {
+      return jsonResponse({ error: 'unsupported' }, 501);
     } else if (patch.isActive !== undefined && options.store.setActive) {
       await options.store.setActive(existing.id, patch.isActive, guard.tenantId);
       updated = (await options.store.findById?.(existing.id, guard.tenantId)) ?? null;
