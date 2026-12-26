@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   CONFIG_INVALIDATE_CHANNEL,
+  ConfigConflictError,
   ConfigLockedError,
   ConfigManager,
   REDACTED,
@@ -535,5 +536,40 @@ describe('ConfigManager read during reload, getFresh, and custom invalidationCha
 
     expect(store.rows.size).toBe(1);
     expect(manager.get('existing')).toBe('keep');
+  });
+
+  it('setIfUnchanged updates when expectedBefore matches and throws 409 ConfigConflictError on conflict', async () => {
+    const store = memoryStore([{ key: 'search.limit', value: '10' }]);
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.load();
+
+    await manager.setIfUnchanged('search.limit', '10', '25');
+    expect(manager.get('search.limit')).toBe('25');
+
+    // Simulate a concurrent write from another replica directly in the store
+    store.rows.set('search.limit', { key: 'search.limit', value: '50' });
+
+    await expect(manager.setIfUnchanged('search.limit', '25', '30')).rejects.toMatchObject({
+      status: 409,
+      code: 'config_conflict',
+      key: 'search.limit',
+    });
+    await expect(manager.setIfUnchanged('search.limit', '25', '30')).rejects.toBeInstanceOf(
+      ConfigConflictError,
+    );
+    expect(store.rows.get('search.limit')?.value).toBe('50');
+  });
+
+  it('setIfUnchanged allows creating an unset key when expectedBefore is undefined', async () => {
+    const store = memoryStore([]);
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.load();
+
+    await manager.setIfUnchanged('new.key', undefined, 'hello');
+    expect(manager.get('new.key')).toBe('hello');
+
+    await expect(manager.setIfUnchanged('new.key', undefined, 'overwrite')).rejects.toBeInstanceOf(
+      ConfigConflictError,
+    );
   });
 });
