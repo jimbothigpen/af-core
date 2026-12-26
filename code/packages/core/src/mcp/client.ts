@@ -5,6 +5,17 @@
  * and request timeouts, and satisfies `McpToolClient` for `loadMcpTools`.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  Client,
+  StreamableHTTPClientTransport,
+  SdkError,
+  SdkErrorCode,
+  UnsupportedProtocolVersionError,
+  isJSONRPCRequest,
+  isJSONRPCResponse,
+  parseJSONRPCMessage,
+} from '@modelcontextprotocol/client';
 import { SafeFetchError, safeFetch, type SafeFetchOptions } from '../net/safeFetch.js';
 
 export const DEFAULT_MCP_CLIENT_TIMEOUT_MS = 30_000;
@@ -110,13 +121,6 @@ class HttpStatusError extends Error {
   }
 }
 
-interface JsonRpcResponse<T> {
-  jsonrpc?: string;
-  id?: string | number | null;
-  result?: T;
-  error?: { code?: number; message?: string; data?: unknown };
-}
-
 function resolveAllowedPorts(rawUrl: string, explicit?: Iterable<number | string>): Iterable<number | string> {
   if (explicit !== undefined) return explicit;
   const ports = new Set<number | string>([80, 443]);
@@ -173,49 +177,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function parseJson(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new McpProtocolError('MCP server returned invalid JSON');
-  }
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function validateResponse<T>(value: unknown, requestId: number): JsonRpcResponse<T> {
-  if (!isRecord(value)) throw new McpProtocolError('MCP response must be an object');
-  if (value.id !== requestId) throw new McpProtocolError('MCP response id does not match request id');
-  if (value.jsonrpc !== '2.0') throw new McpProtocolError('MCP response has invalid JSON-RPC version');
-  if (value.error !== undefined) {
-    if (!isRecord(value.error) || typeof value.error.code !== 'number' || typeof value.error.message !== 'string'
-      || value.result !== undefined) throw new McpProtocolError('MCP response has invalid error');
-  } else if (!isRecord(value.result)) {
-    throw new McpProtocolError('MCP response result must be an object');
-  }
-  return value as JsonRpcResponse<T>;
-}
-
-function createSseParser<T>(requestId: number) {
-  const decoder = new TextDecoder();
-  let pending = '';
-  return (chunk: Uint8Array): JsonRpcResponse<T> | undefined => {
-    pending += decoder.decode(chunk, { stream: true });
-    for (;;) {
-      const boundary = /\r?\n\r?\n/.exec(pending);
-      if (!boundary) return undefined;
-      const block = pending.slice(0, boundary.index);
-      pending = pending.slice(boundary.index + boundary[0].length);
-      const raw = block.split(/\r?\n/).filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trimStart()).join('\n').trim();
-      if (!raw || raw === '[DONE]') continue;
-      const value = parseJson(raw);
-      if (isRecord(value) && value.method !== undefined) continue;
-      return validateResponse<T>(value, requestId);
-    }
-  };
 }
 
 function extractToolErrorMessage(toolName: string, result: McpCallToolResult): string {
@@ -232,7 +195,7 @@ function extractToolErrorMessage(toolName: string, result: McpCallToolResult): s
 }
 
 /**
- * Creates a stateless Streamable HTTP MCP client backed by `safeFetch`.
+ * Creates a Streamable HTTP MCP client backed by `safeFetch`.
  */
 export function createMcpClient(options: McpClientOptions): McpClient {
   const timeoutMs = options.timeoutMs ?? DEFAULT_MCP_CLIENT_TIMEOUT_MS;
@@ -245,7 +208,17 @@ export function createMcpClient(options: McpClientOptions): McpClient {
   }
   const allowedPorts = resolveAllowedPorts(options.url, options.allowedPorts);
 
-  let nextId = 1;
+  const exhaustedFetchErrors = new WeakSet<object>();
+  interface RequestContext {
+    signal?: AbortSignal;
+    fail(error: unknown): void;
+    id?: string | number;
+    done?: boolean;
+    stops: Set<() => void>;
+  }
+  const callSignals = new AsyncLocalStorage<RequestContext>();
+  const sdkTimeout = Math.min(2 ** 31 - 1, (retries + 2) * timeoutMs + retries * 10_000);
+  let connection: Promise<{ client: Client; transport: StreamableHTTPClientTransport }> | undefined;
 
   const baseHeaders: Record<string, string> = {
     ...options.headers,
@@ -256,78 +229,277 @@ export function createMcpClient(options: McpClientOptions): McpClient {
     baseHeaders.authorization = `Bearer ${options.token}`;
   }
 
+  function normalizeProtocolError(error: unknown): unknown {
+    if (error instanceof SdkError) {
+      if (error.code === SdkErrorCode.UnsupportedResultType && isRecord(error.data) && error.data.resultType === 'input_required') {
+        return new McpProtocolError('MCP input_required cannot be fulfilled: this client cannot ask for interactive input');
+      }
+      if (error.code === SdkErrorCode.InvalidResult || error.code === SdkErrorCode.ClientHttpUnexpectedContent) {
+        return new McpProtocolError('MCP server returned an invalid protocol response');
+      }
+      if (error.cause !== undefined) return normalizeProtocolError(error.cause);
+    }
+    if (error instanceof SyntaxError || (error instanceof Error && error.name === 'ZodError')) {
+      return new McpProtocolError('MCP server returned an invalid protocol response');
+    }
+    return error;
+  }
+
+  async function policyFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    const message = typeof init?.body === 'string' ? parseJSONRPCMessage(JSON.parse(init.body)) : undefined;
+    const method = message && 'method' in message ? message.method : '';
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await policyFetchOnce(input, init);
+      } catch (error) {
+        const signal = callSignals.getStore()?.signal;
+        if (attempt >= retries || !isRetryableError(error, method, signal)) {
+          if (error instanceof Error) exhaustedFetchErrors.add(error);
+          throw error;
+        }
+        await sleep(error instanceof HttpStatusError && error.retryAfterMs !== undefined
+          ? error.retryAfterMs : Math.min(100 * 2 ** attempt, 2000), signal);
+      }
+    }
+  }
+
+  async function policyFetchOnce(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    if (init?.method === 'GET') return new Response(null, { status: 405 });
+    const context = callSignals.getStore();
+    const headers = new Headers(baseHeaders);
+    new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+    const controller = new AbortController();
+    const signals = [controller.signal, init?.signal, context?.signal].filter((value): value is AbortSignal => !!value);
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let streaming = false;
+    let stopped = false;
+    let resolveResponse!: (response: Response) => void;
+    let rejectResponse!: (error: unknown) => void;
+    const responsePromise = new Promise<Response>((resolve, reject) => {
+      resolveResponse = resolve;
+      rejectResponse = reject;
+    });
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      streamController?.close();
+      controller.abort();
+      context?.stops.delete(stop);
+      rejectResponse(new SafeFetchError('aborted', 'Request was aborted'));
+    };
+    context?.stops.add(stop);
+    void safeFetch(input instanceof Request ? input.url : String(input), {
+      method: init?.method,
+      headers: Object.fromEntries(headers),
+      body: typeof init?.body === 'string' ? init.body : undefined,
+      timeoutMs,
+      maxBytes: maxResultBytes,
+      egress: options.egress,
+      allowedPorts,
+      allowedHosts: options.allowedHosts,
+      signal: AbortSignal.any(signals),
+      onResponseChunk(chunk, responseHeaders, status) {
+        if (status < 200 || status >= 300 || !responseHeaders.get('content-type')?.toLowerCase().includes('text/event-stream')) return false;
+        if (!streaming) {
+          streaming = true;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) { streamController = controller; },
+            cancel() { controller.abort(); },
+          });
+          resolveResponse(new Response(stream, { status, headers: responseHeaders }));
+        }
+        if (!stopped) streamController!.enqueue(new Uint8Array(chunk));
+        return false;
+      },
+    }).then(async (response) => {
+      if (streaming) {
+        if (!stopped) { stopped = true; streamController!.close(); }
+        return;
+      }
+      if (!response.ok) {
+        if (response.status === 400) {
+          try {
+            const message = parseJSONRPCMessage(await response.clone().json());
+            if (isJSONRPCResponse(message) && 'error' in message && message.error.code === -32022) {
+              resolveResponse(new Response(await response.text(), { status: 200, headers: response.headers }));
+              return;
+            }
+          } catch {}
+          resolveResponse(new Response(null, { status: 400 }));
+          return;
+        }
+        throw new HttpStatusError(response.status, `MCP server responded with HTTP ${response.status}`,
+          parseRetryAfterMs(response.headers.get('retry-after')));
+      }
+      if (response.headers.get('content-type')?.toLowerCase().includes('application/json') && response.status !== 202) {
+        parseJSONRPCMessage(await response.clone().json());
+      }
+      resolveResponse(response);
+    }).catch((error: unknown) => {
+      if (stopped) return;
+      if (streaming) {
+        stopped = true;
+        streamController!.error(error);
+      }
+      if (streaming) context?.fail(error);
+      rejectResponse(error);
+    });
+    return responsePromise;
+  }
+
+  async function getConnection(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
+    if (!connection) {
+      connection = callSignals.run({ fail() {}, stops: new Set() }, async () => {
+        const client = new Client({ name: '@agent-fabric/core', version: '0.0.0' }, {
+          versionNegotiation: { mode: 'auto' },
+          inputRequired: { autoFulfill: false },
+        });
+        const transport = new StreamableHTTPClientTransport(new URL(options.url), {
+          fetch: policyFetch,
+          reconnectionOptions: {
+            maxRetries: 0, maxReconnectionDelay: 1000, initialReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1,
+          },
+        });
+        const send = transport.send.bind(transport);
+        const wrappedMessages = new WeakSet<NonNullable<typeof transport.onmessage>>();
+        let receive: typeof transport.onmessage;
+        Object.defineProperty(transport, 'onmessage', {
+          configurable: true,
+          get: () => receive,
+          set: (handler: typeof transport.onmessage) => {
+            if (handler && wrappedMessages.has(handler)) { receive = handler; return; }
+            receive = handler === undefined ? undefined : (message) => {
+              if (isJSONRPCResponse(message)) {
+                const context = callSignals.getStore();
+                if (context?.done) return;
+                if (context?.id !== undefined && message.id !== context.id) {
+                  context.fail(new McpProtocolError('MCP response id does not match request id'));
+                  for (const stop of context.stops) stop();
+                  return;
+                }
+                handler(message);
+                if (context) for (const stop of context.stops) stop();
+              } else handler(message);
+            };
+            if (receive) wrappedMessages.add(receive);
+          },
+        });
+        transport.send = async (message, sendOptions) => {
+          const parent = callSignals.getStore();
+          if (isJSONRPCRequest(message)) {
+            const context: RequestContext = { signal: parent?.signal, fail: parent?.fail ?? (() => {}), id: message.id, stops: new Set() };
+            const stop = () => {
+              context.done = true;
+              for (const close of context.stops) close();
+            };
+            parent?.stops.add(stop);
+            try {
+              await callSignals.run(context, () => send(message, sendOptions));
+            } catch (error) {
+              stop();
+              throw error;
+            }
+          } else {
+            await callSignals.run({ signal: parent?.signal, fail() {}, stops: new Set() }, () => send(message, sendOptions));
+          }
+        };
+        let receiveError: typeof transport.onerror;
+        Object.defineProperty(transport, 'onerror', {
+          configurable: true,
+          get: () => receiveError,
+          set: (handler: typeof transport.onerror) => {
+            receiveError = handler === undefined ? undefined : (error) => {
+              if (!(isRecord(error) && typeof error.status === 'number')) {
+                const context = callSignals.getStore();
+                if (context && !context.done) {
+                  context.fail(error);
+                  for (const stop of context.stops) stop();
+                }
+              }
+              handler(error);
+            };
+          },
+        });
+        try {
+          await client.connect(transport, { timeout: sdkTimeout });
+          return { client, transport };
+        } catch (error) {
+          await client.close().catch(() => {});
+          throw error;
+        }
+      });
+      const current = connection;
+      void current.catch(() => { if (connection === current) connection = undefined; });
+    }
+    return connection;
+  }
+
   async function rpc<T>(
     method: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<T> {
-    const requestId = nextId++;
-    const body = JSON.stringify({
-      jsonrpc: '2.0',
-      id: requestId,
-      method,
-      params,
-    });
-
     let lastError: unknown;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       try {
-        let sseResponse: JsonRpcResponse<T> | undefined;
-        const parseSse = createSseParser<T>(requestId);
-        const response = await safeFetch(options.url, {
-          method: 'POST',
-          headers: baseHeaders,
-          body,
-          timeoutMs,
-          maxBytes: maxResultBytes,
-          egress: options.egress,
-          allowedPorts,
-          allowedHosts: options.allowedHosts,
-          signal,
-          onResponseChunk: (chunk, headers, status) => {
-            if (status < 200 || status >= 300 || !headers.get('content-type')?.toLowerCase().includes('text/event-stream')) return false;
-            sseResponse = parseSse(chunk);
-            return sseResponse !== undefined;
-          },
-        });
-
-        if (!response.ok) {
-          const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
-          throw new HttpStatusError(
-            response.status,
-            `MCP server responded with HTTP ${response.status}`,
-            retryAfterMs,
-          );
+        const invoke = async (): Promise<T> => {
+          let fail!: (error: unknown) => void;
+          const failure = new Promise<never>((_, reject) => { fail = reject; });
+          signal?.throwIfAborted();
+          const context: RequestContext = { signal, fail, stops: new Set() };
+          const onAbort = () => {
+            fail(signal?.reason);
+            for (const stop of context.stops) stop();
+          };
+          signal?.addEventListener('abort', onAbort, { once: true });
+          try {
+            return await callSignals.run(context, () => Promise.race([
+              (async () => {
+                signal?.throwIfAborted();
+                const { client } = await getConnection();
+                signal?.throwIfAborted();
+                return await client.request({ method: method as 'tools/list' | 'tools/call', params }, {
+                  signal, timeout: sdkTimeout,
+                }) as T;
+              })(),
+              failure,
+            ]));
+          } finally {
+            signal?.removeEventListener('abort', onAbort);
+            context.done = true;
+            for (const stop of context.stops) stop();
+          }
+        };
+        let result: T;
+        try {
+          result = await invoke();
+        } catch (error) {
+          if (!(error instanceof UnsupportedProtocolVersionError)
+            && !(isRecord(error) && error.code === -32022)) throw error;
+          const previous = connection;
+          connection = undefined;
+          await previous?.then(({ client }) => client.close()).catch(() => {});
+          result = await invoke();
         }
-
-        const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-        const parsed = contentType.includes('text/event-stream')
-          ? sseResponse
-          : validateResponse<T>(parseJson(await response.text()), requestId);
-        if (!parsed) throw new McpProtocolError('MCP server returned an empty or invalid SSE response');
-
-        if (parsed.error) {
-          const err = new Error(parsed.error.message ?? `MCP JSON-RPC error ${parsed.error.code ?? 'unknown'}`);
-          (err as { code?: number }).code = parsed.error.code;
-          throw err;
+        if (isRecord(result) && result.resultType === 'input_required') {
+          throw new McpProtocolError(`MCP ${method} requires input_required; interactive input cannot be requested by this client`);
         }
-        if (parsed.result === undefined) {
-          throw new Error(`MCP response for ${method} is missing result`);
-        }
-        return parsed.result;
+        return result;
       } catch (error) {
+        if (signal?.aborted) throw signal.reason;
         lastError = error;
-        if (attempt < retries && isRetryableError(error, method, signal)) {
+        if (attempt < retries && !(error instanceof Error && exhaustedFetchErrors.has(error))
+          && isRetryableError(error, method, signal)) {
           const delayMs = error instanceof HttpStatusError && error.retryAfterMs !== undefined
             ? error.retryAfterMs
             : Math.min(100 * 2 ** attempt, 2000);
           await sleep(delayMs, signal);
           continue;
         }
-        throw error;
+        throw normalizeProtocolError(error);
       }
     }
-    throw lastError;
+    throw normalizeProtocolError(lastError);
   }
 
   return {

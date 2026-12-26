@@ -245,6 +245,101 @@ describe('MCP client protocol negotiation', () => {
         .rejects.toThrow(/exceeded|too large|max|bytes|2048/i);
     });
 
+    it('does not send pre-aborted calls', async () => {
+      const server = await start();
+      const client = createMcpClient({ url: server.url, egress: 'private' });
+      const reason = { cancelled: true };
+      await expect(client.callTool({ name: ECHO, arguments: { text: 'ghost' } }, undefined, {
+        signal: AbortSignal.abort(reason),
+      })).rejects.toBe(reason);
+      expect(server.records).toHaveLength(0);
+    });
+
+    it('isolates shared negotiation from caller cancellation and sends no ghost call', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const backend = version === '1.x' ? serveV1 : serveV2;
+      const server = track(await startHttpServer(async (request) => {
+        await gate;
+        return backend(request);
+      }));
+      const client = createMcpClient({ url: server.url, egress: 'private' });
+      const controller = new AbortController();
+      const reason = new Error('cancel negotiation wait');
+      const first = client.callTool({ name: ECHO, arguments: { text: 'ghost' } }, undefined, { signal: controller.signal });
+      const rejected = expect(first).rejects.toBe(reason);
+      expect(await waitFor(() => server.records.length > 0)).toBe(true);
+      const second = client.callTool({ name: ECHO, arguments: { text: 'live' } });
+      controller.abort(reason);
+      await rejected;
+      release();
+      expect(textOf(await second)).toBe(`${prefix}:live`);
+      expect(server.records.filter((record) => record.method === 'tools/call')).toHaveLength(1);
+      expect(textOf(await client.callTool({ name: ECHO, arguments: { text: 'next' } }))).toBe(`${prefix}:next`);
+    });
+
+    it('keeps concurrent requests alive after another request is cancelled', async () => {
+      const server = await start();
+      const client = createMcpClient({ url: server.url, egress: 'private' });
+      await client.listTools();
+      const controller = new AbortController();
+      const reason = 'caller cancellation';
+      const first = client.callTool({ name: SLOW, arguments: { delayMs: 80 } }, undefined, { signal: controller.signal });
+      const rejected = expect(first).rejects.toBe(reason);
+      const second = client.callTool({ name: SLOW, arguments: { delayMs: 180 } });
+      expect(await waitFor(() => server.records.filter((record) => record.method === 'tools/call').length === 2)).toBe(true);
+      controller.abort(reason);
+      await rejected;
+      expect(textOf(await second)).toBe(`${prefix}:slow`);
+      expect(await waitFor(() => server.aborted)).toBe(true);
+    });
+
+    it('rejects a mismatched response only for its own request', async () => {
+      const server = await start();
+      const client = createMcpClient({ url: server.url, egress: 'private' });
+      await client.listTools();
+      server.setBackend(async (request) => {
+        const message = await request.json() as { id: number; params: { name: string } };
+        const bad = message.params.name === 'bad';
+        await new Promise((resolve) => setTimeout(resolve, bad ? 20 : 80));
+        return Response.json({ jsonrpc: '2.0', id: bad ? 'wrong-id' : message.id,
+          result: { ...(version === '2.x' ? { resultType: 'complete' } : {}), content: [{ type: 'text', text: 'ok' }] } });
+      });
+      const bad = expect(client.callTool({ name: 'bad' })).rejects.toThrow(/response id.*match/i);
+      const good = client.callTool({ name: 'good' });
+      await bad;
+      expect(textOf(await good)).toBe('ok');
+    });
+
+    it('preserves remote protocol errors even when their message mentions input_required', async () => {
+      const server = await start();
+      const client = createMcpClient({ url: server.url, egress: 'private' });
+      await client.listTools();
+      server.setBackend(async (request) => {
+        const message = await request.json() as { id: string | number };
+        return Response.json({ jsonrpc: '2.0', id: message.id,
+          error: { code: -32602, message: 'input_required is not a valid argument', data: { field: 'name' } } });
+      });
+      await expect(client.callTool({ name: ECHO })).rejects.toMatchObject({
+        code: -32602, message: expect.stringContaining('input_required is not a valid argument'), data: { field: 'name' },
+      });
+    });
+
+    it('allows configured retry delays longer than the per-fetch deadline', async () => {
+      const server = await start();
+      const client = createMcpClient({ url: server.url, egress: 'private', timeoutMs: 100, retries: 1 });
+      await client.listTools();
+      let calls = 0;
+      const backend = version === '1.x' ? serveV1 : serveV2;
+      server.setBackend(async (request) => {
+        calls += 1;
+        if (calls === 1) return new Response(null, { status: 503, headers: { 'retry-after': '1.2' } });
+        return backend(request);
+      });
+      expect(textOf(await client.callTool({ name: ECHO, arguments: { text: 'retry' } }))).toBe(`${prefix}:retry`);
+      expect(calls).toBe(2);
+    });
+
     it('closes the connection when the caller aborts', async () => {
       const server = await start();
       const client = createMcpClient({ url: server.url, egress: 'private', timeoutMs: 5_000 });
@@ -272,6 +367,17 @@ describe('MCP client protocol negotiation', () => {
     expect(textOf(await client.callTool({ name: ECHO, arguments: { text: 'new' } }))).toBe('v2:new');
     expect(server.records.some((record) => record.protocolVersion === '2026-07-28')).toBe(true);
     expect(server.records.filter((record) => record.method === 'server/discover').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('preserves transport errors after negotiation', async () => {
+    const server = await startHttpServer(serveV2);
+    const client = createMcpClient({ url: server.url, egress: 'private' });
+    try {
+      await client.listTools();
+    } finally {
+      await server.close();
+    }
+    await expect(client.callTool({ name: ECHO })).rejects.toMatchObject({ code: 'ECONNREFUSED' });
   });
 
   it('turns input_required into McpProtocolError without interacting', async () => {
