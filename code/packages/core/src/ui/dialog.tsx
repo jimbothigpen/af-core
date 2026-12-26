@@ -1,0 +1,339 @@
+/**
+ * Accessible modal dialog primitives on the native `<dialog>` element for
+ * `@agent-fabric/core/ui` (docs/ARCHITECTURE.md §2.8).
+ *
+ * Implements keyboard focus management (focus in, Tab/Shift+Tab focus trap,
+ * Escape to close, focus return on close) and marks background siblings
+ * inactive (`inert` + `aria-hidden`) in both browser and jsdom environments.
+ */
+
+'use client';
+
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import type { MouseEvent, ReactNode, RefObject, SyntheticEvent } from 'react';
+import { cx } from './cx.js';
+import { Button } from './primitives.js';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) =>
+      !el.hasAttribute('disabled') &&
+      !el.hasAttribute('hidden') &&
+      el.getAttribute('aria-hidden') !== 'true' &&
+      el.tabIndex >= 0,
+  );
+}
+
+function deactivateBackground(dialog: HTMLElement): () => void {
+  const restore: Array<() => void> = [];
+  let current: HTMLElement | null = dialog;
+
+  while (current && current !== document.body && current.parentElement) {
+    const parent: HTMLElement | null = current.parentElement;
+    if (!parent) break;
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling === current || !(sibling instanceof HTMLElement)) continue;
+      const prevAriaHidden = sibling.getAttribute('aria-hidden');
+      const hadInert = sibling.hasAttribute('inert');
+      sibling.setAttribute('aria-hidden', 'true');
+      sibling.setAttribute('inert', '');
+      restore.push(() => {
+        if (prevAriaHidden === null) sibling.removeAttribute('aria-hidden');
+        else sibling.setAttribute('aria-hidden', prevAriaHidden);
+        if (!hadInert) sibling.removeAttribute('inert');
+      });
+    }
+    current = parent;
+  }
+
+  return () => {
+    for (let i = restore.length - 1; i >= 0; i--) {
+      restore[i]!();
+    }
+  };
+}
+
+export interface DialogProps {
+  open: boolean;
+  onClose(): void;
+  title?: string;
+  /** Accessible label when `title` is not provided. */
+  ariaLabel?: string;
+  children?: ReactNode;
+  className?: string;
+  /** Close when pressing Escape. Defaults to `true`. */
+  closeOnEscape?: boolean;
+  /** Close when clicking the backdrop outside the dialog panel. Defaults to `true`. */
+  closeOnBackdropClick?: boolean;
+  /** Optional element to receive focus when the dialog opens. */
+  initialFocusRef?: RefObject<HTMLElement | null>;
+}
+
+/**
+ * Controlled modal dialog built on the native `<dialog>` element.
+ */
+export function Dialog({
+  open,
+  onClose,
+  title,
+  ariaLabel,
+  children,
+  className,
+  closeOnEscape = true,
+  closeOnBackdropClick = true,
+  initialFocusRef,
+}: DialogProps): ReactNode {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const initialFocusRefHolder = useRef(initialFocusRef);
+  initialFocusRefHolder.current = initialFocusRef;
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    try {
+      if (typeof dialog.showModal === 'function') {
+        const isModal = typeof dialog.matches === 'function' && dialog.matches(':modal');
+        if (!isModal) {
+          dialog.removeAttribute('open');
+          dialog.showModal();
+        }
+      } else {
+        dialog.setAttribute('open', '');
+      }
+    } catch {
+      dialog.setAttribute('open', '');
+    }
+
+    const restoreBackground = deactivateBackground(dialog);
+
+    const initialTarget =
+      initialFocusRefHolder.current?.current ?? getFocusableElements(dialog)[0] ?? dialog;
+    initialTarget.focus();
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        if (closeOnEscape) {
+          event.preventDefault();
+          event.stopPropagation();
+          onCloseRef.current();
+        }
+        return;
+      }
+
+      if (event.key !== 'Tab') return;
+
+      const focusable = getFocusableElements(dialog);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      const inside = active instanceof Node && dialog.contains(active);
+
+      if (event.shiftKey) {
+        if (!inside || active === first || active === dialog) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    const handleFocusIn = (event: FocusEvent): void => {
+      if (event.target instanceof Node && !dialog.contains(event.target)) {
+        const target = getFocusableElements(dialog)[0] ?? dialog;
+        target.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('focusin', handleFocusIn, true);
+
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown, true);
+      document.removeEventListener('focusin', handleFocusIn, true);
+      restoreBackground();
+      try {
+        if (typeof dialog.close === 'function' && dialog.open) {
+          dialog.close();
+        }
+      } catch {
+        // Ignore close errors during teardown.
+      }
+      if (
+        previousFocus &&
+        previousFocus.isConnected &&
+        typeof previousFocus.focus === 'function'
+      ) {
+        previousFocus.focus();
+      }
+    };
+  }, [open, closeOnEscape]);
+
+  if (!open) return null;
+
+  const handleNativeCancel = (event: SyntheticEvent<HTMLDialogElement>): void => {
+    event.preventDefault();
+    if (closeOnEscape) onCloseRef.current();
+  };
+
+  const handleBackdropClick = (event: MouseEvent<HTMLDialogElement>): void => {
+    if (closeOnBackdropClick && event.target === dialogRef.current) {
+      onCloseRef.current();
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      open
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={title ? titleId : undefined}
+      aria-label={title ? undefined : ariaLabel}
+      tabIndex={-1}
+      data-component="dialog"
+      onCancel={handleNativeCancel}
+      onClick={handleBackdropClick}
+      className={cx(
+        'fixed inset-0 z-50 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center',
+        'bg-black/50 p-4 text-af-dark-primary dark:text-af-light-primary',
+      )}
+    >
+      <div
+        className={cx(
+          'w-full max-w-md rounded-af border border-af-light-200 bg-af-light-primary p-5 text-af-dark-primary shadow-xl',
+          'dark:border-af-dark-200 dark:bg-af-dark-secondary dark:text-af-light-primary',
+          className,
+        )}
+      >
+        {title ? (
+          <h2
+            id={titleId}
+            className="text-base font-semibold text-af-dark-primary dark:text-af-light-primary"
+          >
+            {title}
+          </h2>
+        ) : null}
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+export interface SecretOnceDialogProps {
+  open: boolean;
+  /** Newly generated secret/key to display once. Removed from the DOM when closed. */
+  secret: string | null | undefined;
+  title?: string;
+  description?: ReactNode;
+  copyLabel?: string;
+  copiedLabel?: string;
+  confirmLabel?: string;
+  /** Optional copy callback; defaults to `navigator.clipboard.writeText`. */
+  onCopy?: (secret: string) => void | Promise<void>;
+  /** Called when the user confirms or dismisses the dialog. */
+  onConfirm(): void;
+}
+
+/**
+ * Displays a newly created secret or API key once with a copy button and a
+ * confirm button. Unmounts its content when closed so the secret is gone from
+ * the DOM.
+ */
+export function SecretOnceDialog({
+  open,
+  secret,
+  title = 'Save your new key',
+  description = 'Copy this key now. You will not be able to view it again after closing.',
+  copyLabel = 'Copy key',
+  copiedLabel = 'Copied',
+  confirmLabel = 'Done',
+  onCopy,
+  onConfirm,
+}: SecretOnceDialogProps): ReactNode {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) setCopied(false);
+  }, [open]);
+
+  const handleClose = useCallback((): void => {
+    setCopied(false);
+    onConfirm();
+  }, [onConfirm]);
+
+  const handleCopy = async (): Promise<void> => {
+    if (!secret) return;
+    try {
+      if (onCopy) {
+        await onCopy(secret);
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(secret);
+      }
+      setCopied(true);
+    } catch {
+      // Clipboard access may be unavailable; keep the dialog open so the user can copy manually.
+    }
+  };
+
+  const isVisible = Boolean(open && secret);
+
+  return (
+    <Dialog
+      open={isVisible}
+      onClose={handleClose}
+      title={title}
+      closeOnBackdropClick={false}
+    >
+      {description ? (
+        <p className="mt-2 text-sm text-af-dark-300 dark:text-af-light-300">{description}</p>
+      ) : null}
+      <div
+        className={cx(
+          'mt-3 rounded-af border border-af-light-300 bg-af-light-secondary px-3 py-2',
+          'dark:border-af-dark-300 dark:bg-af-dark-primary',
+        )}
+      >
+        <code
+          data-secret-once="true"
+          className="block select-all break-all font-mono text-xs text-af-dark-primary dark:text-af-light-primary"
+        >
+          {secret}
+        </code>
+      </div>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="secondary" onClick={handleCopy}>
+          {copied ? copiedLabel : copyLabel}
+        </Button>
+        <Button variant="primary" onClick={handleClose}>
+          {confirmLabel}
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
