@@ -52,4 +52,12 @@ export default defineConfig([
       'ui/index': 'src/ui/index.ts',
     },
   },
+  {
+    ...shared,
+    dts: false,
+    banner: { js: '#!/usr/bin/env node' },
+    entry: {
+      'mcp/eventCli': 'src/mcp/eventCli.ts',
+    },
+  },
 ]);

@@ -1,11 +1,13 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   createMcpHandler,
@@ -16,7 +18,9 @@ import { parseEventCliArgs } from '../../src/mcp/eventCli.js';
 
 type Handler = (request: Request) => Promise<Response>;
 
-const CLI_TS_PATH = new URL('../../src/mcp/eventCli.ts', import.meta.url).pathname;
+const CLI_TS_PATH = fileURLToPath(new URL('../../src/mcp/eventCli.ts', import.meta.url));
+let cliBundleDir = '';
+let cliBundlePath = '';
 
 async function readBody(req: http.IncomingMessage): Promise<Uint8Array> {
   const chunks: Buffer[] = [];
@@ -92,6 +96,7 @@ async function startHttpServer(handler: Handler): Promise<{
 function makeEventHandler(options: {
   store: Array<{ id: string; channel: string; message: string }>;
   tokens: Record<string, { subject: string; scopes: string[] }>;
+  onCheck?: (cursor: string | null) => void;
 }) {
   return createMcpHandler({
     name: 'event-cli-test-svc',
@@ -119,6 +124,7 @@ function makeEventHandler(options: {
         payloadSchema: z.object({ message: z.string() }).strict(),
         scopes: ['events:ops'],
         check: (_ctx, args, cursor) => {
+          options.onCheck?.(cursor);
           const start = cursor === null ? 0 : Number(cursor);
           const slice = options.store.slice(start);
           const matched = slice.filter((item) => item.channel === args.channel);
@@ -145,7 +151,7 @@ function spawnCli(
   stderrText: () => string;
   closed: Promise<[number | null, NodeJS.Signals | null]>;
 } {
-  const child = spawn(process.execPath, [CLI_TS_PATH, ...args], {
+  const child = spawn(process.execPath, [cliBundlePath, ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       PATH: process.env.PATH,
@@ -174,11 +180,12 @@ function spawnCli(
   };
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000, onTimeout?: () => string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting after ${timeoutMs}ms`);
+      const extra = onTimeout ? `: ${onTimeout()}` : '';
+      throw new Error(`Timed out waiting after ${timeoutMs}ms${extra}`);
     }
     await new Promise((r) => setTimeout(r, 20));
   }
@@ -186,6 +193,23 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 
 describe('af-mcp-events CLI', () => {
   const cleanups: Array<() => Promise<void>> = [];
+
+  beforeAll(() => {
+    cliBundleDir = mkdtempSync(join(tmpdir(), 'af-mcp-events-bundle-'));
+    cliBundlePath = join(cliBundleDir, 'eventCli.mjs');
+    const build = spawnSync(
+      fileURLToPath(import.meta.resolve('esbuild/bin/esbuild')),
+      [CLI_TS_PATH, '--bundle', '--platform=node', '--format=esm', `--outfile=${cliBundlePath}`],
+      { encoding: 'utf8' },
+    );
+    expect(build.status, build.stderr).toBe(0);
+  });
+
+  afterAll(() => {
+    if (cliBundleDir) {
+      rmSync(cliBundleDir, { recursive: true, force: true });
+    }
+  });
 
   afterEach(async () => {
     while (cleanups.length > 0) {
@@ -199,11 +223,15 @@ describe('af-mcp-events CLI', () => {
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const cursorFile = join(dir, 'cursor.json');
 
-    const store = [{ id: 'e1', channel: 'prod', message: 'first' }];
+    const store: Array<{ id: string; channel: string; message: string }> = [];
+    let subscribed = false;
     const server = await startHttpServer(
       makeEventHandler({
         store,
         tokens: { 'secret-k1': { subject: 'svc-a', scopes: ['events:ops'] } },
+        onCheck: () => {
+          subscribed = true;
+        },
       }),
     );
     cleanups.push(() => server.close());
@@ -222,7 +250,19 @@ describe('af-mcp-events CLI', () => {
       { AF_MCP_KEY: 'secret-k1' },
     );
 
-    await waitFor(() => first.stdoutLines().length >= 1);
+    const pushTimer = setInterval(() => {
+      if (subscribed && store.length === 0) {
+        store.push({ id: 'e1', channel: 'prod', message: 'first' });
+      }
+    }, 50);
+    cleanups.push(async () => clearInterval(pushTimer));
+
+    await waitFor(
+      () => first.stdoutLines().length >= 1,
+      5_000,
+      () => `exit=${first.child.exitCode} sig=${first.child.signalCode} stderr=${first.stderrText()}`,
+    );
+    clearInterval(pushTimer);
     first.child.kill('SIGTERM');
     const [code1, sig1] = await first.closed;
     expect(sig1, first.stderrText()).toBeNull();
@@ -250,7 +290,11 @@ describe('af-mcp-events CLI', () => {
       keyFile,
     ]);
 
-    await waitFor(() => second.stdoutLines().length >= 1);
+    await waitFor(
+      () => second.stdoutLines().length >= 1,
+      5_000,
+      () => `exit=${second.child.exitCode} sig=${second.child.signalCode} stderr=${second.stderrText()}`,
+    );
     second.child.kill('SIGTERM');
     const [code2, sig2] = await second.closed;
     expect(sig2, second.stderrText()).toBeNull();
