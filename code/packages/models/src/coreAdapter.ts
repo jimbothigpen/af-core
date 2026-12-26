@@ -1,0 +1,392 @@
+import type {
+  ChatCompletionResult,
+  ChatMessage as CoreChatMessage,
+  ChatModel,
+  ChatRequest,
+  ChatStreamChunk,
+  ChatToolCall,
+  ChatToolDefinition,
+  EmbeddingModel,
+  EmbeddingRequest,
+  EmbeddingResult,
+  TokenUsage,
+} from '@agent-fabric/core/ai';
+import type BaseEmbedding from './base/embedding.js';
+import type BaseLLM from './base/llm.js';
+import type BaseModelProvider from './base/provider.js';
+import type { ActiveModelProvider } from './registry.js';
+import type {
+  GenerateOptions,
+  GenerateTextInput,
+  GenerateTextOutput,
+  Message,
+  Tool,
+} from './types.js';
+
+/** Optional per-adapter defaults for timeout and cancellation. */
+export interface CoreAdapterOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+function unwrapProvider(
+  provider: BaseModelProvider<any> | ActiveModelProvider,
+): BaseModelProvider<any> {
+  if (
+    'loadChatModel' in provider &&
+    typeof provider.loadChatModel === 'function'
+  ) {
+    return provider;
+  }
+  return (provider as ActiveModelProvider).provider;
+}
+
+function toAbortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('Aborted', 'AbortError');
+}
+
+function composeSignal(
+  options?: CoreAdapterOptions,
+  requestSignal?: AbortSignal,
+): AbortSignal | undefined {
+  const signals: AbortSignal[] = [];
+  if (options?.signal) signals.push(options.signal);
+  if (requestSignal) signals.push(requestSignal);
+  if (
+    options?.timeoutMs !== undefined &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+  ) {
+    signals.push(AbortSignal.timeout(options.timeoutMs));
+  }
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) return signals[0];
+  return AbortSignal.any(signals);
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(toAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(toAbortError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function parseToolArgsForProvider(raw: string): Record<string, any> {
+  const trimmed = raw.trim();
+  if (trimmed === '') return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, any>;
+    }
+    return { value: parsed };
+  } catch {
+    return { raw };
+  }
+}
+
+function toModelsMessages(messages: CoreChatMessage[]): Message[] {
+  return messages.map((msg): Message => {
+    if (msg.role === 'tool') {
+      return {
+        role: 'tool',
+        id: msg.toolCallId,
+        name: msg.name ?? '',
+        content: msg.content,
+      };
+    }
+    if (msg.role === 'assistant') {
+      return {
+        role: 'assistant',
+        content: msg.content ?? '',
+        ...(msg.toolCalls && msg.toolCalls.length > 0
+          ? {
+              tool_calls: msg.toolCalls.map((tc) => ({
+                id: tc.id,
+                name: tc.name,
+                arguments: parseToolArgsForProvider(tc.arguments),
+              })),
+            }
+          : {}),
+      };
+    }
+    return {
+      role: msg.role,
+      content: msg.content,
+    };
+  });
+}
+
+function toModelsTools(
+  tools: ChatToolDefinition[] | undefined,
+): Tool[] | undefined {
+  if (!tools || tools.length === 0) return undefined;
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description ?? '',
+    schema: tool.parameters,
+  }));
+}
+
+function toGenerateTextInput(request: ChatRequest): GenerateTextInput {
+  const tools = toModelsTools(request.tools);
+  const options: GenerateOptions = {
+    ...(request.temperature !== undefined
+      ? { temperature: request.temperature }
+      : {}),
+    ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
+  };
+  const hasOptions = Object.keys(options).length > 0;
+
+  return {
+    messages: toModelsMessages(request.messages),
+    ...(tools ? { tools } : {}),
+    ...(hasOptions ? { options } : {}),
+  };
+}
+
+function pickFiniteNumber(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): number | undefined {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val;
+    }
+  }
+  return undefined;
+}
+
+function extractUsage(
+  additionalInfo: Record<string, any> | undefined,
+): TokenUsage | undefined {
+  const raw = additionalInfo?.usage;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const rec = raw as Record<string, unknown>;
+  const promptTokens = pickFiniteNumber(rec, [
+    'promptTokens',
+    'prompt_tokens',
+    'input_tokens',
+  ]);
+  const completionTokens = pickFiniteNumber(rec, [
+    'completionTokens',
+    'completion_tokens',
+    'output_tokens',
+  ]);
+  const totalTokens = pickFiniteNumber(rec, ['totalTokens', 'total_tokens']);
+
+  if (
+    promptTokens === undefined &&
+    completionTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
+}
+
+function serializeToolArguments(args: unknown): string {
+  if (typeof args === 'string') return args;
+  return JSON.stringify(args ?? {});
+}
+
+function toChatCompletionResult(
+  modelId: string,
+  output: GenerateTextOutput,
+): ChatCompletionResult {
+  const toolCalls: ChatToolCall[] = (output.toolCalls ?? []).map((tc) => ({
+    id: tc.id,
+    name: tc.name,
+    arguments: serializeToolArguments(tc.arguments),
+  }));
+
+  const usage = extractUsage(output.additionalInfo);
+  const finishReason =
+    typeof output.additionalInfo?.finishReason === 'string'
+      ? output.additionalInfo.finishReason
+      : null;
+  const reportedModel =
+    typeof output.additionalInfo?.model === 'string'
+      ? output.additionalInfo.model
+      : modelId;
+
+  return {
+    model: reportedModel,
+    content:
+      output.content === '' && toolCalls.length > 0
+        ? null
+        : (output.content ?? null),
+    toolCalls,
+    finishReason,
+    ...(usage !== undefined ? { usage } : {}),
+    raw: output,
+  };
+}
+
+/**
+ * Adapts a `@agent-fabric/models` provider + model ID to `@agent-fabric/core/ai`'s
+ * {@link ChatModel} contract.
+ */
+export function toChatModel(
+  provider: BaseModelProvider<any> | ActiveModelProvider,
+  modelId: string,
+  options?: CoreAdapterOptions,
+): ChatModel {
+  const resolvedProvider = unwrapProvider(provider);
+  let cachedLlm: BaseLLM<any> | undefined;
+
+  const getLlm = async (signal?: AbortSignal): Promise<BaseLLM<any>> => {
+    if (cachedLlm) return cachedLlm;
+    const loaded = await raceAbort(
+      resolvedProvider.loadChatModel(modelId),
+      signal,
+    );
+    cachedLlm = loaded;
+    return loaded;
+  };
+
+  return {
+    model: modelId,
+
+    async complete(request: ChatRequest): Promise<ChatCompletionResult> {
+      const signal = composeSignal(options, request.signal);
+      if (signal?.aborted) {
+        throw toAbortError(signal);
+      }
+      const llm = await getLlm(signal);
+      const output = await raceAbort(
+        llm.generateText(toGenerateTextInput(request)),
+        signal,
+      );
+      return toChatCompletionResult(modelId, output);
+    },
+
+    async *stream(request: ChatRequest): AsyncIterable<ChatStreamChunk> {
+      const signal = composeSignal(options, request.signal);
+      if (signal?.aborted) {
+        throw toAbortError(signal);
+      }
+      const llm = await getLlm(signal);
+      const iterator = llm
+        .streamText(toGenerateTextInput(request))
+        [Symbol.asyncIterator]();
+
+      try {
+        for (;;) {
+          if (signal?.aborted) {
+            throw toAbortError(signal);
+          }
+          const step = await raceAbort(iterator.next(), signal);
+          if (step.done) break;
+
+          const chunk = step.value;
+          const toolCallDeltas =
+            chunk.toolCallChunk && chunk.toolCallChunk.length > 0
+              ? chunk.toolCallChunk.map((tc, index) => ({
+                  index,
+                  ...(tc.id ? { id: tc.id } : {}),
+                  ...(tc.name ? { name: tc.name } : {}),
+                  ...(tc.arguments !== undefined
+                    ? { argumentsDelta: serializeToolArguments(tc.arguments) }
+                    : {}),
+                }))
+              : undefined;
+
+          const finishReason =
+            typeof chunk.additionalInfo?.finishReason === 'string'
+              ? chunk.additionalInfo.finishReason
+              : undefined;
+          const usage = extractUsage(chunk.additionalInfo);
+
+          const out: ChatStreamChunk = {
+            ...(chunk.contentChunk ? { contentDelta: chunk.contentChunk } : {}),
+            ...(toolCallDeltas ? { toolCallDeltas } : {}),
+            ...(finishReason !== undefined ? { finishReason } : {}),
+            ...(usage !== undefined ? { usage } : {}),
+          };
+
+          if (
+            out.contentDelta !== undefined ||
+            out.toolCallDeltas !== undefined ||
+            out.finishReason !== undefined ||
+            out.usage !== undefined
+          ) {
+            yield out;
+          }
+        }
+      } finally {
+        await iterator.return?.(undefined).catch(() => {});
+      }
+    },
+  };
+}
+
+/**
+ * Adapts a `@agent-fabric/models` provider + model ID to `@agent-fabric/core/ai`'s
+ * {@link EmbeddingModel} contract.
+ */
+export function toEmbedder(
+  provider: BaseModelProvider<any> | ActiveModelProvider,
+  modelId: string,
+  options?: CoreAdapterOptions,
+): EmbeddingModel {
+  const resolvedProvider = unwrapProvider(provider);
+  let cachedEmbedding: BaseEmbedding<any> | undefined;
+
+  const getEmbedding = async (
+    signal?: AbortSignal,
+  ): Promise<BaseEmbedding<any>> => {
+    if (cachedEmbedding) return cachedEmbedding;
+    const loaded = await raceAbort(
+      resolvedProvider.loadEmbeddingModel(modelId),
+      signal,
+    );
+    cachedEmbedding = loaded;
+    return loaded;
+  };
+
+  return {
+    model: modelId,
+
+    async embed(request: EmbeddingRequest): Promise<EmbeddingResult> {
+      const signal = composeSignal(options, request.signal);
+      if (signal?.aborted) {
+        throw toAbortError(signal);
+      }
+      const embeddingModel = await getEmbedding(signal);
+      const embeddings = await raceAbort(
+        embeddingModel.embedText(request.input),
+        signal,
+      );
+      return {
+        model: modelId,
+        embeddings,
+      };
+    },
+  };
+}

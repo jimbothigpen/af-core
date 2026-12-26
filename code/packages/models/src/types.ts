@@ -153,10 +153,12 @@ export type GenerateOptions = {
   presencePenalty?: number;
 };
 
+export type JsonSchema = Record<string, unknown>;
+
 export type Tool = {
   name: string;
   description: string;
-  schema: z.ZodObject<any>;
+  schema: z.ZodTypeAny | JsonSchema;
 };
 
 export type GenerateTextInput = {

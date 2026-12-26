@@ -20,9 +20,9 @@ import { getEnvOrFile } from '../config/env.js';
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 export type TokenUsage = {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 };
 
 /** A tool call requested by the model. */
@@ -64,7 +64,7 @@ export interface ChatCompletionResult {
   content: string | null;
   toolCalls: ChatToolCall[];
   finishReason: string | null;
-  usage: TokenUsage;
+  usage?: TokenUsage;
   raw?: unknown;
 }
 

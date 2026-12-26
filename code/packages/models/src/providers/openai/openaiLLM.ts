@@ -143,7 +143,12 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
         function: {
           name: tool.name,
           description: tool.description,
-          parameters: z.toJSONSchema(tool.schema),
+          parameters:
+            tool.schema instanceof z.ZodType ||
+            typeof (tool.schema as { safeParse?: unknown })?.safeParse ===
+              'function'
+              ? z.toJSONSchema(tool.schema as z.ZodTypeAny)
+              : (tool.schema as Record<string, unknown>),
         },
       });
     });
@@ -219,7 +224,12 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
         function: {
           name: tool.name,
           description: tool.description,
-          parameters: z.toJSONSchema(tool.schema),
+          parameters:
+            tool.schema instanceof z.ZodType ||
+            typeof (tool.schema as { safeParse?: unknown })?.safeParse ===
+              'function'
+              ? z.toJSONSchema(tool.schema as z.ZodTypeAny)
+              : (tool.schema as Record<string, unknown>),
         },
       });
     });

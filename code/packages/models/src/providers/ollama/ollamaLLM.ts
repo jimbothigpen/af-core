@@ -37,7 +37,11 @@ export function toOllamaTools(tools?: Tool[]): OllamaTool[] {
     function: {
       name: tool.name,
       description: tool.description,
-      parameters: z.toJSONSchema(tool.schema) as any,
+      parameters:
+        tool.schema instanceof z.ZodType ||
+        typeof (tool.schema as { safeParse?: unknown })?.safeParse === 'function'
+          ? (z.toJSONSchema(tool.schema as z.ZodTypeAny) as any)
+          : (tool.schema as any),
     },
   }));
 }
