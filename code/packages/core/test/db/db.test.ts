@@ -280,7 +280,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(first.applied).toEqual(['0001_core_tables']);
 
     const upgrade = await runAdvisoryMigrations(client);
-    expect(upgrade.applied).toEqual(['0002_local_users', '0003_local_user_revocation']);
+    expect(upgrade.applied).toEqual(['0002_local_users', '0003_local_user_revocation', '0004_tenant_app_config']);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
     const again = await runAdvisoryMigrations(client);
@@ -309,7 +309,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
 
     const upgrade = await runAdvisoryMigrations(client);
     expect(upgrade.applied).toEqual(['0003_local_user_revocation']);
-    expect(upgrade.skipped).toEqual(['0001_core_tables', '0002_local_users']);
+    expect(upgrade.skipped).toEqual(['0001_core_tables', '0002_local_users', '0004_tenant_app_config']);
 
     const row = client.sqlite
       .prepare<[string], { session_version: number; password_changed_at: number | null }>(
