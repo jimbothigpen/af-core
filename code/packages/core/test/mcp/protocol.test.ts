@@ -472,3 +472,122 @@ async function connectLegacy(handler: Handler, url = ENDPOINT, token = 'read-tok
   return client;
 }
 
+describe('minimal auto-negotiating fetch client', () => {
+  it.each<Kind>(['eager', 'lazy'])('falls back from server/discover probe to legacy initialize on a legacy signal (%s)', async (kind) => {
+    const handler = legacyOnlyWrapper(makeHandler(kind));
+    const client = new MinimalFetchMcpClient(handler, { versionNegotiation: { mode: 'auto' } });
+    const discovery = await client.discover();
+    expect(discovery.mode).toBe('legacy');
+    expect(discovery.result.serverInfo).toEqual({ name: 'af-test', version: '9.9.9' });
+    expect(discovery.result.capabilities).toHaveProperty('tools');
+
+    const listed = await client.listTools();
+    const names = (listed.tools as Array<{ name: string }>).map((tool) => tool.name);
+    if (kind === 'eager') expect(names.slice(0, 2)).toEqual(['zebra', 'alpha']);
+    else expect(names).toEqual(['mcp_describe_tool', 'mcp_call_tool']);
+
+    const called = kind === 'eager'
+      ? await client.callTool('lookup', { query: 'alpha' })
+      : await client.callTool('mcp_call_tool', { name: 'lookup', arguments: { query: 'alpha' } });
+    expect(toolText(called)).toBe('{"query":"alpha","score":1}');
+  });
+
+  it.each<Kind>(['eager', 'lazy'])('negotiates modern via server/discover probe and serves ordinary calls (%s)', async (kind) => {
+    const handler = makeHandler(kind);
+    const client = new MinimalFetchMcpClient(handler, { versionNegotiation: { mode: 'auto' } });
+    const discovery = await client.discover();
+    expect(discovery.mode).toBe('modern');
+    expect(discovery.result.supportedVersions).toContain(MODERN_VERSION);
+    expect(discovery.result.capabilities).toHaveProperty('tools');
+
+    const listed = await client.listTools();
+    expect(listed.resultType).toBe('complete');
+    expect(listed.ttlMs).toBe(60_000);
+    expect(listed.cacheScope).toBe('private');
+
+    const called = kind === 'eager'
+      ? await client.callTool('lookup', { query: 'alpha' })
+      : await client.callTool('mcp_call_tool', { name: 'lookup', arguments: { query: 'alpha' } });
+    expect(toolText(called)).toBe('{"query":"alpha","score":1}');
+  });
+
+  it.each<Kind>(['eager', 'lazy'])('sdk v1 client keeps working for legacy initialize, list, call, and denied scopes (%s)', async (kind) => {
+    const handler = makeHandler(kind);
+    const client = await connectLegacy(handler);
+    try {
+      const listed = await client.listTools();
+      const names = listed.tools.map((tool) => tool.name);
+      if (kind === 'eager') expect(names.slice(0, 2)).toEqual(['zebra', 'alpha']);
+      else expect(names).toEqual(['mcp_describe_tool', 'mcp_call_tool']);
+      expect((listed as Record<string, unknown>).ttlMs).toBeUndefined();
+      expect((listed as Record<string, unknown>).cacheScope).toBeUndefined();
+
+      const allowed = kind === 'eager'
+        ? await client.callTool({ name: 'lookup', arguments: { query: 'alpha' } })
+        : await client.callTool({ name: 'mcp_call_tool', arguments: { name: 'lookup', arguments: { query: 'alpha' } } });
+      expect(allowed.content).toEqual([{ type: 'text', text: '{"query":"alpha","score":1}' }]);
+
+      const denied = kind === 'eager'
+        ? await client.callTool({ name: 'delete_all', arguments: { confirm: true } })
+        : await client.callTool({ name: 'mcp_call_tool', arguments: { name: 'delete_all', arguments: { confirm: true } } });
+      expect(denied.isError).toBe(true);
+      expect((denied.content as Array<{ text: string }>)[0]!.text).toContain('Missing required scope(s): write');
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe('legacy batch and mapped gateway failures', () => {
+  it('returns all distinct JSON-RPC results for a legacy batch request', async () => {
+    const handler = makeEager();
+    const response = await post(handler, {
+      body: [
+        { jsonrpc: '2.0', id: 101, method: 'tools/list', params: {} },
+        { jsonrpc: '2.0', id: 102, method: 'tools/call', params: { name: 'lookup', arguments: { query: 'beta' } } },
+      ],
+    });
+    const parsed = await parseResponse(response);
+    expect(parsed.status).toBe(200);
+    expect(parsed.messages).toHaveLength(2);
+    expect(parsed.messages.map((message) => message.id).sort()).toEqual([101, 102]);
+    const listed = messageFor(parsed, 101);
+    expect((listed.result?.tools as Array<{ name: string }>)[0]!.name).toBe('zebra');
+    expect(toolText(messageFor(parsed, 102))).toBe('{"query":"beta","score":1}');
+  });
+
+  it('maps catalog failures through a custom errorMapper in both eras', async () => {
+    const errorMapper = vi.fn(() => new Response(JSON.stringify({ message: 'catalog unavailable' }), {
+      status: 503,
+      headers: { 'content-type': 'application/json' },
+    }));
+    const handler = createLazyMcpGatewayHandler({
+      name: 'gateway',
+      version: '1',
+      authenticate: authFromHeader,
+      catalog: () => {
+        throw new Error('catalog down');
+      },
+      dispatch: () => ({ ok: true }),
+      errorMapper,
+    });
+
+    const legacy = await parseResponse(await post(handler, {
+      body: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+      },
+    }));
+    expect(legacy.status).toBe(503);
+    expect(JSON.parse(legacy.text)).toMatchObject({ message: 'catalog unavailable' });
+
+    const modern = await parseResponse(await modernPost(handler, 'tools/list', {}, { id: 2 }));
+    expect(modern.status).toBe(503);
+    expect(JSON.parse(modern.text)).toMatchObject({ message: 'catalog unavailable' });
+    expect(errorMapper).toHaveBeenCalledTimes(2);
+    expect(errorMapper.mock.calls[0]![0]).toBeInstanceOf(Error);
+  });
+});
+
