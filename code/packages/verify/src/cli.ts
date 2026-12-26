@@ -69,12 +69,42 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   }
 
   if (options.url) {
+    const baseUrl = options.url;
     checks.push({
       name: 'http',
-      check: httpCheck({ baseUrl: options.url, mcpToken: process.env.AF_VERIFY_MCP_TOKEN }),
+      check: (runOptions) =>
+        httpCheck({
+          baseUrl,
+          mcpToken: process.env.AF_VERIFY_MCP_TOKEN,
+          timeoutMs: runOptions.timeoutMs,
+        })(runOptions),
     });
   }
   return checks;
+}
+
+async function runCheckWithDeadline(entry: NamedCheck, baseOptions: RunCommandOptions): Promise<CheckResult> {
+  const started = Date.now();
+  const deadline = started + baseOptions.timeoutMs;
+  const remainingMs = Math.max(1, deadline - Date.now());
+  const checkOptions: RunCommandOptions = { ...baseOptions, timeoutMs: remainingMs };
+
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeoutPromise = new Promise<CheckResult>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          name: entry.name,
+          ok: false,
+          detail: 'timed out',
+          durationMs: Date.now() - started,
+        });
+      }, remainingMs);
+    });
+    return await Promise.race([Promise.resolve(entry.check(checkOptions)), timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<string> {
@@ -121,12 +151,32 @@ export async function main(argv: readonly string[]): Promise<number> {
     verbose: options.verbose,
   };
 
-  const toRun = buildChecks(options).filter((entry) => wanted.has(entry.name));
+  const built = buildChecks(options);
+  const builtNames = new Set(built.map((entry) => entry.name));
+  if (options.only) {
+    for (const name of options.only) {
+      if (builtNames.has(name)) continue;
+      if (name === 'http' && !options.url) {
+        process.stderr.write('af-verify: --only http requires --url <base-url>\n');
+      } else if (name === 'tsc' && !existsSync(join(options.dir, 'tsconfig.json'))) {
+        process.stderr.write(`af-verify: --only tsc requested, but no tsconfig.json in ${options.dir}\n`);
+      } else {
+        process.stderr.write(`af-verify: --only ${name} requested, but ${name} is not configured in ${options.dir}\n`);
+      }
+      return 2;
+    }
+  }
+
+  const toRun = built.filter((entry) => wanted.has(entry.name));
+  if (toRun.length === 0) {
+    process.stderr.write('af-verify: no checks selected to run\n');
+    return 2;
+  }
 
   process.stdout.write(`af-verify: ${options.dir}\n`);
   const results: CheckResult[] = [];
   for (const entry of toRun) {
-    const result = await entry.check(runOptions);
+    const result = await runCheckWithDeadline(entry, runOptions);
     results.push(result);
     printResult(result, options.verbose);
   }
