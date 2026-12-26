@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
-import { REDACTED, redactSensitiveText } from '../ops/logger.js';
+import { REDACTED, redactText } from '../ops/logger.js';
 
 export type TelemetryConfig = {
   enabled: boolean;
@@ -34,6 +34,8 @@ export interface ExportSpansOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   logger?: TelemetryLogger | ((message: string) => void);
+  /** Optional allow list of span attribute keys to export; when omitted, all keys are exported (with values redacted). */
+  attributeAllowList?: Iterable<string>;
 }
 
 function parseHeaders(raw: string | undefined): Record<string, string> {
@@ -89,25 +91,28 @@ export function getTelemetryConfig(
 
 function toOtlpAttributes(
   attrs: Record<string, string | number | boolean>,
+  allowList?: ReadonlySet<string>,
 ): Array<{ key: string; value: Record<string, unknown> }> {
-  return Object.entries(attrs).map(([key, val]) => {
-    if (typeof val === 'boolean') {
-      return { key, value: { boolValue: val } };
-    }
-    if (typeof val === 'number') {
-      if (!Number.isFinite(val)) {
-        return { key, value: { stringValue: String(val) } };
+  return Object.entries(attrs)
+    .filter(([key]) => allowList === undefined || allowList.has(key))
+    .map(([key, val]) => {
+      if (typeof val === 'boolean') {
+        return { key, value: { boolValue: val } };
       }
-      return Number.isInteger(val)
-        ? { key, value: { intValue: String(val) } }
-        : { key, value: { doubleValue: val } };
-    }
-    return { key, value: { stringValue: String(val).slice(0, 512) } };
-  });
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val)) {
+          return { key, value: { stringValue: String(val) } };
+        }
+        return Number.isInteger(val)
+          ? { key, value: { intValue: String(val) } }
+          : { key, value: { doubleValue: val } };
+      }
+      return { key, value: { stringValue: redactText(String(val)).slice(0, 512) } };
+    });
 }
 
 function sanitizeTelemetryError(err: unknown, headers: Record<string, string>): string {
-  let msg = redactSensitiveText(err instanceof Error ? err.message : String(err));
+  let msg = redactText(err instanceof Error ? err.message : String(err));
   for (const secret of Object.values(headers)) {
     if (secret && secret.length >= 4) {
       msg = msg.split(secret).join(REDACTED);
@@ -144,6 +149,11 @@ export async function exportSpansFailOpen(
     options.config ?? getTelemetryConfig(options.env, options.defaultServiceName);
   if (!cfg.enabled || !cfg.endpoint) return;
 
+  const allowList =
+    options.attributeAllowList !== undefined
+      ? new Set(options.attributeAllowList)
+      : undefined;
+
   const url = cfg.endpoint.endsWith('/v1/traces')
     ? cfg.endpoint
     : `${cfg.endpoint}/v1/traces`;
@@ -173,10 +183,10 @@ export async function exportSpansFailOpen(
               kind: 1,
               startTimeUnixNano: s.startTimeUnixNano,
               endTimeUnixNano: s.endTimeUnixNano,
-              attributes: toOtlpAttributes(s.attributes),
+              attributes: toOtlpAttributes(s.attributes, allowList),
               status: {
                 code: s.statusCode,
-                ...(s.statusMessage ? { message: s.statusMessage } : {}),
+                ...(s.statusMessage ? { message: redactText(s.statusMessage) } : {}),
               },
             })),
           },
@@ -257,7 +267,7 @@ export async function withTelemetrySpan<T>(
     return result;
   } catch (err: unknown) {
     const endNs = (BigInt(Date.now()) * BigInt(1_000_000)).toString();
-    const statusMessage = err instanceof Error ? err.message : String(err);
+    const statusMessage = redactText(err instanceof Error ? err.message : String(err));
     void exportSpansFailOpen(
       [
         {
