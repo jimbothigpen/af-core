@@ -73,5 +73,34 @@ await expect(reloaded.set('token', 'public', { secret: false })).rejects.toThrow
 await reloaded.delete('token');
 expect(await store.loadAll()).toEqual([]);
 });
+
+if (backend === 'postgres') {
+  it('preserves GRANT privileges on app_config across 0004_tenant_app_config', async () => {
+    const pgClient = client.backend === 'postgres' ? client : (() => { throw new Error('Expected postgres'); })();
+    const roleName = `af_grant_test_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await pgClient.pool.query(`CREATE ROLE "${roleName}"`);
+    try {
+      await runAdvisoryMigrations(pgClient, { migrations: coreMigrations.slice(0, 3) });
+      await pgClient.pool.query(`GRANT SELECT ON app_config TO "${roleName}"`);
+
+      const before = await pgClient.pool.query<{ has_priv: boolean }>(
+        `SELECT has_table_privilege($1, 'app_config', 'SELECT') AS has_priv`,
+        [roleName],
+      );
+      expect(before.rows[0]?.has_priv).toBe(true);
+
+      await runAdvisoryMigrations(pgClient);
+
+      const after = await pgClient.pool.query<{ has_priv: boolean }>(
+        `SELECT has_table_privilege($1, 'app_config', 'SELECT') AS has_priv`,
+        [roleName],
+      );
+      expect(after.rows[0]?.has_priv).toBe(true);
+    } finally {
+      await pgClient.pool.query(`REVOKE ALL ON app_config FROM "${roleName}"`).catch(() => {});
+      await pgClient.pool.query(`DROP ROLE IF EXISTS "${roleName}"`);
+    }
+  });
+}
 });
 }
