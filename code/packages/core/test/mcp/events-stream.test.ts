@@ -404,4 +404,164 @@ describe('MCP Events stream options and resilience', () => {
     expect(checkCount).toBe(countAtClose);
     expect(activeTimers.size).toBe(0);
   });
+
+  it('raw events/poll with a failing check answers an error with Event check failed, not a result', async () => {
+    const logger = { error: vi.fn() };
+    const secretText = 'raw-poll-secret-db-error';
+    const handler = createMcpHandler({
+      name: 'events-raw-poll-error-svc',
+      version: '1.0.0',
+      authenticate: makeAuth,
+      logger,
+      tools: [],
+      events: [
+        defineMcpEvent({
+          name: 'ops.incident',
+          description: 'Operational incident',
+          inputSchema: z.object({ channel: z.string() }).strict(),
+          payloadSchema: z.object({ message: z.string() }).strict(),
+          scopes: ['events:ops'],
+          check: () => {
+            throw new Error(secretText);
+          },
+        }),
+      ],
+    });
+
+    const client = await connectV2(handler, 'ops-a');
+    try {
+      let caught: unknown;
+      try {
+        await client.client.request(
+          {
+            method: EVENTS_POLL_METHOD,
+            params: { name: 'ops.incident', arguments: { channel: 'alerts' } },
+          },
+          PollEventsResultSchema,
+        );
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain('Event check failed');
+      expect((caught as Error).message).not.toContain(secretText);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('retries poll delivery with nextPollMs: 60 when check fails twice, then delivers the event', async () => {
+    const logger = { error: vi.fn() };
+    const frames: RecordedFrame[] = [];
+    const secretText = 'poll-retry-secret-error';
+    let attempts = 0;
+
+    const handler = createMcpHandler({
+      name: 'events-poll-retry-svc',
+      version: '1.0.0',
+      authenticate: makeAuth,
+      logger,
+      tools: [],
+      events: [
+        defineMcpEvent({
+          name: 'ops.incident',
+          description: 'Operational incident',
+          inputSchema: z.object({ channel: z.string() }).strict(),
+          payloadSchema: z.object({ message: z.string() }).strict(),
+          scopes: ['events:ops'],
+          check: () => {
+            attempts += 1;
+            if (attempts <= 2) {
+              throw new Error(secretText);
+            }
+            return {
+              events: [{ eventId: 'evt-poll-3', data: { message: 'poll-recovered' } }],
+              cursor: '1',
+              nextPollMs: 60,
+            };
+          },
+        }),
+      ],
+    });
+
+    const client = await connectV2(handler, 'ops-a', frames);
+    try {
+      const sub = await client.events.subscribe<{ message: string }>({
+        name: 'ops.incident',
+        arguments: { channel: 'alerts' },
+        delivery: 'poll',
+      });
+
+      const received: string[] = [];
+      for await (const ev of sub) {
+        received.push(ev.data.message);
+        if (received.length === 1) break;
+      }
+      await sub.cancel();
+
+      expect(attempts).toBe(3);
+      expect(received).toEqual(['poll-recovered']);
+      expect(logger.error).toHaveBeenCalledTimes(2);
+      const allFrames = frames.map((f) => f.text).join('');
+      expect(allFrames).toContain('Event check failed');
+      expect(allFrames).not.toContain(secretText);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('a throwing logger does not change the Event check failed answer', async () => {
+    const loggerSecret = 'logger-boom-secret-text';
+    const checkSecret = 'check-boom-secret-text';
+    const logger = {
+      error: () => {
+        throw new Error(loggerSecret);
+      },
+    };
+
+    const handler = createMcpHandler({
+      name: 'events-throwing-logger-svc',
+      version: '1.0.0',
+      authenticate: makeAuth,
+      logger,
+      tools: [],
+      events: [
+        defineMcpEvent({
+          name: 'ops.incident',
+          description: 'Operational incident',
+          inputSchema: z.object({ channel: z.string() }).strict(),
+          payloadSchema: z.object({ message: z.string() }).strict(),
+          scopes: ['events:ops'],
+          check: () => {
+            throw new Error(checkSecret);
+          },
+        }),
+      ],
+    });
+
+    const client = await connectV2(handler, 'ops-a');
+    try {
+      let caught: unknown;
+      try {
+        await client.client.request(
+          {
+            method: EVENTS_POLL_METHOD,
+            params: { name: 'ops.incident', arguments: { channel: 'alerts' } },
+          },
+          PollEventsResultSchema,
+        );
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain('Event check failed');
+      expect((caught as Error).message).not.toContain(loggerSecret);
+      expect((caught as Error).message).not.toContain(checkSecret);
+    } finally {
+      await client.close();
+    }
+  });
 });
