@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  apiKeysMigrations,
+  auditMigrations,
   booleanToInt,
   convertTable,
+  coreMigrations,
   createDbClient,
   intToBoolean,
   isoTextToTimestamp,
@@ -9,11 +12,15 @@ import {
   runAdvisoryMigrations,
   toBoolean,
   toJsonText,
+  usersMigrations,
   uuidToText,
   withTransaction,
   type ConvertTableResult,
+  type DbClient,
   type SqliteDbClient,
 } from '../../src/db/index.js';
+import { createDbConfigStore } from '../../src/config/index.js';
+import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
 describe('ready-made converters', () => {
   it('converts uuids to text and preserves nulls', () => {
@@ -1125,3 +1132,336 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
     expect(after.masterRows).toEqual(before.masterRows);
   });
 });
+
+interface TableSchemaSnapshot {
+  columns: Array<{ name: string; type: string; notnull: boolean }>;
+  primaryKey: string[];
+}
+
+async function snapshotTableSchema(client: DbClient, table: string): Promise<TableSchemaSnapshot> {
+  if (client.backend === 'sqlite') {
+    const rows = client.sqlite
+      .prepare<[], { name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info("${table}")`)
+      .all();
+    return {
+      columns: rows
+        .map((r) => ({
+          name: r.name,
+          type: r.type.toLowerCase(),
+          notnull: Boolean(r.notnull),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      primaryKey: rows
+        .filter((r) => r.pk > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((r) => r.name),
+    };
+  }
+
+  const colRes = await client.pool.query<{
+    column_name: string;
+    udt_name: string;
+    is_nullable: string;
+  }>(
+    `SELECT column_name, udt_name, is_nullable
+     FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = $1
+     ORDER BY column_name`,
+    [table],
+  );
+  const pkRes = await client.pool.query<{ column_name: string }>(
+    `SELECT a.attname AS column_name
+     FROM pg_index i
+     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+     WHERE i.indrelid = to_regclass($1)
+       AND i.indisprimary
+     ORDER BY array_position(i.indkey, a.attnum)`,
+    [table],
+  );
+  return {
+    columns: colRes.rows.map((r) => ({
+      name: r.column_name,
+      type: r.udt_name.toLowerCase(),
+      notnull: r.is_nullable === 'NO',
+    })),
+    primaryKey: pkRes.rows.map((r) => r.column_name),
+  };
+}
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(
+    `convertTable schema parity & extended (${backend})`,
+    () => {
+      let client: DbClient;
+      let schema: PgTestSchema | undefined;
+
+      beforeEach(async () => {
+        if (backend === 'postgres') {
+          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_conv_parity');
+          client = await schema.createClient({ env: {} });
+        } else {
+          client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
+        }
+      });
+
+      afterEach(async () => {
+        if (schema) await schema.drop();
+        else await client?.close();
+      });
+
+      it('matches coreMigrations columns and primary key for every supported table', async () => {
+        // Build reference schema via coreMigrations in a separate client/schema
+        let refClient: DbClient;
+        let refSchema: PgTestSchema | undefined;
+        if (backend === 'postgres') {
+          refSchema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_conv_ref');
+          refClient = await refSchema.createClient({ env: {} });
+        } else {
+          refClient = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
+        }
+
+        try {
+          await runAdvisoryMigrations(refClient, { migrations: coreMigrations });
+
+          const tables: Array<{ name: string; col: string }> = [
+            { name: 'app_config', col: 'key' },
+            { name: 'users', col: 'id' },
+            { name: 'user_sessions', col: 'id' },
+            { name: 'api_keys', col: 'id' },
+            { name: 'audit_logs', col: 'id' },
+            { name: 'local_users', col: 'id' },
+          ];
+
+          for (const { name, col } of tables) {
+            if (client.backend === 'postgres') {
+              await client.pool.query(`CREATE TABLE "${name}" (src_col text)`);
+            } else {
+              client.sqlite.exec(`CREATE TABLE "${name}" (src_col text)`);
+            }
+          }
+
+          // Convert in dependency order (users before user_sessions/api_keys)
+          await withTransaction(client, async (tx) => {
+            for (const { name, col } of tables) {
+              await convertTable(tx, {
+                table: name,
+                columns: { [col]: 'src_col' },
+              });
+            }
+          });
+
+          for (const { name } of tables) {
+            const actual = await snapshotTableSchema(client, name);
+            const expected = await snapshotTableSchema(refClient, name);
+            expect(actual, `schema mismatch for ${name}`).toEqual(expected);
+          }
+        } finally {
+          if (refSchema) await refSchema.drop();
+          else await refClient.close();
+        }
+      });
+
+      it('allows createDbConfigStore().upsert across tenants after convertTable on app_config', async () => {
+        if (client.backend === 'postgres') {
+          await client.pool.query(`CREATE TABLE app_config (k text PRIMARY KEY, v text NOT NULL)`);
+          await client.pool.query(`INSERT INTO app_config (k, v) VALUES ('existing', 'val')`);
+        } else {
+          client.sqlite.exec(`CREATE TABLE app_config (k text PRIMARY KEY, v text NOT NULL)`);
+          client.sqlite.prepare(`INSERT INTO app_config (k, v) VALUES ('existing', 'val')`).run();
+        }
+
+        await withTransaction(client, async (tx) => {
+          await convertTable(tx, {
+            table: 'app_config',
+            columns: {
+              key: 'k',
+              value: 'v',
+              updated_at: () => new Date('2025-01-01T00:00:00.000Z'),
+            },
+          });
+        });
+
+        const storeA = createDbConfigStore(client, { tenantId: 'tenant-a' });
+        const storeB = createDbConfigStore(client, { tenantId: 'tenant-b' });
+        await storeA.upsert({ key: 'shared', value: 'a1' });
+        await storeB.upsert({ key: 'shared', value: 'b1' });
+        await storeA.upsert({ key: 'shared', value: 'a2' });
+
+        expect((await storeA.loadAll()).map((r) => ({ key: r.key, value: r.value }))).toEqual([
+          { key: 'shared', value: 'a2' },
+        ]);
+        expect((await storeB.loadAll()).map((r) => ({ key: r.key, value: r.value }))).toEqual([
+          { key: 'shared', value: 'b1' },
+        ]);
+      });
+
+      it('supports extended: true for users, api_keys, and audit_logs and runs follow-up migrations cleanly', async () => {
+        const userId = '550e8400-e29b-41d4-a716-446655440010';
+        const auditId = '550e8400-e29b-41d4-a716-446655440020';
+        const now = new Date('2025-03-01T00:00:00.000Z');
+
+        if (client.backend === 'postgres') {
+          await client.pool.query(`
+            CREATE TABLE users (
+              id text PRIMARY KEY, email text, issuer text, sub text,
+              groups_json text, sv integer, prefs text, last_login text, created text, updated text
+            );
+            CREATE TABLE api_keys (
+              id text PRIMARY KEY, uid text, label text, hash text, prefix text,
+              scopes_json text, exp text, author text, hkind text, created text
+            );
+            CREATE TABLE audit_logs (
+              id text PRIMARY KEY, act text, src_ip text, ua text, djson text, created text
+            );
+          `);
+          await client.pool.query(
+            `INSERT INTO users VALUES ($1, NULL, 'https://idp.example', 'sub-1', '["admin"]', 3, '{"theme":"dark"}', '2025-03-01T00:00:00.000Z', '2025-03-01T00:00:00.000Z', '2025-03-01T00:00:00.000Z')`,
+            [userId],
+          );
+          await client.pool.query(
+            `INSERT INTO api_keys VALUES ('k1', $1, 'ci', 'h1', 'af_1', '["read"]', '2026-01-01T00:00:00.000Z', $1, 'sha256', '2025-03-01T00:00:00.000Z')`,
+            [userId],
+          );
+          await client.pool.query(
+            `INSERT INTO audit_logs VALUES ($1, 'login', '127.0.0.1', 'vitest', '{"ok":true}', '2025-03-01T00:00:00.000Z')`,
+            [auditId],
+          );
+        } else {
+          client.sqlite.exec(`
+            CREATE TABLE users (
+              id text PRIMARY KEY, email text, issuer text, sub text,
+              groups_json text, sv integer, prefs text, last_login text, created text, updated text
+            );
+            CREATE TABLE api_keys (
+              id text PRIMARY KEY, uid text, label text, hash text, prefix text,
+              scopes_json text, exp text, author text, hkind text, created text
+            );
+            CREATE TABLE audit_logs (
+              id text PRIMARY KEY, act text, src_ip text, ua text, djson text, created text
+            );
+          `);
+          client.sqlite
+            .prepare(`INSERT INTO users VALUES (?, NULL, 'https://idp.example', 'sub-1', '["admin"]', 3, '{"theme":"dark"}', ?, ?, ?)`)
+            .run(userId, now.toISOString(), now.toISOString(), now.toISOString());
+          client.sqlite
+            .prepare(`INSERT INTO api_keys VALUES ('k1', ?, 'ci', 'h1', 'af_1', '["read"]', ?, ?, 'sha256', ?)`)
+            .run(userId, '2026-01-01T00:00:00.000Z', userId, now.toISOString());
+          client.sqlite
+            .prepare(`INSERT INTO audit_logs VALUES (?, 'login', '127.0.0.1', 'vitest', '{"ok":true}', ?)`)
+            .run(auditId, now.toISOString());
+        }
+
+        await withTransaction(client, async (tx) => {
+          await convertTable(tx, {
+            table: 'users',
+            extended: true,
+            columns: {
+              id: 'id',
+              email: 'email',
+              issuer: 'issuer',
+              oidc_subject: 'sub',
+              groups: 'groups_json',
+              session_version: 'sv',
+              preferences: 'prefs',
+              last_login_at: (r) => isoTextToTimestamp(r.last_login),
+              created_at: (r) => isoTextToTimestamp(r.created),
+              updated_at: (r) => isoTextToTimestamp(r.updated),
+            },
+          });
+          await convertTable(tx, {
+            table: 'api_keys',
+            extended: true,
+            columns: {
+              id: 'id',
+              user_id: 'uid',
+              name: 'label',
+              key_hash: 'hash',
+              key_prefix: 'prefix',
+              scopes: 'scopes_json',
+              expires_at: (r) => isoTextToTimestamp(r.exp),
+              created_by: 'author',
+              hash_kind: 'hkind',
+              created_at: (r) => isoTextToTimestamp(r.created),
+            },
+          });
+          await convertTable(tx, {
+            table: 'audit_logs',
+            extended: true,
+            columns: {
+              id: 'id',
+              action: 'act',
+              ip: 'src_ip',
+              user_agent: 'ua',
+              detail_json: 'djson',
+              created_at: (r) => isoTextToTimestamp(r.created),
+            },
+          });
+        });
+
+        await expect(
+          runAdvisoryMigrations(client, {
+            migrations: [...usersMigrations, ...apiKeysMigrations, ...auditMigrations],
+          }),
+        ).resolves.toMatchObject({
+          applied: ['0004_users_shared_columns', '0005_api_keys_shared_columns', '0006_audit_logs_shared_columns'],
+        });
+
+        if (client.backend === 'postgres') {
+          const u = await client.pool.query<{
+            email: string | null;
+            issuer: string;
+            oidc_subject: string;
+            groups: string;
+            session_version: number;
+            preferences: string;
+          }>(`SELECT email, issuer, oidc_subject, groups, session_version, preferences FROM users WHERE id = $1`, [userId]);
+          expect(u.rows[0]).toEqual({
+            email: null,
+            issuer: 'https://idp.example',
+            oidc_subject: 'sub-1',
+            groups: '["admin"]',
+            session_version: 3,
+            preferences: '{"theme":"dark"}',
+          });
+          const idx = await client.pool.query<{ indexname: string }>(
+            `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'users' AND indexname = 'users_tenant_email_key'`,
+          );
+          expect(idx.rows).toHaveLength(1);
+          const k = await client.pool.query<{ scopes: string; created_by: string; hash_kind: string }>(
+            `SELECT scopes, created_by, hash_kind FROM api_keys WHERE id = 'k1'`,
+          );
+          expect(k.rows[0]).toEqual({ scopes: '["read"]', created_by: userId, hash_kind: 'sha256' });
+          const a = await client.pool.query<{ ip: string; user_agent: string; detail_json: string }>(
+            `SELECT ip, user_agent, detail_json FROM audit_logs WHERE id = $1`,
+            [auditId],
+          );
+          expect(a.rows[0]).toEqual({ ip: '127.0.0.1', user_agent: 'vitest', detail_json: '{"ok":true}' });
+        } else {
+          const u = client.sqlite
+            .prepare(`SELECT email, issuer, oidc_subject, groups, session_version, preferences FROM users WHERE id = ?`)
+            .get(userId);
+          expect(u).toEqual({
+            email: null,
+            issuer: 'https://idp.example',
+            oidc_subject: 'sub-1',
+            groups: '["admin"]',
+            session_version: 3,
+            preferences: '{"theme":"dark"}',
+          });
+          const idx = client.sqlite
+            .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'users' AND name = 'users_tenant_email_key'`)
+            .get();
+          expect(idx).toEqual({ name: 'users_tenant_email_key' });
+          const k = client.sqlite
+            .prepare(`SELECT scopes, created_by, hash_kind FROM api_keys WHERE id = 'k1'`)
+            .get();
+          expect(k).toEqual({ scopes: '["read"]', created_by: userId, hash_kind: 'sha256' });
+          const a = client.sqlite
+            .prepare(`SELECT ip, user_agent, detail_json FROM audit_logs WHERE id = ?`)
+            .get(auditId);
+          expect(a).toEqual({ ip: '127.0.0.1', user_agent: 'vitest', detail_json: '{"ok":true}' });
+        }
+      });
+    },
+  );
+}

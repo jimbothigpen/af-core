@@ -251,39 +251,78 @@ export const coreMigrations: Migration[] = [
       `ALTER TABLE local_users ADD COLUMN session_version integer NOT NULL DEFAULT 1`,
     ],
   },
-{
-id: '0004_tenant_app_config',
-pg: [
-`CREATE TABLE app_config_tenant (
-key text NOT NULL,
-value text NOT NULL,
-is_secret boolean NOT NULL DEFAULT false,
-tenant_id text NOT NULL DEFAULT 'default',
-updated_at timestamptz NOT NULL DEFAULT now(),
-PRIMARY KEY (tenant_id, key)
-)`,
-`LOCK TABLE app_config IN ACCESS EXCLUSIVE MODE`,
-`INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
-SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`,
-`DROP TABLE app_config`,
-`ALTER TABLE app_config_tenant RENAME TO app_config`,
-],
-sqlite: [
-`CREATE TABLE app_config_tenant (
-key text NOT NULL,
-value text NOT NULL,
-is_secret integer NOT NULL DEFAULT 0,
-tenant_id text NOT NULL DEFAULT 'default',
-updated_at integer NOT NULL,
-PRIMARY KEY (tenant_id, key)
-)`,
-`INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
-SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`,
-`DROP TABLE app_config`,
-`ALTER TABLE app_config_tenant RENAME TO app_config`,
-],
-},
+  {
+    id: '0004_tenant_app_config',
+    pg: [
+      `LOCK TABLE app_config IN ACCESS EXCLUSIVE MODE`,
+      `DO $$
+      DECLARE
+        pk_name text;
+      BEGIN
+        SELECT conname INTO pk_name
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('app_config')
+          AND contype = 'p';
+        IF pk_name IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE app_config DROP CONSTRAINT %I', pk_name);
+        END IF;
+      END $$`,
+      `ALTER TABLE app_config ADD PRIMARY KEY (tenant_id, key)`,
+    ],
+    sqlite: [
+      `CREATE TABLE app_config_tenant (
+        key text NOT NULL,
+        value text NOT NULL,
+        is_secret integer NOT NULL DEFAULT 0,
+        tenant_id text NOT NULL DEFAULT 'default',
+        updated_at integer NOT NULL,
+        PRIMARY KEY (tenant_id, key)
+      )`,
+      `INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
+      SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`,
+      `DROP TABLE app_config`,
+      `ALTER TABLE app_config_tenant RENAME TO app_config`,
+    ],
+  },
 ];
+
+const USERS_EXTENDED_COLUMNS = [
+  'id',
+  'email',
+  'username',
+  'display_name',
+  'password_hash',
+  'issuer',
+  'oidc_subject',
+  'groups',
+  'session_version',
+  'preferences',
+  'last_login_at',
+  'role',
+  'is_active',
+  'tenant_id',
+  'created_at',
+  'updated_at',
+] as const;
+
+function addMissingSqliteColumns(
+  tx: TransactionClient,
+  table: string,
+  columns: Array<{ name: string; definition: string }>,
+): void {
+  if (tx.backend !== 'sqlite') return;
+  const existing = new Set(
+    tx.sqlite
+      .prepare<[], { name: string }>(`PRAGMA table_info("${table}")`)
+      .all()
+      .map((row) => row.name),
+  );
+  for (const col of columns) {
+    if (!existing.has(col.name)) {
+      tx.sqlite.exec(`ALTER TABLE "${table}" ADD COLUMN ${col.name} ${col.definition}`);
+    }
+  }
+}
 
 /**
  * Opt-in migrations extending core's `users` table with OIDC, session-version,
@@ -305,8 +344,33 @@ export const usersMigrations: Migration[] = [
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS preferences text NOT NULL DEFAULT '{}'`,
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at timestamptz`,
     ],
-    sqlite: [
-      `CREATE TABLE users_new (
+    sqlite: [],
+    run(tx) {
+      if (tx.backend !== 'sqlite') return;
+      const sqlite = tx.sqlite;
+
+      const existingCols = new Set(
+        sqlite
+          .prepare<[], { name: string }>(`PRAGMA table_info("users")`)
+          .all()
+          .map((row) => row.name),
+      );
+
+      // Save custom indexes and triggers before DROP TABLE users destroys them.
+      const customIndexes = sqlite
+        .prepare<[string], { name: string; sql: string }>(
+          `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+        )
+        .all('users')
+        .filter((idx) => idx.name !== 'users_email_key' && idx.name !== 'users_tenant_email_key');
+
+      const customTriggers = sqlite
+        .prepare<[string], { name: string; sql: string }>(
+          `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL`,
+        )
+        .all('users');
+
+      sqlite.exec(`CREATE TABLE users_new (
         id text PRIMARY KEY,
         email text,
         username text,
@@ -323,13 +387,33 @@ export const usersMigrations: Migration[] = [
         tenant_id text NOT NULL DEFAULT 'default',
         created_at integer NOT NULL,
         updated_at integer NOT NULL
-      )`,
-      `INSERT INTO users_new (id, email, username, display_name, password_hash, role, is_active, tenant_id, created_at, updated_at)
-       SELECT id, email, username, display_name, password_hash, role, is_active, tenant_id, created_at, updated_at FROM users`,
-      `DROP TABLE users`,
-      `ALTER TABLE users_new RENAME TO users`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`,
-    ],
+      )`);
+
+      const copyCols = USERS_EXTENDED_COLUMNS.filter((col) => existingCols.has(col)).join(', ');
+      sqlite.exec(`INSERT INTO users_new (${copyCols}) SELECT ${copyCols} FROM users`);
+      sqlite.exec(`DROP TABLE users`);
+      sqlite.exec(`ALTER TABLE users_new RENAME TO users`);
+      sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`);
+
+      for (const idx of customIndexes) {
+        try {
+          sqlite.exec(idx.sql);
+        } catch (err) {
+          throw new Error(
+            `Failed to recreate custom index "${idx.name}" on "users" during 0004_users_shared_columns: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      for (const trg of customTriggers) {
+        try {
+          sqlite.exec(trg.sql);
+        } catch (err) {
+          throw new Error(
+            `Failed to recreate custom trigger "${trg.name}" on "users" during 0004_users_shared_columns: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    },
   },
 ];
 
@@ -347,12 +431,15 @@ export const apiKeysMigrations: Migration[] = [
       `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS created_by text`,
       `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS hash_kind text`,
     ],
-    sqlite: [
-      `ALTER TABLE api_keys ADD COLUMN scopes text NOT NULL DEFAULT '[]'`,
-      `ALTER TABLE api_keys ADD COLUMN expires_at integer`,
-      `ALTER TABLE api_keys ADD COLUMN created_by text`,
-      `ALTER TABLE api_keys ADD COLUMN hash_kind text`,
-    ],
+    sqlite: [],
+    run(tx) {
+      addMissingSqliteColumns(tx, 'api_keys', [
+        { name: 'scopes', definition: `text NOT NULL DEFAULT '[]'` },
+        { name: 'expires_at', definition: 'integer' },
+        { name: 'created_by', definition: 'text' },
+        { name: 'hash_kind', definition: 'text' },
+      ]);
+    },
   },
 ];
 
@@ -369,11 +456,14 @@ export const auditMigrations: Migration[] = [
       `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_agent text`,
       `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS detail_json text`,
     ],
-    sqlite: [
-      `ALTER TABLE audit_logs ADD COLUMN ip text`,
-      `ALTER TABLE audit_logs ADD COLUMN user_agent text`,
-      `ALTER TABLE audit_logs ADD COLUMN detail_json text`,
-    ],
+    sqlite: [],
+    run(tx) {
+      addMissingSqliteColumns(tx, 'audit_logs', [
+        { name: 'ip', definition: 'text' },
+        { name: 'user_agent', definition: 'text' },
+        { name: 'detail_json', definition: 'text' },
+      ]);
+    },
   },
 ];
 
