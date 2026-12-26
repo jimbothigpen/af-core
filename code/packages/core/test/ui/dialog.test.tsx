@@ -145,6 +145,168 @@ describe('Dialog', () => {
     expect(trigger.getAttribute('aria-hidden')).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it('stacks nested child dialogs: Escape closes only topmost, Tab/focusin stay in topmost, focus returns to first, background stays inactive until last closes', () => {
+    function Harness() {
+      const [openA, setOpenA] = useState(false);
+      const [openB, setOpenB] = useState(false);
+      return (
+        <div>
+          <button type="button" data-testid="bg-btn" onClick={() => setOpenA(true)}>
+            Open A
+          </button>
+          <Dialog open={openA} onClose={() => setOpenA(false)} title="Dialog A">
+            <input aria-label="Input A" />
+            <button type="button" data-testid="open-b" onClick={() => setOpenB(true)}>
+              Open B
+            </button>
+            <Dialog open={openB} onClose={() => setOpenB(false)} title="Dialog B">
+              <input aria-label="Input B" />
+              <button type="button">Action B</button>
+            </Dialog>
+          </Dialog>
+        </div>
+      );
+    }
+
+    const container = mount(<Harness />);
+    const bgBtn = container.querySelector<HTMLButtonElement>('[data-testid="bg-btn"]')!;
+    act(() => {
+      bgBtn.focus();
+      bgBtn.click();
+    });
+
+    const inputA = container.querySelector<HTMLInputElement>('input[aria-label="Input A"]')!;
+    const openBBtn = container.querySelector<HTMLButtonElement>('[data-testid="open-b"]')!;
+    expect(document.activeElement).toBe(inputA);
+
+    act(() => {
+      openBBtn.focus();
+      openBBtn.click();
+    });
+
+    const dialogs = container.querySelectorAll('dialog');
+    expect(dialogs).toHaveLength(2);
+    const inputB = container.querySelector<HTMLInputElement>('input[aria-label="Input B"]')!;
+    const actionB = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Action B')!;
+    expect(document.activeElement).toBe(inputB);
+    expect(bgBtn.hasAttribute('inert')).toBe(true);
+    expect(bgBtn.getAttribute('aria-hidden')).toBe('true');
+
+    // Tab wraps only inside topmost dialog B
+    pressKey(document, 'Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(actionB);
+    pressKey(document, 'Tab');
+    expect(document.activeElement).toBe(inputB);
+
+    // Programmatic focus outside topmost (e.g. into A) is pulled back to topmost B
+    act(() => {
+      inputA.focus();
+    });
+    expect(dialogs[1]!.contains(document.activeElement)).toBe(true);
+
+    // Escape closes ONLY topmost dialog B
+    pressKey(document, 'Escape');
+    expect(container.querySelectorAll('dialog')).toHaveLength(1);
+    expect(bgBtn.hasAttribute('inert')).toBe(true);
+    expect(bgBtn.getAttribute('aria-hidden')).toBe('true');
+    expect(document.activeElement).toBe(openBBtn);
+
+    // First dialog A works again: Tab wraps inside A and Escape closes A
+    pressKey(document, 'Tab');
+    expect(document.activeElement).toBe(inputA);
+    pressKey(document, 'Escape');
+    expect(container.querySelectorAll('dialog')).toHaveLength(0);
+    expect(bgBtn.hasAttribute('inert')).toBe(false);
+    expect(bgBtn.getAttribute('aria-hidden')).toBeNull();
+    expect(document.activeElement).toBe(bgBtn);
+  });
+
+  it('stacks sibling dialogs: Escape closes only topmost, focus moves to topmost and returns to first, background stays inactive until last closes regardless of close order', () => {
+    function Harness() {
+      const [openA, setOpenA] = useState(false);
+      const [openB, setOpenB] = useState(false);
+      return (
+        <div>
+          <button type="button" data-testid="bg-btn" onClick={() => setOpenA(true)}>
+            Open A
+          </button>
+          <button type="button" data-testid="close-a-ext" onClick={() => setOpenA(false)}>
+            Close A
+          </button>
+          <Dialog open={openA} onClose={() => setOpenA(false)} title="Dialog A">
+            <input aria-label="Input A" />
+            <button type="button" data-testid="open-b" onClick={() => setOpenB(true)}>
+              Open B
+            </button>
+          </Dialog>
+          <Dialog open={openB} onClose={() => setOpenB(false)} title="Dialog B">
+            <input aria-label="Input B" />
+            <button type="button">Action B</button>
+          </Dialog>
+        </div>
+      );
+    }
+
+    const container = mount(<Harness />);
+    const bgBtn = container.querySelector<HTMLButtonElement>('[data-testid="bg-btn"]')!;
+    act(() => {
+      bgBtn.focus();
+      bgBtn.click();
+    });
+
+    const openBBtn = container.querySelector<HTMLButtonElement>('[data-testid="open-b"]')!;
+    const inputA = container.querySelector<HTMLInputElement>('input[aria-label="Input A"]')!;
+    act(() => {
+      openBBtn.focus();
+      openBBtn.click();
+    });
+
+    const dialogs = container.querySelectorAll('dialog');
+    expect(dialogs).toHaveLength(2);
+    const [dialogA, dialogB] = [dialogs[0]!, dialogs[1]!];
+    const inputB = dialogB.querySelector<HTMLInputElement>('input[aria-label="Input B"]')!;
+    const actionB = Array.from(dialogB.querySelectorAll('button')).find((b) => b.textContent === 'Action B')!;
+
+    // Focus moved to topmost sibling dialog B (not pulled back to A)
+    expect(document.activeElement).toBe(inputB);
+    expect(bgBtn.hasAttribute('inert')).toBe(true);
+    expect(bgBtn.getAttribute('aria-hidden')).toBe('true');
+
+    // Tab wraps inside B
+    pressKey(document, 'Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(actionB);
+
+    // Escape closes ONLY B, returning focus to A and keeping background inactive
+    pressKey(document, 'Escape');
+    expect(container.querySelectorAll('dialog')).toHaveLength(1);
+    expect(document.activeElement).toBe(openBBtn);
+    expect(bgBtn.hasAttribute('inert')).toBe(true);
+    expect(bgBtn.getAttribute('aria-hidden')).toBe('true');
+
+    // Re-open B, then close A FIRST (non-LIFO order): background MUST stay inactive until B closes
+    act(() => {
+      openBBtn.click();
+    });
+    expect(container.querySelectorAll('dialog')).toHaveLength(2);
+    const closeAExt = container.querySelector<HTMLButtonElement>('[data-testid="close-a-ext"]')!;
+    act(() => {
+      closeAExt.click();
+    });
+
+    expect(container.querySelectorAll('dialog')).toHaveLength(1);
+    expect(bgBtn.hasAttribute('inert')).toBe(true);
+    expect(bgBtn.getAttribute('aria-hidden')).toBe('true');
+    expect(container.querySelector('dialog')?.contains(document.activeElement)).toBe(true);
+
+    // Now close B via Escape: last dialog closes, background becomes active again
+    pressKey(document, 'Escape');
+    expect(container.querySelectorAll('dialog')).toHaveLength(0);
+    expect(bgBtn.hasAttribute('inert')).toBe(false);
+    expect(bgBtn.getAttribute('aria-hidden')).toBeNull();
+    void dialogA;
+    void inputA;
+  });
 });
 
 describe('ConfirmDialog', () => {

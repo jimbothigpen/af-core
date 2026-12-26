@@ -57,10 +57,11 @@ export function SettingsPage({
   emptyDescription,
   className,
 }: SettingsPageProps): ReactNode {
-  const [activeId, setActiveId] = useState<string>(() => readSectionIdFromLocation(sections, queryParam));
+  const [activeId, setActiveId] = useState<string>(() => sections[0]?.id ?? '');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    setActiveId(readSectionIdFromLocation(sections, queryParam));
     const handlePopState = (): void => {
       setActiveId(readSectionIdFromLocation(sections, queryParam));
     };
