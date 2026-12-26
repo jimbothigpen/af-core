@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Pool, PoolClient } from 'pg';
 import {
   createDbClient,
   type DbClient,
@@ -193,5 +194,38 @@ describe.skipIf(!pgUrl)('withTransaction (postgres)', () => {
 
     const res = await client.pool.query('SELECT id, val FROM items');
     expect(res.rows).toEqual([{ id: '1', val: 'iso' }]);
+  });
+});
+
+describe('withTransaction (postgres rollback failure)', () => {
+  it('releases poolClient with an Error when ROLLBACK rejects', async () => {
+    const rollbackErr = new Error('rollback failed');
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string) => {
+      if (sql === 'ROLLBACK') {
+        throw rollbackErr;
+      }
+      return { rows: [] };
+    });
+    const poolClient = { query, release } as unknown as PoolClient;
+    const pool = { connect: vi.fn(async () => poolClient) } as unknown as Pool;
+    const client: PgDbClient = {
+      backend: 'postgres',
+      db: {} as PgDbClient['db'],
+      pool,
+      readDb: null,
+      readPool: null,
+      close: async () => {},
+    };
+
+    await expect(
+      withTransaction(client, async () => {
+        throw new Error('tx failed');
+      }),
+    ).rejects.toThrow('tx failed');
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(rollbackErr);
+    expect(release.mock.calls[0]?.[0]).toBeInstanceOf(Error);
   });
 });
