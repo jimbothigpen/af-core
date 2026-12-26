@@ -13,7 +13,7 @@ export const EVENT_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const DIGITS_RE = /^\d+$/;
 
-let lastProcessPruneMs = -Infinity;
+const lastPruneByClient = new WeakMap<DbClient, number>();
 
 export class EventCursorError extends Error {
   readonly [PUBLIC_ERROR_SYMBOL] = true as const;
@@ -27,12 +27,13 @@ export class EventCursorError extends Error {
 }
 
 export class EventDataTooLargeError extends RangeError {
-  readonly maxBytes = MAX_EVENT_DATA_BYTES;
+  readonly maxBytes: number;
   readonly actualBytes: number;
 
-  constructor(actualBytes: number) {
-    super(`Event data exceeds maximum size of 64 KB (${actualBytes} > ${MAX_EVENT_DATA_BYTES} bytes)`);
+  constructor(actualBytes: number, maxBytes = MAX_EVENT_DATA_BYTES) {
+    super(`Event data exceeds maximum size of ${maxBytes} bytes (${actualBytes} > ${maxBytes} bytes)`);
     this.name = 'EventDataTooLargeError';
+    this.maxBytes = maxBytes;
     this.actualBytes = actualBytes;
   }
 }
@@ -45,6 +46,12 @@ export interface CreateEventLogOptions {
   defaultLimit?: number;
   /** Maximum page size for `read()`. Defaults to 1000. */
   maxLimit?: number;
+  /** Maximum serialized byte size of `data`. Defaults to 65536 (64 KB). */
+  maxDataBytes?: number;
+  /** Trigger background `prune()` at most once per hour from `read()`. Defaults to `true`. */
+  autoPrune?: boolean;
+  /** Optional error hook for background `autoPrune` failures. */
+  onError?: (error: unknown) => void;
   /** Clock injection for deterministic tests. */
   now?: () => Date;
 }
@@ -194,6 +201,43 @@ function resolveReadLimit(limit: number | undefined, defaultLimit: number, maxLi
   return Math.min(limit, maxLimit);
 }
 
+function sanitizeString(value: string): string {
+  return (value.replace(/\u0000/g, '\uFFFD') as string & { toWellFormed(): string }).toWellFormed();
+}
+
+function sanitizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (typeof value === 'string') {
+    return sanitizeString(value);
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value;
+  }
+  if (seen.has(value)) {
+    throw new TypeError('Converting circular structure to JSON');
+  }
+  seen.add(value);
+  try {
+    const maybeToJson = (value as { toJSON?: unknown }).toJSON;
+    if (typeof maybeToJson === 'function') {
+      return sanitizeJsonValue((maybeToJson as () => unknown).call(value), seen);
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeJsonValue(item, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) continue;
+      out[sanitizeString(k)] = sanitizeJsonValue(v, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 /**
  * Creates a transactional, multi-process-safe event log backed by `af_events`
  * on PostgreSQL or SQLite.
@@ -209,233 +253,31 @@ export function createEventLog(options: CreateEventLogOptions): EventLog {
     Math.floor(validatePositiveNumber(options.defaultLimit ?? DEFAULT_EVENT_READ_LIMIT, 'defaultLimit')),
     maxLimit,
   );
+  const maxDataBytes = Math.floor(
+    validatePositiveNumber(options.maxDataBytes ?? MAX_EVENT_DATA_BYTES, 'maxDataBytes'),
+  );
+  const autoPrune = options.autoPrune ?? true;
+  const onError = options.onError;
   const now = options.now ?? (() => new Date());
 
-  return {
-    async append<TData = unknown>(
-      input: AppendEventInput<TData>,
-      appendOptions: AppendEventOptions,
-    ): Promise<EventLogEntry<TData>> {
-      assertNonEmptyString(input.tenantId, 'tenantId');
-      assertNonEmptyString(input.name, 'name');
+  const reportError = (error: unknown): void => {
+    if (!onError) return;
+    try {
+      onError(error);
+    } catch {
+      // Ignore errors thrown by user onError hooks.
+    }
+  };
 
-      const { tx } = appendOptions;
-      if (!tx || tx.backend !== client.backend) {
-        throw new TypeError(`append() requires a ${client.backend} transaction handle`);
-      }
+  const runPrune = async (): Promise<PruneEventsResult> => {
+    const nowMs = now().getTime();
+    const prevPruneMs = lastPruneByClient.get(client) ?? -Infinity;
+    if (nowMs - prevPruneMs < EVENT_PRUNE_INTERVAL_MS) {
+      return { deleted: 0, skipped: true };
+    }
+    lastPruneByClient.set(client, nowMs);
 
-      const dataValue = (input.data === undefined ? null : input.data) as TData;
-      const serialized = JSON.stringify(dataValue);
-      if (serialized === undefined) {
-        throw new TypeError('Event data must be JSON-serializable');
-      }
-      const byteLength = Buffer.byteLength(serialized, 'utf8');
-      if (byteLength > MAX_EVENT_DATA_BYTES) {
-        throw new EventDataTooLargeError(byteLength);
-      }
-
-      const eventId = randomUUID();
-      const subject = input.subject ?? null;
-      const createdAt = now();
-
-      if (tx.backend === 'postgres') {
-        // Serialize inserts per (tenant_id, name) until commit so a higher id
-        // cannot become visible before a lower id is committed.
-        await tx.client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', [
-          input.tenantId,
-          input.name,
-        ]);
-        const res = await tx.client.query<{ id: string | number; created_at: Date | string }>(
-          `INSERT INTO af_events (event_id, tenant_id, name, subject, data, created_at)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-           RETURNING id, created_at`,
-          [eventId, input.tenantId, input.name, subject, serialized, createdAt],
-        );
-        const row = res.rows[0]!;
-        return {
-          id: Number(row.id),
-          eventId,
-          tenantId: input.tenantId,
-          name: input.name,
-          subject,
-          data: dataValue,
-          createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
-        };
-      }
-
-      const createdAtMs = createdAt.getTime();
-      const info = tx.sqlite
-        .prepare(
-          `INSERT INTO af_events (event_id, tenant_id, name, subject, data, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(eventId, input.tenantId, input.name, subject, serialized, createdAtMs);
-
-      return {
-        id: Number(info.lastInsertRowid),
-        eventId,
-        tenantId: input.tenantId,
-        name: input.name,
-        subject,
-        data: dataValue,
-        createdAt: new Date(createdAtMs),
-      };
-    },
-
-    async read<TData = unknown>(input: ReadEventsInput): Promise<ReadEventsResult<TData>> {
-      assertNonEmptyString(input.tenantId, 'tenantId');
-      assertNonEmptyString(input.name, 'name');
-      const effectiveLimit = resolveReadLimit(input.limit, defaultLimit, maxLimit);
-
-      if (input.cursor == null) {
-        let maxId = 0;
-        if (client.backend === 'postgres') {
-          const res = await client.pool.query<{ max_id: string | number }>(
-            'SELECT COALESCE(MAX(id), 0) AS max_id FROM af_events WHERE tenant_id = $1 AND name = $2',
-            [input.tenantId, input.name],
-          );
-          maxId = Number(res.rows[0]?.max_id ?? 0);
-        } else {
-          const row = client.sqlite
-            .prepare<[string, string], { max_id: number }>(
-              'SELECT COALESCE(MAX(id), 0) AS max_id FROM af_events WHERE tenant_id = ? AND name = ?',
-            )
-            .get(input.tenantId, input.name);
-          maxId = Number(row?.max_id ?? 0);
-        }
-        return {
-          events: [],
-          cursor: encodeEventCursor(input.tenantId, input.name, maxId),
-          hasMore: false,
-          truncated: false,
-        };
-      }
-
-      const afterId = decodeEventCursor(input.cursor, input.tenantId, input.name);
-      const fetchLimit = effectiveLimit + 1;
-
-      if (client.backend === 'postgres') {
-        const markRes = await client.pool.query<{ pruned_through_id: string | number }>(
-          'SELECT pruned_through_id FROM af_event_marks WHERE tenant_id = $1 AND name = $2',
-          [input.tenantId, input.name],
-        );
-        const prunedThroughId =
-          markRes.rows[0]?.pruned_through_id == null ? null : Number(markRes.rows[0].pruned_through_id);
-        const truncated = prunedThroughId !== null && afterId < prunedThroughId;
-
-        const params: unknown[] = [input.tenantId, input.name, afterId];
-        let subjectClause = '';
-        if (input.subject === null) {
-          subjectClause = ' AND subject IS NULL';
-        } else if (typeof input.subject === 'string') {
-          params.push(input.subject);
-          subjectClause = ` AND subject = $${params.length}`;
-        }
-        params.push(fetchLimit);
-
-        const res = await client.pool.query<{
-          id: string | number;
-          event_id: string;
-          tenant_id: string;
-          name: string;
-          subject: string | null;
-          data: TData;
-          created_at: Date | string;
-        }>(
-          `SELECT id, event_id, tenant_id, name, subject, data, created_at
-           FROM af_events
-           WHERE tenant_id = $1 AND name = $2 AND id > $3${subjectClause}
-           ORDER BY id ASC
-           LIMIT $${params.length}`,
-          params,
-        );
-
-        const hasMore = res.rows.length > effectiveLimit;
-        const pageRows = hasMore ? res.rows.slice(0, effectiveLimit) : res.rows;
-        const events: EventLogEntry<TData>[] = pageRows.map((row) => ({
-          id: Number(row.id),
-          eventId: row.event_id,
-          tenantId: row.tenant_id,
-          name: row.name,
-          subject: row.subject,
-          data: row.data,
-          createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
-        }));
-
-        const nextCursor =
-          events.length > 0
-            ? encodeEventCursor(input.tenantId, input.name, events[events.length - 1]!.id)
-            : input.cursor;
-
-        return { events, cursor: nextCursor, hasMore, truncated };
-      }
-
-      const markRow = client.sqlite
-        .prepare<[string, string], { pruned_through_id: number }>(
-          'SELECT pruned_through_id FROM af_event_marks WHERE tenant_id = ? AND name = ?',
-        )
-        .get(input.tenantId, input.name);
-      const prunedThroughId = markRow ? Number(markRow.pruned_through_id) : null;
-      const truncated = prunedThroughId !== null && afterId < prunedThroughId;
-
-      const params: unknown[] = [input.tenantId, input.name, afterId];
-      let subjectClause = '';
-      if (input.subject === null) {
-        subjectClause = ' AND subject IS NULL';
-      } else if (typeof input.subject === 'string') {
-        subjectClause = ' AND subject = ?';
-        params.push(input.subject);
-      }
-      params.push(fetchLimit);
-
-      const rows = client.sqlite
-        .prepare<
-          unknown[],
-          {
-            id: number;
-            event_id: string;
-            tenant_id: string;
-            name: string;
-            subject: string | null;
-            data: string;
-            created_at: number;
-          }
-        >(
-          `SELECT id, event_id, tenant_id, name, subject, data, created_at
-           FROM af_events
-           WHERE tenant_id = ? AND name = ? AND id > ?${subjectClause}
-           ORDER BY id ASC
-           LIMIT ?`,
-        )
-        .all(...params);
-
-      const hasMore = rows.length > effectiveLimit;
-      const pageRows = hasMore ? rows.slice(0, effectiveLimit) : rows;
-      const events: EventLogEntry<TData>[] = pageRows.map((row) => ({
-        id: Number(row.id),
-        eventId: row.event_id,
-        tenantId: row.tenant_id,
-        name: row.name,
-        subject: row.subject,
-        data: JSON.parse(row.data) as TData,
-        createdAt: new Date(row.created_at),
-      }));
-
-      const nextCursor =
-        events.length > 0
-          ? encodeEventCursor(input.tenantId, input.name, events[events.length - 1]!.id)
-          : input.cursor;
-
-      return { events, cursor: nextCursor, hasMore, truncated };
-    },
-
-    async prune(): Promise<PruneEventsResult> {
-      const nowMs = now().getTime();
-      if (nowMs - lastProcessPruneMs < EVENT_PRUNE_INTERVAL_MS) {
-        return { deleted: 0, skipped: true };
-      }
-      lastProcessPruneMs = nowMs;
-
+    try {
       const cutoffMs = nowMs - retentionDays * 24 * 60 * 60 * 1000;
       let totalDeleted = 0;
 
@@ -525,7 +367,287 @@ export function createEventLog(options: CreateEventLogOptions): EventLog {
         if (count < EVENT_PRUNE_BATCH_SIZE) break;
       }
       return { deleted: totalDeleted, skipped: false };
+    } catch (error) {
+      if (prevPruneMs === -Infinity) {
+        lastPruneByClient.delete(client);
+      } else {
+        lastPruneByClient.set(client, prevPruneMs);
+      }
+      throw error;
+    }
+  };
+
+  const triggerAutoPrune = (): void => {
+    if (!autoPrune) return;
+    const nowMs = now().getTime();
+    const prevPruneMs = lastPruneByClient.get(client) ?? -Infinity;
+    if (nowMs - prevPruneMs < EVENT_PRUNE_INTERVAL_MS) return;
+    void runPrune().catch((err) => {
+      reportError(err);
+    });
+  };
+
+  return {
+    async append<TData = unknown>(
+      input: AppendEventInput<TData>,
+      appendOptions: AppendEventOptions,
+    ): Promise<EventLogEntry<TData>> {
+      assertNonEmptyString(input.tenantId, 'tenantId');
+      assertNonEmptyString(input.name, 'name');
+
+      const { tx } = appendOptions;
+      if (!tx || tx.backend !== client.backend) {
+        throw new TypeError(`append() requires a ${client.backend} transaction handle`);
+      }
+
+      const rawData = input.data === undefined ? null : input.data;
+      const sanitizedData = sanitizeJsonValue(rawData) as TData;
+      const serialized = JSON.stringify(sanitizedData);
+      if (serialized === undefined) {
+        throw new TypeError('Event data must be JSON-serializable');
+      }
+      const byteLength = Buffer.byteLength(serialized, 'utf8');
+      if (byteLength > maxDataBytes) {
+        throw new EventDataTooLargeError(byteLength, maxDataBytes);
+      }
+
+      const eventId = randomUUID();
+      const subject = input.subject ?? null;
+      const createdAt = now();
+
+      if (tx.backend === 'postgres') {
+        // Lock per tenant to avoid cross-name advisory lock deadlocks.
+        await tx.client.query("SELECT pg_advisory_xact_lock(hashtextextended('af_events:' || $1, 0))", [
+          input.tenantId,
+        ]);
+        const res = await tx.client.query<{ id: string | number; created_at: Date | string }>(
+          `INSERT INTO af_events (event_id, tenant_id, name, subject, data, created_at)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+           RETURNING id, created_at`,
+          [eventId, input.tenantId, input.name, subject, serialized, createdAt],
+        );
+        const row = res.rows[0]!;
+        return {
+          id: Number(row.id),
+          eventId,
+          tenantId: input.tenantId,
+          name: input.name,
+          subject,
+          data: sanitizedData,
+          createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+        };
+      }
+
+      const createdAtMs = createdAt.getTime();
+      const info = tx.sqlite
+        .prepare(
+          `INSERT INTO af_events (event_id, tenant_id, name, subject, data, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(eventId, input.tenantId, input.name, subject, serialized, createdAtMs);
+
+      return {
+        id: Number(info.lastInsertRowid),
+        eventId,
+        tenantId: input.tenantId,
+        name: input.name,
+        subject,
+        data: sanitizedData,
+        createdAt: new Date(createdAtMs),
+      };
     },
+
+    async read<TData = unknown>(input: ReadEventsInput): Promise<ReadEventsResult<TData>> {
+      assertNonEmptyString(input.tenantId, 'tenantId');
+      assertNonEmptyString(input.name, 'name');
+      const effectiveLimit = resolveReadLimit(input.limit, defaultLimit, maxLimit);
+      triggerAutoPrune();
+
+      const afterId = input.cursor == null ? null : decodeEventCursor(input.cursor, input.tenantId, input.name);
+      const fetchLimit = effectiveLimit + 1;
+
+      if (client.backend === 'postgres') {
+        const conn = await client.pool.connect();
+        try {
+          await conn.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+          const snapRes = await conn.query<{ h: string | number; pruned_through_id: string | number | null }>(
+            `SELECT
+               GREATEST(
+                 COALESCE((SELECT MAX(id) FROM af_events WHERE tenant_id = $1 AND name = $2), 0),
+                 COALESCE((SELECT pruned_through_id FROM af_event_marks WHERE tenant_id = $1 AND name = $2), 0)
+               ) AS h,
+               (SELECT pruned_through_id FROM af_event_marks WHERE tenant_id = $1 AND name = $2) AS pruned_through_id`,
+            [input.tenantId, input.name],
+          );
+          const h = Number(snapRes.rows[0]?.h ?? 0);
+          const prunedThroughId =
+            snapRes.rows[0]?.pruned_through_id == null ? null : Number(snapRes.rows[0].pruned_through_id);
+
+          if (afterId === null) {
+            await conn.query('COMMIT');
+            return {
+              events: [],
+              cursor: encodeEventCursor(input.tenantId, input.name, h),
+              hasMore: false,
+              truncated: false,
+            };
+          }
+
+          if (afterId > h) {
+            await conn.query('COMMIT');
+            return {
+              events: [],
+              cursor: encodeEventCursor(input.tenantId, input.name, h),
+              hasMore: false,
+              truncated: true,
+            };
+          }
+
+          const truncated = prunedThroughId !== null && afterId < prunedThroughId;
+          const params: unknown[] = [input.tenantId, input.name, afterId, h];
+          let subjectClause = '';
+          if (input.subject === null) {
+            subjectClause = ' AND subject IS NULL';
+          } else if (typeof input.subject === 'string') {
+            params.push(input.subject);
+            subjectClause = ` AND subject = $${params.length}`;
+          }
+          params.push(fetchLimit);
+
+          const res = await conn.query<{
+            id: string | number;
+            event_id: string;
+            tenant_id: string;
+            name: string;
+            subject: string | null;
+            data: TData;
+            created_at: Date | string;
+          }>(
+            `SELECT id, event_id, tenant_id, name, subject, data, created_at
+             FROM af_events
+             WHERE tenant_id = $1 AND name = $2 AND id > $3 AND id <= $4${subjectClause}
+             ORDER BY id ASC
+             LIMIT $${params.length}`,
+            params,
+          );
+          await conn.query('COMMIT');
+
+          const hasMore = res.rows.length > effectiveLimit;
+          const pageRows = hasMore ? res.rows.slice(0, effectiveLimit) : res.rows;
+          const events: EventLogEntry<TData>[] = pageRows.map((row) => ({
+            id: Number(row.id),
+            eventId: row.event_id,
+            tenantId: row.tenant_id,
+            name: row.name,
+            subject: row.subject,
+            data: row.data,
+            createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+          }));
+
+          const nextCursor = hasMore
+            ? encodeEventCursor(input.tenantId, input.name, events[events.length - 1]!.id)
+            : encodeEventCursor(input.tenantId, input.name, h);
+
+          return { events, cursor: nextCursor, hasMore, truncated };
+        } catch (err) {
+          try {
+            await conn.query('ROLLBACK');
+          } catch {
+            // Ignore rollback errors.
+          }
+          throw err;
+        } finally {
+          conn.release();
+        }
+      }
+
+      const sqliteSnapshot = client.sqlite.transaction(() => {
+        const snap = client.sqlite
+          .prepare<[string, string, string, string, string, string], { h: number; pruned_through_id: number | null }>(
+            `SELECT
+               MAX(
+                 COALESCE((SELECT MAX(id) FROM af_events WHERE tenant_id = ? AND name = ?), 0),
+                 COALESCE((SELECT pruned_through_id FROM af_event_marks WHERE tenant_id = ? AND name = ?), 0)
+               ) AS h,
+               (SELECT pruned_through_id FROM af_event_marks WHERE tenant_id = ? AND name = ?) AS pruned_through_id`,
+          )
+          .get(input.tenantId, input.name, input.tenantId, input.name, input.tenantId, input.name);
+        const h = Number(snap?.h ?? 0);
+        const prunedThroughId = snap?.pruned_through_id == null ? null : Number(snap.pruned_through_id);
+
+        if (afterId === null) {
+          return {
+            events: [] as EventLogEntry<TData>[],
+            cursor: encodeEventCursor(input.tenantId, input.name, h),
+            hasMore: false,
+            truncated: false,
+          };
+        }
+
+        if (afterId > h) {
+          return {
+            events: [] as EventLogEntry<TData>[],
+            cursor: encodeEventCursor(input.tenantId, input.name, h),
+            hasMore: false,
+            truncated: true,
+          };
+        }
+
+        const truncated = prunedThroughId !== null && afterId < prunedThroughId;
+        const params: unknown[] = [input.tenantId, input.name, afterId, h];
+        let subjectClause = '';
+        if (input.subject === null) {
+          subjectClause = ' AND subject IS NULL';
+        } else if (typeof input.subject === 'string') {
+          subjectClause = ' AND subject = ?';
+          params.push(input.subject);
+        }
+        params.push(fetchLimit);
+
+        const rows = client.sqlite
+          .prepare<
+            unknown[],
+            {
+              id: number;
+              event_id: string;
+              tenant_id: string;
+              name: string;
+              subject: string | null;
+              data: string;
+              created_at: number;
+            }
+          >(
+            `SELECT id, event_id, tenant_id, name, subject, data, created_at
+             FROM af_events
+             WHERE tenant_id = ? AND name = ? AND id > ? AND id <= ?${subjectClause}
+             ORDER BY id ASC
+             LIMIT ?`,
+          )
+          .all(...params);
+
+        const hasMore = rows.length > effectiveLimit;
+        const pageRows = hasMore ? rows.slice(0, effectiveLimit) : rows;
+        const events: EventLogEntry<TData>[] = pageRows.map((row) => ({
+          id: Number(row.id),
+          eventId: row.event_id,
+          tenantId: row.tenant_id,
+          name: row.name,
+          subject: row.subject,
+          data: JSON.parse(row.data) as TData,
+          createdAt: new Date(row.created_at),
+        }));
+
+        const nextCursor = hasMore
+          ? encodeEventCursor(input.tenantId, input.name, events[events.length - 1]!.id)
+          : encodeEventCursor(input.tenantId, input.name, h);
+
+        return { events, cursor: nextCursor, hasMore, truncated };
+      });
+
+      return sqliteSnapshot();
+    },
+
+    prune: runPrune,
   };
 }
 
