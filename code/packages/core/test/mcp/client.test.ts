@@ -16,8 +16,22 @@ async function readNodeRequestBody(req: http.IncomingMessage): Promise<Uint8Arra
   return new Uint8Array(Buffer.concat(chunks));
 }
 
+function handshake(body: { id?: unknown; method?: string }): Response | undefined {
+  if (body.method === 'server/discover') {
+    return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } });
+  }
+  if (body.method === 'initialize') {
+    return Response.json({ jsonrpc: '2.0', id: body.id, result: {
+      protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' },
+    } });
+  }
+  if (body.method === 'notifications/initialized' || body.method === undefined) return new Response(null, { status: 202 });
+  return undefined;
+}
+
 async function startServer(
   handler: (request: Request) => Promise<Response>,
+  mockHandshake = true,
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const server = http.createServer(async (req, res) => {
     const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -38,7 +52,10 @@ async function startServer(
       headers,
       body: body as BodyInit | undefined,
     });
-    const webResponse = await handler(webRequest);
+    const setupResponse = mockHandshake
+      ? handshake(method === 'POST' ? await webRequest.clone().json() as { id?: unknown; method?: string } : {})
+      : undefined;
+    const webResponse = setupResponse ?? await handler(webRequest);
     res.statusCode = webResponse.status;
     webResponse.headers.forEach((value, key) => {
       res.setHeader(key, value);
@@ -151,7 +168,7 @@ describe('createMcpClient', () => {
       const { id } = await request.json() as { id: number };
       requests += 1;
       return Response.json({ jsonrpc: '2.0', id, result: {
-        tools: [{ name: `tool-${requests}` }],
+        tools: [{ name: `tool-${requests}`, inputSchema: { type: 'object' } }],
         ...(requests < 5 ? { nextCursor: `cursor-${requests}` } : {}),
       } });
     });
@@ -164,7 +181,16 @@ describe('createMcpClient', () => {
   it('returns and closes a live SSE stream immediately after its response', async () => {
     let closed = false;
     const server = http.createServer(async (req, res) => {
-      const { id } = JSON.parse(Buffer.from(await readNodeRequestBody(req)).toString()) as { id: number };
+      const body = req.method === 'POST'
+        ? JSON.parse(Buffer.from(await readNodeRequestBody(req)).toString()) as { id?: unknown; method?: string }
+        : {};
+      const setupResponse = handshake(body);
+      if (setupResponse) {
+        res.writeHead(setupResponse.status, Object.fromEntries(setupResponse.headers));
+        res.end(await setupResponse.text());
+        return;
+      }
+      const { id } = body;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.on('close', () => { closed = true; });
       res.write(': keepalive\n\n');
@@ -280,15 +306,15 @@ describe('createMcpClient', () => {
       const allTools = payload.result.tools;
       const mid = Math.ceil(allTools.length / 2);
       const page = body.params?.cursor === 'page-2'
-        ? { tools: allTools.slice(mid) }
-        : { tools: allTools.slice(0, mid), nextCursor: 'page-2' };
+        ? { ...payload.result, tools: allTools.slice(mid) }
+        : { ...payload.result, tools: allTools.slice(0, mid), nextCursor: 'page-2' };
       return new Response(
         JSON.stringify({ jsonrpc: '2.0', id: body.id, result: page }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     };
 
-    const server = await startServer(paginatedHandler);
+    const server = await startServer(paginatedHandler, false);
     closers.push(server.close);
 
     const client = createMcpClient({ url: server.url, token: TOKEN, egress: 'private' });
@@ -305,7 +331,7 @@ describe('createMcpClient', () => {
   });
 
   it('throws McpToolError when the server returns isError: true', async () => {
-    const server = await startServer(makeCoreMcpHandler());
+    const server = await startServer(makeCoreMcpHandler(), false);
     closers.push(server.close);
 
     const client = createMcpClient({ url: server.url, token: TOKEN, egress: 'private' });
@@ -314,7 +340,7 @@ describe('createMcpClient', () => {
   });
 
   it('rejects results exceeding maxResultBytes', async () => {
-    const server = await startServer(makeCoreMcpHandler());
+    const server = await startServer(makeCoreMcpHandler(), false);
     closers.push(server.close);
 
     const client = createMcpClient({
@@ -327,7 +353,7 @@ describe('createMcpClient', () => {
   });
 
   it('times out when the server exceeds timeoutMs', async () => {
-    const server = await startServer(makeCoreMcpHandler());
+    const server = await startServer(makeCoreMcpHandler(), false);
     closers.push(server.close);
 
     const client = createMcpClient({
@@ -340,7 +366,7 @@ describe('createMcpClient', () => {
   });
 
   it('preserves false, null, and empty values unchanged', async () => {
-    const server = await startServer(makeCoreMcpHandler());
+    const server = await startServer(makeCoreMcpHandler(), false);
     closers.push(server.close);
 
     const client = createMcpClient({ url: server.url, token: TOKEN, egress: 'private' });
@@ -367,7 +393,7 @@ describe('createMcpClient', () => {
   });
 
   it('works with loadMcpTools', async () => {
-    const server = await startServer(makeCoreMcpHandler());
+    const server = await startServer(makeCoreMcpHandler(), false);
     closers.push(server.close);
 
     const client = createMcpClient({ url: server.url, token: TOKEN, egress: 'private' });
