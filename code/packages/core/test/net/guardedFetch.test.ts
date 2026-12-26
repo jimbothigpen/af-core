@@ -83,6 +83,38 @@ describe('createGuardedFetch', () => {
     await disconnected;
   });
 
+  it('replays Blob uploads through 307 redirects and strips cross-origin secrets', async () => {
+    const destination = await serve(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.end(JSON.stringify({ body: Buffer.concat(chunks).toString(), authorization: req.headers.authorization, key: req.headers['x-api-key'] }));
+    });
+    const source = await serve((_req, res) => {
+      res.writeHead(307, { location: destination.url.href });
+      res.end();
+    });
+    const fetch = createGuardedFetch({ egress: 'private', allowedPorts: [source.url.port, destination.url.port] });
+    const response = await fetch(source.url, { method: 'POST', body: new Blob(['payload']), headers: { authorization: 'secret', 'x-api-key': 'secret' } });
+    expect(await response.json()).toEqual({ body: 'payload' });
+    expect(response.redirected).toBe(true);
+    expect(response.url).toBe(destination.url.href);
+  });
+
+  it('honors redirect error mode and rejects loops', async () => {
+    const { url, fetch } = await serve((_req, res) => {
+      res.writeHead(302, { location: '/' });
+      res.end();
+    });
+    await expect(fetch(url, { redirect: 'error' })).rejects.toThrow('Redirect forbidden');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'redirect_loop' });
+  });
+
+  it('rejects pre-aborted requests', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(createGuardedFetch()('http://example.test', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('defaults to public egress regardless of ambient private settings', async () => {
     await expect(createGuardedFetch()('http://127.0.0.1/')).rejects.toMatchObject({ code: 'blocked_address' });
   });

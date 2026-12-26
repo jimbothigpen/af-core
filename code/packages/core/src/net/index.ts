@@ -14,3 +14,5 @@ export {
   safeFetch,
 } from './safeFetch.js';
 export type { ResolvedTarget, SafeFetchOptions } from './safeFetch.js';
+export { createGuardedFetch } from './guardedFetch.js';
+export type { GuardedFetchOptions } from './guardedFetch.js';
