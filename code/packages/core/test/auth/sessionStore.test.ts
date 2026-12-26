@@ -254,21 +254,10 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     // Local user sign-in -> authenticate -> logout -> reuse refused
     const { createDbLocalUserStore, createLocalUserSession, createLocalSessionAuthenticator, createLogoutHandler } =
       await import('../../src/auth/index.js');
-    sqlite.exec(`
-      CREATE TABLE local_users (
-        id text PRIMARY KEY,
-        tenant_id text NOT NULL DEFAULT 'default',
-        username text NOT NULL,
-        password_hash text NOT NULL,
-        display_name text,
-        role text NOT NULL DEFAULT 'user',
-        is_active integer NOT NULL DEFAULT 1,
-        session_version integer NOT NULL DEFAULT 1,
-        password_changed_at integer,
-        created_at integer NOT NULL,
-        updated_at integer NOT NULL
-      );
-    `);
+    const localMigs = coreMigrations.filter(
+      (m) => m.id === '0002_local_users' || m.id === '0003_local_user_revocation',
+    );
+    await runAdvisoryMigrations({ backend: 'sqlite', db, sqlite } as never, { migrations: localMigs });
     const localStore = createDbLocalUserStore({ backend: 'sqlite', db, sqlite } as never);
     const localUser = await localStore.createUser({
       username: 'alice',
