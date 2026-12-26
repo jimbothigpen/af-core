@@ -50,13 +50,13 @@ describe('resolveBackend', () => {
   });
 
   it('accepts pg and postgresql in options.backend', () => {
-    expect(resolveBackend({}, { backend: 'pg' as unknown as 'postgres' })).toBe('postgres');
-    expect(resolveBackend({}, { backend: 'postgresql' as unknown as 'postgres' })).toBe('postgres');
+    expect(resolveBackend({}, { backend: 'pg' })).toBe('postgres');
+    expect(resolveBackend({}, { backend: 'postgresql' })).toBe('postgres');
   });
 
   it('selects postgres when connection parts are set and rejects sqlite with parts', () => {
     expect(resolveBackend({ DB_HOST: 'localhost', DB_NAME: 'app' })).toBe('postgres');
-    expect(resolveBackend({}, { host: 'localhost', database: 'app' } as never)).toBe('postgres');
+    expect(resolveBackend({}, { host: 'localhost', database: 'app' })).toBe('postgres');
     expect(() => resolveBackend({ DB_HOST: 'localhost', DB_BACKEND: 'sqlite' })).toThrow(/sqlite/i);
   });
 
@@ -536,8 +536,8 @@ describe('createDbClient (postgres pool options & errors)', () => {
     expect(pools).toHaveLength(2);
     const primaryErr = new Error('idle primary lost');
     const readErr = new Error('idle replica lost');
-    expect(() => pools[0].emit('error', primaryErr)).not.toThrow();
-    expect(() => pools[1].emit('error', readErr)).not.toThrow();
+    expect(() => pools[0]!.emit('error', primaryErr)).not.toThrow();
+    expect(() => pools[1]!.emit('error', readErr)).not.toThrow();
     expect(onPoolError).toHaveBeenCalledTimes(2);
     expect(onPoolError).toHaveBeenNthCalledWith(1, primaryErr, 'primary');
     expect(onPoolError).toHaveBeenNthCalledWith(2, readErr, 'read');
@@ -547,7 +547,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
     const defaultClient = await createPgClientMod({
       env: { DATABASE_URL: 'postgres://u:p@localhost:5432/primary' },
     });
-    expect(() => pools[2].emit('error', new Error('idle lost without handler'))).not.toThrow();
+    expect(() => pools[2]!.emit('error', new Error('idle lost without handler'))).not.toThrow();
     expect(warnSpy).toHaveBeenCalled();
     if (defaultClient.backend === 'postgres') await defaultClient.close();
   });

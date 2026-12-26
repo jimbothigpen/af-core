@@ -6,27 +6,11 @@
  */
 
 import { getEnvBool, getEnvInt, getEnvOrFile } from '@agent-fabric/core/config';
+import { resolveBackend } from '@agent-fabric/core/db';
 import pkg from '../../package.json';
 
 function trimSlash(value: string): string {
   return value.replace(/\/+$/, '');
-}
-
-function resolveDbBackend(raw: string | undefined, databaseUrl: string | undefined): 'postgres' | 'sqlite' {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return databaseUrl ? 'postgres' : 'sqlite';
-  }
-  switch (trimmed.toLowerCase()) {
-    case 'postgres':
-    case 'postgresql':
-    case 'pg':
-      return 'postgres';
-    case 'sqlite':
-      return 'sqlite';
-    default:
-      throw new Error(`Invalid DB_BACKEND: "${trimmed}" (expected postgres, postgresql, pg, or sqlite)`);
-  }
 }
 
 export interface ServiceConfig {
@@ -65,7 +49,7 @@ export interface ServiceConfig {
 export function loadServiceConfig(service = 'af-template', version = pkg.version): ServiceConfig {
   const publicUrlRaw = getEnvOrFile('PUBLIC_URL') ?? `http://localhost:${getEnvInt('PORT', 3000)}`;
   const databaseUrl = getEnvOrFile('DATABASE_URL');
-  const dbBackend = resolveDbBackend(getEnvOrFile('DB_BACKEND'), databaseUrl);
+  const dbBackend = resolveBackend(process.env, { databaseUrl });
 
   return {
     service,
