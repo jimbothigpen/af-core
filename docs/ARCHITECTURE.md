@@ -109,6 +109,8 @@
   - SQL-backed `WebhookSubscriptionStore` (`af_event_webhooks` via `coreMigrations` `0008_event_webhooks`) for PostgreSQL and SQLite. Stores `tenant_id`, `subject`, and `key_id` per subscription and encrypts signing secrets via `SecretStore`. One store serves all tenants of a service, deriving each subscription's tenant and subject from `record.principal` and returning them on reads.
 - **`SEP-3415` Open Stream Auth Recheck (`eventOptions.recheckAuthMs`):**
   - Open MCP event streams re-authenticate at `eventOptions.recheckAuthMs` (default `60000` ms) using the original request headers. If authentication is refused, the subject or tenant changes, or required event scopes are missing, the subscription terminates with `EventsError('forbidden')` and an audit record is emitted; if `authenticate` throws or returns a `429`/`5xx` rejection, the error is logged and the stream remains open until the next interval.
+- **`SEP-3415` Webhook Event Delivery (`eventOptions.webhooks`):**
+  - Webhook delivery is off by default and can be enabled by passing `eventOptions.webhooks: { store, ttlMs?, trustedOrigins? }` to `createMcpHandler` or `createLazyMcpGatewayHandler`. `store` is a shared `WebhookSubscriptionStore` (e.g. `createSqlWebhookSubscriptionStore`) serving all tenants with `tenantId` and `subject` derived from the principal. `ttlMs` defaults to `3600000` (1 hour). Delivery uses `nodeWebhookSender()` which blocks private network addresses unless explicitly listed in `trustedOrigins`. Expired subscriptions are pruned via `store.pruneExpired(now - 3600000)` at most once per hour on delivery (never at startup), with any pruning error logged.
 
 ### 2.6 `@agent-fabric/core/ai`
 - **Provider-Agnostic OpenAI-Compatible Client:**
