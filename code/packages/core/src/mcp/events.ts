@@ -273,14 +273,18 @@ export function createMcpEventsController(options: {
           );
         } catch (err) {
           if (err instanceof EventsError) throw err;
-          options.logger?.error('MCP event check failed', {
-            event: event.name,
-            subscriptionId: ctx.subscriptionId,
-            tenantId,
-            mode: ctx.mode,
-            error: redactSensitiveFields(err),
-          });
-          return { events: [], cursor };
+          try {
+            options.logger?.error('MCP event check failed', {
+              event: event.name,
+              subscriptionId: ctx.subscriptionId,
+              tenantId,
+              mode: ctx.mode,
+              error: redactSensitiveFields(err),
+            });
+          } catch {
+            // Never let logger failures replace the neutral client error.
+          }
+          throw new Error('Event check failed');
         }
       },
     });

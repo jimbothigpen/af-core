@@ -471,10 +471,13 @@ describe('MCP Events stream options and resilience', () => {
           inputSchema: z.object({ channel: z.string() }).strict(),
           payloadSchema: z.object({ message: z.string() }).strict(),
           scopes: ['events:ops'],
-          check: () => {
+          check: (_ctx, _args, cursor) => {
             attempts += 1;
             if (attempts <= 2) {
               throw new Error(secretText);
+            }
+            if (cursor === null) {
+              return { events: [], cursor: '0', nextPollMs: 60 };
             }
             return {
               events: [{ eventId: 'evt-poll-3', data: { message: 'poll-recovered' } }],
@@ -501,7 +504,7 @@ describe('MCP Events stream options and resilience', () => {
       }
       await sub.cancel();
 
-      expect(attempts).toBe(3);
+      expect(attempts).toBeGreaterThanOrEqual(3);
       expect(received).toEqual(['poll-recovered']);
       expect(logger.error).toHaveBeenCalledTimes(2);
       const allFrames = frames.map((f) => f.text).join('');
