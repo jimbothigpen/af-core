@@ -152,7 +152,7 @@ describe('template local auth, session revocation, and local-users router', () =
     );
     expect(await sessionRes.json()).toMatchObject({
       authenticated: true,
-      user: { id: aliceId, label: 'alice', role: 'admin', authMethod: 'local' },
+      user: { id: aliceId, label: 'Alice Admin', role: 'admin', authMethod: 'local' },
     });
 
     // Alice changes her own password -> prior cookie is immediately revoked
