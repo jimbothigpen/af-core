@@ -5,7 +5,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createDbClient, type SqliteDbClient } from '../../src/db/client.js';
+import { createDbClient, type DbClient, type SqliteDbClient } from '../../src/db/client.js';
+import {
+  convertTable,
+  isoTextToTimestamp,
+  toBoolean,
+  toJsonText,
+  uuidToText,
+} from '../../src/db/convertTable.js';
 import {
   coreMigrations,
   runAdvisoryMigrations,
@@ -13,6 +20,7 @@ import {
   type Migration,
   type MigrationResult,
 } from '../../src/db/migrate.js';
+import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const coreRoot = resolve(testDir, '../..');
@@ -388,3 +396,126 @@ main().catch((err) => {
     }
   });
 });
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(
+    `Migration.run returning convertTable (${backend})`,
+    () => {
+      let client: DbClient | undefined;
+      let schema: PgTestSchema | undefined;
+
+      afterEach(async () => {
+        await client?.close();
+        client = undefined;
+        await schema?.drop();
+        schema = undefined;
+      });
+
+      it('compiles when run returns convertTable and finishes before the next migration starts', async () => {
+        if (backend === 'postgres') {
+          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'migrate_return_conv');
+          client = await schema.createClient({ env: {} });
+          await client.pool.query(`
+            CREATE TABLE users (
+              id uuid PRIMARY KEY,
+              email text NOT NULL,
+              username text,
+              display_name text,
+              password_hash text,
+              role text NOT NULL DEFAULT 'user',
+              is_active boolean NOT NULL DEFAULT true,
+              groups text[] NOT NULL DEFAULT '{}',
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now()
+            );
+            INSERT INTO users (id, email, groups, created_at, updated_at)
+            VALUES ('550e8400-e29b-41d4-a716-446655440000', 'ada@example.com', ARRAY['admins'], '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+          `);
+        } else {
+          client = await createDbClient({
+            backend: 'sqlite',
+            sqlitePath: ':memory:',
+            assertHa: false,
+          });
+          if (client.backend !== 'sqlite') throw new Error('Expected sqlite');
+          client.sqlite.exec(`
+            CREATE TABLE users (
+              id TEXT PRIMARY KEY,
+              email TEXT NOT NULL,
+              username TEXT,
+              display_name TEXT,
+              password_hash TEXT,
+              role TEXT NOT NULL DEFAULT 'user',
+              is_active INTEGER NOT NULL DEFAULT 1,
+              groups TEXT NOT NULL DEFAULT '[]',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            INSERT INTO users (id, email, groups, created_at, updated_at)
+            VALUES ('550e8400-e29b-41d4-a716-446655440000', 'ada@example.com', '["admins"]', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+          `);
+        }
+
+        let observedRowsInNextMigration: unknown[] = [];
+
+        const migrations: Migration[] = [
+          {
+            id: '0100_convert_legacy_users',
+            pg: [],
+            sqlite: [],
+            sqliteForeignKeysOff: true,
+            run: (tx) =>
+              convertTable(tx, {
+                table: 'users',
+                extended: true,
+                backupName: 'users_before_core',
+                batchSize: 500,
+                rewireForeignKeys: false,
+                columns: {
+                  id: (row) => uuidToText(row.id),
+                  email: 'email',
+                  username: 'username',
+                  display_name: 'display_name',
+                  password_hash: 'password_hash',
+                  role: 'role',
+                  is_active: (row) => toBoolean(row.is_active),
+                  groups: (row) => toJsonText(row.groups ?? []),
+                  tenant_id: (row) => (typeof row.tenant_id === 'string' ? row.tenant_id : 'default'),
+                  created_at: (row) => isoTextToTimestamp(row.created_at),
+                  updated_at: (row) => isoTextToTimestamp(row.updated_at),
+                },
+              }),
+          },
+          {
+            id: '0101_verify_after_convert',
+            pg: [],
+            sqlite: [],
+            run: (tx) => {
+              if (tx.backend === 'postgres') {
+                return tx.client
+                  .query('SELECT id, email, groups, tenant_id FROM users ORDER BY email')
+                  .then((res) => {
+                    observedRowsInNextMigration = res.rows;
+                  });
+              }
+              observedRowsInNextMigration = tx.sqlite
+                .prepare('SELECT id, email, groups, tenant_id FROM users ORDER BY email')
+                .all();
+            },
+          },
+        ];
+
+        const result = await runAdvisoryMigrations(client, { migrations });
+        expect(result.applied).toEqual(['0100_convert_legacy_users', '0101_verify_after_convert']);
+        expect(observedRowsInNextMigration).toEqual([
+          {
+            id: '550e8400-e29b-41d4-a716-446655440000',
+            email: 'ada@example.com',
+            groups: '["admins"]',
+            tenant_id: 'default',
+          },
+        ]);
+      });
+    },
+  );
+}
