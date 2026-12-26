@@ -34,15 +34,14 @@ export interface ApiKeyScopeOption {
 export interface ApiKeyItem {
   id: string;
   name: string;
-  keyPrefix: string;
-  userId?: string | null;
+  prefix: string;
   scopes: string[];
-  rateLimitRpm?: number | null;
-  expiresAt?: Date | string | null;
-  lastUsedAt?: Date | string | null;
-  revokedAt?: Date | string | null;
-  createdBy?: string | null;
-  createdAt?: Date | string | null;
+  userId: string | null;
+  rateLimitRpm: number | null;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
 }
 
 export interface CreateApiKeyInput {
@@ -52,10 +51,7 @@ export interface CreateApiKeyInput {
   rateLimitRpm?: number | null;
 }
 
-export interface CreateApiKeyResult {
-  key: string;
-  record?: ApiKeyItem;
-}
+export type CreateApiKeyResult = ApiKeyItem & { key: string };
 
 export interface ApiKeysApi {
   list(): Promise<readonly ApiKeyItem[]>;
@@ -125,9 +121,9 @@ export function apiKeysApi(baseUrl = '/api/keys'): ApiKeysApi {
 
   return {
     async list(): Promise<readonly ApiKeyItem[]> {
-      const data = await requestJson<ApiKeyItem[] | { keys?: ApiKeyItem[] }>(normalizedBaseUrl);
+      const data = await requestJson<ApiKeyItem[] | { items?: ApiKeyItem[] }>(normalizedBaseUrl);
       if (Array.isArray(data)) return data;
-      return Array.isArray(data?.keys) ? data.keys : [];
+      return Array.isArray(data?.items) ? data.items : [];
     },
 
     async create(input: CreateApiKeyInput): Promise<CreateApiKeyResult> {
@@ -138,14 +134,11 @@ export function apiKeysApi(baseUrl = '/api/keys'): ApiKeysApi {
     },
 
     async revoke(id: string): Promise<ApiKeyItem | void> {
-      const data = await requestJson<ApiKeyItem | { record?: ApiKeyItem } | undefined>(
+      const data = await requestJson<ApiKeyItem | undefined>(
         `${normalizedBaseUrl}/${encodeURIComponent(id)}`,
         { method: 'DELETE' },
       );
       if (!data) return undefined;
-      if (typeof data === 'object' && 'record' in data) {
-        return data.record;
-      }
       return 'id' in data ? data : undefined;
     },
   };
@@ -204,10 +197,15 @@ export function ApiKeysPanel({
   const apiRef = useRef(resolvedApi);
   apiRef.current = resolvedApi;
   const loadSeqRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const creatingRef = useRef(false);
+  const revokingRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [noAccess, setNoAccess] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
 
   const [showCreate, setShowCreate] = useState(false);
@@ -231,25 +229,38 @@ export function ApiKeysPanel({
 
   const loadKeys = useCallback(async (opts: { silent?: boolean } = {}) => {
     const seq = ++loadSeqRef.current;
+    const isInitial = !hasLoadedRef.current;
     if (!opts.silent) {
-      setLoading(true);
+      if (isInitial) {
+        setLoading(true);
+      } else {
+        setRefreshing(true);
+      }
     }
     setNoAccess(false);
     setLoadError(null);
+    setRefreshError(null);
     try {
       const result = await apiRef.current.list();
       if (seq !== loadSeqRef.current) return;
+      hasLoadedRef.current = true;
       setKeys([...result]);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       if (isNoAccessError(err)) {
         setNoAccess(true);
       } else {
-        setLoadError(err instanceof Error ? err.message : 'Failed to load API keys');
+        const message = err instanceof Error ? err.message : 'Failed to load API keys';
+        if (isInitial) {
+          setLoadError(message);
+        } else {
+          setRefreshError(message);
+        }
       }
     } finally {
       if (seq === loadSeqRef.current) {
         setLoading(false);
+        setRefreshing(false);
       }
     }
   }, []);
@@ -277,6 +288,7 @@ export function ApiKeysPanel({
 
   const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
+    if (creatingRef.current) return;
     setActionError(null);
 
     const trimmedName = keyName.trim();
@@ -286,15 +298,31 @@ export function ApiKeysPanel({
     }
 
     let normalizedExpiresAt: string | null = null;
-    if (expiresAt.trim() !== '') {
-      const parsed = new Date(expiresAt);
+    const trimmedExpires = expiresAt.trim();
+    if (trimmedExpires !== '') {
+      let parsed: Date;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedExpires)) {
+        const [y, m, d] = trimmedExpires.split('-').map(Number);
+        parsed = new Date(y!, m! - 1, d!, 23, 59, 59, 999);
+        if (parsed.getFullYear() !== y || parsed.getMonth() !== m! - 1 || parsed.getDate() !== d) {
+          setActionError('Expiration date is invalid.');
+          return;
+        }
+      } else {
+        parsed = new Date(trimmedExpires);
+      }
       if (Number.isNaN(parsed.getTime())) {
         setActionError('Expiration date is invalid.');
+        return;
+      }
+      if (parsed.getTime() <= Date.now()) {
+        setActionError('Expiration date must be in the future.');
         return;
       }
       normalizedExpiresAt = parsed.toISOString();
     }
 
+    creatingRef.current = true;
     setCreating(true);
     try {
       const result = await apiRef.current.create({
@@ -307,22 +335,21 @@ export function ApiKeysPanel({
       setKeyName('');
       setExpiresAt('');
       setSelectedScopes([...defaultScopes]);
-      if (result.record) {
-        const createdRecord = result.record;
-        setKeys((prev) => [createdRecord, ...prev]);
-      } else {
-        await loadKeys({ silent: true });
-      }
+      const { key: _secret, ...createdItem } = result;
+      hasLoadedRef.current = true;
+      setKeys((prev) => [createdItem, ...prev]);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to create API key');
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   };
 
   const handleConfirmRevoke = async (): Promise<void> => {
-    if (!revokeTarget) return;
+    if (!revokeTarget || revokingRef.current) return;
     setActionError(null);
+    revokingRef.current = true;
     setRevoking(true);
     try {
       const updated = await apiRef.current.revoke(revokeTarget.id);
@@ -339,22 +366,12 @@ export function ApiKeysPanel({
       setActionError(err instanceof Error ? err.message : 'Failed to revoke API key');
       setRevokeTarget(null);
     } finally {
+      revokingRef.current = false;
       setRevoking(false);
     }
   };
 
-  if (loading || noAccess || loadError) {
-    return (
-      <RequestState
-        loading={loading}
-        noAccess={noAccess}
-        error={loadError}
-        noAccessDescription="You do not have permission to manage API keys."
-        onRetry={() => void loadKeys()}
-        className={className}
-      />
-    );
-  }
+  const showInitialState = !hasLoadedRef.current && (loading || noAccess || Boolean(loadError));
 
   const columns: DataTableColumn<ApiKeyItem>[] = [
     {
@@ -366,7 +383,7 @@ export function ApiKeysPanel({
             {row.name}
           </div>
           <code className="font-mono text-xs text-af-dark-300 dark:text-af-light-300">
-            {row.keyPrefix}…
+            {row.prefix}…
           </code>
         </div>
       ),
@@ -397,7 +414,7 @@ export function ApiKeysPanel({
             header: 'Owner',
             render: (row: ApiKeyItem) => (
               <span className="text-xs text-af-dark-300 dark:text-af-light-300">
-                {row.userId ?? row.createdBy ?? '—'}
+                {row.userId ?? '—'}
               </span>
             ),
           } satisfies DataTableColumn<ApiKeyItem>,
@@ -439,38 +456,61 @@ export function ApiKeysPanel({
 
   return (
     <div data-component="api-keys-panel" className={cx('space-y-4', className)}>
-      <Toolbar
-        actions={
-          <>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => void loadKeys()}
-            >
-              Refresh
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => (showCreate ? setShowCreate(false) : openCreateForm())}
-            >
-              {showCreate ? 'Cancel' : 'Create key'}
-            </Button>
-          </>
-        }
-      >
-        <span className="text-xs text-af-dark-300 dark:text-af-light-300">
-          {keys.length} key{keys.length === 1 ? '' : 's'}
-        </span>
-      </Toolbar>
+      {showInitialState ? (
+        <RequestState
+          loading={loading}
+          noAccess={noAccess}
+          error={loadError}
+          noAccessDescription="You do not have permission to manage API keys."
+          onRetry={() => void loadKeys()}
+        />
+      ) : (
+        <>
+          <Toolbar
+            actions={
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  busy={refreshing}
+                  onClick={() => void loadKeys()}
+                >
+                  {refreshing ? 'Refreshing…' : 'Refresh'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => (showCreate ? setShowCreate(false) : openCreateForm())}
+                >
+                  {showCreate ? 'Cancel' : 'Create key'}
+                </Button>
+              </>
+            }
+          >
+            <span className="text-xs text-af-dark-300 dark:text-af-light-300">
+              {keys.length} key{keys.length === 1 ? '' : 's'}
+            </span>
+          </Toolbar>
 
-      {actionError ? (
-        <p role="alert" className="text-sm text-af-status-error">
-          {actionError}
-        </p>
-      ) : null}
+          {refreshError ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-af border border-af-status-error/40 bg-af-status-error/10 px-3 py-2 text-sm text-af-status-error"
+            >
+              <span>{refreshError}</span>
+              <Button type="button" variant="secondary" size="sm" onClick={() => void loadKeys()}>
+                Retry
+              </Button>
+            </div>
+          ) : null}
+
+          {actionError ? (
+            <p role="alert" className="text-sm text-af-status-error">
+              {actionError}
+            </p>
+          ) : null}
 
       {showCreate ? (
         <Card title="New API key">
@@ -568,6 +608,8 @@ export function ApiKeysPanel({
       ) : (
         <DataTable columns={columns} rows={keys} getRowKey={(row) => row.id} />
       )}
+        </>
+      )}
 
       <SecretOnceDialog
         open={Boolean(createdSecret)}
@@ -588,7 +630,7 @@ export function ApiKeysPanel({
       >
         {revokeTarget ? (
           <p>
-            Revoke <strong>{revokeTarget.name}</strong> (<code>{revokeTarget.keyPrefix}…</code>)?
+            Revoke <strong>{revokeTarget.name}</strong> (<code>{revokeTarget.prefix}…</code>)?
             Any clients using this key will immediately lose access.
           </p>
         ) : null}

@@ -22,6 +22,8 @@ export type CoreRouteGroup =
   | 'session'
   | 'logout'
   | 'oidc'
+  | 'apiKeys'
+  | 'audit'
   | 'health'
   | 'ready'
   | 'capabilities'
@@ -40,6 +42,10 @@ export interface CoreRouteOptions {
   include?: Partial<Record<CoreRouteGroup, boolean>>;
   /** Base path for local-user routes (default `'/api/auth/local-users'`). */
   localUsersBasePath?: string;
+  /** Base path for API key routes (default `'/api/keys'`). */
+  apiKeysBasePath?: string;
+  /** Path for `GET` audit log listing (default `'/api/audit'`). */
+  auditPath?: string;
   /** Path for `POST` local login (default `'/api/auth/login'`). */
   loginPath?: string;
   /** Path for `GET` login capabilities (default `'/api/auth/capabilities'`). */
@@ -87,6 +93,36 @@ const sessionUserSchema = z.object({
 
 const userIdParamSchema = z.object({
   id: z.string().min(1).describe('Local user identifier'),
+});
+
+const apiKeyIdParamSchema = z.object({
+  id: z.string().min(1).describe('API key identifier'),
+});
+
+const apiKeyItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  prefix: z.string(),
+  scopes: z.array(z.string()),
+  userId: z.string().nullable(),
+  rateLimitRpm: z.number().int().nullable(),
+  expiresAt: z.string().nullable(),
+  lastUsedAt: z.string().nullable(),
+  revokedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+const auditItemSchema = z.object({
+  id: z.string(),
+  actor: z.string().nullable(),
+  authMethod: z.string().nullable(),
+  resourceType: z.string().nullable(),
+  resourceId: z.string().nullable(),
+  action: z.string(),
+  summary: z.string().nullable(),
+  detail: z.string().nullable(),
+  tenantId: z.string(),
+  createdAt: z.string(),
 });
 
 const readyCheckResultSchema = z.object({
@@ -378,7 +414,8 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
         summary: 'Initiate OIDC authorization code flow with PKCE',
         tags: ['OIDC'],
         query: z.object({
-          returnTo: z.string().optional().describe('Post-login redirect path'),
+          return_to: z.string().optional().describe('Post-login redirect path'),
+          returnTo: z.string().optional().describe('Post-login redirect path (legacy alias)'),
         }),
         responses: {
           302: { description: 'Redirect to OIDC authorization endpoint' },
@@ -416,6 +453,94 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
         },
       },
     );
+  }
+
+  if (isEnabled('apiKeys')) {
+    const base = normalizePath(options.apiKeysBasePath ?? '/api/keys');
+    routes.push(
+      {
+        method: 'GET',
+        path: base,
+        operationId: 'listApiKeys',
+        summary: 'List tenant-scoped API keys',
+        tags: ['API Keys'],
+        security: cookieSecurity,
+        responses: {
+          200: {
+            description: 'API keys',
+            schema: z.object({ items: z.array(apiKeyItemSchema) }),
+          },
+          ...errorResponses(401, 403, 429, 503),
+        },
+      },
+      {
+        method: 'POST',
+        path: base,
+        operationId: 'createApiKey',
+        summary: 'Create a tenant-scoped API key',
+        tags: ['API Keys'],
+        security: cookieSecurity,
+        requestBody: z.object({
+          name: z.string().min(1).max(200),
+          scopes: z.array(z.string()),
+          expiresInDays: z.number().positive().max(36_500).nullable().optional(),
+          expiresAt: z.string().nullable().optional(),
+          rateLimitRpm: z.number().int().positive().nullable().optional(),
+        }),
+        responses: {
+          201: {
+            description: 'Created API key (plaintext key returned once)',
+            schema: apiKeyItemSchema.extend({ key: z.string() }),
+          },
+          ...errorResponses(400, 401, 403, 413, 415, 429, 503),
+        },
+      },
+      {
+        method: 'DELETE',
+        path: `${base}/{id}`,
+        operationId: 'revokeApiKey',
+        summary: 'Revoke a tenant-scoped API key',
+        tags: ['API Keys'],
+        security: cookieSecurity,
+        params: apiKeyIdParamSchema,
+        responses: {
+          200: {
+            description: 'Revoked API key',
+            schema: apiKeyItemSchema,
+          },
+          ...errorResponses(401, 403, 404, 429, 503),
+        },
+      },
+    );
+  }
+
+  if (isEnabled('audit')) {
+    routes.push({
+      method: 'GET',
+      path: normalizePath(options.auditPath ?? '/api/audit'),
+      operationId: 'listAudit',
+      summary: 'List tenant-scoped audit log entries',
+      tags: ['Audit'],
+      security: cookieSecurity,
+      query: z.object({
+        limit: z.number().int().positive().max(200).optional(),
+        cursor: z.string().optional(),
+        actor: z.string().optional(),
+        action: z.string().optional(),
+        from: z.string().optional(),
+        to: z.string().optional(),
+      }),
+      responses: {
+        200: {
+          description: 'Audit log page',
+          schema: z.object({
+            items: z.array(auditItemSchema),
+            nextCursor: z.string().nullable(),
+          }),
+        },
+        ...errorResponses(400, 401, 403, 429, 503),
+      },
+    });
   }
 
   if (isEnabled('localUsers')) {

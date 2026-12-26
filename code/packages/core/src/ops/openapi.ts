@@ -716,6 +716,8 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions): OpenApiD
   }
 
   const paths: Record<string, Record<string, OpenApiOperation>> = {};
+  const seenCanonicalRoutes = new Set<string>();
+  const canonicalizePath = (path: string): string => path.replace(/\{[^}]+\}/g, '{}');
 
   const addRoute = (route: OpenApiRoute, skipIfExists: boolean): void => {
     const method = route.method.toLowerCase() as HttpMethod;
@@ -723,11 +725,14 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions): OpenApiD
       throw new Error(`Unsupported HTTP method ${JSON.stringify(route.method)} on ${route.path}`);
     }
 
-    const pathItem = (paths[route.path] ??= {});
-    if (pathItem[method]) {
+    const canonicalKey = `${method}:${canonicalizePath(route.path)}`;
+    if (seenCanonicalRoutes.has(canonicalKey)) {
       if (skipIfExists) return;
       throw new Error(`Duplicate OpenAPI route ${method.toUpperCase()} ${route.path}`);
     }
+    seenCanonicalRoutes.add(canonicalKey);
+
+    const pathItem = (paths[route.path] ??= {});
 
     const parameters = normalizeParameters(route, method, hoist);
     const operation: OpenApiOperation = {

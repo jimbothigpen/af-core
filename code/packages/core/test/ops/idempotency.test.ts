@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Redis } from 'ioredis';
-import pg from 'pg';
 
+import {
+  temporaryDb,
+  type TemporaryDb,
+} from '../../src/testing/index.js';
 import {
   createRedisIdempotencyStore,
   createSqlIdempotencyStore,
@@ -99,14 +102,87 @@ describe.skipIf(!redisUrl)('idempotency Redis', () => {
   tests(() => createRedisIdempotencyStore({ client, keyPrefix: 'test:idempotency:' }));
 });
 
-describe.skipIf(!databaseUrl)('idempotency SQL', () => {
-  let pool: pg.Pool;
-  beforeAll(async () => {
-    pool = new pg.Pool({ connectionString: databaseUrl });
-    await createSqlIdempotencyStore({ pg: pool });
-  });
-  afterAll(async () => { await pool.end(); });
+describe('idempotency SQLite', () => {
+  let temp: TemporaryDb;
   let store: IdempotencyStore;
-  beforeAll(async () => { store = await createSqlIdempotencyStore({ pg: pool }); });
+  beforeAll(async () => {
+    temp = await temporaryDb('sqlite');
+    store = createSqlIdempotencyStore(temp.client);
+  });
+  afterAll(async () => {
+    await temp.cleanup();
+  });
+  tests(() => store);
+
+  it('renews short lease while fn runs and uses Retry-After: 1', async () => {
+    const opts = { store, key: randomUUID(), ttlSeconds: 86_400, leaseSeconds: 0.09, fingerprint: 'body-lease' };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const first = idempotent(opts, async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      await gate;
+      return 'done';
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    try {
+      await idempotent(opts, async () => 'dup');
+      expect.fail('expected 409');
+    } catch (error) {
+      const res = publicError(error);
+      expect(res.status).toBe(409);
+      expect(res.headers.get('retry-after')).toBe('1');
+    } finally {
+      release();
+    }
+    expect(await first).toBe('done');
+  });
+
+  it('returns result and marks idempotency_completed when reply cannot be JSON-serialized', async () => {
+    const onError = vi.fn();
+    const opts = { store, key: randomUUID(), ttlSeconds: 60, fingerprint: 'body-bigint', onError };
+    const result = await idempotent(opts, async () => ({ value: 123n }));
+    expect(result).toEqual({ value: 123n });
+    expect(onError).toHaveBeenCalledWith(expect.any(TypeError), { step: 'store' });
+    await expect(idempotent(opts, async () => ({ value: 456n }))).rejects.toMatchObject({
+      status: 409,
+      code: 'idempotency_completed',
+    });
+  });
+
+  it('releases key for 500, 408, and 429 Responses', async () => {
+    for (const status of [500, 503, 408, 429]) {
+      const opts = { store, key: randomUUID(), ttlSeconds: 60, fingerprint: 'body-status' };
+      const first = await idempotent(opts, async () => new Response('err', { status }));
+      expect(first.status).toBe(status);
+      const second = await idempotent(opts, async () => new Response('ok', { status: 200 }));
+      expect(second.status).toBe(200);
+    }
+  });
+
+  it('throws fn error and reports release failure via onError', async () => {
+    const onError = vi.fn();
+    const failingStore: IdempotencyStore = {
+      ...store,
+      release: async () => { throw new Error('release boom'); },
+    };
+    await expect(
+      idempotent({ store: failingStore, key: randomUUID(), ttlSeconds: 60, fingerprint: 'f', onError }, async () => {
+        throw new Error('fn boom');
+      }),
+    ).rejects.toThrow('fn boom');
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'release boom' }), { step: 'release' });
+  });
+});
+
+describe.skipIf(!databaseUrl)('idempotency PostgreSQL', () => {
+  let temp: TemporaryDb;
+  let store: IdempotencyStore;
+  beforeAll(async () => {
+    temp = await temporaryDb('postgres', { databaseUrl });
+    store = createSqlIdempotencyStore(temp.client);
+  });
+  afterAll(async () => {
+    await temp.cleanup();
+  });
   tests(() => store);
 });

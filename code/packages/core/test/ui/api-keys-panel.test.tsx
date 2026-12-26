@@ -6,6 +6,16 @@ import { act } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
+  createApiKeyRoutes,
+  createDbApiKeyStore,
+  type Actor,
+} from '../../src/auth/index.js';
+import {
+  apiKeysMigrations,
+  coreMigrations,
+} from '../../src/db/index.js';
+import { temporaryDb } from '../../src/testing/index.js';
+import {
   ApiKeysApiError,
   ApiKeysPanel,
   apiKeysApi,
@@ -62,9 +72,10 @@ const SAMPLE_KEYS: ApiKeyItem[] = [
   {
     id: 'key-active',
     name: 'CI Runner',
-    keyPrefix: 'rsch_abc123',
+    prefix: 'rsch_abc123',
     userId: 'user-1',
     scopes: ['read', 'write'],
+    rateLimitRpm: null,
     expiresAt: '2099-01-01T00:00:00.000Z',
     lastUsedAt: '2026-12-20T12:00:00.000Z',
     revokedAt: null,
@@ -73,9 +84,10 @@ const SAMPLE_KEYS: ApiKeyItem[] = [
   {
     id: 'key-expired',
     name: 'Old Script',
-    keyPrefix: 'rsch_exp456',
+    prefix: 'rsch_exp456',
     userId: 'user-2',
     scopes: ['read'],
+    rateLimitRpm: null,
     expiresAt: '2020-01-01T00:00:00.000Z',
     lastUsedAt: null,
     revokedAt: null,
@@ -84,9 +96,10 @@ const SAMPLE_KEYS: ApiKeyItem[] = [
   {
     id: 'key-revoked',
     name: 'Compromised Token',
-    keyPrefix: 'rsch_rev789',
+    prefix: 'rsch_rev789',
     userId: 'user-3',
     scopes: ['admin'],
+    rateLimitRpm: null,
     expiresAt: null,
     lastUsedAt: null,
     revokedAt: '2026-12-10T08:00:00.000Z',
@@ -100,16 +113,16 @@ describe('ApiKeysPanel', () => {
       list: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({
         key: 'rsch_secret_once_value_999',
-        record: {
-          id: 'key-new',
-          name: 'Deploy Key',
-          keyPrefix: 'rsch_secret_',
-          scopes: ['read'],
-          expiresAt: null,
-          lastUsedAt: null,
-          revokedAt: null,
-          createdAt: '2026-12-26T00:00:00.000Z',
-        },
+        id: 'key-new',
+        name: 'Deploy Key',
+        prefix: 'rsch_secret_',
+        userId: null,
+        scopes: ['read'],
+        rateLimitRpm: null,
+        expiresAt: null,
+        lastUsedAt: null,
+        revokedAt: null,
+        createdAt: '2026-12-26T00:00:00.000Z',
       }),
       revoke: vi.fn(),
     };
@@ -278,13 +291,13 @@ describe('ApiKeysPanel', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ keys: [SAMPLE_KEYS[0]] }), {
+        new Response(JSON.stringify({ items: [SAMPLE_KEYS[0]] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ key: 'af_test_1', record: SAMPLE_KEYS[0] }), {
+        new Response(JSON.stringify({ ...SAMPLE_KEYS[0], key: 'af_test_1' }), {
           status: 201,
           headers: { 'content-type': 'application/json' },
         }),
@@ -304,6 +317,7 @@ describe('ApiKeysPanel', () => {
     const client = apiKeysApi('/custom/keys/');
     const list = await client.list();
     expect(list).toHaveLength(1);
+    expect(list[0]?.prefix).toBe('rsch_abc123');
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       '/custom/keys',
@@ -329,5 +343,131 @@ describe('ApiKeysPanel', () => {
       name: 'ApiKeysApiError',
       status: 403,
     });
+  });
+
+  it('keeps table and open form on refresh error, prevents double submit, and refuses past expiry', async () => {
+    let resolveCreate!: (value: ApiKeyItem & { key: string }) => void;
+    const api: ApiKeysApi = {
+      list: vi
+        .fn()
+        .mockResolvedValueOnce([SAMPLE_KEYS[0]!])
+        .mockRejectedValueOnce(new Error('Refresh failed')),
+      create: vi.fn(
+        () =>
+          new Promise<ApiKeyItem & { key: string }>((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} defaultScopes={['read']} />);
+    await flushAsync();
+
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+    const nameInput = container.querySelector<HTMLInputElement>('input[name="name"]')!;
+    const expiresInput = container.querySelector<HTMLInputElement>('input[name="expiresAt"]')!;
+    act(() => {
+      setInputValue(nameInput, 'Locked Key');
+      setInputValue(expiresInput, '2020-01-01');
+    });
+
+    const form = container.querySelector('form')!;
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(container.textContent).toContain('Expiration date must be in the future.');
+    expect(api.create).not.toHaveBeenCalled();
+
+    act(() => {
+      setInputValue(expiresInput, '2099-01-02');
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(api.create).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      findButton(container, 'Refresh').click();
+    });
+    await flushAsync();
+
+    expect(container.textContent).toContain('Refresh failed');
+    expect(container.textContent).toContain('CI Runner');
+    expect(container.querySelector('form')).not.toBeNull();
+    expect(findButton(container, 'Retry')).toBeDefined();
+
+    await act(async () => {
+      resolveCreate({ ...SAMPLE_KEYS[0]!, id: 'key-locked', name: 'Locked Key', key: 'af_locked_secret' });
+    });
+    await flushAsync();
+    expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('af_locked_secret');
+  });
+
+  it('works end-to-end against createApiKeyRoutes on temporaryDb behind fetch', async () => {
+    const temp = await temporaryDb('sqlite', { migrations: [...coreMigrations, ...apiKeysMigrations] });
+    try {
+      const store = createDbApiKeyStore(temp.client, { service: 'test' });
+      const actor: Actor = { subject: 'u1', authMethod: 'oidc', tenantId: 'default', roles: ['admin'] };
+      const handler = createApiKeyRoutes({
+        store,
+        authenticate: () => actor,
+        csrf: false,
+        canManageAll: true,
+        allowedScopes: ['read', 'write'],
+      });
+
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const req = new Request(`http://localhost${url}`, init);
+        return handler(req);
+      });
+
+      const container = mount(
+        <ApiKeysPanel scopes={SCOPES} defaultScopes={['read']} />,
+      );
+      await flushAsync();
+
+      act(() => {
+        findButton(container, 'Create key').click();
+      });
+      act(() => {
+        setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Real Route Key');
+        setInputValue(container.querySelector<HTMLInputElement>('input[name="expiresAt"]')!, '2099-05-01');
+      });
+      await act(async () => {
+        container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      await flushAsync();
+
+      const secret = document.body.querySelector('[data-secret-once="true"]')?.textContent;
+      expect(secret).toMatch(/^test_/);
+      expect(container.textContent).toContain('Real Route Key');
+
+      // Unknown field and both expiresInDays + expiresAt return 400.
+      const unknownRes = await fetch('/api/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad', scopes: [], bogus: true }),
+      });
+      expect(unknownRes.status).toBe(400);
+
+      const bothRes = await fetch('/api/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Both',
+          scopes: [],
+          expiresInDays: 5,
+          expiresAt: '2099-05-01T00:00:00.000Z',
+        }),
+      });
+      expect(bothRes.status).toBe(400);
+    } finally {
+      await temp.cleanup();
+    }
   });
 });
