@@ -88,7 +88,10 @@ export function getErrorStatus(error: unknown): number | undefined {
 /** Extracts and parses a `Retry-After` header from an error object, if any. */
 export function getRetryAfterMs(error: unknown, now: number = Date.now()): number | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
-  const candidate = error as { headers?: unknown; response?: { headers?: unknown } };
+  const candidate = error as { retryAfterMs?: unknown; headers?: unknown; response?: { headers?: unknown } };
+  if (typeof candidate.retryAfterMs === 'number' && Number.isFinite(candidate.retryAfterMs) && candidate.retryAfterMs >= 0) {
+    return candidate.retryAfterMs;
+  }
   const header = readHeader(candidate.headers, 'retry-after') ?? readHeader(candidate.response?.headers, 'retry-after');
   return parseRetryAfter(header, now);
 }
