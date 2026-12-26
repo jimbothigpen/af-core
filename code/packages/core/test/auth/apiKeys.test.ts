@@ -12,9 +12,12 @@ import {
   generateApiKey,
   getEnvAfKeysClient,
   hashApiKey,
+  hmacSha256,
   keyPrefix,
+  sha256,
   type AfKeysClient,
   type ApiKeyRecord,
+  type ApiKeyStore,
 } from '../../src/auth/apiKeys.js';
 
 describe('authenticateApiKey async limits', () => {
@@ -358,6 +361,82 @@ describe('authenticateApiKey — service-local keys', () => {
     await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
     expect(touched).toBe(true);
   });
+
+  it.each([
+    { service: 'af-mmry', prefix: 'af_mmry_live_', key: 'af_mmry_live_samplekey1234567890' },
+    { service: 'af-wiki', prefix: 'af_wiki_live_', key: 'af_wiki_live_samplekey1234567890' },
+    { service: 'af-fntn', prefix: 'fntn_live_', key: 'fntn_live_samplekey1234567890' },
+  ])('accepts sample local key for $service via localKeyPrefixes', async ({ service, prefix, key }) => {
+    const store = createInMemoryApiKeyStore([recordFor(key, { grants: ['read'] })]);
+    const rejected = await authenticateApiKey(bearerRequest(key), { service, store });
+    expect(rejected.ok).toBe(false);
+
+    const accepted = await authenticateApiKey(bearerRequest(key), {
+      service,
+      localKeyPrefixes: [prefix],
+      store,
+    });
+    expect(accepted).toMatchObject({ ok: true, authMethod: 'api_key', keyId: 'k1', grants: ['read'] });
+  });
+
+  it('accepts af-msgs HMAC local key using hashers in order and findByHash', async () => {
+    const pepper = 'msgs-test-pepper';
+    const hmac = hmacSha256(pepper);
+    const msgsKey = 'msgs_live_samplehmackey1234567890';
+    const shaKey = 'msgs_live_samplesha256key12345678';
+    const byHash = new Map<string, ApiKeyRecord>([
+      [hmac(msgsKey), { id: 'k-hmac', keyHash: hmac(msgsKey), keyPrefix: keyPrefix(msgsKey), grants: ['msgs:send'] }],
+      [sha256(shaKey), { id: 'k-sha', keyHash: sha256(shaKey), keyPrefix: keyPrefix(shaKey), grants: ['msgs:read'] }],
+    ]);
+    const lookups: string[] = [];
+    const store: ApiKeyStore = {
+      findByHash(hash) {
+        lookups.push(hash);
+        return byHash.get(hash) ?? null;
+      },
+    };
+    const options = {
+      service: 'af-msgs',
+      localKeyPrefixes: ['msgs_live_'],
+      hashers: [sha256, hmac],
+      store,
+    };
+
+    const hmacResult = await authenticateApiKey(bearerRequest(msgsKey), options);
+    expect(hmacResult).toMatchObject({ ok: true, keyId: 'k-hmac', grants: ['msgs:send'] });
+    expect(lookups).toEqual([sha256(msgsKey), hmac(msgsKey)]);
+
+    lookups.length = 0;
+    const shaResult = await authenticateApiKey(bearerRequest(shaKey), options);
+    expect(shaResult).toMatchObject({ ok: true, keyId: 'k-sha', grants: ['msgs:read'] });
+    expect(lookups).toEqual([sha256(shaKey)]);
+  });
+
+  it('rejects expired local keys and accepts unexpired ones', async () => {
+    const generated = generateApiKey('rsch');
+    const nowMs = 1_700_000_000_000;
+    const expiredDate = createInMemoryApiKeyStore([recordFor(generated.key, { expiresAt: new Date(nowMs - 1) })]);
+    const expiredIso = createInMemoryApiKeyStore([recordFor(generated.key, { expiresAt: new Date(nowMs).toISOString() })]);
+    const valid = createInMemoryApiKeyStore([recordFor(generated.key, { expiresAt: new Date(nowMs + 60_000) })]);
+
+    expect(await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store: expiredDate, now: () => nowMs }))
+      .toMatchObject({ ok: false, status: 401, code: 'expired' });
+    expect(await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store: expiredIso, now: () => nowMs }))
+      .toMatchObject({ ok: false, status: 401, code: 'expired' });
+    expect(await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store: valid, now: () => nowMs }))
+      .toMatchObject({ ok: true, keyId: 'k1' });
+  });
+
+  it('rejects local keys when ownerActive is false', async () => {
+    const generated = generateApiKey('rsch');
+    const inactive = createInMemoryApiKeyStore([recordFor(generated.key, { ownerActive: false })]);
+    const active = createInMemoryApiKeyStore([recordFor(generated.key, { ownerActive: true })]);
+
+    expect(await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store: inactive }))
+      .toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
+    expect(await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store: active }))
+      .toMatchObject({ ok: true, keyId: 'k1' });
+  });
 });
 
 describe('apiKeyAuthToMcp', () => {
@@ -410,6 +489,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
       service: 'rsch',
       store,
       afKeys: central,
+      grantMode: 'additive',
     });
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -419,17 +499,17 @@ describe('authenticateApiKey — af_live_* introspection', () => {
     }
   });
 
-  it('keeps additive as the default grant mode (CORE-5)', async () => {
+  it('defaults grantMode to intersect so a local row never widens a central key (CORE-5)', async () => {
     const centralToken = 'af_live_centralkey12345';
     const central = afKeys({ active: true, grants: ['rsch:read'] });
-    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:write'] })]);
+    const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:read', 'rsch:write'] })]);
     const result = await authenticateApiKey(bearerRequest(centralToken), {
       service: 'rsch',
       store,
       afKeys: central,
     });
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.grants.sort()).toEqual(['rsch:read', 'rsch:write']);
+    if (result.ok) expect(result.grants).toEqual(['rsch:read']);
   });
 
   it('intersect keeps only grants present in both central and local (CORE-5)', async () => {
@@ -726,13 +806,27 @@ describe('createAfKeysClient', () => {
     expect(result.killSwitch).toBe(true);
   });
 
-  it('builds a client from AF_KEYS_URL + AF_KEYS_INTROSPECT_TOKEN', () => {
+  it('builds a client from AF_KEYS_URL + AF_KEYS_INTROSPECT_TOKEN and returns one client per configuration', () => {
     expect(getEnvAfKeysClient({})).toBeNull();
     expect(getEnvAfKeysClient({ AF_KEYS_URL: 'https://keys.example.test' })).toBeNull();
-    const client = getEnvAfKeysClient({
+    const env = {
       AF_KEYS_URL: 'https://keys.example.test',
       AF_KEYS_INTROSPECT_TOKEN: 'secret',
+    };
+    const client1 = getEnvAfKeysClient(env);
+    const client2 = getEnvAfKeysClient({ ...env });
+    expect(client1).not.toBeNull();
+    expect(client2).toBe(client1);
+
+    const withService1 = getEnvAfKeysClient(env, { service: 'af-wiki' });
+    const withService2 = getEnvAfKeysClient(env, { service: 'af-wiki' });
+    expect(withService1).toBe(withService2);
+    expect(withService1).not.toBe(client1);
+
+    const otherToken = getEnvAfKeysClient({
+      AF_KEYS_URL: 'https://keys.example.test',
+      AF_KEYS_INTROSPECT_TOKEN: 'other-secret',
     });
-    expect(client).not.toBeNull();
+    expect(otherToken).not.toBe(client1);
   });
 });
