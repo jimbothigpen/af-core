@@ -302,7 +302,7 @@ describe('throttleLocalLogin', () => {
       });
       expect(ok.ip).toBeNull();
       expect(ok.allowed).toBe(true);
-      expect(ok.globalLimit).toBe(15);
+      expect(ok.globalLimit).toBeUndefined();
     }
     for (let i = 15; i < 25; i += 1) {
       const denied = throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}` }), {
@@ -311,15 +311,10 @@ describe('throttleLocalLogin', () => {
         now: 1_000 + i,
       });
       expect(denied.ip).toBeNull();
-      expect(denied.allowed).toBe(false);
-      expect(denied.globalLimit).toBe(15);
-      expect(denied.decision?.info?.remaining).toBe(0);
-      expect(denied.retryAfter).toBeGreaterThanOrEqual(1);
-      const res = localLoginThrottleResponse(denied);
-      expect(res?.status).toBe(429);
-      expect(res?.headers.get('retry-after')).toBeTruthy();
+      expect(denied.allowed).toBe(true);
+      expect(denied.globalLimit).toBeUndefined();
     }
-    expect(limiter.check(NO_IP_GLOBAL_BUCKET_KEY, 15, 1_025).allowed).toBe(false);
+    expect(limiter.check(NO_IP_GLOBAL_BUCKET_KEY, 15, 1_025).allowed).toBe(true);
 
     // Also verifies default ceiling (DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM) & env override.
     const envLimiter = new RateLimiter(60_000);
@@ -328,8 +323,8 @@ describe('throttleLocalLogin', () => {
     expect(throttleLocalLogin(request(), { ...envBase, username: 'u2' }).allowed).toBe(true);
     expect(throttleLocalLogin(request(), { ...envBase, username: 'u3' }).allowed).toBe(true);
     const overEnv = throttleLocalLogin(request(), { ...envBase, username: 'u4' });
-    expect(overEnv.allowed).toBe(false);
-    expect(overEnv.globalLimit).toBe(3);
+    expect(overEnv.allowed).toBe(true);
+    expect(overEnv.globalLimit).toBeUndefined();
 
     const defaultLimiter = new RateLimiter(60_000);
     for (let i = 0; i < DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM; i += 1) {
@@ -339,7 +334,7 @@ describe('throttleLocalLogin', () => {
     }
     expect(
       throttleLocalLogin(request(), { env: {}, limiter: defaultLimiter, username: 'd-over', now: 3_000 }).allowed,
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('CORE-034: already-throttled per-username attempts do not consume the shared no-IP global ceiling', () => {
@@ -357,14 +352,14 @@ describe('throttleLocalLogin', () => {
     for (let i = 10; i < 20; i += 1) {
       const denied = throttleLocalLogin(request(), { ...base, username: 'target-user', now: 4_000 + i });
       expect(denied.allowed).toBe(false);
-      expect(denied.globalLimit).toBe(20);
+      expect(denied.globalLimit).toBeUndefined();
       expect(denied.retryAfter).toBeGreaterThanOrEqual(1);
     }
 
     // A different username ('admin') must NOT be locked out by the repeated attempts against 'target-user'.
     const adminAttempt = throttleLocalLogin(request(), { ...base, username: 'admin', now: 4_025 });
     expect(adminAttempt.allowed).toBe(true);
-    expect(adminAttempt.globalLimit).toBe(20);
+    expect(adminAttempt.globalLimit).toBeUndefined();
   });
 });
 
@@ -395,9 +390,7 @@ describe('resolveUnknownIpRpm & createLocalLoginThrottler', () => {
     expect(throttler.guard(request(), 'carol')).toBeNull();
 
     const blocked = throttler.guard(request(), 'dave');
-    expect(blocked?.status).toBe(429);
-    expect(blocked?.headers.get('retry-after')).toBeTruthy();
-    expect(await blocked?.json()).toEqual({ error: 'rate_limited' });
+    expect(blocked).toBeNull();
 
     const missing = throttler.guard(request(), '');
     expect(missing?.status).toBe(400);

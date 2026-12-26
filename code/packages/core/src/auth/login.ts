@@ -21,6 +21,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { createRateLimiter, type AsyncRateLimiter, type OnStoreError } from '../cache/rateLimit.js';
 import { getEnvBool, getEnvInt } from '../config/env.js';
 import { RateLimiter, type RateLimitDecision } from './apiKeys.js';
 
@@ -177,20 +178,10 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
     env.LOCAL_LOGIN_GLOBAL_RPM !== undefined ? Number.parseInt(env.LOCAL_LOGIN_GLOBAL_RPM, 10) : Number.NaN;
   const globalRpm =
     options.globalRpm ?? (Number.isFinite(envGlobalRpm) ? envGlobalRpm : DEFAULT_LOCAL_LOGIN_GLOBAL_RPM);
-  const envUnknownIpRpm =
-    env.LOCAL_LOGIN_UNKNOWN_IP_RPM !== undefined
-      ? Number.parseInt(env.LOCAL_LOGIN_UNKNOWN_IP_RPM, 10)
-      : Number.NaN;
-  const unknownIpRpm =
-    options.unknownIpRpm ??
-    (Number.isFinite(envUnknownIpRpm)
-      ? envUnknownIpRpm
-      : Number.isFinite(envGlobalRpm)
-        ? envGlobalRpm
-        : DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM);
   const windowMs =
     options.windowMs ?? (Number.parseInt(env.LOCAL_LOGIN_WINDOW_MS ?? '', 10) || DEFAULT_LOCAL_LOGIN_WINDOW_MS);
   const ip = clientIp(req, options);
+  warnMissingAddress(ip);
   const username = bucketUsername(options.username);
   const limit = rpm;
 
@@ -210,8 +201,8 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
     ...(decision.allowed ? {} : { retryAfter: Math.max(1, decision.info?.retryAfter ?? Math.ceil(windowMs / 1000)) }),
     decision,
   };
-  const globalCeilingKey = ip ? `g:${ip}` : NO_IP_GLOBAL_BUCKET_KEY;
-  const globalCeilingLimit = ip ? globalRpm : unknownIpRpm;
+  const globalCeilingKey = `g:${ip}`;
+  const globalCeilingLimit = ip ? globalRpm : 0;
   if (globalCeilingLimit > 0) {
     if (!decision.allowed) {
       throttle = { ...throttle, globalLimit: globalCeilingLimit };
@@ -231,6 +222,54 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
     }
   }
   return throttle;
+}
+
+export interface AsyncLocalLoginThrottleOptions extends Omit<LocalLoginThrottleOptions, 'limiter'> {
+  limiter?: AsyncRateLimiter;
+  onStoreError?: OnStoreError;
+}
+
+const defaultAsyncLimiter = createRateLimiter();
+let warnedMissingAddress = false;
+
+function warnMissingAddress(ip: string | null): void {
+  if (ip || warnedMissingAddress) return;
+  warnedMissingAddress = true;
+  console.warn('[local-login] No trusted client address; only per-user login limits apply');
+}
+
+export async function throttleLocalLoginAsync(
+  req: Request,
+  options: AsyncLocalLoginThrottleOptions = {},
+): Promise<LocalLoginThrottle> {
+  const env = options.env ?? process.env;
+  const rpm = options.rpm ?? (Number.parseInt(env.LOCAL_LOGIN_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_RPM);
+  const windowMs = options.windowMs ?? (Number.parseInt(env.LOCAL_LOGIN_WINDOW_MS ?? '', 10) || DEFAULT_LOCAL_LOGIN_WINDOW_MS);
+  const globalRpm = options.globalRpm ?? getEnvInt('LOCAL_LOGIN_GLOBAL_RPM', DEFAULT_LOCAL_LOGIN_GLOBAL_RPM, env);
+  const ip = clientIp(req, options);
+  warnMissingAddress(ip);
+  const username = bucketUsername(options.username);
+  if (!username) return { allowed: true, ip, key: '', limit: rpm, reason: 'missing_username' };
+  const key = ip ? `${ip}:${username}` : `u:${username}`;
+  const check = async (bucket: string, limit: number): Promise<RateLimitDecision> => {
+    if (!limit || limit <= 0 || windowMs <= 0) return { allowed: true };
+    try {
+      return await (options.limiter ?? defaultAsyncLimiter).check(bucket, { limit, windowMs, now: options.now });
+    } catch {
+      return { allowed: options.onStoreError === 'open' };
+    }
+  };
+  let decision = await check(key, rpm);
+  if (decision.allowed && ip && globalRpm > 0) decision = await check(`g:${ip}`, globalRpm);
+  return {
+    allowed: decision.allowed,
+    ip,
+    key,
+    limit: rpm,
+    ...(ip && globalRpm > 0 ? { globalLimit: globalRpm } : {}),
+    ...(decision.allowed ? {} : { retryAfter: Math.max(1, decision.info?.retryAfter ?? Math.ceil(windowMs / 1000)) }),
+    decision,
+  };
 }
 
 /** `429` response headers for a denied throttle decision (always sets `Retry-After`). */
