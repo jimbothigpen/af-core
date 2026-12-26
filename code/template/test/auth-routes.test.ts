@@ -1,9 +1,48 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateTestKey, signJwt, futureClaims, pkceChallenge } from '../../packages/core/test/auth/jwt-helpers';
 import { DEFAULT_SCRYPT_PARAMS, hashPassword, resetLocalLoginThrottle, resetLocalUsersRateLimit } from '@agent-fabric/core/auth';
+
+it('keeps relative imports in src and test inside the template', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const violations: string[] = [];
+  const scan = (folder: string) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const file = join(folder, entry.name);
+      if (entry.isDirectory()) {
+        scan(file);
+        continue;
+      }
+      if (!/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+      const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+      const visit = (node: ts.Node) => {
+        let specifier: ts.Node | undefined;
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) specifier = node.moduleSpecifier;
+        if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+          || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) specifier = node.arguments[0];
+        if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+          specifier = node.moduleReference.expression;
+        }
+        if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) specifier = node.argument.literal;
+        if (specifier && ts.isStringLiteralLike(specifier) && specifier.text.startsWith('.')) {
+          const target = relative(root, resolve(dirname(file), specifier.text));
+          if (target === '..' || target.startsWith('../') || isAbsolute(target)) {
+            violations.push(`${relative(root, file)}: ${specifier.text}`);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+  };
+  scan(join(root, 'src'));
+  scan(join(root, 'test'));
+  expect(violations).toEqual([]);
+});
 
 let tempDir: string;
 
