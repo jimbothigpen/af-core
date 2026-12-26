@@ -1,0 +1,44 @@
+import { createHmac } from 'node:crypto';
+import { createGuardedFetch, type GuardedFetchOptions } from './guardedFetch.js';
+import { assertPublicUrl, resolveTarget, SafeFetchError } from './safeFetch.js';
+
+export type WebhookSettings = Pick<GuardedFetchOptions, 'egress' | 'allowedPorts'>;
+
+export interface SendWebhookOptions extends WebhookSettings {
+url: string;
+body: string;
+secret: string;
+timeoutMs?: number;
+headerNames?: { signature?: string; timestamp?: string };
+}
+
+export async function isDeliverableUrl(url: string, settings: WebhookSettings = {}): Promise<boolean> {
+try {
+const target = assertPublicUrl(url, { allowedPorts: settings.allowedPorts });
+await resolveTarget(target, { egress: settings.egress ?? 'public', env: {}, allowedHosts: [] });
+return true;
+} catch (error) {
+if (error instanceof SafeFetchError) return false;
+throw error;
+}
+}
+
+export async function sendWebhook(options: SendWebhookOptions): Promise<Response> {
+const timestamp = String(Math.floor(Date.now() / 1000));
+const signature = createHmac('sha256', options.secret).update(`${timestamp}.${options.body}`).digest('hex');
+const signatureName = options.headerNames?.signature ?? 'X-AF-Signature';
+const timestampName = options.headerNames?.timestamp ?? 'X-AF-Timestamp';
+if (signatureName.toLowerCase() === timestampName.toLowerCase()) {
+throw new TypeError('Webhook signature and timestamp headers must have different names');
+}
+const headers = new Headers({ 'Content-Type': 'application/json' });
+headers.set(signatureName, `sha256=${signature}`);
+headers.set(timestampName, timestamp);
+return createGuardedFetch(options)(options.url, {
+method: 'POST',
+headers,
+body: options.body,
+redirect: 'error',
+signal: options.timeoutMs === undefined ? undefined : AbortSignal.timeout(options.timeoutMs),
+});
+}

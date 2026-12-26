@@ -17,3 +17,5 @@ export {
 export type { ResolvedTarget, SafeFetchOptions } from './safeFetch.js';
 export { createGuardedFetch } from './guardedFetch.js';
 export type { GuardedFetchOptions } from './guardedFetch.js';
+export { isDeliverableUrl, sendWebhook } from './webhook.js';
+export type { SendWebhookOptions, WebhookSettings } from './webhook.js';
