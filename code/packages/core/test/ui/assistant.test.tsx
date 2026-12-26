@@ -224,6 +224,58 @@ describe('GenerativeWidgetRegistry', () => {
     );
     expect(html).toContain('Invalid widget payload');
   });
+
+  it('rejects a card with a broken footer and renders a notice', () => {
+    const broken = { kind: 'card', title: 'Card', footer: 123 };
+    expect(isGenerativeWidget(broken)).toBe(false);
+    const html = renderToStaticMarkup(
+      <GenerativeWidgetView widget={broken as unknown as GenerativeWidget} />,
+    );
+    expect(html).toContain('Invalid widget payload');
+  });
+
+  it('rejects a card with a broken action or more than 50 actions', () => {
+    const brokenAction = { kind: 'card', title: 'Card', actions: [{ id: 'a' }] };
+    expect(isGenerativeWidget(brokenAction)).toBe(false);
+    expect(isGenerativeWidget({ kind: 'card', title: 'Card', actions: 'bad' })).toBe(false);
+    const html = renderToStaticMarkup(
+      <GenerativeWidgetView widget={brokenAction as unknown as GenerativeWidget} />,
+    );
+    expect(html).toContain('Invalid widget payload');
+
+    const fiftyActions = Array.from({ length: 50 }, (_, i) => ({ id: `a${i}`, label: `Action ${i}` }));
+    expect(isGenerativeWidget({ kind: 'card', title: 'Card', actions: fiftyActions })).toBe(true);
+
+    const tooManyActions = Array.from({ length: 51 }, (_, i) => ({ id: `a${i}`, label: `Action ${i}` }));
+    expect(isGenerativeWidget({ kind: 'card', title: 'Card', actions: tooManyActions })).toBe(false);
+  });
+
+  it('rejects a table with more than 200 rows or non-finite/invalid cells', () => {
+    const maxRows = Array.from({ length: 200 }, (_, i) => [`row-${i}`, i]);
+    expect(isGenerativeWidget({ kind: 'table', columns: ['a', 'b'], rows: maxRows })).toBe(true);
+
+    const tooManyRows = Array.from({ length: 201 }, (_, i) => [`row-${i}`, i]);
+    const brokenTable = { kind: 'table', columns: ['a', 'b'], rows: tooManyRows };
+    expect(isGenerativeWidget(brokenTable)).toBe(false);
+    const html = renderToStaticMarkup(
+      <GenerativeWidgetView widget={brokenTable as unknown as GenerativeWidget} />,
+    );
+    expect(html).toContain('Invalid widget payload');
+
+    expect(isGenerativeWidget({ kind: 'table', columns: ['a'], rows: [[Number.NaN]] })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'table', columns: ['a'], rows: [[Number.POSITIVE_INFINITY]] })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'table', columns: ['a'], rows: [[{ bad: true }]] })).toBe(false);
+  });
+
+  it('rejects non-finite chart values and invalid optional fields on form/confirm', () => {
+    expect(isGenerativeWidget({ kind: 'chart', data: [{ label: 'x', value: Number.NaN }] })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'chart', data: [{ label: 'x', value: Number.POSITIVE_INFINITY }] })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'chart', chartType: 'pie', data: [{ label: 'x', value: 1 }] })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'form', fields: [{ name: 'n', label: 'N', type: 'date' }] })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'form', fields: [{ name: 'n', label: 'N', required: 'yes' }] })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'confirm', title: 'Ok', destructive: 'yes' })).toBe(false);
+    expect(isGenerativeWidget({ kind: 'confirm', title: 'Ok', message: 42 })).toBe(false);
+  });
 });
 
 describe('SplitWorkspace (static render)', () => {
