@@ -972,4 +972,302 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     expect(deliveredBySub.get(subA.id)).toEqual([{ orderId: 'ord-a', tenantId: 'tenant-a' }]);
     expect(deliveredBySub.get(subB.id)).toEqual([{ orderId: 'ord-b', tenantId: 'tenant-b' }]);
   });
+
+  it('passes scopes and authMethod to check() in a second process after renewal', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: unknown[] = [];
+    const seenAuths: Array<{ scopes: readonly string[]; authMethod: string }> = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const makeAuthEvent = (recordAuth: boolean) =>
+      defineMcpEvent({
+        name: 'order.created',
+        description: 'Order created',
+        inputSchema: z.object({}).strict(),
+        payloadSchema: z.object({ orderId: z.string(), tenantId: z.string() }).strict(),
+        scopes: ['events:read'],
+        check: (ctx: McpEventContext, _args, cursor) => {
+          if (recordAuth) {
+            seenAuths.push({ scopes: [...ctx.auth.scopes], authMethod: ctx.auth.authMethod });
+          }
+          const tenantEvents = eventStore.filter((e) => e.tenantId === ctx.tenantId);
+          const start = cursor === null ? tenantEvents.length : Number(cursor);
+          const slice = tenantEvents.slice(start);
+          return {
+            events: slice.map((item) => ({
+              eventId: item.id,
+              data: { orderId: item.orderId, tenantId: item.tenantId },
+            })),
+            cursor: String(start + slice.length),
+          };
+        },
+      });
+
+    const makeHandler = (checkIntervalMs: number, recordAuth: boolean) =>
+      createMcpHandler({
+        name: 'webhooks-renewal-proc2',
+        version: '1.0.0',
+        authenticate: () => makeAuth('alice', 'tenant-a', ['events:read', 'orders:extra']),
+        tools: [],
+        eventOptions: {
+          checkIntervalMs,
+          webhooks: {
+            store,
+            trustedOrigins: [receiver.origin],
+          },
+        },
+        events: [makeAuthEvent(recordAuth)],
+      });
+
+    // Process 1 creates the subscription
+    const handler1 = makeHandler(60_000, false);
+    const conn1 = await connectV2(handler1, 'tok');
+    cleanups.push(conn1.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub1 = await conn1.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub1.id, secret);
+
+    // Process 2 renews the subscription and runs check()
+    const handler2 = makeHandler(25, true);
+    const conn2 = await connectV2(handler2, 'tok');
+    cleanups.push(conn2.close);
+
+    const sub2 = await conn2.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          cursor: '0',
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    cleanups.push(() =>
+      conn2.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
+    );
+    expect(sub2.id).toBe(sub1.id);
+
+    eventStore.push({ id: 'evt-r1', tenantId: 'tenant-a', orderId: 'ord-r1' });
+    await waitFor(() => deliveredEvents.length === 1 && seenAuths.length >= 1);
+    expect(seenAuths[0]).toEqual({
+      scopes: ['events:read', 'orders:extra'],
+      authMethod: 'api_key',
+    });
+  });
+
+  it('updates scopes seen by check() after renewal with fewer scopes in the same process', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: unknown[] = [];
+    const seenScopes: string[][] = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    let currentScopes = ['events:read', 'orders:extra'];
+    const handler = createMcpHandler({
+      name: 'webhooks-renewal-fewer-scopes',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a', currentScopes),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [
+        defineMcpEvent({
+          name: 'order.created',
+          description: 'Order created',
+          inputSchema: z.object({}).strict(),
+          payloadSchema: z.object({ orderId: z.string(), tenantId: z.string() }).strict(),
+          scopes: ['events:read'],
+          check: (ctx: McpEventContext, _args, cursor) => {
+            const tenantEvents = eventStore.filter((e) => e.tenantId === ctx.tenantId);
+            const start = cursor === null ? tenantEvents.length : Number(cursor);
+            const slice = tenantEvents.slice(start);
+            if (slice.length > 0) {
+              seenScopes.push([...ctx.auth.scopes]);
+            }
+            return {
+              events: slice.map((item) => ({
+                eventId: item.id,
+                data: { orderId: item.orderId, tenantId: item.tenantId },
+              })),
+              cursor: String(start + slice.length),
+            };
+          },
+        }),
+      ],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub1 = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    cleanups.push(() =>
+      conn.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
+    );
+    tracker.bindSubscription(sub1.id, secret);
+
+    eventStore.push({ id: 'evt-s1', tenantId: 'tenant-a', orderId: 'ord-s1' });
+    await waitFor(() => deliveredEvents.length === 1);
+    expect(seenScopes[0]).toEqual(['events:read', 'orders:extra']);
+
+    // Renew with fewer scopes in the same process
+    currentScopes = ['events:read'];
+    const sub2 = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    expect(sub2.id).toBe(sub1.id);
+
+    eventStore.push({ id: 'evt-s2', tenantId: 'tenant-a', orderId: 'ord-s2' });
+    await waitFor(() => deliveredEvents.length === 2);
+    expect(seenScopes[1]).toEqual(['events:read']);
+  });
+
+  it('returns neutral text and logs the cause when store.get throws', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const loggedErrors: Array<{ message: string; context: Record<string, unknown> | undefined }> = [];
+
+    const receiver = await startLocalReceiver(() => new Response(null, { status: 200 }));
+    cleanups.push(receiver.close);
+
+    const faultyStore: SqlWebhookSubscriptionStore = {
+      get: async () => {
+        throw new Error('database connection refused at 10.0.0.42:5432');
+      },
+      put: (record) => store.put(record),
+      delete: (id) => store.delete(id),
+      listByName: (name) => store.listByName(name),
+      pruneExpired: (beforeMs) => store.pruneExpired(beforeMs),
+    };
+
+    const handler = createMcpHandler({
+      name: 'webhooks-store-get-error',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      logger: {
+        error: (message, context) => {
+          loggedErrors.push({ message, context });
+        },
+      },
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store: faultyStore,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    let caughtError: unknown;
+    try {
+      await conn.client.request(
+        {
+          method: 'events/subscribe',
+          params: {
+            name: 'order.created',
+            arguments: {},
+            delivery: {
+              mode: 'webhook',
+              url: receiver.url,
+              secret: generateWebhookSecret(),
+            },
+          },
+        } as never,
+        z.any(),
+      );
+    } catch (err) {
+      caughtError = err;
+    }
+
+    expect(caughtError).toBeInstanceOf(Error);
+    const errorMessage = (caughtError as Error).message;
+    expect(errorMessage).toContain('Webhook subscriptions are unavailable');
+    expect(errorMessage).not.toContain('10.0.0.42');
+    expect(errorMessage).not.toContain('database connection refused');
+
+    expect(loggedErrors.length).toBeGreaterThan(0);
+    expect(JSON.stringify(loggedErrors)).toContain('database connection refused at 10.0.0.42:5432');
+  });
 });
