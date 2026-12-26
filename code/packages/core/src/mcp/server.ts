@@ -37,6 +37,7 @@ import {
   type ProtectedResourceMetadataOptions,
 } from './prm.js';
 import { createAuthenticatedMcpProtocol, DEFAULT_MCP_LIST_TTL_MS } from './protocol.js';
+import { createMcpEventsController, type McpEventDefinition } from './events.js';
 import type { SkillProvider } from './skills.js';
 
 /** Authentication context attached to every authorized MCP request. */
@@ -174,8 +175,14 @@ export interface LazyMcpGatewayOptions {
   maxBodyBytes?: number;
   /** Private `tools/list` cache hint TTL in milliseconds. Defaults to `60000` (`DEFAULT_MCP_LIST_TTL_MS`). */
   listTtlMs?: number;
-  /** Maximum active resource subscriptions per session; defaults to `@modelcontextprotocol/server`'s default. */
+  /**
+   * Maximum number of open subscriptions/listen streams of one handler in one
+   * process, counted over all callers (NOT per session); defaults to
+   * `@modelcontextprotocol/server`'s default.
+   */
   maxSubscriptions?: number;
+  /** Optional SEP-3415 event definitions offered on protocol `2026-07-28`. */
+  events?: readonly McpEventDefinition<unknown, unknown>[];
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
   allowedOrigins?: readonly string[];
   /** Maps uncaught request/tool errors to safe responses; defaults to `publicError`. */
@@ -236,8 +243,14 @@ export interface McpHandlerOptions {
   maxBodyBytes?: number;
   /** Private `tools/list` cache hint TTL in milliseconds. Defaults to `60000` (`DEFAULT_MCP_LIST_TTL_MS`). */
   listTtlMs?: number;
-  /** Maximum active resource subscriptions per session; defaults to `@modelcontextprotocol/server`'s default. */
+  /**
+   * Maximum number of open subscriptions/listen streams of one handler in one
+   * process, counted over all callers (NOT per session); defaults to
+   * `@modelcontextprotocol/server`'s default.
+   */
   maxSubscriptions?: number;
+  /** Optional SEP-3415 event definitions offered on protocol `2026-07-28`. */
+  events?: readonly McpEventDefinition<unknown, unknown>[];
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
   allowedOrigins?: readonly string[];
   /** Maps uncaught request/tool errors to safe responses; defaults to `publicError`. */
@@ -636,6 +649,15 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     }
   };
 
+  const eventsController = options.events && options.events.length > 0
+    ? createMcpEventsController({
+      events: options.events,
+      maxSubscriptions: options.maxSubscriptions,
+      scopeMatcher,
+      onAudit: emitAudit,
+    })
+    : undefined;
+
   const serveProtocol = createAuthenticatedMcpProtocol(async (auth, effectiveRequest) => {
     const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
     const policy = requestPolicy(effectiveRequest);
@@ -741,7 +763,9 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
 
     const server = new McpServer({ name: options.name, version: options.version }, {
       cacheHints: { 'tools/list': { ttlMs: options.listTtlMs ?? DEFAULT_MCP_LIST_TTL_MS, cacheScope: 'private' } },
+      ...(eventsController ? { extensions: [eventsController.extension] } : {}),
     });
+    eventsController?.filterListForServer(server, { ...auth, tenantId });
     options.skills?.register(server, { scopes: auth.scopes });
     const lowLevel = server.server;
     lowLevel.registerCapabilities({ tools: { listChanged: true } });
@@ -899,7 +923,10 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         });
       }
 
-      return await serveProtocol(effectiveRequest, { ...auth, tenantId });
+      const resolvedAuth = { ...auth, tenantId };
+      return eventsController
+        ? await eventsController.runWithAuth(resolvedAuth, () => serveProtocol(effectiveRequest, resolvedAuth))
+        : await serveProtocol(effectiveRequest, resolvedAuth);
     } catch (error) {
       return await mapError(error, request);
     }
@@ -973,6 +1000,7 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     maxBodyBytes: options.maxBodyBytes,
     listTtlMs: options.listTtlMs,
     maxSubscriptions: options.maxSubscriptions,
+    events: options.events,
     allowedOrigins: options.allowedOrigins,
     errorMapper: options.errorMapper,
     logger: options.logger,

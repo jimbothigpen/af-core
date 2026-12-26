@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Client as ClientV2, StreamableHTTPClientTransport as StreamableHTTPClientTransportV2 } from '@modelcontextprotocol/client';
 import { EventsClientExtension, EventsError } from '@modelcontextprotocol/client/ext/events';
+import {
+  EVENTS_POLL_METHOD,
+  PollEventsResultSchema,
+} from '@modelcontextprotocol/core/ext/events';
 import { Client as ClientV1 } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport as StreamableHTTPClientTransportV1 } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
@@ -207,17 +211,18 @@ describe('MCP Events (SEP-3415)', () => {
       store.push({ id: 'evt-2', tenantId: 'tenant-a', channel: 'alerts', message: 'second' });
 
       const received: string[] = [];
-      for await (const ev of sub) {
-        received.push(ev.data.message);
-        if (received.length === 2) {
-          // Next iteration advances sub.cursor past 'second' before cancelling.
-          savedCursor = sub.cursor;
-          break;
-        }
-      }
+      const iter = sub[Symbol.asyncIterator]();
+      const firstEv = await iter.next();
+      if (!firstEv.done) received.push(firstEv.value.data.message);
+      const secondEv = await iter.next();
+      if (!secondEv.done) received.push(secondEv.value.data.message);
+      // Asking for the next event marks 'second' as finished and advances sub.cursor.
+      const pendingNext = iter.next();
+      savedCursor = sub.cursor;
       expect(received).toEqual(['first', 'second']);
       expect(savedCursor).toBeTruthy();
       await sub.cancel();
+      await pendingNext;
     } finally {
       await first.close();
     }
@@ -372,26 +377,32 @@ describe('MCP Events (SEP-3415)', () => {
 
     const noScopeClient = await connectV2(handler, 'none');
     try {
+      expect((await noScopeClient.events.list()).events).toEqual([]);
       await expect(
-        noScopeClient.events.subscribe({
-          name: 'ops.incident',
-          arguments: { channel: 'alerts' },
-          delivery: 'poll',
-        }),
-      ).rejects.toSatisfy((err: unknown) => err instanceof EventsError && err.kind === 'forbidden');
+        noScopeClient.client.request(
+          {
+            method: EVENTS_POLL_METHOD,
+            params: { name: 'ops.incident', arguments: { channel: 'alerts' } },
+          },
+          PollEventsResultSchema,
+        ),
+      ).rejects.toSatisfy((err: unknown) => EventsError.fromProtocolError(err as never)?.kind === 'forbidden');
     } finally {
       await noScopeClient.close();
     }
 
     const anonClient = await connectV2(handler, 'anon');
     try {
+      expect((await anonClient.events.list()).events).toEqual([]);
       await expect(
-        anonClient.events.subscribe({
-          name: 'ops.incident',
-          arguments: { channel: 'alerts' },
-          delivery: 'poll',
-        }),
-      ).rejects.toSatisfy((err: unknown) => err instanceof EventsError && err.kind === 'forbidden');
+        anonClient.client.request(
+          {
+            method: EVENTS_POLL_METHOD,
+            params: { name: 'ops.incident', arguments: { channel: 'alerts' } },
+          },
+          PollEventsResultSchema,
+        ),
+      ).rejects.toSatisfy((err: unknown) => EventsError.fromProtocolError(err as never)?.kind === 'forbidden');
     } finally {
       await anonClient.close();
     }
