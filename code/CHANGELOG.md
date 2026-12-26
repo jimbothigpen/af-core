@@ -20,12 +20,15 @@
 - **Breaking**: `resolveBackend` throws on conflicting `DATABASE_URL` and `DB_BACKEND=sqlite` or unknown backends and lets `options.backend` override env; `resolveSqlitePath` preserves `':memory:'`; `assertHaTopology` requires HA whenever `haMode` or `replicas > 1` after options are applied. (`core-202`)
 - Fixed: `safeFetch` races DNS resolution against `timeoutMs` and the caller abort signal on every hop. (`core-102`)
 - Fixed: `createAgentRunner` (`run` and `stream`) races model resolution and tool execution against the run signal so `timeoutMs` and aborts apply to every step. (`core-105`)
+- Fixed: `LocalStorageProvider.putObject` writes to a temporary file in the same directory and renames atomically, removing the temporary file on failure. (`core-113`)
+- Fixed: `authenticateApiKey` isolates synchronous and asynchronous `touchLastUsed` failures via optional `onTouchError` (defaulting to a secret-safe warning) without failing sign-in. (`core-109`)
 
 ### `@agent-fabric/models`
 
 - Fixed: `OllamaLLM` unifies `generateText` and `streamText` tool schemas via `toOllamaTools` (full `z.toJSONSchema`) and makes context size configurable via `numCtx` (default `32000`). (`core-117`)
 - Fixed: `createGatewayEndpointResolver` throws `unknown provider <id>` without falling back to `OPENAI_*` env vars when `providerId` is unknown (and `ModelSlotRunner` skips those targets with error recording), and `RoleCircuitBreaker` skips cooldown on HTTP 400. (`core-118`)
 - **Breaking**: Enabled `piiGuard` (`scrubPii`) now fails closed by default with exported `PiiUnavailableError` when no usable targets remain; set `failOpen: true` to allow degraded unfiltered output. (`core-129`)
+- Fixed: `OpenAIEmbedding` sorts responses by `index` and rejects count or index mismatches. (`core-120`)
 
 ### `@agent-fabric/verify`
 
@@ -38,6 +41,7 @@
 - Fixed: `/api/ready` reports `503` until boot migrations succeed, `boot.ts` exports `migrationState()` (shared via `globalThis`) and retries failed migrations every 30 s, and `server.ts` resets `dbPromise`/`migrationsPromise` on failure. (`core-125`)
 - **Breaking**: `config` rejects unknown `DB_BACKEND` values and accepts PostgreSQL aliases (`pg`, `postgresql`). (`core-127`)
 - Fixed: `entrypoint.sh` preserves multi-line `*_FILE` secrets (such as PEM keys), trimming only trailing line breaks. (`core-126`)
+- Fixed: `/api/mcp` uses `apiKeyAuthToMcp` (returning `429` with `Retry-After` for rate-limited keys), and `server.ts`/`config.ts` read version from `package.json`. (`core-128`)
 
 ## 0.3.3 — 2026-12-24 — whole-token redaction
 
