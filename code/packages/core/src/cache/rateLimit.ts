@@ -1,0 +1,252 @@
+import type { Redis } from 'ioredis';
+
+export type OnStoreError = 'open' | 'closed';
+
+export interface AsyncRateLimitOptions {
+  /** Maximum number of allowed requests per window. Values <= 0 disable limiting. */
+  limit: number;
+  /** Window duration in milliseconds. Values <= 0 disable limiting. */
+  windowMs: number;
+  /** Optional epoch milliseconds override (used in memory mode or error fallback). */
+  now?: number;
+}
+
+export interface AsyncRateLimitInfo {
+  limit: number;
+  remaining: number;
+  /** Epoch milliseconds when the current window resets. */
+  resetAt: number;
+  /** Seconds until the window resets (always >= 1 when a limit exists). */
+  retryAfter: number;
+}
+
+export interface AsyncRateLimitDecision {
+  allowed: boolean;
+  info?: AsyncRateLimitInfo;
+}
+
+export interface AsyncRateLimiter {
+  check(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision>;
+}
+
+export interface CreateRateLimiterOptions {
+  /** Redis client; when null or omitted, uses in-memory storage. */
+  client?: Redis | null;
+  /** Prefix for Redis keys (default: 'af:rl:'). */
+  keyPrefix?: string;
+  /** Behavior when Redis store errors: 'open' allows requests, 'closed' denies requests. */
+  onStoreError?: OnStoreError;
+  /** Max keys tracked in memory mode (default: 10_000). */
+  maxKeys?: number;
+  /** Optional clock function (default: Date.now). */
+  now?: () => number;
+  /** Optional logger (default: console.warn). */
+  log?: (message: string) => void;
+}
+
+const DEFAULT_MAX_KEYS = 10_000;
+const DEFAULT_KEY_PREFIX = 'af:rl:';
+
+const REDIS_RATE_LIMIT_LUA = `
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local limit = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local pttl = redis.call('PTTL', KEYS[1])
+if current >= limit then
+  if pttl < 0 then
+    redis.call('PEXPIRE', KEYS[1], windowMs)
+    pttl = windowMs
+  end
+  return {current, pttl, 0}
+end
+current = redis.call('INCR', KEYS[1])
+if current == 1 or pttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], windowMs)
+  pttl = windowMs
+end
+return {current, pttl, 1}
+`;
+
+interface MemoryWindow {
+  start: number;
+  count: number;
+  limit: number;
+  windowMs: number;
+}
+
+class MemoryAsyncRateLimiter implements AsyncRateLimiter {
+  private readonly windows = new Map<string, MemoryWindow>();
+  private readonly maxKeys: number;
+  private readonly clock: () => number;
+  private sweepCounter = 0;
+
+  constructor(maxKeys = DEFAULT_MAX_KEYS, clock: () => number = Date.now) {
+    this.maxKeys = Math.max(1, Math.trunc(maxKeys));
+    this.clock = clock;
+  }
+
+  private evictToLimit(now: number, reserve = 0): void {
+    const budget = this.maxKeys - reserve;
+    while (this.windows.size > budget) {
+      let candidate: string | undefined;
+      let candidateStart: number | undefined;
+      for (const [key, entry] of this.windows) {
+        if (entry.count < entry.limit || now - entry.start >= entry.windowMs) {
+          if (candidateStart === undefined || entry.start < candidateStart) {
+            candidate = key;
+            candidateStart = entry.start;
+          }
+        }
+      }
+      if (candidate === undefined) {
+        candidate = this.windows.keys().next().value;
+        if (candidate === undefined) break;
+      }
+      this.windows.delete(candidate);
+    }
+  }
+
+  private sweep(now: number): void {
+    for (const [key, entry] of this.windows) {
+      if (now - entry.start >= entry.windowMs) {
+        this.windows.delete(key);
+      }
+    }
+    this.evictToLimit(now);
+  }
+
+  async check(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision> {
+    const { limit, windowMs } = options;
+    if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(windowMs) || windowMs <= 0) {
+      return { allowed: true };
+    }
+
+    const now = options.now ?? this.clock();
+    this.sweepCounter += 1;
+    if (this.sweepCounter % 256 === 0) {
+      this.sweep(now);
+    }
+
+    const existing = this.windows.get(key);
+    if (!existing || now - existing.start >= windowMs) {
+      if (existing) this.windows.delete(key);
+      this.evictToLimit(now, 1);
+      this.windows.set(key, { start: now, count: 1, limit, windowMs });
+      return {
+        allowed: true,
+        info: {
+          limit,
+          remaining: Math.max(0, limit - 1),
+          resetAt: now + windowMs,
+          retryAfter: Math.max(1, Math.ceil(windowMs / 1000)),
+        },
+      };
+    }
+
+    if (existing.count >= limit) {
+      const resetAt = existing.start + windowMs;
+      return {
+        allowed: false,
+        info: {
+          limit,
+          remaining: 0,
+          resetAt,
+          retryAfter: Math.max(1, Math.ceil((resetAt - now) / 1000)),
+        },
+      };
+    }
+
+    existing.count += 1;
+    const resetAt = existing.start + windowMs;
+    return {
+      allowed: true,
+      info: {
+        limit,
+        remaining: Math.max(0, limit - existing.count),
+        resetAt,
+        retryAfter: Math.max(1, Math.ceil((resetAt - now) / 1000)),
+      },
+    };
+  }
+}
+
+class RedisAsyncRateLimiter implements AsyncRateLimiter {
+  private readonly client: Redis;
+  private readonly prefix: string;
+  private readonly onStoreError: OnStoreError;
+  private readonly clock: () => number;
+  private readonly log: (message: string) => void;
+
+  constructor(options: CreateRateLimiterOptions & { client: Redis }) {
+    this.client = options.client;
+    this.prefix = options.keyPrefix ?? DEFAULT_KEY_PREFIX;
+    this.onStoreError = options.onStoreError ?? 'closed';
+    this.clock = options.now ?? Date.now;
+    this.log = options.log ?? console.warn;
+  }
+
+  private fullKey(key: string): string {
+    return key.startsWith(this.prefix) ? key : `${this.prefix}${key}`;
+  }
+
+  async check(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision> {
+    const { limit, windowMs } = options;
+    if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(windowMs) || windowMs <= 0) {
+      return { allowed: true };
+    }
+
+    const now = options.now ?? this.clock();
+    const redisKey = this.fullKey(key);
+    const windowMsInt = Math.max(1, Math.ceil(windowMs));
+
+    try {
+      const raw = (await this.client.eval(
+        REDIS_RATE_LIMIT_LUA,
+        1,
+        redisKey,
+        String(limit),
+        String(windowMsInt),
+      )) as [number | string, number | string, number | string];
+
+      const count = Number(raw[0]);
+      const pttl = Math.max(0, Number(raw[1]));
+      const allowed = Number(raw[2]) === 1;
+
+      return {
+        allowed,
+        info: {
+          limit,
+          remaining: allowed ? Math.max(0, limit - count) : 0,
+          resetAt: now + pttl,
+          retryAfter: Math.max(1, Math.ceil(Math.max(1, pttl) / 1000)),
+        },
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(`redis rate limit check failed key=${redisKey}: ${message}`);
+      if (this.onStoreError === 'open') {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        info: {
+          limit,
+          remaining: 0,
+          resetAt: now + windowMsInt,
+          retryAfter: Math.max(1, Math.ceil(windowMsInt / 1000)),
+        },
+      };
+    }
+  }
+}
+
+/**
+ * Creates an {@link AsyncRateLimiter} backed by Redis when `options.client` is
+ * provided, or in-memory storage by default.
+ */
+export function createRateLimiter(options: CreateRateLimiterOptions = {}): AsyncRateLimiter {
+  if (options.client) {
+    return new RedisAsyncRateLimiter({ ...options, client: options.client });
+  }
+  return new MemoryAsyncRateLimiter(options.maxKeys, options.now);
+}
