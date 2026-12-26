@@ -118,7 +118,9 @@ error `statusMessage` before OTLP export. Use
 `@agent-fabric/core/cache` exports `createRateLimiter` (`AsyncRateLimiter`)
 and `createLock` (`Lock`), with in-memory storage by default, Redis shared
 counters/fenced locks, and PostgreSQL advisory locks. Configure store-error
-behavior with `onStoreError: 'open' | 'closed'`.
+behavior with `onStoreError: 'open' | 'closed'`. A PostgreSQL advisory lock holds
+one pool connection for as long as the lock is held; size the pool for concurrent
+locks as well as other database work.
 
 ## Redis Configuration and Pub/Sub
 
