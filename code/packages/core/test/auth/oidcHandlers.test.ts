@@ -313,6 +313,7 @@ describe('createOidcHandlers', () => {
         destroy: async () => {
           throw new Error('redis: connection reset');
         },
+        revokeSubject: async () => 0,
       },
       txSecret: 'test-tx-secret',
       onError: (_err, ctx) => events.push(ctx.step),
