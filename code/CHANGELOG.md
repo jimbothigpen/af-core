@@ -18,15 +18,20 @@
 - Fixed: `handleUpdateLocalUser` returns `501 { error: 'unsupported' }` before any write when the store lacks `updateUser` and the request includes fields beyond `isActive`. (`core-123`)
 - Fixed: `createOidcClient` merges partial options field-by-field with environment config before validating, and shares form-encoded `encodeBasicClient` between token and revocation requests. (`core-122`)
 - **Breaking**: `resolveBackend` throws on conflicting `DATABASE_URL` and `DB_BACKEND=sqlite` or unknown backends and lets `options.backend` override env; `resolveSqlitePath` preserves `':memory:'`; `assertHaTopology` requires HA whenever `haMode` or `replicas > 1` after options are applied. (`core-202`)
+- Fixed: `safeFetch` races DNS resolution against `timeoutMs` and the caller abort signal on every hop. (`core-102`)
+- Fixed: `createAgentRunner` (`run` and `stream`) races model resolution and tool execution against the run signal so `timeoutMs` and aborts apply to every step. (`core-105`)
 
 ### `@agent-fabric/models`
 
 - Fixed: `OllamaLLM` unifies `generateText` and `streamText` tool schemas via `toOllamaTools` (full `z.toJSONSchema`) and makes context size configurable via `numCtx` (default `32000`). (`core-117`)
 - Fixed: `createGatewayEndpointResolver` throws `unknown provider <id>` without falling back to `OPENAI_*` env vars when `providerId` is unknown (and `ModelSlotRunner` skips those targets with error recording), and `RoleCircuitBreaker` skips cooldown on HTTP 400. (`core-118`)
+- **Breaking**: Enabled `piiGuard` (`scrubPii`) now fails closed by default with exported `PiiUnavailableError` when no usable targets remain; set `failOpen: true` to allow degraded unfiltered output. (`core-129`)
 
 ### `@agent-fabric/verify`
 
 - Fixed: CLI rejects missing check/flag values and enforces a per-check deadline. (`core-130`)
+- Fixed: `scrub` scans `Dockerfile`, `Containerfile`, `.npmrc`, and entrypoint scripts. (`core-131`)
+- Fixed: `ui` check resolves `SuiteShell` identity via the TypeScript parser/checker to accept aliases and project wrappers while rejecting unrelated same-name components. (`core-133`)
 
 ### `af-template`
 
