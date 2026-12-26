@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Redis } from 'ioredis';
 import pg from 'pg';
@@ -283,5 +284,24 @@ describe('Lock store error handling', () => {
     const lock = createLock({ pg: brokenPool, onStoreError: 'closed', log });
     expect(await lock.acquire('k1', 1_000)).toBeNull();
     expect(log).toHaveBeenCalledOnce();
+  });
+
+  it('catches error events emitted between pool.connect() and lock acquisition without uncaught exception', async () => {
+    const log = vi.fn();
+    const emitter = new EventEmitter();
+    const release = vi.fn();
+    const query = vi.fn(async () => {
+      expect(emitter.listenerCount('error')).toBe(1);
+      emitter.emit('error', new Error('connection lost during acquire'));
+      throw new Error('query failed');
+    });
+    const fakeClient = Object.assign(emitter, { query, release }) as unknown as pg.PoolClient;
+    const pool = { connect: vi.fn(async () => fakeClient) } as unknown as pg.Pool;
+
+    const lock = createLock({ pg: pool, onStoreError: 'closed', log });
+    expect(await lock.acquire('k1', 1_000)).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(emitter.listenerCount('error')).toBe(0);
+    expect(log).toHaveBeenCalled();
   });
 });

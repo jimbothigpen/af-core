@@ -1,5 +1,6 @@
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import type { DbBackend, DbClient, PgDbClient, SqliteDbClient } from './client.js';
+import { connectWithErrorGuard } from './poolClient.js';
 import type { TransactionClient } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
 
@@ -270,7 +271,9 @@ export async function pendingMigrations(client: DbClient, migrations: Migration[
 async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions): Promise<MigrationResult> {
   const lockKey = options.lockKey ?? 'af_core_migrations';
   const migrations = options.migrations ?? coreMigrations;
-  const connection = await client.pool.connect();
+  const acquired = await connectWithErrorGuard(client.pool);
+  const connection = acquired.client;
+  let releaseError: boolean | Error | undefined;
   try {
     await connection.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
     await connection.query('BEGIN');
@@ -312,11 +315,19 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       }
     }
     return { applied, skipped };
+  } catch (error) {
+    releaseError = error instanceof Error ? error : true;
+    throw error;
   } finally {
     try {
       await connection.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]);
+    } catch (unlockErr) {
+      if (!releaseError) {
+        releaseError = unlockErr instanceof Error ? unlockErr : true;
+        throw unlockErr;
+      }
     } finally {
-      connection.release();
+      acquired.release(releaseError);
     }
   }
 }

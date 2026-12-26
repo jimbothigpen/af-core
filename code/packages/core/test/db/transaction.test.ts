@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -227,5 +228,34 @@ describe('withTransaction (postgres rollback failure)', () => {
     expect(release).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledWith(rollbackErr);
     expect(release.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+  });
+
+  it('attaches an error listener with on (not once), survives multiple error events, and cleans up on release', async () => {
+    const emitter = new EventEmitter();
+    const release = vi.fn();
+    const query = vi.fn(async () => ({ rows: [] }));
+    const poolClient = Object.assign(emitter, { query, release }) as unknown as PoolClient;
+    const pool = { connect: vi.fn(async () => poolClient) } as unknown as Pool;
+    const client: PgDbClient = {
+      backend: 'postgres',
+      db: {} as PgDbClient['db'],
+      pool,
+      readDb: null,
+      readPool: null,
+      close: async () => {},
+    };
+
+    const connErr1 = new Error('connection terminated 1');
+    const connErr2 = new Error('connection terminated 2');
+
+    await withTransaction(client, async () => {
+      expect(emitter.listenerCount('error')).toBe(1);
+      emitter.emit('error', connErr1);
+      emitter.emit('error', connErr2);
+    });
+
+    expect(emitter.listenerCount('error')).toBe(0);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(connErr2);
   });
 });

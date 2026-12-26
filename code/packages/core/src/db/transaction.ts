@@ -4,6 +4,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
 import type { Pool, PoolClient } from 'pg';
 import type { DbClient } from './client.js';
+import { connectWithErrorGuard } from './poolClient.js';
 import * as pgSchema from './schema.pg.js';
 import type * as sqliteSchema from './schema.sqlite.js';
 
@@ -157,7 +158,8 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
   const nextMap = new Map(currentMap);
 
   if (rootClient.backend === 'postgres') {
-    const poolClient = await rootClient.pool.connect();
+    const acquired = await connectWithErrorGuard(rootClient.pool);
+    const poolClient = acquired.client;
     const beginSql = isolationSql ? `BEGIN ISOLATION LEVEL ${isolationSql}` : 'BEGIN';
     let releaseError: Error | undefined;
     try {
@@ -182,11 +184,7 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
       }
       throw error;
     } finally {
-      if (releaseError) {
-        poolClient.release(releaseError);
-      } else {
-        poolClient.release();
-      }
+      acquired.release(releaseError);
     }
   }
 
