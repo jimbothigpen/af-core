@@ -289,6 +289,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },
@@ -378,6 +379,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },
@@ -447,6 +449,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           ttlMs: 120,
           trustedOrigins: [receiver.origin],
         },
@@ -510,6 +513,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },
@@ -588,6 +592,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
           checkIntervalMs,
           webhooks: {
             store,
+            isStillAllowed: () => true,
             trustedOrigins: [receiver.origin],
           },
         },
@@ -666,6 +671,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
         },
       },
       events: [makeOrderEvent(eventStore)],
@@ -757,6 +763,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },
@@ -827,6 +834,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },
@@ -899,6 +907,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },
@@ -1026,6 +1035,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
           checkIntervalMs,
           webhooks: {
             store,
+            isStillAllowed: () => true,
             trustedOrigins: [receiver.origin],
           },
         },
@@ -1118,6 +1128,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },
@@ -1231,6 +1242,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         checkIntervalMs: 25,
         webhooks: {
           store: faultyStore,
+          isStillAllowed: () => true,
           trustedOrigins: [receiver.origin],
         },
       },

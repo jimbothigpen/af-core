@@ -14,9 +14,12 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import {
   EventsError,
   EventsExtension,
+  WEBHOOK_SUBSCRIPTION_ID_HEADER,
   type CheckContext,
   type EventInput,
   type EventResult,
+  type WebhookSender,
+  type WebhookSubscriptionRecord,
   type WebhookSubscriptionStore,
 } from '@modelcontextprotocol/server/ext/events';
 import { nodeWebhookSender } from '@modelcontextprotocol/server/ext/events/node';
@@ -37,10 +40,25 @@ export const DEFAULT_EVENT_RECHECK_AUTH_MS = 60_000;
 export const DEFAULT_EVENT_WEBHOOK_TTL_MS = 3_600_000;
 const WEBHOOK_PRUNE_INTERVAL_MS = 3_600_000;
 
+/** Arguments passed to `eventOptions.webhooks.isStillAllowed` before each delivery. */
+export interface McpEventWebhookCheckContext {
+  tenantId: string;
+  subject: string;
+  keyId?: string;
+  event: string;
+}
+
 /** Webhook delivery options for SEP-3415 events. */
 export interface McpEventWebhookOptions {
   /** Shared subscription store (one for all tenants). */
   store: WebhookSubscriptionStore;
+  /**
+   * Checked before each webhook delivery with the subscription's saved
+   * `tenantId`, `subject`, `keyId`, and `event`. Returning `false` deletes the
+   * subscription and records an audit event; throwing aborts the delivery
+   * attempt so it is retried later.
+   */
+  isStillAllowed: (ctx: McpEventWebhookCheckContext) => boolean | Promise<boolean>;
   /** Longest webhook subscription TTL granted in milliseconds. Defaults to `3600000` (1 hour). */
   ttlMs?: number;
   /** Exact origins (`scheme://host:port`) exempt from https/private-address rules. Defaults to none. */
@@ -264,6 +282,9 @@ export function createMcpEventsController(options: {
     if (!store || (['get', 'put', 'delete', 'listByName'] as const).some((name) => typeof store[name] !== 'function')) {
       throw new TypeError('eventOptions.webhooks.store is required');
     }
+    if (typeof webhooks.isStillAllowed !== 'function') {
+      throw new TypeError('eventOptions.webhooks.isStillAllowed is required when webhooks are enabled');
+    }
   }
 
   /** Callers see a neutral text when the store fails; the cause is logged. */
@@ -286,7 +307,19 @@ export function createMcpEventsController(options: {
     };
     return {
       get: (id) => guard('get', () => store.get(id)),
-      put: (record) => guard('put', () => store.put(record)),
+      put: (record) => guard('put', async () => {
+        const storedAuth = authStorage.getStore()?.auth;
+        const recordWithMeta = record as WebhookSubscriptionRecord & { keyId?: string };
+        let keyId = recordWithMeta.keyId;
+        if (storedAuth !== undefined) {
+          keyId = storedAuth.keyId;
+        } else if (keyId === undefined) {
+          const existing = await store.get(record.id) as { keyId?: string } | undefined;
+          keyId = existing?.keyId;
+        }
+        // A renewal without a key id must not keep the id of the earlier key.
+        return store.put({ ...record, keyId } as WebhookSubscriptionRecord);
+      }),
       delete: (id) => guard('delete', () => store.delete(id)),
       async *listByName(name) {
         try {
@@ -295,6 +328,64 @@ export function createMcpEventsController(options: {
           throw storeFailed('listByName', err);
         }
       },
+    };
+  }
+
+  /** The type of a control message; `undefined` for an event, whatever its fields say. */
+  function webhookControlType(body: string): string | undefined {
+    try {
+      const parsed = JSON.parse(body) as { type?: unknown; eventId?: unknown };
+      return parsed?.eventId === undefined && typeof parsed?.type === 'string' ? parsed.type : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const baseWebhookSender = nodeWebhookSender();
+  function guardedWebhookSender(
+    store: WebhookSubscriptionStore,
+    isStillAllowed: NonNullable<McpEventWebhookOptions['isStillAllowed']>,
+  ): WebhookSender {
+    return async (request) => {
+      // `terminated` carries only the reason and is sent after the subscription was deleted.
+      if (['verification', 'terminated'].includes(webhookControlType(request.body) ?? '')) {
+        return baseWebhookSender(request);
+      }
+      const subscriptionId = request.headers[WEBHOOK_SUBSCRIPTION_ID_HEADER];
+      if (subscriptionId) {
+        const record = await store.get(subscriptionId) as (WebhookSubscriptionRecord & {
+          tenantId?: string;
+          subject?: string;
+          keyId?: string;
+        }) | undefined;
+        if (!record) {
+          return { status: 410, body: '' };
+        }
+        const parsedPrincipal = parsePrincipalAuth(record.principal);
+        const tenantId = normalizeTenantId(record.tenantId ?? parsedPrincipal?.tenantId ?? DEFAULT_TENANT_ID);
+        const subject = record.subject ?? parsedPrincipal?.subject ?? '';
+        const keyId = record.keyId;
+        const event = record.name;
+
+        const allowed = await isStillAllowed({ tenantId, subject, keyId, event });
+        if (!allowed) {
+          await store.delete(subscriptionId);
+          subscriptions.delete(subscriptionId);
+          await options.onAudit({
+            tool: event,
+            ...(subject ? { subject } : {}),
+            tenantId,
+            scopes: [],
+            ok: false,
+            durationMs: 0,
+            outputChars: 0,
+            truncated: false,
+            error: 'Webhook subscription key or scope is no longer allowed',
+          });
+          return { status: 410, body: '' };
+        }
+      }
+      return baseWebhookSender(request);
     };
   }
 
@@ -372,6 +463,7 @@ export function createMcpEventsController(options: {
     return authorized;
   }
 
+  const guardedStore = webhooks !== undefined ? neutralStore(webhooks.store) : undefined;
   const extension = new EventsExtension({
     checkIntervalMs,
     heartbeatMs,
@@ -379,11 +471,11 @@ export function createMcpEventsController(options: {
     ...(maxSubscriptions !== undefined && maxSubscriptions > 0
       ? { maxSubscriptions }
       : {}),
-    ...(webhooks !== undefined
+    ...(webhooks !== undefined && guardedStore !== undefined
       ? {
         webhookTtlMs: webhooks.ttlMs ?? DEFAULT_EVENT_WEBHOOK_TTL_MS,
-        webhookSender: nodeWebhookSender(),
-        webhookStore: neutralStore(webhooks.store),
+        webhookSender: guardedWebhookSender(guardedStore, webhooks.isStillAllowed),
+        webhookStore: guardedStore,
         ...(webhooks.trustedOrigins !== undefined ? { trustedOrigins: webhooks.trustedOrigins } : {}),
       }
       : {}),
