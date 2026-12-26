@@ -354,8 +354,14 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
     }
 
     try {
+      let wasApplied = false;
       const applyOne = sqlite.transaction(() => {
         sqlite.exec(LEDGER_SQLITE);
+        // Re-check inside the IMMEDIATE write lock so concurrent processes
+        // that read `ran_migrations` before committing do not re-apply.
+        if (sqlite.prepare('SELECT 1 FROM ran_migrations WHERE id = ?').get(migration.id)) {
+          return;
+        }
         for (const statement of migration.sqlite) sqlite.exec(statement);
         const result = migration.run?.(
           { backend: 'sqlite', db: client.db, sqlite },
@@ -383,10 +389,15 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
           }
         }
         sqlite.prepare('INSERT INTO ran_migrations (id, applied_at) VALUES (?, ?)').run(migration.id, Date.now());
+        wasApplied = true;
       });
 
       applyOne.immediate();
-      applied.push(migration.id);
+      if (wasApplied) {
+        applied.push(migration.id);
+      } else {
+        skipped.push(migration.id);
+      }
     } finally {
       if (disableFk) {
         sqlite.pragma('foreign_keys = ON');

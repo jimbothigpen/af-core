@@ -127,6 +127,7 @@ main().catch((err) => {
       });
 
       let childExited: { code: number | null; stderr: string } | null = null;
+      const getChildExited = (): { code: number | null; stderr: string } | null => childExited;
       const childPromise = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolveChild, rejectChild) => {
         const child = spawn(process.execPath, [workerOutPath], {
           cwd: coreRoot,
@@ -149,8 +150,9 @@ main().catch((err) => {
 
       const deadline = Date.now() + 10_000;
       while (!existsSync(bReadyPath)) {
-        if (childExited) {
-          throw new Error(`Child exited early (code=${childExited.code}): ${childExited.stderr}`);
+        const exited = getChildExited();
+        if (exited) {
+          throw new Error(`Child exited early (code=${exited.code}): ${exited.stderr}`);
         }
         if (Date.now() > deadline) {
           throw new Error(`Timed out waiting for ${bReadyPath}`);
