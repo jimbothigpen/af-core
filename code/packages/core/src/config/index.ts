@@ -39,10 +39,13 @@ export {
 export {
   MIN_SECRET_CHARS,
   SecretValidationError,
+  assertSecrets,
   isPlaceholderSecret,
   requireValidSecretEnv,
   validateSecret,
+  type AssertSecretsOptions,
   type RequireValidSecretEnvOptions,
+  type SecretRequirement,
   type SecretValidationReason,
   type SecretValidationResult,
   type ValidateSecretOptions,
