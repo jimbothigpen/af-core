@@ -43,8 +43,10 @@ Configure connection parts with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and
 `onPoolError(error, role)` handles pool errors for the `primary` or `read` pool.
 
 `withTransaction` supports PostgreSQL and SQLite, isolation levels, and nested
-savepoints. Use `encodeCursor` / `decodeCursor` for pagination cursors;
-invalid cursors throw `InvalidCursorError`.
+savepoints. On SQLite, transactions share the underlying single connection, so
+any other code that writes on the same connection while a transaction is open
+becomes part of that transaction. Use `encodeCursor` / `decodeCursor` for
+pagination cursors; invalid cursors throw `InvalidCursorError`.
 
 ## Config and Crypto
 
