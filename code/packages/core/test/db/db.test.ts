@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import BetterSqlite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
-import { corePgTables, coreSqliteTables } from '../../src/db/index.js';
-import { coreMigrations, pendingMigrations, runAdvisoryMigrations, type Migration } from '../../src/db/migrate.js';
+import { corePgTables, coreSqliteTables, pendingMigrations } from '../../src/db/index.js';
+import { coreMigrations, runAdvisoryMigrations, type Migration } from '../../src/db/migrate.js';
 import type { DbClient } from '../../src/db/client.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 

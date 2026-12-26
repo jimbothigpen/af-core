@@ -13,6 +13,7 @@ export {
 
 export {
   coreMigrations,
+  pendingMigrations,
   runAdvisoryMigrations,
   type Migration,
   type MigrationResult,
