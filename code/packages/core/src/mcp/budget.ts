@@ -11,6 +11,21 @@
 /** Default tool output budget in characters. */
 export const DEFAULT_MAX_OUTPUT_CHARS = 24_000;
 
+/** Minimum allowed tool output budget in characters. */
+export const MIN_OUTPUT_BUDGET_CHARS = 200;
+
+/**
+ * Validates that a character budget is an integer of at least
+ * {@link MIN_OUTPUT_BUDGET_CHARS}.
+ */
+export function assertOutputBudget(maxChars: number, label = 'maxOutputChars'): void {
+  if (!Number.isInteger(maxChars) || maxChars < MIN_OUTPUT_BUDGET_CHARS) {
+    throw new RangeError(
+      `${label} must be an integer >= ${MIN_OUTPUT_BUDGET_CHARS}, received ${String(maxChars)}`,
+    );
+  }
+}
+
 export interface OutputBudgetResult {
   /** Text to return to the client (already within budget). */
   text: string;
@@ -49,9 +64,7 @@ function truncationNote(originalChars: number, keptChars: number): string {
  * retained, so the same input always produces the same output.
  */
 export function applyOutputBudget(value: unknown, maxChars: number = DEFAULT_MAX_OUTPUT_CHARS): OutputBudgetResult {
-  if (!Number.isInteger(maxChars) || maxChars < 1) {
-    throw new RangeError(`maxOutputChars must be a positive integer, received ${String(maxChars)}`);
-  }
+  assertOutputBudget(maxChars, 'maxOutputChars');
 
   const raw = compactJson(value);
   if (raw.length <= maxChars) {
@@ -65,10 +78,10 @@ export function applyOutputBudget(value: unknown, maxChars: number = DEFAULT_MAX
     return JSON.stringify(envelope);
   };
 
-  // If the smallest envelope already exceeds the budget, hard-slice it.
+  // Keep cut results valid JSON even in the degenerate case where the minimal envelope exceeds maxChars.
   const minimal = build(0);
   if (minimal.length > maxChars) {
-    return { text: minimal.slice(0, maxChars), truncated: true, originalChars: raw.length };
+    return { text: JSON.stringify({ truncated: true }), truncated: true, originalChars: raw.length };
   }
 
   // Binary search the longest preview prefix whose envelope fits the budget.

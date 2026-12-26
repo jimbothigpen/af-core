@@ -34,10 +34,15 @@ export type {
 
 export {
   DEFAULT_MAX_OUTPUT_CHARS,
+  MIN_OUTPUT_BUDGET_CHARS,
   applyOutputBudget,
+  assertOutputBudget,
   compactJson,
 } from './budget.js';
 export type { OutputBudgetResult } from './budget.js';
+
+export { paginate } from './paginate.js';
+export type { PaginateOptions, PaginateResult } from './paginate.js';
 
 export {
   WELL_KNOWN_PROTECTED_RESOURCE_PATH,
