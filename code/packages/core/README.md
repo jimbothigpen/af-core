@@ -289,6 +289,21 @@ when truncating structured results.
 
 Use `resolveOidcAccess(claims, settings)` (`settings.env` defaults to `process.env`) to evaluate `OIDC_ALLOWED_GROUPS` (comma/whitespace list or JSON array `["group a","b"]`), `OIDC_ROLE_MAPPING` (JSON object or `group=role,...`), `OIDC_DEFAULT_ROLE` (unset/empty defaults to `'user'`; `'none'` in any case or `defaultRole: null` disables the default role so unmapped users get `no_role`), and `OIDC_FIRST_USER_ADMIN` (`true` required for first-user admin promotion) consistently across services; mistyped or empty-result `OIDC_ALLOWED_GROUPS` / `OIDC_ROLE_MAPPING` values throw `OidcError` naming the setting without echoing the value. Use `deriveKeyRole(scopes, service)` to grant `'admin'` only when `<service>:admin` is present in `scopes`.
 
+Use `createOidcHandlers({ client, sessions, paths, tokenAuthMethod, access, isFirstUser, txSecret, env, onError, onUser })` to mount ready-made Web-Standard `login`, `callback`, and `logout` handlers with always-on PKCE (`S256`), `nonce`, `resolveOidcAccess` enforcement, and a short-lived `HttpOnly` `SameSite=Lax` browser-bound state cookie (`tokenAuthMethod` defaults to `'client_secret_basic'` and also supports `'client_secret_post'`). For multi-replica deployments, pass `txSecret` or set `AUTH_SESSION_SECRET` (`env`, required in `NODE_ENV=production`); `onError(error, { step })` observes every caught failure without leaking provider or database messages (`502 provider_unavailable` on `login`, `503 service_unavailable` on `callback`/`logout`, preserving `PublicError` from `onUser`), and `logout` redirects with `303` when `paths.afterLogout` is set. All redirect targets are sanitized with `safeReturnPath(value)`, which allows only same-site paths, returns the ASCII-encoded form, caps encoded length at `1024` characters, and falls back to `'/'` on `//` or `\\` in the path portion, control characters, or invalid encodings. `createOidcClient` caches one client instance per configuration and caches discovery documents for 1 hour (`DISCOVERY_CACHE_MS`).
+
+```ts
+// Provider redirect URI: https://app.example.com/api/auth/oidc/callback
+const sessions = createSessionManager({ service: 'my-svc', store: createSqlSessionStore(db, { tenantId: 'default' }) });
+const oidc = createOidcHandlers({
+  client: { issuer: process.env.OIDC_ISSUER!, clientId: process.env.OIDC_CLIENT_ID!, clientSecret: process.env.OIDC_CLIENT_SECRET, redirectUri: 'https://app.example.com/api/auth/oidc/callback' },
+  sessions,
+  txSecret: process.env.OIDC_TX_SECRET ?? process.env.AUTH_SESSION_SECRET, // shared across replicas
+  paths: { afterLogin: '/', afterLogout: '/login', error: '/login' },
+  onError: (err, { step }) => logger.warn({ step, err }, 'oidc handler failed'),
+});
+// Mount oidc.login on GET /api/auth/oidc/login, oidc.callback on GET /api/auth/oidc/callback, oidc.logout on POST /api/auth/logout
+```
+
 ### Session stores
 
 `createSessionManager` accepts an optional `store` (`createSqlSessionStore(db, { tenantId })` on `user_sessions` for PostgreSQL/SQLite, or `createRedisSessionStore(redis, { prefix, tenantId })`), `cookieName`, `idleTimeoutSeconds`, and `secrets: [current, previous?]` for key rotation (`assertSecrets` validates secrets on creation; cookies default `Secure: true` unless `publicUrl` starts with `'http://'`). `createSqlSessionStore` cleans expired rows on `create()` at most once per minute (best-effort), and `createRedisSessionStore` updates `lastAccessedAt` atomically with `SET ... PX ... XX`. `createLocalUserSession`, `createLocalSessionAuthenticator`, `createLocalUsersRouter`, and `createLogoutHandler` all accept `SessionManager | AsyncSessionManager` (`createLogoutHandler` returns `503` with a clearing cookie and invokes `onError` if the store fails).

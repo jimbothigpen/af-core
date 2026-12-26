@@ -6,7 +6,7 @@
  * or per-type (`addEventListener('text_delta', …)`).
  */
 
-import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
+import { isPublicError } from '../ops/publicErrorMark.js';
 import type { AgentEvent } from './types.js';
 
 /** A single Server-Sent Event frame payload. */
@@ -35,11 +35,7 @@ function stripFieldLineBreaks(value: string): string {
 }
 
 function getPublicErrorText(err: unknown): string {
-  if (
-    err instanceof Error &&
-    PUBLIC_ERROR_SYMBOL in err &&
-    (err as { [PUBLIC_ERROR_SYMBOL]?: unknown })[PUBLIC_ERROR_SYMBOL] === true
-  ) {
+  if (err instanceof Error && isPublicError(err)) {
     return err.message;
   }
   return 'Internal error';
