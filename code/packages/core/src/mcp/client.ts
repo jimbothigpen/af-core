@@ -50,6 +50,8 @@ export interface McpClientOptions {
   egress?: SafeFetchOptions['egress'];
   /** Number of retries on transient transport/5xx/429 failures (default 0). */
   retries?: number;
+  maxPages?: number;
+  maxTools?: number;
   /** Extra headers merged into every request. */
   headers?: Record<string, string>;
   /** Extra allowed ports (defaults to 80, 443, and the configured `url` port). */
@@ -86,6 +88,13 @@ export class McpToolError extends Error {
     this.toolName = details.toolName;
     this.content = details.content;
     this.structuredContent = details.structuredContent;
+  }
+}
+
+export class McpProtocolError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'McpProtocolError';
   }
 }
 
@@ -127,17 +136,19 @@ function parseRetryAfterMs(header: string | null): number | undefined {
   return undefined;
 }
 
-function isRetryableError(error: unknown, externalSignal?: AbortSignal): boolean {
+function isRetryableError(error: unknown, method: string, externalSignal?: AbortSignal): boolean {
   if (externalSignal?.aborted) return false;
+  const isCall = method === 'tools/call';
   if (error instanceof HttpStatusError) {
-    return error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504;
+    return error.status === 429 || error.status === 503 || (!isCall && (error.status === 502 || error.status === 504));
   }
   if (error instanceof SafeFetchError) {
-    return error.code === 'timeout' || error.code === 'dns_failed';
+    return error.code === 'dns_failed' || (!isCall && error.code === 'timeout');
   }
   if (error instanceof Error && error.name !== 'McpToolError') {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === 'ECONNRESET' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'EPIPE';
+    return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN'
+      || (!isCall && (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EPIPE'));
   }
   return false;
 }
@@ -162,27 +173,50 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function parseSseJsonRpc<T>(body: string, requestId: number): JsonRpcResponse<T> {
-  const events = body.split(/\r?\n\r?\n/);
-  let fallback: JsonRpcResponse<T> | undefined;
-  for (const block of events) {
-    const dataLines = block
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trimStart());
-    if (dataLines.length === 0) continue;
-    const raw = dataLines.join('\n').trim();
-    if (!raw || raw === '[DONE]') continue;
-    try {
-      const parsed = JSON.parse(raw) as JsonRpcResponse<T>;
-      if (parsed.id === requestId) return parsed;
-      if (parsed.result !== undefined || parsed.error !== undefined) fallback = parsed;
-    } catch {
-      // Ignore non-JSON SSE keepalive/comment payloads.
-    }
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new McpProtocolError('MCP server returned invalid JSON');
   }
-  if (fallback) return fallback;
-  throw new Error('MCP server returned an empty or invalid SSE response');
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateResponse<T>(value: unknown, requestId: number): JsonRpcResponse<T> {
+  if (!isRecord(value)) throw new McpProtocolError('MCP response must be an object');
+  if (value.id !== requestId) throw new McpProtocolError('MCP response id does not match request id');
+  if (value.jsonrpc !== '2.0') throw new McpProtocolError('MCP response has invalid JSON-RPC version');
+  if (value.error !== undefined) {
+    if (!isRecord(value.error) || typeof value.error.code !== 'number' || typeof value.error.message !== 'string'
+      || value.result !== undefined) throw new McpProtocolError('MCP response has invalid error');
+  } else if (!isRecord(value.result)) {
+    throw new McpProtocolError('MCP response result must be an object');
+  }
+  return value as JsonRpcResponse<T>;
+}
+
+function createSseParser<T>(requestId: number) {
+  const decoder = new TextDecoder();
+  let pending = '';
+  return (chunk: Uint8Array): JsonRpcResponse<T> | undefined => {
+    pending += decoder.decode(chunk, { stream: true });
+    for (;;) {
+      const boundary = /\r?\n\r?\n/.exec(pending);
+      if (!boundary) return undefined;
+      const block = pending.slice(0, boundary.index);
+      pending = pending.slice(boundary.index + boundary[0].length);
+      const raw = block.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart()).join('\n').trim();
+      if (!raw || raw === '[DONE]') continue;
+      const value = parseJson(raw);
+      if (isRecord(value) && value.method !== undefined && value.id === undefined
+        && value.result === undefined && value.error === undefined) continue;
+      return validateResponse<T>(value, requestId);
+    }
+  };
 }
 
 function extractToolErrorMessage(toolName: string, result: McpCallToolResult): string {
@@ -205,6 +239,11 @@ export function createMcpClient(options: McpClientOptions): McpClient {
   const timeoutMs = options.timeoutMs ?? DEFAULT_MCP_CLIENT_TIMEOUT_MS;
   const maxResultBytes = options.maxResultBytes ?? DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES;
   const retries = options.retries ?? DEFAULT_MCP_CLIENT_RETRIES;
+  const maxPages = options.maxPages ?? 100;
+  const maxTools = options.maxTools ?? 1000;
+  for (const [name, value] of Object.entries({ maxPages, maxTools })) {
+    if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${name} must be a positive safe integer`);
+  }
   const allowedPorts = resolveAllowedPorts(options.url, options.allowedPorts);
 
   let nextId = 1;
@@ -234,6 +273,8 @@ export function createMcpClient(options: McpClientOptions): McpClient {
     let lastError: unknown;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       try {
+        let sseResponse: JsonRpcResponse<T> | undefined;
+        const parseSse = createSseParser<T>(requestId);
         const response = await safeFetch(options.url, {
           method: 'POST',
           headers: baseHeaders,
@@ -244,6 +285,11 @@ export function createMcpClient(options: McpClientOptions): McpClient {
           allowedPorts,
           allowedHosts: options.allowedHosts,
           signal,
+          onResponseChunk: (chunk, headers, status) => {
+            if (status < 200 || status >= 300 || !headers.get('content-type')?.toLowerCase().includes('text/event-stream')) return false;
+            sseResponse = parseSse(chunk);
+            return sseResponse !== undefined;
+          },
         });
 
         if (!response.ok) {
@@ -256,10 +302,10 @@ export function createMcpClient(options: McpClientOptions): McpClient {
         }
 
         const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-        const text = await response.text();
         const parsed = contentType.includes('text/event-stream')
-          ? parseSseJsonRpc<T>(text, requestId)
-          : (JSON.parse(text) as JsonRpcResponse<T>);
+          ? sseResponse
+          : validateResponse<T>(parseJson(await response.text()), requestId);
+        if (!parsed) throw new McpProtocolError('MCP server returned an empty or invalid SSE response');
 
         if (parsed.error) {
           const err = new Error(parsed.error.message ?? `MCP JSON-RPC error ${parsed.error.code ?? 'unknown'}`);
@@ -272,7 +318,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
         return parsed.result;
       } catch (error) {
         lastError = error;
-        if (attempt < retries && isRetryableError(error, signal)) {
+        if (attempt < retries && isRetryableError(error, method, signal)) {
           const delayMs = error instanceof HttpStatusError && error.retryAfterMs !== undefined
             ? error.retryAfterMs
             : Math.min(100 * 2 ** attempt, 2000);
@@ -291,14 +337,15 @@ export function createMcpClient(options: McpClientOptions): McpClient {
       const seenCursors = new Set<string>();
       let cursor = typeof params?.cursor === 'string' ? params.cursor : undefined;
 
-      for (;;) {
+      for (let pageNumber = 0; ; pageNumber += 1) {
+        if (pageNumber >= maxPages) throw new McpProtocolError(`MCP listTools exceeded maxPages (${maxPages})`);
         const pageParams: Record<string, unknown> = cursor !== undefined
           ? { ...params, cursor }
           : (params ?? {});
         const page = await rpc<{ tools?: McpToolInfo[]; nextCursor?: string }>('tools/list', pageParams);
-        if (Array.isArray(page.tools)) {
-          tools.push(...page.tools);
-        }
+        if (!Array.isArray(page.tools)) throw new McpProtocolError('MCP tools/list result must contain a tools array');
+        if (tools.length + page.tools.length > maxTools) throw new McpProtocolError(`MCP listTools exceeded maxTools (${maxTools})`);
+        tools.push(...page.tools);
         if (typeof page.nextCursor === 'string' && page.nextCursor.length > 0) {
           if (seenCursors.has(page.nextCursor)) {
             throw new Error(`MCP server returned a duplicate pagination cursor: ${page.nextCursor}`);
@@ -327,6 +374,10 @@ export function createMcpClient(options: McpClientOptions): McpClient {
         callOptions?.signal,
       );
 
+      if (result.content !== undefined && (!Array.isArray(result.content)
+        || result.content.some((item) => !isRecord(item) || typeof item.type !== 'string'))) {
+        throw new McpProtocolError('MCP tools/call content must be an array of content objects');
+      }
       if (result.isError) {
         throw new McpToolError(extractToolErrorMessage(params.name, result), {
           toolName: params.name,

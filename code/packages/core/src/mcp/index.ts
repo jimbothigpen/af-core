@@ -19,6 +19,7 @@ export {
   DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES,
   DEFAULT_MCP_CLIENT_RETRIES,
   DEFAULT_MCP_CLIENT_TIMEOUT_MS,
+  McpProtocolError,
   McpToolError,
   createMcpClient,
 } from './client.js';

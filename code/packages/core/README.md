@@ -168,6 +168,25 @@ and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core
 `BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and
 `runFilesJsonSchema()` for run-file validation and JSON Schema generation.
 
+### MCP Client
+
+`createMcpClient` (`@agent-fabric/core/mcp`) is a stateless Streamable HTTP MCP
+client backed by `safeFetch`.
+
+- `listTools` pagination is bounded by `maxPages` (default `100`) and `maxTools`
+  (default `1000`). Exceeding either limit, a duplicate cursor, or a non-array
+  `tools` result throws `McpProtocolError`.
+- `callTool` retries `tools/call` only when the request surely did not arrive
+  (`ECONNREFUSED`, DNS failures) or on HTTP `429`/`503`. It never retries after
+  a timeout, `502`, or `504`, because the tool may already have executed.
+  `tools/list` retains transient transport, timeout, `429`, `502`, `503`, and
+  `504` retries.
+- `McpProtocolError` (exported from `@agent-fabric/core/mcp`) signals malformed
+  MCP responses: non-object JSON, mismatched response `id`, missing/invalid
+  JSON-RPC fields, non-JSON or HTML bodies with HTTP 200, invalid SSE, and
+  `isError` results with non-array `content`. Its message never embeds raw
+  response body text.
+
 ## MCP Handlers and Output Budgets
 
 `createMcpHandler` and `createLazyMcpGatewayHandler` in `@agent-fabric/core/mcp`

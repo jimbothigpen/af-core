@@ -262,6 +262,7 @@ export interface SafeFetchOptions {
   body?: string | Uint8Array;
   maxRedirects?: number;
   maxBytes?: number;
+  onResponseChunk?: (chunk: Uint8Array, headers: Headers, status: number) => boolean;
   timeoutMs?: number;
   egress?: 'public' | 'private' | 'any';
   allowPrivate?: boolean;
@@ -450,6 +451,7 @@ function requestOnce(
   maxBytes: number,
   timeoutMs: number,
   signal: AbortSignal | undefined,
+  onResponseChunk?: SafeFetchOptions['onResponseChunk'],
 ): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -505,6 +507,15 @@ function requestOnce(
             return;
           }
           chunks.push(chunk);
+          try {
+            if (onResponseChunk?.(chunk, responseHeaders, status)) {
+              finish(() => resolve({ status, headers: responseHeaders, body: Buffer.concat(chunks) }));
+              response.destroy();
+            }
+          } catch (error) {
+            finish(() => reject(error));
+            response.destroy();
+          }
         });
         response.on('error', (err) => finish(() => reject(err)));
         response.on('end', () =>
@@ -564,7 +575,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       }
       const sourceHeaders = options.headers ?? {};
       const hopHeaders = stripCredentials ? stripCredentialHeaders(sourceHeaders) : { ...sourceHeaders };
-      const response = await requestOnce(target, method, hopHeaders, body, maxBytes, timeoutMs, signal);
+      const response = await requestOnce(target, method, hopHeaders, body, maxBytes, timeoutMs, signal, options.onResponseChunk);
       if (!REDIRECT_STATUSES.has(response.status)) {
         const nullBody = response.status === 204 || response.status === 205 || response.status === 304 || method === 'HEAD';
         return new Response(nullBody ? null : new Uint8Array(response.body), {
