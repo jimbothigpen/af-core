@@ -225,7 +225,7 @@ export function createSqlWebhookSubscriptionStore(
            ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11)
            ON CONFLICT (id) DO UPDATE SET
              subject = EXCLUDED.subject,
-             key_id = COALESCE(EXCLUDED.key_id, af_event_webhooks.key_id),
+             key_id = EXCLUDED.key_id,
              principal = EXCLUDED.principal,
              name = EXCLUDED.name,
              arguments = EXCLUDED.arguments,
@@ -255,7 +255,7 @@ export function createSqlWebhookSubscriptionStore(
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET
                subject = excluded.subject,
-               key_id = COALESCE(excluded.key_id, af_event_webhooks.key_id),
+               key_id = excluded.key_id,
                principal = excluded.principal,
                name = excluded.name,
                arguments = excluded.arguments,
