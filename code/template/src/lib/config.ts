@@ -11,6 +11,23 @@ function trimSlash(value: string): string {
   return value.replace(/\/+$/, '');
 }
 
+function resolveDbBackend(raw: string | undefined, databaseUrl: string | undefined): 'postgres' | 'sqlite' {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return databaseUrl ? 'postgres' : 'sqlite';
+  }
+  switch (trimmed.toLowerCase()) {
+    case 'postgres':
+    case 'postgresql':
+    case 'pg':
+      return 'postgres';
+    case 'sqlite':
+      return 'sqlite';
+    default:
+      throw new Error(`Invalid DB_BACKEND: "${trimmed}" (expected postgres, postgresql, pg, or sqlite)`);
+  }
+}
+
 export interface ServiceConfig {
   /** Short service id (e.g. `af-template`); used in cookies, logs, and audit rows. */
   service: string;
@@ -47,7 +64,7 @@ export interface ServiceConfig {
 export function loadServiceConfig(service = 'af-template', version = '0.2.0'): ServiceConfig {
   const publicUrlRaw = getEnvOrFile('PUBLIC_URL') ?? `http://localhost:${getEnvInt('PORT', 3000)}`;
   const databaseUrl = getEnvOrFile('DATABASE_URL');
-  const backend = (getEnvOrFile('DB_BACKEND') ?? (databaseUrl ? 'postgres' : 'sqlite')).toLowerCase();
+  const dbBackend = resolveDbBackend(getEnvOrFile('DB_BACKEND'), databaseUrl);
 
   return {
     service,
@@ -58,7 +75,7 @@ export function loadServiceConfig(service = 'af-template', version = '0.2.0'): S
     dataDir: getEnvOrFile('DATA_DIR') ?? '/data',
     isProduction: getEnvOrFile('NODE_ENV') === 'production',
     infraConfigLocked: getEnvBool('INFRA_CONFIG_LOCKED', false),
-    dbBackend: backend === 'postgres' ? 'postgres' : 'sqlite',
+    dbBackend,
     databaseUrl,
     databaseReadUrl: getEnvOrFile('DATABASE_READ_URL'),
     appEncryptionKey: getEnvOrFile('APP_ENCRYPTION_KEY'),

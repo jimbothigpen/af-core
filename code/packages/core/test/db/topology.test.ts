@@ -40,6 +40,19 @@ describe('assertHaTopology (X6)', () => {
   it('accepts explicit overrides', () => {
     expect(assertHaTopology({ backend: 'sqlite', haMode: false, replicas: 1 })).toMatchObject({ required: false });
     expect(() => assertHaTopology({ backend: 'sqlite', haMode: true, replicas: 1 })).toThrow(HaTopologyError);
+    expect(() => assertHaTopology({ backend: 'sqlite', replicas: 2 })).toThrow(HaTopologyError);
+    expect(() => assertHaTopology({ backend: 'sqlite', haMode: false, replicas: 2 })).toThrow(HaTopologyError);
+    expect(() => assertHaTopology({ backend: 'sqlite', haMode: false, env: { REPLICAS: '3' } })).toThrow(
+      HaTopologyError,
+    );
+    expect(
+      assertHaTopology({
+        backend: 'sqlite',
+        haMode: false,
+        replicas: 1,
+        env: { HA_MODE: 'true', REPLICAS: '3' },
+      }),
+    ).toMatchObject({ required: false, haMode: false, replicas: 1 });
   });
 
   it('reports both problems in one error', () => {
