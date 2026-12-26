@@ -11,7 +11,15 @@ export type MigrationState = 'pending' | 'done' | 'failed';
 
 const RETRY_INTERVAL_MS = 30_000;
 
-let state: MigrationState = 'pending';
+// Next.js bundles `instrumentation.ts` and route handlers separately, so
+// module-level variables are not shared; store state on `globalThis` instead.
+const STATE_KEY = Symbol.for('af-template.migrationState');
+const shared = globalThis as typeof globalThis & { [STATE_KEY]?: MigrationState };
+
+function setState(next: MigrationState): void {
+  shared[STATE_KEY] = next;
+}
+
 let bootPromise: Promise<void> | undefined;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -26,7 +34,7 @@ function scheduleRetry(): void {
   clearRetryTimer();
   retryTimer = setTimeout(() => {
     retryTimer = undefined;
-    if (state === 'done') return;
+    if (migrationState() === 'done') return;
     bootPromise = attemptBoot();
   }, RETRY_INTERVAL_MS);
   retryTimer.unref?.();
@@ -35,11 +43,11 @@ function scheduleRetry(): void {
 async function attemptBoot(): Promise<void> {
   try {
     await migrate();
-    state = 'done';
+    setState('done');
     clearRetryTimer();
     log.info('service ready', { service: config.service, version: config.version, backend: config.dbBackend });
   } catch (error) {
-    state = 'failed';
+    setState('failed');
     log.error('boot migrations failed', { error: error instanceof Error ? error.message : String(error) });
     scheduleRetry();
   }
@@ -47,7 +55,7 @@ async function attemptBoot(): Promise<void> {
 
 /** Returns the current boot migration state. */
 export function migrationState(): MigrationState {
-  return state;
+  return shared[STATE_KEY] ?? 'pending';
 }
 
 /** Runs migrations once per process; records (but does not throw) failures and retries every 30 s until done. */
