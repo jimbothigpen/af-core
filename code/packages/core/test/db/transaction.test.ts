@@ -1,0 +1,197 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  createDbClient,
+  type DbClient,
+  type PgDbClient,
+  type SqliteDbClient,
+  withTransaction,
+} from '../../src/db/index.js';
+import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
+
+describe('withTransaction (sqlite)', () => {
+  let client: SqliteDbClient;
+
+  beforeEach(async () => {
+    const c = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', assertHa: false });
+    if (c.backend !== 'sqlite') throw new Error('Expected sqlite client');
+    client = c;
+    client.sqlite.exec('CREATE TABLE items (id TEXT PRIMARY KEY, val TEXT NOT NULL)');
+  });
+
+  afterEach(() => {
+    client.close();
+  });
+
+  it('commits changes when fn resolves', async () => {
+    const result = await withTransaction(client, async (tx) => {
+      tx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('1', 'a');
+      return 'ok';
+    });
+
+    expect(result).toBe('ok');
+    const rows = client.sqlite.prepare('SELECT id, val FROM items ORDER BY id').all();
+    expect(rows).toEqual([{ id: '1', val: 'a' }]);
+  });
+
+  it('rolls back changes when fn throws', async () => {
+    await expect(
+      withTransaction(client, async (tx) => {
+        tx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('1', 'a');
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+
+    const rows = client.sqlite.prepare('SELECT id, val FROM items').all();
+    expect(rows).toEqual([]);
+  });
+
+  it('rolls back only the nested savepoint when inner tx throws and is caught', async () => {
+    await withTransaction(client, async (outerTx) => {
+      outerTx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('outer-1', 'keep');
+
+      await expect(
+        withTransaction(outerTx, async (innerTx) => {
+          innerTx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('inner-1', 'discard');
+          throw new Error('inner fail');
+        }),
+      ).rejects.toThrow('inner fail');
+
+      outerTx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('outer-2', 'keep-2');
+    });
+
+    const rows = client.sqlite.prepare('SELECT id, val FROM items ORDER BY id').all();
+    expect(rows).toEqual([
+      { id: 'outer-1', val: 'keep' },
+      { id: 'outer-2', val: 'keep-2' },
+    ]);
+  });
+
+  it('rolls back nested savepoint even when nested call passes root client', async () => {
+    await withTransaction(client, async () => {
+      client.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('outer-1', 'keep');
+
+      await expect(
+        withTransaction(client, async () => {
+          client.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('inner-1', 'discard');
+          throw new Error('inner fail');
+        }),
+      ).rejects.toThrow('inner fail');
+    });
+
+    const rows = client.sqlite.prepare('SELECT id, val FROM items ORDER BY id').all();
+    expect(rows).toEqual([{ id: 'outer-1', val: 'keep' }]);
+  });
+
+  it('rolls back both outer and inner changes if outer throws after inner commits', async () => {
+    await expect(
+      withTransaction(client, async (outerTx) => {
+        outerTx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('outer-1', 'discard');
+        await withTransaction(outerTx, async (innerTx) => {
+          innerTx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('inner-1', 'discard-too');
+        });
+        throw new Error('outer fail');
+      }),
+    ).rejects.toThrow('outer fail');
+
+    const rows = client.sqlite.prepare('SELECT id, val FROM items').all();
+    expect(rows).toEqual([]);
+  });
+
+  it('accepts valid isolation option', async () => {
+    await withTransaction(
+      client,
+      async (tx) => {
+        tx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('1', 'iso');
+      },
+      { isolation: 'serializable' },
+    );
+
+    const rows = client.sqlite.prepare('SELECT id, val FROM items').all();
+    expect(rows).toEqual([{ id: '1', val: 'iso' }]);
+  });
+});
+
+const pgUrl = getTestDatabaseUrl();
+
+if (!pgUrl) {
+  logPgSkip('transaction.test.ts (postgres)');
+}
+
+describe.skipIf(!pgUrl)('withTransaction (postgres)', () => {
+  let pgSchema: PgTestSchema;
+  let client: PgDbClient;
+
+  beforeAll(async () => {
+    pgSchema = await createPgTestSchema(pgUrl!, 'core_tx');
+  });
+
+  beforeEach(async () => {
+    await pgSchema.reset();
+    client = await pgSchema.createClient();
+    await client.pool.query('CREATE TABLE items (id TEXT PRIMARY KEY, val TEXT NOT NULL)');
+  });
+
+  afterAll(async () => {
+    await pgSchema.drop();
+  });
+
+  it('commits changes when fn resolves', async () => {
+    const result = await withTransaction(client as DbClient, async (tx) => {
+      if (tx.backend !== 'postgres') throw new Error('Expected postgres');
+      await tx.client.query('INSERT INTO items (id, val) VALUES ($1, $2)', ['1', 'a']);
+      return 'ok';
+    });
+
+    expect(result).toBe('ok');
+    const res = await client.pool.query('SELECT id, val FROM items ORDER BY id');
+    expect(res.rows).toEqual([{ id: '1', val: 'a' }]);
+  });
+
+  it('rolls back changes when fn throws', async () => {
+    await expect(
+      withTransaction(client, async (tx) => {
+        await tx.client.query('INSERT INTO items (id, val) VALUES ($1, $2)', ['1', 'a']);
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+
+    const res = await client.pool.query('SELECT id, val FROM items');
+    expect(res.rows).toEqual([]);
+  });
+
+  it('rolls back only the nested savepoint when inner tx throws and is caught', async () => {
+    await withTransaction(client, async (outerTx) => {
+      await outerTx.client.query('INSERT INTO items (id, val) VALUES ($1, $2)', ['outer-1', 'keep']);
+
+      await expect(
+        withTransaction(outerTx, async (innerTx) => {
+          await innerTx.client.query('INSERT INTO items (id, val) VALUES ($1, $2)', ['inner-1', 'discard']);
+          throw new Error('inner fail');
+        }),
+      ).rejects.toThrow('inner fail');
+
+      await outerTx.client.query('INSERT INTO items (id, val) VALUES ($1, $2)', ['outer-2', 'keep-2']);
+    });
+
+    const res = await client.pool.query('SELECT id, val FROM items ORDER BY id');
+    expect(res.rows).toEqual([
+      { id: 'outer-1', val: 'keep' },
+      { id: 'outer-2', val: 'keep-2' },
+    ]);
+  });
+
+  it('supports isolation option', async () => {
+    await withTransaction(
+      client,
+      async (tx) => {
+        const res = await tx.client.query('SHOW transaction_isolation');
+        expect(res.rows[0].transaction_isolation).toBe('serializable');
+        await tx.client.query('INSERT INTO items (id, val) VALUES ($1, $2)', ['1', 'iso']);
+      },
+      { isolation: 'serializable' },
+    );
+
+    const res = await client.pool.query('SELECT id, val FROM items');
+    expect(res.rows).toEqual([{ id: '1', val: 'iso' }]);
+  });
+});
