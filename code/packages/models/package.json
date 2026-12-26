@@ -16,23 +16,28 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./providers": {
       "types": "./dist/providers/index.d.ts",
-      "import": "./dist/providers/index.js"
+      "import": "./dist/providers/index.js",
+      "default": "./dist/providers/index.js"
     },
     "./registry": {
       "types": "./dist/registry.d.ts",
-      "import": "./dist/registry.js"
+      "import": "./dist/registry.js",
+      "default": "./dist/registry.js"
     },
     "./specialists": {
       "types": "./dist/specialists.d.ts",
-      "import": "./dist/specialists.js"
+      "import": "./dist/specialists.js",
+      "default": "./dist/specialists.js"
     },
     "./pii-guard": {
       "types": "./dist/piiGuard.d.ts",
-      "import": "./dist/piiGuard.js"
+      "import": "./dist/piiGuard.js",
+      "default": "./dist/piiGuard.js"
     }
   },
   "files": [
