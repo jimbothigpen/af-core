@@ -108,9 +108,11 @@ Declassification requires `{ secret: false, declassify: true }`; the masked valu
 
 **Breaking (`core-212`):** `createSecretStore()` without configuration now throws
 instead of silently returning an in-memory store. Pass explicit
-`createSecretStore({ backend: 'memory' })` for ephemeral storage, or configure
-`DATA_DIR` (SQLite), `DATABASE_URL` (PostgreSQL), or `OPENBAO_ADDR` (OpenBao,
-with its authentication settings) for a persistent backend.
+`createSecretStore({ backend: 'memory' })` (or `SECRETS_BACKEND=memory`) for
+ephemeral storage, pass a `DbClient` (`createSecretStore({ client })`) for
+SQLite/PostgreSQL storage, or configure `OPENBAO_ADDR` (OpenBao, with its
+authentication settings) for a persistent backend; setting only `DATA_DIR` or
+`DATABASE_URL` in the environment without `client` still throws.
 
 `LocalSecretStore` and `SqlSecretStore` expose `list(prefix)` with literal prefix
 matching (not SQL wildcard matching) and sorted full keys, including nested

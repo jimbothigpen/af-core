@@ -296,6 +296,28 @@ function resolveFilterDate(value: Date | string, field: 'from' | 'to'): Date {
   return new Date(ms);
 }
 
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+
+function isValidPgCursorTimestamp(value: string): boolean {
+  const m = ISO_DATETIME_RE.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (probe.getUTCFullYear() !== year || probe.getUTCMonth() + 1 !== month || probe.getUTCDate() !== day) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
 /**
  * Lists `audit_logs` rows for a single tenant with optional field filters and
  * keyset cursor pagination (`createdAt DESC, id DESC`).
@@ -325,7 +347,11 @@ export async function listAudit(
 
   if (params.cursor) {
     const { createdAt, id } = decodeCursor(params.cursor);
-    if (backend === 'postgres' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    if (
+      backend === 'postgres' &&
+      (!isValidPgCursorTimestamp(createdAt) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+    ) {
       throw new InvalidCursorError();
     }
     const cursorDate = backend === 'postgres' ? sql`${createdAt}::timestamptz` : new Date(createdAt);

@@ -509,6 +509,8 @@ interface PgFkInfo {
   foreign_columns: string[];
   confupdtype: string;
   confdeltype: string;
+  condeferrable: boolean;
+  condeferred: boolean;
 }
 
 const PG_FK_ACTION: Record<string, string> = {
@@ -542,7 +544,14 @@ interface PgSavedFk {
   foreignColumns: string[];
   onUpdate: string;
   onDelete: string;
+  deferrable?: boolean;
+  deferred?: boolean;
   columnTypes: Array<{ column: string; type: string }>;
+}
+
+function formatPgDeferClause(deferrable?: boolean, deferred?: boolean): string {
+  if (!deferrable) return '';
+  return deferred ? ' DEFERRABLE INITIALLY DEFERRED' : ' DEFERRABLE INITIALLY IMMEDIATE';
 }
 
 interface SqliteSavedFkTable {
@@ -614,6 +623,88 @@ function rewriteSqliteCreateTableName(sql: string, newTableName: string): string
   return `${match[1]}${quoteIdent(newTableName)}${match[2]}`;
 }
 
+function getSqliteTableCount(
+  sqlite: SqliteTransactionClient['sqlite'],
+  tableName: string,
+): number {
+  const row = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${quoteIdent(tableName)}`).get() as {
+    count: number;
+  };
+  return row.count;
+}
+
+function getSqliteTriggers(
+  sqlite: SqliteTransactionClient['sqlite'],
+  tableName: string,
+): Array<{ name: string; sql: string }> {
+  return sqlite
+    .prepare<[string], { name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL`,
+    )
+    .all(tableName);
+}
+
+interface SqliteDescendantSnapshot {
+  tableName: string;
+  origSql: string;
+  origIndexes: Array<{ name: string; sql: string }>;
+  origTriggers: Array<{ name: string; sql: string }>;
+}
+
+function collectSqliteDescendantTables(
+  sqlite: SqliteTransactionClient['sqlite'],
+  rootTableNames: string[],
+  excludedNames: Set<string>,
+): SqliteDescendantSnapshot[] {
+  const allTables = sqlite
+    .prepare<[], { name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL`,
+    )
+    .all()
+    .filter((t) => !excludedNames.has(t.name));
+
+  const tableSqlMap = new Map(allTables.map((t) => [t.name, t.sql]));
+  const childrenByParent = new Map<string, string[]>();
+
+  for (const t of allTables) {
+    const fks = sqlite.prepare(`PRAGMA foreign_key_list(${quoteIdent(t.name)})`).all() as Array<{
+      table: string;
+    }>;
+    for (const fk of fks) {
+      if (fk.table === t.name) continue;
+      const list = childrenByParent.get(fk.table) ?? [];
+      if (!list.includes(t.name)) list.push(t.name);
+      childrenByParent.set(fk.table, list);
+    }
+  }
+
+  const rootSet = new Set(rootTableNames);
+  const visited = new Set<string>(rootTableNames);
+  const orderedDescendants: string[] = [];
+  const queue = [...rootTableNames];
+
+  while (queue.length > 0) {
+    const parent = queue.shift()!;
+    for (const child of childrenByParent.get(parent) ?? []) {
+      if (visited.has(child) || rootSet.has(child)) continue;
+      visited.add(child);
+      orderedDescendants.push(child);
+      queue.push(child);
+    }
+  }
+
+  return orderedDescendants.map((tableName) => ({
+    tableName,
+    origSql: tableSqlMap.get(tableName)!,
+    origIndexes: sqlite
+      .prepare<[string], { name: string; sql: string }>(
+        `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+      )
+      .all(tableName),
+    origTriggers: getSqliteTriggers(sqlite, tableName),
+  }));
+}
+
 function rebuildSqliteTableFromSql(
   sqlite: SqliteTransactionClient['sqlite'],
   tableName: string,
@@ -623,6 +714,7 @@ function rebuildSqliteTableFromSql(
   const tmpName = `__af_rewire_${tableName}`;
   const qTable = quoteIdent(tableName);
   const qTmp = quoteIdent(tmpName);
+  const triggers = getSqliteTriggers(sqlite, tableName);
 
   sqlite.exec(`DROP TABLE IF EXISTS ${qTmp}`);
   sqlite.exec(rewriteSqliteCreateTableName(createSql, tmpName));
@@ -633,12 +725,86 @@ function rebuildSqliteTableFromSql(
   for (const idx of indexes) {
     sqlite.exec(idx.sql);
   }
+  for (const trg of triggers) {
+    sqlite.exec(trg.sql);
+  }
 
   const fkErrors = sqlite.prepare(`PRAGMA foreign_key_check(${qTable})`).all();
   if (fkErrors.length > 0) {
     throw new Error(
       `Foreign key check failed on SQLite table "${tableName}" after rewiring`,
     );
+  }
+}
+
+function rebuildSqliteTablesSafely(
+  sqlite: SqliteTransactionClient['sqlite'],
+  tablesToRebuild: SqliteSavedFkTable[],
+  excludedNames: Set<string>,
+  targetTableName: string,
+): void {
+  if (tablesToRebuild.length === 0) return;
+
+  const rootNames = tablesToRebuild.map((t) => t.tableName);
+  const descendants = collectSqliteDescendantTables(sqlite, rootNames, excludedNames);
+
+  const beforeCounts = new Map<string, number>();
+  for (const name of rootNames) {
+    beforeCounts.set(name, getSqliteTableCount(sqlite, name));
+  }
+  for (const desc of descendants) {
+    beforeCounts.set(desc.tableName, getSqliteTableCount(sqlite, desc.tableName));
+  }
+
+  // Park and drop descendant tables (deepest children first) so DROP TABLE on parent
+  // does not fire ON DELETE CASCADE / SET NULL on child tables.
+  for (let i = descendants.length - 1; i >= 0; i -= 1) {
+    const desc = descendants[i]!;
+    const parkName = `__af_park_${desc.tableName}`;
+    const qDesc = quoteIdent(desc.tableName);
+    const qPark = quoteIdent(parkName);
+    sqlite.exec(`DROP TABLE IF EXISTS ${qPark}`);
+    sqlite.exec(`CREATE TABLE ${qPark} AS SELECT * FROM ${qDesc}`);
+    sqlite.exec(`DROP TABLE ${qDesc}`);
+  }
+
+  // Rebuild direct referencing tables
+  for (const ref of tablesToRebuild) {
+    rebuildSqliteTableFromSql(sqlite, ref.tableName, ref.origSql, ref.origIndexes);
+  }
+
+  // Recreate descendant tables (parents before children) and restore rows, indexes, triggers
+  for (const desc of descendants) {
+    const parkName = `__af_park_${desc.tableName}`;
+    const qDesc = quoteIdent(desc.tableName);
+    const qPark = quoteIdent(parkName);
+    sqlite.exec(desc.origSql);
+    sqlite.exec(`INSERT INTO ${qDesc} SELECT * FROM ${qPark}`);
+    sqlite.exec(`DROP TABLE ${qPark}`);
+
+    for (const idx of desc.origIndexes) {
+      sqlite.exec(idx.sql);
+    }
+    for (const trg of desc.origTriggers) {
+      sqlite.exec(trg.sql);
+    }
+
+    const fkErrors = sqlite.prepare(`PRAGMA foreign_key_check(${qDesc})`).all();
+    if (fkErrors.length > 0) {
+      throw new Error(
+        `Foreign key check failed on SQLite descendant table "${desc.tableName}" after rewiring`,
+      );
+    }
+  }
+
+  // Verify no rows were lost or altered in count across all direct and indirect referencing tables
+  for (const [tbl, expected] of beforeCounts.entries()) {
+    const actual = getSqliteTableCount(sqlite, tbl);
+    if (actual !== expected) {
+      throw new Error(
+        `Row count mismatch on referencing table "${tbl}" while rebuilding "${targetTableName}": expected ${expected}, got ${actual}`,
+      );
+    }
   }
 }
 
@@ -685,7 +851,9 @@ async function convertTablePg(
          ORDER BY k.ord
        ) AS foreign_columns,
        c.confupdtype::text AS confupdtype,
-       c.confdeltype::text AS confdeltype
+       c.confdeltype::text AS confdeltype,
+       c.condeferrable AS condeferrable,
+       c.condeferred AS condeferred
      FROM pg_constraint c
      JOIN pg_class rel ON rel.oid = c.conrelid
      WHERE c.contype = 'f'
@@ -726,6 +894,8 @@ async function convertTablePg(
       foreignColumns: fk.foreign_columns,
       onUpdate: PG_FK_ACTION[fk.confupdtype] ?? 'NO ACTION',
       onDelete: PG_FK_ACTION[fk.confdeltype] ?? 'NO ACTION',
+      deferrable: fk.condeferrable,
+      deferred: fk.condeferred,
       columnTypes,
     });
 
@@ -902,10 +1072,11 @@ async function convertTablePg(
     const foreignList = fk.foreign_columns.map(quoteIdent).join(', ');
     const onUpdate = PG_FK_ACTION[fk.confupdtype] ?? 'NO ACTION';
     const onDelete = PG_FK_ACTION[fk.confdeltype] ?? 'NO ACTION';
+    const deferClause = formatPgDeferClause(fk.condeferrable, fk.condeferred);
     await tx.client.query(
       `ALTER TABLE ${qRefTable} ADD CONSTRAINT ${quoteIdent(fk.constraint_name)}
        FOREIGN KEY (${localList}) REFERENCES ${qTable} (${foreignList})
-       ON UPDATE ${onUpdate} ON DELETE ${onDelete}`,
+       ON UPDATE ${onUpdate} ON DELETE ${onDelete}${deferClause}`,
     );
   }
 
@@ -1104,10 +1275,13 @@ function convertTableSqlite(
       );
     }
 
-    // Rebuild referencing tables so their FKs point to the new core table
-    for (const ref of tablesToRewire) {
-      rebuildSqliteTableFromSql(sqlite, ref.tableName, ref.origSql, ref.origIndexes);
-    }
+    // Rebuild referencing tables (and safely park/restore any descendant tables) so FKs point to the new core table
+    rebuildSqliteTablesSafely(
+      sqlite,
+      tablesToRewire,
+      new Set([table, backupName, CONVERT_META_TABLE]),
+      table,
+    );
 
     if (tablesToRewire.length > 0) {
       sqlite.exec(
@@ -1305,10 +1479,11 @@ async function revertTablePg(
     }
     const localList = fk.localColumns.map(quoteIdent).join(', ');
     const foreignList = fk.foreignColumns.map(quoteIdent).join(', ');
+    const deferClause = formatPgDeferClause(fk.deferrable, fk.deferred);
     await tx.client.query(
       `ALTER TABLE ${qRefTable} ADD CONSTRAINT ${quoteIdent(fk.constraintName)}
        FOREIGN KEY (${localList}) REFERENCES ${qTable} (${foreignList})
-       ON UPDATE ${fk.onUpdate} ON DELETE ${fk.onDelete}`,
+       ON UPDATE ${fk.onUpdate} ON DELETE ${fk.onDelete}${deferClause}`,
     );
   }
 
@@ -1395,9 +1570,12 @@ function revertTableSqlite(
       .get(table, backupName);
     if (metaRow?.meta_json) {
       const parsed = JSON.parse(metaRow.meta_json) as { tables?: SqliteSavedFkTable[] };
-      for (const ref of parsed.tables ?? []) {
-        rebuildSqliteTableFromSql(sqlite, ref.tableName, ref.origSql, ref.origIndexes);
-      }
+      rebuildSqliteTablesSafely(
+        sqlite,
+        parsed.tables ?? [],
+        new Set([table, backupName, coreBackupName, CONVERT_META_TABLE]),
+        table,
+      );
       sqlite
         .prepare(`DELETE FROM ${quoteIdent(CONVERT_META_TABLE)} WHERE table_name = ? AND backup_name = ?`)
         .run(table, backupName);
