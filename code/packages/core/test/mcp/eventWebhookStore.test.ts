@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { WebhookSubscriptionRecord } from '@modelcontextprotocol/server/ext/events';
 import { buildSync } from 'esbuild';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   coreMigrations,
   createDbClient,
@@ -219,43 +219,68 @@ function runSharedWebhookStoreTests(
       expect(await secrets.list('mcp/event-webhooks/')).toHaveLength(0);
     });
 
-    it('isolates tenants so another tenant sees nothing and cannot overwrite', async () => {
-      const secretsA = createSqlSecretStore(client, { tenantId: 'tenant-a', key: encryptionKey });
-      const secretsB = createSqlSecretStore(client, { tenantId: 'tenant-b', key: encryptionKey });
-      const storeA = createSqlWebhookSubscriptionStore({
-        client,
-        secrets: secretsA,
-        tenantId: 'tenant-a',
-      });
-      const storeB = createSqlWebhookSubscriptionStore({
-        client,
-        secrets: secretsB,
-        tenantId: 'tenant-b',
-      });
-
-      const recA = makeRecord({ id: 'shared-id', name: 'order.created', secret: 'whsec_secret_a' });
-      await storeA.put(recA);
-
-      expect(await storeB.get('shared-id')).toBeUndefined();
-      expect(await storeB.delete('shared-id')).toBe(false);
-
-      const listB: WebhookSubscriptionRecord[] = [];
-      for await (const item of storeB.listByName('order.created')) {
-        listB.push(item);
-      }
-      expect(listB).toEqual([]);
-
-      // Tenant B saving with the same id does not affect Tenant A
+    it('serves two tenants through one store with each subscription owner', async () => {
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({ client, secrets });
+      const recA = makeRecord({ id: 'tenant-a-sub' });
       const recB = makeRecord({
-        id: 'shared-id',
-        principal: JSON.stringify(['tenant-b', 'bob', 'key-b']),
-        name: 'order.created',
+        id: 'tenant-b-sub',
+        principal: JSON.stringify(['tenant-b', 'bob']),
         secret: 'whsec_secret_b',
       });
-      await storeB.put(recB);
+      await store.put(recA);
+      await store.put(recB);
 
-      expect(await storeA.get('shared-id')).toEqual(recA);
-      expect(await storeB.get('shared-id')).toEqual(recB);
+      const expectedA = { ...recA, tenantId: 'tenant-a', subject: 'alice' };
+      const expectedB = { ...recB, tenantId: 'tenant-b', subject: 'bob' };
+      expect(await store.get(recA.id)).toEqual(expectedA);
+      expect(await store.get(recB.id)).toEqual(expectedB);
+      const listed: WebhookSubscriptionRecord[] = [];
+      for await (const item of store.listByName('order.created')) {
+        listed.push(item);
+      }
+      expect(listed).toEqual([expectedA, expectedB]);
+    });
+
+    it('keeps keyId when a previously read subscription is changed', async () => {
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({ client, secrets });
+      const initial = { ...makeRecord({ id: 'sub-key-id' }), keyId: 'key-original' };
+      await store.put(initial);
+      const loaded = await store.get(initial.id);
+      expect(loaded).toMatchObject({ keyId: 'key-original' });
+
+      const updated = { ...loaded!, url: 'https://hooks.example.com/changed' };
+      await store.put(updated);
+      expect(await store.get(initial.id)).toEqual(updated);
+      expect(await store.get(initial.id)).toMatchObject({ keyId: 'key-original' });
+    });
+
+    it('skips and logs an unreadable secret while listing other subscriptions', async () => {
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const logger = { error: vi.fn() };
+      const store = createSqlWebhookSubscriptionStore({ client, secrets, logger });
+      const records = ['sub-1-good', 'sub-2-unreadable', 'sub-3-good'].map((id) =>
+        makeRecord({ id }),
+      );
+      for (const record of records) await store.put(record);
+      const getSecret = secrets.get.bind(secrets);
+      let reads = 0;
+      vi.spyOn(secrets, 'get').mockImplementation(async (key) => {
+        if (++reads === 2) throw new Error('Cannot decrypt webhook secret');
+        return getSecret(key);
+      });
+
+      const listed: WebhookSubscriptionRecord[] = [];
+      for await (const item of store.listByName('order.created')) {
+        listed.push(item);
+      }
+      expect(listed.map((record) => record.id)).toEqual(['sub-1-good', 'sub-3-good']);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.error).toHaveBeenCalledWith(
+        'MCP webhook subscription skipped: its secret cannot be read',
+        expect.objectContaining({ subscriptionId: 'sub-2-unreadable' }),
+      );
     });
 
     it('does not store plaintext secrets in af_event_webhooks or app_secrets', async () => {
