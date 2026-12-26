@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PublicError } from '../../src/ops/errors.js';
+import { PUBLIC_ERROR_SYMBOL } from '../../src/ops/publicErrorMark.js';
 import {
   DISCOVERY_CACHE_MS,
   createOidcClient,
@@ -363,6 +364,34 @@ describe('createOidcHandlers', () => {
       expect(publicRes.status).toBe(409);
       expect(await publicRes.json()).toEqual({ error: 'account_conflict', message: 'Account already linked' });
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('step=callback'));
+
+      // Cross-entrypoint error (not instanceof PublicError, marked with PUBLIC_ERROR_SYMBOL)
+      class ForeignPublicError extends Error {
+        readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+        readonly status = 409;
+        readonly code = 'taken';
+      }
+      const foreignHandlers = createOidcHandlers({
+        client: okClient,
+        sessions,
+        txSecret: 'test-tx-secret',
+        onUser: () => {
+          const err = new ForeignPublicError('Name taken');
+          expect(err).not.toBeInstanceOf(PublicError);
+          throw err;
+        },
+      });
+      const l3 = await foreignHandlers.login(new Request('https://app.example.test/api/auth/login'));
+      const tc3 = extractCookiePair(l3.headers.getSetCookie()[0]!);
+      const a3 = provider.authorize(l3.headers.get('location')!);
+      const foreignRes = await foreignHandlers.callback(
+        new Request(
+          `https://app.example.test/api/auth/callback?code=${encodeURIComponent(a3.code)}&state=${encodeURIComponent(a3.state)}`,
+          { headers: { cookie: tc3 } },
+        ),
+      );
+      expect(foreignRes.status).toBe(409);
+      expect(await foreignRes.json()).toEqual({ error: 'taken', message: 'Name taken' });
     } finally {
       warnSpy.mockRestore();
     }

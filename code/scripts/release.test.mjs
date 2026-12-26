@@ -203,3 +203,61 @@ test('core, verify and models carry one version number', () => {
     JSON.parse(fs.readFileSync(path.join(here, '..', 'packages', name, 'package.json'), 'utf8')).version);
   assert.equal(new Set(versions).size, 1, versions.join(', '));
 });
+
+test('dist /ops PublicError is recognized across dist /auth entrypoint in createOidcHandlers', async () => {
+  const coreDir = path.join(here, '..', 'packages', 'core');
+  const distOps = path.join(coreDir, 'dist', 'ops', 'index.js');
+  const distAuth = path.join(coreDir, 'dist', 'auth', 'index.js');
+  if (!fs.existsSync(distOps) || !fs.existsSync(distAuth)) {
+    const built = spawnSync('npm', ['run', 'build'], { cwd: coreDir, encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stderr || built.stdout);
+  }
+  const { PublicError } = await import(distOps);
+  const { createOidcClient, createOidcHandlers, createSessionManager } = await import(distAuth);
+  const crypto = await import('node:crypto');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' };
+  const b64u = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+  let capturedNonce = '';
+  const fakeFetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/.well-known/openid-configuration')) {
+      return new Response(JSON.stringify({
+        issuer: 'https://idp.example.test',
+        authorization_endpoint: 'https://idp.example.test/authorize',
+        token_endpoint: 'https://idp.example.test/token',
+        jwks_uri: 'https://idp.example.test/jwks',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/jwks')) {
+      return new Response(JSON.stringify({ keys: [jwk] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = `${b64u({ alg: 'RS256', kid: 'k1', typ: 'JWT' })}.${b64u({
+      iss: 'https://idp.example.test', aud: 'cid', sub: 'u1', nonce: capturedNonce, iat: now - 5, exp: now + 300,
+    })}`;
+    const sig = crypto.sign('sha256', Buffer.from(unsigned), privateKey).toString('base64url');
+    return new Response(JSON.stringify({ access_token: 'tok', token_type: 'Bearer', id_token: `${unsigned}.${sig}` }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  };
+  const client = createOidcClient({
+    issuer: 'https://idp.example.test', clientId: 'cid', clientSecret: 'sec',
+    redirectUri: 'https://app.example.test/cb', fetch: fakeFetch,
+  });
+  const sessions = createSessionManager({ service: 'dist-test', secret: 's'.repeat(32) });
+  const handlers = createOidcHandlers({
+    client, sessions, txSecret: 'tx-secret-value',
+    onUser: () => { throw new PublicError(409, 'taken', 'Name taken'); },
+  });
+  const loginRes = await handlers.login(new Request('https://app.example.test/login'));
+  const authUrl = new URL(loginRes.headers.get('location'));
+  capturedNonce = authUrl.searchParams.get('nonce');
+  const txCookie = loginRes.headers.getSetCookie()[0].split(';')[0];
+  const cbRes = await handlers.callback(new Request(
+    `https://app.example.test/cb?code=c1&state=${encodeURIComponent(authUrl.searchParams.get('state'))}`,
+    { headers: { cookie: txCookie } },
+  ));
+  assert.equal(cbRes.status, 409);
+  assert.deepEqual(await cbRes.json(), { error: 'taken', message: 'Name taken' });
+});

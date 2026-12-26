@@ -8,7 +8,7 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
-import { PublicError } from '../ops/errors.js';
+import { isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
@@ -384,7 +384,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         return redirectResponse(safeReturnPath(tx.returnPath), [setCookie, clearTxCookie()]);
       } catch (err) {
         notifyError(onError, err, 'callback');
-        if (err instanceof PublicError) {
+        if (isPublicError(err)) {
           return callbackError(err.code, err.message, err.status);
         }
         return callbackError('service_unavailable', 'Authentication service unavailable', 503);

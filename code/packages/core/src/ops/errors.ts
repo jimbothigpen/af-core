@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PUBLIC_ERROR_SYMBOL } from './publicErrorMark.js';
+import { PUBLIC_ERROR_SYMBOL, isPublicError, type PublicErrorLike } from './publicErrorMark.js';
 import { createLogger, redactSensitiveFields, type Logger } from './logger.js';
 import { json } from './response.js';
 
@@ -104,21 +104,8 @@ export function apiError(
   return json(body, status, headers);
 }
 
-interface CallerFacingError extends Error {
-  readonly status: number;
-  readonly code: string;
-  readonly retryAfter?: number;
-}
-
-function isCallerFacingError(err: unknown): err is CallerFacingError {
-  return (
-    err instanceof Error &&
-    PUBLIC_ERROR_SYMBOL in err &&
-    err[PUBLIC_ERROR_SYMBOL] === true &&
-    'status' in err && typeof err.status === 'number' &&
-    Number.isInteger(err.status) && err.status >= 400 && err.status <= 599 &&
-    'code' in err && typeof err.code === 'string'
-  );
+function isCallerFacingError(err: unknown): err is PublicErrorLike {
+  return err instanceof Error && isPublicError(err);
 }
 
 /**
