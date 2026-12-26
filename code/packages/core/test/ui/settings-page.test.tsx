@@ -91,7 +91,7 @@ describe('SettingsPage', () => {
     const container = mount(<SettingsPage sections={makeSections()} />);
     expect(container.textContent).toContain('General settings content');
 
-    const securityBtn = Array.from(container.querySelectorAll('nav button')).find(
+    const securityBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('nav button')).find(
       (btn) => btn.textContent === 'Security',
     )!;
     act(() => {
