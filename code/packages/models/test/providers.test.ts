@@ -8,6 +8,7 @@ import {
   LemonadeProvider,
   OllamaLLM,
   OllamaProvider,
+  OpenAIEmbedding,
   OpenAIProvider,
   TransformerEmbedding,
   TransformersProvider,
@@ -316,5 +317,92 @@ describe('providers metadata & helpers', () => {
     }
     expect(customGenBody.options.num_ctx).toBe(8192);
     expect(customStreamBody.options.num_ctx).toBe(8192);
+  });
+
+  it('sorts OpenAI embeddings by index and rejects missing index or count mismatch', async () => {
+    const encodeVec = (vec: number[]) =>
+      Buffer.from(new Float32Array(vec).buffer).toString('base64');
+
+    const makeResponse = (data: unknown[]) =>
+      new Response(
+        JSON.stringify({
+          object: 'list',
+          model: 'text-embedding-3-small',
+          data,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const reversedFetch = vi.fn(async () =>
+      makeResponse([
+        { object: 'embedding', index: 1, embedding: encodeVec([1, 2]) },
+        { object: 'embedding', index: 0, embedding: encodeVec([0.25, 0.5]) },
+      ]),
+    );
+
+    const embedder = new OpenAIEmbedding({
+      apiKey: 'test-key',
+      model: 'text-embedding-3-small',
+      baseURL: 'https://gateway.example.com/v1',
+      fetchImpl: reversedFetch as unknown as typeof fetch,
+    });
+
+    await expect(embedder.embedText(['first', 'second'])).resolves.toEqual([
+      [0.25, 0.5],
+      [1, 2],
+    ]);
+    await expect(
+      embedder.embedChunks([
+        { content: 'first', metadata: {} },
+        { content: 'second', metadata: {} },
+      ]),
+    ).resolves.toEqual([
+      [0.25, 0.5],
+      [1, 2],
+    ]);
+
+    const missingIndexEmbedder = new OpenAIEmbedding({
+      apiKey: 'test-key',
+      model: 'text-embedding-3-small',
+      baseURL: 'https://gateway.example.com/v1',
+      fetchImpl: vi.fn(async () =>
+        makeResponse([
+          { object: 'embedding', index: 0, embedding: encodeVec([0.25, 0.5]) },
+          { object: 'embedding', index: 2, embedding: encodeVec([1, 2]) },
+        ]),
+      ) as unknown as typeof fetch,
+    });
+    await expect(
+      missingIndexEmbedder.embedText(['first', 'second']),
+    ).rejects.toThrow(/index/i);
+
+    const omittedIndexEmbedder = new OpenAIEmbedding({
+      apiKey: 'test-key',
+      model: 'text-embedding-3-small',
+      baseURL: 'https://gateway.example.com/v1',
+      fetchImpl: vi.fn(async () =>
+        makeResponse([
+          { object: 'embedding', embedding: encodeVec([0.25, 0.5]) },
+          { object: 'embedding', index: 1, embedding: encodeVec([1, 2]) },
+        ]),
+      ) as unknown as typeof fetch,
+    });
+    await expect(
+      omittedIndexEmbedder.embedText(['first', 'second']),
+    ).rejects.toThrow(/index/i);
+
+    const countMismatchEmbedder = new OpenAIEmbedding({
+      apiKey: 'test-key',
+      model: 'text-embedding-3-small',
+      baseURL: 'https://gateway.example.com/v1',
+      fetchImpl: vi.fn(async () =>
+        makeResponse([
+          { object: 'embedding', index: 0, embedding: encodeVec([0.25, 0.5]) },
+        ]),
+      ) as unknown as typeof fetch,
+    });
+    await expect(
+      countMismatchEmbedder.embedText(['first', 'second']),
+    ).rejects.toThrow(/count/i);
   });
 });
