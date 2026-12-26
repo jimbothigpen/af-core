@@ -67,12 +67,19 @@ export class RoleNotConfiguredError extends Error {
 
   constructor(service: string, role: string) {
     const envVar = roleEnvVar(service, role);
-    super(`Model role ${JSON.stringify(role)} for service ${JSON.stringify(service)} is not configured (set ${envVar})`);
+    super(
+      `Model role ${JSON.stringify(role)} for service ${JSON.stringify(service)} is not configured (set ${envVar})`,
+    );
     this.name = 'RoleNotConfiguredError';
     this.service = service;
     this.role = role;
     this.envVar = envVar;
   }
+}
+
+export interface RoleTarget {
+  providerId?: string;
+  modelKey: string;
 }
 
 export interface ServiceRoles<Role extends string> {
@@ -81,6 +88,7 @@ export interface ServiceRoles<Role extends string> {
   readonly roles: readonly Role[];
   /** Resolves a role to its bound model id. */
   resolve(role: Role): string;
+  resolveTargets(role: Role): RoleTarget[];
   /** Resolves a role, returning `undefined` when unbound (never throws). */
   tryResolve(role: Role): string | undefined;
   /** Resolves every declared role to a `{ role: model }` map. */
@@ -115,7 +123,8 @@ export function defineServiceRoles<Role extends string>(
   const seen = new Set<string>();
   for (const role of roleNames) {
     if (!ROLE_NAME_PATTERN.test(role)) throw new Error(`Invalid role name ${JSON.stringify(role)}`);
-    if (seen.has(role)) throw new Error(`Duplicate role ${JSON.stringify(role)} for service ${JSON.stringify(service)}`);
+    if (seen.has(role))
+      throw new Error(`Duplicate role ${JSON.stringify(role)} for service ${JSON.stringify(service)}`);
     seen.add(role);
   }
 
@@ -137,6 +146,19 @@ export function defineServiceRoles<Role extends string>(
         return undefined as unknown as string;
       }
       return value;
+    },
+    resolveTargets(role: Role): RoleTarget[] {
+      const value = this.resolve(role);
+      if (value === undefined) return [];
+      return value.split(',').map((entry) => {
+        const target = entry.trim();
+        const separator = target.indexOf('::');
+        if (separator === -1) return { modelKey: target };
+        return {
+          providerId: target.slice(0, separator).trim(),
+          modelKey: target.slice(separator + 2).trim(),
+        };
+      });
     },
     tryResolve: (role: Role) => lookup(role),
     resolveAll(): Record<Role, string> {

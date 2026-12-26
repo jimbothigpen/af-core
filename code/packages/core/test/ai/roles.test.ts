@@ -81,6 +81,58 @@ describe('defineServiceRoles', () => {
     expect(roles.tryResolve('optional')).toBeUndefined();
   });
 
+  it('resolves ordered provider-qualified and unqualified targets', () => {
+    const binding = ' primary::model-a , model-b , backup::model-c ';
+    const roles = defineServiceRoles('af-rsch', ['assistant'], {
+      env: { AF_RSCH_ROLE_ASSISTANT: binding },
+    });
+    expect(roles.resolveTargets('assistant')).toEqual([
+      { providerId: 'primary', modelKey: 'model-a' },
+      { modelKey: 'model-b' },
+      { providerId: 'backup', modelKey: 'model-c' },
+    ]);
+    expect(roles.resolve('assistant')).toBe(binding.trim());
+    expect(roles.tryResolve('assistant')).toBe(binding.trim());
+    expect(roles.resolveAll()).toEqual({ assistant: binding.trim() });
+    expect(roles.has('assistant')).toBe(true);
+  });
+
+  it('resolves a single unqualified target', () => {
+    const roles = defineServiceRoles('af-rsch', ['assistant'], {
+      env: { AF_RSCH_ROLE_ASSISTANT: 'model-a' },
+    });
+    expect(roles.resolveTargets('assistant')).toEqual([{ modelKey: 'model-a' }]);
+  });
+
+  it('prefers the env target chain over the config target chain', () => {
+    const roles = defineServiceRoles('af-rsch', ['assistant'], {
+      env: { AF_RSCH_ROLE_ASSISTANT: 'env-provider::env-model, fallback-model' },
+      config: { get: () => 'config-provider::config-model' },
+    });
+    expect(roles.resolveTargets('assistant')).toEqual([
+      { providerId: 'env-provider', modelKey: 'env-model' },
+      { modelKey: 'fallback-model' },
+    ]);
+  });
+
+  it('resolves config target chains with custom keys when env is blank', () => {
+    const store = new Map<string, string>([['custom.assistant', 'config-provider::model-a, model-b']]);
+    const roles = defineServiceRoles('af-rsch', ['assistant'], {
+      env: { AF_RSCH_ROLE_ASSISTANT: '   ' },
+      config: { get: (key) => store.get(key) },
+      configKey: (role) => `custom.${role}`,
+    });
+    expect(roles.resolveTargets('assistant')).toEqual([
+      { providerId: 'config-provider', modelKey: 'model-a' },
+      { modelKey: 'model-b' },
+    ]);
+  });
+
+  it('throws for unbound target chains in strict mode', () => {
+    const roles = defineServiceRoles('af-rsch', ['assistant'], { env: {} });
+    expect(() => roles.resolveTargets('assistant')).toThrow(RoleNotConfiguredError);
+  });
+
   it('rejects empty services, invalid roles and duplicates', () => {
     expect(() => defineServiceRoles('', ['assistant'])).toThrow(/service name/);
     expect(() => defineServiceRoles('af-x', [])).toThrow(/at least one role/);
