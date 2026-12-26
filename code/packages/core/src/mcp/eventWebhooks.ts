@@ -14,6 +14,8 @@ import type {
 } from '@modelcontextprotocol/server/ext/events';
 import type { DbClient } from '../db/client.js';
 import { resolveTenantId } from '../db/tenant.js';
+import type { ErrorLogger } from '../ops/errors.js';
+import { redactSensitiveFields } from '../ops/logger.js';
 import type { SecretStore } from '../secrets/types.js';
 
 const SECRET_KEY_PREFIX = 'mcp/event-webhooks';
@@ -23,17 +25,14 @@ export interface SqlWebhookSubscriptionStoreOptions {
   client: DbClient;
   /** Secret store used to encrypt and store webhook signing secrets. */
   secrets: SecretStore;
-  /** Tenant scope for subscription isolation (defaults to `'default'`). */
-  tenantId?: string;
-  /** Default subject saved when not present on the record or principal. */
-  subject?: string;
-  /** Default key id saved when not present on the record or principal. */
-  keyId?: string;
+  /** Gets a line when the secret of a subscription cannot be read; the others are still delivered. */
+  logger?: ErrorLogger;
   /** Clock function returning epoch milliseconds (defaults to `Date.now`). */
   now?: () => number;
 }
 
 export interface SqlWebhookSubscriptionRecord extends WebhookSubscriptionRecord {
+  tenantId?: string;
   subject?: string;
   keyId?: string;
 }
@@ -53,6 +52,9 @@ interface StoredSecretPayload {
 
 interface WebhookRow {
   id: string;
+  tenant_id: string;
+  subject: string | null;
+  key_id: string | null;
   principal: string;
   name: string;
   arguments: unknown;
@@ -62,9 +64,9 @@ interface WebhookRow {
   created_at: Date | number | string;
 }
 
-function buildSecretKey(tenantId: string, subscriptionId: string): string {
+function buildSecretKey(subscriptionId: string): string {
   const digest = createHash('sha256')
-    .update(JSON.stringify([tenantId, subscriptionId]))
+    .update(subscriptionId)
     .digest('hex');
   return `${SECRET_KEY_PREFIX}/${digest}`;
 }
@@ -73,37 +75,17 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function parsePrincipalTuple(principal: string): { subject?: string; keyId?: string } {
+/** The principal of core's events is JSON `[tenantId, subject]`. */
+function ownerOf(principal: string): { tenantId: string; subject: string | null } {
   try {
     const parsed: unknown = JSON.parse(principal);
     if (Array.isArray(parsed)) {
-      return {
-        subject: nonEmptyString(parsed[1]),
-        keyId: nonEmptyString(parsed[2]),
-      };
+      return { tenantId: resolveTenantId(nonEmptyString(parsed[0])), subject: nonEmptyString(parsed[1]) ?? null };
     }
   } catch {
-    // Plain string principal
+    // A plain string is the subject.
   }
-  return { subject: nonEmptyString(principal) };
-}
-
-function resolveMetadata(
-  record: SqlWebhookSubscriptionRecord,
-  options: SqlWebhookSubscriptionStoreOptions,
-): { subject: string | null; keyId: string | null } {
-  const fromPrincipal = parsePrincipalTuple(record.principal);
-  const subject =
-    nonEmptyString(record.subject) ??
-    fromPrincipal.subject ??
-    nonEmptyString(options.subject) ??
-    null;
-  const keyId =
-    nonEmptyString(record.keyId) ??
-    fromPrincipal.keyId ??
-    nonEmptyString(options.keyId) ??
-    null;
-  return { subject, keyId };
+  return { tenantId: resolveTenantId(undefined), subject: nonEmptyString(principal) ?? null };
 }
 
 function toEpochMs(value: Date | number | string): number {
@@ -167,9 +149,12 @@ function parseSecretPayload(raw: string): StoredSecretPayload {
 function hydrateRecord(
   row: WebhookRow,
   secretPayload: StoredSecretPayload,
-): WebhookSubscriptionRecord {
+): SqlWebhookSubscriptionRecord {
   return {
     id: row.id,
+    tenantId: row.tenant_id,
+    ...(row.subject !== null ? { subject: row.subject } : {}),
+    ...(row.key_id !== null ? { keyId: row.key_id } : {}),
     principal: row.principal,
     name: row.name,
     arguments: parseArguments(row.arguments),
@@ -182,41 +167,41 @@ function hydrateRecord(
 }
 
 /**
- * Creates a multi-process, tenant-scoped {@link WebhookSubscriptionStore} backed by
- * `af_event_webhooks` (PostgreSQL or SQLite) and core's {@link SecretStore}.
+ * Creates a multi-process {@link WebhookSubscriptionStore} backed by
+ * `af_event_webhooks` (PostgreSQL or SQLite) and core's {@link SecretStore}. One store serves all
+ * tenants of a service: the library's ids already contain tenant and subject.
  */
 export function createSqlWebhookSubscriptionStore(
   options: SqlWebhookSubscriptionStoreOptions,
 ): SqlWebhookSubscriptionStore {
   const { client, secrets } = options;
-  const tenantId = resolveTenantId(options.tenantId);
   const now = options.now ?? Date.now;
 
-  async function loadRecord(row: WebhookRow): Promise<WebhookSubscriptionRecord | undefined> {
+  async function loadRecord(row: WebhookRow): Promise<SqlWebhookSubscriptionRecord | undefined> {
     const rawSecret = await secrets.get(row.secret_key);
     if (rawSecret === null) return undefined;
     return hydrateRecord(row, parseSecretPayload(rawSecret));
   }
 
   return {
-    async get(id: string): Promise<WebhookSubscriptionRecord | undefined> {
+    async get(id: string): Promise<SqlWebhookSubscriptionRecord | undefined> {
       let row: WebhookRow | undefined;
       if (client.backend === 'postgres') {
         const { rows } = await client.pool.query<WebhookRow>(
-          `SELECT id, principal, name, arguments, url, secret_key, expires_at, created_at
+          `SELECT id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
            FROM af_event_webhooks
-           WHERE tenant_id = $1 AND id = $2`,
-          [tenantId, id],
+           WHERE id = $1`,
+          [id],
         );
         row = rows[0];
       } else {
         row = client.sqlite
-          .prepare<[string, string], WebhookRow>(
-            `SELECT id, principal, name, arguments, url, secret_key, expires_at, created_at
+          .prepare<[string], WebhookRow>(
+            `SELECT id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
              FROM af_event_webhooks
-             WHERE tenant_id = ? AND id = ?`,
+             WHERE id = ?`,
           )
-          .get(tenantId, id);
+          .get(id);
       }
       if (!row) return undefined;
       return loadRecord(row);
@@ -226,8 +211,9 @@ export function createSqlWebhookSubscriptionStore(
       if (typeof record.secret !== 'string' || record.secret.length === 0) {
         throw new TypeError('Webhook subscription record must include a non-empty signing secret');
       }
-      const secretKey = buildSecretKey(tenantId, record.id);
-      const { subject, keyId } = resolveMetadata(record, options);
+      const secretKey = buildSecretKey(record.id);
+      const { tenantId, subject } = ownerOf(record.principal);
+      const keyId = nonEmptyString(record.keyId) ?? null;
 
       await secrets.set(secretKey, serializeSecretPayload(record));
 
@@ -237,7 +223,7 @@ export function createSqlWebhookSubscriptionStore(
           `INSERT INTO af_event_webhooks (
              id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
            ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11)
-           ON CONFLICT (tenant_id, id) DO UPDATE SET
+           ON CONFLICT (id) DO UPDATE SET
              subject = EXCLUDED.subject,
              key_id = EXCLUDED.key_id,
              principal = EXCLUDED.principal,
@@ -267,7 +253,7 @@ export function createSqlWebhookSubscriptionStore(
             `INSERT INTO af_event_webhooks (
                id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (tenant_id, id) DO UPDATE SET
+             ON CONFLICT (id) DO UPDATE SET
                subject = excluded.subject,
                key_id = excluded.key_id,
                principal = excluded.principal,
@@ -299,25 +285,25 @@ export function createSqlWebhookSubscriptionStore(
       if (client.backend === 'postgres') {
         const { rows } = await client.pool.query<{ secret_key: string }>(
           `DELETE FROM af_event_webhooks
-           WHERE tenant_id = $1 AND id = $2
+           WHERE id = $1
            RETURNING secret_key`,
-          [tenantId, id],
+          [id],
         );
         secretKey = rows[0]?.secret_key;
       } else {
-        const deleteTx = client.sqlite.transaction((tId: string, subId: string) => {
+        const deleteTx = client.sqlite.transaction((subId: string) => {
           const existing = client.sqlite
-            .prepare<[string, string], { secret_key: string }>(
-              'SELECT secret_key FROM af_event_webhooks WHERE tenant_id = ? AND id = ?',
+            .prepare<[string], { secret_key: string }>(
+              'SELECT secret_key FROM af_event_webhooks WHERE id = ?',
             )
-            .get(tId, subId);
+            .get(subId);
           if (!existing) return undefined;
           client.sqlite
-            .prepare('DELETE FROM af_event_webhooks WHERE tenant_id = ? AND id = ?')
-            .run(tId, subId);
+            .prepare('DELETE FROM af_event_webhooks WHERE id = ?')
+            .run(subId);
           return existing.secret_key;
         });
-        secretKey = deleteTx(tenantId, id);
+        secretKey = deleteTx(id);
       }
 
       if (secretKey === undefined) return false;
@@ -325,30 +311,38 @@ export function createSqlWebhookSubscriptionStore(
       return true;
     },
 
-    async *listByName(name: string): AsyncIterable<WebhookSubscriptionRecord> {
+    async *listByName(name: string): AsyncIterable<SqlWebhookSubscriptionRecord> {
       let rows: WebhookRow[];
       if (client.backend === 'postgres') {
         const result = await client.pool.query<WebhookRow>(
-          `SELECT id, principal, name, arguments, url, secret_key, expires_at, created_at
+          `SELECT id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
            FROM af_event_webhooks
-           WHERE tenant_id = $1 AND name = $2
+           WHERE name = $1
            ORDER BY created_at ASC, id ASC`,
-          [tenantId, name],
+          [name],
         );
         rows = result.rows;
       } else {
         rows = client.sqlite
-          .prepare<[string, string], WebhookRow>(
-            `SELECT id, principal, name, arguments, url, secret_key, expires_at, created_at
+          .prepare<[string], WebhookRow>(
+            `SELECT id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
              FROM af_event_webhooks
-             WHERE tenant_id = ? AND name = ?
+             WHERE name = ?
              ORDER BY created_at ASC, id ASC`,
           )
-          .all(tenantId, name);
+          .all(name);
       }
 
       for (const row of rows) {
-        const record = await loadRecord(row);
+        let record: SqlWebhookSubscriptionRecord | undefined;
+        try {
+          record = await loadRecord(row);
+        } catch (error) {
+          options.logger?.error('MCP webhook subscription skipped: its secret cannot be read', {
+            subscriptionId: row.id,
+            error: redactSensitiveFields(error),
+          });
+        }
         if (record) yield record;
       }
     },
@@ -358,26 +352,26 @@ export function createSqlWebhookSubscriptionStore(
       if (client.backend === 'postgres') {
         const { rows } = await client.pool.query<{ secret_key: string }>(
           `DELETE FROM af_event_webhooks
-           WHERE tenant_id = $1 AND expires_at <= $2
+           WHERE expires_at <= $1
            RETURNING secret_key`,
-          [tenantId, new Date(beforeMs)],
+          [new Date(beforeMs)],
         );
         deletedKeys = rows.map((r) => r.secret_key);
       } else {
-        const pruneTx = client.sqlite.transaction((tId: string, cutoff: number) => {
+        const pruneTx = client.sqlite.transaction((cutoff: number) => {
           const rows = client.sqlite
-            .prepare<[string, number], { secret_key: string }>(
-              'SELECT secret_key FROM af_event_webhooks WHERE tenant_id = ? AND expires_at <= ?',
+            .prepare<[number], { secret_key: string }>(
+              'SELECT secret_key FROM af_event_webhooks WHERE expires_at <= ?',
             )
-            .all(tId, cutoff);
+            .all(cutoff);
           if (rows.length > 0) {
             client.sqlite
-              .prepare('DELETE FROM af_event_webhooks WHERE tenant_id = ? AND expires_at <= ?')
-              .run(tId, cutoff);
+              .prepare('DELETE FROM af_event_webhooks WHERE expires_at <= ?')
+              .run(cutoff);
           }
           return rows.map((r) => r.secret_key);
         });
-        deletedKeys = pruneTx(tenantId, beforeMs);
+        deletedKeys = pruneTx(beforeMs);
       }
 
       for (const key of deletedKeys) {

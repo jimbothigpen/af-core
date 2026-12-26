@@ -195,7 +195,7 @@ export const afEventMarks = sqliteTable(
 export const afEventWebhooks = sqliteTable(
   'af_event_webhooks',
   {
-    id: text('id').notNull(),
+    id: text('id').primaryKey(),
     tenantId: text('tenant_id').notNull().default('default'),
     subject: text('subject'),
     keyId: text('key_id'),
@@ -208,8 +208,7 @@ export const afEventWebhooks = sqliteTable(
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.tenantId, table.id] }),
-    index('af_event_webhooks_tenant_name_idx').on(table.tenantId, table.name),
+    index('af_event_webhooks_name_idx').on(table.name),
     index('af_event_webhooks_expires_at_idx').on(table.expiresAt),
   ],
 );

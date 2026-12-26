@@ -416,9 +416,9 @@ export const coreMigrations: Migration[] = [
         secret_key text NOT NULL,
         expires_at timestamptz NOT NULL,
         created_at timestamptz NOT NULL,
-        PRIMARY KEY (tenant_id, id)
+        PRIMARY KEY (id)
       )`,
-      `CREATE INDEX IF NOT EXISTS af_event_webhooks_tenant_name_idx ON af_event_webhooks (tenant_id, name)`,
+      `CREATE INDEX IF NOT EXISTS af_event_webhooks_name_idx ON af_event_webhooks (name)`,
       `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
     ],
     sqlite: [
@@ -434,9 +434,9 @@ export const coreMigrations: Migration[] = [
         secret_key text NOT NULL,
         expires_at integer NOT NULL,
         created_at integer NOT NULL,
-        PRIMARY KEY (tenant_id, id)
+        PRIMARY KEY (id)
       )`,
-      `CREATE INDEX IF NOT EXISTS af_event_webhooks_tenant_name_idx ON af_event_webhooks (tenant_id, name)`,
+      `CREATE INDEX IF NOT EXISTS af_event_webhooks_name_idx ON af_event_webhooks (name)`,
       `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
     ],
   },
