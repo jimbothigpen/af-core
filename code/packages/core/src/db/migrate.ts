@@ -17,6 +17,13 @@ export interface Migration {
   pg: string[];
   /** Statements executed on SQLite. */
   sqlite: string[];
+  /**
+   * When `true`, SQLite disables `PRAGMA foreign_keys` outside the migration
+   * transaction, verifies `PRAGMA foreign_key_check` before `COMMIT` (rolling
+   * back if any violation is found), and restores the previous
+   * `PRAGMA foreign_keys` setting in `finally`.
+   */
+  sqliteForeignKeysOff?: boolean;
   run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => void | Promise<void>;
 }
 
@@ -320,35 +327,73 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
   const applied: string[] = [];
   const skipped: string[] = [];
 
-  const apply = sqlite.transaction(() => {
-    sqlite.exec(LEDGER_SQLITE);
-    const done = new Set(
-      sqlite
-        .prepare<[], { id: string }>('SELECT id FROM ran_migrations')
-        .all()
-        .map((row) => row.id),
-    );
-    const insert = sqlite.prepare('INSERT INTO ran_migrations (id, applied_at) VALUES (?, ?)');
-    for (const migration of migrations) {
-      if (done.has(migration.id)) {
-        skipped.push(migration.id);
-        continue;
-      }
-      for (const statement of migration.sqlite) sqlite.exec(statement);
-      const result = migration.run?.(
-        { backend: 'sqlite', db: client.db, sqlite },
-        { backend: 'sqlite', env: options.env ?? process.env },
-      );
-      if (result && typeof result.then === 'function') {
-        void Promise.resolve(result).catch(() => {});
-        throw new Error(`SQLite migration ${migration.id} run must be synchronous`);
-      }
-      insert.run(migration.id, Date.now());
-      applied.push(migration.id);
-    }
-  });
+  const ledgerExists = Boolean(
+    sqlite
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ran_migrations'")
+      .get(),
+  );
+  const done = ledgerExists
+    ? new Set(
+        sqlite
+          .prepare<[], { id: string }>('SELECT id FROM ran_migrations')
+          .all()
+          .map((row) => row.id),
+      )
+    : new Set<string>();
 
-  apply.immediate();
+  for (const migration of migrations) {
+    if (done.has(migration.id)) {
+      skipped.push(migration.id);
+      continue;
+    }
+
+    const fkWasOn = Boolean(sqlite.pragma('foreign_keys', { simple: true }));
+    const disableFk = Boolean(migration.sqliteForeignKeysOff && fkWasOn);
+    if (disableFk) {
+      sqlite.pragma('foreign_keys = OFF');
+    }
+
+    try {
+      const applyOne = sqlite.transaction(() => {
+        sqlite.exec(LEDGER_SQLITE);
+        for (const statement of migration.sqlite) sqlite.exec(statement);
+        const result = migration.run?.(
+          { backend: 'sqlite', db: client.db, sqlite },
+          { backend: 'sqlite', env: options.env ?? process.env },
+        );
+        if (result && typeof result.then === 'function') {
+          void Promise.resolve(result).catch(() => {});
+          throw new Error(`SQLite migration ${migration.id} run must be synchronous`);
+        }
+        if (migration.sqliteForeignKeysOff) {
+          const fkViolations = sqlite.prepare('PRAGMA foreign_key_check').all() as Array<{
+            table: string;
+            rowid: number;
+            parent: string;
+            fkid: number;
+          }>;
+          if (fkViolations.length > 0) {
+            const details = fkViolations
+              .slice(0, 5)
+              .map((v) => `${v.table}(rowid=${v.rowid} -> ${v.parent})`)
+              .join(', ');
+            throw new Error(
+              `SQLite migration ${migration.id} failed PRAGMA foreign_key_check: ${details}`,
+            );
+          }
+        }
+        sqlite.prepare('INSERT INTO ran_migrations (id, applied_at) VALUES (?, ?)').run(migration.id, Date.now());
+      });
+
+      applyOne.immediate();
+      applied.push(migration.id);
+    } finally {
+      if (disableFk) {
+        sqlite.pragma('foreign_keys = ON');
+      }
+    }
+  }
+
   return { applied, skipped };
 }
 

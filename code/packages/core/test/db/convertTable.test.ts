@@ -11,6 +11,7 @@ import {
   toJsonText,
   uuidToText,
   withTransaction,
+  type ConvertTableResult,
   type SqliteDbClient,
 } from '../../src/db/index.js';
 
@@ -381,6 +382,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
           id: '0001_convert_users',
           pg: [],
           sqlite: [],
+          sqliteForeignKeysOff: true,
           run(tx) {
             syncResult = convertTable(tx, {
               table: 'users',
@@ -478,7 +480,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
     ]);
   });
 
-  it('rewires foreign keys on SQLite and restores them on revertTable', async () => {
+  it('rewires foreign keys on SQLite via sqliteForeignKeysOff and restores them on revertTable', async () => {
     createAfWikiSqliteTables();
     client.sqlite.exec(`
       CREATE TABLE user_notes (
@@ -493,20 +495,32 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
     client.sqlite.prepare(`INSERT INTO user_notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
 
-    const convertRes = await withTransaction(client, (tx) =>
-      convertTable(tx, {
-        table: 'users',
-        rewireForeignKeys: true,
-        columns: {
-          id: 'id',
-          email: 'email',
-          created_at: (r) => isoTextToTimestamp(r.createdAt),
-          updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+    let convertRes: ConvertTableResult | undefined;
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0001_convert_users_fk',
+          pg: [],
+          sqlite: [],
+          sqliteForeignKeysOff: true,
+          run(tx) {
+            if (tx.backend !== 'sqlite') throw new Error('Expected sqlite');
+            convertRes = convertTable(tx, {
+              table: 'users',
+              rewireForeignKeys: true,
+              columns: {
+                id: 'id',
+                email: 'email',
+                created_at: (r) => isoTextToTimestamp(r.createdAt),
+                updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+              },
+            });
+          },
         },
-      }),
-    );
+      ],
+    });
 
-    expect(convertRes.rewiredForeignKeys).toEqual(
+    expect(convertRes?.rewiredForeignKeys).toEqual(
       expect.arrayContaining([expect.objectContaining({ table: 'user_notes' })]),
     );
     const fkAfterConvert = client.sqlite.prepare(`PRAGMA foreign_key_list(user_notes)`).all() as Array<{
@@ -522,8 +536,19 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
     ).toThrow(/FOREIGN KEY/i);
 
     // Revert should restore FK pointing back to restored users
-    await withTransaction(client, (tx) => {
-      revertTable(tx, 'users');
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0002_revert_users_fk',
+          pg: [],
+          sqlite: [],
+          sqliteForeignKeysOff: true,
+          run(tx) {
+            if (tx.backend !== 'sqlite') throw new Error('Expected sqlite');
+            revertTable(tx, 'users');
+          },
+        },
+      ],
     });
 
     const fkAfterRevert = client.sqlite.prepare(`PRAGMA foreign_key_list(user_notes)`).all() as Array<{
@@ -625,6 +650,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
           id: '0001_convert_users',
           pg: [],
           sqlite: [],
+          sqliteForeignKeysOff: true,
           run(tx) {
             convertTable(tx, {
               table: 'users',
@@ -662,8 +688,18 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       ),
     ).toEqual(['note:n1', 'comment:c1', 'note:n2', 'comment:c2']);
 
-    await withTransaction(client, (tx) => {
-      revertTable(tx, 'users');
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0002_revert_users',
+          pg: [],
+          sqlite: [],
+          sqliteForeignKeysOff: true,
+          run(tx) {
+            revertTable(tx, 'users');
+          },
+        },
+      ],
     });
 
     expect(client.sqlite.prepare(`SELECT id, author_id FROM notes ORDER BY id`).all()).toEqual([
@@ -718,6 +754,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
           id: '0001_convert_users_set_null',
           pg: [],
           sqlite: [],
+          sqliteForeignKeysOff: true,
           run(tx) {
             convertTable(tx, {
               table: 'users',
@@ -739,13 +776,352 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       { id: 'c1', note_id: 'n1', body: 'hello' },
     ]);
 
-    await withTransaction(client, (tx) => {
-      revertTable(tx, 'users');
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0002_revert_users_set_null',
+          pg: [],
+          sqlite: [],
+          sqliteForeignKeysOff: true,
+          run(tx) {
+            revertTable(tx, 'users');
+          },
+        },
+      ],
     });
 
     expect(client.sqlite.prepare(`SELECT id, author_id FROM notes`).all()).toEqual([{ id: 'n1', author_id: 'u1' }]);
     expect(client.sqlite.prepare(`SELECT id, note_id, body FROM comments`).all()).toEqual([
       { id: 'c1', note_id: 'n1', body: 'hello' },
     ]);
+  });
+
+  function snapshotSqliteState(excludeTables: string[] = []) {
+    const excluded = new Set(['ran_migrations', ...excludeTables]);
+    const masterRows = client.sqlite
+      .prepare<[], { type: string; name: string; tbl_name: string; sql: string | null }>(
+        `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_autoindex_%' ORDER BY type, name`,
+      )
+      .all()
+      .filter((r) => !excluded.has(r.name) && !excluded.has(r.tbl_name));
+
+    const tableNames = masterRows
+      .filter((r) => r.type === 'table')
+      .map((r) => r.name);
+
+    const tables: Record<string, unknown[]> = {};
+    for (const tbl of tableNames) {
+      tables[tbl] = client.sqlite.prepare(`SELECT * FROM "${tbl}" ORDER BY rowid`).all();
+    }
+    return { masterRows, tables };
+  }
+
+  for (const onDeleteAction of ['CASCADE', 'SET NULL', 'RESTRICT'] as const) {
+    it(`preserves 3-level, diamond, self-FK, view, triggers, and sqlite_sequence with ON DELETE ${onDeleteAction} across convertTable and revertTable`, async () => {
+      createAfWikiSqliteTables();
+      client.sqlite.exec(`
+        CREATE TABLE trigger_log (
+          seq_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          msg TEXT NOT NULL
+        );
+        CREATE TABLE notes (
+          id TEXT PRIMARY KEY,
+          seq INTEGER,
+          author_id TEXT REFERENCES users(id) ON DELETE ${onDeleteAction},
+          parent_id TEXT REFERENCES notes(id) ON DELETE ${onDeleteAction},
+          title TEXT NOT NULL
+        );
+        CREATE INDEX notes_author_idx ON notes (author_id);
+        CREATE TABLE comments (
+          id TEXT PRIMARY KEY,
+          author_id TEXT REFERENCES users(id) ON DELETE ${onDeleteAction},
+          note_id TEXT REFERENCES notes(id) ON DELETE ${onDeleteAction},
+          body TEXT NOT NULL
+        );
+        CREATE INDEX comments_note_idx ON comments (note_id);
+        CREATE VIEW user_note_comments AS
+          SELECT u.id AS user_id, u.email, n.id AS note_id, n.parent_id, c.id AS comment_id, c.body
+          FROM users u
+          JOIN notes n ON n.author_id = u.id
+          JOIN comments c ON c.note_id = n.id;
+        CREATE TRIGGER notes_ai AFTER INSERT ON notes
+        BEGIN
+          INSERT INTO trigger_log (msg) VALUES ('note:' || NEW.id);
+        END;
+        CREATE TRIGGER comments_ai AFTER INSERT ON comments
+        BEGIN
+          INSERT INTO trigger_log (msg) VALUES ('comment:' || NEW.id);
+        END;
+      `);
+
+      client.sqlite
+        .prepare(
+          `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+      client.sqlite
+        .prepare(
+          `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run('u2', 'idp', 'sub2', 'b@example.com', '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z');
+
+      client.sqlite
+        .prepare(`INSERT INTO notes (id, seq, author_id, parent_id, title) VALUES (?, ?, ?, ?, ?)`)
+        .run('n1', 1, 'u1', null, 'Root note');
+      client.sqlite
+        .prepare(`INSERT INTO notes (id, seq, author_id, parent_id, title) VALUES (?, ?, ?, ?, ?)`)
+        .run('n2', 2, 'u2', 'n1', 'Child note');
+      client.sqlite
+        .prepare(`INSERT INTO comments (id, author_id, note_id, body) VALUES (?, ?, ?, ?)`)
+        .run('c1', 'u2', 'n1', 'First comment');
+      client.sqlite
+        .prepare(`INSERT INTO comments (id, author_id, note_id, body) VALUES (?, ?, ?, ?)`)
+        .run('c2', 'u1', 'n2', 'Reply comment');
+
+      const beforeAll = snapshotSqliteState();
+      const beforeViewRows = client.sqlite.prepare(`SELECT * FROM user_note_comments ORDER BY comment_id`).all();
+
+      await runAdvisoryMigrations(client, {
+        migrations: [
+          {
+            id: `0001_convert_${onDeleteAction}`,
+            pg: [],
+            sqlite: [],
+            sqliteForeignKeysOff: true,
+            run(tx) {
+              convertTable(tx, {
+                table: 'users',
+                rewireForeignKeys: true,
+                columns: {
+                  id: 'id',
+                  email: 'email',
+                  created_at: (r) => isoTextToTimestamp(r.createdAt),
+                  updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+                },
+              });
+            },
+          },
+        ],
+      });
+
+      expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+      expect(client.sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+      const afterConvert = snapshotSqliteState(['users', 'users_before_core']);
+      expect(afterConvert.tables).toEqual(
+        Object.fromEntries(Object.entries(beforeAll.tables).filter(([k]) => k !== 'users')),
+      );
+      expect(afterConvert.masterRows).toEqual(
+        beforeAll.masterRows.filter((r) => r.name !== 'users' && r.tbl_name !== 'users'),
+      );
+      expect(client.sqlite.prepare(`SELECT * FROM user_note_comments ORDER BY comment_id`).all()).toEqual(beforeViewRows);
+
+      // Revert via runAdvisoryMigrations with sqliteForeignKeysOff: true
+      await runAdvisoryMigrations(client, {
+        migrations: [
+          {
+            id: `0002_revert_${onDeleteAction}`,
+            pg: [],
+            sqlite: [],
+            sqliteForeignKeysOff: true,
+            run(tx) {
+              revertTable(tx, 'users');
+            },
+          },
+        ],
+      });
+
+      expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+      expect(client.sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+      const afterRevert = snapshotSqliteState(['users_core']);
+      expect(afterRevert.tables).toEqual(beforeAll.tables);
+      // SQLite's ALTER TABLE ... RENAME TO double-quotes the renamed table/index identifiers in sqlite_master.sql
+      const normalizeTargetQuotes = (rows: typeof beforeAll.masterRows) =>
+        rows.map((r) => ({
+          ...r,
+          sql: r.sql ? r.sql.replace(/"users"/g, 'users').replace(/"users_email_key"/g, 'users_email_key') : r.sql,
+        }));
+      expect(normalizeTargetQuotes(afterRevert.masterRows)).toEqual(beforeAll.masterRows);
+      expect(client.sqlite.prepare(`SELECT * FROM user_note_comments ORDER BY comment_id`).all()).toEqual(beforeViewRows);
+    });
+  }
+
+  it('refuses convertTable and revertTable with clear error naming sqliteForeignKeysOff when PRAGMA foreign_keys = ON', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite.exec(`
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+    client.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
+
+    await expect(
+      runAdvisoryMigrations(client, {
+        migrations: [
+          {
+            id: '0001_missing_fk_off',
+            pg: [],
+            sqlite: [],
+            run(tx) {
+              convertTable(tx, {
+                table: 'users',
+                rewireForeignKeys: true,
+                columns: {
+                  id: 'id',
+                  email: 'email',
+                  created_at: (r) => isoTextToTimestamp(r.createdAt),
+                  updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+                },
+              });
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/sqliteForeignKeysOff/);
+
+    expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+
+    // Convert properly with sqliteForeignKeysOff: true, then attempt revert without it
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0001_convert_ok',
+          pg: [],
+          sqlite: [],
+          sqliteForeignKeysOff: true,
+          run(tx) {
+            convertTable(tx, {
+              table: 'users',
+              rewireForeignKeys: true,
+              columns: {
+                id: 'id',
+                email: 'email',
+                created_at: (r) => isoTextToTimestamp(r.createdAt),
+                updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+              },
+            });
+          },
+        },
+      ],
+    });
+
+    await expect(
+      runAdvisoryMigrations(client, {
+        migrations: [
+          {
+            id: '0002_revert_missing_fk_off',
+            pg: [],
+            sqlite: [],
+            run(tx) {
+              revertTable(tx, 'users');
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/sqliteForeignKeysOff/);
+
+    expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+  });
+
+  it('rolls back everything and restores PRAGMA foreign_keys = ON and legacy_alter_table = OFF on error halfway through', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite.exec(`
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+    client.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
+
+    const before = snapshotSqliteState();
+
+    await expect(
+      runAdvisoryMigrations(client, {
+        migrations: [
+          {
+            id: '0001_fail_halfway',
+            pg: [],
+            sqlite: [],
+            sqliteForeignKeysOff: true,
+            run(tx) {
+              convertTable(tx, {
+                table: 'users',
+                rewireForeignKeys: true,
+                columns: {
+                  id: 'id',
+                  email: 'email',
+                  created_at: (r) => isoTextToTimestamp(r.createdAt),
+                  updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+                },
+              });
+              throw new Error('boom after convertTable');
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow('boom after convertTable');
+
+    expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+
+    const after = snapshotSqliteState();
+    expect(after.tables).toEqual(before.tables);
+    expect(after.masterRows).toEqual(before.masterRows);
+  });
+
+  it('rolls back and restores PRAGMA foreign_keys = ON when PRAGMA foreign_key_check fails before COMMIT', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite.exec(`
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+    client.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
+
+    const before = snapshotSqliteState();
+
+    await expect(
+      runAdvisoryMigrations(client, {
+        migrations: [
+          {
+            id: '0001_orphan_fk',
+            pg: [],
+            sqlite: [],
+            sqliteForeignKeysOff: true,
+            run(tx) {
+              if (tx.backend !== 'sqlite') throw new Error('Expected sqlite');
+              tx.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES ('n_orphan', 'missing_user')`).run();
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/foreign_key_check/i);
+
+    expect(client.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+    const after = snapshotSqliteState();
+    expect(after.tables).toEqual(before.tables);
+    expect(after.masterRows).toEqual(before.masterRows);
   });
 });

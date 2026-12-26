@@ -62,7 +62,12 @@ PostgreSQL or SQLite. `columns` maps core column names to old column names or
 row converter functions. The original table is kept as `<table>_before_core`
 unless `backupName` is supplied; copying defaults to batches of `500` and verifies
 row counts. Incoming foreign keys cause an error unless
-`rewireForeignKeys: true` is set. Supported tables are `app_config`, `users`,
+`rewireForeignKeys: true` is set. On SQLite, when referencing tables exist,
+set `sqliteForeignKeysOff: true` on the `Migration` so `runAdvisoryMigrations`
+disables `PRAGMA foreign_keys` outside the transaction, verifies
+`PRAGMA foreign_key_check` before `COMMIT`, and restores `PRAGMA foreign_keys`
+in `finally` (while `convertTable` / `revertTable` use `PRAGMA legacy_alter_table = ON`
+so `REFERENCES <table>` clauses remain intact). Supported tables are `app_config`, `users`,
 `user_sessions`, `api_keys`, `audit_logs`, and `local_users`.
 
 `revertTable(tx, table, { backupName, coreBackupName })` restores the original
