@@ -11,6 +11,7 @@
 
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { z } from 'zod';
 import { ConfirmDialog } from './confirm-dialog.js';
 import { cx } from './cx.js';
 
@@ -88,43 +89,83 @@ export type GenerativeWidgetRenderer<W extends GenerativeWidget = GenerativeWidg
   context: GenerativeWidgetContext,
 ) => ReactNode;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const MAX_WIDGET_ROWS = 200;
+const MAX_WIDGET_ACTIONS = 50;
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
+const cardActionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+});
 
-function isFormField(value: unknown): value is FormField {
-  return isRecord(value) && typeof value.name === 'string' && typeof value.label === 'string';
-}
+const cardWidgetSchema = z.object({
+  kind: z.literal('card'),
+  id: z.string().optional(),
+  title: z.string(),
+  body: z.string().optional(),
+  footer: z.string().optional(),
+  actions: z.array(cardActionSchema).max(MAX_WIDGET_ACTIONS).optional(),
+});
 
-function isChartDatum(value: unknown): value is ChartDatum {
-  return isRecord(value) && typeof value.label === 'string' && typeof value.value === 'number';
-}
+const tableCellSchema = z.union([z.string(), z.number().finite(), z.boolean(), z.null()]);
+
+const tableWidgetSchema = z.object({
+  kind: z.literal('table'),
+  id: z.string().optional(),
+  title: z.string().optional(),
+  columns: z.array(z.string()),
+  rows: z.array(z.array(tableCellSchema)).max(MAX_WIDGET_ROWS),
+});
+
+const chartDatumSchema = z.object({
+  label: z.string(),
+  value: z.number().finite(),
+});
+
+const chartWidgetSchema = z.object({
+  kind: z.literal('chart'),
+  id: z.string().optional(),
+  title: z.string().optional(),
+  chartType: z.literal('bar').optional(),
+  data: z.array(chartDatumSchema),
+});
+
+const formFieldSchema = z.object({
+  name: z.string(),
+  label: z.string(),
+  type: z.enum(['text', 'number', 'email', 'password', 'textarea']).optional(),
+  required: z.boolean().optional(),
+  placeholder: z.string().optional(),
+});
+
+const formWidgetSchema = z.object({
+  kind: z.literal('form'),
+  id: z.string().optional(),
+  title: z.string().optional(),
+  submitLabel: z.string().optional(),
+  fields: z.array(formFieldSchema),
+});
+
+const confirmWidgetSchema = z.object({
+  kind: z.literal('confirm'),
+  id: z.string().optional(),
+  title: z.string(),
+  message: z.string().optional(),
+  confirmLabel: z.string().optional(),
+  cancelLabel: z.string().optional(),
+  destructive: z.boolean().optional(),
+});
+
+const generativeWidgetSchema = z.discriminatedUnion('kind', [
+  cardWidgetSchema,
+  tableWidgetSchema,
+  chartWidgetSchema,
+  formWidgetSchema,
+  confirmWidgetSchema,
+]);
 
 /** Structural guard for an agent-emitted widget payload. */
 export function isGenerativeWidget(value: unknown): value is GenerativeWidget {
-  if (!isRecord(value) || typeof value.kind !== 'string') return false;
-  switch (value.kind) {
-    case 'card':
-      return typeof value.title === 'string';
-    case 'table':
-      return (
-        isStringArray(value.columns) &&
-        Array.isArray(value.rows) &&
-        value.rows.every((row) => Array.isArray(row))
-      );
-    case 'chart':
-      return Array.isArray(value.data) && value.data.every(isChartDatum);
-    case 'form':
-      return Array.isArray(value.fields) && value.fields.every(isFormField);
-    case 'confirm':
-      return typeof value.title === 'string';
-    default:
-      return false;
-  }
+  return generativeWidgetSchema.safeParse(value).success;
 }
 
 /** Filters a raw array of agent output down to valid widgets. */
