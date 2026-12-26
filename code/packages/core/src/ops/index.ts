@@ -105,3 +105,12 @@ export type {
   OpenApiServer,
   OpenApiTag,
 } from './openapi.js';
+
+export {
+  buildCoreRoutes,
+  buildCoreSecuritySchemes,
+  coreErrorSchema,
+  coreRoutes,
+  resolveCoreSessionCookieName,
+} from './routes.js';
+export type { CoreRouteGroup, CoreRouteOptions } from './routes.js';
