@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   OpenBaoSecretStore,
   SecretStoreError,
+  SecretStoreProtocolError,
   createSecretStore,
   isOpenBaoConfigured,
   resolveOpenBaoConfig,
@@ -29,6 +30,97 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify(payload));
 }
+
+function testStore(fetchImpl: typeof fetch): OpenBaoSecretStore {
+  return new OpenBaoSecretStore({
+    addr: 'https://vault.example.test', token: 'test-token', mount: 'secret',
+    approleMount: 'approle', allowInsecureHttp: false, timeoutMs: 2000, fetchImpl,
+  });
+}
+
+describe('OpenBao checked envelopes and shared list contract', () => {
+  it.each(['', '{}', 'null', '[]', '{bad', '{"data":{"data":{}}}',
+    '{"data":{"data":{},"metadata":{"version":0}}}'])('rejects malformed read %s without writing', async (body) => {
+    let writes = 0;
+    const store = testStore(async (_input, init) => {
+      if (init?.method === 'POST') writes++;
+      return new Response(body, { status: 200 });
+    });
+    await expect(store.get('app')).rejects.toBeInstanceOf(SecretStoreProtocolError);
+    await expect(store.getRecord('app')).rejects.toBeInstanceOf(SecretStoreProtocolError);
+    await expect(store.set('bao:secret/app#a', 'v')).rejects.toBeInstanceOf(SecretStoreProtocolError);
+    expect(writes).toBe(0);
+  });
+
+  it('exposes record version and requires explicit replacement', async () => {
+    const calls: unknown[] = [];
+    const store = testStore(async (_input, init) => {
+      if (init?.method === 'POST') {
+        calls.push(JSON.parse(String(init.body)));
+        return Response.json({ data: { version: 4 } });
+      }
+      return Response.json({ data: { data: { a: '1' }, metadata: { version: 3 } } });
+    });
+    expect(await store.getRecordWithVersion('app')).toEqual({ data: { a: '1' }, version: 3 });
+    await expect(store.setRecord('app', { b: '2' })).rejects.toMatchObject({ code: 'invalid_config' });
+    await store.setRecord('app', { b: '2' }, { replace: true });
+    expect(calls).toEqual([{ data: { b: '2' } }]);
+  });
+
+  it('rejects malformed write, list, login and delete successes', async () => {
+    const store = testStore(async () => Response.json({}));
+    await expect(store.setRecord('app', {}, { replace: true })).rejects.toBeInstanceOf(SecretStoreProtocolError);
+    await expect(store.list()).rejects.toBeInstanceOf(SecretStoreProtocolError);
+    await expect(store.delete('app')).rejects.toBeInstanceOf(SecretStoreProtocolError);
+    const login = new OpenBaoSecretStore({
+      addr: 'https://vault.example.test', roleId: 'role', secretId: 'secret', mount: 'secret',
+      approleMount: 'approle', allowInsecureHttp: false, timeoutMs: 2000,
+      fetchImpl: async () => Response.json({}),
+    });
+    await expect(login.get('app')).rejects.toBeInstanceOf(SecretStoreProtocolError);
+  });
+
+  it('soft deletes latest or selected versions and destroys only explicitly', async () => {
+    const calls: unknown[] = [];
+    const store = testStore(async (input, init) => {
+      calls.push([new URL(String(input)).pathname, init?.method, init?.body]);
+      return new Response(null, { status: 204 });
+    });
+    await store.delete('app');
+    await store.deleteVersions('app', [1, 3]);
+    await store.destroyAll('app');
+    expect(calls).toEqual([
+      ['/v1/secret/data/app', 'DELETE', undefined],
+      ['/v1/secret/delete/app', 'POST', JSON.stringify({ versions: [1, 3] })],
+      ['/v1/secret/metadata/app', 'DELETE', undefined],
+    ]);
+    await expect(store.deleteVersions('app', [0])).rejects.toMatchObject({ code: 'invalid_config' });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('matches core-212 full sorted recursive literal-prefix list cases and hides deleted keys', async () => {
+    const keys = ['z/last', 'app/redis/url', 'app/db/pass', 'app/db/host',
+      'app_other/key', 'pct%key/a', 'pctXkey/b'];
+    const store = testStore(async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('list')) {
+        const prefix = decodeURIComponent(url.pathname.split('/metadata')[1]?.replace(/^\//, '') ?? '');
+        const relative = keys.filter(k => k.startsWith(prefix ? `${prefix}/` : ''))
+          .map(k => k.slice(prefix ? prefix.length + 1 : 0));
+        const children = [...new Set(relative.map(k => k.includes('/') ? `${k.split('/')[0]}/` : k))];
+        return Response.json({ data: { keys: children } });
+      }
+      if (url.pathname.endsWith('/app/db/pass')) return new Response('{}', { status: 404 });
+      return Response.json({ data: { data: { value: 'v' }, metadata: { version: 1 } } });
+    });
+    const visible = keys.filter(k => k !== 'app/db/pass').sort();
+    expect(await store.list()).toEqual(visible);
+    expect(await store.list('app/')).toEqual(['app/db/host', 'app/redis/url']);
+    expect(await store.list('app/db/')).toEqual(['app/db/host']);
+    expect(await store.list('pct%')).toEqual(['pct%key/a']);
+    expect(await store.list('missing/')).toEqual([]);
+  });
+});
 
 describe('resolveOpenBaoConfig', () => {
   it('returns null when OPENBAO_ADDR is unset or blank', () => {
@@ -219,7 +311,7 @@ describe('OpenBaoSecretStore with local HTTP server', () => {
           return;
         }
 
-        if (kind === 'metadata' && req.method === 'DELETE') {
+        if (kind === 'data' && req.method === 'DELETE') {
           if (!kv.has(fullKey)) {
             sendJson(res, 404, { errors: [] });
             return;
@@ -271,7 +363,7 @@ describe('OpenBaoSecretStore with local HTTP server', () => {
       await baoStore.setRecord('bao:custom/db/creds', {
         username: 'appuser',
         password: 'db-password-456',
-      });
+      }, { replace: true });
       expect(await baoStore.getJson('bao:custom/db/creds')).toEqual({
         username: 'appuser',
         password: 'db-password-456',
@@ -284,7 +376,7 @@ describe('OpenBaoSecretStore with local HTTP server', () => {
         code: 'not_found',
       });
 
-      expect(await baoStore.list('apps/')).toEqual(['api/key']);
+      expect(await baoStore.list('apps/')).toEqual(['apps/api/key']);
       expect(await baoStore.list('nonexistent/')).toEqual([]);
 
       await baoStore.delete('apps/api/key');
@@ -359,7 +451,7 @@ describe('OpenBaoSecretStore token lifecycle and security', () => {
           return new Response(JSON.stringify({ errors: ['revoked'] }), { status: 403 });
         }
         return new Response(
-          JSON.stringify({ data: { data: { value: `val-for-${tok}` } } }),
+          JSON.stringify({ data: { data: { value: `val-for-${tok}` }, metadata: { version: 1 } } }),
           { status: 200 },
         );
       }
@@ -562,13 +654,13 @@ describe('OpenBaoSecretStore audit remediations (CORE-002, CORE-007, CORE-008)',
 
       // Concurrent two-field writes race on version 2; CAS retry preserves both fields.
       await Promise.all([
-        store.set('bao:secret/app#c', '3'),
+        store.set('app', '3'),
         store.set('bao:secret/app#d', '4'),
       ]);
       expect(kv.get('secret/app')?.data).toEqual({
         a: '1',
         b: 'new',
-        c: '3',
+        value: '3',
         d: '4',
       });
       expect(kv.get('secret/app')?.version).toBe(4);
@@ -775,7 +867,7 @@ describe('OpenBaoSecretStore audit remediations (CORE-002, CORE-007, CORE-008)',
             { status: 200 },
           );
         }
-        return new Response(JSON.stringify({ data: { data: { value: 'ok' } } }), { status: 200 });
+        return new Response(JSON.stringify({ data: { data: { value: 'ok' }, metadata: { version: 1 } } }), { status: 200 });
       };
 
       const recoveryStore = new OpenBaoSecretStore({
