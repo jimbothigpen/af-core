@@ -134,7 +134,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
     const target = this.resolvePath(key);
     const dir = path.dirname(target);
     fs.mkdirSync(dir, { recursive: true });
-    const tmpPath = path.join(dir, `.${path.basename(target)}.tmp-${crypto.randomUUID()}`);
+    const tmpPath = path.join(dir, `.tmp-${crypto.randomUUID()}`);
     try {
       fs.writeFileSync(tmpPath, body);
       fs.renameSync(tmpPath, target);
