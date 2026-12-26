@@ -5,7 +5,7 @@
 ### `@agent-fabric/core`
 
 - **Non-breaking**: migrated `createMcpClient` (`@agent-fabric/core/mcp`) to `@modelcontextprotocol/client` (`^2.6.0`) with automatic `1.x`/`2026-07-28` protocol negotiation, `-32022` reconnect-and-retry, `safeFetch` outbound safeguards, and explicit `McpProtocolError` on `input_required` (`core-336`, `core-352`).
-- **Non-breaking**: MCP event streams now periodically re-authenticate via `eventOptions.recheckAuthMs` (default `60000` ms) and terminate with `EventsError('forbidden')` if the key is revoked or required scopes are removed (`core-343`).
+- **Non-breaking**: MCP event streams now periodically re-authenticate via `eventOptions.recheckAuthMs` (default `60000` ms) and terminate with `EventsError('forbidden')` if the key is revoked or required scopes are removed (`core-343`, `core-355`).
 - **Non-breaking**: added optional `events` and `mcpProtocolVersions` fields to `createCapabilitiesHandler` and `buildCapabilitiesPayload` in `@agent-fabric/core/ops` (`core-341`).
 - **Non-breaking**: added `eventOptions` (`McpEventOptions`: `checkIntervalMs` default `2000`, `heartbeatMs` default `30000`, `pollSubscriptionTtlMs`, `maxSubscriptions`) for MCP Events and logged unexpected `check()` errors so clients get a neutral error without leaking error text (`core-342`, `core-353`).
 - **Non-breaking**: added `createSqlWebhookSubscriptionStore` (`@agent-fabric/core/mcp`) and `0008_event_webhooks` (`af_event_webhooks`) in `@agent-fabric/core/db` for multi-process SEP-3415 webhook subscriptions with `SecretStore`-encrypted signing secrets (`core-339`, `core-354`).
