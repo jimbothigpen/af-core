@@ -68,6 +68,13 @@ export type {
   McpEventResult,
 } from './events.js';
 
+export { createSqlWebhookSubscriptionStore } from './eventWebhooks.js';
+export type {
+  SqlWebhookSubscriptionRecord,
+  SqlWebhookSubscriptionStore,
+  SqlWebhookSubscriptionStoreOptions,
+} from './eventWebhooks.js';
+
 export { paginate } from './paginate.js';
 export type { PaginateOptions, PaginateResult } from './paginate.js';
 

@@ -154,6 +154,7 @@ describe.skipIf(!testDbUrl)('runAdvisoryMigrations (PostgreSQL)', () => {
       '0005_user_sessions_text_user_id',
       '0006_idempotency',
       '0007_events',
+      '0008_event_webhooks',
     ]);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 

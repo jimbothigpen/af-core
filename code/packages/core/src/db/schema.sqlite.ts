@@ -192,6 +192,27 @@ export const afEventMarks = sqliteTable(
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
 );
 
+export const afEventWebhooks = sqliteTable(
+  'af_event_webhooks',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    subject: text('subject'),
+    keyId: text('key_id'),
+    principal: text('principal').notNull(),
+    name: text('name').notNull(),
+    arguments: text('arguments').notNull(),
+    url: text('url').notNull(),
+    secretKey: text('secret_key').notNull(),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (table) => [
+    index('af_event_webhooks_name_idx').on(table.name),
+    index('af_event_webhooks_expires_at_idx').on(table.expiresAt),
+  ],
+);
+
 export const coreSqliteTables = {
   appConfig,
   users,
@@ -204,6 +225,7 @@ export const coreSqliteTables = {
   auditLogsExtended,
   afEvents,
   afEventMarks,
+  afEventWebhooks,
 } as const;
 
 export type CoreSqliteTables = typeof coreSqliteTables;
