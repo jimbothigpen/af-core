@@ -492,6 +492,16 @@ export interface AuthenticateLocalOptions {
    * `scrypt$N$r$p$salt$hash` format. Defaults to `[taskSaltHash, msgsScrypt]`.
    */
   legacy?: readonly LegacyPasswordVerifier[];
+  /** Warning sink for operator-visible auth anomalies (such as case collisions); defaults to `console.warn`. */
+  warn?: (message: string) => void;
+}
+
+/**
+ * Folds ASCII `A-Z` to `a-z` only, matching SQLite `lower()` and Postgres
+ * `translate()` regardless of database locale.
+ */
+export function foldAsciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 }
 
 function isConcurrentCredentialChange(previous: LocalUserRecord, latest: LocalUserRecord): boolean {
@@ -534,12 +544,22 @@ export async function authenticateLocalUser(
     return null;
   }
 
+  const warn = options.warn ?? ((message: string) => console.warn(message));
   let candidates: LocalUserRecord[];
-  if (store.findCandidatesByUsername) {
-    candidates = await store.findCandidatesByUsername(username, tenantId);
-  } else {
-    const user = await store.findByUsername(username, tenantId);
-    candidates = user ? [user] : [];
+  try {
+    if (store.findCandidatesByUsername) {
+      candidates = await store.findCandidatesByUsername(username, tenantId);
+    } else {
+      const user = await store.findByUsername(username, tenantId);
+      candidates = user ? [user] : [];
+    }
+  } catch (error) {
+    if (error instanceof LocalUserConflictError) {
+      warn(`[auth] Local username case collision on sign-in for "${username}": ${error.message}`);
+      await dummyVerify(password, options.dummyParams);
+      return null;
+    }
+    throw error;
   }
 
   // Always run the dummy path when no candidate exists so timing is flat.
@@ -548,22 +568,36 @@ export async function authenticateLocalUser(
     return null;
   }
 
-  const normalizedUsername = username.toLowerCase();
+  const normalizedUsername = foldAsciiLower(username);
   const matchingDbCandidates = candidates.filter(
     (candidate) =>
       !candidate.readOnly &&
-      timingSafeEqualString(candidate.username.trim().toLowerCase(), normalizedUsername),
+      timingSafeEqualString(foldAsciiLower(candidate.username.trim()), normalizedUsername),
   );
+  let effectiveCandidates = candidates;
   if (matchingDbCandidates.length > 1) {
-    throw new LocalUserConflictError(
-      `Multiple local users match "${username}" differing only in case: ${matchingDbCandidates.map((c) => c.username).join(', ')}`,
+    const exactDbMatches = matchingDbCandidates.filter((candidate) =>
+      timingSafeEqualString(candidate.username.trim(), username),
     );
+    if (exactDbMatches.length === 1) {
+      const exactMatch = exactDbMatches[0]!;
+      effectiveCandidates = candidates.filter((candidate) => candidate.readOnly || candidate === exactMatch);
+    } else {
+      warn(
+        `[auth] Local username case collision on sign-in for "${username}": ${matchingDbCandidates.map((c) => c.username).join(', ')}`,
+      );
+      effectiveCandidates = candidates.filter((candidate) => candidate.readOnly);
+      if (effectiveCandidates.length === 0) {
+        await dummyVerify(password, options.dummyParams);
+        return null;
+      }
+    }
   }
 
   const legacy = options.legacy ?? [taskSaltHash, msgsScrypt];
   let authenticated: LocalUserRecord | null = null;
-  for (const candidate of candidates) {
-    const usernameMatches = timingSafeEqualString(candidate.username.trim().toLowerCase(), normalizedUsername);
+  for (const candidate of effectiveCandidates) {
+    const usernameMatches = timingSafeEqualString(foldAsciiLower(candidate.username.trim()), normalizedUsername);
     const verified = await verifyPassword(password, candidate.passwordHash, { legacy });
     if (!authenticated && usernameMatches && candidate.isActive && verified) {
       authenticated = candidate;
@@ -727,7 +761,7 @@ export function createEnvLocalAdminStore(
   return {
     findByUsername: (username, tenantId) =>
       inDefaultTenant(tenantId) &&
-      timingSafeEqualString(username.trim().toLowerCase(), admin.username.trim().toLowerCase())
+      timingSafeEqualString(foldAsciiLower(username.trim()), foldAsciiLower(admin.username.trim()))
         ? record
         : null,
     findById: (id, tenantId) => (inDefaultTenant(tenantId) && id === record.id ? record : null),
@@ -752,8 +786,8 @@ export interface CompositeLocalUserStoreOptions {
 export function isBreakGlassUsername(username: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const admin = getEnvLocalAdmin(env);
   if (!admin) return false;
-  const candidate = username.trim().toLowerCase();
-  const target = admin.username.trim().toLowerCase();
+  const candidate = foldAsciiLower(username.trim());
+  const target = foldAsciiLower(admin.username.trim());
   return candidate.length > 0 && timingSafeEqualString(candidate, target);
 }
 
@@ -847,8 +881,8 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       const envStore = activeEnvStore();
       if (!envStore) return dbUsers;
       const envUsers = (await envStore.listUsers?.(tenantId)) ?? [];
-      const dbUsernames = new Set(dbUsers.map((user) => user.username.trim().toLowerCase()));
-      return [...dbUsers, ...envUsers.filter((user) => !dbUsernames.has(user.username.trim().toLowerCase()))];
+      const dbUsernames = new Set(dbUsers.map((user) => foldAsciiLower(user.username.trim())));
+      return [...dbUsers, ...envUsers.filter((user) => !dbUsernames.has(foldAsciiLower(user.username.trim())))];
     },
 
     async countUsers(tenantId) {

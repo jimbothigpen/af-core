@@ -18,6 +18,7 @@ import {
   SET_PASSWORD_CAS_MARKER,
   createCompositeLocalUserStore,
   createEnvLocalAdminStore,
+  foldAsciiLower,
   type LocalUserCreateInput,
   type LocalUserRecord,
   type LocalUserRole,
@@ -120,6 +121,11 @@ export function createDbLocalUserStore(
   const scopeTenant = (tenantId?: string | null): string =>
     tenantId !== undefined && tenantId !== null ? normalizeTenantId(tenantId) : defaultTenantId;
 
+  const foldedUsernameExpr =
+    client.backend === 'postgres'
+      ? sql`translate(${table.username}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+      : sql`lower(${table.username})`;
+
   const buildNewUserValues = (input: LocalUserCreateInput) => {
     const username = input.username.trim();
     if (!username) {
@@ -201,7 +207,7 @@ export function createDbLocalUserStore(
       const rows = await db
         .select()
         .from(table)
-        .where(and(eq(table.tenantId, tenant), sql`lower(${table.username}) = ${normalized.toLowerCase()}`))
+        .where(and(eq(table.tenantId, tenant), sql`${foldedUsernameExpr} = ${foldAsciiLower(normalized)}`))
         .limit(2);
       if (rows.length > 1) {
         throw new LocalUserConflictError(
@@ -209,6 +215,17 @@ export function createDbLocalUserStore(
         );
       }
       return rows[0] ? toRecord(rows[0]) : null;
+    },
+
+    async findCandidatesByUsername(username, tenantId) {
+      const normalized = username.trim();
+      if (!normalized) return [];
+      const tenant = scopeTenant(tenantId);
+      const rows = await db
+        .select()
+        .from(table)
+        .where(and(eq(table.tenantId, tenant), sql`${foldedUsernameExpr} = ${foldAsciiLower(normalized)}`));
+      return rows.map(toRecord);
     },
 
     async findById(id, tenantId) {
@@ -246,7 +263,7 @@ export function createDbLocalUserStore(
       const existing = await db
         .select({ id: table.id })
         .from(table)
-        .where(and(eq(table.tenantId, values.tenantId), sql`lower(${table.username}) = ${values.username.toLowerCase()}`))
+        .where(and(eq(table.tenantId, values.tenantId), sql`${foldedUsernameExpr} = ${foldAsciiLower(values.username)}`))
         .limit(1);
       if (existing.length > 0) {
         throw new LocalUserConflictError(`Local user "${values.username}" already exists`);
