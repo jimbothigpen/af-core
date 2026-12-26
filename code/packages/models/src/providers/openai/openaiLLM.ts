@@ -158,6 +158,67 @@ const parsePartialToolArgs = (raw: string | undefined): Record<string, any> => {
   }
 };
 
+function toOpenAIToolChoice(
+  choice: GenerateOptions['toolChoice'],
+): OpenAI.Chat.Completions.ChatCompletionToolChoiceOption | undefined {
+  if (
+    choice === undefined ||
+    choice === 'auto' ||
+    choice === 'none' ||
+    choice === 'required'
+  ) {
+    return choice;
+  }
+  if ('name' in choice) {
+    return { type: 'function', function: { name: choice.name } };
+  }
+  return choice;
+}
+
+function toOpenAIResponseFormat(
+  responseFormat: GenerateOptions['responseFormat'],
+): OpenAI.Chat.Completions.ChatCompletionCreateParams['response_format'] | undefined {
+  if (!responseFormat) return undefined;
+  if (responseFormat.type === 'json_schema') {
+    return {
+      type: 'json_schema',
+      json_schema: {
+        name: responseFormat.name,
+        schema: responseFormat.schema,
+        ...(responseFormat.strict !== undefined
+          ? { strict: responseFormat.strict }
+          : {}),
+      },
+    };
+  }
+  return { type: responseFormat.type };
+}
+
+function resolveOpenAIRequestOptions(
+  input: GenerateTextInput,
+  configOptions?: GenerateOptions,
+): { signal?: AbortSignal; timeout?: number } | undefined {
+  const baseSignal =
+    input.signal ?? input.options?.signal ?? configOptions?.signal;
+  const timeoutMs = input.options?.timeoutMs ?? configOptions?.timeoutMs;
+  const signals: AbortSignal[] = [];
+  if (baseSignal) signals.push(baseSignal);
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    signals.push(AbortSignal.timeout(timeoutMs));
+  }
+  const signal =
+    signals.length === 0
+      ? undefined
+      : signals.length === 1
+        ? signals[0]
+        : AbortSignal.any(signals);
+  if (!signal && timeoutMs === undefined) return undefined;
+  return {
+    ...(signal ? { signal } : {}),
+    ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+  };
+}
+
 class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
   openAIClient: OpenAI;
 
@@ -225,9 +286,19 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
       });
     });
 
+    const toolChoice =
+      input.options?.toolChoice ?? this.config.options?.toolChoice;
+    const responseFormat =
+      input.options?.responseFormat ?? this.config.options?.responseFormat;
     const basePayload: Record<string, any> = {
-      model: this.config.model,
+      model: input.options?.model ?? this.config.model,
       tools: openaiTools.length > 0 ? openaiTools : undefined,
+      ...(toolChoice !== undefined
+        ? { tool_choice: toOpenAIToolChoice(toolChoice) }
+        : {}),
+      ...(responseFormat !== undefined
+        ? { response_format: toOpenAIResponseFormat(responseFormat) }
+        : {}),
       messages: this.convertToOpenAIMessages(input.messages),
       temperature:
         input.options?.temperature ?? this.config.options?.temperature ?? 1.0,
@@ -242,9 +313,10 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
         input.options?.presencePenalty ?? this.config.options?.presencePenalty,
     };
     const extraParams = buildReasoningExtraParams('off');
-    const signal =
-      input.signal ?? input.options?.signal ?? this.config.options?.signal;
-    const requestOptions = signal ? { signal } : undefined;
+    const requestOptions = resolveOpenAIRequestOptions(
+      input,
+      this.config.options,
+    );
     let response: OpenAI.Chat.Completions.ChatCompletion;
     try {
       response = (await this.openAIClient.chat.completions.create(
@@ -323,10 +395,20 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
     // Disable thinking during tool-calling loops; reserve thinking budget for synthesis.
     const effectiveThinking: ThinkingLevel | undefined =
       openaiTools.length > 0 ? 'off' : requestedThinking;
+    const toolChoice =
+      input.options?.toolChoice ?? this.config.options?.toolChoice;
+    const responseFormat =
+      input.options?.responseFormat ?? this.config.options?.responseFormat;
     const basePayload: Record<string, any> = {
-      model: this.config.model,
+      model: input.options?.model ?? this.config.model,
       messages: this.convertToOpenAIMessages(input.messages),
       tools: openaiTools.length > 0 ? openaiTools : undefined,
+      ...(toolChoice !== undefined
+        ? { tool_choice: toOpenAIToolChoice(toolChoice) }
+        : {}),
+      ...(responseFormat !== undefined
+        ? { response_format: toOpenAIResponseFormat(responseFormat) }
+        : {}),
       temperature:
         input.options?.temperature ?? this.config.options?.temperature ?? 1.0,
       top_p: input.options?.topP ?? this.config.options?.topP,
@@ -343,9 +425,10 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
     };
 
     const extraParams = buildReasoningExtraParams(effectiveThinking);
-    const signal =
-      input.signal ?? input.options?.signal ?? this.config.options?.signal;
-    const requestOptions = signal ? { signal } : undefined;
+    const requestOptions = resolveOpenAIRequestOptions(
+      input,
+      this.config.options,
+    );
     let stream: any;
     try {
       stream = await this.openAIClient.chat.completions.create(

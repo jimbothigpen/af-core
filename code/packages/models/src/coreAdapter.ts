@@ -48,16 +48,18 @@ function toAbortError(signal: AbortSignal): unknown {
 function composeSignal(
   options?: CoreAdapterOptions,
   requestSignal?: AbortSignal,
+  requestTimeoutMs?: number,
 ): AbortSignal | undefined {
   const signals: AbortSignal[] = [];
   if (options?.signal) signals.push(options.signal);
   if (requestSignal) signals.push(requestSignal);
+  const timeoutMs = requestTimeoutMs ?? options?.timeoutMs;
   if (
-    options?.timeoutMs !== undefined &&
-    Number.isFinite(options.timeoutMs) &&
-    options.timeoutMs > 0
+    timeoutMs !== undefined &&
+    Number.isFinite(timeoutMs) &&
+    timeoutMs > 0
   ) {
-    signals.push(AbortSignal.timeout(options.timeoutMs));
+    signals.push(AbortSignal.timeout(timeoutMs));
   }
   if (signals.length === 0) return undefined;
   if (signals.length === 1) return signals[0];
@@ -145,13 +147,26 @@ function toModelsTools(
   }));
 }
 
-function toGenerateTextInput(request: ChatRequest): GenerateTextInput {
+function toGenerateTextInput(
+  request: ChatRequest,
+  adapterOptions?: CoreAdapterOptions,
+  signal?: AbortSignal,
+): GenerateTextInput {
   const tools = toModelsTools(request.tools);
+  const timeoutMs = request.timeoutMs ?? adapterOptions?.timeoutMs;
   const options: GenerateOptions = {
+    ...(request.model !== undefined ? { model: request.model } : {}),
     ...(request.temperature !== undefined
       ? { temperature: request.temperature }
       : {}),
     ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
+    ...(request.toolChoice !== undefined
+      ? { toolChoice: request.toolChoice }
+      : {}),
+    ...(request.responseFormat !== undefined
+      ? { responseFormat: request.responseFormat }
+      : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   };
   const hasOptions = Object.keys(options).length > 0;
 
@@ -159,6 +174,7 @@ function toGenerateTextInput(request: ChatRequest): GenerateTextInput {
     messages: toModelsMessages(request.messages),
     ...(tools ? { tools } : {}),
     ...(hasOptions ? { options } : {}),
+    ...(signal ? { signal } : {}),
   };
 }
 
@@ -274,27 +290,38 @@ export function toChatModel(
     model: modelId,
 
     async complete(request: ChatRequest): Promise<ChatCompletionResult> {
-      const signal = composeSignal(options, request.signal);
+      const signal = composeSignal(options, request.signal, request.timeoutMs);
       if (signal?.aborted) {
         throw toAbortError(signal);
       }
       const llm = await getLlm(signal);
       const output = await raceAbort(
-        llm.generateText(toGenerateTextInput(request)),
+        llm.generateText(toGenerateTextInput(request, options, signal)),
         signal,
       );
-      return toChatCompletionResult(modelId, output);
+      return toChatCompletionResult(request.model ?? modelId, output);
     },
 
     async *stream(request: ChatRequest): AsyncIterable<ChatStreamChunk> {
-      const signal = composeSignal(options, request.signal);
+      const signal = composeSignal(options, request.signal, request.timeoutMs);
       if (signal?.aborted) {
         throw toAbortError(signal);
       }
       const llm = await getLlm(signal);
       const iterator = llm
-        .streamText(toGenerateTextInput(request))
+        .streamText(toGenerateTextInput(request, options, signal))
         [Symbol.asyncIterator]();
+
+      const seenCalls = new Map<
+        string,
+        {
+          index: number;
+          emittedId: boolean;
+          emittedName: boolean;
+          lastArgs: string;
+        }
+      >();
+      let nextIndex = 0;
 
       try {
         for (;;) {
@@ -305,17 +332,60 @@ export function toChatModel(
           if (step.done) break;
 
           const chunk = step.value;
+          const mappedDeltas: NonNullable<ChatStreamChunk['toolCallDeltas']> =
+            [];
+          if (chunk.toolCallChunk && chunk.toolCallChunk.length > 0) {
+            for (let pos = 0; pos < chunk.toolCallChunk.length; pos += 1) {
+              const tc = chunk.toolCallChunk[pos]!;
+              const key = tc.id
+                ? `id:${tc.id}`
+                : tc.name
+                  ? `name:${tc.name}:${pos}`
+                  : `pos:${pos}`;
+              let state = seenCalls.get(key);
+              if (!state) {
+                state = {
+                  index: nextIndex++,
+                  emittedId: false,
+                  emittedName: false,
+                  lastArgs: '',
+                };
+                seenCalls.set(key, state);
+              }
+
+              const id = !state.emittedId && tc.id ? tc.id : undefined;
+              if (id !== undefined) state.emittedId = true;
+              const name = !state.emittedName && tc.name ? tc.name : undefined;
+              if (name !== undefined) state.emittedName = true;
+
+              let argumentsDelta: string | undefined;
+              if (tc.arguments !== undefined) {
+                const nextArgs = serializeToolArguments(tc.arguments);
+                const delta = nextArgs.startsWith(state.lastArgs)
+                  ? nextArgs.slice(state.lastArgs.length)
+                  : nextArgs;
+                state.lastArgs = nextArgs;
+                if (delta.length > 0) {
+                  argumentsDelta = delta;
+                }
+              }
+
+              if (
+                id !== undefined ||
+                name !== undefined ||
+                argumentsDelta !== undefined
+              ) {
+                mappedDeltas.push({
+                  index: state.index,
+                  ...(id !== undefined ? { id } : {}),
+                  ...(name !== undefined ? { name } : {}),
+                  ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
+                });
+              }
+            }
+          }
           const toolCallDeltas =
-            chunk.toolCallChunk && chunk.toolCallChunk.length > 0
-              ? chunk.toolCallChunk.map((tc, index) => ({
-                  index,
-                  ...(tc.id ? { id: tc.id } : {}),
-                  ...(tc.name ? { name: tc.name } : {}),
-                  ...(tc.arguments !== undefined
-                    ? { argumentsDelta: serializeToolArguments(tc.arguments) }
-                    : {}),
-                }))
-              : undefined;
+            mappedDeltas.length > 0 ? mappedDeltas : undefined;
 
           const finishReason =
             typeof chunk.additionalInfo?.finishReason === 'string'
@@ -340,7 +410,7 @@ export function toChatModel(
           }
         }
       } finally {
-        await iterator.return?.(undefined).catch(() => {});
+        void iterator.return?.(undefined).catch(() => {});
       }
     },
   };

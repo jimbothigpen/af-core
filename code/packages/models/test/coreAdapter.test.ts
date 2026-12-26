@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createAgentRunner, type AgentTool } from '@agent-fabric/core/agent';
@@ -14,6 +15,8 @@ import {
   type ModelList,
   type StreamTextOutput,
 } from '../src/index.js';
+import OllamaLLM from '../src/providers/ollama/ollamaLLM.js';
+import OpenAILLM from '../src/providers/openai/openaiLLM.js';
 
 class FakeLLM extends BaseLLM<Record<string, any>> {
   public readonly generateInputs: GenerateTextInput[] = [];
@@ -222,7 +225,7 @@ describe('coreAdapter', () => {
     });
     const runResult = await runner.run('hi');
     expect(runResult.text).toBe('hello');
-    expect(runResult.audit.totalTokens).toBe(0);
+    expect(runResult.audit.totalTokens).toBeUndefined();
   });
 
   it('reports usage when provided and leaves missing fields undefined', async () => {
@@ -375,5 +378,232 @@ describe('coreAdapter', () => {
       [1.1, 1.2],
     ]);
     expect(res.usage).toBeUndefined();
+  });
+
+  it('tracks stable index, emits id/name once, and emits incremental argumentsDelta for two streamed tool calls', async () => {
+    const llm = new FakeLLM({
+      stream: async function* () {
+        yield {
+          contentChunk: '',
+          toolCallChunk: [{ id: 'tc-1', name: 'search', arguments: '{"q":' as any }],
+        };
+        yield {
+          contentChunk: '',
+          toolCallChunk: [{ id: 'tc-2', name: 'fetch', arguments: '{"url":' as any }],
+        };
+        yield {
+          contentChunk: '',
+          toolCallChunk: [
+            { id: 'tc-1', name: 'search', arguments: '{"q":"hello"}' as any },
+            { id: 'tc-2', name: 'fetch', arguments: '{"url":"https://a"}' as any },
+          ],
+          done: true,
+          additionalInfo: { finishReason: 'tool_calls' },
+        };
+      },
+    });
+
+    const chatModel = toChatModel(new FakeProvider(llm), 'fake-chat');
+    const chunks = [];
+    for await (const chunk of chatModel.stream!({
+      messages: [{ role: 'user', content: 'hi' }],
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(chunks).toEqual([
+      {
+        toolCallDeltas: [{ index: 0, id: 'tc-1', name: 'search', argumentsDelta: '{"q":' }],
+      },
+      {
+        toolCallDeltas: [{ index: 1, id: 'tc-2', name: 'fetch', argumentsDelta: '{"url":' }],
+      },
+      {
+        toolCallDeltas: [
+          { index: 0, argumentsDelta: '"hello"}' },
+          { index: 1, argumentsDelta: '"https://a"}' },
+        ],
+        finishReason: 'tool_calls',
+      },
+    ]);
+
+    const joined = new Map<number, string>();
+    for (const c of chunks) {
+      for (const d of c.toolCallDeltas ?? []) {
+        joined.set(d.index, (joined.get(d.index) ?? '') + (d.argumentsDelta ?? ''));
+      }
+    }
+    expect(joined.get(0)).toBe('{"q":"hello"}');
+    expect(joined.get(1)).toBe('{"url":"https://a"}');
+  });
+
+  it('aborts stream() immediately when aborted before first chunk or between chunks', async () => {
+    const neverStream = new FakeLLM({
+      stream: async function* () {
+        await new Promise(() => {});
+        yield { contentChunk: 'never', toolCallChunk: [] };
+      },
+    });
+    const chatModel1 = toChatModel(new FakeProvider(neverStream), 'fake-chat');
+    const ctrl1 = new AbortController();
+    setTimeout(() => ctrl1.abort(new Error('abort-before-first')), 20);
+    await expect(async () => {
+      for await (const _chunk of chatModel1.stream!({
+        messages: [{ role: 'user', content: 'hi' }],
+        signal: ctrl1.signal,
+      })) {
+        // no-op
+      }
+    }).rejects.toThrow('abort-before-first');
+
+    const betweenStream = new FakeLLM({
+      stream: async function* () {
+        yield { contentChunk: 'first', toolCallChunk: [] };
+        await new Promise(() => {});
+      },
+    });
+    const chatModel2 = toChatModel(new FakeProvider(betweenStream), 'fake-chat');
+    const ctrl2 = new AbortController();
+    const seen: string[] = [];
+    setTimeout(() => ctrl2.abort(new Error('abort-between-chunks')), 20);
+    await expect(async () => {
+      for await (const chunk of chatModel2.stream!({
+        messages: [{ role: 'user', content: 'hi' }],
+        signal: ctrl2.signal,
+      })) {
+        if (chunk.contentDelta) seen.push(chunk.contentDelta);
+      }
+    }).rejects.toThrow('abort-between-chunks');
+    expect(seen).toEqual(['first']);
+  }, 1500);
+
+  it('forwards signal to provider and closes underlying HTTP connection on OllamaLLM abort', async () => {
+    let sawRequest = false;
+    let resolveClosed!: () => void;
+    const closedPromise = new Promise<void>((resolve) => {
+      resolveClosed = resolve;
+    });
+    const server = createServer((req, _res) => {
+      sawRequest = true;
+      req.on('close', () => resolveClosed());
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    try {
+      const ollama = new OllamaLLM({
+        baseURL: `http://127.0.0.1:${port}`,
+        model: 'llama3.2',
+      });
+      const chatModel = toChatModel(new FakeProvider(ollama), 'llama3.2', { timeoutMs: 5000 });
+      const ctrl = new AbortController();
+      const pending = chatModel.complete({
+        messages: [{ role: 'user', content: 'hi' }],
+        signal: ctrl.signal,
+      });
+
+      while (!sawRequest) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      ctrl.abort(new Error('client-cancelled'));
+
+      await expect(pending).rejects.toThrow('client-cancelled');
+      await closedPromise;
+    } finally {
+      server.close();
+    }
+  }, 3000);
+
+  it('forwards toolChoice, responseFormat, timeoutMs, and model, and throws on unsupported provider options', async () => {
+    const fakeLlm = new FakeLLM();
+    const chatModel = toChatModel(new FakeProvider(fakeLlm), 'base-model');
+    await chatModel.complete({
+      model: 'override-model',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ name: 'fn', description: 'Fn', parameters: { type: 'object' } }],
+      toolChoice: 'required',
+      responseFormat: {
+        type: 'json_schema',
+        name: 'MySchema',
+        schema: { type: 'object', properties: { a: { type: 'string' } } },
+        strict: true,
+      },
+      timeoutMs: 4321,
+      signal: new AbortController().signal,
+    });
+
+    expect(fakeLlm.generateInputs).toHaveLength(1);
+    const input = fakeLlm.generateInputs[0]!;
+    expect(input.signal).toBeInstanceOf(AbortSignal);
+    expect(input.options).toMatchObject({
+      model: 'override-model',
+      toolChoice: 'required',
+      responseFormat: {
+        type: 'json_schema',
+        name: 'MySchema',
+        schema: { type: 'object', properties: { a: { type: 'string' } } },
+        strict: true,
+      },
+      timeoutMs: 4321,
+    });
+
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const openaiLlm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        capturedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(
+          JSON.stringify({
+            id: 'c1',
+            object: 'chat.completion',
+            created: 1,
+            model: 'override-model',
+            choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"a":"x"}' } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    const openaiChat = toChatModel(new FakeProvider(openaiLlm), 'gpt-4o-mini');
+    await openaiChat.complete({
+      model: 'override-model',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ name: 'fn', description: 'Fn', parameters: { type: 'object' } }],
+      toolChoice: 'required',
+      responseFormat: {
+        type: 'json_schema',
+        name: 'MySchema',
+        schema: { type: 'object', properties: { a: { type: 'string' } } },
+        strict: true,
+      },
+      timeoutMs: 4321,
+    });
+    expect(capturedBodies[0]).toMatchObject({
+      model: 'override-model',
+      tool_choice: 'required',
+      response_format: {
+        type: 'json_schema',
+        json_schema: {
+          name: 'MySchema',
+          schema: { type: 'object', properties: { a: { type: 'string' } } },
+          strict: true,
+        },
+      },
+    });
+
+    const ollamaLlm = new OllamaLLM({
+      baseURL: 'http://127.0.0.1:11434',
+      model: 'llama3.2',
+    });
+    const ollamaChat = toChatModel(new FakeProvider(ollamaLlm), 'llama3.2');
+    await expect(
+      ollamaChat.complete({
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [{ name: 'fn', description: 'Fn', parameters: { type: 'object' } }],
+        toolChoice: 'required',
+      }),
+    ).rejects.toThrow(/toolChoice/i);
   });
 });
