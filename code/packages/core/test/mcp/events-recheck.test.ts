@@ -16,23 +16,23 @@ const ENDPOINT = 'http://localhost/api/mcp';
 
 type Handler = (request: Request) => Promise<Response>;
 
-function handlerFetch(handler: Handler, token: string): typeof fetch {
+function handlerFetch(handler: Handler, token: string, header = 'authorization'): typeof fetch {
   return (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const headers = new Headers(request.headers);
-    headers.set('authorization', `Bearer ${token}`);
+    headers.set(header, header === 'authorization' ? `Bearer ${token}` : token);
     return handler(new Request(request, { headers }));
   };
 }
 
-async function connectV2(handler: Handler, token: string) {
+async function connectV2(handler: Handler, token: string, header = 'authorization') {
   const events = new EventsClientExtension({ pollIntervalFloorMs: 10 });
   const client = new ClientV2(
     { name: 'events-recheck-test-client', version: '1.0.0' },
     { versionNegotiation: { mode: 'auto' }, extensions: [events] },
   );
   const transport = new StreamableHTTPClientTransportV2(new URL(ENDPOINT), {
-    fetch: handlerFetch(handler, token),
+    fetch: handlerFetch(handler, token, header),
   });
   await client.connect(transport);
   return {
@@ -46,6 +46,7 @@ async function connectV2(handler: Handler, token: string) {
 }
 
 function isForbiddenEventsError(err: unknown): boolean {
+  if (!err) return false;
   if (err instanceof EventsError) return err.kind === 'forbidden';
   return EventsError.fromProtocolError(err as never)?.kind === 'forbidden';
 }
@@ -258,6 +259,154 @@ describe('MCP Events periodic auth recheck (recheckAuthMs)', () => {
 
       expect(received).toEqual(['initial', 'after-recovery']);
       expect(logger.error).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([503, 429])('keeps the stream open and logs reject status %i, then ends on 401', async (status) => {
+    const store: Array<{ id: string; message: string }> = [];
+    const auditEvents: McpToolAuditEvent[] = [];
+    const logger = { error: vi.fn() };
+    let rejection: number | undefined;
+    let rechecks = 0;
+    const handler = createMcpHandler({
+      name: 'events-recheck-rejection',
+      version: '1.0.0',
+      authenticate: (): McpAuthContext | McpAuthRejection => {
+        if (rejection !== undefined) {
+          rechecks += 1;
+          return { reject: { status: rejection } };
+        }
+        return { subject: 'alice', scopes: ['events:ops'], tenantId: 'tenant-a' };
+      },
+      logger,
+      tools: [],
+      eventOptions: { checkIntervalMs: 15, recheckAuthMs: 35 },
+      onAudit: async (event) => { auditEvents.push(event); },
+      events: [makeOpsEvent(store)],
+    });
+    const client = await connectV2(handler, 'ops-a');
+    try {
+      const sub = await client.events.subscribe<{ message: string }>({
+        name: 'ops.incident', arguments: { channel: 'alerts' }, delivery: 'push',
+      });
+      const received: string[] = [];
+      let streamError: unknown;
+      const reader = (async () => {
+        try {
+          for await (const ev of sub) received.push(ev.data.message);
+        } catch (err) {
+          streamError = err;
+        }
+      })();
+      try {
+        rejection = status;
+        await vi.waitFor(() => expect(rechecks).toBeGreaterThanOrEqual(2));
+        store.push({ id: 'e1', message: 'during-outage' });
+        await vi.waitFor(() => expect(received).toEqual(['during-outage']));
+        expect(streamError).toBeUndefined();
+        expect(logger.error).toHaveBeenCalledWith('MCP event auth recheck failed', expect.objectContaining({
+          event: 'ops.incident', tenantId: 'tenant-a', subscriptionId: expect.any(String),
+        }));
+        expect(logger.error.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(auditEvents).toEqual([]);
+        rejection = undefined;
+        store.push({ id: 'e2', message: 'after-recovery' });
+        await vi.waitFor(() => expect(received).toEqual(['during-outage', 'after-recovery']));
+        rejection = 401;
+        await vi.waitFor(() => expect(isForbiddenEventsError(streamError)).toBe(true));
+        expect(auditEvents.some((e) => e.tool === 'ops.incident' && !e.ok && e.subject === 'alice')).toBe(true);
+      } finally {
+        await sub.cancel();
+        await reader;
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('keeps an x-api-key stream connected over two rechecks', async () => {
+    const store: Array<{ id: string; message: string }> = [];
+    const seenKeys: Array<string | null> = [];
+    const handler = createMcpHandler({
+      name: 'events-recheck-api-key',
+      version: '1.0.0',
+      authenticate: (request): McpAuthContext | null => {
+        const key = request.headers.get('x-api-key');
+        seenKeys.push(key);
+        return key === 'ops-a' ? { subject: 'alice', scopes: ['events:ops'] } : null;
+      },
+      tools: [],
+      eventOptions: { checkIntervalMs: 15, recheckAuthMs: 35 },
+      events: [makeOpsEvent(store)],
+    });
+    const client = await connectV2(handler, 'ops-a', 'x-api-key');
+    try {
+      const sub = await client.events.subscribe<{ message: string }>({
+        name: 'ops.incident', arguments: { channel: 'alerts' }, delivery: 'push',
+      });
+      seenKeys.length = 0;
+      const received: string[] = [];
+      let streamError: unknown;
+      const reader = (async () => {
+        try {
+          for await (const ev of sub) received.push(ev.data.message);
+        } catch (err) {
+          streamError = err;
+        }
+      })();
+      try {
+        await vi.waitFor(() => expect(seenKeys.length).toBeGreaterThanOrEqual(2));
+        store.push({ id: 'e1', message: 'still-open' });
+        await vi.waitFor(() => expect(received).toEqual(['still-open']));
+        expect(seenKeys.every((key) => key === 'ops-a')).toBe(true);
+        expect(streamError).toBeUndefined();
+      } finally {
+        await sub.cancel();
+        await reader;
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('ends the stream and audits its original owner when the subject changes', async () => {
+    const auditEvents: McpToolAuditEvent[] = [];
+    let subject = 'alice';
+    const handler = createMcpHandler({
+      name: 'events-recheck-subject',
+      version: '1.0.0',
+      authenticate: () => ({ subject, scopes: ['events:ops'], tenantId: 'tenant-a' }),
+      tools: [],
+      eventOptions: { checkIntervalMs: 15, recheckAuthMs: 35 },
+      onAudit: async (event) => { auditEvents.push(event); },
+      events: [makeOpsEvent([])],
+    });
+    const client = await connectV2(handler, 'ops-a');
+    try {
+      const sub = await client.events.subscribe<{ message: string }>({
+        name: 'ops.incident', arguments: { channel: 'alerts' }, delivery: 'push',
+      });
+      let streamError: unknown;
+      const reader = (async () => {
+        try {
+          for await (const ev of sub) expect(ev).toBeUndefined();
+        } catch (err) {
+          streamError = err;
+        }
+      })();
+      try {
+        subject = 'bob';
+        await vi.waitFor(() => expect(isForbiddenEventsError(streamError)).toBe(true));
+        expect(auditEvents).toContainEqual(expect.objectContaining({
+          tool: 'ops.incident', subject: 'alice', tenantId: 'tenant-a', ok: false,
+          error: 'Subscription owner changed',
+        }));
+      } finally {
+        await sub.cancel();
+        await reader;
+      }
     } finally {
       await client.close();
     }
