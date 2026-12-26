@@ -1,3 +1,6 @@
+export { idempotent, createRedisIdempotencyStore, createSqlIdempotencyStore } from './idempotency.js';
+export type { IdempotencyRecord, IdempotencyStore, IdempotentOptions } from './idempotency.js';
+
 export { json } from './response.js';
 export { PUBLIC_ERROR_SYMBOL } from './publicErrorMark.js';
 
