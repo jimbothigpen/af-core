@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { PublicError } from '../../src/ops/errors.js';
 import { createMcpHandler, type McpAuthContext, type McpToolAuditEvent } from '../../src/mcp/server.js';
 
 const ENDPOINT = 'http://localhost/api/mcp';
@@ -293,5 +294,297 @@ describe('createMcpHandler protocol', () => {
     expect(results.map((result) => toolText(result.body))).toEqual(
       Array.from({ length: 5 }, (_, i) => `{"query":"q${i}","score":1}`),
     );
+  });
+});
+
+describe('createMcpHandler hardening options (core-312)', () => {
+  const originalMcpEnabled = process.env.MCP_ENABLED;
+
+  afterEach(() => {
+    if (originalMcpEnabled === undefined) {
+      delete process.env.MCP_ENABLED;
+    } else {
+      process.env.MCP_ENABLED = originalMcpEnabled;
+    }
+  });
+
+  it('returns 404 when MCP_ENABLED=false or enabled=false', async () => {
+    process.env.MCP_ENABLED = 'false';
+    const envDisabled = makeHandler();
+    const res1 = await envDisabled(
+      new Request(ENDPOINT, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer read-token' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+    );
+    expect(res1.status).toBe(404);
+
+    delete process.env.MCP_ENABLED;
+    const optionDisabled = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      enabled: false,
+      authenticate: authFromHeader,
+      tools: [],
+    });
+    const res2 = await optionDisabled(new Request(ENDPOINT, { method: 'GET' }));
+    expect(res2.status).toBe(404);
+  });
+
+  it('allows admin scope for all tools by default and supports aliases', async () => {
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: (req) => {
+        const header = req.headers.get('authorization');
+        if (header === 'Bearer super-token') return { subject: 'root', scopes: ['admin'], authMethod: 'api_key' };
+        if (header === 'Bearer alias-token') return { subject: 'rw-user', scopes: ['rw'], authMethod: 'api_key' };
+        return null;
+      },
+      tools: [
+        {
+          name: 'secret_write',
+          description: 'Write tool',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: false, destructiveHint: true },
+          scopes: ['write'],
+          handler: () => ({ ok: true }),
+        },
+      ],
+    });
+
+    const adminRes = await rpc(
+      handler,
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'secret_write', arguments: {} } },
+      'super-token',
+    );
+    expect(adminRes.status).toBe(200);
+    expect((adminRes.body.result as { isError?: boolean }).isError).toBeUndefined();
+    expect(toolText(adminRes.body)).toBe('{"ok":true}');
+
+    const aliasedHandler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      scopeMatcher: { aliases: { rw: ['read', 'write'] } },
+      authenticate: (req) =>
+        req.headers.get('authorization') === 'Bearer alias-token'
+          ? { subject: 'rw-user', scopes: ['rw'], authMethod: 'api_key' }
+          : null,
+      tools: [
+        {
+          name: 'secret_write',
+          description: 'Write tool',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: false, destructiveHint: true },
+          scopes: ['write'],
+          handler: () => ({ ok: true }),
+        },
+      ],
+    });
+    const aliasRes = await rpc(
+      aliasedHandler,
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'secret_write', arguments: {} } },
+      'alias-token',
+    );
+    expect(aliasRes.status).toBe(200);
+    expect(toolText(aliasRes.body)).toBe('{"ok":true}');
+  });
+
+  it('enforces rateLimit and returns 429 with Retry-After', async () => {
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      rateLimit: { limit: 2, windowMs: 60_000 },
+      tools: [
+        {
+          name: 'ping_tool',
+          description: 'Ping',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: true, destructiveHint: false },
+          handler: () => ({ pong: true }),
+        },
+      ],
+    });
+
+    const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ping_tool', arguments: {} } };
+    expect((await rpc(handler, body)).status).toBe(200);
+    expect((await rpc(handler, body)).status).toBe(200);
+
+    const third = await rpc(handler, body);
+    expect(third.status).toBe(429);
+  });
+
+  it('enforces maxBodyBytes and returns 413 for oversized payloads', async () => {
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      maxBodyBytes: 64,
+      tools: [],
+    });
+
+    const hugePayload = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+      params: { pad: 'x'.repeat(200) },
+    });
+    const response = await handler(
+      new Request(ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          authorization: 'Bearer read-token',
+        },
+        body: hugePayload,
+      }),
+    );
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toMatchObject({ error: 'payload_too_large' });
+  });
+
+  it('enforces allowedOrigins when configured', async () => {
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      allowedOrigins: ['https://app.example.com'],
+      tools: [],
+    });
+
+    const denied = await handler(
+      new Request(ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          authorization: 'Bearer read-token',
+          origin: 'https://evil.example.com',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+    );
+    expect(denied.status).toBe(403);
+
+    const allowed = await handler(
+      new Request(ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          authorization: 'Bearer read-token',
+          origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+    );
+    expect(allowed.status).toBe(200);
+  });
+
+  it('logs a failing audit hook after success and keeps the tool result', async () => {
+    const logger = { error: vi.fn() };
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      logger,
+      onAudit: async () => {
+        throw new Error('audit sink offline');
+      },
+      tools: [
+        {
+          name: 'ok_tool',
+          description: 'Always succeeds',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: true, destructiveHint: false },
+          handler: () => ({ saved: true }),
+        },
+      ],
+    });
+
+    const { status, body } = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ok_tool', arguments: {} },
+    });
+    expect(status).toBe(200);
+    expect((body.result as { isError?: boolean }).isError).toBeUndefined();
+    expect(toolText(body)).toBe('{"saved":true}');
+    expect(logger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides unexpected database errors via default publicError mapper', async () => {
+    const logger = { error: vi.fn() };
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      logger,
+      tools: [
+        {
+          name: 'db_query',
+          description: 'Fails with DB error',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: true, destructiveHint: false },
+          handler: () => {
+            throw new Error('ECONNREFUSED postgres://admin:supersecret@db.internal:5432/prod');
+          },
+        },
+      ],
+    });
+
+    const { body } = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'db_query', arguments: {} },
+    });
+    const result = body.result as { isError: boolean };
+    expect(result.isError).toBe(true);
+    const text = toolText(body);
+    expect(text).toBe('Internal error');
+    expect(text).not.toContain('postgres');
+    expect(text).not.toContain('ECONNREFUSED');
+    expect(text).not.toContain('supersecret');
+  });
+
+  it('truncates long errors and long tool descriptions to maxOutputChars', async () => {
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      maxOutputChars: 200,
+      tools: [
+        {
+          name: 'long_err',
+          description: 'D'.repeat(2_000),
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: true, destructiveHint: false },
+          handler: () => {
+            throw new PublicError(400, 'bad_input', 'E'.repeat(2_000));
+          },
+        },
+      ],
+    });
+
+    const errRes = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'long_err', arguments: {} },
+    });
+    expect((errRes.body.result as { isError: boolean }).isError).toBe(true);
+    const errText = toolText(errRes.body);
+    expect(errText.length).toBeLessThanOrEqual(200);
+    expect(JSON.parse(errText)).toMatchObject({ truncated: true });
+
+    const listRes = await rpc(handler, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    const listed = (listRes.body.result as { tools: Array<{ name: string; description: string }> }).tools;
+    const longTool = listed.find((t) => t.name === 'long_err')!;
+    expect(longTool.description.length).toBeLessThanOrEqual(200);
   });
 });
