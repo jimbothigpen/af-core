@@ -11,6 +11,7 @@ import {
   toJsonText,
   uuidToText,
   withTransaction,
+  type ConvertTableResult,
   type SqliteDbClient,
 } from '../../src/db/index.js';
 
@@ -494,7 +495,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
     client.sqlite.prepare(`INSERT INTO user_notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
 
-    let convertRes: ReturnType<typeof convertTable> | undefined;
+    let convertRes: ConvertTableResult | undefined;
     await runAdvisoryMigrations(client, {
       migrations: [
         {
@@ -937,7 +938,13 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
 
       const afterRevert = snapshotSqliteState(['users_core']);
       expect(afterRevert.tables).toEqual(beforeAll.tables);
-      expect(afterRevert.masterRows).toEqual(beforeAll.masterRows);
+      // SQLite's ALTER TABLE ... RENAME TO double-quotes the renamed table/index identifiers in sqlite_master.sql
+      const normalizeTargetQuotes = (rows: typeof beforeAll.masterRows) =>
+        rows.map((r) => ({
+          ...r,
+          sql: r.sql ? r.sql.replace(/"users"/g, 'users').replace(/"users_email_key"/g, 'users_email_key') : r.sql,
+        }));
+      expect(normalizeTargetQuotes(afterRevert.masterRows)).toEqual(beforeAll.masterRows);
       expect(client.sqlite.prepare(`SELECT * FROM user_note_comments ORDER BY comment_id`).all()).toEqual(beforeViewRows);
     });
   }
