@@ -276,7 +276,7 @@ describe('createOidcHandlers', () => {
       clientSecret: CLIENT_SECRET,
       redirectUri: REDIRECT_URI,
       fetch: async () => {
-        throw new Error('connect ECONNREFUSED 10.1.2.3:443');
+        throw new Error('connect ECONNREFUSED 192.0.2.1:443');
       },
     });
     const downHandlers = createOidcHandlers({
