@@ -4,6 +4,11 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added normalized refusal `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'unknown' | 'unavailable'`) on failed `ApiKeyAuthResult` values and propagated `role` and `groups` from `af-keys` introspection replies on accepted central keys. (`core-331`)
+- **Non-breaking**: added `choice` type (with `options`) to `defineSettings`, validated `choice` values in `ConfigManager.set()`, and added `FieldRenderer` to `@agent-fabric/core/ui` for schema-driven settings forms (`string`, `number`/`int`, `boolean` with ConfigManager string parsing, `choice`, `secret`, `json`/`document`, `null` to clear a setting to its default, `role="alert"` save errors, and optional `onTest`). (`core-504`)
+- **Breaking** (`@agent-fabric/core/ui`): removed deprecated `AppShell` slots (`header`, `sidebarHeader`, `sidebarFooter`, `topbar`) and enabled `SuiteShell`'s Settings link by default (`settingsHref = '/settings'`); added `userLabel(session)` and updated `SuiteShell` with a small-screen account menu, single Settings entry ownership, exact `'/'` + longest-path active nav matching (reading `window.location.pathname` in an effect when `currentPath` is omitted), active styling on the Settings entry, and optional `/api/health` version/build hydration. (`core-506`)
+- Fixed (`af-template`): resolved `@agent-fabric/core/ui` content path in `tailwind.config.mjs` via `import.meta.resolve('@agent-fabric/core/ui')` so Tailwind builds all core UI utility classes in both workspace and standalone installs. (`core-506`)
+- **Non-breaking**: added optional `ConfigStore.compareAndSet` (implemented in `createDbConfigStore`), `ConfigConflictError` (`409`), and atomic `ConfigManager.setIfUnchanged()` (using `updatedAt` marks for secrets), and updated `ConfigAssistantPanel` to supply `before` from displayed entries, pre-check all diffs, keep unapplied diffs on mid-apply conflict, validate `choice` proposals, send redacted current settings to `runner.stream()`, and render the hand-over button only with `onEscalate`. (`core-507`)
 - **Non-breaking**: added `defineSettings` / `UnknownSettingError` schema enforcement, `getDocument` / `setDocument` / `getFreshDocument` nested JSON documents with per-field secret encryption, non-clearing `invalidate()` reloads with `getFresh()`, and `invalidationChannel` on `ConfigManager`. (`core-209`)
 - **Non-breaking**: added `createConfigInvalidation(redis, subscriber)` in `@agent-fabric/core/cache` and `ConfigManager.unsubscribe()` for real `ioredis` pub/sub cache invalidation across replicas. (`core-210`)
 - **Breaking** (`@agent-fabric/core/auth`): `authenticateApiKey` defaults `grantMode` to `'intersect'`, adds `localKeyPrefixes`, `hashers` (`sha256`, `hmacSha256(pepper)`), `ApiKeyStore.findByHash`, `expiresAt` / `ownerActive` enforcement, `acceptWildcardGrants` (default `false`), and per-configuration caching in `getEnvAfKeysClient`. (`core-307`)
@@ -89,6 +94,7 @@
 
 ### `@agent-fabric/verify`
 
+- **Non-breaking**: added the `af-verify gallery` subcommand (defaulting to `/settings`, `/users`, `/states` at `1440px`/`390px` in `light`/`dark`, failing on HTTP `>= 400` or invalid flags), updated `ui` to scan CSS per declaration (ignoring `url(#...)` and `rgb(var(--...))`, flagging multi-line and named colours), and required a non-empty `reason` on `af-verify.json` `ui.exceptions`. (`core-605`)
 - **Non-breaking**: added `af-verify --checks adapters` contract checks for `db`, `secrets`, `auth`, `mcp`, `ai`, `logger`, `audit`, `storage`, and `cache` adapters against core contracts. (`core-604`)
 - Fixed: `httpCheck` rejects authenticated MCP `initialize`/`tools/list` JSON-RPC error envelopes even on HTTP 200, requires a `tools` array, and verifies advertised `skill://index.json` is readable. (`core-132`)
 - Fixed: CLI rejects missing check/flag values and enforces a per-check deadline. (`core-130`)

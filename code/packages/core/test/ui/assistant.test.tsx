@@ -331,7 +331,7 @@ describe('GenerativeWidgetRegistry', () => {
 describe('SplitWorkspace (static render)', () => {
   it('renders chat and canvas panes inside the app shell', () => {
     const html = renderToStaticMarkup(
-      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]} header="af-template">
+      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]}>
         <SplitWorkspace
           chat={<div data-testid="chat">chat pane</div>}
           canvas={<div data-testid="canvas">canvas pane</div>}

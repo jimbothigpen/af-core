@@ -1,0 +1,25 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import postcss from 'postcss';
+import tailwindcss from 'tailwindcss';
+import { describe, expect, it } from 'vitest';
+import tailwindConfig from '../tailwind.config.mjs';
+
+describe('template tailwind CSS build', () => {
+  it('includes @agent-fabric/core/ui utility classes such as .md:hidden', async () => {
+    const cssPath = resolve(import.meta.dirname, '..', 'src', 'app', 'globals.css');
+    const inputCss = readFileSync(cssPath, 'utf8');
+    const result = await postcss([
+      tailwindcss({
+        ...tailwindConfig,
+        content: tailwindConfig.content.map((entry) =>
+          typeof entry === 'string' && entry.startsWith('./')
+            ? resolve(import.meta.dirname, '..', entry)
+            : entry,
+        ),
+      }),
+    ]).process(inputCss, { from: cssPath });
+
+    expect(result.css).toContain('.md\\:hidden');
+  });
+});

@@ -9,6 +9,7 @@ export {
 
 export {
   CONFIG_INVALIDATE_CHANNEL,
+  ConfigConflictError,
   ConfigLockedError,
   ConfigManager,
   REDACTED,

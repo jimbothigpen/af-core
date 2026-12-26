@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+// @vitest-environment jsdom
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentEvent } from '../../src/agent/types.js';
 import {
@@ -9,10 +14,14 @@ import {
   buildConfigAssistantSystemPrompt,
   extractConfigProposal,
   extractFeatureEscalation,
+  validateConfigProposal,
   type ConfigAssistantConfig,
   type ConfigAssistantEntry,
+  type ConfigAssistantRunner,
+  type ConfigAssistantSchemaEntry,
   type ConfigDiff,
 } from '../../src/ui/config-assistant-panel.js';
+import { ConfigConflictError } from '../../src/config/index.js';
 import { BUILT_IN_SETTINGS_TAB_IDS, SettingsDialogue, defaultSettingsTabs } from '../../src/ui/settings-dialogue.js';
 
 function configWith(entries: ConfigAssistantEntry[]): ConfigAssistantConfig & {
@@ -211,5 +220,299 @@ describe('SettingsDialogue config assistant wiring', () => {
     expect(html).toContain('Config Assistant');
     expect(html).toContain('Service Config Bot');
     expect(html).toContain('data-panel="config-assistant"');
+  });
+});
+
+describe('ConfigAssistantPanel safety and validation (core-507)', () => {
+  const roots: Root[] = [];
+  const containers: HTMLElement[] = [];
+
+  afterEach(() => {
+    while (roots.length > 0) {
+      const root = roots.pop()!;
+      act(() => root.unmount());
+    }
+    while (containers.length > 0) {
+      containers.pop()!.remove();
+    }
+  });
+
+  function mountPanel(props: Parameters<typeof ConfigAssistantPanel>[0]): HTMLElement {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => {
+      root.render(<ConfigAssistantPanel {...props} />);
+    });
+    return container;
+  }
+
+  async function submitPrompt(container: HTMLElement, text: string): Promise<void> {
+    const textarea = container.querySelector('textarea[aria-label="Settings request"]') as HTMLTextAreaElement;
+    const form = textarea.closest('form')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(textarea, text);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+  }
+
+  function runnerWithEvents(events: AgentEvent[]): {
+    runner: ConfigAssistantRunner;
+    inputs: string[];
+  } {
+    const inputs: string[] = [];
+    return {
+      inputs,
+      runner: {
+        async *stream(input: string) {
+          inputs.push(input);
+          for (const event of events) {
+            yield event;
+          }
+        },
+      },
+    };
+  }
+
+  const schema: ConfigAssistantSchemaEntry[] = [
+    { key: 'search.limit', type: 'number', description: 'Max search results' },
+    { key: 'feature.enabled', type: 'boolean' },
+    { key: 'log.level', type: 'enum', enumValues: ['info', 'warn', 'error'] },
+    { key: 'openai.apiKey', type: 'secret' },
+  ];
+
+  it('refuses unknown keys and does not apply them', async () => {
+    const config = configWith([{ key: 'search.limit', value: '10', isSecret: false }]);
+    const { runner } = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't1',
+        name: CONFIG_DIFF_TOOL,
+        arguments: {
+          diffs: [{ key: 'unknown.setting', before: null, after: 'abc' }],
+        },
+      },
+    ]);
+
+    const container = mountPanel({ config, runner, schema });
+    await submitPrompt(container, 'Set unknown setting');
+
+    const refusedList = container.querySelector('[data-refused-diffs]');
+    expect(refusedList).not.toBeNull();
+    expect(refusedList?.textContent).toContain('unknown.setting');
+    expect(refusedList?.textContent?.toLowerCase()).toContain('refused');
+
+    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Apply');
+    expect(applyBtn?.disabled).toBe(true);
+    expect(config.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses wrong types in proposal validation and panel UI', async () => {
+    const proposal = {
+      diffs: [
+        { key: 'search.limit', before: '10', after: 'not-a-number', action: 'set' as const },
+        { key: 'feature.enabled', before: 'false', after: 'maybe', action: 'set' as const },
+        { key: 'log.level', before: 'info', after: 'verbose', action: 'set' as const },
+      ],
+    };
+    const validated = validateConfigProposal(proposal, schema);
+    expect(validated.accepted).toHaveLength(0);
+    expect(validated.refused).toHaveLength(3);
+
+    const config = configWith([{ key: 'search.limit', value: '10', isSecret: false }]);
+    const { runner } = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't2',
+        name: CONFIG_DIFF_TOOL,
+        arguments: {
+          diffs: [{ key: 'search.limit', before: '10', after: 'not-a-number' }],
+        },
+      },
+    ]);
+
+    const container = mountPanel({ config, runner, schema });
+    await submitPrompt(container, 'Set search limit to not-a-number');
+
+    const refusedList = container.querySelector('[data-refused-diffs]');
+    expect(refusedList?.textContent).toContain('search.limit');
+    expect(refusedList?.textContent?.toLowerCase()).toContain('refused');
+    expect(config.set).not.toHaveBeenCalled();
+  });
+
+  it('derives the secret flag from the schema definition rather than the model proposal', async () => {
+    const config = configWith([]);
+    const { runner } = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't3',
+        name: CONFIG_DIFF_TOOL,
+        arguments: {
+          diffs: [
+            // Model omits secret: true for a secret key, and sets secret: true for a non-secret key
+            { key: 'openai.apiKey', before: null, after: 'sk-secret-value', secret: false },
+            { key: 'search.limit', before: '10', after: '25', secret: true },
+          ],
+        },
+      },
+    ]);
+
+    const container = mountPanel({ config, runner, schema });
+    await submitPrompt(container, 'Update key and limit');
+
+    // Secret value should not be displayed in plain text in the confirmation dialog
+    expect(container.textContent).not.toContain('sk-secret-value');
+
+    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Apply')!;
+    expect(applyBtn.disabled).toBe(false);
+
+    await act(async () => {
+      applyBtn.click();
+    });
+
+    expect(config.set).toHaveBeenCalledWith('openai.apiKey', 'sk-secret-value', { secret: true });
+    expect(config.set).toHaveBeenCalledWith('search.limit', '25', { secret: false });
+  });
+
+  it('sends current settings without secret values to the runner', async () => {
+    const config = configWith([
+      { key: 'search.limit', value: '10', isSecret: false },
+      { key: 'openai.apiKey', value: 'super-secret-leak', isSecret: true },
+    ]);
+    const { runner, inputs } = runnerWithEvents([{ type: 'text_delta', text: 'OK' }]);
+
+    const container = mountPanel({ config, runner, schema });
+    await submitPrompt(container, 'What is the current limit?');
+
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toContain('search.limit = 10');
+    expect(inputs[0]).toContain('openai.apiKey = ********');
+    expect(inputs[0]).not.toContain('super-secret-leak');
+    expect(inputs[0]).toContain('What is the current limit?');
+  });
+
+  it('uses setIfUnchanged and surfaces 409 conflict errors cleanly', async () => {
+    const setIfUnchanged = vi.fn(async () => {
+      throw new ConfigConflictError('search.limit');
+    });
+    const config: ConfigAssistantConfig = {
+      toPublicEntries: () => [{ key: 'search.limit', value: '10', isSecret: false }],
+      setIfUnchanged,
+    };
+    const { runner } = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't4',
+        name: CONFIG_DIFF_TOOL,
+        arguments: {
+          diffs: [{ key: 'search.limit', before: '10', after: '25' }],
+        },
+      },
+    ]);
+
+    const container = mountPanel({ config, runner, schema });
+    await submitPrompt(container, 'Raise limit to 25');
+
+    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Apply')!;
+    await act(async () => {
+      applyBtn.click();
+    });
+
+    expect(setIfUnchanged).toHaveBeenCalledWith('search.limit', '10', '25', { secret: false });
+    expect(container.textContent).toContain('409');
+  });
+
+  it('does not show the hand-over button when onEscalate is not provided, and shows it with a handler', async () => {
+    const escalationEvent: AgentEvent = {
+      type: 'tool_call',
+      id: 't5',
+      name: CONFIG_ESCALATION_TOOL,
+      arguments: { title: 'Add CSV export', summary: 'Needs endpoint' },
+    };
+
+    const config = configWith([]);
+    const noHandlerRunner = runnerWithEvents([escalationEvent]).runner;
+    const noHandlerContainer = mountPanel({ config, runner: noHandlerRunner, schema });
+    await submitPrompt(noHandlerContainer, 'Add CSV export');
+
+    const noHandlerBtn = Array.from(noHandlerContainer.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Submit request',
+    );
+    expect(noHandlerBtn).toBeUndefined();
+    expect(noHandlerContainer.textContent).not.toContain('Feature request submitted');
+
+    const onEscalate = vi.fn(async () => undefined);
+    const withHandlerRunner = runnerWithEvents([escalationEvent]).runner;
+    const withHandlerContainer = mountPanel({ config, runner: withHandlerRunner, schema, onEscalate });
+    await submitPrompt(withHandlerContainer, 'Add CSV export');
+
+    const withHandlerBtn = Array.from(withHandlerContainer.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Submit request',
+    );
+    expect(withHandlerBtn).toBeDefined();
+
+    await act(async () => {
+      withHandlerBtn!.click();
+    });
+    expect(onEscalate).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses snapshot entries for before (and updatedAt for secrets), validates choice, and keeps unapplied diffs on mid-apply conflict', async () => {
+    const choiceSchema: ConfigAssistantSchemaEntry[] = [
+      { key: 'mode', type: 'choice', options: ['fast', 'accurate'] },
+      { key: 'apiKey', type: 'secret', secret: true },
+    ];
+    const setIfUnchanged = vi.fn(async (key: string) => {
+      if (key === 'apiKey') {
+        throw new ConfigConflictError('apiKey');
+      }
+    });
+    let currentEntries = [
+      { key: 'mode', value: 'fast', isSecret: false, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { key: 'apiKey', value: '********', isSecret: true, updatedAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    const config: ConfigAssistantConfig = {
+      toPublicEntries: () => currentEntries,
+      setIfUnchanged,
+    };
+    const { runner } = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't-choice',
+        name: CONFIG_DIFF_TOOL,
+        arguments: {
+          diffs: [
+            { key: 'mode', before: 'wrong-model-before', after: 'accurate' },
+            { key: 'apiKey', before: '********', after: 'sk-new' },
+          ],
+        },
+      },
+    ]);
+
+    const container = mountPanel({ config, runner, schema: choiceSchema });
+    await submitPrompt(container, 'Switch to accurate and update key');
+
+    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Apply')!;
+    await act(async () => {
+      applyBtn.click();
+    });
+
+    expect(setIfUnchanged).toHaveBeenNthCalledWith(1, 'mode', 'fast', 'accurate', { secret: false });
+    expect(setIfUnchanged).toHaveBeenNthCalledWith(
+      2,
+      'apiKey',
+      '2026-01-01T00:00:00.000Z',
+      'sk-new',
+      { secret: true },
+    );
+    expect(container.textContent).toContain('Applied mode');
+    expect(container.textContent).not.toContain('fast → accurate');
+    expect(container.textContent).toContain('apiKey');
   });
 });

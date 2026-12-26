@@ -25,11 +25,15 @@ export type { AppShellProps, MobileNavProps, NavItem, SidebarProps } from './app
 
 export { SuiteShell, useSuiteSession } from './suite-shell.js';
 export type {
+  SuiteHealthData,
   SuiteServiceMeta,
   SuiteSessionState,
   SuiteShellProps,
   SuiteUser,
 } from './suite-shell.js';
+
+export { userLabel } from './user-label.js';
+export type { UserLabelFields, UserLabelInput } from './user-label.js';
 
 export {
   Button,
@@ -95,6 +99,14 @@ export type { SettingsDialogueProps, SettingsTab } from './settings-dialogue.js'
 export { SettingsPage } from './settings-page.js';
 export type { SettingsPageProps, SettingsSection, SettingsSectionContext } from './settings-page.js';
 
+export { FieldRenderer } from './field-renderer.js';
+export type {
+  FieldRendererFieldOverride,
+  FieldRendererFieldType,
+  FieldRendererProps,
+  FieldRendererTestResult,
+} from './field-renderer.js';
+
 export {
   CONFIG_DIFF_TOOL,
   CONFIG_ESCALATION_TOOL,
@@ -103,6 +115,7 @@ export {
   buildConfigAssistantSystemPrompt,
   extractConfigProposal,
   extractFeatureEscalation,
+  validateConfigProposal,
 } from './config-assistant-panel.js';
 export type {
   ConfigAssistantConfig,
@@ -113,6 +126,8 @@ export type {
   ConfigDiff,
   ConfigProposal,
   FeatureEscalationRequest,
+  RefusedConfigDiff,
+  ValidatedConfigProposal,
 } from './config-assistant-panel.js';
 
 export { AssistantChat, initialAssistantChatState, readAgentSse, reduceAssistantChat } from './assistant-chat.js';

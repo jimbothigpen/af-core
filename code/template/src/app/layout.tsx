@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from 'next';
 import { cookies } from 'next/headers';
 import { Montserrat } from 'next/font/google';
-import { SuiteShell, ThemeProvider, type SuiteUser } from '@agent-fabric/core/ui';
+import { ThemeProvider, type SuiteUser } from '@agent-fabric/core/ui';
+import { TemplateShell } from '@/components/TemplateShell';
 import { getCurrentPublicUser, toSuiteUser } from '@/lib/auth';
 import { config } from '@/lib/server';
 import './globals.css';
@@ -41,19 +42,17 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="en" className={montserrat.variable} suppressHydrationWarning>
       <body className="font-sans">
         <ThemeProvider>
-          <SuiteShell
+          <TemplateShell
             service={{
               slug: config.service,
               name: config.service,
               version: config.version,
             }}
             nav={NAV}
-            activeId="home"
-            settingsHref="/settings"
             user={user}
           >
             {children}
-          </SuiteShell>
+          </TemplateShell>
         </ThemeProvider>
       </body>
     </html>

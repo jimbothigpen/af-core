@@ -36,8 +36,10 @@ export interface ConfigAssistantSchemaEntry {
   key: string;
   label?: string;
   description?: string;
-  type?: 'string' | 'number' | 'boolean' | 'secret' | 'enum';
+  type?: 'string' | 'number' | 'int' | 'boolean' | 'secret' | 'enum' | 'choice';
+  secret?: boolean;
   enumValues?: readonly string[];
+  options?: readonly string[];
   default?: string;
 }
 
@@ -46,6 +48,12 @@ export interface ConfigAssistantConfig {
   toPublicEntries(): ConfigAssistantEntry[];
   isLocked?: boolean;
   set?(key: string, value: string, options?: { secret?: boolean }): Promise<void> | void;
+  setIfUnchanged?(
+    key: string,
+    expectedBefore: string | undefined,
+    nextValue: string,
+    options?: { secret?: boolean },
+  ): Promise<void> | void;
   delete?(key: string): Promise<void> | void;
 }
 
@@ -65,6 +73,17 @@ export interface ConfigDiff {
 export interface ConfigProposal {
   summary?: string;
   diffs: ConfigDiff[];
+}
+
+export interface RefusedConfigDiff {
+  diff: ConfigDiff;
+  reason: string;
+}
+
+export interface ValidatedConfigProposal {
+  summary?: string;
+  accepted: ConfigDiff[];
+  refused: RefusedConfigDiff[];
 }
 
 export interface FeatureEscalationRequest {
@@ -111,18 +130,131 @@ function parseArguments(raw: unknown): Record<string, unknown> | null {
   return asRecord(raw);
 }
 
+const nonStringAfterTypes = new WeakMap<ConfigDiff, string>();
+
 function parseDiff(raw: unknown): ConfigDiff | null {
   const value = asRecord(raw);
   if (!value || typeof value.key !== 'string' || value.key.trim() === '') return null;
   const action = value.action === 'delete' ? 'delete' : 'set';
-  const after = typeof value.after === 'string' ? value.after : '';
-  if (action === 'set' && typeof value.after !== 'string') return null;
-  return {
+  if (action === 'set' && value.after === undefined) return null;
+  const isStringAfter = typeof value.after === 'string';
+  const after =
+    action === 'delete'
+      ? ''
+      : isStringAfter
+        ? (value.after as string)
+        : typeof value.after === 'object'
+          ? JSON.stringify(value.after)
+          : String(value.after);
+  const diff: ConfigDiff = {
     key: value.key.trim(),
     before: typeof value.before === 'string' ? value.before : null,
     after,
     ...(value.secret === true ? { secret: true } : {}),
     action,
+  };
+  if (action === 'set' && !isStringAfter) {
+    nonStringAfterTypes.set(diff, value.after === null ? 'null' : typeof value.after);
+  }
+  return diff;
+}
+
+function isSchemaEntrySecret(entry: ConfigAssistantSchemaEntry): boolean {
+  return entry.type === 'secret' || entry.secret === true;
+}
+
+const VALID_BOOLEAN_VALUES = new Set(['true', 'false', '1', '0', 'yes', 'no', 'on', 'off']);
+
+function validateDiffValue(diff: ConfigDiff, entry: ConfigAssistantSchemaEntry): string | null {
+  if (diff.action === 'delete') return null;
+  const rawType = nonStringAfterTypes.get(diff);
+  if (rawType !== undefined) {
+    return `expected ${entry.type ?? 'string'} string, got ${rawType}`;
+  }
+  switch (entry.type) {
+    case 'number':
+      if (diff.after.trim() === '' || !Number.isFinite(Number(diff.after))) {
+        return `expected a number for "${diff.key}"`;
+      }
+      return null;
+    case 'int':
+      if (!/^-?\d+$/.test(diff.after.trim()) || !Number.isSafeInteger(Number(diff.after.trim()))) {
+        return `expected an integer for "${diff.key}"`;
+      }
+      return null;
+    case 'boolean':
+      if (!VALID_BOOLEAN_VALUES.has(diff.after.trim().toLowerCase())) {
+        return `expected a boolean for "${diff.key}"`;
+      }
+      return null;
+    case 'enum':
+    case 'choice': {
+      const allowed = entry.options ?? entry.enumValues;
+      if (allowed && !allowed.includes(diff.after)) {
+        return `expected one of (${allowed.join(', ')}) for "${diff.key}"`;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+function resolveSnapshotBefore(
+  key: string,
+  entry: ConfigAssistantSchemaEntry,
+  entries?: readonly ConfigAssistantEntry[],
+): string | null | undefined {
+  if (!entries) return undefined;
+  const current = entries.find((item) => item.key === key);
+  if (!current) return null;
+  if (current.isSecret || isSchemaEntrySecret(entry)) {
+    return current.updatedAt ?? '';
+  }
+  return current.value;
+}
+
+/** Validates a proposed configuration diff list against the known setting schema. */
+export function validateConfigProposal(
+  proposal: ConfigProposal,
+  schema: readonly ConfigAssistantSchemaEntry[] = [],
+  entries?: readonly ConfigAssistantEntry[],
+): ValidatedConfigProposal {
+  const schemaMap = new Map(schema.map((entry) => [entry.key, entry]));
+  const accepted: ConfigDiff[] = [];
+  const refused: RefusedConfigDiff[] = [];
+
+  for (const diff of proposal.diffs) {
+    const entry = schemaMap.get(diff.key);
+    if (!entry) {
+      refused.push({ diff, reason: `unknown key "${diff.key}"` });
+      continue;
+    }
+    const typeError = validateDiffValue(diff, entry);
+    if (typeError) {
+      refused.push({ diff, reason: typeError });
+      continue;
+    }
+    const isSecret = isSchemaEntrySecret(entry);
+    const snapshotBefore = resolveSnapshotBefore(diff.key, entry, entries);
+    const effectiveBefore = snapshotBefore !== undefined ? snapshotBefore : diff.before;
+    const normalized: ConfigDiff =
+      diff.action === 'delete'
+        ? { key: diff.key, before: effectiveBefore, after: diff.after, action: 'delete' }
+        : {
+            key: diff.key,
+            before: effectiveBefore,
+            after: diff.after,
+            action: 'set',
+            ...(isSecret ? { secret: true } : {}),
+          };
+    accepted.push(normalized);
+  }
+
+  return {
+    ...(proposal.summary !== undefined ? { summary: proposal.summary } : {}),
+    accepted,
+    refused,
   };
 }
 
@@ -156,14 +288,16 @@ export function buildConfigAssistantSystemPrompt(
   entries: readonly ConfigAssistantEntry[],
   schema: readonly ConfigAssistantSchemaEntry[] = [],
 ): string {
+  const secretKeys = new Set(schema.filter(isSchemaEntrySecret).map((entry) => entry.key));
   const current = entries
-    .map((entry) => `${entry.key} = ${entry.isSecret ? '********' : entry.value}`)
+    .map((entry) => `${entry.key} = ${entry.isSecret || secretKeys.has(entry.key) ? '********' : entry.value}`)
     .sort()
     .join('\n');
   const schemaText = schema
     .map((entry) => {
       const type = entry.type ?? 'string';
-      const options = entry.enumValues ? ` (one of: ${entry.enumValues.join(', ')})` : '';
+      const allowed = entry.options ?? entry.enumValues;
+      const options = allowed ? ` (one of: ${allowed.join(', ')})` : '';
       return `${entry.key}: ${type}${options}${entry.description ? ` — ${entry.description}` : ''}`;
     })
     .join('\n');
@@ -186,21 +320,74 @@ export async function applyConfigDiffs(
   config: ConfigAssistantConfig,
   diffs: readonly ConfigDiff[],
   applyDiff?: (diff: ConfigDiff) => Promise<void> | void,
+  schema?: readonly ConfigAssistantSchemaEntry[],
 ): Promise<ConfigDiff[]> {
-  const applied: ConfigDiff[] = [];
-  for (const diff of diffs) {
-    if (applyDiff) {
-      await applyDiff(diff);
-    } else if (diff.action === 'delete') {
-      if (!config.delete) throw new Error(`Config store cannot delete ${diff.key}`);
-      await config.delete(diff.key);
-    } else {
-      if (!config.set) throw new Error(`Config store cannot set ${diff.key}`);
-      await config.set(diff.key, diff.after, { secret: diff.secret === true });
+  const schemaMap = schema ? new Map(schema.map((entry) => [entry.key, entry])) : null;
+  const normalizedDiffs: ConfigDiff[] = diffs.map((diff) => {
+    const schemaEntry = schemaMap?.get(diff.key);
+    if (schemaMap && !schemaEntry) {
+      throw new Error(`Unknown setting "${diff.key}"`);
     }
-    applied.push(diff);
+    const isSecret = schemaEntry ? isSchemaEntrySecret(schemaEntry) : diff.secret === true;
+    return diff.action === 'delete'
+      ? { ...diff, action: 'delete' }
+      : { ...diff, secret: isSecret, action: 'set' };
+  });
+
+  if (!applyDiff && config.setIfUnchanged) {
+    const currentEntries = config.toPublicEntries();
+    for (const diff of normalizedDiffs) {
+      if (diff.action === 'delete') continue;
+      const current = currentEntries.find((item) => item.key === diff.key);
+      const currentBefore = current
+        ? (current.isSecret || diff.secret ? (current.updatedAt ?? '') : current.value)
+        : undefined;
+      const expectedBefore = diff.before ?? undefined;
+      if (currentBefore !== expectedBefore) {
+        const conflict = new Error(`409 Conflict: setting "${diff.key}" changed since proposal`);
+        (conflict as { status?: number }).status = 409;
+        throw conflict;
+      }
+    }
+  }
+
+  const applied: ConfigDiff[] = [];
+  for (const resolvedDiff of normalizedDiffs) {
+    try {
+      if (applyDiff) {
+        await applyDiff(resolvedDiff);
+      } else if (resolvedDiff.action === 'delete') {
+        if (!config.delete) throw new Error(`Config store cannot delete ${resolvedDiff.key}`);
+        await config.delete(resolvedDiff.key);
+      } else if (config.setIfUnchanged) {
+        await config.setIfUnchanged(
+          resolvedDiff.key,
+          resolvedDiff.before ?? undefined,
+          resolvedDiff.after,
+          { secret: resolvedDiff.secret },
+        );
+      } else {
+        if (!config.set) throw new Error(`Config store cannot set ${resolvedDiff.key}`);
+        await config.set(resolvedDiff.key, resolvedDiff.after, { secret: resolvedDiff.secret });
+      }
+      applied.push(resolvedDiff);
+    } catch (err) {
+      if (applied.length > 0 && typeof err === 'object' && err !== null) {
+        (err as { appliedDiffs?: ConfigDiff[] }).appliedDiffs = applied;
+      }
+      throw err;
+    }
   }
   return applied;
+}
+
+function formatApplyError(err: unknown): string {
+  const status = typeof err === 'object' && err !== null && 'status' in err ? (err as { status?: unknown }).status : undefined;
+  const message = err instanceof Error ? err.message : String(err);
+  if (status === 409 && !message.includes('409')) {
+    return `409 Conflict: ${message}`;
+  }
+  return message;
 }
 
 export function ConfigAssistantPanel({
@@ -222,9 +409,11 @@ export function ConfigAssistantPanel({
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [proposal, setProposal] = useState<ConfigProposal | null>(null);
+  const [proposal, setProposal] = useState<ValidatedConfigProposal | null>(null);
   const [escalation, setEscalation] = useState<FeatureEscalationRequest | null>(null);
   const [appliedNote, setAppliedNote] = useState<string | null>(null);
+
+  const entries = config.toPublicEntries();
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -248,17 +437,32 @@ export function ConfigAssistantPanel({
 
     setBusy(true);
     let assistantText = '';
+    const snapshotEntries = config.toPublicEntries();
     try {
-      for await (const agentEvent of runner.stream(prompt)) {
+      const systemContext = buildConfigAssistantSystemPrompt(snapshotEntries, schema);
+      const runnerInput = `${systemContext}\n\nUser request:\n${prompt}`;
+      for await (const agentEvent of runner.stream(runnerInput)) {
         if (agentEvent.type === 'text_delta') {
           assistantText += agentEvent.text;
         } else if (agentEvent.type === 'error') {
           setError(agentEvent.error);
         } else {
           const diff = extractConfigProposal(agentEvent);
-          if (diff) setProposal(diff);
+          if (diff) setProposal(validateConfigProposal(diff, schema, snapshotEntries));
           const request = extractFeatureEscalation(agentEvent);
-          if (request) setEscalation(request);
+          if (request) {
+            if (onEscalate) {
+              setEscalation(request);
+            } else {
+              setTurns((current) => [
+                ...current,
+                {
+                  role: 'system',
+                  text: `Feature request "${request.title}" cannot be handed over because no escalation handler is configured.`,
+                },
+              ]);
+            }
+          }
         }
       }
       if (assistantText.trim() !== '') {
@@ -272,28 +476,42 @@ export function ConfigAssistantPanel({
   };
 
   const confirmDiff = async (): Promise<void> => {
-    if (!proposal) return;
+    if (!proposal || proposal.accepted.length === 0) return;
     try {
-      const applied = await applyConfigDiffs(config, proposal.diffs, applyDiff);
+      const applied = await applyConfigDiffs(config, proposal.accepted, applyDiff, schema);
       setAppliedNote(`Applied ${applied.length} change${applied.length === 1 ? '' : 's'}.`);
       setProposal(null);
     } catch (applyError) {
-      setError(applyError instanceof Error ? applyError.message : String(applyError));
+      const applied = (applyError as { appliedDiffs?: ConfigDiff[] } | null)?.appliedDiffs;
+      if (applied && applied.length > 0) {
+        const appliedKeys = new Set(applied.map((d) => d.key));
+        setProposal((current) =>
+          current
+            ? {
+                ...current,
+                accepted: current.accepted.filter((d) => !appliedKeys.has(d.key)),
+              }
+            : null,
+        );
+        setError(
+          `Applied ${applied.map((d) => d.key).join(', ')} before error: ${formatApplyError(applyError)}`,
+        );
+      } else {
+        setError(formatApplyError(applyError));
+      }
     }
   };
 
   const confirmEscalation = async (): Promise<void> => {
-    if (!escalation) return;
+    if (!escalation || !onEscalate) return;
     try {
-      await onEscalate?.(escalation);
+      await onEscalate(escalation);
       setAppliedNote('Feature request submitted to the maintainer queue.');
       setEscalation(null);
     } catch (escalateError) {
       setError(escalateError instanceof Error ? escalateError.message : String(escalateError));
     }
   };
-
-  const entries = config.toPublicEntries();
 
   return (
     <div className={cx('flex h-full min-h-0 flex-col gap-3 text-af-dark-primary dark:text-af-light-primary', className)} data-panel="config-assistant">
@@ -365,35 +583,49 @@ export function ConfigAssistantPanel({
         open={proposal !== null}
         title="Apply configuration changes?"
         confirmLabel="Apply"
-        busy={busy}
+        busy={busy || (proposal?.accepted.length ?? 0) === 0}
         onConfirm={() => void confirmDiff()}
         onCancel={() => setProposal(null)}
       >
         {proposal?.summary ? <p className="mb-2">{proposal.summary}</p> : null}
-        <ul className="space-y-1 font-mono text-xs">
-          {proposal?.diffs.map((diff) => (
-            <li key={`${diff.key}-${diff.action ?? 'set'}`}>
-              {diff.key}: {diff.before ?? '(unset)'} → {diff.action === 'delete' ? '(delete)' : diff.after}
-            </li>
-          ))}
-        </ul>
-      </ConfirmDialog>
-
-      <ConfirmDialog
-        open={escalation !== null}
-        title="Request a code change?"
-        confirmLabel="Submit request"
-        onConfirm={() => void confirmEscalation()}
-        onCancel={() => setEscalation(null)}
-      >
-        {escalation ? (
-          <div className="space-y-1">
-            <p className="font-medium">{escalation.title}</p>
-            <p>{escalation.summary}</p>
-            {service ? <p className="text-xs text-af-dark-300 dark:text-af-light-300">Service: {service}</p> : null}
-          </div>
+        {proposal && proposal.accepted.length > 0 ? (
+          <ul className="space-y-1 font-mono text-xs">
+            {proposal.accepted.map((diff) => (
+              <li key={`${diff.key}-${diff.action ?? 'set'}`}>
+                {diff.key}: {diff.before ?? '(unset)'} →{' '}
+                {diff.action === 'delete' ? '(delete)' : diff.secret ? '********' : diff.after}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {proposal && proposal.refused.length > 0 ? (
+          <ul data-refused-diffs className="mt-2 space-y-1 font-mono text-xs text-af-status-error">
+            {proposal.refused.map((item) => (
+              <li key={`refused-${item.diff.key}-${item.diff.action ?? 'set'}`}>
+                Refused: {item.diff.key} — {item.reason}
+              </li>
+            ))}
+          </ul>
         ) : null}
       </ConfirmDialog>
+
+      {onEscalate ? (
+        <ConfirmDialog
+          open={escalation !== null}
+          title="Request a code change?"
+          confirmLabel="Submit request"
+          onConfirm={() => void confirmEscalation()}
+          onCancel={() => setEscalation(null)}
+        >
+          {escalation ? (
+            <div className="space-y-1">
+              <p className="font-medium">{escalation.title}</p>
+              <p>{escalation.summary}</p>
+              {service ? <p className="text-xs text-af-dark-300 dark:text-af-light-300">Service: {service}</p> : null}
+            </div>
+          ) : null}
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }

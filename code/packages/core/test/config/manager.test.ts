@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CONFIG_INVALIDATE_CHANNEL,
+  ConfigConflictError,
   ConfigLockedError,
   ConfigManager,
   REDACTED,
@@ -29,6 +30,17 @@ function memoryStore(initial: ConfigRow[] = []): ConfigStore & { rows: Map<strin
     },
     async remove(key) {
       rows.delete(key);
+    },
+    async compareAndSet(row, expectedStoredValue) {
+      const current = rows.get(row.key);
+      if (expectedStoredValue === null) {
+        if (current !== undefined) return false;
+        rows.set(row.key, row);
+        return true;
+      }
+      if (!current || current.value !== expectedStoredValue) return false;
+      rows.set(row.key, row);
+      return true;
     },
   };
 }
@@ -763,5 +775,81 @@ describe('ConfigManager read during reload, getFresh, and custom invalidationCha
       unschemed.setDocument('secDoc', { a: 'ok', missing: REDACTED }),
     ).rejects.toThrow(/existing value/i);
     expect(unschemed.getDocument('secDoc')).toEqual({ a: 'top-secret', b: 2 });
+  });
+
+  it('setIfUnchanged updates when expectedBefore matches and throws 409 ConfigConflictError on conflict', async () => {
+    const store = memoryStore([{ key: 'search.limit', value: '10' }]);
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.load();
+
+    await manager.setIfUnchanged('search.limit', '10', '25');
+    expect(manager.get('search.limit')).toBe('25');
+
+    // Simulate a concurrent write from another replica directly in the store
+    store.rows.set('search.limit', { key: 'search.limit', value: '50' });
+
+    await expect(manager.setIfUnchanged('search.limit', '25', '30')).rejects.toMatchObject({
+      status: 409,
+      code: 'config_conflict',
+      key: 'search.limit',
+    });
+    await expect(manager.setIfUnchanged('search.limit', '25', '30')).rejects.toBeInstanceOf(
+      ConfigConflictError,
+    );
+    expect(store.rows.get('search.limit')?.value).toBe('50');
+  });
+
+  it('setIfUnchanged allows creating an unset key when expectedBefore is undefined', async () => {
+    const store = memoryStore([]);
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.load();
+
+    await manager.setIfUnchanged('new.key', undefined, 'hello');
+    expect(manager.get('new.key')).toBe('hello');
+
+    await expect(manager.setIfUnchanged('new.key', undefined, 'overwrite')).rejects.toBeInstanceOf(
+      ConfigConflictError,
+    );
+  });
+
+  it('refuses setIfUnchanged when store lacks compareAndSet and allows only one concurrent writer', async () => {
+    const basicStore: ConfigStore = {
+      async loadAll() {
+        return [{ key: 'k', value: '1' }];
+      },
+      async upsert() {},
+      async remove() {},
+    };
+    const basicMgr = new ConfigManager({ store: basicStore, env });
+    await basicMgr.load();
+    await expect(basicMgr.setIfUnchanged('k', '1', '2')).rejects.toThrow(/compareAndSet/);
+
+    const store = memoryStore([{ key: 'k', value: '1' }]);
+    const m1 = new ConfigManager({ store, env });
+    const m2 = new ConfigManager({ store, env });
+    await Promise.all([m1.load(), m2.load()]);
+    const [r1, r2] = await Promise.allSettled([
+      m1.setIfUnchanged('k', '1', '2'),
+      m2.setIfUnchanged('k', '1', '3'),
+    ]);
+    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConfigConflictError);
+  });
+
+  it('validates choice settings in defineSettings and ConfigManager.set()', async () => {
+    const schema = defineSettings({
+      mode: { type: 'choice', options: ['fast', 'accurate'], default: 'fast' },
+    });
+    expect(() =>
+      defineSettings({ bad: { type: 'choice', options: [] } }),
+    ).toThrow(/options/);
+
+    const mgr = new ConfigManager({ store: memoryStore(), env, schema });
+    await mgr.set('mode', 'accurate');
+    expect(mgr.get('mode')).toBe('accurate');
+    await expect(mgr.set('mode', 'invalid')).rejects.toThrow(/choice/);
   });
 });
