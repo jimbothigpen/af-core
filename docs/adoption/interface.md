@@ -266,18 +266,19 @@ Replace `SettingsDialogue` with `<SettingsPage>` and compose the shared panels e
 - `McpServersPanel`
 - `ModelRolesPanel`
 
+Import `defineSettings` from `@agent-fabric/core/config/schema` (not `@agent-fabric/core/config`) so one schema file works for both server and browser without pulling Node built-ins into client bundles.
+
 ```tsx
 'use client';
 
 import { useMemo } from 'react';
-import { defineSettings } from '@agent-fabric/core/config';
+import { defineSettings } from '@agent-fabric/core/config/schema';
 import {
   ApiKeysPanel,
   AuditPanel,
   AuthenticationSection,
   ConfigAssistantPanel,
   FieldRenderer,
-  LocalUsersPanel,
   McpServersPanel,
   ModelRolesPanel,
   ProvidersPanel,
@@ -299,6 +300,8 @@ export function FullSettingsExample({
   localEnabled,
   oidcEnabled,
   userId,
+  values,
+  onSave,
   providersApi,
   mcpApi,
   modelRolesApi,
@@ -307,6 +310,8 @@ export function FullSettingsExample({
   localEnabled: boolean;
   oidcEnabled: boolean;
   userId?: string;
+  values: Record<string, unknown>;
+  onSave: (values: Record<string, unknown>) => void | Promise<void>;
   providersApi: ProvidersPanelApi;
   mcpApi: McpServersApi;
   modelRolesApi: ModelRolesApi;
@@ -330,18 +335,6 @@ export function FullSettingsExample({
           oidcEnabled={oidcEnabled}
           isAdmin={isAdmin}
           currentUserId={userId}
-        />
-      ),
-    },
-    {
-      id: 'local-users',
-      title: 'Local Users',
-      render: () => (
-        <LocalUsersPanel
-          localEnabled={localEnabled}
-          isAdmin={isAdmin}
-          currentUserId={userId}
-          canChangeOwnPassword={Boolean(userId)}
         />
       ),
     },
@@ -378,15 +371,17 @@ export function FullSettingsExample({
     {
       id: 'service-config',
       title: 'Service Config',
-      render: () => <FieldRenderer schema={customSchema} />,
+      render: () => <FieldRenderer schema={customSchema} values={values} onSave={onSave} />,
     },
-    {
-      id: 'audit',
-      title: 'Audit Log',
-      canEdit: isAdmin,
-      lockedReason: 'Only admins can view audit logs.',
-      render: () => <AuditPanel api={audit} />,
-    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'audit',
+            title: 'Audit Log',
+            render: () => <AuditPanel api={audit} />,
+          },
+        ]
+      : []),
     {
       id: 'assistant',
       title: 'Assistant',
@@ -404,13 +399,14 @@ export function FullSettingsExample({
   - `title`: defaults to `'Settings'`.
   - `queryParam`: defaults to `'section'` (`?section=<id>` URL query parameter).
   - `emptyTitle`: defaults to `'No settings available'`.
-  - `sections[i].canEdit`: defaults to `true`; when `false`, wraps the panel in a disabled `<fieldset>` and displays `lockedReason` (default `'This section is read-only.'`).
+  - `sections[i].canEdit`: defaults to `true`; when `false`, wraps the panel in a disabled `<fieldset>` and displays `lockedReason` (default `'This section is read-only.'`). `canEdit` is for read-only; leaving the section out (e.g. `...(isAdmin ? [...] : [])`) is for no access so the panel does not mount or call `/api/audit`.
 - `SettingsDialogue` (`@deprecated`):
   - `defaultTabId`: defaults to first tab (`BUILT_IN_SETTINGS_TAB_IDS` = `['appearance', 'configAssistant']`).
   - `title`: defaults to `'Settings'`.
 - `AuthenticationSection` (`AuthenticationSectionProps`):
   - `loginHref`: defaults to `'/login'`.
   - `canChangeOwnPassword`: suppressed automatically when `authMethod` is non-`'local'`; otherwise defaults to `Boolean(currentUserId)`.
+  - Already renders `LocalUsersPanel` inside it; use `LocalUsersPanel` alone only without `AuthenticationSection`.
 - `LocalUsersPanel` (`LocalUsersPanelProps`):
   - `baseUrl`: defaults to `'/api/auth/local-users'`.
   - `minPasswordLength`: defaults to `8`.
@@ -626,6 +622,8 @@ export function ServiceLoginPage({
             return;
           }
           window.location.assign(returnTo);
+        } catch {
+          setError('Could not reach the server. Try again.');
         } finally {
           setBusy(false);
         }
