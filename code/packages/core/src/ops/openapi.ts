@@ -1,12 +1,11 @@
-import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { jsonResponse } from './response.js';
 import { buildCoreRoutes, buildCoreSecuritySchemes, type CoreRouteOptions } from './routes.js';
 
 /**
  * OpenAPI 3.1.0 schema and handler helpers for `@agent-fabric/core/ops`.
  *
- * Converts Zod schemas via the MCP SDK's `toJsonSchemaCompat` (Draft 2020-12,
+ * Converts Zod schemas via Zod's `toJSONSchema` (Draft 2020-12,
  * stripped of top-level `$schema`), supports raw JSON Schemas, and validates
  * that every `{param}` template in a route path has a matching `in: 'path',
  * required: true` parameter.
@@ -198,15 +197,11 @@ export function isZodSchema(value: unknown): value is z.ZodTypeAny {
 
 /**
  * Converts a Zod schema to an OpenAPI 3.1-compatible JSON Schema (Draft 2020-12)
- * using `@modelcontextprotocol/sdk`'s `toJsonSchemaCompat`, stripping top-level
+ * using Zod's `toJSONSchema`, stripping top-level
  * `$schema` so it embeds cleanly inside OpenAPI documents.
  */
 export function zodToOpenApi(schema: z.ZodTypeAny): Record<string, unknown> {
-  const jsonSchema = toJsonSchemaCompat(schema as Parameters<typeof toJsonSchemaCompat>[0], {
-    target: 'draft-2020-12',
-    strictUnions: true,
-    pipeStrategy: 'input',
-  });
+  const jsonSchema = z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input' });
   const { $schema: _removed, ...rest } = jsonSchema;
   return rest;
 }

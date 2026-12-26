@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -104,7 +104,7 @@ function firstContent(body: JsonRpcResponse): { uri: string; mimeType?: string; 
 
 describe('MCP v2 migration', () => {
   it('ships the maintained server instead of the v1 runtime', async () => {
-    const manifest = JSON.parse(await (await import('node:fs/promises')).readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
     expect(manifest.dependencies['@modelcontextprotocol/server']).toBe('^2.6.0');
     expect(manifest.dependencies['@modelcontextprotocol/sdk']).toBeUndefined();
     expect(manifest.devDependencies['@modelcontextprotocol/sdk']).toBeDefined();
