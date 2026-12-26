@@ -64,6 +64,17 @@ export {
 } from './roles.js';
 export type { DefineServiceRolesOptions, RoleConfigSource, RoleTarget, ServiceRoles } from './roles.js';
 
+export { defineRoleCatalogue, formatTargets, parseTargets } from './roleSettings.js';
+export type {
+  DefineRoleCatalogueOptions,
+  ResolveRoleOptions,
+  RoleCatalogue,
+  RoleCatalogueEntry,
+  RoleSettingsStore,
+  RoleSlot,
+  RoleSlotTarget,
+} from './roleSettings.js';
+
 export {
   AllTargetsFailedError,
   FallbackCandidateSkippedError,
