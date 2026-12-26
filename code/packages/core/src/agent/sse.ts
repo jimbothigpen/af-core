@@ -113,6 +113,12 @@ export function createSseResponse(
     }
   };
 
+  const returnSource = async (reason: unknown): Promise<void> => {
+    try {
+      await iterator.return?.(reason);
+    } catch {}
+  };
+
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       if (signal?.aborted) {
@@ -122,7 +128,7 @@ export function createSseResponse(
         } catch {
           // Stream already closed.
         }
-        void iterator.return?.(signal.reason);
+        void returnSource(signal.reason);
         return;
       }
 
@@ -135,7 +141,7 @@ export function createSseResponse(
           } catch {
             // Stream already closed.
           }
-          void iterator.return?.(signal.reason);
+          void returnSource(signal.reason);
         };
         signal.addEventListener('abort', onAbort, { once: true });
       }
@@ -178,7 +184,7 @@ export function createSseResponse(
     async cancel(reason) {
       if (closed) return;
       cleanup();
-      await iterator.return?.(reason);
+      await returnSource(reason);
     },
   });
 
