@@ -371,8 +371,10 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
   it('works inside runAdvisoryMigrations on PostgreSQL', async () => {
     const client = await schema.createClient();
     await createAfWikiPgTables(client);
+    const u1 = '11111111-1111-4111-8111-111111111111';
     await client.pool.query(
-      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ('u1', 'idp', 's1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ($1, 'idp', 's1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
+      [u1],
     );
 
     const res = await runAdvisoryMigrations(client, {
@@ -398,7 +400,7 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
 
     expect(res.applied).toEqual(['0001_convert_users_pg']);
     const { rows } = await client.pool.query('SELECT id, email FROM users');
-    expect(rows).toEqual([{ id: 'u1', email: 'a@example.com' }]);
+    expect(rows).toEqual([{ id: u1, email: 'a@example.com' }]);
   });
 
   it('restores original index names on revertTable for local_users', async () => {

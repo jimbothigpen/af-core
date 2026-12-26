@@ -493,9 +493,8 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
     client.sqlite.prepare(`INSERT INTO user_notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
 
-    let convertRes: ReturnType<typeof convertTable> | undefined;
-    await withTransaction(client, (tx) => {
-      convertRes = convertTable(tx, {
+    const convertRes = await withTransaction(client, (tx) =>
+      convertTable(tx, {
         table: 'users',
         rewireForeignKeys: true,
         columns: {
@@ -504,10 +503,10 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
           created_at: (r) => isoTextToTimestamp(r.createdAt),
           updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
         },
-      });
-    });
+      }),
+    );
 
-    expect(convertRes?.rewiredForeignKeys).toEqual(
+    expect(convertRes.rewiredForeignKeys).toEqual(
       expect.arrayContaining([expect.objectContaining({ table: 'user_notes' })]),
     );
     const fkAfterConvert = client.sqlite.prepare(`PRAGMA foreign_key_list(user_notes)`).all() as Array<{
