@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PublicError } from '../../src/ops/errors.js';
 import {
   BodyTooLargeError,
   DEFAULT_MAX_JSON_BYTES,
@@ -98,6 +99,67 @@ describe('readBodyWithLimit', () => {
     expect(cancelled).toBe(true);
     // Chunks 1 (400B) and 2 (800B > 700B) are pulled; chunks 3 and 4 are never read.
     expect(pulled).toBe(2);
+  });
+
+  for (const timeoutMs of [25, undefined]) {
+    it(`cancels a stalled upload at ${timeoutMs ?? 30000}ms without awaiting cancellation`, async () => {
+      vi.useFakeTimers();
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
+      const stream = new ReadableStream<Uint8Array>({ cancel });
+      const request = new Request('https://api.example.test/items', {
+        method: 'POST', body: stream, duplex: 'half',
+      } as RequestInit);
+      try {
+        const options = { timeoutMs };
+        const outcome = readBodyWithLimit(request, options as Parameters<typeof readBodyWithLimit>[1])
+          .catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(timeoutMs ?? 30000);
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(await outcome).toBeInstanceOf(PublicError);
+        expect(await outcome).toMatchObject({ status: 408, code: 'request_timeout' });
+        expect(stream.locked).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
+
+  for (const alreadyAborted of [false, true]) {
+    it(`cancels an ${alreadyAborted ? 'already aborted' : 'aborting'} upload`, async () => {
+      const controller = new AbortController();
+      const reason = new Error('upload stopped');
+      if (alreadyAborted) controller.abort(reason);
+      const cancel = vi.fn();
+      const stream = new ReadableStream<Uint8Array>({ cancel });
+      const request = new Request('https://api.example.test/items', {
+        method: 'POST', body: stream, duplex: 'half',
+      } as RequestInit);
+      const options = { signal: controller.signal };
+      const outcome = readBodyWithLimit(request, options as Parameters<typeof readBodyWithLimit>[1])
+        .catch((error: unknown) => error);
+      if (!alreadyAborted) controller.abort(reason);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await outcome).toBe(reason);
+      expect(stream.locked).toBe(false);
+    });
+  }
+
+  it('reads a normal upload and removes its timer and abort listener', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, 'removeEventListener');
+    const request = new Request('https://api.example.test/items', { method: 'POST', body: '{"ok":true}' });
+    try {
+      const options = { timeoutMs: 100, signal: controller.signal };
+      await expect(readJsonWithLimit(request, options as Parameters<typeof readJsonWithLimit>[1]))
+        .resolves.toEqual({ ok: true });
+      expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects invalid maxBytes configuration', async () => {
