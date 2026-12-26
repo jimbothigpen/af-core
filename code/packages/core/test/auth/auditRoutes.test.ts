@@ -46,6 +46,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           authenticate: () => currentActor,
           canRead: options.canRead,
           mapResponse: options.mapResponse,
+          onError: options.onError,
         });
         return {
           router,
@@ -160,6 +161,30 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         const okRes = await router(new Request('http://localhost/api/audit'));
         expect(okRes.status).toBe(200);
         expect(await okRes.json()).toEqual({ ok: true, items: [], nextCursor: null });
+      });
+
+      it('supports async/Response mapResponse and catches unexpected errors with 503 + onError', async () => {
+        const { router: asyncRouter } = setup({
+          actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
+          canRead: true,
+          mapResponse: async () => new Response(JSON.stringify({ asyncOk: true }), { status: 200 }),
+        });
+        const asyncRes = await asyncRouter(new Request('http://localhost/api/audit'));
+        expect(asyncRes.status).toBe(200);
+        expect(asyncRes.headers.get('cache-control')).toBe('no-store');
+        expect(await asyncRes.json()).toEqual({ asyncOk: true });
+
+        const steps: string[] = [];
+        const { router: errRouter } = setup({
+          actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
+          canRead: async () => {
+            throw new Error('db gone');
+          },
+          onError: (_err, ctx) => steps.push(ctx.step),
+        });
+        const errRes = await errRouter(new Request('http://localhost/api/audit'));
+        expect(errRes.status).toBe(503);
+        expect(steps).toEqual(['audit']);
       });
     },
   );

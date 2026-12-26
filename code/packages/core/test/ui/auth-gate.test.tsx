@@ -32,6 +32,13 @@ function click(element: Element | null): void {
   act(() => element.click());
 }
 
+async function flushAsync(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 function mockWindowLocation(pathname: string, search = ''): { assignSpy: ReturnType<typeof vi.fn>; restore: () => void } {
   const originalLocation = window.location;
   const assignSpy = vi.fn();
@@ -312,5 +319,214 @@ describe('LoginScreen return_to handling', () => {
     } finally {
       restore();
     }
+  });
+
+  it('reads { local, oidc, bootstrap } from real core-328 handlers, exposes full user fields, keeps onRedirect in ref, and handles refresh/timeouts/loginPath', async () => {
+    const {
+      createLoginCapabilitiesHandler,
+      createSessionInfoHandler,
+    } = await import('../../src/auth/routes.js');
+    const sessionHandler = createSessionInfoHandler({
+      authenticate: async () => ({
+        id: 'u-99',
+        displayName: 'Grace Hopper',
+        role: 'admin',
+        tenantId: 'acme',
+        authMethod: 'oidc',
+      }),
+    });
+    const capsHandler = createLoginCapabilitiesHandler({
+      env: { OIDC_ISSUER: 'https://idp.example', OIDC_CLIENT_ID: 'cid' },
+      local: true,
+      bootstrap: false,
+    });
+
+    let sessionCalls = 0;
+    let failNextRefresh = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/auth/capabilities')) {
+          return capsHandler(new Request('https://app.example/api/auth/capabilities'));
+        }
+        sessionCalls += 1;
+        if (failNextRefresh) {
+          throw new Error('temporary network blip');
+        }
+        return sessionHandler(new Request('https://app.example/api/auth/session'));
+      }),
+    );
+
+    let capturedSession: ReturnType<typeof useSession> | undefined;
+    function Reader() {
+      capturedSession = useSession();
+      return <div data-testid="protected">Protected:{capturedSession.user?.id}</div>;
+    }
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <AuthGate onRedirect={() => {}}>
+          <Reader />
+        </AuthGate>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.textContent).toContain('Protected:u-99');
+    expect(capturedSession?.user).toEqual({
+      id: 'u-99',
+      label: 'Grace Hopper',
+      role: 'admin',
+      tenantId: 'acme',
+      authMethod: 'oidc',
+    });
+    expect(capturedSession?.capabilities).toMatchObject({
+      local: true,
+      oidc: true,
+      bootstrap: false,
+      localEnabled: true,
+      oidcEnabled: true,
+    });
+    expect(sessionCalls).toBe(1);
+
+    // Re-render with inline onRedirect -> must NOT re-fetch
+    await act(async () => {
+      root.render(
+        <AuthGate onRedirect={() => {}}>
+          <Reader />
+        </AuthGate>,
+      );
+    });
+    await flushAsync();
+    expect(sessionCalls).toBe(1);
+
+    // Failed refresh keeps children mounted and puts error in useSession()
+    failNextRefresh = true;
+    await act(async () => {
+      await capturedSession?.refresh();
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Protected:u-99');
+    expect(capturedSession?.error).toContain('temporary network blip');
+
+    // Hanging capabilities does not block page; hanging session times out
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/auth/capabilities')) {
+          return new Promise<Response>(() => {});
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      }),
+    );
+    const timeoutContainer = mount(
+      <AuthGate sessionTimeoutMs={25}>
+        <div>Never</div>
+      </AuthGate>,
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    await flushAsync();
+    expect(timeoutContainer.textContent).toContain('Retry');
+
+    // On loginPath itself -> no redirect
+    const { restore } = mockWindowLocation('/login', '');
+    try {
+      const onRedirect = vi.fn();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify({ authenticated: false, user: null }), { status: 200 })),
+      );
+      mount(
+        <AuthGate loginPath="/login" onRedirect={onRedirect}>
+          <div>App</div>
+        </AuthGate>,
+      );
+      await flushAsync();
+      expect(onRedirect).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('flows end-to-end: AuthGate -> LoginScreen -> createOidcHandlers login (return_to) -> callback -> deep path', async () => {
+    const { fakeOidcProvider } = await import('../../src/testing/oidc.js');
+    const { createOidcClient, createOidcHandlers, createSessionManager } = await import('../../src/auth/index.js');
+    const provider = fakeOidcProvider();
+    const client = createOidcClient({ ...provider, env: {} });
+    const sessions = createSessionManager({ service: 'e2e', secret: 's'.repeat(32) });
+    const oidcHandlers = createOidcHandlers({ client, sessions, txSecret: 'tx-secret-e2e' });
+
+    // Step 1: AuthGate redirects /projects/42?tab=runs -> /login?return_to=...
+    const { restore } = mockWindowLocation('/projects/42', '?tab=runs');
+    let loginRedirectUrl = '';
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.endsWith('/api/auth/capabilities')) {
+            return new Response(JSON.stringify({ local: false, oidc: true, bootstrap: false }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ authenticated: false, user: null }), { status: 200 });
+        }),
+      );
+      mount(
+        <AuthGate onRedirect={(url) => { loginRedirectUrl = url; }}>
+          <div>Deep</div>
+        </AuthGate>,
+      );
+      await flushAsync();
+    } finally {
+      restore();
+    }
+    expect(loginRedirectUrl).toBe('/login?return_to=%2Fprojects%2F42%3Ftab%3Druns');
+
+    // Step 2: LoginScreen reads return_to and triggers OIDC login handler with return_to
+    const loginUrl = new URL(loginRedirectUrl, 'https://app.example.test');
+    const { restore: restoreLogin } = mockWindowLocation(loginUrl.pathname, loginUrl.search);
+    let capturedReturnTo = '';
+    try {
+      const container = mount(
+        <LoginScreen
+          service="e2e"
+          oidcEnabled
+          onOidcLogin={(rt) => { capturedReturnTo = rt; }}
+        />,
+      );
+      const ssoButton = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Sign in with SSO',
+      );
+      click(ssoButton ?? null);
+    } finally {
+      restoreLogin();
+    }
+    expect(capturedReturnTo).toBe('/projects/42?tab=runs');
+
+    // Step 3: OIDC login + callback redirects back to /projects/42?tab=runs
+    const oidcLoginRes = await oidcHandlers.login(
+      new Request(`https://app.example.test/api/auth/oidc/login?return_to=${encodeURIComponent(capturedReturnTo)}`),
+    );
+    const authUrl = new URL(oidcLoginRes.headers.get('location')!);
+    const txCookie = oidcLoginRes.headers.getSetCookie()[0]!.split(';')[0]!;
+    const code = provider.issueCode({
+      nonce: authUrl.searchParams.get('nonce')!,
+      codeChallenge: authUrl.searchParams.get('code_challenge')!,
+      claims: { sub: 'u-deep' },
+    });
+    const cbRes = await oidcHandlers.callback(
+      new Request(
+        `https://app.example.test/api/auth/oidc/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(authUrl.searchParams.get('state')!)}`,
+        { headers: { cookie: txCookie } },
+      ),
+    );
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.get('location')).toBe('/projects/42?tab=runs');
   });
 });

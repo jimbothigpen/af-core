@@ -79,7 +79,7 @@ export type {
 } from './primitives.js';
 
 export { AuthGate, useSession } from './auth-gate.js';
-export type { AuthCapabilities, AuthGateProps, SessionContextValue } from './auth-gate.js';
+export type { AuthCapabilities, AuthGateProps, AuthSessionUser, SessionContextValue } from './auth-gate.js';
 
 export { LoginScreen } from './login-screen.js';
 export type { LoginScreenProps } from './login-screen.js';

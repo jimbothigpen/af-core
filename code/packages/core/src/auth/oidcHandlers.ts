@@ -10,6 +10,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
+import { notifyRouteError, withNoStoreAndCookies, type RouteErrorContext } from './routeSupport.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
 import { safeReturnPath } from './returnPath.js';
@@ -49,9 +50,7 @@ const ALLOWED_PROVIDER_ERROR_CODES = new Set([
 
 export type OidcHandlerStep = 'login' | 'callback' | 'logout';
 
-export interface OidcErrorContext {
-  step: OidcHandlerStep;
-}
+export type OidcErrorContext = RouteErrorContext<OidcHandlerStep>;
 
 export interface OidcHandlerPaths {
   /** Default redirect target after sign-in when no `returnTo` query param is given (default `'/'`). */
@@ -201,35 +200,7 @@ function methodNotAllowed(allow: string): Response {
 }
 
 function redirectResponse(location: string, cookies: string[] = [], status = 302): Response {
-  const headers = new Headers({
-    location,
-    'cache-control': 'no-store',
-  });
-  for (const cookie of cookies) {
-    headers.append('set-cookie', cookie);
-  }
-  return new Response(null, { status, headers });
-}
-
-function defaultOnError(error: unknown, context: OidcErrorContext): void {
-  const name = error instanceof Error ? error.name : typeof error;
-  const code =
-    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-      ? (error as { code: string }).code
-      : undefined;
-  console.warn(`[oidcHandlers] step=${context.step} error=${name}${code ? ` code=${code}` : ''}`);
-}
-
-function notifyError(
-  onError: ((error: unknown, context: OidcErrorContext) => void) | undefined,
-  error: unknown,
-  step: OidcHandlerStep,
-): void {
-  try {
-    (onError ?? defaultOnError)(error, { step });
-  } catch {
-    // A failing onError hook must not alter the HTTP response.
-  }
+  return withNoStoreAndCookies(new Response(null, { status, headers: { location } }), cookies);
 }
 
 function resolveTxKey(txSecret: string | undefined, env: NodeJS.ProcessEnv): Buffer {
@@ -287,7 +258,10 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
       try {
         const url = new URL(request.url);
         const requestedReturn =
-          url.searchParams.get('returnTo') ?? url.searchParams.get('returnPath') ?? url.searchParams.get('next');
+          url.searchParams.get('return_to') ??
+          url.searchParams.get('returnTo') ??
+          url.searchParams.get('returnPath') ??
+          url.searchParams.get('next');
         const returnPath = requestedReturn !== null ? safeReturnPath(requestedReturn) : defaultAfterLogin;
 
         const auth = await client.createAuthorizationUrl();
@@ -305,7 +279,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         const txCookie = serializeTxCookie(txCookieName, txValue, txTtlSeconds, { secure, path: cookiePath });
         return redirectResponse(auth.url, [txCookie]);
       } catch (err) {
-        notifyError(onError, err, 'login');
+        notifyRouteError(onError, err, 'login');
         const res = jsonResponse({ error: 'provider_unavailable', message: 'OIDC provider unavailable' }, 502);
         res.headers.set('cache-control', 'no-store');
         return res;
@@ -344,7 +318,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
           ...(tokenAuthMethod !== undefined ? { tokenAuthMethod } : {}),
         });
       } catch (err) {
-        notifyError(onError, err, 'callback');
+        notifyRouteError(onError, err, 'callback');
         if (err instanceof OidcError) {
           const status = err.code === 'group_not_allowed' ? 403 : 401;
           return callbackError(err.code, err.message, status);
@@ -383,7 +357,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         const { setCookie } = await sessions.create(sessionData);
         return redirectResponse(safeReturnPath(tx.returnPath), [setCookie, clearTxCookie()]);
       } catch (err) {
-        notifyError(onError, err, 'callback');
+        notifyRouteError(onError, err, 'callback');
         if (isPublicError(err)) {
           return callbackError(err.code, err.message, err.status);
         }
@@ -400,7 +374,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
       try {
         clearedSession = await sessions.destroy(request);
       } catch (err) {
-        notifyError(onError, err, 'logout');
+        notifyRouteError(onError, err, 'logout');
         const fallbackSessionClear = clearSessionCookie(undefined, {
           cookieName: sessions.cookieName,
           publicUrl: options.publicUrl,

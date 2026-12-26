@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createDbClient, type DbBackend, type DbClient } from '../db/client.js';
-import { runAdvisoryMigrations } from '../db/migrate.js';
+import { runAdvisoryMigrations, type Migration } from '../db/migrate.js';
 
 export interface TemporaryDb {
   client: DbClient;
@@ -9,14 +9,16 @@ export interface TemporaryDb {
 
 export interface TemporaryDbOptions {
   databaseUrl?: string;
+  migrations?: readonly Migration[];
 }
 
 export async function temporaryDb(backend: DbBackend, options: TemporaryDbOptions = {}): Promise<TemporaryDb> {
+  const migrationOpts = options.migrations ? { env: {}, migrations: [...options.migrations] } : { env: {} };
   if (backend !== 'sqlite' && backend !== 'postgres') throw new Error('Unknown temporary database backend');
   if (backend === 'sqlite') {
     const client = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
     try {
-      await runAdvisoryMigrations(client, { env: {} });
+      await runAdvisoryMigrations(client, migrationOpts);
     } catch (error) {
       await client.close();
       throw error;
@@ -43,7 +45,7 @@ export async function temporaryDb(backend: DbBackend, options: TemporaryDbOption
     const url = new URL(baseUrl);
     url.searchParams.set('options', `-csearch_path=${schema}`);
     client = await createDbClient({ backend, databaseUrl: url.toString(), env: {}, useReadReplica: false });
-    await runAdvisoryMigrations(client, { env: {} });
+    await runAdvisoryMigrations(client, migrationOpts);
   } catch (error) {
     try {
       await client?.close();

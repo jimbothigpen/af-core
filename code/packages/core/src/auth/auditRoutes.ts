@@ -13,9 +13,15 @@ import {
   type AuditLogRecord,
   type DbAuditTarget,
 } from '../db/audit.js';
-import { PUBLIC_ERROR_SYMBOL, isPublicError } from '../ops/publicErrorMark.js';
+import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { normalizeTenantId, type Actor } from './actor.js';
+import {
+  NO_STORE_HEADERS,
+  routeErrorResponse,
+  withNoStoreAndCookies,
+  type RouteErrorContext,
+} from './routeSupport.js';
 
 export interface AuditRouteItem {
   id: string;
@@ -52,9 +58,9 @@ export interface AuditRoutesOptions {
   mapResponse?: (
     payload: AuditRoutesResponsePayload,
     context: { actor: Actor; tenantId: string },
-  ) => unknown;
+  ) => Promise<unknown> | unknown;
   /** Optional error hook called on unexpected failures. */
-  onError?: (error: unknown) => void;
+  onError?: (error: unknown, context: RouteErrorContext<'audit'>) => void;
 }
 
 class QueryValidationError extends Error {
@@ -162,31 +168,13 @@ export async function handleListAudit(
       items: result.items.map(toAuditRouteItem),
       nextCursor: result.nextCursor,
     };
-    const body = options.mapResponse ? options.mapResponse(payload, { actor, tenantId }) : payload;
-    return jsonResponse(body, 200);
+    const body = options.mapResponse ? await options.mapResponse(payload, { actor, tenantId }) : payload;
+    if (body instanceof Response) {
+      return withNoStoreAndCookies(body);
+    }
+    return jsonResponse(body, 200, NO_STORE_HEADERS);
   } catch (error) {
-    if (isPublicError(error)) {
-      return jsonResponse({ error: error.code, message: error.message }, error.status, {
-        'cache-control': 'no-store',
-      });
-    }
-    try {
-      if (options.onError) {
-        options.onError(error);
-      } else {
-        const name = error instanceof Error ? error.name : typeof error;
-        const code =
-          error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-            ? (error as { code: string }).code
-            : undefined;
-        console.warn(`[auditRoutes] error=${name}${code ? ` code=${code}` : ''}`);
-      }
-    } catch {
-      // A failing onError hook must not alter the HTTP response.
-    }
-    return jsonResponse({ error: 'service_unavailable', message: 'Audit service unavailable' }, 503, {
-      'cache-control': 'no-store',
-    });
+    return routeErrorResponse(error, options.onError, 'audit', 'Audit service unavailable');
   }
 }
 
@@ -196,16 +184,12 @@ export async function handleListAudit(
 export function createAuditRoutes(
   options: AuditRoutesOptions,
 ): (request: Request) => Promise<Response> {
-  const normalizedBasePath = options.basePath
-    ? options.basePath.replace(/\/+$/, '') || '/'
-    : undefined;
+  const normalizedBasePath = (options.basePath ?? '/api/audit').replace(/\/+$/, '') || '/';
 
   return async function auditRouter(request: Request): Promise<Response> {
-    if (normalizedBasePath !== undefined) {
-      const pathname = new URL(request.url).pathname.replace(/\/+$/, '') || '/';
-      if (pathname !== normalizedBasePath) {
-        return jsonResponse({ error: 'not_found', message: 'Not found' }, 404);
-      }
+    const pathname = new URL(request.url).pathname.replace(/\/+$/, '') || '/';
+    if (pathname !== normalizedBasePath) {
+      return jsonResponse({ error: 'not_found', message: 'Not found' }, 404, NO_STORE_HEADERS);
     }
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed', message: 'Method not allowed' }, 405, {

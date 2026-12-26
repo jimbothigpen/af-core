@@ -18,12 +18,21 @@ import type { SuiteUser } from './suite-shell.js';
 import { userLabel, type UserLabelInput } from './user-label.js';
 
 export interface AuthCapabilities {
+  local: boolean;
+  oidc: boolean;
+  bootstrap?: boolean;
   oidcEnabled: boolean;
   localEnabled: boolean;
 }
 
+export interface AuthSessionUser extends SuiteUser {
+  id?: string;
+  tenantId?: string;
+  authMethod?: string;
+}
+
 export interface SessionContextValue {
-  user: SuiteUser | null;
+  user: AuthSessionUser | null;
   loading: boolean;
   error: string | null;
   capabilities: AuthCapabilities | null;
@@ -37,6 +46,8 @@ export interface AuthGateProps {
   capabilitiesUrl?: string;
   /** Login route path for unauthenticated redirects. Defaults to `'/login'`. */
   loginPath?: string;
+  /** Timeout in milliseconds for the session request. Defaults to `10_000`. */
+  sessionTimeoutMs?: number;
   /** Optional navigation callback (defaults to `window.location.assign`). */
   onRedirect?(url: string): void;
   /** Protected content rendered when authenticated. */
@@ -45,13 +56,14 @@ export interface AuthGateProps {
 
 type GateStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'error';
 
+const DEFAULT_SESSION_TIMEOUT_MS = 10_000;
 const SessionContext = createContext<SessionContextValue | null>(null);
 
 function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-function parseSessionUser(payload: unknown): SuiteUser | null {
+function parseSessionUser(payload: unknown): AuthSessionUser | null {
   if (!payload || typeof payload !== 'object') return null;
   const record = payload as Record<string, unknown>;
   if (record.authenticated === false) return null;
@@ -64,20 +76,50 @@ function parseSessionUser(payload: unknown): SuiteUser | null {
   const role =
     asNonEmptyString(userObj.role) ??
     (Array.isArray(userObj.roles) ? asNonEmptyString(userObj.roles[0]) : undefined);
+  const id = asNonEmptyString(userObj.id) ?? asNonEmptyString(userObj.subject);
+  const tenantId = asNonEmptyString(userObj.tenantId);
+  const authMethod = asNonEmptyString(userObj.authMethod);
 
-  return role ? { label, role } : { label };
+  return {
+    label,
+    ...(role ? { role } : {}),
+    ...(id ? { id } : {}),
+    ...(tenantId ? { tenantId } : {}),
+    ...(authMethod ? { authMethod } : {}),
+  };
 }
 
 function parseCapabilities(payload: unknown): AuthCapabilities | null {
   if (!payload || typeof payload !== 'object') return null;
   const record = payload as Record<string, unknown>;
-  if (typeof record.oidcEnabled !== 'boolean' || typeof record.localEnabled !== 'boolean') {
+  const local =
+    typeof record.local === 'boolean'
+      ? record.local
+      : typeof record.localEnabled === 'boolean'
+        ? record.localEnabled
+        : undefined;
+  const oidc =
+    typeof record.oidc === 'boolean'
+      ? record.oidc
+      : typeof record.oidcEnabled === 'boolean'
+        ? record.oidcEnabled
+        : undefined;
+  if (local === undefined || oidc === undefined) {
     return null;
   }
+  const bootstrap = typeof record.bootstrap === 'boolean' ? record.bootstrap : undefined;
   return {
-    oidcEnabled: record.oidcEnabled,
-    localEnabled: record.localEnabled,
+    local,
+    oidc,
+    ...(bootstrap !== undefined ? { bootstrap } : {}),
+    localEnabled: local,
+    oidcEnabled: oidc,
   };
+}
+
+function normalizePathname(path: string): string {
+  const withoutQuery = path.split('?')[0]?.split('#')[0] ?? path;
+  return withoutQuery.replace(/\/+$/, '') || '/';
 }
 
 function buildLoginRedirectUrl(loginPath: string): string {
@@ -115,49 +157,72 @@ export function AuthGate({
   sessionUrl = '/api/auth/session',
   capabilitiesUrl = '/api/auth/capabilities',
   loginPath = '/login',
+  sessionTimeoutMs = DEFAULT_SESSION_TIMEOUT_MS,
   onRedirect,
   children,
 }: AuthGateProps): ReactNode {
   const [status, setStatus] = useState<GateStatus>('loading');
-  const [user, setUser] = useState<SuiteUser | null>(null);
+  const [user, setUser] = useState<AuthSessionUser | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [capabilities, setCapabilities] = useState<AuthCapabilities | null>(null);
   const requestIdRef = useRef(0);
+  const hasAuthenticatedRef = useRef(false);
+  const onRedirectRef = useRef(onRedirect);
+  onRedirectRef.current = onRedirect;
 
   const redirectToLogin = useCallback((): void => {
+    if (
+      typeof window !== 'undefined' &&
+      normalizePathname(window.location.pathname) === normalizePathname(loginPath)
+    ) {
+      return;
+    }
     const target = buildLoginRedirectUrl(loginPath);
-    if (onRedirect) {
-      onRedirect(target);
+    if (onRedirectRef.current) {
+      onRedirectRef.current(target);
       return;
     }
     if (typeof window !== 'undefined') {
       window.location.assign(target);
     }
-  }, [loginPath, onRedirect]);
+  }, [loginPath]);
 
   const load = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
       const requestId = ++requestIdRef.current;
-      setStatus('loading');
+      const isRefresh = hasAuthenticatedRef.current;
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setStatus('loading');
+      }
       setError(null);
 
+      if (capabilitiesUrl) {
+        void fetchCapabilities(capabilitiesUrl, signal).then((caps) => {
+          if (!signal?.aborted && requestId === requestIdRef.current && caps !== null) {
+            setCapabilities(caps);
+          }
+        });
+      }
+
+      const timeoutController = new AbortController();
+      const onParentAbort = (): void => timeoutController.abort();
+      signal?.addEventListener('abort', onParentAbort, { once: true });
+      const timer = setTimeout(() => timeoutController.abort(), sessionTimeoutMs);
+
       try {
-        const [sessionRes, caps] = await Promise.all([
-          fetch(sessionUrl, {
-            credentials: 'same-origin',
-            headers: { accept: 'application/json' },
-            signal,
-          }),
-          fetchCapabilities(capabilitiesUrl, signal),
-        ]);
+        const sessionRes = await fetch(sessionUrl, {
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+          signal: timeoutController.signal,
+        });
 
         if (signal?.aborted || requestId !== requestIdRef.current) return;
 
-        if (caps !== null) {
-          setCapabilities(caps);
-        }
-
         if (sessionRes.status === 401 || sessionRes.status === 403) {
+          hasAuthenticatedRef.current = false;
           setUser(null);
           setStatus('unauthenticated');
           redirectToLogin();
@@ -165,9 +230,12 @@ export function AuthGate({
         }
 
         if (!sessionRes.ok) {
-          setUser(null);
-          setError(`Session request failed (${sessionRes.status})`);
-          setStatus('error');
+          const msg = `Session request failed (${sessionRes.status})`;
+          setError(msg);
+          if (!isRefresh) {
+            setUser(null);
+            setStatus('error');
+          }
           return;
         }
 
@@ -176,22 +244,38 @@ export function AuthGate({
 
         const parsedUser = parseSessionUser(data);
         if (!parsedUser) {
+          hasAuthenticatedRef.current = false;
           setUser(null);
           setStatus('unauthenticated');
           redirectToLogin();
           return;
         }
 
+        hasAuthenticatedRef.current = true;
         setUser(parsedUser);
         setStatus('authenticated');
       } catch (err) {
         if (signal?.aborted || requestId !== requestIdRef.current) return;
-        setUser(null);
-        setError(err instanceof Error ? err.message : 'Unable to verify session');
-        setStatus('error');
+        const msg =
+          timeoutController.signal.aborted && !signal?.aborted
+            ? 'Session request timed out'
+            : err instanceof Error
+              ? err.message
+              : 'Unable to verify session';
+        setError(msg);
+        if (!isRefresh) {
+          setUser(null);
+          setStatus('error');
+        }
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onParentAbort);
+        if (!signal?.aborted && requestId === requestIdRef.current) {
+          setRefreshing(false);
+        }
       }
     },
-    [capabilitiesUrl, redirectToLogin, sessionUrl],
+    [capabilitiesUrl, redirectToLogin, sessionTimeoutMs, sessionUrl],
   );
 
   useEffect(() => {
@@ -207,12 +291,12 @@ export function AuthGate({
   const contextValue = useMemo<SessionContextValue>(
     () => ({
       user,
-      loading: status === 'loading',
+      loading: status === 'loading' || refreshing,
       error,
       capabilities,
       refresh,
     }),
-    [capabilities, error, refresh, status, user],
+    [capabilities, error, refresh, refreshing, status, user],
   );
 
   if (status === 'error') {

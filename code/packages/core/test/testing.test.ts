@@ -78,4 +78,17 @@ await db.cleanup();`;
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it('temporaryDb accepts custom migrations option', async () => {
+    const { apiKeysMigrations, coreMigrations } = await import('../src/db/index.js');
+    const db = await temporaryDb('sqlite', { migrations: [...coreMigrations, ...apiKeysMigrations] });
+    try {
+      const row = (db.client as { sqlite: { prepare: (s: string) => { get: () => unknown } } }).sqlite
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='api_keys'")
+        .get();
+      expect(row).toEqual({ name: 'api_keys' });
+    } finally {
+      await db.cleanup();
+    }
+  });
 });

@@ -21,70 +21,15 @@ import {
 import type { AsyncSessionManager, SessionData, SessionManager } from './session.js';
 import { isPlainObject } from './util.js';
 
-const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
+import {
+  NO_STORE_HEADERS,
+  routeErrorResponse,
+  withNoStoreAndCookies,
+  type RouteErrorContext,
+} from './routeSupport.js';
 
 export type AuthRouteStep = 'login' | 'session' | 'capabilities';
-
-export interface AuthRouteErrorContext {
-  step: AuthRouteStep;
-}
-
-function defaultRouteOnError(error: unknown, context: AuthRouteErrorContext): void {
-  const name = error instanceof Error ? error.name : typeof error;
-  const code =
-    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-      ? (error as { code: string }).code
-      : undefined;
-  console.warn(`[authRoutes] step=${context.step} error=${name}${code ? ` code=${code}` : ''}`);
-}
-
-function notifyRouteError(
-  onError: ((error: unknown, context: AuthRouteErrorContext) => void) | undefined,
-  error: unknown,
-  step: AuthRouteStep,
-): void {
-  try {
-    (onError ?? defaultRouteOnError)(error, { step });
-  } catch {
-    // A failing onError hook must not alter the HTTP response.
-  }
-}
-
-function routeErrorResponse(
-  error: unknown,
-  onError: ((error: unknown, context: AuthRouteErrorContext) => void) | undefined,
-  step: AuthRouteStep,
-): Response {
-  notifyRouteError(onError, error, step);
-  if (isPublicError(error)) {
-    return jsonResponse(
-      { error: error.code, message: error.message },
-      error.status,
-      {
-        ...NO_STORE_HEADERS,
-        ...(error.retryAfter !== undefined ? { 'retry-after': String(error.retryAfter) } : {}),
-      },
-    );
-  }
-  return jsonResponse(
-    { error: 'service_unavailable', message: 'Authentication service unavailable' },
-    503,
-    NO_STORE_HEADERS,
-  );
-}
-
-function withNoStoreAndCookies(response: Response, cookies: string[] = []): Response {
-  const headers = new Headers(response.headers);
-  headers.set('cache-control', 'no-store');
-  for (const cookie of cookies) {
-    headers.append('set-cookie', cookie);
-  }
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
+export type AuthRouteErrorContext = RouteErrorContext<AuthRouteStep>;
 
 function methodNotAllowed(allow: string): Response {
   return jsonResponse({ error: 'method_not_allowed' }, 405, { allow });

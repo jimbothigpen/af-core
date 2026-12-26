@@ -85,9 +85,9 @@ describe('apiKeyRoutes', () => {
   it('requires authentication (401) on all endpoints', async () => {
     const { router } = setup({ actor: null });
 
-    expect((await router(jsonReq('/api/auth/keys', 'GET'))).status).toBe(401);
-    expect((await router(jsonReq('/api/auth/keys', 'POST', { name: 'k1', scopes: [] }))).status).toBe(401);
-    expect((await router(jsonReq('/api/auth/keys/key-1', 'DELETE'))).status).toBe(401);
+    expect((await router(jsonReq('/api/keys', 'GET'))).status).toBe(401);
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'k1', scopes: [] }))).status).toBe(401);
+    expect((await router(jsonReq('/api/keys/key-1', 'DELETE'))).status).toBe(401);
   });
 
   it('creates a key, returns plain key once, never returns keyHash, and writes an audit row', async () => {
@@ -103,7 +103,7 @@ describe('apiKeyRoutes', () => {
     });
 
     const createRes = await router(
-      jsonReq('/api/auth/keys', 'POST', {
+      jsonReq('/api/keys', 'POST', {
         name: 'ci-key',
         scopes: ['read:items'],
         expiresInDays: 7,
@@ -138,7 +138,7 @@ describe('apiKeyRoutes', () => {
     });
     expect(audit.rows[0]?.detail).not.toContain(created.key as string);
 
-    const listRes = await router(jsonReq('/api/auth/keys', 'GET'));
+    const listRes = await router(jsonReq('/api/keys', 'GET'));
     expect(listRes.status).toBe(200);
     const listed = (await listRes.json()) as { items: Record<string, unknown>[] };
     expect(listed.items).toHaveLength(1);
@@ -170,7 +170,7 @@ describe('apiKeyRoutes', () => {
     });
 
     const res = await router(
-      jsonReq('/api/auth/keys', 'POST', {
+      jsonReq('/api/keys', 'POST', {
         name: 'escalated',
         scopes: ['read:items', 'write:items'],
       }),
@@ -191,18 +191,18 @@ describe('apiKeyRoutes', () => {
       canManageAll: (a) => Boolean(a.roles?.includes('admin')),
     });
 
-    await router(jsonReq('/api/auth/keys', 'POST', { name: 'u1-key', scopes: ['read:items'] }));
+    await router(jsonReq('/api/keys', 'POST', { name: 'u1-key', scopes: ['read:items'] }));
 
     setActor(user2);
-    await router(jsonReq('/api/auth/keys', 'POST', { name: 'u2-key', scopes: ['read:items'] }));
+    await router(jsonReq('/api/keys', 'POST', { name: 'u2-key', scopes: ['read:items'] }));
 
-    const u2List = (await (await router(jsonReq('/api/auth/keys', 'GET'))).json()) as {
+    const u2List = (await (await router(jsonReq('/api/keys', 'GET'))).json()) as {
       items: { name: string }[];
     };
     expect(u2List.items.map((i) => i.name)).toEqual(['u2-key']);
 
     setActor(admin);
-    const adminList = (await (await router(jsonReq('/api/auth/keys', 'GET'))).json()) as {
+    const adminList = (await (await router(jsonReq('/api/keys', 'GET'))).json()) as {
       items: { name: string }[];
     };
     expect(adminList.items.map((i) => i.name).sort()).toEqual(['u1-key', 'u2-key']);
@@ -219,28 +219,28 @@ describe('apiKeyRoutes', () => {
       allowedScopes: ['read:items'],
     });
 
-    const createRes = await router(jsonReq('/api/auth/keys', 'POST', { name: 'u1-key', scopes: ['read:items'] }));
+    const createRes = await router(jsonReq('/api/keys', 'POST', { name: 'u1-key', scopes: ['read:items'] }));
     const created = (await createRes.json()) as { id: string };
 
     // Foreign key (same tenant, different user without canManageAll) -> 404
     setActor(user2);
-    const foreignKeyRes = await router(jsonReq(`/api/auth/keys/${created.id}`, 'DELETE'));
+    const foreignKeyRes = await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'));
     expect(foreignKeyRes.status).toBe(404);
     expect((await store.list())[0]?.revokedAt).toBeNull();
 
     // Foreign tenant -> 404
     setActor(foreignTenantUser);
-    const foreignTenantList = (await (await router(jsonReq('/api/auth/keys', 'GET'))).json()) as {
+    const foreignTenantList = (await (await router(jsonReq('/api/keys', 'GET'))).json()) as {
       items: unknown[];
     };
     expect(foreignTenantList.items).toEqual([]);
-    const foreignTenantDelete = await router(jsonReq(`/api/auth/keys/${created.id}`, 'DELETE'));
+    const foreignTenantDelete = await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'));
     expect(foreignTenantDelete.status).toBe(404);
     expect((await store.list())[0]?.revokedAt).toBeNull();
 
     // Own key revoke -> 200 + audit row + no key/keyHash
     setActor(user1);
-    const revokeRes = await router(jsonReq(`/api/auth/keys/${created.id}`, 'DELETE'));
+    const revokeRes = await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'));
     expect(revokeRes.status).toBe(200);
     const revoked = (await revokeRes.json()) as Record<string, unknown>;
     expect(revoked.id).toBe(created.id);
@@ -258,7 +258,7 @@ describe('apiKeyRoutes', () => {
     });
 
     // Second revoke -> 404
-    expect((await router(jsonReq(`/api/auth/keys/${created.id}`, 'DELETE'))).status).toBe(404);
+    expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(404);
   });
 
   it('supports mapResponse for legacy response shapes', async () => {
@@ -268,8 +268,100 @@ describe('apiKeyRoutes', () => {
       mapResponse: (payload) => ({ wrapped: true, data: payload }),
     });
 
-    const res = await router(jsonReq('/api/auth/keys', 'GET'));
+    const res = await router(jsonReq('/api/keys', 'GET'));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ wrapped: true, data: { items: [] } });
+  });
+
+  it('enforces store tenantId on single-store deployments, supports OIDC actors without users rows, and validates bounds', async () => {
+    const store = createDbApiKeyStore(client, { tenantId: 'acme', service: 'wiki' });
+    const audit = createInMemoryAuditStore();
+    const errors: string[] = [];
+    let currentActor: Actor = createActor({
+      subject: 'idp|77',
+      authMethod: 'oidc',
+      tenantId: 'acme',
+      scopes: ['read:items'],
+    });
+    const router = createApiKeyRoutes({
+      store,
+      authenticate: () => currentActor,
+      audit,
+      onError: (_err, ctx) => errors.push(ctx.step),
+    });
+
+    const oidcCreate = await router(jsonReq('/api/keys', 'POST', { name: 'oidc-key', scopes: ['read:items'] }));
+    expect(oidcCreate.status).toBe(201);
+    const created = (await oidcCreate.json()) as { id: string; userId: string | null };
+    expect(created.userId).toBe('idp|77');
+
+    const oidcList = (await (await router(jsonReq('/api/keys', 'GET'))).json()) as {
+      items: Array<{ id: string; userId: string | null }>;
+    };
+    expect(oidcList.items.map((i) => i.id)).toEqual([created.id]);
+
+    currentActor = createActor({ subject: 'u-other', authMethod: 'local', tenantId: 'other', scopes: ['read:items'] });
+    expect(await (await router(jsonReq('/api/keys', 'GET'))).json()).toEqual({ items: [] });
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'x', scopes: [] }))).status).toBe(403);
+    expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(404);
+
+    currentActor = createActor({ subject: 'idp|77', authMethod: 'oidc', tenantId: 'acme', scopes: ['read:items'] });
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'a'.repeat(201), scopes: [] }))).status).toBe(400);
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'bad\u0000name', scopes: [] }))).status).toBe(400);
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'ok', scopes: ['s'.repeat(201)] }))).status).toBe(400);
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'ok', scopes: [], expiresInDays: 1e12 }))).status).toBe(400);
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'ok', scopes: [], rateLimitRpm: 3e9 }))).status).toBe(400);
+    expect((await router(jsonReq('/api/keys/%zz', 'DELETE'))).status).toBe(404);
+    expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
+
+    const failingAuditRouter = createApiKeyRoutes({
+      store,
+      authenticate: () => currentActor,
+      audit: async () => {
+        throw new Error('audit down');
+      },
+      onError: (_err, ctx) => errors.push(ctx.step),
+    });
+    const failCreate = await failingAuditRouter(jsonReq('/api/keys', 'POST', { name: 'rollback-me', scopes: [] }));
+    expect(failCreate.status).toBe(503);
+    const activeAfterFail = await store.list({ includeRevoked: false });
+    expect(activeAfterFail.some((k) => k.name === 'rollback-me')).toBe(false);
+
+    const okCreate = await router(jsonReq('/api/keys', 'POST', { name: 'revoke-audit-fail', scopes: [] }));
+    const okKey = (await okCreate.json()) as { id: string };
+    const revokeRes = await failingAuditRouter(jsonReq(`/api/keys/${okKey.id}`, 'DELETE'));
+    expect(revokeRes.status).toBe(200);
+    expect(errors.slice(-2)).toEqual(['create', 'revoke']);
+
+    const asyncRouter = createApiKeyRoutes({
+      store,
+      authenticate: () => currentActor,
+      mapResponse: async () => new Response(JSON.stringify({ custom: true }), { status: 202 }),
+    });
+    const asyncRes = await asyncRouter(jsonReq('/api/keys', 'GET'));
+    expect(asyncRes.status).toBe(202);
+    expect(asyncRes.headers.get('cache-control')).toBe('no-store');
+    expect(await asyncRes.json()).toEqual({ custom: true });
+  });
+
+  const pgUrl = process.env.TEST_DATABASE_URL?.trim();
+  it.skipIf(!pgUrl)('works on PostgreSQL for OIDC actors, bounds, and rollback', async () => {
+    const { temporaryDb } = await import('../../src/testing/db.js');
+    const db = await temporaryDb('postgres', { databaseUrl: pgUrl, migrations: MIGRATIONS });
+    try {
+      const store = createDbApiKeyStore(db.client, { tenantId: 'acme', service: 'wiki' });
+      const actor = createActor({ subject: 'idp|pg-77', authMethod: 'oidc', tenantId: 'acme', scopes: ['read:items'] });
+      const router = createApiKeyRoutes({ store, authenticate: () => actor });
+
+      const createRes = await router(jsonReq('/api/keys', 'POST', { name: 'pg-oidc', scopes: ['read:items'] }));
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as { id: string; userId: string | null };
+      expect(created.userId).toBe('idp|pg-77');
+      expect((await router(jsonReq('/api/keys', 'POST', { name: 'bad\u0000pg', scopes: [] }))).status).toBe(400);
+      expect((await router(jsonReq('/api/keys', 'POST', { name: 'ok', scopes: [], rateLimitRpm: 3e9 }))).status).toBe(400);
+      expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
+    } finally {
+      await db.cleanup();
+    }
   });
 });
