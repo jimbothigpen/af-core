@@ -75,8 +75,8 @@ export interface SettingsUpdateInput {
 
 // Called from an admin settings route (never at startup)
 export async function updateSettingsFromRoute(manager: ConfigManager, input: SettingsUpdateInput) {
-  await manager.set('app.mode', input.mode);
   await manager.setIfUnchanged('app.name', input.expectedName, input.name);
+  await manager.set('app.mode', input.mode);
 
   const doc = await manager.getFreshDocument<{ endpoint: string; apiKey: string }>('provider.config');
   await manager.setDocument('provider.config', {

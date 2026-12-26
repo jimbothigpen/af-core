@@ -156,7 +156,7 @@ export async function setupLocalAuth(
 ) {
   const userStore = createDbLocalUserStore(client, { tenantId: 'default' });
 
-  if (userStore.countUsers) {
+  if (userStore.countUsers && (await userStore.countUsers()) === 0) {
     await bootstrapFirstRunAdmin({
       store: {
         countUsers: () => userStore.countUsers!(),
