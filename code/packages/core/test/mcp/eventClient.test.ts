@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import http from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -153,6 +155,40 @@ describe('subscribeMcpEvents', () => {
       await fn().catch(() => {});
     }
     vi.restoreAllMocks();
+  });
+
+  it('keeps a standalone process alive during reconnect backoff', async () => {
+    const server = http.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+
+    const moduleUrl = new URL('../../src/mcp/eventClient.ts', import.meta.url).href;
+    const child = spawn(process.execPath, ['--input-type=module', '--eval', `
+      import { subscribeMcpEvents } from ${JSON.stringify(moduleUrl)};
+      await subscribeMcpEvents({
+        url: 'http://127.0.0.1:${port}/api/mcp',
+        event: 'ops.incident',
+        initialBackoffMs: 4000,
+        onEvent: () => {},
+        onError: () => process.stdout.write('reconnecting\\n'),
+      });
+    `], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const closed = once(child, 'close');
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      expect(stdout, stderr).toContain('reconnecting');
+      expect(child.exitCode, stderr).toBeNull();
+      expect(child.signalCode).toBeNull();
+    } finally {
+      child.kill('SIGKILL');
+      await closed;
+    }
   });
 
   it('reconnects with growing waits when the server is away for a while', async () => {
