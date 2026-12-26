@@ -317,8 +317,8 @@ export function createMcpEventsController(options: {
           const existing = await store.get(record.id) as { keyId?: string } | undefined;
           keyId = existing?.keyId;
         }
-        const nextRecord = keyId !== undefined ? { ...record, keyId } : record;
-        return store.put(nextRecord);
+        // A renewal without a key id must not keep the id of the earlier key.
+        return store.put({ ...record, keyId } as WebhookSubscriptionRecord);
       }),
       delete: (id) => guard('delete', () => store.delete(id)),
       async *listByName(name) {
@@ -331,10 +331,11 @@ export function createMcpEventsController(options: {
     };
   }
 
-  function parseWebhookBodyType(body: string): string | undefined {
+  /** The type of a control message; `undefined` for an event, whatever its fields say. */
+  function webhookControlType(body: string): string | undefined {
     try {
-      const parsed = JSON.parse(body) as { type?: unknown };
-      return typeof parsed?.type === 'string' ? parsed.type : undefined;
+      const parsed = JSON.parse(body) as { type?: unknown; eventId?: unknown };
+      return parsed?.eventId === undefined && typeof parsed?.type === 'string' ? parsed.type : undefined;
     } catch {
       return undefined;
     }
@@ -346,7 +347,8 @@ export function createMcpEventsController(options: {
     isStillAllowed: NonNullable<McpEventWebhookOptions['isStillAllowed']>,
   ): WebhookSender {
     return async (request) => {
-      if (parseWebhookBodyType(request.body) === 'verification') {
+      // `terminated` carries only the reason and is sent after the subscription was deleted.
+      if (['verification', 'terminated'].includes(webhookControlType(request.body) ?? '')) {
         return baseWebhookSender(request);
       }
       const subscriptionId = request.headers[WEBHOOK_SUBSCRIPTION_ID_HEADER];

@@ -565,6 +565,13 @@ describe('MCP Events webhooks revocation and keyId enforcement', () => {
       { method: 'events/subscribe', params: { ...params, cursor: '0' } } as never,
       z.object({ id: z.string() }).passthrough(),
     );
+    cleanups.push(() => signIn.client.request(
+      {
+        method: 'events/unsubscribe',
+        params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+      } as never,
+      z.any(),
+    ));
     expect(renewed.id).toBe(sub.id);
     keyRevoked = true;
     eventStore.push({ id: 'ev-renewed', tenantId: 'tenant-r', orderId: 'ord-renewed' });
