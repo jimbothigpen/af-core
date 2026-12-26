@@ -704,3 +704,24 @@ describe('cancellation and long-running handle hygiene (1.x and 2.x)', () => {
   });
 });
 
+describe('1.x response header stripping and option validation', () => {
+  it('strips SSE transport headers from a 1.x tools/list response, leaving only content-type', async () => {
+    const handler = makeEager();
+    const response = await post(handler, {
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    });
+    expect(response.status).toBe(200);
+    expect([...response.headers.keys()]).toEqual(['content-type']);
+  });
+
+  it.each(['eager', 'lazy'] as const)('rejects invalid listTtlMs and maxSubscriptions on %s handlers with RangeError', (kind) => {
+    for (const badValue of [-5, 1.5, Number.NaN]) {
+      expect(() => makeHandler(kind, { listTtlMs: badValue })).toThrow(RangeError);
+      expect(() => makeHandler(kind, { listTtlMs: badValue })).toThrow(/listTtlMs/);
+      expect(() => makeHandler(kind, { maxSubscriptions: badValue })).toThrow(RangeError);
+      expect(() => makeHandler(kind, { maxSubscriptions: badValue })).toThrow(/maxSubscriptions/);
+    }
+    expect(() => makeHandler(kind, { listTtlMs: 0, maxSubscriptions: 0 })).not.toThrow();
+  });
+});
+
