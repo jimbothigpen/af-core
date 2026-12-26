@@ -4,6 +4,9 @@
 
 ### `@agent-fabric/core`
 
+- **BREAKING (own `SkillProvider`)**: migrated MCP server (`@agent-fabric/core/mcp`) to `@modelcontextprotocol/server` 2.6 with unchanged public API, tool/OpenAPI schemas, permissions, and wire replies for all valid requests (`core-334`):
+  - `SkillProvider.register(server)` now receives `McpServer` from `@modelcontextprotocol/server`. Custom providers that call `server.server.setRequestHandler(<zod schema>, ...)` in the 1.x form will cause every MCP request to return `500` — use `setRequestHandler('skills/list', { params: schema }, handler)` and import `ResourceTemplate` and errors from `@modelcontextprotocol/server`. Providers created via `createSkillProvider` need no change.
+  - Malformed requests (missing or wrongly typed params) now answer JSON-RPC `-32602` instead of `-32603`; unknown resource URIs answer `"Resource not found: <uri>"` with `data.uri`; a `task` field in `tools/call` is ignored instead of refused.
 - **Non-breaking**: composed `SettingsPage` (`AuthenticationSection`, `ApiKeysPanel`, `AuditPanel`, `ConfigAssistantPanel`) behind `AuthGate` on `/settings` and `/assistant` with `?section=` deep links and a single Settings nav entry (`core-602`).
 - **BREAKING (template sessions)**: enabled shared OIDC sign-in (`createOidcHandlers`), persisted opaque revocable SQL sessions (`createSqlSessionStore`), wired the core DB API key adapter (`createDbApiKeyStore`) and shared OpenAPI descriptors (`includeCoreRoutes: true`) in `code/template/`; existing signed template session cookies require sign-in again. (`core-601`)
 - **Non-breaking**: added `createEventLog`, `toCheck`, `EventCursorError`, and `EventDataTooLargeError` in `@agent-fabric/core/db` backed by `0007_events` (`af_events`, `af_event_marks`) for transactional, multi-process event streaming. (`core-338`)

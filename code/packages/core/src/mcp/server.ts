@@ -21,12 +21,8 @@
  *   without changing the enforced handler path.
  */
 
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
-import { getParseErrorMessage } from '@modelcontextprotocol/sdk/server/zod-compat.js';
-import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
-import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { McpServer, WebStandardStreamableHTTPServerTransport, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import type { CallToolResult, ToolAnnotations, Tool } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js';
@@ -573,14 +569,14 @@ function describeTools(tools: readonly LazyMcpCatalogTool[]): Record<string, unk
  * `pattern` strings removed. Keeping this shape identical means adding lazy
  * mode cannot change existing clients' eager output.
  */
-function listEagerTools(tools: readonly EngineTool[], maxOutputChars: number): Record<string, unknown>[] {
+function listEagerTools(tools: readonly EngineTool[], maxOutputChars: number): Tool[] {
   return tools.map((tool) => ({
     name: tool.name,
     description:
       tool.description.length > maxOutputChars
         ? applyOutputBudget(tool.description, maxOutputChars).text
         : tool.description,
-    inputSchema: tool.inputSchema,
+    inputSchema: tool.inputSchema as Tool['inputSchema'],
     annotations: tool.annotations,
     execution: tool.execution,
   }));
@@ -734,10 +730,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         // which validates arguments before invoking the registered callback.
         const parsed = tool.validate?.(args);
         if (parsed && !parsed.success) {
-          const message = new McpError(
-            ErrorCode.InvalidParams,
-            `Input validation error: Invalid arguments for tool ${tool.name}: ${parsed.error}`,
-          ).message;
+          const message = `MCP error ${ProtocolErrorCode.InvalidParams}: Input validation error: Invalid arguments for tool ${tool.name}: ${parsed.error}`;
           await auditDenied(tool, formerName, message, startedAt);
           return budgetedToolError(message, maxOutputChars);
         }
@@ -780,7 +773,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       const lowLevel = server.server;
       lowLevel.registerCapabilities({ tools: { listChanged: true } });
 
-      lowLevel.setRequestHandler(ListToolsRequestSchema, () => {
+      lowLevel.setRequestHandler('tools/list', (): { tools: Tool[] } => {
         if (!policy.lazy) return { tools: listEagerTools(listed, maxOutputChars) };
         const describeSummary = `Describe authorized tools. ${indexDescription(discoverable)}`;
         return {
@@ -817,12 +810,12 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         };
       });
 
-      lowLevel.setRequestHandler(CallToolRequestSchema, async (rpc, extra) => {
+      lowLevel.setRequestHandler('tools/call', async (rpc, extra) => {
         const context: McpToolContext = {
           auth: { ...auth, tenantId },
           tenantId,
-          requestId: extra.requestId,
-          signal: extra.signal,
+          requestId: extra.mcpReq.id,
+          signal: extra.mcpReq.signal,
         };
         const name = rpc.params.name;
         const args = rpc.params.arguments ?? {};
@@ -831,7 +824,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
           const found = resolve(name);
           if (!found) {
             return budgetedToolError(
-              new McpError(ErrorCode.InvalidParams, `Tool ${name} not found`).message,
+              `MCP error ${ProtocolErrorCode.InvalidParams}: Tool ${name} not found`,
               maxOutputChars,
             );
           }
@@ -982,19 +975,23 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
       description: tool.description,
       // The SDK's listing serializer, targeting 2020-12: the listed schema
       // carries no `$schema`, so clients read it as the MCP default dialect.
-      inputSchema: toJsonSchemaCompat(tool.inputSchema, {
-        strictUnions: true,
-        pipeStrategy: 'input',
-        target: 'draft-2020-12',
-      }),
+      inputSchema: z.toJSONSchema(tool.inputSchema, { io: 'input', target: 'draft-2020-12' }),
       annotations: tool.annotations,
       scopes: tool.scopes,
       execution: { taskSupport: 'forbidden' as const },
       validate: (args: unknown) => {
         const result = tool.inputSchema.safeParse(args);
-        return result.success
-          ? { success: true as const, data: result.data as Record<string, unknown> }
-          : { success: false as const, error: getParseErrorMessage(result.error) };
+        if (result.success) return { success: true as const, data: result.data as Record<string, unknown> };
+        return {
+          success: false as const,
+          error: result.error.issues.map((issue) => {
+            const path = issue.path.reduce<string>((text, segment, index) => {
+              if (index === 0) return String(segment);
+              return typeof segment === 'number' ? `${text}[${segment}]` : `${text}.${String(segment)}`;
+            }, '');
+            return path ? `${issue.message} at ${path}` : issue.message;
+          }).join('\n'),
+        };
       },
       invoke: (args: Record<string, unknown>, context: McpToolContext) => tool.handler(args as never, context),
     })),
