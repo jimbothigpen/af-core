@@ -77,8 +77,9 @@ export type {
 export { LoginScreen } from './login-screen.js';
 export type { LoginScreenProps } from './login-screen.js';
 
-export { LocalUsersPanel } from './local-users-panel.js';
+export { AuthenticationSection, LocalUsersPanel } from './local-users-panel.js';
 export type {
+  AuthenticationSectionProps,
   ChangeOwnPasswordPayload,
   CreateLocalUserPayload,
   LocalUserListItem,
