@@ -62,27 +62,99 @@ function isUnsupportedParamError(err: any): boolean {
   );
 }
 
-const safeParseToolArgs = (raw: string | undefined): Record<string, any> => {
+/** Error raised when model tool call arguments are not valid JSON. */
+export class InvalidToolArgumentsError extends Error {
+  readonly toolName?: string;
+  readonly rawArguments: string;
+
+  constructor(
+    message: string,
+    options?: { toolName?: string; rawArguments?: string; cause?: unknown },
+  ) {
+    super(
+      message,
+      options?.cause !== undefined ? { cause: options.cause } : undefined,
+    );
+    this.name = 'InvalidToolArgumentsError';
+    this.toolName = options?.toolName;
+    this.rawArguments = options?.rawArguments ?? '';
+  }
+}
+
+export type OpenAITokenUsage = {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+};
+
+function normalizeUsage(
+  rawUsage: OpenAI.CompletionUsage | null | undefined,
+): OpenAITokenUsage | undefined {
+  if (!rawUsage || typeof rawUsage !== 'object') return undefined;
+
+  const promptTokens =
+    typeof rawUsage.prompt_tokens === 'number' &&
+    Number.isFinite(rawUsage.prompt_tokens)
+      ? rawUsage.prompt_tokens
+      : undefined;
+  const completionTokens =
+    typeof rawUsage.completion_tokens === 'number' &&
+    Number.isFinite(rawUsage.completion_tokens)
+      ? rawUsage.completion_tokens
+      : undefined;
+  const totalTokens =
+    typeof rawUsage.total_tokens === 'number' &&
+    Number.isFinite(rawUsage.total_tokens)
+      ? rawUsage.total_tokens
+      : undefined;
+
+  if (
+    promptTokens === undefined &&
+    completionTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
+}
+
+function parseToolArguments(
+  raw: string | undefined,
+  toolName?: string,
+): Record<string, any> {
+  if (!raw || raw.trim() === '') return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new InvalidToolArgumentsError(
+      `Invalid JSON tool arguments${toolName ? ` for "${toolName}"` : ''}`,
+      { toolName, rawArguments: raw, cause: err },
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new InvalidToolArgumentsError(
+      `Tool arguments must be a JSON object${toolName ? ` for "${toolName}"` : ''}`,
+      { toolName, rawArguments: raw },
+    );
+  }
+  return parsed as Record<string, any>;
+}
+
+const parsePartialToolArgs = (raw: string | undefined): Record<string, any> => {
   if (!raw || raw.trim() === '') return {};
   try {
-    return JSON.parse(raw);
+    const parsed = parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, any>)
+      : {};
   } catch {
-    try {
-      const repaired = repairJson(raw);
-      if (typeof repaired === 'string') {
-        return JSON.parse(repaired);
-      }
-      if (repaired && typeof repaired === 'object') {
-        return repaired as Record<string, any>;
-      }
-      return {};
-    } catch {
-      try {
-        return parse(raw) ?? {};
-      } catch {
-        return {};
-      }
-    }
+    return {};
   }
 };
 
@@ -165,16 +237,23 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
         input.options?.presencePenalty ?? this.config.options?.presencePenalty,
     };
     const extraParams = buildReasoningExtraParams('off');
+    const signal =
+      input.signal ?? input.options?.signal ?? this.config.options?.signal;
+    const requestOptions = signal ? { signal } : undefined;
     let response: OpenAI.Chat.Completions.ChatCompletion;
     try {
-      response = (await this.openAIClient.chat.completions.create({
-        ...basePayload,
-        ...extraParams,
-      } as any)) as OpenAI.Chat.Completions.ChatCompletion;
+      response = (await this.openAIClient.chat.completions.create(
+        {
+          ...basePayload,
+          ...extraParams,
+        } as any,
+        requestOptions,
+      )) as OpenAI.Chat.Completions.ChatCompletion;
     } catch (err) {
       if (Object.keys(extraParams).length > 0 && isUnsupportedParamError(err)) {
         response = (await this.openAIClient.chat.completions.create(
           basePayload as any,
+          requestOptions,
         )) as OpenAI.Chat.Completions.ChatCompletion;
       } else {
         throw err;
@@ -183,6 +262,7 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
 
     const firstChoice = response.choices?.[0];
     if (firstChoice) {
+      const usage = normalizeUsage(response.usage);
       return {
         content: firstChoice.message.content ?? '',
         toolCalls:
@@ -192,7 +272,10 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
                 return {
                   name: tc.function.name,
                   id: tc.id,
-                  arguments: safeParseToolArgs(tc.function.arguments),
+                  arguments: parseToolArguments(
+                    tc.function.arguments,
+                    tc.function.name,
+                  ),
                 };
               }
               return undefined;
@@ -201,6 +284,7 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
           [],
         additionalInfo: {
           finishReason: firstChoice.finish_reason,
+          ...(usage !== undefined ? { usage } : {}),
         },
       };
     }
@@ -245,19 +329,27 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
       presence_penalty:
         input.options?.presencePenalty ?? this.config.options?.presencePenalty,
       stream: true,
+      stream_options: { include_usage: true },
     };
 
     const extraParams = buildReasoningExtraParams(effectiveThinking);
+    const signal =
+      input.signal ?? input.options?.signal ?? this.config.options?.signal;
+    const requestOptions = signal ? { signal } : undefined;
     let stream: any;
     try {
-      stream = await this.openAIClient.chat.completions.create({
-        ...basePayload,
-        ...extraParams,
-      } as any);
+      stream = await this.openAIClient.chat.completions.create(
+        {
+          ...basePayload,
+          ...extraParams,
+        } as any,
+        requestOptions,
+      );
     } catch (err) {
       if (Object.keys(extraParams).length > 0 && isUnsupportedParamError(err)) {
         stream = await this.openAIClient.chat.completions.create(
           basePayload as any,
+          requestOptions,
         );
       } else {
         throw err;
@@ -270,9 +362,19 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
     > = {};
     const emitThinkingTags = openaiTools.length === 0;
     let inThinking = false;
+    let validatedToolCalls = false;
+
+    const validateAccumulatedToolCalls = () => {
+      if (validatedToolCalls) return;
+      for (const call of Object.values(recievedToolCalls)) {
+        parseToolArguments(call.arguments, call.name || undefined);
+      }
+      validatedToolCalls = true;
+    };
 
     for await (const chunk of stream) {
       const choice = chunk.choices?.[0];
+      const chunkUsage = normalizeUsage(chunk.usage);
       if (choice) {
         const delta = choice.delta as any;
         const toolCalls = delta.tool_calls;
@@ -296,6 +398,8 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
           contentChunk += textDelta;
         }
 
+        const isDone = Boolean(choice.finish_reason);
+
         const mappedToolCalls =
           toolCalls?.map((tc: any) => {
             const existingCall = recievedToolCalls[tc.index];
@@ -308,7 +412,9 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
               recievedToolCalls[tc.index] = call;
               return {
                 ...call,
-                arguments: safeParseToolArgs(call.arguments),
+                arguments: isDone
+                  ? parseToolArguments(call.arguments, call.name || undefined)
+                  : parsePartialToolArgs(call.arguments),
               };
             } else {
               if (tc.function?.name) existingCall.name ||= tc.function.name;
@@ -316,29 +422,54 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
               existingCall.arguments += tc.function?.arguments || '';
               return {
                 ...existingCall,
-                arguments: safeParseToolArgs(existingCall.arguments),
+                arguments: isDone
+                  ? parseToolArguments(
+                      existingCall.arguments,
+                      existingCall.name || undefined,
+                    )
+                  : parsePartialToolArgs(existingCall.arguments),
               };
             }
           }) || [];
 
-        const isDone = Boolean(choice.finish_reason);
-        if (isDone && inThinking) {
-          contentChunk += '</think>';
-          inThinking = false;
+        if (isDone) {
+          validateAccumulatedToolCalls();
+          if (inThinking) {
+            contentChunk += '</think>';
+            inThinking = false;
+          }
         }
 
-        if (contentChunk || mappedToolCalls.length > 0 || isDone) {
+        if (
+          contentChunk ||
+          mappedToolCalls.length > 0 ||
+          isDone ||
+          chunkUsage !== undefined
+        ) {
           yield {
             contentChunk,
             toolCallChunk: mappedToolCalls,
             done: isDone,
             additionalInfo: {
               finishReason: choice.finish_reason,
+              ...(chunkUsage !== undefined ? { usage: chunkUsage } : {}),
             },
           };
         }
+      } else if (chunkUsage !== undefined) {
+        validateAccumulatedToolCalls();
+        yield {
+          contentChunk: '',
+          toolCallChunk: [],
+          done: true,
+          additionalInfo: {
+            usage: chunkUsage,
+          },
+        };
       }
     }
+
+    validateAccumulatedToolCalls();
 
     if (inThinking) {
       yield {
@@ -367,16 +498,23 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
       response_format: zodResponseFormat(input.schema, 'object'),
     };
     const extraParams = buildReasoningExtraParams('off');
+    const signal =
+      input.signal ?? input.options?.signal ?? this.config.options?.signal;
+    const requestOptions = signal ? { signal } : undefined;
     let response: any;
     try {
-      response = await this.openAIClient.chat.completions.parse({
-        ...basePayload,
-        ...extraParams,
-      } as any);
+      response = await this.openAIClient.chat.completions.parse(
+        {
+          ...basePayload,
+          ...extraParams,
+        } as any,
+        requestOptions,
+      );
     } catch (err) {
       if (Object.keys(extraParams).length > 0 && isUnsupportedParamError(err)) {
         response = await this.openAIClient.chat.completions.parse(
           basePayload as any,
+          requestOptions,
         );
       } else {
         throw err;
@@ -403,18 +541,24 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
   async *streamObject<T>(input: GenerateObjectInput): AsyncGenerator<T> {
     let recievedObj = '';
 
-    const stream = this.openAIClient.responses.stream({
-      model: this.config.model,
-      input: input.messages as any,
-      temperature:
-        input.options?.temperature ?? this.config.options?.temperature ?? 1.0,
-      top_p: input.options?.topP ?? this.config.options?.topP,
-      max_output_tokens:
-        input.options?.maxTokens ?? this.config.options?.maxTokens,
-      text: {
-        format: zodTextFormat(input.schema, 'object'),
-      },
-    } as any);
+    const signal =
+      input.signal ?? input.options?.signal ?? this.config.options?.signal;
+    const requestOptions = signal ? { signal } : undefined;
+    const stream = this.openAIClient.responses.stream(
+      {
+        model: this.config.model,
+        input: input.messages as any,
+        temperature:
+          input.options?.temperature ?? this.config.options?.temperature ?? 1.0,
+        top_p: input.options?.topP ?? this.config.options?.topP,
+        max_output_tokens:
+          input.options?.maxTokens ?? this.config.options?.maxTokens,
+        text: {
+          format: zodTextFormat(input.schema, 'object'),
+        },
+      } as any,
+      requestOptions,
+    );
 
     for await (const chunk of stream) {
       if (chunk.type === 'response.output_text.delta' && chunk.delta) {

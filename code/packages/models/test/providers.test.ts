@@ -476,13 +476,13 @@ describe('providers metadata & helpers', () => {
     await llm.generateText({
       messages: [{ role: 'user', content: 'hi' }],
       signal: textController.signal,
-    } as any);
+    });
     expect(signals[0]).toBeDefined();
 
     const streamController = new AbortController();
     for await (const _chunk of llm.streamText({
       messages: [{ role: 'user', content: 'hi' }],
-      options: { signal: streamController.signal } as any,
+      options: { signal: streamController.signal },
     })) {
       // drain
     }
@@ -493,7 +493,7 @@ describe('providers metadata & helpers', () => {
       messages: [{ role: 'user', content: 'hi' }],
       schema: z.object({ ok: z.boolean() }),
       signal: objController.signal,
-    } as any);
+    });
     expect(signals[2]).toBeDefined();
 
     const abortedController = new AbortController();
@@ -502,7 +502,7 @@ describe('providers metadata & helpers', () => {
       llm.generateText({
         messages: [{ role: 'user', content: 'hi' }],
         signal: abortedController.signal,
-      } as any),
+      }),
     ).rejects.toThrow();
   });
 

@@ -151,6 +151,7 @@ export type GenerateOptions = {
   stopSequences?: string[];
   frequencyPenalty?: number;
   presencePenalty?: number;
+  signal?: AbortSignal;
 };
 
 export type Tool = {
@@ -163,6 +164,7 @@ export type GenerateTextInput = {
   messages: Message[];
   tools?: Tool[];
   options?: GenerateOptions;
+  signal?: AbortSignal;
 };
 
 export type GenerateTextOutput = {
@@ -182,6 +184,7 @@ export type GenerateObjectInput = {
   schema: z.ZodTypeAny;
   messages: Message[];
   options?: GenerateOptions;
+  signal?: AbortSignal;
 };
 
 export type GenerateObjectOutput<T> = {
