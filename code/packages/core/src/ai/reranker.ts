@@ -8,6 +8,9 @@
  * - Each document is truncated to {@link MAX_RERANK_DOC_CHARS} characters
  *   before it ever reaches the model.
  * - A hard {@link RERANK_TIMEOUT_MS} bounds the whole call.
+ * - A caller-supplied {@link RerankOptions.budgetMs} also bounds the whole call;
+ *   when it is spent the input order is returned with `reranked: false` and
+ *   `reason: 'busy'`.
  * - **Strictly fail-open:** any error or timeout returns the input documents in
  *   their original order with a neutral score, so a degraded reranker never
  *   blocks a request.
@@ -37,6 +40,8 @@ export interface RerankOptions {
   model?: ChatModel;
   /** Override the hard timeout. */
   timeoutMs?: number;
+  /** Total time budget; when spent, returns input order with `reason: 'busy'`. */
+  budgetMs?: number;
   /** Override the document cap. */
   maxDocs?: number;
   /** Override the per-document character cap. */
@@ -56,6 +61,8 @@ export interface RerankItem {
 export interface RerankResult {
   /** Documents ordered best-first. */
   results: RerankItem[];
+  /** True when the model reordered the documents. */
+  reranked?: boolean;
   /** True when the call was skipped (≤ threshold) or failed open. */
   skipped: boolean;
   /** True when reranking errored/timed out and we fell back to input order. */
@@ -121,10 +128,18 @@ function parseScores(text: string, count: number): number[] {
   return scores;
 }
 
+class RerankBudgetExceededError extends Error {
+  constructor() {
+    super('rerank budget spent');
+    this.name = 'RerankBudgetExceededError';
+  }
+}
+
 async function runWithTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   external?: AbortSignal,
+  budgetMs?: number,
 ): Promise<T> {
   if (external?.aborted) {
     throw external.reason ?? new Error('aborted');
@@ -132,7 +147,9 @@ async function runWithTimeout<T>(
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let budgetTimer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
+  let budgetError: RerankBudgetExceededError | undefined;
 
   try {
     const aborted = external
@@ -147,7 +164,7 @@ async function runWithTimeout<T>(
       : undefined;
 
     const work = fn(controller.signal);
-    // Avoid an unhandled rejection if the timeout wins the race.
+    // Avoid an unhandled rejection if a limit wins the race.
     work.catch(() => undefined);
 
     const timeout = new Promise<never>((_, reject) => {
@@ -157,9 +174,32 @@ async function runWithTimeout<T>(
       }, timeoutMs);
     });
 
-    return await (aborted ? Promise.race([work, timeout, aborted]) : Promise.race([work, timeout]));
+    const budget =
+      budgetMs === undefined
+        ? undefined
+        : new Promise<never>((_, reject) => {
+            budgetTimer = setTimeout(() => {
+              budgetError = new RerankBudgetExceededError();
+              controller.abort(budgetError);
+              reject(budgetError);
+            }, Math.max(0, budgetMs));
+          });
+
+    const pending = [
+      work,
+      timeout,
+      ...(aborted ? [aborted] : []),
+      ...(budget ? [budget] : []),
+    ];
+    try {
+      return await Promise.race(pending);
+    } catch (error) {
+      if (budgetError && !external?.aborted) throw budgetError;
+      throw error;
+    }
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (budgetTimer !== undefined) clearTimeout(budgetTimer);
     if (external && onAbort) {
       external.removeEventListener('abort', onAbort);
     }
@@ -189,12 +229,38 @@ export function createReranker(defaultModel?: ChatModel): Reranker {
       }));
 
       if (count <= RERANK_SKIP_THRESHOLD) {
-        return { results: original, skipped: true, failOpen: false, reason: 'too_few_candidates' };
+        return {
+          results: original,
+          reranked: false,
+          skipped: true,
+          failOpen: false,
+          reason: 'too_few_candidates',
+        };
       }
 
       const model = options.model ?? defaultModel;
       if (!model || typeof model.complete !== 'function') {
-        return { results: original, skipped: true, failOpen: false, reason: 'no_model' };
+        return {
+          results: original,
+          reranked: false,
+          skipped: true,
+          failOpen: false,
+          reason: 'no_model',
+        };
+      }
+
+      const budgetMs =
+        typeof options.budgetMs === 'number' && Number.isFinite(options.budgetMs)
+          ? options.budgetMs
+          : undefined;
+      if (budgetMs !== undefined && budgetMs <= 0) {
+        return {
+          results: original,
+          reranked: false,
+          skipped: false,
+          failOpen: true,
+          reason: 'busy',
+        };
       }
 
       const maxDocs = Math.min(options.maxDocs ?? MAX_RERANK_DOCS, count);
@@ -215,6 +281,7 @@ export function createReranker(defaultModel?: ChatModel): Reranker {
             }),
           timeoutMs,
           options.signal,
+          budgetMs,
         );
         const scores = parseScores(result.content ?? '', maxDocs);
         // Preserve original relative order via a stable score sort.
@@ -223,13 +290,22 @@ export function createReranker(defaultModel?: ChatModel): Reranker {
           score: item.index < maxDocs ? scores[item.index] ?? 0 : 0,
         }));
         merged.sort((a, b) => b.score - a.score || a.index - b.index);
-        return { results: merged, skipped: false, failOpen: false };
+        return { results: merged, reranked: true, skipped: false, failOpen: false };
       } catch (error) {
         if (options.signal?.aborted) {
           throw error;
         }
+        if (error instanceof RerankBudgetExceededError) {
+          return {
+            results: original,
+            reranked: false,
+            skipped: false,
+            failOpen: true,
+            reason: 'busy',
+          };
+        }
         const reason = error instanceof Error ? error.message : String(error);
-        return { results: original, skipped: false, failOpen: true, reason };
+        return { results: original, reranked: false, skipped: false, failOpen: true, reason };
       }
     },
   };
