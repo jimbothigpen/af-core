@@ -13,7 +13,7 @@ import {
   type AuditLogRecord,
   type DbAuditTarget,
 } from '../db/audit.js';
-import { InvalidCursorError } from '../db/cursor.js';
+import { PUBLIC_ERROR_SYMBOL, isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { normalizeTenantId, type Actor } from './actor.js';
 
@@ -53,9 +53,13 @@ export interface AuditRoutesOptions {
     payload: AuditRoutesResponsePayload,
     context: { actor: Actor; tenantId: string },
   ) => unknown;
+  /** Optional error hook called on unexpected failures. */
+  onError?: (error: unknown) => void;
 }
 
 class QueryValidationError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly status = 400;
   readonly code: string;
   constructor(message: string, code = 'validation_error') {
     super(message);
@@ -116,17 +120,17 @@ export async function handleListAudit(
   request: Request,
   options: AuditRoutesOptions,
 ): Promise<Response> {
-  const actor = await options.authenticate(request);
-  if (!actor) {
-    return jsonResponse({ error: 'unauthorized', message: 'Authentication required' }, 401);
-  }
-
-  const tenantId = normalizeTenantId(actor.tenantId);
-  if (!(await resolveCanRead(options, actor))) {
-    return jsonResponse({ error: 'forbidden', message: 'Forbidden' }, 403);
-  }
-
   try {
+    const actor = await options.authenticate(request);
+    if (!actor) {
+      return jsonResponse({ error: 'unauthorized', message: 'Authentication required' }, 401);
+    }
+
+    const tenantId = normalizeTenantId(actor.tenantId);
+    if (!(await resolveCanRead(options, actor))) {
+      return jsonResponse({ error: 'forbidden', message: 'Forbidden' }, 403);
+    }
+
     const searchParams = new URL(request.url).searchParams;
     const cursor = searchParams.get('cursor')?.trim() || undefined;
     const limit = parseOptionalLimit(searchParams.get('limit'));
@@ -161,10 +165,28 @@ export async function handleListAudit(
     const body = options.mapResponse ? options.mapResponse(payload, { actor, tenantId }) : payload;
     return jsonResponse(body, 200);
   } catch (error) {
-    if (error instanceof InvalidCursorError || error instanceof QueryValidationError) {
-      return jsonResponse({ error: error.code, message: error.message }, 400);
+    if (isPublicError(error)) {
+      return jsonResponse({ error: error.code, message: error.message }, error.status, {
+        'cache-control': 'no-store',
+      });
     }
-    throw error;
+    try {
+      if (options.onError) {
+        options.onError(error);
+      } else {
+        const name = error instanceof Error ? error.name : typeof error;
+        const code =
+          error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+            ? (error as { code: string }).code
+            : undefined;
+        console.warn(`[auditRoutes] error=${name}${code ? ` code=${code}` : ''}`);
+      }
+    } catch {
+      // A failing onError hook must not alter the HTTP response.
+    }
+    return jsonResponse({ error: 'service_unavailable', message: 'Audit service unavailable' }, 503, {
+      'cache-control': 'no-store',
+    });
   }
 }
 

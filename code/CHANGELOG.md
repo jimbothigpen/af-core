@@ -4,6 +4,10 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `createApiKeyRoutes`/`createApiKeyHandlers` and `createAuditRoutes`/`handleListAudit` in `@agent-fabric/core/auth` for tenant-scoped API key management and keyset-paginated audit log listing. (`core-329`)
+- **Non-breaking**: added opt-in `@agent-fabric/core/testing` helpers (`fakeOidcProvider`, `fakeAfKeys`, `temporaryDb`) for service tests. (`core-603`)
+- **Non-breaking**: added `AuthGate` and `useSession` in `@agent-fabric/core/ui`, and updated `LoginScreen` to read `return_to` via `safeReturnPath`. (`core-515`)
+
 - **Non-breaking**: added `resolveVersion()` and `CORE_VERSION` in `@agent-fabric/core/ops`, extended `createHealthHandler` with `build`, `commit`, and `coreVersion`, and added `critical` (default `true`) and `AbortSignal` support with `200` `status: 'degraded'` for failed optional checks in `createReadyHandler`. (`core-316`)
 - **Non-breaking**: added `ModelRolesPanel` to `@agent-fabric/core/ui` for category-grouped AI model role configuration, target validation, environment provenance display, and per-role testing. (`core-512`)
 - **Non-breaking**: added `createLocalLoginHandler`, `createSessionInfoHandler`, and `createLoginCapabilitiesHandler` to `@agent-fabric/core/auth` for ready-made sign-in, session info, and capability routes. (`core-328`)
