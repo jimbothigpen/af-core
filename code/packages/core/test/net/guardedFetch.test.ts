@@ -1,0 +1,209 @@
+import { createServer, type Server } from 'node:http';
+import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
+import { afterAll, describe, expect, it } from 'vitest';
+import { CROSS_ORIGIN_SECRET_HEADERS, createGuardedFetch } from '../../src/net/index.js';
+
+const servers: Server[] = [];
+const tcpServers: TcpServer[] = [];
+async function serve(handler: Parameters<typeof createServer>[1]) {
+  const server = createServer(handler);
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { url: new URL(`http://127.0.0.1:${port}`), fetch: createGuardedFetch({ egress: 'private', allowedPorts: [port] }) };
+}
+async function serveRaw(rawResponse: string) {
+  let socketClosed!: () => void;
+  const closed = new Promise<void>((resolve) => { socketClosed = resolve; });
+  const server = createTcpServer((socket) => {
+    socket.on('close', socketClosed);
+    socket.once('data', () => {
+      socket.write(rawResponse);
+    });
+  });
+  tcpServers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: new URL(`http://127.0.0.1:${port}`),
+    fetch: createGuardedFetch({ egress: 'private', allowedPorts: [port] }),
+    closed,
+  };
+}
+afterAll(() => {
+  for (const server of servers) {
+    server.closeAllConnections();
+    server.close();
+  }
+  for (const server of tcpServers) {
+    server.close();
+  }
+});
+
+describe('createGuardedFetch', () => {
+  it('uploads multipart FormData with Blob, Request and Headers', async () => {
+    const { url, fetch } = await serve(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ type: req.headers['content-type'], custom: req.headers['x-test'], body: Buffer.concat(chunks).toString() }));
+    });
+    const form = new FormData();
+    form.append('title', 'example');
+    form.append('file', new Blob(['file contents']), 'sample.txt');
+    const request = new Request(url, { method: 'POST', headers: new Headers({ 'x-test': 'yes' }), body: form });
+    const response = await fetch(request);
+    const result = await response.json();
+    expect(result.type).toContain('multipart/form-data; boundary=');
+    expect(result.custom).toBe('yes');
+    expect(result.body).toContain('name="title"');
+    expect(result.body).toContain('filename="sample.txt"');
+    expect(result.body).toContain('file contents');
+    expect(response.url).toBe(url.href);
+  });
+
+  it('returns response chunks before the server finishes', async () => {
+    let finish!: () => void;
+    const { url, fetch } = await serve((_req, res) => {
+      res.write('first');
+      finish = () => res.end('second');
+    });
+    const response = await fetch(url);
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+    finish();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('second');
+    expect((await reader.read()).done).toBe(true);
+  });
+
+  it('checks redirected addresses even in private egress mode', async () => {
+    const { url, fetch } = await serve((_req, res) => {
+      res.writeHead(302, { location: 'http://169.254.169.254/' });
+      res.end();
+    });
+    const guarded = createGuardedFetch({ egress: 'private', allowedPorts: [Number(url.port), 80] });
+    await expect(guarded(url)).rejects.toMatchObject({ code: 'blocked_address' });
+    const manual = await fetch(url, { redirect: 'manual' });
+    expect(manual.status).toBe(302);
+    await manual.body?.cancel();
+  });
+
+  it('aborts a response while streaming and closes its connection', async () => {
+    let closed!: () => void;
+    const disconnected = new Promise<void>((resolve) => { closed = resolve; });
+    const { url, fetch } = await serve((_req, res) => {
+      res.on('close', closed);
+      res.write('first');
+    });
+    const controller = new AbortController();
+    const response = await fetch(url, { signal: controller.signal });
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    const pending = reader.read();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await disconnected;
+  });
+
+  it('replays Blob uploads through 307 redirects and strips cross-origin secrets', async () => {
+    const destination = await serve(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.end(JSON.stringify({ body: Buffer.concat(chunks).toString(), authorization: req.headers.authorization, key: req.headers['x-api-key'] }));
+    });
+    const source = await serve((_req, res) => {
+      res.writeHead(307, { location: destination.url.href });
+      res.end();
+    });
+    const fetch = createGuardedFetch({ egress: 'private', allowedPorts: [source.url.port, destination.url.port] });
+    const response = await fetch(source.url, { method: 'POST', body: new Blob(['payload']), headers: { authorization: 'secret', 'x-api-key': 'secret' } });
+    expect(await response.json()).toEqual({ body: 'payload' });
+    expect(response.redirected).toBe(true);
+    expect(response.url).toBe(destination.url.href);
+  });
+
+  it('honors redirect error mode and rejects loops', async () => {
+    const { url, fetch } = await serve((_req, res) => {
+      res.writeHead(302, { location: '/' });
+      res.end();
+    });
+    await expect(fetch(url, { redirect: 'error' })).rejects.toThrow('Redirect forbidden');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'redirect_loop' });
+  });
+
+  it('rejects pre-aborted requests', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(createGuardedFetch()('http://example.test', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('defaults to public egress regardless of ambient private settings', async () => {
+    await expect(createGuardedFetch()('http://127.0.0.1/')).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('rejects invalid HTTP status codes with invalid_response and closes the connection', async () => {
+    const { url, fetch, closed } = await serveRaw('HTTP/1.1 999 Invalid\r\nContent-Length: 0\r\n\r\n');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'invalid_response' });
+    await closed;
+  });
+
+  it('rejects control characters in statusText with invalid_response and closes the connection', async () => {
+    const { url, fetch, closed } = await serveRaw('HTTP/1.1 200 Bad\x07Text\r\nContent-Length: 0\r\n\r\n');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'invalid_response' });
+    await closed;
+  });
+
+  it('rejects 101 Switching Protocols upgrade responses with invalid_response and closes the socket', async () => {
+    const { url, fetch, closed } = await serveRaw('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'invalid_response' });
+    await closed;
+  });
+
+  it('allows up to 20 redirects and rejects the 21st with too_many_redirects', async () => {
+    const { url, fetch } = await serve((req, res) => {
+      const step = Number(req.url?.slice(1) ?? '0');
+      if (step < 21) {
+        res.writeHead(302, { location: `/${step + 1}` });
+        res.end();
+        return;
+      }
+      res.end('ok');
+    });
+    await expect(fetch(new URL('/1', url))).resolves.toMatchObject({ status: 200 });
+    await expect(fetch(new URL('/0', url))).rejects.toMatchObject({ code: 'too_many_redirects' });
+  });
+
+  it('strips x-goog-api-key and api-key on cross-origin redirects using CROSS_ORIGIN_SECRET_HEADERS', async () => {
+    expect(CROSS_ORIGIN_SECRET_HEADERS).toEqual(
+      expect.arrayContaining(['authorization', 'cookie', 'x-api-key', 'x-goog-api-key', 'api-key', 'proxy-authorization']),
+    );
+    const destination = await serve((req, res) => {
+      res.end(JSON.stringify({
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie,
+        xApiKey: req.headers['x-api-key'],
+        xGoogApiKey: req.headers['x-goog-api-key'],
+        apiKey: req.headers['api-key'],
+        proxyAuthorization: req.headers['proxy-authorization'],
+        xTrace: req.headers['x-trace'],
+      }));
+    });
+    const source = await serve((_req, res) => {
+      res.writeHead(302, { location: destination.url.href });
+      res.end();
+    });
+    const fetch = createGuardedFetch({ egress: 'private', allowedPorts: [source.url.port, destination.url.port] });
+    const response = await fetch(source.url, {
+      headers: {
+        authorization: 'Bearer secret',
+        cookie: 'c=1',
+        'x-api-key': 'k1',
+        'x-goog-api-key': 'k2',
+        'api-key': 'k3',
+        'proxy-authorization': 'Basic p',
+        'x-trace': 'keep',
+      },
+    });
+    expect(await response.json()).toEqual({ xTrace: 'keep' });
+  });
+});

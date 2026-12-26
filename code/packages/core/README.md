@@ -24,7 +24,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/ui` — `'use client'` React Suite Chrome (`SuiteShell`, `useSuiteSession`, `ThemeProvider`, `LoginScreen`, `LocalUsersPanel`, `AuthenticationSection`, `SettingsPage`, deprecated `SettingsDialogue`, `Dialog`, `SecretOnceDialog`, `ConfirmDialog`, `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, `RequestState`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`, `AssistantChat`, `SplitWorkspace`, `GenerativeWidgetView`).
 - `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`) and base theme styles.
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
-- `@agent-fabric/core/net` — SSRF-safe `safeFetch`, URL validation (`assertPublicUrl`), and response size caps.
+- `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), URL validation (`assertPublicUrl`), and response size caps.
 - `@agent-fabric/core/cache` — Redis/Sentinel config and fail-open `createCache` / pub-sub helpers.
 - `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`).
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
@@ -303,6 +303,21 @@ to `'private'`; `SCRAPER_ALLOW_INTERNAL_URLS=true` is a deprecated warn-once
 alias. `allowedPorts` is an exact allow-list, defaulting to `[80, 443]`.
 `@agent-fabric/core/net` also exports `blockedAddressRanges`, `metadataHosts`,
 and `parseIpLiteral`.
+
+`createGuardedFetch({ egress, allowedPorts, connectTimeoutMs })` (options type
+`GuardedFetchOptions`) returns a `fetch`-compatible function for native
+`Request` / `URL` / `Headers` / `FormData` / `Blob` inputs with unbounded
+response streaming (unlike buffered `safeFetch`). It defaults to `egress: 'public'`
+and `allowedPorts: [80, 443]`, ignoring scraper/outbound environment settings;
+`egress: 'private'` and `'any'` still block cloud metadata and link-local
+addresses, and passing `allowedPorts` replaces the default ports.
+`connectTimeoutMs` bounds connection establishment (throwing `RangeError` for
+negative or non-finite values). Redirects (capped at 20) are validated per hop
+with cross-origin stripping of `CROSS_ORIGIN_SECRET_HEADERS` (`authorization`,
+`cookie`, `x-api-key`, `x-goog-api-key`, `api-key`, and `proxy-authorization`),
+and requests support `AbortSignal` cancellation. A request body that is a stream
+is buffered/kept in memory until the reply arrives because a redirect may need
+to replay it.
 
 ## OTel
 
