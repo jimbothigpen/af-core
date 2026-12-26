@@ -6,7 +6,14 @@ import BetterSqlite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
 import { corePgTables, coreSqliteTables, pendingMigrations } from '../../src/db/index.js';
-import { coreMigrations, runAdvisoryMigrations, type Migration } from '../../src/db/migrate.js';
+import {
+  apiKeysMigrations,
+  auditMigrations,
+  coreMigrations,
+  runAdvisoryMigrations,
+  usersMigrations,
+  type Migration,
+} from '../../src/db/migrate.js';
 import type { DbClient } from '../../src/db/client.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
@@ -282,7 +289,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(first.applied).toEqual(['0001_core_tables']);
 
     const upgrade = await runAdvisoryMigrations(client);
-    expect(upgrade.applied).toEqual(['0002_local_users', '0003_local_user_revocation']);
+    expect(upgrade.applied).toEqual(['0002_local_users', '0003_local_user_revocation', '0004_tenant_app_config']);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
     const again = await runAdvisoryMigrations(client);
@@ -311,7 +318,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
 
     const upgrade = await runAdvisoryMigrations(client);
     expect(upgrade.applied).toEqual(['0003_local_user_revocation']);
-    expect(upgrade.skipped).toEqual(['0001_core_tables', '0002_local_users']);
+    expect(upgrade.skipped).toEqual(['0001_core_tables', '0002_local_users', '0004_tenant_app_config']);
 
     const row = client.sqlite
       .prepare<[string], { session_version: number; password_changed_at: number | null }>(
@@ -337,6 +344,77 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     const again = await runAdvisoryMigrations(client);
     expect(again.applied).toEqual([]);
     expect(again.skipped).toEqual(coreMigrations.map((m) => m.id));
+  });
+
+  it('exposes extended shared columns on Drizzle tables and supports opt-in migrations', async () => {
+    expect(corePgTables.usersExtended.issuer).toBeDefined();
+    expect(corePgTables.usersExtended.oidcSubject).toBeDefined();
+    expect(corePgTables.usersExtended.groups).toBeDefined();
+    expect(corePgTables.usersExtended.sessionVersion).toBeDefined();
+    expect(corePgTables.usersExtended.preferences).toBeDefined();
+    expect(corePgTables.usersExtended.lastLoginAt).toBeDefined();
+    expect(corePgTables.apiKeysExtended.scopes).toBeDefined();
+    expect(corePgTables.apiKeysExtended.expiresAt).toBeDefined();
+    expect(corePgTables.apiKeysExtended.createdBy).toBeDefined();
+    expect(corePgTables.apiKeysExtended.hashKind).toBeDefined();
+    expect(corePgTables.auditLogsExtended.ip).toBeDefined();
+    expect(corePgTables.auditLogsExtended.userAgent).toBeDefined();
+    expect(corePgTables.auditLogsExtended.detailJson).toBeDefined();
+
+    client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+    await runAdvisoryMigrations(client, {
+      migrations: [...coreMigrations, ...usersMigrations, ...apiKeysMigrations, ...auditMigrations],
+    });
+
+    const now = new Date();
+    await client.db.insert(coreSqliteTables.usersExtended).values({
+      id: 'u-ext',
+      email: null,
+      issuer: 'https://idp.example',
+      oidcSubject: 'sub-ext',
+      groups: '["admins"]',
+      sessionVersion: 2,
+      preferences: '{"theme":"dark"}',
+      lastLoginAt: now,
+      tenantId: 'tenant-x',
+    });
+    const [u] = await client.db.select().from(coreSqliteTables.usersExtended);
+    expect(u?.email).toBeNull();
+    expect(u?.issuer).toBe('https://idp.example');
+    expect(u?.oidcSubject).toBe('sub-ext');
+    expect(u?.groups).toBe('["admins"]');
+    expect(u?.sessionVersion).toBe(2);
+    expect(u?.preferences).toBe('{"theme":"dark"}');
+
+    await client.db.insert(coreSqliteTables.apiKeysExtended).values({
+      id: 'k-ext',
+      userId: 'u-ext',
+      name: 'service-key',
+      keyHash: 'hash-ext',
+      keyPrefix: 'af_',
+      scopes: '["read","write"]',
+      expiresAt: now,
+      createdBy: 'u-ext',
+      hashKind: 'sha256',
+      tenantId: 'tenant-x',
+    });
+    const [k] = await client.db.select().from(coreSqliteTables.apiKeysExtended);
+    expect(k?.scopes).toBe('["read","write"]');
+    expect(k?.createdBy).toBe('u-ext');
+    expect(k?.hashKind).toBe('sha256');
+
+    await client.db.insert(coreSqliteTables.auditLogsExtended).values({
+      id: 'a-ext',
+      action: 'key.create',
+      ip: '127.0.0.1',
+      userAgent: 'af-cli/1.0',
+      detailJson: '{"keyId":"k-ext"}',
+      tenantId: 'tenant-x',
+    });
+    const [a] = await client.db.select().from(coreSqliteTables.auditLogsExtended);
+    expect(a?.ip).toBe('127.0.0.1');
+    expect(a?.userAgent).toBe('af-cli/1.0');
+    expect(a?.detailJson).toBe('{"keyId":"k-ext"}');
   });
 });
 

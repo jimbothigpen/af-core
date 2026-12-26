@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDbClient, type SqliteDbClient } from '../../src/db/client.js';
-import { runAdvisoryMigrations, type Migration, type MigrationResult } from '../../src/db/migrate.js';
+import {
+  coreMigrations,
+  runAdvisoryMigrations,
+  usersMigrations,
+  type Migration,
+  type MigrationResult,
+} from '../../src/db/migrate.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const coreRoot = resolve(testDir, '../..');
@@ -217,6 +223,47 @@ main().catch((err) => {
       expect(ran).toEqual(['0001_create_t', '0002_fk_off']);
     } finally {
       clientA.close();
+    }
+  });
+
+  it('preserves custom indexes and triggers on users during usersMigrations on SQLite', async () => {
+    const client = (await createDbClient({
+      backend: 'sqlite',
+      sqlitePath: ':memory:',
+      assertHa: false,
+    })) as SqliteDbClient;
+
+    try {
+      await runAdvisoryMigrations(client, { migrations: coreMigrations });
+
+      client.sqlite.exec(`
+        CREATE INDEX idx_users_custom_role ON users (role, is_active);
+        CREATE TABLE users_audit_hook (user_id TEXT NOT NULL);
+        CREATE TRIGGER trg_users_custom_insert AFTER INSERT ON users
+        BEGIN
+          INSERT INTO users_audit_hook (user_id) VALUES (NEW.id);
+        END;
+      `);
+
+      await runAdvisoryMigrations(client, { migrations: usersMigrations });
+
+      const customIdx = client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'users' AND name = 'idx_users_custom_role'`)
+        .get();
+      expect(customIdx).toEqual({ name: 'idx_users_custom_role' });
+
+      const customTrg = client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'users' AND name = 'trg_users_custom_insert'`)
+        .get();
+      expect(customTrg).toEqual({ name: 'trg_users_custom_insert' });
+
+      client.sqlite
+        .prepare(`INSERT INTO users (id, email, created_at, updated_at) VALUES ('u1', 'u1@example.com', 1, 1)`)
+        .run();
+      const hookRows = client.sqlite.prepare(`SELECT user_id FROM users_audit_hook`).all();
+      expect(hookRows).toEqual([{ user_id: 'u1' }]);
+    } finally {
+      client.close();
     }
   });
 });

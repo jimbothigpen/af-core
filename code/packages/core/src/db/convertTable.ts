@@ -27,6 +27,11 @@ export interface ConvertTableOptions {
    * When `false` (default), `convertTable` throws and names any referencing table.
    */
   rewireForeignKeys?: boolean;
+  /**
+   * When `true`, creates the extended core table shape (e.g. `users`, `api_keys`,
+   * `audit_logs` with their shared opt-in migration columns) and accepts those columns in `columns`.
+   */
+  extended?: boolean;
 }
 
 export interface ConvertTableResult {
@@ -56,6 +61,7 @@ interface CoreTableSpec {
   indexNames: string[];
   pg: string[];
   sqlite: string[];
+  extended?: Omit<CoreTableSpec, 'extended'>;
 }
 
 const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
@@ -71,20 +77,22 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
     indexNames: [],
     pg: [
       `CREATE TABLE IF NOT EXISTS app_config (
-        key text PRIMARY KEY,
+        key text NOT NULL,
         value text NOT NULL,
         is_secret boolean NOT NULL DEFAULT false,
         tenant_id text NOT NULL DEFAULT 'default',
-        updated_at timestamptz NOT NULL DEFAULT now()
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id, key)
       )`,
     ],
     sqlite: [
       `CREATE TABLE IF NOT EXISTS app_config (
-        key text PRIMARY KEY,
+        key text NOT NULL,
         value text NOT NULL,
         is_secret integer NOT NULL DEFAULT 0,
         tenant_id text NOT NULL DEFAULT 'default',
-        updated_at integer NOT NULL
+        updated_at integer NOT NULL,
+        PRIMARY KEY (tenant_id, key)
       )`,
     ],
   },
@@ -144,6 +152,87 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
       )`,
       `CREATE UNIQUE INDEX IF NOT EXISTS users_email_key ON users (email)`,
     ],
+    extended: {
+      columns: new Set([
+        'id',
+        'email',
+        'username',
+        'display_name',
+        'password_hash',
+        'issuer',
+        'oidc_subject',
+        'groups',
+        'session_version',
+        'preferences',
+        'last_login_at',
+        'role',
+        'is_active',
+        'tenant_id',
+        'created_at',
+        'updated_at',
+      ]),
+      columnTypesPg: {
+        id: 'uuid',
+        email: 'text',
+        username: 'text',
+        display_name: 'text',
+        password_hash: 'text',
+        issuer: 'text',
+        oidc_subject: 'text',
+        groups: 'text',
+        session_version: 'integer',
+        preferences: 'text',
+        last_login_at: 'timestamptz',
+        role: 'text',
+        is_active: 'boolean',
+        tenant_id: 'text',
+        created_at: 'timestamptz',
+        updated_at: 'timestamptz',
+      },
+      indexNames: ['users_tenant_email_key'],
+      pg: [
+        `CREATE TABLE IF NOT EXISTS users (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          email text,
+          username text,
+          display_name text,
+          password_hash text,
+          issuer text,
+          oidc_subject text,
+          groups text NOT NULL DEFAULT '[]',
+          session_version integer NOT NULL DEFAULT 1,
+          preferences text NOT NULL DEFAULT '{}',
+          last_login_at timestamptz,
+          role text NOT NULL DEFAULT 'user',
+          is_active boolean NOT NULL DEFAULT true,
+          tenant_id text NOT NULL DEFAULT 'default',
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        )`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`,
+      ],
+      sqlite: [
+        `CREATE TABLE IF NOT EXISTS users (
+          id text PRIMARY KEY,
+          email text,
+          username text,
+          display_name text,
+          password_hash text,
+          issuer text,
+          oidc_subject text,
+          groups text NOT NULL DEFAULT '[]',
+          session_version integer NOT NULL DEFAULT 1,
+          preferences text NOT NULL DEFAULT '{}',
+          last_login_at integer,
+          role text NOT NULL DEFAULT 'user',
+          is_active integer NOT NULL DEFAULT 1,
+          tenant_id text NOT NULL DEFAULT 'default',
+          created_at integer NOT NULL,
+          updated_at integer NOT NULL
+        )`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`,
+      ],
+    },
   },
   user_sessions: {
     columns: new Set(['id', 'user_id', 'data', 'expires_at', 'tenant_id', 'created_at']),
@@ -237,6 +326,81 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
       `CREATE UNIQUE INDEX IF NOT EXISTS api_keys_key_hash_key ON api_keys (key_hash)`,
       `CREATE INDEX IF NOT EXISTS api_keys_prefix_idx ON api_keys (key_prefix)`,
     ],
+    extended: {
+      columns: new Set([
+        'id',
+        'user_id',
+        'name',
+        'key_hash',
+        'key_prefix',
+        'rate_limit_rpm',
+        'last_used_at',
+        'revoked_at',
+        'scopes',
+        'expires_at',
+        'created_by',
+        'hash_kind',
+        'tenant_id',
+        'created_at',
+      ]),
+      columnTypesPg: {
+        id: 'text',
+        user_id: 'uuid',
+        name: 'text',
+        key_hash: 'text',
+        key_prefix: 'text',
+        rate_limit_rpm: 'integer',
+        last_used_at: 'timestamptz',
+        revoked_at: 'timestamptz',
+        scopes: 'text',
+        expires_at: 'timestamptz',
+        created_by: 'text',
+        hash_kind: 'text',
+        tenant_id: 'text',
+        created_at: 'timestamptz',
+      },
+      indexNames: ['api_keys_key_hash_key', 'api_keys_prefix_idx'],
+      pg: [
+        `CREATE TABLE IF NOT EXISTS api_keys (
+          id text PRIMARY KEY,
+          user_id uuid REFERENCES users (id) ON DELETE CASCADE,
+          name text NOT NULL,
+          key_hash text NOT NULL,
+          key_prefix text NOT NULL,
+          rate_limit_rpm integer,
+          last_used_at timestamptz,
+          revoked_at timestamptz,
+          scopes text NOT NULL DEFAULT '[]',
+          expires_at timestamptz,
+          created_by text,
+          hash_kind text,
+          tenant_id text NOT NULL DEFAULT 'default',
+          created_at timestamptz NOT NULL DEFAULT now()
+        )`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS api_keys_key_hash_key ON api_keys (key_hash)`,
+        `CREATE INDEX IF NOT EXISTS api_keys_prefix_idx ON api_keys (key_prefix)`,
+      ],
+      sqlite: [
+        `CREATE TABLE IF NOT EXISTS api_keys (
+          id text PRIMARY KEY,
+          user_id text REFERENCES users (id) ON DELETE CASCADE,
+          name text NOT NULL,
+          key_hash text NOT NULL,
+          key_prefix text NOT NULL,
+          rate_limit_rpm integer,
+          last_used_at integer,
+          revoked_at integer,
+          scopes text NOT NULL DEFAULT '[]',
+          expires_at integer,
+          created_by text,
+          hash_kind text,
+          tenant_id text NOT NULL DEFAULT 'default',
+          created_at integer NOT NULL
+        )`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS api_keys_key_hash_key ON api_keys (key_hash)`,
+        `CREATE INDEX IF NOT EXISTS api_keys_prefix_idx ON api_keys (key_prefix)`,
+      ],
+    },
   },
   audit_logs: {
     columns: new Set([
@@ -294,6 +458,75 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
       )`,
       `CREATE INDEX IF NOT EXISTS audit_logs_created_at_idx ON audit_logs (created_at)`,
     ],
+    extended: {
+      columns: new Set([
+        'id',
+        'actor',
+        'auth_method',
+        'resource_type',
+        'resource_id',
+        'action',
+        'summary',
+        'detail',
+        'ip',
+        'user_agent',
+        'detail_json',
+        'tenant_id',
+        'created_at',
+      ]),
+      columnTypesPg: {
+        id: 'uuid',
+        actor: 'text',
+        auth_method: 'text',
+        resource_type: 'text',
+        resource_id: 'text',
+        action: 'text',
+        summary: 'text',
+        detail: 'text',
+        ip: 'text',
+        user_agent: 'text',
+        detail_json: 'text',
+        tenant_id: 'text',
+        created_at: 'timestamptz',
+      },
+      indexNames: ['audit_logs_created_at_idx'],
+      pg: [
+        `CREATE TABLE IF NOT EXISTS audit_logs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          actor text,
+          auth_method text,
+          resource_type text,
+          resource_id text,
+          action text NOT NULL,
+          summary text,
+          detail text,
+          ip text,
+          user_agent text,
+          detail_json text,
+          tenant_id text NOT NULL DEFAULT 'default',
+          created_at timestamptz NOT NULL DEFAULT now()
+        )`,
+        `CREATE INDEX IF NOT EXISTS audit_logs_created_at_idx ON audit_logs (created_at)`,
+      ],
+      sqlite: [
+        `CREATE TABLE IF NOT EXISTS audit_logs (
+          id text PRIMARY KEY,
+          actor text,
+          auth_method text,
+          resource_type text,
+          resource_id text,
+          action text NOT NULL,
+          summary text,
+          detail text,
+          ip text,
+          user_agent text,
+          detail_json text,
+          tenant_id text NOT NULL DEFAULT 'default',
+          created_at integer NOT NULL
+        )`,
+        `CREATE INDEX IF NOT EXISTS audit_logs_created_at_idx ON audit_logs (created_at)`,
+      ],
+    },
   },
   local_users: {
     columns: new Set([
@@ -438,13 +671,13 @@ function quoteIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
 }
 
-function getCoreTableSpec(table: string): CoreTableSpec {
+function getCoreTableSpec(table: string, extended = false): CoreTableSpec {
   const spec = CORE_TABLE_SPECS[table as CoreTableName];
   if (!spec) {
     const supported = Object.keys(CORE_TABLE_SPECS).join(', ');
     throw new Error(`Unknown core table "${table}". Expected one of: ${supported}`);
   }
-  return spec;
+  return extended && spec.extended ? spec.extended : spec;
 }
 
 function validateConvertOptions(options: ConvertTableOptions): {
@@ -455,7 +688,7 @@ function validateConvertOptions(options: ConvertTableOptions): {
   coreColumns: string[];
 } {
   const { table, columns } = options;
-  const spec = getCoreTableSpec(table);
+  const spec = getCoreTableSpec(table, options.extended);
   const backupName = options.backupName ?? `${table}_before_core`;
   const batchSize = options.batchSize ?? 500;
 

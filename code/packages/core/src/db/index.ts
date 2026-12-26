@@ -12,16 +12,37 @@ export {
 } from './client.js';
 
 export {
+  apiKeysMigrations,
+  auditMigrations,
   coreMigrations,
   pendingMigrations,
   runAdvisoryMigrations,
+  usersMigrations,
   type Migration,
   type MigrationResult,
   type RunMigrationsOptions,
 } from './migrate.js';
 
-export { corePgTables, type CorePgTables } from './schema.pg.js';
-export { coreSqliteTables, type CoreSqliteTables } from './schema.sqlite.js';
+export {
+  TableShapeError,
+  checkTableShape,
+  type TableShapeCheckResult,
+} from './tableShape.js';
+
+export {
+  apiKeysExtended as apiKeysExtendedPg,
+  auditLogsExtended as auditLogsExtendedPg,
+  corePgTables,
+  usersExtended as usersExtendedPg,
+  type CorePgTables,
+} from './schema.pg.js';
+export {
+  apiKeysExtended as apiKeysExtendedSqlite,
+  auditLogsExtended as auditLogsExtendedSqlite,
+  coreSqliteTables,
+  usersExtended as usersExtendedSqlite,
+  type CoreSqliteTables,
+} from './schema.sqlite.js';
 
 export {
   HaTopologyError,

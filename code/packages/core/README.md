@@ -14,10 +14,10 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 ## Subpath Exports
 
-- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `pendingMigrations`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`), `assertHaTopology`, and tenant helpers.
-- `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), and `ConfigManager`.
+- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`, `0004_tenant_app_config`), opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
+- `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), `ConfigManager`, and `createDbConfigStore`.
 - `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` session cookies (`createSessionManager`, `createLogoutHandler`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
-- `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`) and per-tool `formerNames` (old names stay callable but unlisted).
+- `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), Streamable HTTP MCP client (`createMcpClient`, `McpToolError`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`) and per-tool `formerNames` (old names stay callable but unlisted).
 - `@agent-fabric/core/ops` — `/api/health` and `/api/ready`, redacting logger (`createLogger`), `UI_ENABLED` gate (`createUiGate`, `isUiEnabled`), baseline security headers (`buildSecurityHeaders`, `applySecurityHeaders`), bounded body readers (`readJsonWithLimit`), `/api/capabilities` (`createCapabilitiesHandler`), and OpenAPI 3.1 (`createOpenApiDocument`, `createOpenApiHandler`, `zodToOpenApi`).
 - `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities.
 - `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration, plus Web Standard SSE helpers (`formatSseEvent`, `encodeSseEvent`, `createSseResponse`, `toSseResponse`, `parseSse`, `readAgentSse`).
@@ -43,7 +43,12 @@ Configure connection parts with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and
 `onPoolError(error, role)` handles pool errors for the `primary` or `read` pool.
 
 `withTransaction` supports PostgreSQL and SQLite, isolation levels, and nested
-savepoints. On SQLite, transactions share the underlying single connection, so
+savepoints. On PostgreSQL, `withTransaction` (as well as `runAdvisoryMigrations`
+and PostgreSQL advisory locks) acquires pool clients through
+`connectWithErrorGuard`, attaching an `'error'` listener so dropped connections
+do not crash the process and passing recorded or rollback errors to
+`client.release(err)` so broken connections are destroyed instead of returned to
+the pool. On SQLite, transactions share the underlying single connection, so
 any other code that writes on the same connection while a transaction is open
 becomes part of that transaction. Use `encodeCursor` / `decodeCursor` for
 pagination cursors; invalid cursors throw `InvalidCursorError`.
@@ -53,6 +58,29 @@ creating a ledger or applying migrations. `runAdvisoryMigrations(client, {
 dryRun: true, migrations })` returns `{ applied: [], skipped, pending }` without
 applying migrations; `migrations` defaults to `coreMigrations` in this runner.
 Use these results to report pending migrations before rollout.
+
+### Opt-in Shared Table Migrations & Shape Validation
+
+`@agent-fabric/core/db` exports opt-in migrations to extend core tables with
+shared columns, alongside matching Drizzle definitions (`usersExtendedPg` /
+`usersExtendedSqlite`, `apiKeysExtendedPg` / `apiKeysExtendedSqlite`,
+`auditLogsExtendedPg` / `auditLogsExtendedSqlite`, also available on
+`corePgTables` and `coreSqliteTables`):
+
+- `usersMigrations` (`0004_users_shared_columns`, `sqliteForeignKeysOff: true`):
+  adds `issuer`, `oidc_subject`, `groups`, `session_version`, `preferences`, and
+  `last_login_at`, makes `email` nullable, and replaces `users_email_key` with
+  `users_tenant_email_key` on `(tenant_id, email)`.
+- `apiKeysMigrations` (`0005_api_keys_shared_columns`): adds `scopes`,
+  `expires_at`, `created_by`, and `hash_kind`.
+- `auditMigrations` (`0006_audit_logs_shared_columns`): adds `ip`,
+  `user_agent`, and `detail_json`.
+
+`checkTableShape(client, table)` inspects an existing `users`, `api_keys`, or
+`audit_logs` table against core's expected columns and types, returning
+`{ table, exists, matches, differences }`. Migrations with `targetTable` set
+automatically run this check before executing and throw `TableShapeError` if the
+table shape does not match.
 
 ### Table Conversion
 
@@ -104,6 +132,11 @@ SQLite triggers that reject row updates and deletes on `audit_logs`.
 `ConfigManager.set()` preserves existing `isSecret` when `secret` is omitted.
 Declassification requires `{ secret: false, declassify: true }`; the masked value
 `'********'` is ignored. Injected `env` is also used by encryption helpers.
+
+`createDbConfigStore(client, { tenantId = 'default' })` (`DbConfigStoreOptions`)
+in `@agent-fabric/core/config` returns a `ConfigStore` backed by `app_config`
+with rows scoped to `tenantId` (matching `coreMigrations` `0004_tenant_app_config`,
+which sets the `app_config` primary key to `(tenant_id, key)`).
 
 `decryptSecret` supports legacy codecs `msgs-v1` and `task-columns` through its
 `codec` option. For `enc:v2:` key-id rotation, configure `keys: [{ id, key }]`;
@@ -168,6 +201,25 @@ and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core
 `BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and
 `runFilesJsonSchema()` for run-file validation and JSON Schema generation.
 
+### MCP Client
+
+`createMcpClient` (`@agent-fabric/core/mcp`) is a stateless Streamable HTTP MCP
+client backed by `safeFetch`.
+
+- `listTools` pagination is bounded by `maxPages` (default `100`) and `maxTools`
+  (default `1000`). Exceeding either limit, a duplicate cursor, or a non-array
+  `tools` result throws `McpProtocolError`.
+- `callTool` retries `tools/call` only when the request surely did not arrive
+  (`ECONNREFUSED`, DNS failures) or on HTTP `429`/`503`. It never retries after
+  a timeout, `502`, or `504`, because the tool may already have executed.
+  `tools/list` retains transient transport, timeout, `429`, `502`, `503`, and
+  `504` retries.
+- `McpProtocolError` (exported from `@agent-fabric/core/mcp`) signals malformed
+  MCP responses: non-object JSON, mismatched response `id`, missing/invalid
+  JSON-RPC fields, non-JSON or HTML bodies with HTTP 200, invalid SSE, and
+  `isError` results with non-array `content`. Its message never embeds raw
+  response body text.
+
 ## MCP Handlers and Output Budgets
 
 `createMcpHandler` and `createLazyMcpGatewayHandler` in `@agent-fabric/core/mcp`
@@ -194,6 +246,7 @@ when truncating structured results.
 - Settings: `SettingsPage` (`?section=id` query routing, responsive section nav, and read-only locked sections). `SettingsDialogue` is deprecated and its placeholder `apiKeys`, `auditLog`, and `models` tabs have been removed.
 - Local users: `LocalUsersPanel` requires `localEnabled`, `isAdmin`, and `canChangeOwnPassword`, and distinguishes `no-access`, `error`, and `empty` states; `AuthenticationSection` wraps authentication settings.
 - Assistant chat: `AssistantChat` sends the last 20 messages (`historyLimit`, default `20`), aborts active requests on unmount, and appends `text_delta` parts using `readAgentSse`.
+- Generative widgets: `isGenerativeWidget`, `parseGenerativeWidgets`, `GenerativeWidgetRegistry` (`createGenerativeWidgetRegistry`, `getDefaultGenerativeWidgetRegistry`), and `GenerativeWidgetView` validate and render structured `card`, `table`, `chart`, `form`, and `confirm` widgets. `parseGenerativeWidgets` preserves widget order and replaces invalid entries with `{ kind: 'invalid' }` placeholders so `GenerativeWidgetView` renders an `Invalid widget payload.` notice in place alongside valid widgets. Payload limits reject `card` widgets with more than `50` actions, `table` widgets with more than `50` columns or `200` rows, `chart` widgets with more than `200` data points, and `form` widgets with more than `50` fields.
 
 ## Auth
 

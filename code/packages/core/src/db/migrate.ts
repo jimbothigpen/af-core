@@ -1,5 +1,12 @@
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import type { DbBackend, DbClient, PgDbClient, SqliteDbClient } from './client.js';
+import { connectWithErrorGuard } from './poolClient.js';
+import {
+  checkPgTableShape,
+  checkSqliteTableShape,
+  TableShapeError,
+  type CoreTableName,
+} from './tableShape.js';
 import type { TransactionClient } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
 
@@ -24,6 +31,8 @@ export interface Migration {
    * `PRAGMA foreign_keys` setting in `finally`.
    */
   sqliteForeignKeysOff?: boolean;
+  /** Optional core table whose shape is verified before the migration runs. */
+  targetTable?: CoreTableName;
   run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => void | Promise<void>;
 }
 
@@ -242,6 +251,220 @@ export const coreMigrations: Migration[] = [
       `ALTER TABLE local_users ADD COLUMN session_version integer NOT NULL DEFAULT 1`,
     ],
   },
+  {
+    id: '0004_tenant_app_config',
+    pg: [
+      `LOCK TABLE app_config IN ACCESS EXCLUSIVE MODE`,
+      `DO $$
+      DECLARE
+        pk_name text;
+      BEGIN
+        SELECT conname INTO pk_name
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('app_config')
+          AND contype = 'p';
+        IF pk_name IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE app_config DROP CONSTRAINT %I', pk_name);
+        END IF;
+      END $$`,
+      `ALTER TABLE app_config ADD PRIMARY KEY (tenant_id, key)`,
+    ],
+    sqlite: [
+      `CREATE TABLE app_config_tenant (
+        key text NOT NULL,
+        value text NOT NULL,
+        is_secret integer NOT NULL DEFAULT 0,
+        tenant_id text NOT NULL DEFAULT 'default',
+        updated_at integer NOT NULL,
+        PRIMARY KEY (tenant_id, key)
+      )`,
+      `INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
+      SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`,
+      `DROP TABLE app_config`,
+      `ALTER TABLE app_config_tenant RENAME TO app_config`,
+    ],
+  },
+];
+
+const USERS_EXTENDED_COLUMNS = [
+  'id',
+  'email',
+  'username',
+  'display_name',
+  'password_hash',
+  'issuer',
+  'oidc_subject',
+  'groups',
+  'session_version',
+  'preferences',
+  'last_login_at',
+  'role',
+  'is_active',
+  'tenant_id',
+  'created_at',
+  'updated_at',
+] as const;
+
+function addMissingSqliteColumns(
+  tx: TransactionClient,
+  table: string,
+  columns: Array<{ name: string; definition: string }>,
+): void {
+  if (tx.backend !== 'sqlite') return;
+  const existing = new Set(
+    tx.sqlite
+      .prepare<[], { name: string }>(`PRAGMA table_info("${table}")`)
+      .all()
+      .map((row) => row.name),
+  );
+  for (const col of columns) {
+    if (!existing.has(col.name)) {
+      tx.sqlite.exec(`ALTER TABLE "${table}" ADD COLUMN ${col.name} ${col.definition}`);
+    }
+  }
+}
+
+/**
+ * Opt-in migrations extending core's `users` table with OIDC, session-version,
+ * preferences, nullable email, and `(tenant_id, email)` uniqueness.
+ */
+export const usersMigrations: Migration[] = [
+  {
+    id: '0004_users_shared_columns',
+    targetTable: 'users',
+    sqliteForeignKeysOff: true,
+    pg: [
+      `ALTER TABLE users ALTER COLUMN email DROP NOT NULL`,
+      `DROP INDEX IF EXISTS users_email_key`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS issuer text`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS oidc_subject text`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS groups text NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 1`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS preferences text NOT NULL DEFAULT '{}'`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at timestamptz`,
+    ],
+    sqlite: [],
+    run(tx) {
+      if (tx.backend !== 'sqlite') return;
+      const sqlite = tx.sqlite;
+
+      const existingCols = new Set(
+        sqlite
+          .prepare<[], { name: string }>(`PRAGMA table_info("users")`)
+          .all()
+          .map((row) => row.name),
+      );
+
+      // Save custom indexes and triggers before DROP TABLE users destroys them.
+      const customIndexes = sqlite
+        .prepare<[string], { name: string; sql: string }>(
+          `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+        )
+        .all('users')
+        .filter((idx) => idx.name !== 'users_email_key' && idx.name !== 'users_tenant_email_key');
+
+      const customTriggers = sqlite
+        .prepare<[string], { name: string; sql: string }>(
+          `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL`,
+        )
+        .all('users');
+
+      sqlite.exec(`CREATE TABLE users_new (
+        id text PRIMARY KEY,
+        email text,
+        username text,
+        display_name text,
+        password_hash text,
+        issuer text,
+        oidc_subject text,
+        groups text NOT NULL DEFAULT '[]',
+        session_version integer NOT NULL DEFAULT 1,
+        preferences text NOT NULL DEFAULT '{}',
+        last_login_at integer,
+        role text NOT NULL DEFAULT 'user',
+        is_active integer NOT NULL DEFAULT 1,
+        tenant_id text NOT NULL DEFAULT 'default',
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL
+      )`);
+
+      const copyCols = USERS_EXTENDED_COLUMNS.filter((col) => existingCols.has(col)).join(', ');
+      sqlite.exec(`INSERT INTO users_new (${copyCols}) SELECT ${copyCols} FROM users`);
+      sqlite.exec(`DROP TABLE users`);
+      sqlite.exec(`ALTER TABLE users_new RENAME TO users`);
+      sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`);
+
+      for (const idx of customIndexes) {
+        try {
+          sqlite.exec(idx.sql);
+        } catch (err) {
+          throw new Error(
+            `Failed to recreate custom index "${idx.name}" on "users" during 0004_users_shared_columns: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      for (const trg of customTriggers) {
+        try {
+          sqlite.exec(trg.sql);
+        } catch (err) {
+          throw new Error(
+            `Failed to recreate custom trigger "${trg.name}" on "users" during 0004_users_shared_columns: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    },
+  },
+];
+
+/**
+ * Opt-in migrations extending core's `api_keys` table with scopes, expiration,
+ * creator attribution, and hash kind.
+ */
+export const apiKeysMigrations: Migration[] = [
+  {
+    id: '0005_api_keys_shared_columns',
+    targetTable: 'api_keys',
+    pg: [
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scopes text NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS expires_at timestamptz`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS created_by text`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS hash_kind text`,
+    ],
+    sqlite: [],
+    run(tx) {
+      addMissingSqliteColumns(tx, 'api_keys', [
+        { name: 'scopes', definition: `text NOT NULL DEFAULT '[]'` },
+        { name: 'expires_at', definition: 'integer' },
+        { name: 'created_by', definition: 'text' },
+        { name: 'hash_kind', definition: 'text' },
+      ]);
+    },
+  },
+];
+
+/**
+ * Opt-in migrations extending core's `audit_logs` table with client IP,
+ * user-agent, and structured JSON detail.
+ */
+export const auditMigrations: Migration[] = [
+  {
+    id: '0006_audit_logs_shared_columns',
+    targetTable: 'audit_logs',
+    pg: [
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS ip text`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_agent text`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS detail_json text`,
+    ],
+    sqlite: [],
+    run(tx) {
+      addMissingSqliteColumns(tx, 'audit_logs', [
+        { name: 'ip', definition: 'text' },
+        { name: 'user_agent', definition: 'text' },
+        { name: 'detail_json', definition: 'text' },
+      ]);
+    },
+  },
 ];
 
 export interface MigrationResult {
@@ -270,7 +493,9 @@ export async function pendingMigrations(client: DbClient, migrations: Migration[
 async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions): Promise<MigrationResult> {
   const lockKey = options.lockKey ?? 'af_core_migrations';
   const migrations = options.migrations ?? coreMigrations;
-  const connection = await client.pool.connect();
+  const acquired = await connectWithErrorGuard(client.pool);
+  const connection = acquired.client;
+  let releaseError: boolean | Error | undefined;
   try {
     await connection.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
     await connection.query('BEGIN');
@@ -287,10 +512,18 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
 
     const applied: string[] = [];
     const skipped: string[] = [];
+    const checkedTables = new Set<CoreTableName>();
     for (const migration of migrations) {
       if (done.has(migration.id)) {
         skipped.push(migration.id);
         continue;
+      }
+      if (migration.targetTable && !checkedTables.has(migration.targetTable)) {
+        const shape = await checkPgTableShape(connection, migration.targetTable);
+        if (!shape.matches) {
+          throw new TableShapeError(migration.targetTable, shape.differences);
+        }
+        checkedTables.add(migration.targetTable);
       }
       await connection.query('BEGIN');
       try {
@@ -312,11 +545,19 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       }
     }
     return { applied, skipped };
+  } catch (error) {
+    releaseError = error instanceof Error ? error : true;
+    throw error;
   } finally {
     try {
       await connection.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]);
+    } catch (unlockErr) {
+      if (!releaseError) {
+        releaseError = unlockErr instanceof Error ? unlockErr : true;
+        throw unlockErr;
+      }
     } finally {
-      connection.release();
+      acquired.release(releaseError);
     }
   }
 }
@@ -340,6 +581,7 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
           .map((row) => row.id),
       )
     : new Set<string>();
+  const checkedTables = new Set<CoreTableName>();
 
   for (const migration of migrations) {
     if (done.has(migration.id)) {
@@ -361,6 +603,13 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
         // that read `ran_migrations` before committing do not re-apply.
         if (sqlite.prepare('SELECT 1 FROM ran_migrations WHERE id = ?').get(migration.id)) {
           return;
+        }
+        if (migration.targetTable && !checkedTables.has(migration.targetTable)) {
+          const shape = checkSqliteTableShape(sqlite, migration.targetTable);
+          if (!shape.matches) {
+            throw new TableShapeError(migration.targetTable, shape.differences);
+          }
+          checkedTables.add(migration.targetTable);
         }
         for (const statement of migration.sqlite) sqlite.exec(statement);
         const result = migration.run?.(
@@ -404,7 +653,6 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
       }
     }
   }
-
   return { applied, skipped };
 }
 

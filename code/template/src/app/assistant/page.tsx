@@ -9,6 +9,7 @@ import {
   createGenerativeWidgetRegistry,
   parseGenerativeWidgets,
   type GenerativeWidget,
+  type ParsedGenerativeWidget,
 } from '@agent-fabric/core/ui';
 
 /**
@@ -106,7 +107,7 @@ function typeDelta(text: string): AgentEvent {
 }
 
 export default function AssistantPage() {
-  const [widgets, setWidgets] = useState<GenerativeWidget[]>(DEMO_WIDGETS);
+  const [widgets, setWidgets] = useState<ParsedGenerativeWidget[]>(DEMO_WIDGETS);
   const registry = createGenerativeWidgetRegistry();
 
   return (
@@ -134,8 +135,12 @@ export default function AssistantPage() {
             Generated widgets are validated and rendered by a typed registry. No widget can inject raw HTML.
           </p>
           <div className="grid gap-3">
-            {widgets.map((widget) => (
-              <GenerativeWidgetView key={widget.id ?? widget.kind} widget={widget} registry={registry} />
+            {widgets.map((widget, index) => (
+              <GenerativeWidgetView
+                key={widget.id ?? `${widget.kind}-${index}`}
+                widget={widget}
+                registry={registry}
+              />
             ))}
           </div>
         </div>
