@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { EventsError } from '@modelcontextprotocol/server/ext/events';
 import { z } from 'zod';
 import {
   createMcpHandler,
@@ -398,4 +399,90 @@ describe('af-mcp-events CLI', () => {
       keyFile: '/tmp/key.txt',
     });
   });
+
+  it('keeps running when the server answers 404 temporarily and delivers the next event', async () => {
+    const store: Array<{ id: string; channel: string; message: string }> = [];
+    const mcpHandler = makeEventHandler({
+      store,
+      tokens: { 'valid-k': { subject: 'svc-a', scopes: ['events:ops'] } },
+      onCheck: (cursor) => {
+        if (cursor !== null && store.length === 0) {
+          store.push({ id: 'e1', channel: 'prod', message: 'after-404' });
+        }
+      },
+    });
+    let remaining404 = 2;
+    const server = await startHttpServer(async (req) => {
+      if (remaining404 > 0) {
+        remaining404 -= 1;
+        return new Response('Not Found', { status: 404 });
+      }
+      return mcpHandler(req);
+    });
+    cleanups.push(() => server.close());
+
+    const cli = spawnCli(
+      ['--url', server.url, '--event', 'ops.incident', '--args', '{"channel":"prod"}'],
+      { AF_MCP_KEY: 'valid-k' },
+    );
+
+    await waitFor(
+      () => cli.stdoutLines().length >= 1,
+      8_000,
+      () => `remaining404=${remaining404} exit=${cli.child.exitCode} sig=${cli.child.signalCode} stderr=${cli.stderrText()}`,
+    );
+    expect(cli.child.exitCode).toBeNull();
+    cli.child.kill('SIGTERM');
+    const [code, sig] = await cli.closed;
+    expect(sig, cli.stderrText()).toBeNull();
+    expect(code, cli.stderrText()).toBe(0);
+
+    expect(cli.stdoutLines()).toHaveLength(1);
+    const ev = JSON.parse(cli.stdoutLines()[0]!) as { eventId: string; data: { message: string } };
+    expect(ev.eventId).toBe('e1');
+    expect(ev.data).toEqual({ message: 'after-404' });
+  }, 15_000);
+
+  it('keeps running when check() throws EventsError(resourceExhausted) first and delivers a later event', async () => {
+    const store: Array<{ id: string; channel: string; message: string }> = [];
+    let checkCount = 0;
+    const server = await startHttpServer(
+      makeEventHandler({
+        store,
+        tokens: { 'valid-k': { subject: 'svc-a', scopes: ['events:ops'] } },
+        onCheck: (cursor) => {
+          checkCount += 1;
+          if (checkCount === 1) {
+            throw new EventsError('resourceExhausted', 'temporarily busy');
+          }
+          if (cursor !== null && store.length === 0) {
+            store.push({ id: 'e-recover', channel: 'prod', message: 'after-exhausted' });
+          }
+        },
+      }),
+    );
+    cleanups.push(() => server.close());
+
+    const cli = spawnCli(
+      ['--url', server.url, '--event', 'ops.incident', '--args', '{"channel":"prod"}'],
+      { AF_MCP_KEY: 'valid-k' },
+    );
+
+    await waitFor(
+      () => cli.stdoutLines().length >= 1,
+      8_000,
+      () => `checkCount=${checkCount} exit=${cli.child.exitCode} sig=${cli.child.signalCode} stderr=${cli.stderrText()}`,
+    );
+    expect(checkCount).toBeGreaterThanOrEqual(2);
+    expect(cli.child.exitCode).toBeNull();
+    cli.child.kill('SIGTERM');
+    const [code, sig] = await cli.closed;
+    expect(sig, cli.stderrText()).toBeNull();
+    expect(code, cli.stderrText()).toBe(0);
+
+    expect(cli.stdoutLines()).toHaveLength(1);
+    const ev = JSON.parse(cli.stdoutLines()[0]!) as { eventId: string; data: { message: string } };
+    expect(ev.eventId).toBe('e-recover');
+    expect(ev.data).toEqual({ message: 'after-exhausted' });
+  }, 15_000);
 });

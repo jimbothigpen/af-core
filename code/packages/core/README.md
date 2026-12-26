@@ -299,7 +299,8 @@ AF_MCP_KEY=your-key af-mcp-events \
 
 - Prints one JSON line per event on `stdout`; all diagnostics, gaps, and errors go to `stderr`.
 - Supply the Bearer key via `--key-file <path>` or `AF_MCP_KEY` (fallback `AF_MCP_TOKEN`); passing a key as a CLI argument is rejected.
-- Exits `0` on `SIGTERM` (and `SIGINT`) after persisting the latest cursor, and exits non-zero if the subscription is refused.
+- Exits `0` on `SIGTERM` (and `SIGINT`) after persisting the latest cursor.
+- Ends with a non-zero exit code on permanent refusals or bad usage: HTTP `401`, HTTP `403`, unknown event (or other non-internal JSON-RPC protocol errors), and wrong arguments (invalid CLI flags/options exit `2`; rejected subscription arguments exit `1`). Temporary failures such as HTTP `404`, `5xx`, network outages, or `EventsError('resourceExhausted')` are retried without exiting.
 
 ## MCP Handlers and Output Budgets
 
