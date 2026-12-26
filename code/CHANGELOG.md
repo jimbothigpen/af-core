@@ -4,6 +4,10 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `resolveVersion()` and `CORE_VERSION` in `@agent-fabric/core/ops`, extended `createHealthHandler` with `build`, `commit`, and `coreVersion`, and added `critical` (default `true`) and `AbortSignal` support with `200` `status: 'degraded'` for failed optional checks in `createReadyHandler`. (`core-316`)
+- **Non-breaking**: added `ModelRolesPanel` to `@agent-fabric/core/ui` for category-grouped AI model role configuration, target validation, environment provenance display, and per-role testing. (`core-512`)
+- **Non-breaking**: added `createLocalLoginHandler`, `createSessionInfoHandler`, and `createLoginCapabilitiesHandler` to `@agent-fabric/core/auth` for ready-made sign-in, session info, and capability routes. (`core-328`)
+
 - **Non-breaking**: added `createOidcHandlers` (`login`, `callback`, `logout` with PKCE `S256`, `nonce`, browser-bound state cookie, `resolveOidcAccess` enforcement, `onError`, and `303` POST logout redirect), `safeReturnPath` (ASCII-encoded, `<= 1024` chars), `tokenAuthMethod` (`'client_secret_basic' | 'client_secret_post'`), and per-configuration `createOidcClient` caching in `@agent-fabric/core/auth`. (`core-310`)
 - **Behavior change** (`@agent-fabric/core/auth`): `DISCOVERY_CACHE_MS` increased from 5 min to 1 hour (`3_600_000` ms). (`core-310`)
 
