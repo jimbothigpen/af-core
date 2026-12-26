@@ -1,0 +1,367 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  booleanToInt,
+  convertTable,
+  createDbClient,
+  intToBoolean,
+  isoTextToTimestamp,
+  revertTable,
+  toBoolean,
+  toJsonText,
+  uuidToText,
+  withTransaction,
+  type SqliteDbClient,
+} from '../../src/db/index.js';
+
+describe('ready-made converters', () => {
+  it('converts uuids to text and preserves nulls', () => {
+    expect(uuidToText('550e8400-e29b-41d4-a716-446655440000')).toBe('550e8400-e29b-41d4-a716-446655440000');
+    expect(uuidToText(null)).toBeNull();
+    expect(uuidToText(undefined)).toBeNull();
+  });
+
+  it('converts ISO text to timestamp Date and rejects invalid strings', () => {
+    const d = isoTextToTimestamp('2025-06-15T12:30:00.000Z');
+    expect(d).toBeInstanceOf(Date);
+    expect(d?.toISOString()).toBe('2025-06-15T12:30:00.000Z');
+    expect(isoTextToTimestamp(null)).toBeNull();
+    expect(isoTextToTimestamp(undefined)).toBeNull();
+    expect(() => isoTextToTimestamp('not-a-date')).toThrow();
+  });
+
+  it('converts text[] and jsonb values to JSON text', () => {
+    expect(toJsonText(['read', 'write'])).toBe('["read","write"]');
+    expect(toJsonText({ ok: true, count: 2 })).toBe('{"ok":true,"count":2}');
+    expect(toJsonText('{"already":"json"}')).toBe('{"already":"json"}');
+    expect(toJsonText(null)).toBeNull();
+    expect(toJsonText(undefined)).toBeNull();
+  });
+
+  it('converts boolean and 0/1 values both ways', () => {
+    expect(toBoolean(true)).toBe(true);
+    expect(toBoolean(false)).toBe(false);
+    expect(toBoolean(1)).toBe(true);
+    expect(toBoolean(0)).toBe(false);
+    expect(toBoolean(null)).toBeNull();
+
+    expect(booleanToInt(true)).toBe(1);
+    expect(booleanToInt(false)).toBe(0);
+    expect(booleanToInt(1)).toBe(1);
+    expect(booleanToInt(0)).toBe(0);
+    expect(booleanToInt(null)).toBeNull();
+
+    expect(intToBoolean(1)).toBe(true);
+    expect(intToBoolean(0)).toBe(false);
+    expect(intToBoolean(null)).toBeNull();
+  });
+});
+
+describe('convertTable & revertTable (sqlite / af-wiki)', () => {
+  let client: SqliteDbClient;
+
+  beforeEach(async () => {
+    const c = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', assertHa: false });
+    if (c.backend !== 'sqlite') throw new Error('Expected sqlite client');
+    client = c;
+  });
+
+  afterEach(() => {
+    client.close();
+  });
+
+  function createAfWikiSqliteTables() {
+    client.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY NOT NULL,
+        issuer TEXT NOT NULL,
+        oidcSub TEXT NOT NULL,
+        username TEXT,
+        passwordHash TEXT,
+        email TEXT,
+        name TEXT,
+        avatarUrl TEXT,
+        groups TEXT NOT NULL DEFAULT '[]',
+        role TEXT NOT NULL DEFAULT 'user',
+        preferences TEXT NOT NULL DEFAULT '{}',
+        personalization TEXT NOT NULL DEFAULT '{}',
+        tenantId TEXT NOT NULL DEFAULT 'default',
+        createdAt TEXT NOT NULL,
+        lastLoginAt TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS users_email_key ON users (email);
+      CREATE INDEX IF NOT EXISTS users_oidc_idx ON users (issuer, oidcSub);
+
+      CREATE TABLE IF NOT EXISTS api_keys (
+        id TEXT PRIMARY KEY NOT NULL,
+        userId TEXT,
+        name TEXT NOT NULL,
+        keyPrefix TEXT NOT NULL,
+        keyHash TEXT NOT NULL,
+        scopes TEXT NOT NULL DEFAULT '[]',
+        rateLimitRpm INTEGER NOT NULL DEFAULT 300,
+        expiresAt TEXT,
+        lastUsedAt TEXT,
+        revokedAt TEXT,
+        tenantId TEXT NOT NULL DEFAULT 'default',
+        createdAt TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY NOT NULL,
+        actor TEXT,
+        authMethod TEXT,
+        resourceType TEXT,
+        resourceId TEXT,
+        action TEXT NOT NULL,
+        summary TEXT,
+        detail TEXT,
+        tenantId TEXT NOT NULL DEFAULT 'default',
+        createdAt TEXT NOT NULL
+      );
+    `);
+  }
+
+  it('converts af-wiki users, api_keys, and audit_logs (3 rows each incl. nulls) and preserves all values', async () => {
+    createAfWikiSqliteTables();
+
+    const insertUser = client.sqlite.prepare(
+      `INSERT INTO users (id, issuer, oidcSub, username, passwordHash, email, name, avatarUrl, groups, role, preferences, personalization, tenantId, createdAt, lastLoginAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertUser.run('u1', 'https://idp.example', 'sub-1', 'alice', 'hash-1', 'alice@example.com', 'Alice', null, '["admin"]', 'admin', '{}', '{}', 'tenant-a', '2025-01-01T00:00:00.000Z', '2025-01-02T00:00:00.000Z');
+    insertUser.run('u2', 'https://idp.example', 'sub-2', null, null, 'bob@example.com', null, null, '[]', 'user', '{}', '{}', 'default', '2025-01-03T00:00:00.000Z', '2025-01-04T00:00:00.000Z');
+    insertUser.run('u3', 'https://idp.example', 'sub-3', 'carol', 'hash-3', null, 'Carol', null, '["editors"]', 'editor', '{}', '{}', 'tenant-b', '2025-01-05T00:00:00.000Z', '2025-01-06T00:00:00.000Z');
+
+    const insertKey = client.sqlite.prepare(
+      `INSERT INTO api_keys (id, userId, name, keyPrefix, keyHash, scopes, rateLimitRpm, expiresAt, lastUsedAt, revokedAt, tenantId, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertKey.run('k1', 'u1', 'CI Key', 'af_1', 'hash_k1', '["read"]', 120, '2026-01-01T00:00:00.000Z', '2025-02-01T00:00:00.000Z', null, 'tenant-a', '2025-01-01T00:00:00.000Z');
+    insertKey.run('k2', null, 'Service Key', 'af_2', 'hash_k2', '[]', 300, null, null, '2025-03-01T00:00:00.000Z', 'default', '2025-01-02T00:00:00.000Z');
+    insertKey.run('k3', 'u3', 'Bot Key', 'af_3', 'hash_k3', '["write"]', 60, null, null, null, 'tenant-b', '2025-01-03T00:00:00.000Z');
+
+    const insertAudit = client.sqlite.prepare(
+      `INSERT INTO audit_logs (id, actor, authMethod, resourceType, resourceId, action, summary, detail, tenantId, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertAudit.run('a1', 'alice', 'oidc', 'page', 'p1', 'page.update', 'Updated page', '{"diff":1}', 'tenant-a', '2025-01-01T10:00:00.000Z');
+    insertAudit.run('a2', null, null, null, null, 'system.boot', null, null, 'default', '2025-01-02T10:00:00.000Z');
+    insertAudit.run('a3', 'carol', 'api_key', 'space', 's1', 'space.create', 'Created space', '{"name":"docs"}', 'tenant-b', '2025-01-03T10:00:00.000Z');
+
+    await withTransaction(client, async (tx) => {
+      await convertTable(tx, {
+        table: 'users',
+        batchSize: 2,
+        columns: {
+          id: 'id',
+          email: (row) => (row.email as string | null) ?? `${String(row.username)}@local.invalid`,
+          username: 'username',
+          display_name: 'name',
+          password_hash: 'passwordHash',
+          role: 'role',
+          tenant_id: 'tenantId',
+          created_at: (row) => isoTextToTimestamp(row.createdAt),
+          updated_at: (row) => isoTextToTimestamp(row.lastLoginAt),
+        },
+      });
+
+      await convertTable(tx, {
+        table: 'api_keys',
+        batchSize: 2,
+        columns: {
+          id: 'id',
+          user_id: 'userId',
+          name: 'name',
+          key_hash: 'keyHash',
+          key_prefix: 'keyPrefix',
+          rate_limit_rpm: 'rateLimitRpm',
+          last_used_at: (row) => isoTextToTimestamp(row.lastUsedAt),
+          revoked_at: (row) => isoTextToTimestamp(row.revokedAt),
+          tenant_id: 'tenantId',
+          created_at: (row) => isoTextToTimestamp(row.createdAt),
+        },
+      });
+
+      await convertTable(tx, {
+        table: 'audit_logs',
+        batchSize: 2,
+        columns: {
+          id: 'id',
+          actor: 'actor',
+          auth_method: 'authMethod',
+          resource_type: 'resourceType',
+          resource_id: 'resourceId',
+          action: 'action',
+          summary: 'summary',
+          detail: 'detail',
+          tenant_id: 'tenantId',
+          created_at: (row) => isoTextToTimestamp(row.createdAt),
+        },
+      });
+    });
+
+    const users = client.sqlite.prepare('SELECT * FROM users ORDER BY id').all() as Array<Record<string, unknown>>;
+    expect(users).toHaveLength(3);
+    expect(users[0]).toMatchObject({
+      id: 'u1',
+      email: 'alice@example.com',
+      username: 'alice',
+      display_name: 'Alice',
+      password_hash: 'hash-1',
+      role: 'admin',
+      is_active: 1,
+      tenant_id: 'tenant-a',
+      created_at: Date.parse('2025-01-01T00:00:00.000Z'),
+      updated_at: Date.parse('2025-01-02T00:00:00.000Z'),
+    });
+    expect(users[1]).toMatchObject({
+      id: 'u2',
+      email: 'bob@example.com',
+      username: null,
+      display_name: null,
+      password_hash: null,
+    });
+    expect(users[2]).toMatchObject({
+      id: 'u3',
+      email: 'carol@local.invalid',
+      username: 'carol',
+    });
+
+    // Non-clashing old index kept on backup table; clashing users_email_key recreated on new users table
+    const backupUsers = client.sqlite.prepare('SELECT COUNT(*) AS n FROM users_before_core').get() as { n: number };
+    expect(backupUsers.n).toBe(3);
+    const idxRows = client.sqlite
+      .prepare(`SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND name IN ('users_email_key', 'users_oidc_idx')`)
+      .all() as Array<{ name: string; tbl_name: string }>;
+    expect(idxRows).toEqual(
+      expect.arrayContaining([
+        { name: 'users_email_key', tbl_name: 'users' },
+        { name: 'users_oidc_idx', tbl_name: 'users_before_core' },
+      ]),
+    );
+
+    const keys = client.sqlite.prepare('SELECT * FROM api_keys ORDER BY id').all() as Array<Record<string, unknown>>;
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatchObject({
+      id: 'k1',
+      user_id: 'u1',
+      key_prefix: 'af_1',
+      key_hash: 'hash_k1',
+      rate_limit_rpm: 120,
+      last_used_at: Date.parse('2025-02-01T00:00:00.000Z'),
+      revoked_at: null,
+    });
+    expect(keys[1]).toMatchObject({
+      id: 'k2',
+      user_id: null,
+      last_used_at: null,
+      revoked_at: Date.parse('2025-03-01T00:00:00.000Z'),
+    });
+
+    const audits = client.sqlite.prepare('SELECT * FROM audit_logs ORDER BY id').all() as Array<Record<string, unknown>>;
+    expect(audits).toHaveLength(3);
+    expect(audits[1]).toMatchObject({
+      id: 'a2',
+      actor: null,
+      auth_method: null,
+      resource_type: null,
+      resource_id: null,
+      action: 'system.boot',
+      summary: null,
+      detail: null,
+      created_at: Date.parse('2025-01-02T10:00:00.000Z'),
+    });
+  });
+
+  it('revertTable restores the original table and keeps the converted one as <table>_core', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@b.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+
+    const beforeCols = client.sqlite.prepare('PRAGMA table_info(users)').all();
+    const beforeRows = client.sqlite.prepare('SELECT * FROM users').all();
+
+    await withTransaction(client, async (tx) => {
+      await convertTable(tx, {
+        table: 'users',
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.createdAt),
+          updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+        },
+      });
+    });
+
+    await withTransaction(client, async (tx) => {
+      await revertTable(tx, 'users');
+    });
+
+    const afterCols = client.sqlite.prepare('PRAGMA table_info(users)').all();
+    const afterRows = client.sqlite.prepare('SELECT * FROM users').all();
+    expect(afterCols).toEqual(beforeCols);
+    expect(afterRows).toEqual(beforeRows);
+
+    const coreRows = client.sqlite.prepare('SELECT id, email FROM users_core').all();
+    expect(coreRows).toEqual([{ id: 'u1', email: 'a@b.com' }]);
+  });
+
+  it('changes nothing when a converter throws', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@b.com', 'bad-date', '2025-01-01T00:00:00.000Z');
+
+    await expect(
+      withTransaction(client, async (tx) => {
+        await convertTable(tx, {
+          table: 'users',
+          columns: {
+            id: 'id',
+            email: 'email',
+            created_at: (r) => isoTextToTimestamp(r.createdAt),
+            updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+          },
+        });
+      }),
+    ).rejects.toThrow();
+
+    const tables = (
+      client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    expect(tables).not.toContain('users_before_core');
+    const rows = client.sqlite.prepare('SELECT id, oidcSub FROM users').all();
+    expect(rows).toEqual([{ id: 'u1', oidcSub: 'sub1' }]);
+  });
+
+  it('stops and names the referencing table when a foreign key points to the old table', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite.exec(`
+      CREATE TABLE user_notes (
+        id TEXT PRIMARY KEY,
+        author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+
+    await expect(
+      withTransaction(client, async (tx) => {
+        await convertTable(tx, {
+          table: 'users',
+          columns: {
+            id: 'id',
+            email: 'email',
+            created_at: (r) => isoTextToTimestamp(r.createdAt),
+            updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+          },
+        });
+      }),
+    ).rejects.toThrow(/user_notes/);
+  });
+});

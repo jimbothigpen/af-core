@@ -80,3 +80,20 @@ export {
   type CursorInput,
   type PageCursor,
 } from './cursor.js';
+
+export {
+  booleanToInt,
+  convertTable,
+  intToBoolean,
+  isoTextToTimestamp,
+  revertTable,
+  toBoolean,
+  toJsonText,
+  uuidToText,
+  type ColumnMapper,
+  type ConvertTableOptions,
+  type ConvertTableResult,
+  type CoreTableName,
+  type RevertTableOptions,
+  type RevertTableResult,
+} from './convertTable.js';
