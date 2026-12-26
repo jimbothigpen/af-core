@@ -29,11 +29,43 @@ async function fetchJson(
   const text = await response.text();
   let body: unknown = text;
   try {
-    body = text ? JSON.parse(text) : undefined;
+    if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+      // Streamable HTTP may answer as an event stream; the answer is the message without a method.
+      body = text.split(/\r?\n\r?\n/)
+        .map((block) => block.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n'))
+        .filter((data) => data !== '')
+        .map((data) => JSON.parse(data) as unknown)
+        .find((message) => isRecord(message) && message.method === undefined);
+    } else {
+      body = text ? JSON.parse(text) : undefined;
+    }
   } catch {
     /* keep raw text */
   }
   return { status: response.status, body };
+}
+
+const MODERN_PROTOCOL_VERSION = '2026-07-28';
+
+/** Headers and body of a request in protocol 2026-07-28, which names version and client in every request. */
+function modernRequest(id: number, method: string, headers: Record<string, string>, params: Record<string, unknown> = {}): RequestInit {
+  return {
+    method: 'POST',
+    headers: { ...headers, 'mcp-protocol-version': MODERN_PROTOCOL_VERSION, 'mcp-method': method },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL_VERSION,
+          'io.modelcontextprotocol/clientInfo': { name: 'af-verify', version: '1.0.0' },
+          'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/events': {} } },
+        },
+      },
+    }),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -122,11 +154,7 @@ export function mcpEventsCheck(options: McpEventsCheckOptions): CheckFn {
 
         const discoverResponse = await fetchJson(
           `${base}/api/mcp`,
-          {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }),
-          },
+          modernRequest(1, 'server/discover', authHeaders),
           timeoutMs,
         );
         const discoverResult = discoverResponse.status === 200 ? rpcResult(discoverResponse.body) : undefined;
@@ -184,16 +212,7 @@ export function mcpEventsCheck(options: McpEventsCheckOptions): CheckFn {
           while (true) {
             const listResponse = await fetchJson(
               `${base}/api/mcp`,
-              {
-                method: 'POST',
-                headers: authHeaders,
-                body: JSON.stringify({
-                  jsonrpc: '2.0',
-                  id: requestId,
-                  method: 'events/list',
-                  params: cursor !== undefined ? { cursor } : {},
-                }),
-              },
+              modernRequest(requestId, 'events/list', authHeaders, cursor !== undefined ? { cursor } : {}),
               timeoutMs,
             );
             requestId += 1;
@@ -239,7 +258,7 @@ export function mcpEventsCheck(options: McpEventsCheckOptions): CheckFn {
           for (const [name, capEvent] of capMap) {
             const mcpEvent = mcpMap.get(name);
             if (!mcpEvent) {
-              failures.push({ check: 'mcp.events.sync', message: `event ${name} is in capabilities but missing from events/list` });
+              failures.push({ check: 'mcp.events.sync', message: `event ${name} is in capabilities but missing from events/list (or the key lacks its scopes)` });
               continue;
             }
             if (capEvent.description && mcpEvent.description && capEvent.description !== mcpEvent.description) {
