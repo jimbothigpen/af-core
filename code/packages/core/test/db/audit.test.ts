@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
+import { encodeCursor, InvalidCursorError } from '../../src/db/cursor.js';
+import { paginate } from '../../src/mcp/paginate.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as auth from '../../src/auth/index.js';
 import {
@@ -218,6 +220,17 @@ describe('createDbAuditStore & writeMutationAudit', () => {
 });
 
 describe('writeAudit & onAuditError', () => {
+it('awaits and contains asynchronous reporter failures', async () => {
+let reported = false;
+const onAuditError = vi.fn(async () => {
+await new Promise((resolve) => setTimeout(resolve, 10));
+reported = true;
+throw new Error('async reporter failed');
+});
+await expect(writeAudit(createInMemoryAuditStore(), { action: '' }, { onAuditError })).resolves.toBeNull();
+expect(reported).toBe(true);
+expect(onAuditError).toHaveBeenCalledOnce();
+});
   it('writes ip, userAgent, and detail cleaned with redactText', async () => {
     const c = await setupSqlite();
     const row = await writeAudit(
@@ -280,6 +293,34 @@ describe('writeAudit & onAuditError', () => {
 });
 
 describe('listAudit', () => {
+it('returns all SQLite timestamp ties exactly once', async () => {
+const c = await setupSqlite();
+for (let i = 0; i < 9; i += 1) {
+await writeMutationAudit(c, { action: 'tie' }, { idFactory: () => `tie-${i}`, now: () => new Date('2026-01-01T00:00:00.000Z') });
+}
+const ids: string[] = [];
+let cursor: string | null = null;
+do {
+const page = await listAudit(c, { cursor, limit: 2 });
+ids.push(...page.items.map((item) => item.id));
+cursor = page.nextCursor;
+expect(ids.length).toBeLessThanOrEqual(9);
+} while (cursor);
+expect(ids).toEqual(Array.from({ length: 9 }, (_, i) => `tie-${8 - i}`));
+});
+
+it('paginate preserves every item across budget-limited pages', () => {
+const items = Array.from({ length: 9 }, (_, id) => ({ id, text: 'x'.repeat(60) }));
+const seen: typeof items = [];
+let cursor: string | undefined;
+do {
+const page = paginate(items, { cursor, maxChars: 200 });
+seen.push(...page.items);
+cursor = page.nextCursor;
+expect(seen.length).toBeLessThanOrEqual(items.length);
+} while (cursor);
+expect(seen).toEqual(items);
+});
   it('filters by tenantId and filter fields and paginates with cursor and limit', async () => {
     const c = await setupSqlite();
     const times = [
@@ -365,7 +406,33 @@ describe.skipIf(!testDbUrl)('auditAppendOnly migration (PostgreSQL)', () => {
     await schema?.drop();
   });
 
-  it('refuses update and delete on PostgreSQL while allowing inserts', async () => {
+  it('returns every microsecond PostgreSQL row exactly once', async () => {
+const pgClient = await schema.createClient();
+await runAdvisoryMigrations(pgClient);
+await pgClient.pool.query(`INSERT INTO audit_logs (id, action, tenant_id, created_at)
+SELECT ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+'microsecond', 'default', '2026-01-01T00:00:00.123000Z'::timestamptz + ((i / 3) * interval '1 microsecond')
+FROM generate_series(1, 9) i`);
+const expected = await pgClient.pool.query('SELECT id FROM audit_logs ORDER BY created_at DESC, id DESC');
+const ids: string[] = [];
+let cursor: string | null = null;
+do {
+const page = await listAudit(pgClient, { cursor, limit: 2 });
+ids.push(...page.items.map((item) => item.id));
+cursor = page.nextCursor;
+expect(ids.length).toBeLessThanOrEqual(9);
+} while (cursor);
+expect(ids).toEqual(expected.rows.map((row: { id: string }) => row.id));
+});
+
+it('rejects a non-UUID PostgreSQL cursor with InvalidCursorError', async () => {
+const pgClient = await schema.createClient();
+await runAdvisoryMigrations(pgClient);
+const cursor = encodeCursor({ createdAt: new Date(), id: 'not-a-uuid' });
+await expect(listAudit(pgClient, { cursor })).rejects.toBeInstanceOf(InvalidCursorError);
+});
+
+it('refuses update and delete on PostgreSQL while allowing inserts', async () => {
     const pgClient = await schema.createClient();
     await runAdvisoryMigrations(pgClient, { migrations: [...coreMigrations, auditAppendOnly] });
 
