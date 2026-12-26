@@ -459,8 +459,20 @@ export function SuiteShell({
     'hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200',
     isCollapsed ? 'justify-center' : '',
   );
+  const settingsActiveClass = 'bg-af-accent-500/15 text-af-accent-600 dark:text-af-accent-500';
+  const settingsInactiveClass =
+    'text-af-dark-300 hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200';
+  const settingsControlClass = cx(
+    'flex w-full items-center gap-2.5 rounded-af px-2.5 py-2 text-sm transition-colors',
+    isSettingsActive ? settingsActiveClass : settingsInactiveClass,
+    isCollapsed ? 'justify-center' : '',
+  );
   const mobileControlClass =
     'flex w-full items-center gap-2.5 rounded-af px-2.5 py-2 text-sm text-af-dark-300 transition-colors hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200';
+  const mobileSettingsControlClass = cx(
+    'flex w-full items-center gap-2.5 rounded-af px-2.5 py-2 text-sm transition-colors',
+    isSettingsActive ? settingsActiveClass : settingsInactiveClass,
+  );
 
   return (
     <div
@@ -551,7 +563,7 @@ export function SuiteShell({
             settingsHref={resolvedSettingsHref}
             collapsed={isCollapsed}
             active={isSettingsActive}
-            className={footerControlClass}
+            className={settingsControlClass}
           />
 
           <div className={cx('flex items-center px-1', isCollapsed ? 'justify-center' : 'justify-between')}>
@@ -605,7 +617,7 @@ export function SuiteShell({
               settingsHref={resolvedSettingsHref}
               collapsed={false}
               active={isSettingsActive}
-              className={mobileControlClass}
+              className={mobileSettingsControlClass}
               onNavigate={() => setMobileMenuOpen(false)}
             />
             <div className="flex items-center justify-between px-2.5 py-1">

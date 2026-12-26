@@ -471,4 +471,38 @@ describe('Suite Chrome gallery', () => {
     expect(colorFindings.some((f) => f.message.includes('#fff'))).toBe(true);
     expect(colorFindings.some((f) => f.message.includes('red'))).toBe(true);
   });
+
+  it('scans CSS declarations inside nested @media, @layer, and multi-level blocks', () => {
+    const dir = scratch();
+    mkdirSync(join(dir, 'src/app'), { recursive: true });
+    writeFileSync(
+      join(dir, 'src/app/layout.tsx'),
+      `import { SuiteShell } from '@agent-fabric/core/ui';
+       export default function Layout({ children }: { children: React.ReactNode }) {
+         return <SuiteShell service={{ slug: 'x', name: 'x' }} nav={[]} user={null}>{children}</SuiteShell>;
+       }`,
+    );
+    writeFileSync(
+      join(dir, 'src/app/globals.css'),
+      `@media (min-width: 1px) {
+         .a { color: red; }
+       }
+       @layer components {
+         .b { --af-x: 1px; }
+       }
+       @layer utilities {
+         @media (min-width: 2px) {
+           .c { --af-y: 2px; color: blue; }
+         }
+       }`,
+    );
+
+    const findings = findUiViolations(dir);
+    const colorFindings = findings.filter((f) => f.kind === 'css-own-color');
+    const tokenFindings = findings.filter((f) => f.kind === 'css-af-token-override');
+    expect(colorFindings.some((f) => f.message.includes('red'))).toBe(true);
+    expect(colorFindings.some((f) => f.message.includes('blue'))).toBe(true);
+    expect(tokenFindings.some((f) => f.message.includes('--af-x'))).toBe(true);
+    expect(tokenFindings.some((f) => f.message.includes('--af-y'))).toBe(true);
+  });
 });

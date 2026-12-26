@@ -374,4 +374,79 @@ describe('FieldRenderer', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(secretInput.value).toBe('');
   });
+
+  it('does not reset typed draft when inline object values prop has identical deep content', async () => {
+    const s = defineSettings({
+      name: { type: 'string', label: 'Name' },
+      d: { type: 'json', label: 'Data' },
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<FieldRenderer schema={s} values={{ name: 'x', d: { a: 1 } }} />);
+    });
+    const nameInput = host.querySelector('input[name="name"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(nameInput, 'typed-value');
+    });
+    await act(async () => {
+      root.render(<FieldRenderer schema={s} values={{ name: 'x', d: { a: 1 } }} />);
+    });
+    expect((host.querySelector('input[name="name"]') as HTMLInputElement).value).toBe('typed-value');
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it('preserves typed secrets and unformatted JSON when parent echoes onChange payload back into values', async () => {
+    const s = defineSettings({
+      name: { type: 'string', label: 'Name' },
+      token: { type: 'secret', label: 'Token' },
+      meta: { type: 'json', label: 'Meta' },
+    });
+    const latestValues: Array<Record<string, unknown>> = [];
+
+    function ControlledWrapper() {
+      const [val, setVal] = React.useState<Record<string, unknown>>({
+        name: 'init',
+        meta: { a: 1 },
+      });
+      return (
+        <FieldRenderer
+          schema={s}
+          values={val}
+          onChange={(next) => {
+            latestValues.push(next);
+            setVal(next);
+          }}
+        />
+      );
+    }
+
+    const container = mount(<ControlledWrapper />);
+    const tokenInput = container.querySelector('input[name="token"]') as HTMLInputElement;
+    const nameInput = container.querySelector('input[name="name"]') as HTMLInputElement;
+    const metaArea = container.querySelector('textarea[name="meta"]') as HTMLTextAreaElement;
+
+    await act(async () => {
+      setInputValue(tokenInput, 'my-secret');
+    });
+    expect((container.querySelector('input[name="token"]') as HTMLInputElement).value).toBe('my-secret');
+
+    await act(async () => {
+      setInputValue(nameInput, 'updated');
+    });
+    expect((container.querySelector('input[name="token"]') as HTMLInputElement).value).toBe('my-secret');
+    expect(latestValues[latestValues.length - 1]).toEqual(
+      expect.objectContaining({ name: 'updated', token: 'my-secret' }),
+    );
+
+    await act(async () => {
+      setInputValue(metaArea, '{"a":1} ');
+    });
+    expect((container.querySelector('textarea[name="meta"]') as HTMLTextAreaElement).value).toBe('{"a":1} ');
+  });
 });

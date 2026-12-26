@@ -82,10 +82,11 @@ function extractCssDeclarations(cleaned: string): Array<{ prop: string; value: s
       continue;
     }
     i += 1;
+    let blockDepth = 1;
     let declStart = i;
     let parenDepth = 0;
     let quote: string | null = null;
-    while (i < n) {
+    while (i < n && blockDepth > 0) {
       const ch = cleaned[i]!;
       if (quote) {
         if (ch === '\\') {
@@ -111,6 +112,12 @@ function extractCssDeclarations(cleaned: string): Array<{ prop: string; value: s
         i += 1;
         continue;
       }
+      if (ch === '{' && parenDepth === 0) {
+        blockDepth += 1;
+        declStart = i + 1;
+        i += 1;
+        continue;
+      }
       if ((ch === ';' || ch === '}') && parenDepth === 0) {
         const segment = cleaned.slice(declStart, i);
         const colonIdx = segment.indexOf(':');
@@ -125,8 +132,7 @@ function extractCssDeclarations(cleaned: string): Array<{ prop: string; value: s
         }
         declStart = i + 1;
         if (ch === '}') {
-          i += 1;
-          break;
+          blockDepth -= 1;
         }
       }
       i += 1;

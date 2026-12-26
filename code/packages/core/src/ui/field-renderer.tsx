@@ -77,21 +77,41 @@ function parseConfigBool(value: unknown): boolean {
   return Boolean(value);
 }
 
-function areValuesEqual(
-  a: Record<string, unknown> | undefined,
-  b: Record<string, unknown> | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
+    return false;
+  }
+  if (a instanceof Date && b instanceof Date) {
+    return Object.is(a.getTime(), b.getTime());
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
   if (keysA.length !== keysB.length) return false;
   for (const key of keysA) {
-    if (!Object.hasOwn(b, key) || !Object.is(a[key], b[key])) {
+    if (!Object.hasOwn(objB, key) || !deepEqual(objA[key], objB[key])) {
       return false;
     }
   }
   return true;
+}
+
+function areValuesEqual(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean {
+  return deepEqual(a, b);
 }
 
 function normalizeOptions(options?: readonly (SelectOption | string)[]): SelectOption[] {
@@ -198,6 +218,7 @@ export function FieldRenderer({
   const [saveError, setSaveError] = useState<string | null>(null);
   const lastSchemaRef = useRef(schema);
   const lastValuesRef = useRef(values);
+  const lastEmittedRef = useRef<Record<string, unknown> | null>(null);
   const draftRef = useRef(draft);
   const secretInputsRef = useRef(secretInputs);
   const clearedSecretsRef = useRef(clearedSecrets);
@@ -206,9 +227,16 @@ export function FieldRenderer({
   clearedSecretsRef.current = clearedSecrets;
 
   useEffect(() => {
-    if (lastSchemaRef.current === schema && areValuesEqual(lastValuesRef.current, values)) {
-      return;
+    if (lastSchemaRef.current === schema) {
+      if (areValuesEqual(lastValuesRef.current, values)) {
+        return;
+      }
+      if (lastEmittedRef.current !== null && areValuesEqual(lastEmittedRef.current, values)) {
+        lastValuesRef.current = values;
+        return;
+      }
     }
+    lastEmittedRef.current = null;
     lastSchemaRef.current = schema;
     lastValuesRef.current = values;
     const nextDraft = buildInitialDraft(schema, values, fieldOptions);
@@ -225,8 +253,10 @@ export function FieldRenderer({
     nextSecretInputs: Record<string, string>,
     nextCleared: Record<string, boolean>,
   ): void => {
+    const payload = buildPayload(schema, nextDraft, nextSecretInputs, nextCleared, fieldOptions);
+    lastEmittedRef.current = payload;
     if (!onChange) return;
-    onChange(buildPayload(schema, nextDraft, nextSecretInputs, nextCleared, fieldOptions));
+    onChange(payload);
   };
 
   const updateField = (key: string, nextValue: unknown): void => {

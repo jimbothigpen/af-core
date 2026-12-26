@@ -641,7 +641,10 @@ describe('Content-area primitives', () => {
       </ThemeProvider>,
     );
     expect(onSettings.querySelector('a[href="/"]')?.getAttribute('aria-current')).toBeNull();
-    expect(onSettings.querySelector('a[aria-label="Settings"]')?.getAttribute('aria-current')).toBe('page');
+    const settingsLink = onSettings.querySelector('a[aria-label="Settings"]');
+    expect(settingsLink?.getAttribute('aria-current')).toBe('page');
+    expect(settingsLink?.className).toContain('bg-af-accent-500/15');
+    expect(settingsLink?.className).toContain('text-af-accent-600');
   });
 
   it('does not read window.location during render when currentPath is omitted', async () => {
