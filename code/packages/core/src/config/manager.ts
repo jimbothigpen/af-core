@@ -38,7 +38,7 @@ export interface ConfigStore {
   remove(key: string): Promise<void>;
 }
 
-/** Structural subset of an ioredis/node-redis client. */
+/** Pub/sub invalidation hook (e.g. from `createConfigInvalidation(redis, subscriber)`). */
 export interface RedisInvalidationHook {
   publish(channel: string, message: string): Promise<unknown> | unknown;
   subscribe(channel: string, handler: (message: string) => void): Promise<unknown> | unknown;
@@ -164,6 +164,7 @@ export class ConfigManager {
   private loaded = false;
   private reloadPromise: Promise<void> | null = null;
   private reloadPending = false;
+  private unsubscribeRedis: (() => void) | undefined;
 
   constructor(options: ConfigManagerOptions = {}) {
     this.store = options.store;
@@ -421,12 +422,21 @@ export class ConfigManager {
 
   /** Subscribes to Redis invalidation so replica caches stay coherent. */
   async subscribe(): Promise<void> {
-    if (!this.redis) return;
-    await this.redis.subscribe(this.invalidationChannel, () => {
+    if (!this.redis || this.unsubscribeRedis) return;
+    const unsub = await this.redis.subscribe(this.invalidationChannel, () => {
       void this.invalidate().catch(() => {
         // Keep existing cached values if a background reload fails transiently.
       });
     });
+    if (typeof unsub === 'function') {
+      this.unsubscribeRedis = unsub as () => void;
+    }
+  }
+
+  /** Unsubscribes from Redis invalidation if currently subscribed. */
+  unsubscribe(): void {
+    this.unsubscribeRedis?.();
+    this.unsubscribeRedis = undefined;
   }
 
   private performLoad(): Promise<void> {
