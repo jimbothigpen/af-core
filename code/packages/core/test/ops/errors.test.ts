@@ -58,7 +58,7 @@ describe('ops/errors apiError() & publicError()', () => {
     });
 
     const dbErr = new Error(
-      'connection failed to postgres://appuser:supersecret@db.internal:5432/prod',
+      'connection failed to postgres://appuser:supersecret@db.example.test:5432/prod',
     );
     const res = publicError(dbErr, { logger });
 
@@ -74,7 +74,7 @@ describe('ops/errors apiError() & publicError()', () => {
     const serializedBody = JSON.stringify(body);
     expect(serializedBody).not.toContain('postgres://');
     expect(serializedBody).not.toContain('supersecret');
-    expect(serializedBody).not.toContain('db.internal');
+    expect(serializedBody).not.toContain('db.example.test');
 
     expect(lines).toHaveLength(1);
     const logRecord = JSON.parse(lines[0]!) as Record<string, unknown>;
@@ -82,7 +82,7 @@ describe('ops/errors apiError() & publicError()', () => {
     expect(logRecord.requestId).toBe(body.requestId);
     expect(lines[0]).not.toContain('supersecret');
     expect(lines[0]).toContain('[REDACTED]');
-    expect(lines[0]).toContain('db.internal');
+    expect(lines[0]).toContain('db.example.test');
   });
 
   it('uses caller-supplied requestId in both log and reply', async () => {
