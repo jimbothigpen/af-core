@@ -336,4 +336,34 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
       client.pool.query(`INSERT INTO wiki_notes (id, author_id) VALUES ('n2', '00000000-0000-0000-0000-000000000000')`),
     ).rejects.toMatchObject({ code: '23503' });
   });
+
+  it('changes nothing on PostgreSQL when a converter throws', async () => {
+    const client = await schema.createClient();
+    await createAfWikiPgTables(client);
+    await client.pool.query(
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ('u1', 'idp', 's1', 'a@b.com', 'not-iso', '2025-01-01T00:00:00.000Z')`,
+    );
+
+    await expect(
+      withTransaction(client, async (tx) => {
+        await convertTable(tx, {
+          table: 'users',
+          columns: {
+            id: 'id',
+            email: 'email',
+            created_at: (r) => isoTextToTimestamp(r.created_at),
+            updated_at: (r) => isoTextToTimestamp(r.last_login_at),
+          },
+        });
+      }),
+    ).rejects.toThrow();
+
+    const { rows: tables } = await client.pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = $1`,
+      [schema.schemaName],
+    );
+    expect(tables.map((r) => r.table_name)).not.toContain('users_before_core');
+    const { rows } = await client.pool.query('SELECT id, oidc_sub FROM users');
+    expect(rows).toEqual([{ id: 'u1', oidc_sub: 's1' }]);
+  });
 });
