@@ -160,6 +160,7 @@
 
 ### `af-template`
 
+- **Non-breaking**: advertise `example.created` in `/api/capabilities` and document real MCP event subscribers (`af-mcp-events`, `opencode`, Claude Code / `agy`) in `code/template/README.md` (`core-613`).
 - **Non-breaking**: added a copyable `template_example_create` MCP tool and tenant-scoped `example.created` event, committed atomically with the example row, with payload, isolation, and rollback tests (`core-612`).
 - **Non-breaking**: make copied template tests self-contained (removing repo-source Vitest aliases, adding `jsdom` devDependency, enforcing local relative-import boundaries, and relocating real-handler MCP verification cases to `@agent-fabric/verify`) (`core-625`).
 - **Non-breaking**: aligned the `@agent-fabric/verify` devDependency with workspace version `0.3.3`. (`core-606`)
