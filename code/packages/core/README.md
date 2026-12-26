@@ -296,7 +296,7 @@ support:
 - `listTtlMs` (non-negative integer `tools/list` private cache hint TTL in ms, defaulting to `60000`)
 - `maxSubscriptions` (non-negative integer maximum number of open subscriptions/listen streams of one handler in one process, counted over all callers — not per session; defaults to `@modelcontextprotocol/server`'s default)
 - `events` (optional array of `defineMcpEvent({ name, description, inputSchema, payloadSchema, scopes, check })` definitions for SEP-3415 events on protocol `2026-07-28`, with `[tenantId, subject]` principal binding, scope-filtered `events/list`, and audited `forbidden` refusals)
-- `eventOptions` (`McpEventOptions`: `{ checkIntervalMs? (default 2000), heartbeatMs? (default 30000), pollSubscriptionTtlMs?, maxSubscriptions?, recheckAuthMs? (default 60000) }`, forwarded to `EventsExtension`; unexpected `check()` errors are logged via `logger` and retried at the next interval — clients get a neutral error)
+- `eventOptions` (`McpEventOptions`: `{ checkIntervalMs? (default 2000), heartbeatMs? (default 30000), pollSubscriptionTtlMs?, maxSubscriptions?, recheckAuthMs? (default 60000), webhooks?: { store, ttlMs? (default 3600000), trustedOrigins? } }`, forwarded to `EventsExtension`; unexpected `check()` errors are logged via `logger` and retried at the next interval — clients get a neutral error)
 - `errorMapper` (defaults to `publicError` instead of leaking internal error details)
 - resilient `onAudit` (audit hook failures are logged without failing the tool response)
 - `maxOutputChars` (default `24_000`, minimum `MIN_OUTPUT_BUDGET_CHARS = 200`) applied to tool results, error messages, and descriptions
