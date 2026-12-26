@@ -37,6 +37,46 @@ describe('buildSecurityHeaders', () => {
     );
   });
 
+  it('enables default HSTS for an HTTPS public URL', () => {
+    expect(buildSecurityHeaders({ publicUrl: 'https://app.example.test' })['Strict-Transport-Security'])
+      .toBe('max-age=31536000; includeSubDomains');
+  });
+
+  it('does not enable HSTS for an HTTP public URL', () => {
+    expect(buildSecurityHeaders({ publicUrl: 'http://app.example.test' })['Strict-Transport-Security'])
+      .toBeUndefined();
+  });
+
+  it('allows disabling inferred HSTS explicitly', () => {
+    expect(buildSecurityHeaders({ publicUrl: 'https://app.example.test', hsts: false })['Strict-Transport-Security'])
+      .toBeUndefined();
+  });
+
+  it('does not enable HSTS without a public URL', () => {
+    expect(buildSecurityHeaders({})['Strict-Transport-Security']).toBeUndefined();
+  });
+
+  it('preserves custom HSTS and max-age with a public URL', () => {
+    expect(buildSecurityHeaders({ publicUrl: 'https://app.example.test', hsts: 'max-age=42' })['Strict-Transport-Security'])
+      .toBe('max-age=42');
+    expect(buildSecurityHeaders({ publicUrl: 'https://app.example.test', hstsMaxAgeSeconds: 42 })['Strict-Transport-Security'])
+      .toBe('max-age=42; includeSubDomains');
+    expect(buildSecurityHeaders({ publicUrl: 'https://app.example.test', hsts: '' })['Strict-Transport-Security'])
+      .toBeUndefined();
+  });
+
+  it('allows extra form-action sources without changing other directives', () => {
+    const headers = buildSecurityHeaders({ formAction: ["'self'", 'https://login.example.test'] });
+    expect(headers['Content-Security-Policy']).toBe(
+      DEFAULT_SECURITY_HEADERS['Content-Security-Policy']!.replace(
+        "form-action 'self'", "form-action 'self' https://login.example.test",
+      ),
+    );
+    expect(buildSecurityHeaders({ formAction: [] })).toEqual(DEFAULT_SECURITY_HEADERS);
+    expect(buildSecurityHeaders({ formAction: ['https://login.example.test'], csp: "default-src 'none'" })['Content-Security-Policy'])
+      .toBe("default-src 'none'");
+  });
+
   it('supports full csp override and optional HSTS', () => {
     const withHsts = buildSecurityHeaders({
       csp: "default-src 'none'",
