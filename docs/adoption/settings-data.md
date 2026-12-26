@@ -346,7 +346,7 @@ const customMigration: Migration = {
   pg: [],
   sqlite: [],
   sqliteForeignKeysOff: true,
-  run: (tx) =>
+  run: (tx) => {
     convertTable(tx, {
       table: 'users',
       extended: true,
@@ -366,7 +366,8 @@ const customMigration: Migration = {
         created_at: (row) => isoTextToTimestamp(row.created_at),
         updated_at: (row) => isoTextToTimestamp(row.updated_at),
       },
-    }),
+    });
+  },
 };
 
 export async function migrateService(client: DbClient) {
@@ -396,7 +397,9 @@ export async function rollbackUsersTable(client: DbClient) {
         pg: [],
         sqlite: [],
         sqliteForeignKeysOff: true,
-        run: (tx) => revertTable(tx, 'users'),
+        run: (tx) => {
+          revertTable(tx, 'users');
+        },
       },
     ],
   });
