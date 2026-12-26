@@ -221,17 +221,19 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
         const activeLit = backend === 'postgres' ? 'true' : '1';
         const inactiveLit = backend === 'postgres' ? 'false' : '0';
+        const activeUserId = '00000000-0000-4000-8000-000000000001';
+        const disabledUserId = '00000000-0000-4000-8000-000000000002';
         const insertUsersSql = `INSERT INTO users (id, username, email, role, password_hash, is_active, tenant_id, created_at, updated_at)
-           VALUES ('u-active', 'alice', 'alice@example.com', 'user', 'hash', ${activeLit}, 'default', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-                  ('u-disabled', 'bob', 'bob@example.com', 'user', 'hash', ${inactiveLit}, 'default', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`;
+           VALUES ('${activeUserId}', 'alice', 'alice@example.com', 'user', 'hash', ${activeLit}, 'default', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                  ('${disabledUserId}', 'bob', 'bob@example.com', 'user', 'hash', ${inactiveLit}, 'default', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`;
         if (client.backend === 'postgres') {
           await client.pool.query(insertUsersSql);
         } else {
           client.sqlite.exec(insertUsersSql);
         }
 
-        const activeKey = await store.create({ name: 'alice-key', userId: 'u-active' });
-        const disabledKey = await store.create({ name: 'bob-key', userId: 'u-disabled' });
+        const activeKey = await store.create({ name: 'alice-key', userId: activeUserId });
+        const disabledKey = await store.create({ name: 'bob-key', userId: disabledUserId });
         const serviceKey = await store.create({ name: 'svc-key' });
 
         const foundActive = await store.findByHash(hashApiKey(activeKey.key));
