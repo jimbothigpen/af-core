@@ -269,22 +269,84 @@ export const coreMigrations: Migration[] = [
       END $$`,
       `ALTER TABLE app_config ADD PRIMARY KEY (tenant_id, key)`,
     ],
-    sqlite: [
-      `CREATE TABLE app_config_tenant (
-        key text NOT NULL,
-        value text NOT NULL,
-        is_secret integer NOT NULL DEFAULT 0,
-        tenant_id text NOT NULL DEFAULT 'default',
-        updated_at integer NOT NULL,
-        PRIMARY KEY (tenant_id, key)
-      )`,
-      `INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
-      SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`,
-      `DROP TABLE app_config`,
-      `ALTER TABLE app_config_tenant RENAME TO app_config`,
-    ],
+    sqlite: [],
+    run(tx) {
+      rebuildSqliteTablePreservingCustomObjects(tx, {
+        table: 'app_config',
+        migrationId: '0004_tenant_app_config',
+        rebuild: (sqlite) => {
+          sqlite.exec(`CREATE TABLE app_config_tenant (
+            key text NOT NULL,
+            value text NOT NULL,
+            is_secret integer NOT NULL DEFAULT 0,
+            tenant_id text NOT NULL DEFAULT 'default',
+            updated_at integer NOT NULL,
+            PRIMARY KEY (tenant_id, key)
+          )`);
+          sqlite.exec(`INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
+            SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`);
+          sqlite.exec(`DROP TABLE app_config`);
+          sqlite.exec(`ALTER TABLE app_config_tenant RENAME TO app_config`);
+        },
+      });
+    },
   },
 ];
+
+const USERS_MANAGED_INDEXES = new Set(['users_email_key', 'users_tenant_email_key']);
+
+function rebuildSqliteTablePreservingCustomObjects(
+  tx: TransactionClient,
+  options: {
+    table: string;
+    migrationId: string;
+    excludeIndexes?: ReadonlySet<string>;
+    rebuild: (sqlite: SqliteDbClient['sqlite']) => void;
+  },
+): void {
+  if (tx.backend !== 'sqlite') return;
+  const sqlite = tx.sqlite;
+
+  // Save custom indexes and triggers before DROP TABLE destroys them.
+  const customIndexes = sqlite
+    .prepare<[string], { name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+    )
+    .all(options.table)
+    .filter((idx) => !options.excludeIndexes?.has(idx.name));
+
+  const customTriggers = sqlite
+    .prepare<[string], { name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL`,
+    )
+    .all(options.table);
+
+  sqlite.pragma('legacy_alter_table = ON');
+  try {
+    options.rebuild(sqlite);
+
+    for (const idx of customIndexes) {
+      try {
+        sqlite.exec(idx.sql);
+      } catch (err) {
+        throw new Error(
+          `Failed to recreate custom index "${idx.name}" on "${options.table}" during ${options.migrationId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    for (const trg of customTriggers) {
+      try {
+        sqlite.exec(trg.sql);
+      } catch (err) {
+        throw new Error(
+          `Failed to recreate custom trigger "${trg.name}" on "${options.table}" during ${options.migrationId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  } finally {
+    sqlite.pragma('legacy_alter_table = OFF');
+  }
+}
 
 const USERS_EXTENDED_COLUMNS = [
   'id',
@@ -346,73 +408,44 @@ export const usersMigrations: Migration[] = [
     ],
     sqlite: [],
     run(tx) {
-      if (tx.backend !== 'sqlite') return;
-      const sqlite = tx.sqlite;
-
-      const existingCols = new Set(
-        sqlite
-          .prepare<[], { name: string }>(`PRAGMA table_info("users")`)
-          .all()
-          .map((row) => row.name),
-      );
-
-      // Save custom indexes and triggers before DROP TABLE users destroys them.
-      const customIndexes = sqlite
-        .prepare<[string], { name: string; sql: string }>(
-          `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
-        )
-        .all('users')
-        .filter((idx) => idx.name !== 'users_email_key' && idx.name !== 'users_tenant_email_key');
-
-      const customTriggers = sqlite
-        .prepare<[string], { name: string; sql: string }>(
-          `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL`,
-        )
-        .all('users');
-
-      sqlite.exec(`CREATE TABLE users_new (
-        id text PRIMARY KEY,
-        email text,
-        username text,
-        display_name text,
-        password_hash text,
-        issuer text,
-        oidc_subject text,
-        groups text NOT NULL DEFAULT '[]',
-        session_version integer NOT NULL DEFAULT 1,
-        preferences text NOT NULL DEFAULT '{}',
-        last_login_at integer,
-        role text NOT NULL DEFAULT 'user',
-        is_active integer NOT NULL DEFAULT 1,
-        tenant_id text NOT NULL DEFAULT 'default',
-        created_at integer NOT NULL,
-        updated_at integer NOT NULL
-      )`);
-
-      const copyCols = USERS_EXTENDED_COLUMNS.filter((col) => existingCols.has(col)).join(', ');
-      sqlite.exec(`INSERT INTO users_new (${copyCols}) SELECT ${copyCols} FROM users`);
-      sqlite.exec(`DROP TABLE users`);
-      sqlite.exec(`ALTER TABLE users_new RENAME TO users`);
-      sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`);
-
-      for (const idx of customIndexes) {
-        try {
-          sqlite.exec(idx.sql);
-        } catch (err) {
-          throw new Error(
-            `Failed to recreate custom index "${idx.name}" on "users" during 0004_users_shared_columns: ${err instanceof Error ? err.message : String(err)}`,
+      rebuildSqliteTablePreservingCustomObjects(tx, {
+        table: 'users',
+        migrationId: '0004_users_shared_columns',
+        excludeIndexes: USERS_MANAGED_INDEXES,
+        rebuild: (sqlite) => {
+          const existingCols = new Set(
+            sqlite
+              .prepare<[], { name: string }>(`PRAGMA table_info("users")`)
+              .all()
+              .map((row) => row.name),
           );
-        }
-      }
-      for (const trg of customTriggers) {
-        try {
-          sqlite.exec(trg.sql);
-        } catch (err) {
-          throw new Error(
-            `Failed to recreate custom trigger "${trg.name}" on "users" during 0004_users_shared_columns: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
+
+          sqlite.exec(`CREATE TABLE users_new (
+            id text PRIMARY KEY,
+            email text,
+            username text,
+            display_name text,
+            password_hash text,
+            issuer text,
+            oidc_subject text,
+            groups text NOT NULL DEFAULT '[]',
+            session_version integer NOT NULL DEFAULT 1,
+            preferences text NOT NULL DEFAULT '{}',
+            last_login_at integer,
+            role text NOT NULL DEFAULT 'user',
+            is_active integer NOT NULL DEFAULT 1,
+            tenant_id text NOT NULL DEFAULT 'default',
+            created_at integer NOT NULL,
+            updated_at integer NOT NULL
+          )`);
+
+          const copyCols = USERS_EXTENDED_COLUMNS.filter((col) => existingCols.has(col)).join(', ');
+          sqlite.exec(`INSERT INTO users_new (${copyCols}) SELECT ${copyCols} FROM users`);
+          sqlite.exec(`DROP TABLE users`);
+          sqlite.exec(`ALTER TABLE users_new RENAME TO users`);
+          sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`);
+        },
+      });
     },
   },
 ];

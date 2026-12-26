@@ -399,7 +399,7 @@ export function getDefaultGenerativeWidgetRegistry(): GenerativeWidgetRegistry {
 }
 
 export interface GenerativeWidgetViewProps {
-  widget: ParsedGenerativeWidget | unknown;
+  widget: unknown;
   registry?: GenerativeWidgetRegistry;
   onAction?(action: GenerativeWidgetAction): void;
   className?: string;
