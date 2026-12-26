@@ -291,6 +291,52 @@ export const coreMigrations: Migration[] = [
       });
     },
   },
+  {
+    id: '0005_user_sessions_text_user_id',
+    pg: [
+      `LOCK TABLE user_sessions IN ACCESS EXCLUSIVE MODE`,
+      `DO $$
+      DECLARE
+        fk_name text;
+      BEGIN
+        SELECT conname INTO fk_name
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('user_sessions')
+          AND contype = 'f';
+        WHILE fk_name IS NOT NULL LOOP
+          EXECUTE format('ALTER TABLE user_sessions DROP CONSTRAINT %I', fk_name);
+          SELECT conname INTO fk_name
+          FROM pg_constraint
+          WHERE conrelid = to_regclass('user_sessions')
+            AND contype = 'f';
+        END LOOP;
+      END $$`,
+      `ALTER TABLE user_sessions ALTER COLUMN user_id TYPE text USING user_id::text`,
+    ],
+    sqlite: [],
+    run(tx) {
+      rebuildSqliteTablePreservingCustomObjects(tx, {
+        table: 'user_sessions',
+        migrationId: '0005_user_sessions_text_user_id',
+        excludeIndexes: new Set(['user_sessions_user_id_idx']),
+        rebuild: (sqlite) => {
+          sqlite.exec(`CREATE TABLE user_sessions_text_user_id (
+            id text PRIMARY KEY,
+            user_id text NOT NULL,
+            data text,
+            expires_at integer NOT NULL,
+            tenant_id text NOT NULL DEFAULT 'default',
+            created_at integer NOT NULL
+          )`);
+          sqlite.exec(`INSERT INTO user_sessions_text_user_id (id, user_id, data, expires_at, tenant_id, created_at)
+            SELECT id, user_id, data, expires_at, tenant_id, created_at FROM user_sessions`);
+          sqlite.exec(`DROP TABLE user_sessions`);
+          sqlite.exec(`ALTER TABLE user_sessions_text_user_id RENAME TO user_sessions`);
+          sqlite.exec(`CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id)`);
+        },
+      });
+    },
+  },
 ];
 
 const USERS_MANAGED_INDEXES = new Set(['users_email_key', 'users_tenant_email_key']);

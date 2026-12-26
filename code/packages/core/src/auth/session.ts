@@ -13,6 +13,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
+import { assertSecrets } from '../config/secret-validation.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 import {
   createLocalSessionAuthenticator,
@@ -20,6 +21,7 @@ import {
   revokeLocalUserSession,
   type LocalUserStore,
 } from './local.js';
+import { generateSessionId, hashSessionId, type SessionStore } from './sessionStore.js';
 import { base64UrlDecode, base64UrlEncode, getCookie, isPlainObject } from './util.js';
 
 export const SESSION_COOKIE_PREFIX = 'af_';
@@ -37,10 +39,12 @@ export const LEGACY_TOKEN_ENV = 'SESSION_ALLOW_LEGACY_TOKENS';
 
 export interface SessionCookieOptions {
   /** Service slug, e.g. `rsch` → `af_rsch_session`. */
-  service: string;
+  service?: string;
+  /** Explicit cookie name override (takes precedence over `service`). */
+  cookieName?: string;
   /** Public base URL used to decide the `Secure` flag. */
   publicUrl?: string;
-  /** Override the secure flag explicitly (defaults to https detection). */
+  /** Override the secure flag explicitly (defaults to `true` unless `publicUrl` starts with `http://`). */
   secure?: boolean;
   /** Cookie path; defaults to `/`. */
   path?: string;
@@ -107,10 +111,10 @@ export function sessionCookieName(service: string): string {
   return `${SESSION_COOKIE_PREFIX}${sessionServiceSlug(service)}${SESSION_COOKIE_SUFFIX}`;
 }
 
-/** True when the cookie must carry the `Secure` attribute. */
+/** True when the cookie must carry the `Secure` attribute (default `true` unless `publicUrl` starts with `http://`). */
 export function isSecureCookie(publicUrl: string | undefined): boolean {
-  if (!publicUrl) return false;
-  return publicUrl.trim().toLowerCase().startsWith('https://');
+  if (!publicUrl) return true;
+  return !publicUrl.trim().toLowerCase().startsWith('http://');
 }
 
 function sign(input: string, key: string | Buffer): string {
@@ -231,13 +235,15 @@ export function verifySessionToken(
 }
 
 function sessionCookieAttributes(
-  service: string,
+  service: string | undefined,
   value: string,
   options: Omit<SessionCookieOptions, 'service'> = {},
 ): string[] {
+  const name = options.cookieName?.trim() || (service ? sessionCookieName(service) : '');
+  if (!name) throw new Error('Session service or cookieName must be provided');
   const path = options.path && options.path !== '/' ? options.path : '/';
   const attributes = [
-    `${sessionCookieName(service)}=${value}`,
+    `${name}=${value}`,
     `Path=${path}`,
     'HttpOnly',
     `SameSite=${capitalize(options.sameSite ?? 'lax')}`,
@@ -248,7 +254,7 @@ function sessionCookieAttributes(
 
 /** Serializes a session cookie header value with the required attributes. */
 export function serializeSessionCookie(
-  service: string,
+  service: string | undefined,
   token: string,
   options: Omit<SessionCookieOptions, 'service'> = {},
 ): string {
@@ -258,7 +264,7 @@ export function serializeSessionCookie(
 }
 
 /** Serializes the cookie header that clears the session. */
-export function clearSessionCookie(service: string, options: Omit<SessionCookieOptions, 'service'> = {}): string {
+export function clearSessionCookie(service: string | undefined, options: Omit<SessionCookieOptions, 'service'> = {}): string {
   const attributes = sessionCookieAttributes(service, '', options);
   attributes.push('Max-Age=0');
   return attributes.join('; ');
@@ -269,12 +275,23 @@ function capitalize(value: string): string {
 }
 
 export interface SessionOptions extends SessionCookieOptions {
-  secret: string;
+  /** Single signing secret (legacy). Prefer `secrets: [current, previous?]`. */
+  secret?: string;
+  /** Signing secrets `[current, previous?]`; `previous` is accepted for verification during rotation. */
+  secrets?: readonly [string, string?] | [string, string?];
+  /** Optional server-side session store. When set, cookies hold a random id and the store holds its hash. */
+  store?: SessionStore;
+  /** Optional idle timeout in seconds (enforced when `store` is configured). */
+  idleTimeoutSeconds?: number;
   now?: () => Date;
   /** Accept legacy `v1` session tokens; defaults to `SESSION_ALLOW_LEGACY_TOKENS`. */
   allowLegacyTokens?: boolean;
   env?: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
+}
+
+export interface StatefulSessionOptions extends SessionOptions {
+  store: SessionStore;
 }
 
 export interface SessionManager {
@@ -284,47 +301,153 @@ export interface SessionManager {
   /** Returns the `Set-Cookie` header value for a new session. */
   create(data: SessionData): { token: string; setCookie: string };
   /** Returns the `Set-Cookie` header value that clears the session. */
-  destroy(): string;
+  destroy(req?: Request): string;
 }
 
-/** Creates a session manager bound to a service and signing secret. */
-export function createSessionManager(options: SessionOptions): SessionManager {
-  const cookieName = sessionCookieName(options.service);
+export interface AsyncSessionManager {
+  readonly cookieName: string;
+  /** Reads and verifies the session from the store, enforcing idle timeout and touching activity. */
+  get(req: Request): Promise<SessionTokenPayload | null>;
+  /** Persists a new session in the store and returns the opaque id and `Set-Cookie` header. */
+  create(data: SessionData): Promise<{ token: string; setCookie: string }>;
+  /** Revokes the request's session in the store (if present) and returns the clearing `Set-Cookie` header. */
+  destroy(req?: Request): Promise<string>;
+  /** Revokes all sessions for a subject in the store. */
+  revokeSubject(sub: string, tenantId?: string): Promise<number>;
+}
+
+/** Creates a session manager bound to a service (or `cookieName`), signing secrets, and optional store. */
+export function createSessionManager(options: StatefulSessionOptions): AsyncSessionManager;
+export function createSessionManager(options: SessionOptions): SessionManager;
+export function createSessionManager(options: SessionOptions): SessionManager | AsyncSessionManager {
+  const cookieName = options.cookieName?.trim() || (options.service ? sessionCookieName(options.service) : '');
+  if (!cookieName) throw new Error('Session service or cookieName must be provided');
+
+  const currentSecret = options.secrets ? options.secrets[0] : options.secret;
+  const previousSecret = options.secrets ? options.secrets[1] : undefined;
+
+  assertSecrets(
+    [
+      { name: 'AUTH_SESSION_SECRET', value: currentSecret },
+      ...(previousSecret !== undefined
+        ? [{ name: 'AUTH_SESSION_SECRET_PREVIOUS', value: previousSecret }]
+        : []),
+    ],
+    { env: options.env },
+  );
+
   const maxAgeSeconds = options.maxAgeSeconds ?? 7 * 24 * 60 * 60;
+  const clock = options.now ?? (() => new Date());
+  const cookieOpts: Omit<SessionCookieOptions, 'service'> = {
+    cookieName,
+    publicUrl: options.publicUrl,
+    secure: options.secure,
+    path: options.path,
+    sameSite: options.sameSite,
+  };
+
+  if (options.store) {
+    const store = options.store;
+    const idleMs =
+      options.idleTimeoutSeconds !== undefined && options.idleTimeoutSeconds > 0
+        ? options.idleTimeoutSeconds * 1000
+        : undefined;
+
+    return {
+      cookieName,
+      async get(req) {
+        const id = getCookie(req, cookieName);
+        if (!id) return null;
+        const idHash = hashSessionId(id);
+        const now = clock();
+        const record = await store.get(idHash);
+        if (!record) return null;
+        if (idleMs !== undefined && record.lastAccessedAt.getTime() + idleMs <= now.getTime()) {
+          await store.revoke(idHash);
+          return null;
+        }
+        const touched = await store.touch(idHash, now);
+        if (!touched) return null;
+        return {
+          v: SESSION_TOKEN_VERSION,
+          typ: 'session',
+          sub: touched.sub,
+          tenantId: touched.tenantId,
+          iat: Math.floor(touched.createdAt.getTime() / 1000),
+          exp: Math.floor(touched.expiresAt.getTime() / 1000),
+          data: touched.data,
+        };
+      },
+      async create(data) {
+        const now = clock();
+        const id = generateSessionId();
+        const idHash = hashSessionId(id);
+        const { sub, tenantId, ...rest } = data;
+        const expiresAt = new Date(now.getTime() + Math.max(0, Math.floor(maxAgeSeconds)) * 1000);
+        await store.create({
+          idHash,
+          sub,
+          ...(tenantId !== undefined ? { tenantId: normalizeTenantId(tenantId) } : {}),
+          data: rest,
+          expiresAt,
+          now,
+        });
+        return {
+          token: id,
+          setCookie: serializeSessionCookie(options.service, id, {
+            ...cookieOpts,
+            maxAgeSeconds,
+          }),
+        };
+      },
+      async destroy(req) {
+        if (req) {
+          const id = getCookie(req, cookieName);
+          if (id) await store.revoke(hashSessionId(id));
+        }
+        return clearSessionCookie(options.service, cookieOpts);
+      },
+      async revokeSubject(sub, tenantId) {
+        return store.revokeSubject(sub, tenantId);
+      },
+    };
+  }
 
   return {
     cookieName,
     get(req) {
       const token = getCookie(req, cookieName);
-      return verifySessionToken(token, {
-        secret: options.secret,
-        purpose: 'session',
+      const verifyOpts = {
+        purpose: 'session' as const,
         now: options.now,
         allowLegacyTokens: options.allowLegacyTokens,
         env: options.env,
         warn: options.warn,
-      });
+      };
+      const primary = verifySessionToken(token, { ...verifyOpts, secret: currentSecret ?? '' });
+      if (primary) return primary;
+      if (previousSecret) {
+        return verifySessionToken(token, { ...verifyOpts, secret: previousSecret });
+      }
+      return null;
     },
     create(data) {
-      const token = signSessionToken(data, { secret: options.secret, purpose: 'session', maxAgeSeconds, now: options.now });
+      const token = signSessionToken(data, {
+        secret: currentSecret ?? '',
+        purpose: 'session',
+        maxAgeSeconds,
+        now: options.now,
+      });
       return {
         token,
         setCookie: serializeSessionCookie(options.service, token, {
-          publicUrl: options.publicUrl,
-          secure: options.secure,
-          path: options.path,
+          ...cookieOpts,
           maxAgeSeconds,
-          sameSite: options.sameSite,
         }),
       };
     },
     destroy() {
-      return clearSessionCookie(options.service, {
-        publicUrl: options.publicUrl,
-        secure: options.secure,
-        path: options.path,
-        sameSite: options.sameSite,
-      });
+      return clearSessionCookie(options.service, cookieOpts);
     },
   };
 }
@@ -337,7 +460,7 @@ export function getSessionSecret(env: NodeJS.ProcessEnv = process.env): string |
 
 export interface LogoutSessionRevocationOptions {
   /** Session manager used to verify and extract the caller's session cookie. */
-  sessionManager: SessionManager;
+  sessionManager: SessionManager | AsyncSessionManager;
   /** Local user store whose DB `sessionVersion` is incremented on logout. */
   store: LocalUserStore;
   /** Environment variables forwarded when resolving local users; defaults to `process.env`. */
@@ -347,12 +470,22 @@ export interface LogoutSessionRevocationOptions {
 }
 
 export interface LogoutHandlerOptions {
-  service: string;
+  service?: string;
+  cookieName?: string;
   publicUrl?: string;
   secure?: boolean;
   path?: string;
   /** Optional hook invoked on POST logout before returning `204`. */
   onLogout?: (request: Request) => Promise<void> | void;
+  /** Optional error hook invoked if the session store fails during logout. */
+  onError?: (error: unknown) => void;
+  /**
+   * Optional session manager whose `destroy(request)` is invoked on POST logout
+   * (revoking store-backed sessions for both local and OIDC sign-ins).
+   */
+  sessionManager?: SessionManager | AsyncSessionManager;
+  /** Optional session store to revoke directly by cookie id hash on POST logout. */
+  sessionStore?: SessionStore;
   /**
    * Optional server-side local session revocation wiring. When supplied, a
    * verified `authMethod: 'local'` session cookie bumps the DB user's
@@ -361,9 +494,12 @@ export interface LogoutHandlerOptions {
   revokeSession?: LogoutSessionRevocationOptions;
 }
 
-export interface LogoutHandlerSyncOptions extends Omit<LogoutHandlerOptions, 'onLogout' | 'revokeSession'> {
+export interface LogoutHandlerSyncOptions
+  extends Omit<LogoutHandlerOptions, 'onLogout' | 'revokeSession' | 'sessionManager' | 'sessionStore'> {
   onLogout?: undefined;
   revokeSession?: undefined;
+  sessionManager?: undefined;
+  sessionStore?: undefined;
 }
 
 /**
@@ -391,19 +527,27 @@ export function createLogoutHandler(
       headers: { 'content-type': 'application/json; charset=utf-8', allow: 'POST' },
     });
 
-  const clearCookieResponse = (): Response =>
+  const cookieName =
+    options.cookieName?.trim() ||
+    options.sessionManager?.cookieName ||
+    (options.service ? sessionCookieName(options.service) : '');
+
+  const clearCookieResponse = (setCookieHeader?: string): Response =>
     new Response(null, {
       status: 204,
       headers: {
-        'set-cookie': clearSessionCookie(options.service, {
-          publicUrl: options.publicUrl,
-          secure: options.secure,
-          path: options.path,
-        }),
+        'set-cookie':
+          setCookieHeader ??
+          clearSessionCookie(options.service, {
+            cookieName: cookieName || undefined,
+            publicUrl: options.publicUrl,
+            secure: options.secure,
+            path: options.path,
+          }),
       },
     });
 
-  if (!options.onLogout && !options.revokeSession) {
+  if (!options.onLogout && !options.revokeSession && !options.sessionManager && !options.sessionStore) {
     return function logoutHandler(request: Request): Response {
       if (request.method !== 'POST') return methodNotAllowedResponse();
       return clearCookieResponse();
@@ -431,10 +575,41 @@ export function createLogoutHandler(
       }
     }
 
+    let destroyedCookie: string | undefined;
+    try {
+      if (options.sessionStore && cookieName) {
+        const id = getCookie(request, cookieName);
+        if (id) {
+          await options.sessionStore.revoke(hashSessionId(id));
+        }
+      }
+
+      if (options.sessionManager) {
+        destroyedCookie = await options.sessionManager.destroy(request);
+      }
+    } catch (error) {
+      options.onError?.(error);
+      return new Response(
+        JSON.stringify({ error: 'service_unavailable', message: 'Session store unavailable' }),
+        {
+          status: 503,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'set-cookie': clearSessionCookie(options.service, {
+              cookieName: cookieName || undefined,
+              publicUrl: options.publicUrl,
+              secure: options.secure,
+              path: options.path,
+            }),
+          },
+        },
+      );
+    }
+
     if (options.onLogout) {
       await options.onLogout(request);
     }
 
-    return clearCookieResponse();
+    return clearCookieResponse(destroyedCookie);
   };
 }

@@ -70,13 +70,20 @@ describe.skipIf(!testDbUrl)('runAdvisoryMigrations (PostgreSQL)', () => {
       ),
     ).rejects.toMatchObject({ code: '23505' });
 
-    // Enforces foreign key on user_sessions.user_id -> users.id
+    // Enforces foreign key on api_keys.user_id -> users.id and allows text user_id on user_sessions
+    await expect(
+      client.pool.query(
+        `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash) VALUES ($1, $2, $3, $4, $5)`,
+        ['k1', '00000000-0000-0000-0000-000000000000', 'n', 'af_', 'h1'],
+      ),
+    ).rejects.toMatchObject({ code: '23503' });
+
     await expect(
       client.pool.query(
         `INSERT INTO user_sessions (id, user_id, expires_at) VALUES ($1, $2, now())`,
-        ['s1', '00000000-0000-0000-0000-000000000000'],
+        ['s1', 'oidc|4711'],
       ),
-    ).rejects.toMatchObject({ code: '23503' });
+    ).resolves.toBeDefined();
   });
 
   it('changes nothing on a second run and across a fresh connection', async () => {
@@ -140,7 +147,12 @@ describe.skipIf(!testDbUrl)('runAdvisoryMigrations (PostgreSQL)', () => {
     expect(first.applied).toEqual(['0001_core_tables']);
 
     const upgrade = await runAdvisoryMigrations(client);
-    expect(upgrade.applied).toEqual(['0002_local_users', '0003_local_user_revocation', '0004_tenant_app_config']);
+    expect(upgrade.applied).toEqual([
+      '0002_local_users',
+      '0003_local_user_revocation',
+      '0004_tenant_app_config',
+      '0005_user_sessions_text_user_id',
+    ]);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
     const again = await runAdvisoryMigrations(client);

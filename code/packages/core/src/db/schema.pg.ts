@@ -57,9 +57,7 @@ export const userSessions = pgTable(
   'user_sessions',
   {
     id: text('id').primaryKey(),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
+    userId: text('user_id').notNull(),
     data: text('data'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     tenantId: text('tenant_id').notNull().default('default'),

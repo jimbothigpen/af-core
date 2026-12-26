@@ -59,9 +59,7 @@ export const userSessions = sqliteTable(
   'user_sessions',
   {
     id: text('id').primaryKey(),
-    userId: text('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
+    userId: text('user_id').notNull(),
     data: text('data'),
     expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
     tenantId: text('tenant_id').notNull().default('default'),

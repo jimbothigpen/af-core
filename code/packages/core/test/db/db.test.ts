@@ -260,8 +260,10 @@ describe('runAdvisoryMigrations (sqlite)', () => {
 
     expect(() =>
       client!.sqlite
-        .prepare('INSERT INTO user_sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-        .run('s1', 'missing-user', Date.now(), Date.now()),
+        .prepare(
+          'INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run('k1', 'missing-user', 'n', 'af_', 'h', Date.now()),
     ).toThrow(/FOREIGN KEY/);
   });
 
@@ -289,7 +291,12 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(first.applied).toEqual(['0001_core_tables']);
 
     const upgrade = await runAdvisoryMigrations(client);
-    expect(upgrade.applied).toEqual(['0002_local_users', '0003_local_user_revocation', '0004_tenant_app_config']);
+    expect(upgrade.applied).toEqual([
+      '0002_local_users',
+      '0003_local_user_revocation',
+      '0004_tenant_app_config',
+      '0005_user_sessions_text_user_id',
+    ]);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
     const again = await runAdvisoryMigrations(client);
@@ -318,7 +325,12 @@ describe('runAdvisoryMigrations (sqlite)', () => {
 
     const upgrade = await runAdvisoryMigrations(client);
     expect(upgrade.applied).toEqual(['0003_local_user_revocation']);
-    expect(upgrade.skipped).toEqual(['0001_core_tables', '0002_local_users', '0004_tenant_app_config']);
+    expect(upgrade.skipped).toEqual([
+      '0001_core_tables',
+      '0002_local_users',
+      '0004_tenant_app_config',
+      '0005_user_sessions_text_user_id',
+    ]);
 
     const row = client.sqlite
       .prepare<[string], { session_version: number; password_changed_at: number | null }>(

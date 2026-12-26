@@ -12,7 +12,7 @@ import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
 import { isLocalLoginEnabled } from './login.js';
-import type { SessionManager, SessionTokenPayload } from './session.js';
+import type { AsyncSessionManager, SessionManager, SessionTokenPayload } from './session.js';
 
 /** scrypt cost parameters. `N` must be a power of two. */
 export interface ScryptParams {
@@ -980,7 +980,7 @@ export interface LocalSessionRevocationInfo {
 }
 
 export interface LocalSessionAuthenticatorOptions {
-  sessionManager: SessionManager;
+  sessionManager: SessionManager | AsyncSessionManager;
   store: LocalUserStore;
   env?: NodeJS.ProcessEnv;
   onBeforeRevoke?: (info: LocalSessionRevocationInfo) => void | Promise<void>;
@@ -994,8 +994,20 @@ export function createLocalUserSession(
   sessionManager: SessionManager,
   user: Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'>,
   extraData?: Record<string, unknown>,
+  now?: () => Date,
+): { token: string; setCookie: string };
+export function createLocalUserSession(
+  sessionManager: AsyncSessionManager,
+  user: Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'>,
+  extraData?: Record<string, unknown>,
+  now?: () => Date,
+): Promise<{ token: string; setCookie: string }>;
+export function createLocalUserSession(
+  sessionManager: SessionManager | AsyncSessionManager,
+  user: Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'>,
+  extraData?: Record<string, unknown>,
   now: () => Date = () => new Date(),
-): { token: string; setCookie: string } {
+): { token: string; setCookie: string } | Promise<{ token: string; setCookie: string }> {
   return sessionManager.create({
     ...extraData,
     sub: user.id,
@@ -1094,7 +1106,7 @@ export function createLocalSessionAuthenticator(
 ): (request: Request) => Promise<LocalSessionActor | null> {
   const env = options.env ?? process.env;
   return async function authenticateLocalSession(request: Request): Promise<LocalSessionActor | null> {
-    const payload = options.sessionManager.get(request);
+    const payload = await options.sessionManager.get(request);
     if (!payload) return null;
 
     const authMethod = typeof payload.data?.authMethod === 'string' ? payload.data.authMethod : undefined;

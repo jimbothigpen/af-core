@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { getEnvBool, getEnvInt, getEnvOrFile, requireEnvOrFile } from '../../src/config/env.js';
+import {
+  getEnvBool,
+  getEnvBoolStrict,
+  getEnvInt,
+  getEnvIntStrict,
+  getEnvOrFile,
+  requireEnvOrFile,
+} from '../../src/config/env.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'af-core-env-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -99,6 +106,67 @@ describe('getEnvInt', () => {
   it('honours the secret file', () => {
     const path = secretFile('int.txt', '3000\n');
     expect(getEnvInt('PORT', 80, { PORT: '80', PORT_FILE: path })).toBe(3000);
+  });
+});
+
+describe('getEnvIntStrict', () => {
+  it('parses digits inside the bounds', () => {
+    expect(getEnvIntStrict('N', { fallback: 1, min: 0, max: 10 }, { N: '4' })).toBe(4);
+    expect(getEnvIntStrict('N', { fallback: 1, min: 0, max: 100 }, { N: ' 42 ' })).toBe(42);
+    expect(getEnvIntStrict('N', { fallback: 1, min: 0, max: 10 }, { N: '0' })).toBe(0);
+    expect(getEnvIntStrict('N', { fallback: 1, min: 0, max: 10 }, { N: '10' })).toBe(10);
+  });
+
+  it('returns the fallback when unset', () => {
+    expect(getEnvIntStrict('N', { fallback: 5, min: 0, max: 10 }, {})).toBe(5);
+  });
+
+  it.each(['12abc', '-1', '', 'maybe', '1.5', '+5', '  '])('throws naming the setting for %j', (value) => {
+    expect(() => getEnvIntStrict('MY_SETTING', { fallback: 5, min: 0, max: 100 }, { MY_SETTING: value })).toThrow(/MY_SETTING/);
+  });
+
+  it('throws outside the bounds and names the setting', () => {
+    expect(() => getEnvIntStrict('MY_SETTING', { fallback: 5, min: 1, max: 10 }, { MY_SETTING: '0' })).toThrow(/MY_SETTING/);
+    expect(() => getEnvIntStrict('MY_SETTING', { fallback: 5, min: 1, max: 10 }, { MY_SETTING: '11' })).toThrow(/MY_SETTING/);
+  });
+
+  it('throws for values that are not safe integers', () => {
+    expect(() =>
+      getEnvIntStrict('MY_SETTING', { fallback: 5, min: 0, max: Number.MAX_SAFE_INTEGER }, { MY_SETTING: '9007199254740993' }),
+    ).toThrow(/MY_SETTING/);
+  });
+
+  it('honours the secret file and rejects an invalid file value', () => {
+    const good = secretFile('strict-int.txt', '3000\n');
+    expect(getEnvIntStrict('PORT', { fallback: 80, min: 1, max: 65535 }, { PORT: '80', PORT_FILE: good })).toBe(3000);
+    const bad = secretFile('strict-int-bad.txt', '12abc\n');
+    expect(() => getEnvIntStrict('PORT', { fallback: 80, min: 1, max: 65535 }, { PORT_FILE: bad })).toThrow(/PORT/);
+  });
+});
+
+describe('getEnvBoolStrict', () => {
+  it.each(['1', 'true', 'TRUE', 'yes', 'on', ' On '])('parses truthy %s', (value) => {
+    expect(getEnvBoolStrict('FLAG', { fallback: false }, { FLAG: value })).toBe(true);
+  });
+
+  it.each(['0', 'false', 'no', 'off'])('parses falsy %s', (value) => {
+    expect(getEnvBoolStrict('FLAG', { fallback: true }, { FLAG: value })).toBe(false);
+  });
+
+  it('returns the fallback when unset', () => {
+    expect(getEnvBoolStrict('FLAG', { fallback: true }, {})).toBe(true);
+    expect(getEnvBoolStrict('FLAG', { fallback: false }, {})).toBe(false);
+  });
+
+  it.each(['maybe', '', '2', 'y', 'n', '  '])('throws naming the setting for %j', (value) => {
+    expect(() => getEnvBoolStrict('MY_FLAG', { fallback: false }, { MY_FLAG: value })).toThrow(/MY_FLAG/);
+  });
+
+  it('honours the secret file and rejects an invalid file value', () => {
+    const good = secretFile('strict-bool.txt', 'off\n');
+    expect(getEnvBoolStrict('FLAG', { fallback: false }, { FLAG: 'on', FLAG_FILE: good })).toBe(false);
+    const bad = secretFile('strict-bool-bad.txt', 'maybe\n');
+    expect(() => getEnvBoolStrict('FLAG', { fallback: false }, { FLAG_FILE: bad })).toThrow(/FLAG/);
   });
 });
 
