@@ -16,8 +16,8 @@ describe('cache Redis configuration', () => {
   it('parses sentinel hosts', () => {
     expect(parseSentinelHosts('a:26379,b')).toEqual([{ host: 'a', port: 26379 }, { host: 'b', port: 26379 }]);
     expect(parseSentinelHosts('host')).toEqual([{ host: 'host', port: 26379 }]);
-    expect(parseSentinelHosts('[::1]:26379')).toEqual([{ host: '[::1]', port: 26379 }]);
-    expect(parseSentinelHosts('a:garbage')).toEqual([{ host: 'a', port: 26379 }]);
+    expect(parseSentinelHosts('[::1]:26379')).toEqual([{ host: '::1', port: 26379 }]);
+    expect(parseSentinelHosts('[::1]')).toEqual([{ host: '::1', port: 26379 }]);
   });
 
   it('resolves standalone, sentinel, and memory configurations', () => {
@@ -64,12 +64,17 @@ describe('cache Redis configuration', () => {
     ).toThrow(/url.*host|host.*url/i);
   });
 
-  it('rejects empty sentinel lists, empty hosts, and out-of-range ports', () => {
+  it('rejects empty sentinel lists, empty hosts, and invalid or out-of-range ports', () => {
     expect(() => parseSentinelHosts('')).toThrow();
     expect(() => parseSentinelHosts(' ,  ')).toThrow();
     expect(() => parseSentinelHosts(':26379')).toThrow(/:26379/);
+    expect(() => parseSentinelHosts('[]:26379')).toThrow(/\[\]:26379/);
     expect(() => parseSentinelHosts('a:0')).toThrow(/a:0/);
     expect(() => parseSentinelHosts('a:65536')).toThrow(/a:65536/);
+    expect(() => parseSentinelHosts('a:garbage')).toThrow(/a:garbage/);
+    expect(() => parseSentinelHosts('a:')).toThrow(/a:/);
+    expect(() => parseSentinelHosts('[::1]:')).toThrow(/\[::1\]:/);
+    expect(() => parseSentinelHosts('[::1]:garbage')).toThrow(/\[::1\]:garbage/);
   });
 
   it('loads caFile from REDIS_CA_FILE into tls.ca', () => {
