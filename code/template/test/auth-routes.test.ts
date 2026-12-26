@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { generateTestKey, signJwt, futureClaims, pkceChallenge } from '../../packages/core/test/auth/jwt-helpers';
+import { generateTestKey, signJwt, futureClaims, pkceChallenge } from './jwt-helpers';
 import { DEFAULT_SCRYPT_PARAMS, hashPassword, resetLocalLoginThrottle, resetLocalUsersRateLimit } from '@agent-fabric/core/auth';
 
 it('keeps relative imports in src and test inside the template', () => {
