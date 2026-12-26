@@ -531,7 +531,7 @@ describe('createMcpHandler hardening options (core-312)', () => {
           inputSchema: z.object({}).strict(),
           annotations: { readOnlyHint: true, destructiveHint: false },
           handler: () => {
-            throw new Error('ECONNREFUSED postgres://admin:supersecret@db.internal:5432/prod');
+            throw new Error('ECONNREFUSED postgres://admin:supersecret@db.example.test:5432/prod');
           },
         },
       ],
