@@ -172,7 +172,9 @@ export interface LazyMcpGatewayOptions {
   rateLimit?: McpRateLimitOptions;
   /** Optional maximum request body size in bytes (`413` on overflow). */
   maxBodyBytes?: number;
+  /** Private `tools/list` cache hint TTL in milliseconds. Defaults to `60000` (`DEFAULT_MCP_LIST_TTL_MS`). */
   listTtlMs?: number;
+  /** Maximum active resource subscriptions per session; defaults to `@modelcontextprotocol/server`'s default. */
   maxSubscriptions?: number;
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
   allowedOrigins?: readonly string[];
@@ -232,7 +234,9 @@ export interface McpHandlerOptions {
   rateLimit?: McpRateLimitOptions;
   /** Optional maximum request body size in bytes (`413` on overflow). */
   maxBodyBytes?: number;
+  /** Private `tools/list` cache hint TTL in milliseconds. Defaults to `60000` (`DEFAULT_MCP_LIST_TTL_MS`). */
   listTtlMs?: number;
+  /** Maximum active resource subscriptions per session; defaults to `@modelcontextprotocol/server`'s default. */
   maxSubscriptions?: number;
   /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
   allowedOrigins?: readonly string[];
@@ -587,12 +591,21 @@ function listEagerTools(tools: readonly EngineTool[], maxOutputChars: number): T
   }));
 }
 
+function assertNonNegativeIntegerOption(name: 'listTtlMs' | 'maxSubscriptions', value: unknown): void {
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new RangeError(`MCP option "${name}" must be a non-negative integer`);
+  }
+}
+
 /**
  * Shared request pipeline for eager handlers and lazy downstream gateways.
  * All authorization, budgeting, auditing, tenant, and cancellation behaviour
  * lives here so lazy mode cannot bypass it.
  */
 function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
+  assertNonNegativeIntegerOption('listTtlMs', options.listTtlMs);
+  assertNonNegativeIntegerOption('maxSubscriptions', options.maxSubscriptions);
   if (options.protectedResourceMetadata && typeof options.protectedResourceMetadata === 'object') {
     validateProtectedResourceMetadataOptions(options.protectedResourceMetadata);
   }

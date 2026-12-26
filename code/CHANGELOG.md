@@ -4,7 +4,7 @@
 
 ### `@agent-fabric/core`
 
-- **Non-breaking**: served MCP protocol `2026-07-28` alongside `2025-11-25` at the same `/api/mcp` address via `@modelcontextprotocol/server`, exporting `SUPPORTED_MCP_PROTOCOL_VERSIONS` and `assertMcpProtocolVersion`, with per-request `AsyncLocalStorage` auth isolation, private list cache TTL/bounds, and cancellation signal propagation (`core-335`, `core-349`).
+- **Non-breaking**: served MCP protocol `2026-07-28` alongside `2025-11-25` at the same `/api/mcp` address via `@modelcontextprotocol/server`, exporting `DEFAULT_MCP_LIST_TTL_MS`, with per-request `AsyncLocalStorage` auth isolation, private list cache TTL/bounds, and cancellation signal propagation; malformed requests answer `-32600`/`-32602` in place of `-32700`/`-32000` and an empty batch answers `400` in place of `202` (`core-335`, `core-349`).
 - **Non-breaking**: added interface adoption guide `docs/adoption/interface.md` and linked to it from `docs/SUITE_CHROME_MIGRATION.md`. (`core-615`)
 - **Non-breaking**: added browser-safe `@agent-fabric/core/config/schema` entrypoint exporting `defineSettings`, `UnknownSettingError`, and schema types (`core-623`).
 - **Non-breaking**: widened `Migration.run` return type to `unknown` in `@agent-fabric/core/db` so migrations returning `convertTable` or `revertTable` compile cleanly and are awaited on PostgreSQL. (`core-622`)

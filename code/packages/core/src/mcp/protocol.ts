@@ -52,6 +52,9 @@ export function createAuthenticatedMcpProtocol(
       const headers = new Headers(response.headers);
       headers.set('content-type', 'application/json');
       headers.delete('content-length');
+      headers.delete('connection');
+      headers.delete('x-accel-buffering');
+      headers.delete('cache-control');
       const result = results.length > 1 ? `[${results.join(',')}]` : results[0] ?? null;
       return new Response(result, { status: response.status, statusText: response.statusText, headers });
     });

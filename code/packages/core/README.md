@@ -267,12 +267,15 @@ client backed by `safeFetch`.
 ## MCP Handlers and Output Budgets
 
 `createMcpHandler` and `createLazyMcpGatewayHandler` in `@agent-fabric/core/mcp`
+serve MCP protocol `2026-07-28` and older MCP protocol versions at the same address without a setting, and
 support:
 
 - `enabled` (`boolean | () => boolean`, defaulting to `MCP_ENABLED`, `true` when unset)
 - `scopeMatcher` (`McpScopeMatcher | McpScopeMatcherOptions`, defaulting to exact match plus `admin`/`*` wildcard; `createScopeMatcher({ aliases, adminScopes })` adds scope aliases)
 - `rateLimit` (`{ limiter?, limit, windowMs, key? }`, enforced after authentication)
 - `maxBodyBytes` (`413` on overflow) and `allowedOrigins` (`403` when `Origin` is present and unlisted)
+- `listTtlMs` (non-negative integer `tools/list` private cache hint TTL in ms, defaulting to `60000`)
+- `maxSubscriptions` (non-negative integer maximum active resource subscriptions per session, defaulting to `@modelcontextprotocol/server`'s default)
 - `errorMapper` (defaults to `publicError` instead of leaking internal error details)
 - resilient `onAudit` (audit hook failures are logged without failing the tool response)
 - `maxOutputChars` (default `24_000`, minimum `MIN_OUTPUT_BUDGET_CHARS = 200`) applied to tool results, error messages, and descriptions
