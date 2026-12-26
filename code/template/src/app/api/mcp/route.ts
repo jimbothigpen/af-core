@@ -3,24 +3,17 @@ import { apiKeyAuthToMcp, authenticateApiKey, type ApiKeyStore } from '@agent-fa
 import { z } from 'zod';
 import { ECHO_TOOL_NAME, MCP_TOOL_PREFIX } from '@/lib/capabilities';
 import { config, log } from '@/lib/server';
+import { getApiKeyStore } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-/**
- * MCP bearer authentication.
- *
- * Production services replace this store with a DB-backed implementation
- * (`api_keys` table). The template keeps the hook pluggable so the contract
- * (`401` + `WWW-Authenticate: Bearer` on a missing/invalid token) is verified
- * without any seeded keys.
- */
 let keyStore: ApiKeyStore | undefined;
 export function setApiKeyStore(store: ApiKeyStore): void {
   keyStore = store;
 }
 
 const authenticate: McpAuthenticate = async (request) => {
-  const result = await authenticateApiKey(request, { service: config.service, store: keyStore });
+  const result = await authenticateApiKey(request, { service: config.service, store: keyStore ?? await getApiKeyStore() });
   return apiKeyAuthToMcp(result);
 };
 

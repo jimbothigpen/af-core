@@ -4,6 +4,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { apiKeysMigrations, runAdvisoryMigrations } from '@agent-fabric/core/db';
 import { getEnvBool } from '@agent-fabric/core/config';
 import {
   authenticateLocalUser,
@@ -12,6 +13,10 @@ import {
   createLocalUsersRouter,
   createLogoutHandler,
   createSessionManager,
+  createSqlSessionStore,
+  createDbApiKeyStore,
+  createOidcHandlers,
+  type AsyncSessionManager,
   getLoginCapabilities,
   getSessionSecret,
   isLocalAdminEnabled,
@@ -62,6 +67,35 @@ export function getSessionManager(env: NodeJS.ProcessEnv = process.env): Session
   });
 }
 
+export async function getStoredSessionManager(env: NodeJS.ProcessEnv = process.env): Promise<AsyncSessionManager> {
+  await migrate();
+  return createSessionManager({
+    service: config.service,
+    publicUrl: env.PUBLIC_URL ?? config.publicUrl,
+    secret: resolveSessionSecret(env),
+    store: createSqlSessionStore(await getDb()),
+    env,
+  });
+}
+
+export async function getApiKeyStore(tenantId?: string) {
+  await migrate();
+  const db = await getDb();
+  await runAdvisoryMigrations(db, { lockKey: `af-core:${config.service}`, migrations: apiKeysMigrations });
+  return createDbApiKeyStore(db, { service: config.service, tenantId });
+}
+
+export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.env) {
+  const publicUrl = env.PUBLIC_URL ?? config.publicUrl;
+  return createOidcHandlers({
+    client: { env, redirectUri: `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback` },
+    sessions: await getStoredSessionManager(env),
+    publicUrl,
+    env,
+    txSecret: resolveSessionSecret(env),
+  });
+}
+
 let storePromise: Promise<LocalUserStore | null> | undefined;
 
 /** Ensures migrations have run and returns the composite DB + env-admin `LocalUserStore`. */
@@ -97,7 +131,7 @@ export async function authenticateLocalSession(
   const store = await getLocalUserStore(env);
   if (!store) return null;
   const authenticate = createLocalSessionAuthenticator({
-    sessionManager: getSessionManager(env),
+    sessionManager: await getStoredSessionManager(env),
     store,
     env,
   });
@@ -109,6 +143,19 @@ export async function getAuthenticatedPublicUser(
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<PublicLocalUser | null> {
+  const payload = await (await getStoredSessionManager(env)).get(request);
+  if (payload?.data?.authMethod === 'oidc') {
+    return {
+      id: payload.sub,
+      username: payload.sub,
+      role: Array.isArray(payload.data.roles) && payload.data.roles.includes('admin') ? 'admin' : 'user',
+      isActive: true,
+      tenantId: payload.tenantId,
+      email: typeof payload.data.email === 'string' ? payload.data.email : null,
+      displayName: typeof payload.data.name === 'string' ? payload.data.name : null,
+      readOnly: true,
+    };
+  }
   const actor = await authenticateLocalSession(request, env);
   if (!actor?.subject) return null;
   const store = await getLocalUserStore(env);
@@ -146,21 +193,8 @@ export function toSuiteUser(user: Pick<LocalUserRecord, 'username' | 'displayNam
   return { label, role: user.role };
 }
 
-let warnedOidcUnsupported = false;
-
-/**
- * Returns whether OIDC SSO is active in `af-template` (always `false` because
- * the minimal template only mounts local auth routes). Logs a one-time warning
- * when `OIDC_ENABLED=true` is configured so operators know why OIDC controls
- * remain disabled.
- */
 export function isTemplateOidcEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const requested = getEnvBool('OIDC_ENABLED', config.oidc.enabled, env);
-  if (requested && !warnedOidcUnsupported) {
-    warnedOidcUnsupported = true;
-    log.warn('OIDC_ENABLED is set, but af-template exposes local auth routes only; reporting oidcEnabled=false');
-  }
-  return false;
+  return getEnvBool('OIDC_ENABLED', config.oidc.enabled, env);
 }
 
 /** Returns login capability flags consistent with the routes mounted by `af-template`. */
@@ -178,11 +212,11 @@ export async function handleLogoutRequest(
 ): Promise<Response> {
   const publicUrl = env.PUBLIC_URL ?? config.publicUrl;
   let store: LocalUserStore | null = null;
-  let sessionManager: SessionManager | undefined;
+  let sessionManager: AsyncSessionManager | undefined;
   try {
     store = await getLocalUserStore(env);
     if (store) {
-      sessionManager = getSessionManager(env);
+      sessionManager = await getStoredSessionManager(env);
     }
   } catch (error) {
     log.warn('logout session revocation unavailable', {
@@ -196,6 +230,7 @@ export async function handleLogoutRequest(
     const handler = createLogoutHandler({
       service: config.service,
       publicUrl,
+      sessionManager,
       revokeSession: {
         sessionManager,
         store,
@@ -233,7 +268,7 @@ export async function handleLocalUsersRequest(
       { status: 503, headers: { 'cache-control': 'no-store' } },
     );
   }
-  const sessionManager = getSessionManager(env);
+  const sessionManager = await getStoredSessionManager(env);
   const router = createLocalUsersRouter({
     store,
     sessionManager,

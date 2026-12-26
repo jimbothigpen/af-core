@@ -1,10 +1,9 @@
-import { checkLoginCsrfAndMediaType, resolveUnknownIpRpm } from '@agent-fabric/core/auth';
+import { checkLoginCsrfAndMediaType, createLocalLoginHandler, resolveUnknownIpRpm } from '@agent-fabric/core/auth';
 import { BodyTooLargeError, InvalidJsonError, readJsonWithLimit } from '@agent-fabric/core/ops';
 import {
   authenticateLocalUser,
-  createLocalUserSession,
   getLocalUserStore,
-  getSessionManager,
+  getStoredSessionManager,
   isLocalLoginEnabled,
   localLoginThrottleResponse,
   throttleLocalLogin,
@@ -68,33 +67,19 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const store = await getLocalUserStore();
-  if (!store) {
-    return Response.json(
-      { error: 'invalid_credentials', message: 'Invalid username or password' },
-      { status: 401, headers: NO_STORE_HEADERS },
-    );
-  }
-
-  const user = await authenticateLocalUser(store, { username, password, tenantId }, { tenantId });
-  if (!user) {
-    return Response.json(
-      { error: 'invalid_credentials', message: 'Invalid username or password' },
-      { status: 401, headers: NO_STORE_HEADERS },
-    );
-  }
-
-  const session = createLocalUserSession(getSessionManager(), user);
-  return Response.json(
-    { user: toPublicLocalUser(user) },
-    {
-      status: 200,
-      headers: {
-        ...NO_STORE_HEADERS,
-        'set-cookie': session.setCookie,
-      },
+  const handler = createLocalLoginHandler({
+    sessions: await getStoredSessionManager(),
+    publicUrl: process.env.PUBLIC_URL ?? config.publicUrl,
+    throttle: () => null,
+    verify: async ({ username, password, tenantId }) => {
+      const store = await getLocalUserStore();
+      return store ? authenticateLocalUser(store, { username, password, tenantId }, { tenantId }) : null;
     },
-  );
+    mapResponse: (_payload, { user }) => ({ user: toPublicLocalUser(user) }),
+  });
+  return handler(new Request(request.url, {
+    method: 'POST', headers: request.headers, body: JSON.stringify({ username, password, tenantId }),
+  }));
 }
 
 function methodNotAllowed(): Response {
