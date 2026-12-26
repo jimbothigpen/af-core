@@ -9,6 +9,7 @@ import {
   BodyTooLargeError,
   InvalidJsonError,
   PublicError,
+PUBLIC_ERROR_SYMBOL,
   UiDisabledError,
   apiError,
   createLogger,
@@ -17,6 +18,8 @@ import {
 } from '../../src/ops/index.js';
 import { jsonResponse } from '../../src/ops/response.js';
 import { SecretStoreError } from '../../src/secrets/index.js';
+import { InvalidCursorError } from '../../src/db/cursor.js';
+import { ConfigLockedError } from '../../src/config/manager.js';
 
 describe('ops/response json()', () => {
   it('returns JSON with content-type and cache-control: no-store', async () => {
@@ -36,6 +39,40 @@ describe('ops/response json()', () => {
 });
 
 describe('ops/errors apiError() & publicError()', () => {
+it.each([
+[new InvalidCursorError(), 400, 'invalid_cursor'],
+[new ConfigLockedError(), 409, 'config_locked'],
+] as const)('publicError maps %s to %i %s', async (err, status, code) => {
+const res = publicError(err);
+expect(res.status).toBe(status);
+expect(res.headers.get('cache-control')).toBe('no-store');
+await expect(res.json()).resolves.toEqual({ error: code, message: err.message });
+});
+
+it('publicError accepts a marked custom service error', async () => {
+class ServiceError extends Error {
+readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+readonly status = 429;
+readonly code = 'service_busy';
+readonly retryAfter = 3;
+}
+const res = publicError(new ServiceError('Try later'));
+expect(res.status).toBe(429);
+expect(res.headers.get('retry-after')).toBe('3');
+await expect(res.json()).resolves.toEqual({ error: 'service_busy', message: 'Try later' });
+});
+
+it('publicError hides unmarked status and code properties', async () => {
+const lines: string[] = [];
+const logger = createLogger('test-svc', { sink: (line) => lines.push(line) });
+const err = Object.assign(new Error('Private detail'), { status: 400, code: 'x' });
+const res = publicError(err, { logger, requestId: 'req-unmarked' });
+expect(res.status).toBe(500);
+await expect(res.json()).resolves.toEqual({
+error: 'internal_error', message: 'Internal error', requestId: 'req-unmarked',
+});
+expect(lines).toHaveLength(1);
+});
   it('apiError returns {error, message} with no-store and optional Retry-After header', async () => {
     const res = apiError(429, 'rate_limited', 'Too many requests', { retryAfter: 12 });
     expect(res.status).toBe(429);
