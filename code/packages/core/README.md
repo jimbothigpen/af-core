@@ -237,23 +237,6 @@ support:
 when `maxChars` is below `200`, and `applyOutputBudget` guarantees valid JSON
 when truncating structured results.
 
-### MCP Client
-
-`createMcpClient(options: McpClientOptions): McpClient` in `@agent-fabric/core/mcp`
-creates a stateless Streamable HTTP MCP client backed by `safeFetch`:
-
-- `url` (required), `token` (Bearer auth), `headers`, `egress`, `allowedHosts`,
-  and `allowedPorts` (defaults to `[80, 443]` plus the configured `url` port).
-- `timeoutMs` (default `DEFAULT_MCP_CLIENT_TIMEOUT_MS = 30_000`),
-  `maxResultBytes` (default `DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES = 1048576`),
-  and `retries` (default `DEFAULT_MCP_CLIENT_RETRIES = 0`, retrying transient
-  `429`/`502`/`503`/`504`, `SafeFetchError` `timeout`/`dns_failed`, and
-  socket reset/refused/timeout errors with `Retry-After` or exponential backoff).
-- `listTools(params?)` paginates via `nextCursor` (guarding against duplicate
-  cursors) and `callTool(params, resultSchema?, { signal })` supports
-  `application/json` and `text/event-stream` SSE responses, throwing `McpToolError`
-  (`toolName`, `content`, `structuredContent`) when `isError: true`.
-
 ## UI Components
 
 `@agent-fabric/core/ui` exports:
