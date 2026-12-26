@@ -8,6 +8,7 @@ import {
 } from '@modelcontextprotocol/client';
 import {
   EventsClientExtension,
+  EventsError,
   generateWebhookSecret,
   verifyWebhookRequest,
   type WebhookSecrets,
@@ -498,36 +499,143 @@ describe('MCP Events webhooks revocation and keyId enforcement', () => {
     expect(auditEvents.filter((e) => !e.ok)).toHaveLength(0);
   }, 15_000);
 
-  it('keeps saved keyId when store.put is called without a request (refresh)', async () => {
+  it('delivers after renewal by a sign-in without keyId when the old key is revoked', async () => {
     const store = await createSharedStore();
-    const record = {
-      id: 'sub-refresh-1',
-      principal: JSON.stringify(['tenant-r', 'user-r']),
-      name: 'order.created',
-      arguments: {},
-      url: 'https://example.com/hook',
-      secret: 'secret-1',
-      expiresAt: Date.now() + 60_000,
-      createdAt: Date.now(),
-      keyId: 'key-saved',
-    };
-    await store.put(record);
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const delivered: unknown[] = [];
+    const checkedKeyIds: Array<string | undefined> = [];
+    const tracker = makeSecretTracker();
+    let keyId: string | undefined = 'key-saved';
+    let keyRevoked = false;
 
-    // Refresh put without keyId keeps the saved keyId.
-    await store.put({
-      id: 'sub-refresh-1',
-      principal: JSON.stringify(['tenant-r', 'user-r']),
-      name: 'order.created',
-      arguments: {},
-      url: 'https://example.com/hook',
-      secret: 'secret-1',
-      expiresAt: Date.now() + 120_000,
-      createdAt: record.createdAt,
+    const receiver = await startLocalReceiver(async (req) => {
+      const verified = await verifyWebhookRequest(req, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') delivered.push(verified.event.data);
+      return new Response(null, { status: 204 });
     });
+    cleanups.push(() => receiver.close());
 
-    const loaded = (await store.get('sub-refresh-1')) as SqlWebhookSubscriptionRecord | undefined;
-    expect(loaded?.keyId).toBe('key-saved');
-    expect(loaded?.tenantId).toBe('tenant-r');
-    expect(loaded?.subject).toBe('user-r');
+    const handler = createMcpHandler({
+      name: 'webhooks-keyless-renewal',
+      version: '1.0.0',
+      authenticate: (): McpAuthContext => ({
+        subject: 'user-r',
+        tenantId: 'tenant-r',
+        scopes: ['events:read'],
+        authMethod: keyId ? 'api_key' : 'jwt',
+        ...(keyId ? { keyId } : {}),
+      }),
+      tools: [],
+      events: [makeOrderEvent(eventStore)],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+          isStillAllowed: ({ keyId: savedKeyId }) => {
+            checkedKeyIds.push(savedKeyId);
+            return savedKeyId !== 'key-saved' || !keyRevoked;
+          },
+        },
+      },
+    });
+    const conn = await connectV2(handler, 'tok-key');
+    cleanups.push(() => conn.close());
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+    const params = {
+      name: 'order.created',
+      arguments: {},
+      delivery: { mode: 'webhook', url: receiver.url, secret },
+    };
+    const sub = await conn.client.request(
+      { method: 'events/subscribe', params } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+    expect((await store.get(sub.id) as SqlWebhookSubscriptionRecord)?.keyId).toBe('key-saved');
+
+    keyId = undefined;
+    const signIn = await connectV2(handler, 'tok-sign-in');
+    cleanups.push(() => signIn.close());
+    const renewed = await signIn.client.request(
+      { method: 'events/subscribe', params: { ...params, cursor: '0' } } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    expect(renewed.id).toBe(sub.id);
+    keyRevoked = true;
+    eventStore.push({ id: 'ev-renewed', tenantId: 'tenant-r', orderId: 'ord-renewed' });
+    await waitFor(() => delivered.length === 1);
+    expect(delivered).toEqual([{ orderId: 'ord-renewed', tenantId: 'tenant-r' }]);
+    expect(checkedKeyIds).toContain(undefined);
+    const saved = await store.get(sub.id) as SqlWebhookSubscriptionRecord | undefined;
+    expect(saved).toBeDefined();
+    expect(saved?.keyId == null).toBe(true);
+    expect(saved?.tenantId).toBe('tenant-r');
+    expect(saved?.subject).toBe('user-r');
+  });
+
+  it('sends kind terminated to the receiver when check() throws EventsError forbidden', async () => {
+    const store = await createSharedStore();
+    const tracker = makeSecretTracker();
+    const receivedKinds: string[] = [];
+    let forbidden = false;
+    const receiver = await startLocalReceiver(async (req) => {
+      const verified = await verifyWebhookRequest(req, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      receivedKinds.push(verified.kind);
+      return new Response(null, { status: 204 });
+    });
+    cleanups.push(() => receiver.close());
+    const handler = createMcpHandler({
+      name: 'webhooks-check-forbidden',
+      version: '1.0.0',
+      authenticate: () => ({ subject: 'user-f', tenantId: 'tenant-f', scopes: ['events:read'] }),
+      tools: [],
+      events: [defineMcpEvent({
+        name: 'order.created',
+        description: 'Order created',
+        inputSchema: z.object({}).strict(),
+        payloadSchema: z.object({ orderId: z.string() }).strict(),
+        scopes: ['events:read'],
+        check: () => {
+          if (forbidden) throw new EventsError('forbidden');
+          return { events: [], cursor: '0' };
+        },
+      })],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+          isStillAllowed: () => true,
+        },
+      },
+    });
+    const conn = await connectV2(handler, 'tok-forbidden');
+    cleanups.push(() => conn.close());
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+    const sub = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+    forbidden = true;
+    await waitFor(() => receivedKinds.includes('terminated'));
+    expect(receivedKinds).toEqual(['terminated']);
+    await waitFor(async () => (await store.get(sub.id)) === undefined);
   });
 });
