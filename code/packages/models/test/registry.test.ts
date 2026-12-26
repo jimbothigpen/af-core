@@ -3,7 +3,7 @@ import BaseEmbedding from '../src/base/embedding.js';
 import BaseLLM from '../src/base/llm.js';
 import BaseModelProvider from '../src/base/provider.js';
 import { ModelRegistry, createInMemoryRegistryCache } from '../src/registry.js';
-import type { ConfigModelProvider, ModelList } from '../src/types.js';
+import type { ConfigModelProvider, FetchLike, ModelList } from '../src/types.js';
 
 class MockChatLLM extends BaseLLM<Record<string, any>> {
   async generateText() {
