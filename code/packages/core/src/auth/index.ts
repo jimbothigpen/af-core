@@ -316,3 +316,10 @@ export type {
   AuditStore,
   WriteAuditLogOptions,
 } from './audit.js';
+
+export { deriveKeyRole, resolveOidcAccess } from './access.js';
+export type {
+  OidcAccessReason,
+  OidcAccessResult,
+  OidcAccessSettings,
+} from './access.js';
