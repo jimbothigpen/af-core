@@ -312,9 +312,12 @@ and `allowedPorts: [80, 443]`, ignoring scraper/outbound environment settings;
 `egress: 'private'` and `'any'` still block cloud metadata and link-local
 addresses, and passing `allowedPorts` replaces the default ports.
 `connectTimeoutMs` bounds connection establishment (throwing `RangeError` for
-negative or non-finite values). Redirects are validated per hop with
-cross-origin stripping of `authorization`, `cookie`, `x-api-key`, and
-`proxy-authorization` headers, and requests support `AbortSignal` cancellation.
+negative or non-finite values). Redirects (capped at 20) are validated per hop
+with cross-origin stripping of `CROSS_ORIGIN_SECRET_HEADERS` (`authorization`,
+`cookie`, `x-api-key`, `x-goog-api-key`, `api-key`, and `proxy-authorization`),
+and requests support `AbortSignal` cancellation. A request body that is a stream
+is buffered/kept in memory until the reply arrives because a redirect may need
+to replay it.
 
 ## OTel
 

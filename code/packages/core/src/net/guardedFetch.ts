@@ -4,9 +4,11 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
-  assertPublicUrl, assertRedirectAllowed, createPinnedLookup, resolveTarget, SafeFetchError,
+  assertPublicUrl, assertRedirectAllowed, createPinnedLookup, CROSS_ORIGIN_SECRET_HEADERS, resolveTarget, SafeFetchError,
   type ResolvedTarget,
 } from './safeFetch.js';
+
+const MAX_REDIRECTS = 20;
 
 export interface GuardedFetchOptions {
   egress?: 'public' | 'private' | 'any';
@@ -34,21 +36,28 @@ function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?:
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let incoming: http.IncomingMessage | undefined;
+    let settled = false;
     const cleanup = () => {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
     };
+    const settleReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
     const abort = () => {
       incoming?.destroy(signal.reason);
       request.destroy(signal.reason);
-      reject(signal.reason);
+      settleReject(signal.reason);
     };
     signal.addEventListener('abort', abort, { once: true });
     if (connectTimeoutMs !== undefined) {
       timer = setTimeout(() => {
         const error = new SafeFetchError('timeout', `Connection timed out after ${connectTimeoutMs}ms`);
         request.destroy(error);
-        reject(error);
+        settleReject(error);
       }, connectTimeoutMs);
       timer.unref();
     }
@@ -56,39 +65,60 @@ function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?:
       socket.once(target.url.protocol === 'https:' ? 'secureConnect' : 'connect', () => clearTimeout(timer));
     });
     request.on('error', (error) => {
-      cleanup();
-      reject(error);
+      settleReject(error);
+    });
+    request.on('upgrade', (response, socket) => {
+      socket.destroy();
+      response.destroy();
+      request.destroy();
+      settleReject(new SafeFetchError('invalid_response', 'HTTP 101 Switching Protocols is not supported'));
     });
     request.on('response', (response) => {
-      incoming = response;
-      clearTimeout(timer);
-      response.once('close', cleanup);
-      const responseHeaders = new Headers();
-      for (let index = 0; index < response.rawHeaders.length; index += 2) {
-        responseHeaders.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
+      try {
+        incoming = response;
+        clearTimeout(timer);
+        response.once('close', cleanup);
+        const responseHeaders = new Headers();
+        for (let index = 0; index < response.rawHeaders.length; index += 2) {
+          responseHeaders.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
+        }
+        const status = response.statusCode!;
+        if (status === 101) {
+          throw new SafeFetchError('invalid_response', 'HTTP 101 Switching Protocols is not supported');
+        }
+        const nullBody = source.method === 'HEAD' || [204, 205, 304].includes(status);
+        let body: Readable = response;
+        const encoding = responseHeaders.get('content-encoding');
+        if (!nullBody && ['gzip', 'deflate', 'br'].includes(encoding ?? '')) {
+          const decoder = encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : createInflate();
+          response.on('error', (error) => decoder.destroy(error));
+          decoder.once('close', () => response.destroy());
+          body = response.pipe(decoder);
+        }
+        const result = new Response(nullBody ? null : Readable.toWeb(body) as ReadableStream<Uint8Array>, {
+          status,
+          statusText: response.statusMessage,
+          headers: responseHeaders,
+        });
+        if (nullBody) response.resume();
+        if (!settled) {
+          settled = true;
+          resolve(result);
+        }
+      } catch (error) {
+        response.destroy();
+        request.destroy();
+        settleReject(
+          error instanceof SafeFetchError
+            ? error
+            : new SafeFetchError('invalid_response', error instanceof Error ? error.message : String(error)),
+        );
       }
-      const status = response.statusCode!;
-      const nullBody = source.method === 'HEAD' || [204, 205, 304].includes(status);
-      let body: Readable = response;
-      const encoding = responseHeaders.get('content-encoding');
-      if (!nullBody && ['gzip', 'deflate', 'br'].includes(encoding ?? '')) {
-        const decoder = encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : createInflate();
-        response.on('error', (error) => decoder.destroy(error));
-        decoder.once('close', () => response.destroy());
-        body = response.pipe(decoder);
-      }
-      const result = new Response(nullBody ? null : Readable.toWeb(body) as ReadableStream<Uint8Array>, {
-        status,
-        statusText: response.statusMessage,
-        headers: responseHeaders,
-      });
-      if (nullBody) response.resume();
-      resolve(result);
     });
     if (source.body) {
       void pipeline(Readable.fromWeb(source.body as Parameters<typeof Readable.fromWeb>[0]), request).catch((error: unknown) => {
         request.destroy(error instanceof Error ? error : new Error(String(error)));
-        reject(error);
+        settleReject(error);
       });
     } else request.end();
   });
@@ -102,6 +132,7 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
   return async (input, init) => {
     let request = new Request(input, init);
     let redirected = false;
+    let redirects = 0;
     const visited = new Set<string>();
     for (;;) {
       request.signal.throwIfAborted();
@@ -129,11 +160,16 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
         if (replay !== request) void replay.body?.cancel().catch(() => {});
         throw new TypeError('Redirect forbidden by request redirect mode');
       }
+      if (redirects >= MAX_REDIRECTS) {
+        if (replay !== request) void replay.body?.cancel().catch(() => {});
+        throw new SafeFetchError('too_many_redirects', `Exceeded ${MAX_REDIRECTS} redirects`);
+      }
+      redirects += 1;
       const next = assertPublicUrl(new URL(location, url).href, { allowedPorts });
       assertRedirectAllowed(url, next);
       const headers = new Headers(request.headers);
       if (next.origin !== url.origin) {
-        for (const name of ['authorization', 'cookie', 'x-api-key', 'proxy-authorization']) headers.delete(name);
+        for (const name of CROSS_ORIGIN_SECRET_HEADERS) headers.delete(name);
       }
       const dropBody = response.status === 303 && !['GET', 'HEAD'].includes(request.method)
         || [301, 302].includes(response.status) && request.method === 'POST';

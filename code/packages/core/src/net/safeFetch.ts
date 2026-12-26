@@ -396,7 +396,16 @@ export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): P
   return { url, address: chosen.address, family: chosen.family };
 }
 
-const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'x-api-key', 'proxy-authorization']);
+export const CROSS_ORIGIN_SECRET_HEADERS: readonly string[] = Object.freeze([
+  'authorization',
+  'cookie',
+  'x-api-key',
+  'x-goog-api-key',
+  'api-key',
+  'proxy-authorization',
+]);
+
+const CREDENTIAL_HEADERS = new Set(CROSS_ORIGIN_SECRET_HEADERS);
 
 function stripCredentialHeaders(headers: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {};
