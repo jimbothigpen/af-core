@@ -201,8 +201,13 @@ export function createDbLocalUserStore(
       const rows = await db
         .select()
         .from(table)
-        .where(and(eq(table.tenantId, tenant), eq(table.username, normalized)))
-        .limit(1);
+        .where(and(eq(table.tenantId, tenant), sql`lower(${table.username}) = ${normalized.toLowerCase()}`))
+        .limit(2);
+      if (rows.length > 1) {
+        throw new LocalUserConflictError(
+          `Multiple local users match "${normalized}" differing only in case: ${rows.map((r) => r.username).join(', ')}`,
+        );
+      }
       return rows[0] ? toRecord(rows[0]) : null;
     },
 
@@ -238,6 +243,14 @@ export function createDbLocalUserStore(
 
     async createUser(input: LocalUserCreateInput) {
       const values = buildNewUserValues(input);
+      const existing = await db
+        .select({ id: table.id })
+        .from(table)
+        .where(and(eq(table.tenantId, values.tenantId), sql`lower(${table.username}) = ${values.username.toLowerCase()}`))
+        .limit(1);
+      if (existing.length > 0) {
+        throw new LocalUserConflictError(`Local user "${values.username}" already exists`);
+      }
       try {
         const rows = await db.insert(table).values(values).returning();
         return toRecord(rows[0] ?? values);
