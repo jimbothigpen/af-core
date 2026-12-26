@@ -55,6 +55,42 @@ export abstract class BaseModelProvider<CONFIG = Record<string, any>> {
     };
   }
 
+  getCustomModels(): ModelList {
+    const custom = this.getConfiguredCustomModels();
+    return {
+      chat: [...custom.chatModels],
+      embedding: [...custom.embeddingModels],
+    };
+  }
+
+  protected async ensureChatModelExists(
+    key: string,
+    invalidMessage: string,
+  ): Promise<void> {
+    const custom = this.getConfiguredCustomModels();
+    if (custom.chatModels.some((m) => m.key === key)) {
+      return;
+    }
+    const modelList = await this.getModelList();
+    if (!modelList.chat.some((m) => m.key === key)) {
+      throw new Error(invalidMessage);
+    }
+  }
+
+  protected async ensureEmbeddingModelExists(
+    key: string,
+    invalidMessage: string,
+  ): Promise<void> {
+    const custom = this.getConfiguredCustomModels();
+    if (custom.embeddingModels.some((m) => m.key === key)) {
+      return;
+    }
+    const modelList = await this.getModelList();
+    if (!modelList.embedding.some((m) => m.key === key)) {
+      throw new Error(invalidMessage);
+    }
+  }
+
   abstract getDefaultModels(): Promise<ModelList>;
   abstract getModelList(): Promise<ModelList>;
   abstract loadChatModel(modelName: string): Promise<BaseLLM<any>>;

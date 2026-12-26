@@ -217,8 +217,12 @@ export class ModelRegistry {
         `Failed to get model list${contextLabel}. Type: ${type}, ID: ${id}, Error: ${message}`,
         err,
       );
+      const customModels =
+        typeof instance.getCustomModels === 'function'
+          ? instance.getCustomModels()
+          : { chat: [], embedding: [] };
       return {
-        models: { chat: [], embedding: [] },
+        models: customModels,
         status: 'error',
         error: message,
       };

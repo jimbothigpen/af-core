@@ -96,15 +96,10 @@ class GeminiProvider extends BaseModelProvider<GeminiConfig> {
   }
 
   async loadChatModel(key: string): Promise<BaseLLM<any>> {
-    const modelList = await this.getModelList();
-
-    const exists = modelList.chat.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Gemini Chat Model. Invalid Model Selected',
-      );
-    }
+    await this.ensureChatModelExists(
+      key,
+      'Error Loading Gemini Chat Model. Invalid Model Selected',
+    );
 
     return new GeminiLLM({
       apiKey: this.config.apiKey,
@@ -116,14 +111,10 @@ class GeminiProvider extends BaseModelProvider<GeminiConfig> {
   }
 
   async loadEmbeddingModel(key: string): Promise<BaseEmbedding<any>> {
-    const modelList = await this.getModelList();
-    const exists = modelList.embedding.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Gemini Embedding Model. Invalid Model Selected.',
-      );
-    }
+    await this.ensureEmbeddingModelExists(
+      key,
+      'Error Loading Gemini Embedding Model. Invalid Model Selected.',
+    );
 
     return new GeminiEmbedding({
       apiKey: this.config.apiKey,

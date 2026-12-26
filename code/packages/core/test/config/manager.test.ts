@@ -732,4 +732,36 @@ describe('ConfigManager read during reload, getFresh, and custom invalidationCha
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('shows empty secrets as empty string in public snapshots and preserves or refuses redacted leaves on secret rows', async () => {
+    const schema = defineSettings({
+      plainSecret: { type: 'string', secret: true },
+      docWithEmpty: { type: 'document', secretPaths: ['one.token'] },
+    });
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env, schema });
+
+    await manager.set('plainSecret', '');
+    await manager.setDocument('docWithEmpty', { one: { token: '' }, label: 'ok' });
+
+    expect(manager.toPublicObject()).toEqual({
+      plainSecret: '',
+      docWithEmpty: JSON.stringify({ one: { token: '' }, label: 'ok' }),
+    });
+
+    // Re-saving the empty secret from public snapshot succeeds without error
+    await manager.setDocument('docWithEmpty', { one: { token: '' }, label: 'ok2' });
+    expect(manager.getDocument('docWithEmpty')).toEqual({ one: { token: '' }, label: 'ok2' });
+
+    // Secret row without secretPaths: preserves old value on REDACTED, errors when missing
+    const unschemed = new ConfigManager({ store: memoryStore(), env });
+    await unschemed.setDocument('secDoc', { a: 'top-secret', b: 1 }, { secret: true });
+    await unschemed.setDocument('secDoc', { a: REDACTED, b: 2 });
+    expect(unschemed.getDocument('secDoc')).toEqual({ a: 'top-secret', b: 2 });
+
+    await expect(
+      unschemed.setDocument('secDoc', { a: 'ok', missing: REDACTED }),
+    ).rejects.toThrow(/existing value/i);
+    expect(unschemed.getDocument('secDoc')).toEqual({ a: 'top-secret', b: 2 });
+  });
 });

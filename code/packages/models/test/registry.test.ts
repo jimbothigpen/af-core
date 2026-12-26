@@ -456,4 +456,75 @@ describe('ModelRegistry', () => {
       }
     },
   );
+
+  it.each([
+    {
+      type: 'openai',
+      config: {
+        apiKey: `${'sk'}-custom-openai`,
+        baseURL: 'https://compat.example.com/v1',
+      },
+    },
+    {
+      type: 'groq',
+      config: { apiKey: `${'gsk'}_custom_groq` },
+    },
+    {
+      type: 'gemini',
+      config: { apiKey: `${'AIza'}CustomGemini` },
+    },
+    {
+      type: 'anthropic',
+      config: { apiKey: `${'sk'}-ant-custom` },
+    },
+    {
+      type: 'ollama',
+      config: { baseURL: 'http://127.0.0.1:11434' },
+    },
+    {
+      type: 'lmstudio',
+      config: { baseURL: 'http://127.0.0.1:1234/v1' },
+    },
+    {
+      type: 'lemonade',
+      config: { baseURL: 'http://127.0.0.1:8000/api/v1' },
+    },
+  ])(
+    'keeps configured custom models loadable and listed alongside status error on 404 for $type',
+    async ({ type, config }) => {
+      const fetchImpl: FetchLike = () =>
+        Promise.resolve(
+          new Response('Not Found', { status: 404, statusText: 'Not Found' }),
+        );
+
+      const registry = new ModelRegistry({
+        loadProviders: () => [
+          {
+            id: `p-custom-${type}`,
+            name: `Custom ${type}`,
+            type,
+            chatModels: [],
+            embeddingModels: [],
+            config,
+          },
+        ],
+        getConfiguredModels: () => [{ key: 'mine', name: 'Mine' }],
+        fetchImpl,
+        onError: () => {},
+      });
+
+      const active = await registry.getActiveProviders();
+      expect(active).toHaveLength(1);
+      expect(active[0]?.status).toBe('error');
+      expect(active[0]?.error).toContain('404');
+      expect(active[0]?.chatModels).toEqual([{ key: 'mine', name: 'Mine' }]);
+
+      const loadedMine = await registry.loadChatModel(`p-custom-${type}`, 'mine');
+      expect(loadedMine).toBeDefined();
+
+      await expect(
+        registry.loadChatModel(`p-custom-${type}`, 'unknown-model'),
+      ).rejects.toThrow(/404/);
+    },
+  );
 });

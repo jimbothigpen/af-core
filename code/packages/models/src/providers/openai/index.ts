@@ -217,15 +217,10 @@ class OpenAIProvider extends BaseModelProvider<OpenAIConfig> {
   }
 
   async loadChatModel(key: string): Promise<BaseLLM<any>> {
-    const modelList = await this.getModelList();
-
-    const exists = modelList.chat.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        `Error Loading OpenAI Chat Model. Invalid Model Selected: ${key}`,
-      );
-    }
+    await this.ensureChatModelExists(
+      key,
+      `Error Loading OpenAI Chat Model. Invalid Model Selected: ${key}`,
+    );
 
     return new OpenAILLM({
       apiKey: this.config.apiKey || 'not-needed',
@@ -238,14 +233,10 @@ class OpenAIProvider extends BaseModelProvider<OpenAIConfig> {
   }
 
   async loadEmbeddingModel(key: string): Promise<BaseEmbedding<any>> {
-    const modelList = await this.getModelList();
-    const exists = modelList.embedding.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        `Error Loading OpenAI Embedding Model. Invalid Model Selected: ${key}`,
-      );
-    }
+    await this.ensureEmbeddingModelExists(
+      key,
+      `Error Loading OpenAI Embedding Model. Invalid Model Selected: ${key}`,
+    );
 
     return new OpenAIEmbedding({
       apiKey: this.config.apiKey || 'not-needed',

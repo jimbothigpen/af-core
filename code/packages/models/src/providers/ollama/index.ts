@@ -88,15 +88,10 @@ class OllamaProvider extends BaseModelProvider<OllamaConfig> {
   }
 
   async loadChatModel(key: string): Promise<BaseLLM<any>> {
-    const modelList = await this.getModelList();
-
-    const exists = modelList.chat.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Ollama Chat Model. Invalid Model Selected',
-      );
-    }
+    await this.ensureChatModelExists(
+      key,
+      'Error Loading Ollama Chat Model. Invalid Model Selected',
+    );
 
     return new OllamaLLM({
       baseURL: this.config.baseURL,
@@ -106,14 +101,10 @@ class OllamaProvider extends BaseModelProvider<OllamaConfig> {
   }
 
   async loadEmbeddingModel(key: string): Promise<BaseEmbedding<any>> {
-    const modelList = await this.getModelList();
-    const exists = modelList.embedding.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Ollama Embedding Model. Invalid Model Selected.',
-      );
-    }
+    await this.ensureEmbeddingModelExists(
+      key,
+      'Error Loading Ollama Embedding Model. Invalid Model Selected.',
+    );
 
     return new OllamaEmbedding({
       model: key,

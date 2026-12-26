@@ -101,15 +101,10 @@ class LemonadeProvider extends BaseModelProvider<LemonadeConfig> {
   }
 
   async loadChatModel(key: string): Promise<BaseLLM<any>> {
-    const modelList = await this.getModelList();
-
-    const exists = modelList.chat.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Lemonade Chat Model. Invalid Model Selected',
-      );
-    }
+    await this.ensureChatModelExists(
+      key,
+      'Error Loading Lemonade Chat Model. Invalid Model Selected',
+    );
 
     return new LemonadeLLM({
       apiKey: this.config.apiKey || 'not-needed',
@@ -121,14 +116,10 @@ class LemonadeProvider extends BaseModelProvider<LemonadeConfig> {
   }
 
   async loadEmbeddingModel(key: string): Promise<BaseEmbedding<any>> {
-    const modelList = await this.getModelList();
-    const exists = modelList.embedding.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Lemonade Embedding Model. Invalid Model Selected.',
-      );
-    }
+    await this.ensureEmbeddingModelExists(
+      key,
+      'Error Loading Lemonade Embedding Model. Invalid Model Selected.',
+    );
 
     return new LemonadeEmbedding({
       apiKey: this.config.apiKey || 'not-needed',

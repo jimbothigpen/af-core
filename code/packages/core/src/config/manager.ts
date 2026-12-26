@@ -105,12 +105,14 @@ function encryptDocumentLeaves(
   encryptAll: boolean,
   encryption: EncryptionOptions,
   path = '',
+  resolveOnly = false,
 ): unknown {
   if (typeof value === 'string') {
     const isSecretField = encryptAll || (path !== '' && secretPaths.has(path));
     if (!isSecretField) return value;
     if (value === REDACTED) {
       if (typeof existingValue === 'string' && existingValue !== '') {
+        if (resolveOnly) return existingValue;
         return !isEncryptedSecret(existingValue)
           ? encryptSecret(existingValue, encryption)
           : existingValue;
@@ -119,6 +121,7 @@ function encryptDocumentLeaves(
         `Cannot preserve redacted secret for "${path || 'document'}" without an existing value`,
       );
     }
+    if (resolveOnly) return value;
     return value !== '' && !isEncryptedSecret(value) ? encryptSecret(value, encryption) : value;
   }
 
@@ -128,7 +131,15 @@ function encryptDocumentLeaves(
       const priorItem = isPlainObject(item)
         ? findMatchingArrayItem(existingArr, item)
         : undefined;
-      return encryptDocumentLeaves(item, priorItem, secretPaths, encryptAll, encryption, path);
+      return encryptDocumentLeaves(
+        item,
+        priorItem,
+        secretPaths,
+        encryptAll,
+        encryption,
+        path,
+        resolveOnly,
+      );
     });
   }
 
@@ -144,6 +155,7 @@ function encryptDocumentLeaves(
         encryptAll,
         encryption,
         childPath,
+        resolveOnly,
       );
       if (encrypted !== undefined) {
         out[k] = encrypted;
@@ -161,6 +173,7 @@ function redactDocumentLeaves(
   path = '',
 ): unknown {
   if (typeof value === 'string') {
+    if (value === '') return '';
     if ((path !== '' && secretPaths.has(path)) || isEncryptedSecret(value)) {
       return REDACTED;
     }
@@ -458,8 +471,10 @@ export class ConfigManager {
       doc,
       existingDoc,
       secretPaths,
-      rowIsSecret ? false : (schemaSecret && secretPaths.size === 0),
+      rowIsSecret || (schemaSecret && secretPaths.size === 0),
       this.encryption,
+      '',
+      rowIsSecret,
     );
     const serialized = JSON.stringify(encryptedDoc);
     const storedValue = rowIsSecret ? encryptSecret(serialized, this.encryption) : serialized;
@@ -597,7 +612,14 @@ export class ConfigManager {
   }
 
   private toPublicValue(row: ConfigRow): string {
-    if (row.isSecret || this.schema?.isSecret(row.key)) return REDACTED;
+    if (row.isSecret || this.schema?.isSecret(row.key)) {
+      if (row.value === '') return '';
+      try {
+        return this.decryptRow(row) === '' ? '' : REDACTED;
+      } catch {
+        return REDACTED;
+      }
+    }
     const secretPaths = new Set<string>(this.schema?.getSecretPaths(row.key) ?? []);
     if (
       secretPaths.size > 0 ||
