@@ -31,6 +31,8 @@ export interface SecurityHeadersOptions {
   csp?: string;
   /** Override for the CSP `frame-ancestors` directive; defaults to `'none'`. */
   frameAncestors?: string;
+  formAction?: readonly string[];
+  publicUrl?: string;
   /** Override for CSP `script-src` sources; defaults to `["'self'", "'unsafe-inline'"]`. */
   scriptSrc?: readonly string[];
   /** Override for CSP `style-src` sources; defaults to `["'self'", "'unsafe-inline'"]`. */
@@ -57,7 +59,7 @@ function buildCsp(options: SecurityHeadersOptions): string {
   const directives = [
     "default-src 'self'",
     "base-uri 'self'",
-    "form-action 'self'",
+    `form-action ${joinSources(options.formAction, "'self'")}`,
     `frame-ancestors ${options.frameAncestors ?? "'none'"}`,
     "object-src 'none'",
     `img-src ${joinSources(options.imgSrc, "'self' data: blob:")}`,
@@ -84,7 +86,11 @@ export function buildSecurityHeaders(options: SecurityHeadersOptions = {}): Reco
     if (options.hsts.trim() !== '') {
       headers['Strict-Transport-Security'] = options.hsts;
     }
-  } else if (options.hsts === true || (options.hsts !== false && options.hstsMaxAgeSeconds !== undefined)) {
+  } else if (
+    options.hsts === true ||
+    (options.hsts !== false &&
+      (options.hstsMaxAgeSeconds !== undefined || options.publicUrl?.startsWith('https://')))
+  ) {
     const maxAge = Math.max(0, Math.floor(options.hstsMaxAgeSeconds ?? DEFAULT_HSTS_MAX_AGE_SECONDS));
     headers['Strict-Transport-Security'] = `max-age=${maxAge}; includeSubDomains`;
   }
