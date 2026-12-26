@@ -102,6 +102,9 @@ export type { SettingsDialogueProps, SettingsTab } from './settings-dialogue.js'
 export { SettingsPage } from './settings-page.js';
 export type { SettingsPageProps, SettingsSection, SettingsSectionContext } from './settings-page.js';
 
+export { ProvidersPanel } from './providers-panel.js';
+export type { ProviderListItem, ProviderModelType, ProviderTypeDefinition, ProvidersPanelApi, ProvidersPanelProps } from './providers-panel.js';
+
 export { FieldRenderer } from './field-renderer.js';
 export type {
   FieldRendererFieldOverride,
@@ -167,6 +170,18 @@ export type {
   TableWidget,
 } from './generative-widget-registry.js';
 
+export { McpServersPanel } from './mcp-servers-panel.js';
+export type {
+  McpServer,
+  McpServerInput,
+  McpServerScope,
+  McpServerUpdate,
+  McpServersApi,
+  McpServersPanelProps,
+  McpTestedTool,
+  McpTestResult,
+} from './mcp-servers-panel.js';
+
 export { SplitWorkspace } from './split-workspace.js';
 export type { SplitWorkspaceProps } from './split-workspace.js';
 
@@ -189,6 +204,15 @@ export type {
   CreateApiKeyInput,
   CreateApiKeyResult,
 } from './api-keys-panel.js';
+
+export { AuditPanel, auditApi } from './audit-panel.js';
+export type {
+  AuditApi,
+  AuditListItem,
+  AuditListQuery,
+  AuditListResult,
+  AuditPanelProps,
+} from './audit-panel.js';
 
 export {
   DEFAULT_GLYPH,

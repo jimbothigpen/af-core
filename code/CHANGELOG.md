@@ -4,6 +4,8 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `AuditPanel` and `auditApi` (`core-511`), `ProvidersPanel` (`core-513`), and `McpServersPanel` (`core-514`) in `@agent-fabric/core/ui`.
+- **Non-breaking**: added `'default'` export condition alongside `'import'` in `@agent-fabric/core` and `@agent-fabric/models` `package.json` `exports` so Node 22+ CommonJS `require()` resolves ESM entrypoints (`core-609`).
 - **Non-breaking**: added `coreRoutes` / `buildCoreRoutes` / `buildCoreSecuritySchemes` / `coreErrorSchema` in `@agent-fabric/core/ops`, `includeCoreRoutes` / `coreRouteOptions` on `createOpenApiDocument` / `createOpenApiHandler`, and OpenAPI 3.1 tuple/exclusive-bound normalization (rejecting unsupported legacy keywords). (`core-315`)
 - **Non-breaking**: added repeat protection (`idempotency` helper) in `@agent-fabric/core/ops`. (`core-320`)
 - **Non-breaking**: added `ApiKeysPanel` and `apiKeysApi` to `@agent-fabric/core/ui` for self-service API key creation, listing, and revocation. (`core-510`)
