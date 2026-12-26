@@ -261,9 +261,9 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(() =>
       client!.sqlite
         .prepare(
-          'INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, scopes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         )
-        .run('k1', 'missing-user', 'n', 'af_', 'h', '[]', Date.now()),
+        .run('k1', 'missing-user', 'n', 'af_', 'h', Date.now()),
     ).toThrow(/FOREIGN KEY/);
   });
 
