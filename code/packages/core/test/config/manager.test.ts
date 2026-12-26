@@ -284,3 +284,85 @@ describe('ConfigManager secret preservation, redaction guard & env propagation',
     }
   });
 });
+
+describe('ConfigManager.set store state synchronization', () => {
+  it('(a) preserves secret state and encrypts when set() is called without load()', async () => {
+    const store = memoryStore();
+    const writer = new ConfigManager({ store, env, encryption: { env } });
+    await writer.set('TOKEN', 'one', { secret: true });
+
+    const fresh = new ConfigManager({ store, env, encryption: { env } });
+    await fresh.set('TOKEN', 'two');
+
+    expect(store.rows.get('TOKEN')!.isSecret).toBe(true);
+    expect(store.rows.get('TOKEN')!.value.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(fresh.isSecret('TOKEN')).toBe(true);
+    expect(fresh.get('TOKEN')).toBe('two');
+  });
+
+  it('(b) preserves secret state and encrypts after load() and invalidate()', async () => {
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.set('TOKEN', 'one', { secret: true });
+    await manager.load();
+    await manager.invalidate();
+
+    await manager.set('TOKEN', 'three');
+
+    expect(store.rows.get('TOKEN')!.isSecret).toBe(true);
+    expect(store.rows.get('TOKEN')!.value.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(manager.isSecret('TOKEN')).toBe(true);
+    expect(manager.get('TOKEN')).toBe('three');
+  });
+
+  it('(c) respects secret state and declassify check when another process made the key secret after load()', async () => {
+    const store = memoryStore([{ key: 'TOKEN', value: 'plain-one', isSecret: false }]);
+    const managerA = new ConfigManager({ store, env, encryption: { env } });
+    await managerA.load();
+
+    const managerB = new ConfigManager({ store, env, encryption: { env } });
+    await managerB.load();
+    await managerB.set('TOKEN', 'secret-two', { secret: true });
+
+    await expect(managerA.set('TOKEN', 'plain-again', { secret: false })).rejects.toThrow(/declassify/i);
+
+    await managerA.set('TOKEN', 'secret-three');
+    expect(store.rows.get('TOKEN')!.isSecret).toBe(true);
+    expect(store.rows.get('TOKEN')!.value.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(managerA.get('TOKEN')).toBe('secret-three');
+  });
+
+  it('(d) handles REDACTED ("********") with an empty cache (no-op on value-only update, enforces declassify on secret: false)', async () => {
+    const store = memoryStore();
+    const writer = new ConfigManager({ store, env, encryption: { env } });
+    await writer.set('TOKEN', 'original-secret', { secret: true });
+    const storedBefore = store.rows.get('TOKEN')!.value;
+
+    const fresh = new ConfigManager({ store, env, encryption: { env } });
+    const upsertSpy = vi.spyOn(store, 'upsert');
+    await fresh.set('TOKEN', REDACTED);
+
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(store.rows.get('TOKEN')!.value).toBe(storedBefore);
+    expect(store.rows.get('TOKEN')!.isSecret).toBe(true);
+
+    await expect(fresh.set('TOKEN', REDACTED, { secret: false })).rejects.toThrow(/declassify/i);
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(store.rows.get('TOKEN')!.isSecret).toBe(true);
+  });
+
+  it('throws and writes nothing if the store cannot be read', async () => {
+    const store = memoryStore([{ key: 'TOKEN', value: 'old', isSecret: false }]);
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.load();
+    const upsertSpy = vi.spyOn(store, 'upsert');
+    store.loadAll = async () => {
+      throw new Error('store read failed');
+    };
+
+    await expect(manager.set('TOKEN', 'new')).rejects.toThrow('store read failed');
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(store.rows.get('TOKEN')!.value).toBe('old');
+    expect(manager.get('TOKEN')).toBe('old');
+  });
+});
