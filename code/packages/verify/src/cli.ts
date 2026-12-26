@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { parseArgs, usage, ALL_CHECK_NAMES } from './args.js';
 import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
 import { httpCheck } from './http.js';
+import { mcpEventsCheck } from './mcpEvents.js';
 import { scrubCheck } from './scrub.js';
 import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
@@ -78,6 +79,15 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
       name: 'http',
       check: (runOptions) =>
         httpCheck({
+          baseUrl,
+          mcpToken: process.env.AF_VERIFY_MCP_TOKEN,
+          timeoutMs: runOptions.timeoutMs,
+        })(runOptions),
+    });
+    checks.push({
+      name: 'mcp-events',
+      check: (runOptions) =>
+        mcpEventsCheck({
           baseUrl,
           mcpToken: process.env.AF_VERIFY_MCP_TOKEN,
           timeoutMs: runOptions.timeoutMs,
@@ -166,6 +176,8 @@ export async function main(argv: readonly string[]): Promise<number> {
       if (builtNames.has(name)) continue;
       if (name === 'http' && !options.url) {
         process.stderr.write('af-verify: --only http requires --url <base-url>\n');
+      } else if (name === 'mcp-events' && !options.url) {
+        process.stderr.write('af-verify: --only mcp-events requires --url <base-url>\n');
       } else if (name === 'tsc' && !existsSync(join(options.dir, 'tsconfig.json'))) {
         process.stderr.write(`af-verify: --only tsc requested, but no tsconfig.json in ${options.dir}\n`);
       } else {
