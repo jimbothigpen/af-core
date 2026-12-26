@@ -26,7 +26,6 @@ export {
 export {
   TableShapeError,
   checkTableShape,
-  type CoreTableName,
   type TableShapeCheckResult,
 } from './tableShape.js';
 
