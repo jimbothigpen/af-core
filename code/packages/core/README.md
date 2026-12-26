@@ -279,6 +279,10 @@ supported.
   `isError` results with non-array `content`. Its message never embeds raw
   response body text.
 
+### MCP Events Client (`subscribeMcpEvents`)
+
+Use `subscribeMcpEvents({ url, headers, event, args, cursorStore, onEvent, onGap, onError, signal })` from `@agent-fabric/core/mcp` to subscribe to another service's SEP-3415 MCP events with one call. It prefers push delivery and falls back to poll, awaits `onEvent` before saving the cursor via `cursorStore` (defaulting to `createInMemoryCursorStore()`), skips the last 1000 seen `eventId`s across reconnects, invokes `headers()` per request so renewed keys take effect, reconnects with exponential backoff up to 60 s, and stops cleanly when `signal` aborts.
+
 ## MCP Handlers and Output Budgets
 
 `createMcpHandler` and `createLazyMcpGatewayHandler` in `@agent-fabric/core/mcp`

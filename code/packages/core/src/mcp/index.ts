@@ -59,6 +59,19 @@ export type { OutputBudgetResult } from './budget.js';
 
 export { DEFAULT_MCP_LIST_TTL_MS } from './protocol.js';
 
+export {
+  DEFAULT_MCP_EVENT_DEDUPE_WINDOW,
+  DEFAULT_MCP_EVENT_INITIAL_BACKOFF_MS,
+  DEFAULT_MCP_EVENT_MAX_BACKOFF_MS,
+  createInMemoryCursorStore,
+  subscribeMcpEvents,
+} from './eventClient.js';
+export type {
+  McpEventCursorStore,
+  McpEventHeaders,
+  SubscribeMcpEventsOptions,
+} from './eventClient.js';
+
 export { defineMcpEvent } from './events.js';
 export type {
   McpEventContext,
