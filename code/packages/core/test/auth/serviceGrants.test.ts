@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { authenticateApiKey, createAfKeysClient } from '../../src/auth/apiKeys.js';
 
 describe('service-scoped introspection', () => {
-  function client(raw: unknown, service?: string) {
+  function client(raw: unknown, service?: string, extra: Partial<Parameters<typeof createAfKeysClient>[0]> = {}) {
     const bodies: unknown[] = [];
     return {
       bodies,
@@ -12,6 +12,7 @@ describe('service-scoped introspection', () => {
           bodies.push(JSON.parse(String(init?.body)));
           return Response.json(raw);
         }) as typeof fetch,
+        ...extra,
       }),
     };
   }
@@ -46,5 +47,35 @@ describe('service-scoped introspection', () => {
       expect(result).toMatchObject({ ok: true, grants: service === 'wiki' ? ['read'] : ['write'] });
     }
     expect(bodies).toEqual([{ token: 'af_live_test', service: 'wiki' }, { token: 'af_live_test', service: 'mmry' }]);
+  });
+
+  it('drops wildcard (*) service grants by default and logs a warning', async () => {
+    const warn = vi.fn();
+    const { keys } = client(
+      { active: true, serviceGrants: { '*': ['global:read'], 'af-wiki': ['wiki:write'] } },
+      'af-wiki',
+      { warn },
+    );
+    expect(await keys.introspect('af_live_test')).toMatchObject({
+      active: true,
+      grants: ['wiki:write'],
+      scopes: ['wiki:write'],
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/wildcard|\*/i);
+  });
+
+  it('accepts wildcard (*) service grants when acceptWildcardGrants is true', async () => {
+    const warn = vi.fn();
+    const { keys } = client(
+      { active: true, serviceGrants: { '*': ['global:read'], 'af-wiki': ['wiki:write'] } },
+      'af-wiki',
+      { acceptWildcardGrants: true, warn },
+    );
+    const result = await keys.introspect('af_live_test');
+    expect(result.active).toBe(true);
+    expect(result.grants?.sort()).toEqual(['global:read', 'wiki:write']);
+    expect(result.scopes?.sort()).toEqual(['global:read', 'wiki:write']);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

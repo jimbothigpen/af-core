@@ -9,13 +9,13 @@
  * - Central keys: `af_live_*`, verified by HTTP introspection against
  *   `af-keys` (`AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`) with a short TTL
  *   cache. Local grants combine with central grants per `grantMode`: the
- *   default `additive` mode trusts the local store to extend central grants,
- *   while `intersect` makes central authority a hard ceiling (a local row can
- *   never widen a centrally attenuated key). Central revocation and
+ *   default `intersect` mode makes central authority a hard ceiling (a local
+ *   row can never widen a centrally attenuated key), while `additive` trusts
+ *   the local store to extend central grants. Central revocation and
  *   kill-switch always win in both modes.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { AsyncRateLimiter, OnStoreError } from '../cache/rateLimit.js';
 import { getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
@@ -55,9 +55,21 @@ export interface GeneratedApiKey {
   hash: string;
 }
 
+/** Hashes a plaintext API key into a hex digest. */
+export type ApiKeyHasher = (key: string) => string;
+
 /** SHA-256 hex digest of a plaintext API key. */
 export function hashApiKey(key: string): string {
   return createHash('sha256').update(key, 'utf8').digest('hex');
+}
+
+/** SHA-256 hex digest hasher for API keys (alias of {@link hashApiKey}). */
+export const sha256: ApiKeyHasher = hashApiKey;
+
+/** Creates an HMAC-SHA-256 hex digest hasher keyed with `pepper`. */
+export function hmacSha256(pepper: string): ApiKeyHasher {
+  if (!pepper) throw new Error('API key HMAC pepper must be non-empty');
+  return (key: string) => createHmac('sha256', pepper).update(key, 'utf8').digest('hex');
 }
 
 /** Short, non-secret prefix used to index a key without exposing its hash. */
@@ -91,11 +103,16 @@ export interface ApiKeyRecord {
   subject?: string | null;
   /** Tenant scope for this key; defaults to `'default'`. */
   tenantId?: string | null;
+  /** Optional key expiration timestamp. Expired keys are rejected. */
+  expiresAt?: Date | string | null;
+  /** Whether the owning user/principal is active. `false` rejects the key. */
+  ownerActive?: boolean | null;
 }
 
 /** Persistence contract for service-local API keys. */
 export interface ApiKeyStore {
-  findByPrefix(prefix: string): Promise<ApiKeyRecord[] | null> | ApiKeyRecord[] | null;
+  findByPrefix?(prefix: string): Promise<ApiKeyRecord[] | null> | ApiKeyRecord[] | null;
+  findByHash?(hash: string): Promise<ApiKeyRecord | null | undefined> | ApiKeyRecord | null | undefined;
   touchLastUsed?(id: string, at: Date): Promise<void> | void;
 }
 
@@ -439,6 +456,12 @@ export interface AfKeysClientOptions {
   /** Injectable `[0, 1)` random source for retry jitter (tests). */
   random?: () => number;
   /**
+   * Whether wildcard (`'*'`) entries in `serviceGrants` from af-keys are
+   * accepted for any service. Defaults to `false`: wildcard grants are dropped
+   * and logged via `warn`.
+   */
+  acceptWildcardGrants?: boolean;
+  /**
    * Sink for operator-facing warnings: introspect token rejected (at most once
    * per minute per client instance) and a reduced `ttlMs` (once at
    * construction). Messages never contain token or key values. Defaults to
@@ -596,6 +619,8 @@ function normalizeIntrospection(
   raw: Record<string, unknown>,
   service: string | undefined,
   expiry: ParsedExpiry,
+  acceptWildcardGrants = false,
+  warn?: (message: string) => void,
 ): AfKeysActiveIntrospection | AfKeysInactiveIntrospection {
   const data = raw;
   const revoked = data.revoked === true || data.revocation === true;
@@ -604,12 +629,35 @@ function normalizeIntrospection(
   const serviceGrants = data.serviceGrants ?? data.service_grants
     ?? (typeof data.grants === 'object' && data.grants !== null && !Array.isArray(data.grants) ? data.grants : undefined);
   const scoped = serviceGrants !== undefined;
-  const selected = scoped
-    ? service && typeof serviceGrants === 'object' && serviceGrants !== null && Object.hasOwn(serviceGrants, service)
-      ? (serviceGrants as Record<string, unknown>)[service]
-      : []
-    : data.grants ?? data.scopes;
-  const grants = Array.isArray(selected) ? selected.filter((item): item is string => typeof item === 'string') : [];
+  let grants: string[];
+  if (scoped) {
+    if (service && typeof serviceGrants === 'object' && serviceGrants !== null) {
+      const map = serviceGrants as Record<string, unknown>;
+      const serviceRaw = Object.hasOwn(map, service) ? map[service] : [];
+      const serviceList = Array.isArray(serviceRaw)
+        ? serviceRaw.filter((item): item is string => typeof item === 'string')
+        : [];
+      const wildcardRaw = service !== '*' && Object.hasOwn(map, '*') ? map['*'] : undefined;
+      const wildcardList = Array.isArray(wildcardRaw)
+        ? wildcardRaw.filter((item): item is string => typeof item === 'string')
+        : [];
+      if (wildcardList.length > 0) {
+        if (acceptWildcardGrants) {
+          grants = [...new Set([...serviceList, ...wildcardList])];
+        } else {
+          warn?.(`[af-keys] dropped wildcard ('*') grants for service ${service} (acceptWildcardGrants is disabled)`);
+          grants = serviceList;
+        }
+      } else {
+        grants = serviceList;
+      }
+    } else {
+      grants = [];
+    }
+  } else {
+    const selected = data.grants ?? data.scopes;
+    grants = Array.isArray(selected) ? selected.filter((item): item is string => typeof item === 'string') : [];
+  }
   const fields = {
     grants,
     scopes: scoped ? grants : Array.isArray(data.scopes) ? data.scopes.filter((item): item is string => typeof item === 'string') : undefined,
@@ -861,7 +909,11 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       };
     }
     const expiry = parseExpiry(record.expires_at);
-    return { kind: 'answer', value: normalizeIntrospection(record, service, expiry), expiry };
+    return {
+      kind: 'answer',
+      value: normalizeIntrospection(record, service, expiry, options.acceptWildcardGrants === true, warn),
+      expiry,
+    };
   };
 
   const resolve = async (key: string, service: string | undefined): Promise<AttemptOutcome> => {
@@ -1003,7 +1055,34 @@ export function afKeysIntrospectionFailure(central: AfKeysIntrospection): AfKeys
   return null;
 }
 
-/** Reads `AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`, returning `null` when unset. */
+const MAX_ENV_CLIENT_CACHE = 64;
+const envAfKeysClients = new Map<string, AfKeysTriStateClient>();
+const envClientFnIds = new WeakMap<object, number>();
+let nextEnvClientFnId = 1;
+
+function envClientConfigKey(config: AfKeysClientOptions): string {
+  const entries = Object.keys(config)
+    .sort()
+    .flatMap((key): Array<[string, unknown]> => {
+      const value = config[key as keyof AfKeysClientOptions];
+      if (value === undefined) return [];
+      if (typeof value === 'function' || (typeof value === 'object' && value !== null && !Array.isArray(value))) {
+        let id = envClientFnIds.get(value);
+        if (id === undefined) {
+          id = nextEnvClientFnId++;
+          envClientFnIds.set(value, id);
+        }
+        return [[key, `ref:${id}`]];
+      }
+      return [[key, value]];
+    });
+  return createHash('sha256').update(JSON.stringify(entries), 'utf8').digest('hex');
+}
+
+/**
+ * Reads `AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`, returning `null` when unset.
+ * Returns one shared client instance per configuration.
+ */
 export function getEnvAfKeysClient(
   env: NodeJS.ProcessEnv = process.env,
   overrides: Partial<AfKeysClientOptions> = {},
@@ -1011,7 +1090,17 @@ export function getEnvAfKeysClient(
   const url = getEnvOrFile('AF_KEYS_URL', env)?.trim();
   const introspectToken = getEnvOrFile('AF_KEYS_INTROSPECT_TOKEN', env)?.trim();
   if (!url || !introspectToken) return null;
-  return createAfKeysClient({ url, introspectToken, ...overrides });
+  const config: AfKeysClientOptions = { url, introspectToken, ...overrides };
+  const key = envClientConfigKey(config);
+  const existing = envAfKeysClients.get(key);
+  if (existing) return existing;
+  const client = createAfKeysClient(config);
+  if (envAfKeysClients.size >= MAX_ENV_CLIENT_CACHE) {
+    const oldest = envAfKeysClients.keys().next().value;
+    if (oldest !== undefined) envAfKeysClients.delete(oldest);
+  }
+  envAfKeysClients.set(key, client);
+  return client;
 }
 
 export type ApiKeyAuthResult =
@@ -1042,6 +1131,16 @@ export const DEFAULT_API_KEY_HEADERS: readonly ApiKeyHeader[] = ['bearer'];
 export interface ApiKeyAuthOptions {
   /** Service name; used to validate `<svc>_live_*` keys. */
   service: string;
+  /**
+   * Accepted prefixes for service-local keys. Defaults to `[`${service}_live_`]`
+   * when omitted.
+   */
+  localKeyPrefixes?: readonly string[];
+  /**
+   * Hash functions tried in order when matching a local key against stored
+   * `keyHash` values. Defaults to `[sha256]`.
+   */
+  hashers?: readonly ApiKeyHasher[];
   /** Accepted credential headers; defaults to `['bearer']`. */
   headers?: readonly ApiKeyHeader[];
   store?: ApiKeyStore;
@@ -1053,9 +1152,9 @@ export interface ApiKeyAuthOptions {
   rateLimitWindowMs?: number;
   /**
    * How local-store grants combine with central af-keys grants for `af_live_*`
-   * keys. `additive` (default) lets a local row widen a centrally attenuated
-   * key; `intersect` keeps only grants present in both, so central authority is
-   * a hard ceiling. Use `intersect` when the central directory is authoritative.
+   * keys. `intersect` (default) keeps only grants present in both, so central
+   * authority is a hard ceiling and a local row can never widen a central key.
+   * `additive` trusts the local store to extend central grants.
    */
   grantMode?: 'additive' | 'intersect';
   onTouchError?: (error: unknown) => void;
@@ -1090,13 +1189,48 @@ function isAfKey(key: string): boolean {
   return /^af_live_[A-Za-z0-9_-]+$/.test(key);
 }
 
-function isServiceKey(key: string, service: string): boolean {
-  return key.startsWith(`${service}_live_`);
+function isServiceKey(key: string, service: string, localKeyPrefixes?: readonly string[]): boolean {
+  const prefixes = localKeyPrefixes ?? [`${service}_live_`];
+  return prefixes.some((prefix) => prefix.length > 0 && key.startsWith(prefix));
 }
 
 function isRevoked(record: ApiKeyRecord): boolean {
   if (!record.revokedAt) return false;
   return record.revokedAt instanceof Date ? record.revokedAt.getTime() <= Date.now() : true;
+}
+
+function isExpired(record: ApiKeyRecord, nowMs: number): boolean {
+  if (record.expiresAt === undefined || record.expiresAt === null) return false;
+  const ms = record.expiresAt instanceof Date ? record.expiresAt.getTime() : Date.parse(record.expiresAt);
+  return !Number.isFinite(ms) || ms <= nowMs;
+}
+
+function isOwnerInactive(record: ApiKeyRecord): boolean {
+  return record.ownerActive === false;
+}
+
+async function findLocalRecord(
+  store: ApiKeyStore,
+  token: string,
+  hashers: readonly ApiKeyHasher[],
+): Promise<ApiKeyRecord | undefined> {
+  if (store.findByHash) {
+    for (const hasher of hashers) {
+      const digest = hasher(token);
+      const candidate = await store.findByHash(digest);
+      if (candidate && timingSafeEqualString(candidate.keyHash, digest)) return candidate;
+    }
+    return undefined;
+  }
+  if (store.findByPrefix) {
+    const records = (await store.findByPrefix(keyPrefix(token))) ?? [];
+    for (const hasher of hashers) {
+      const digest = hasher(token);
+      const candidate = records.find((record) => timingSafeEqualString(record.keyHash, digest));
+      if (candidate) return candidate;
+    }
+  }
+  return undefined;
 }
 
 function combineGrants(
@@ -1155,6 +1289,9 @@ export async function authenticateApiKey(
     return { ok: false, status: 401, code: 'missing_token', message: `Missing or malformed credential (send ${accepted})` };
   }
 
+  const nowMs = options.now?.() ?? Date.now();
+  const hashers = options.hashers ?? [sha256];
+
   if (isAfKey(token)) {
     if (!options.afKeys) {
       return { ok: false, status: 401, code: 'central_keys_disabled', message: 'af_live_* keys are not accepted by this service' };
@@ -1168,13 +1305,18 @@ export async function authenticateApiKey(
     }
     let localRecord: ApiKeyRecord | undefined;
     if (options.store) {
-      const records = (await options.store.findByPrefix(keyPrefix(token))) ?? [];
-      localRecord = records.find((record) => timingSafeEqualString(record.keyHash, hashApiKey(token)));
+      localRecord = await findLocalRecord(options.store, token, hashers);
       if (localRecord && isRevoked(localRecord)) {
         return { ok: false, status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
       }
+      if (localRecord && isExpired(localRecord, nowMs)) {
+        return { ok: false, status: 401, code: 'expired', message: 'API key has expired' };
+      }
+      if (localRecord && isOwnerInactive(localRecord)) {
+        return { ok: false, status: 401, code: 'owner_inactive', message: 'API key owner is inactive' };
+      }
     }
-    const grants = combineGrants(central.grants, localRecord?.grants, options.grantMode ?? 'additive');
+    const grants = combineGrants(central.grants, localRecord?.grants, options.grantMode ?? 'intersect');
     const scopes = [...new Set(central.scopes ?? [])];
     const rate = await checkApiKeyLimit(options, localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm);
     if (!rate.allowed) {
@@ -1201,18 +1343,22 @@ export async function authenticateApiKey(
   if (!options.store) {
     return { ok: false, status: 401, code: 'no_store', message: 'Service-local API keys are not configured' };
   }
-  if (!isServiceKey(token, options.service)) {
+  if (!isServiceKey(token, options.service, options.localKeyPrefixes)) {
     return { ok: false, status: 401, code: 'invalid_token', message: 'API key is malformed or belongs to another service' };
   }
 
-  const digest = hashApiKey(token);
-  const records = (await options.store.findByPrefix(keyPrefix(token))) ?? [];
-  const record = records.find((candidate) => timingSafeEqualString(candidate.keyHash, digest));
+  const record = await findLocalRecord(options.store, token, hashers);
   if (!record) {
     return { ok: false, status: 401, code: 'invalid_token', message: 'API key is invalid' };
   }
   if (isRevoked(record)) {
     return { ok: false, status: 401, code: 'revoked', message: 'API key has been revoked' };
+  }
+  if (isExpired(record, nowMs)) {
+    return { ok: false, status: 401, code: 'expired', message: 'API key has expired' };
+  }
+  if (isOwnerInactive(record)) {
+    return { ok: false, status: 401, code: 'owner_inactive', message: 'API key owner is inactive' };
   }
 
   const rate = await checkApiKeyLimit(options, record.id, record.rateLimitRpm);
@@ -1298,16 +1444,27 @@ export function apiKeyAuthToMcp(
 /** Minimal in-memory store for tests and single-tenant standalone installs. */
 export function createInMemoryApiKeyStore(seed: ApiKeyRecord[] = []): ApiKeyStore & {
   add(record: ApiKeyRecord): void;
+  findByPrefix(prefix: string): ApiKeyRecord[];
+  findByHash(hash: string): ApiKeyRecord | null;
 } {
-  const records = new Map<string, ApiKeyRecord[]>();
-  const store: ApiKeyStore & { add(record: ApiKeyRecord): void } = {
+  const byPrefix = new Map<string, ApiKeyRecord[]>();
+  const byHash = new Map<string, ApiKeyRecord>();
+  const store: ApiKeyStore & {
+    add(record: ApiKeyRecord): void;
+    findByPrefix(prefix: string): ApiKeyRecord[];
+    findByHash(hash: string): ApiKeyRecord | null;
+  } = {
     add(record) {
-      const bucket = records.get(record.keyPrefix) ?? [];
+      const bucket = byPrefix.get(record.keyPrefix) ?? [];
       bucket.push(record);
-      records.set(record.keyPrefix, bucket);
+      byPrefix.set(record.keyPrefix, bucket);
+      byHash.set(record.keyHash, record);
     },
     findByPrefix(prefix) {
-      return records.get(prefix) ?? [];
+      return byPrefix.get(prefix) ?? [];
+    },
+    findByHash(hash) {
+      return byHash.get(hash) ?? null;
     },
     touchLastUsed() {
       /* no-op */
