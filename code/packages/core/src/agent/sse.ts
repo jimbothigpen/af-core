@@ -236,24 +236,51 @@ export function toSseResponse(events: AsyncIterable<AgentEvent>): Response {
   return createSseResponse(mapped, { heartbeatMs: 0 });
 }
 
+/** Parses an SSE `Response` body into agent events. */
+export async function* readAgentSse(body: ReadableStream<Uint8Array>): AsyncGenerator<AgentEvent> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        const dataLine = frame.split('\n').find((line) => line.startsWith('data:'));
+        if (!dataLine) continue;
+        const json = dataLine.slice('data:'.length).trim();
+        if (!json) continue;
+        yield JSON.parse(json) as AgentEvent;
+      }
+    }
+    if (buffer.trim() !== '') {
+      const dataLine = buffer.split('\n').find((line) => line.startsWith('data:'));
+      if (dataLine) {
+        const json = dataLine.slice('data:'.length).trim();
+        if (json) yield JSON.parse(json) as AgentEvent;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /**
  * Parses an SSE body into agent events. Primarily for tests and clients; the
  * server never needs this.
  */
 export async function* parseSse(body: ReadableStream<Uint8Array> | string): AsyncGenerator<AgentEvent> {
-  const text =
+  const stream =
     typeof body === 'string'
-      ? body
-      : await new Response(body as ReadableStream<Uint8Array>).text();
-  for (const frame of text.split('\n\n')) {
-    const trimmed = frame.trim();
-    if (!trimmed) continue;
-    const dataLine = trimmed
-      .split('\n')
-      .find((line) => line.startsWith('data:'));
-    if (!dataLine) continue;
-    const json = dataLine.slice('data:'.length).trim();
-    if (!json) continue;
-    yield JSON.parse(json) as AgentEvent;
-  }
+      ? new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(body));
+            controller.close();
+          },
+        })
+      : body;
+  yield* readAgentSse(stream);
 }
