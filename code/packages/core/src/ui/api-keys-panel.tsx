@@ -248,7 +248,11 @@ export function ApiKeysPanel({
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       if (isNoAccessError(err)) {
-        setNoAccess(true);
+        if (isInitial) {
+          setNoAccess(true);
+        } else {
+          setRefreshError('You no longer have access. Sign in again.');
+        }
       } else {
         const message = err instanceof Error ? err.message : 'Failed to load API keys';
         if (isInitial) {
@@ -336,6 +340,8 @@ export function ApiKeysPanel({
       setExpiresAt('');
       setSelectedScopes([...defaultScopes]);
       const { key: _secret, ...createdItem } = result;
+      loadSeqRef.current += 1;
+      setRefreshing(false);
       hasLoadedRef.current = true;
       setKeys((prev) => [createdItem, ...prev]);
     } catch (err) {
@@ -354,6 +360,8 @@ export function ApiKeysPanel({
     try {
       const updated = await apiRef.current.revoke(revokeTarget.id);
       const targetId = revokeTarget.id;
+      loadSeqRef.current += 1;
+      setRefreshing(false);
       setKeys((prev) =>
         prev.map((item) => {
           if (item.id !== targetId) return item;

@@ -172,6 +172,25 @@ describe('idempotency SQLite', () => {
     ).rejects.toThrow('fn boom');
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'release boom' }), { step: 'release' });
   });
+
+  it('swallows errors thrown by onError during renew, release, and store without losing result', async () => {
+    const throwingOnError = () => {
+      throw new Error('onError boom');
+    };
+    const flakeyStore: IdempotencyStore = {
+      ...store,
+      renew: async () => { throw new Error('renew fail'); },
+      complete: async () => { throw new Error('store fail'); },
+    };
+    const res = await idempotent(
+      { store: flakeyStore, key: randomUUID(), ttlSeconds: 60, leaseSeconds: 0.06, fingerprint: 'f', onError: throwingOnError },
+      async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        return 'ok-despite-onError';
+      },
+    );
+    expect(res).toBe('ok-despite-onError');
+  });
 });
 
 describe.skipIf(!databaseUrl)('idempotency PostgreSQL', () => {

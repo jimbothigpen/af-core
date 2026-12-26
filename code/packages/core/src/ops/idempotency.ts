@@ -109,10 +109,19 @@ export async function idempotent<T>(
     });
   }
 
+  const report = (error: unknown, step: IdempotencyErrorContext['step']): void => {
+    if (!onError) return;
+    try {
+      onError(error, { step });
+    } catch {
+      // Never let error reporting override the primary operation result or cause unhandled rejections.
+    }
+  };
+
   const renewEveryMs = Math.max(20, Math.floor((leaseSeconds * 1000) / 3));
   const timer = setInterval(() => {
     void store.renew(key, token, leaseSeconds).catch((err) => {
-      onError?.(err, { step: 'renew' });
+      report(err, 'renew');
     });
   }, renewEveryMs);
   timer.unref?.();
@@ -125,7 +134,7 @@ export async function idempotent<T>(
     try {
       await store.release(key, token);
     } catch (releaseError) {
-      onError?.(releaseError, { step: 'release' });
+      report(releaseError, 'release');
     }
     throw error;
   }
@@ -135,7 +144,7 @@ export async function idempotent<T>(
     try {
       await store.release(key, token);
     } catch (releaseError) {
-      onError?.(releaseError, { step: 'release' });
+      report(releaseError, 'release');
     }
     return result;
   }
@@ -144,11 +153,11 @@ export async function idempotent<T>(
   try {
     reply = await encodeReply(result);
   } catch (encodeError) {
-    onError?.(encodeError, { step: 'store' });
+    report(encodeError, 'store');
     try {
       await store.complete(key, token, UNSTORED_REPLY, ttlSeconds);
     } catch (fallbackError) {
-      onError?.(fallbackError, { step: 'store' });
+      report(fallbackError, 'store');
     }
     return result;
   }
@@ -156,10 +165,10 @@ export async function idempotent<T>(
   try {
     const stored = await store.complete(key, token, reply, ttlSeconds);
     if (!stored) {
-      onError?.(new PublicError(409, 'idempotency_expired', 'Request reservation expired'), { step: 'store' });
+      report(new PublicError(409, 'idempotency_expired', 'Request reservation expired'), 'store');
     }
   } catch (storeError) {
-    onError?.(storeError, { step: 'store' });
+    report(storeError, 'store');
   }
   return result;
 }

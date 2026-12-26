@@ -470,4 +470,63 @@ describe('ApiKeysPanel', () => {
       await temp.cleanup();
     }
   });
+
+  it('shows sign-in alert on 401/403 refresh and drops stale list responses after create or revoke', async () => {
+    let resolveSlowRefresh!: (items: ApiKeyItem[]) => void;
+    const listMock = vi
+      .fn()
+      .mockResolvedValueOnce([SAMPLE_KEYS[0]!])
+      .mockImplementationOnce(
+        () =>
+          new Promise<ApiKeyItem[]>((resolve) => {
+            resolveSlowRefresh = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new ApiKeysApiError(401, 'Unauthorized'));
+
+    const api: ApiKeysApi = {
+      list: listMock,
+      create: vi.fn().mockResolvedValue({
+        ...SAMPLE_KEYS[0]!,
+        id: 'key-created-race',
+        name: 'Race Winner',
+        key: 'af_race_secret',
+      }),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    // Start a slow refresh, then create a key before refresh resolves.
+    act(() => {
+      findButton(container, 'Refresh').click();
+    });
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Race Winner');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Race Winner');
+
+    // Now the older refresh resolves with only SAMPLE_KEYS[0] — must be dropped!
+    await act(async () => {
+      resolveSlowRefresh([SAMPLE_KEYS[0]!]);
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Race Winner');
+
+    // Refresh returning 401 shows alert above table instead of blanking out.
+    await act(async () => {
+      findButton(container, 'Refresh').click();
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('You no longer have access. Sign in again.');
+    expect(container.textContent).toContain('Race Winner');
+  });
 });
