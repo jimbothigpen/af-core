@@ -40,6 +40,21 @@ function parseCommaSet(value: string | undefined): Set<string> | undefined {
   );
 }
 
+function takeOptionValue(
+  argv: readonly string[],
+  index: number,
+  flag: string,
+  errors: string[],
+  allowLeadingDash = false,
+): { value: string | undefined; nextIndex: number } {
+  const next = argv[index + 1];
+  if (next === undefined || next === '' || (!allowLeadingDash && next.startsWith('-'))) {
+    errors.push(`${flag} requires a value`);
+    return { value: undefined, nextIndex: index };
+  }
+  return { value: next, nextIndex: index + 1 };
+}
+
 export function parseArgs(argv: readonly string[]): { options: CliOptions; errors: string[] } {
   const options: CliOptions = {
     dir: process.cwd(),
@@ -66,34 +81,59 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
       case '-v':
         options.verbose = true;
         break;
-      case '--url':
-        options.url = argv[++i];
+      case '--url': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.url = res.value;
         break;
+      }
       case '--skip': {
-        const set = parseCommaSet(argv[++i]);
-        if (set) options.skip = set;
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) {
+          const set = parseCommaSet(res.value);
+          if (set && set.size > 0) options.skip = set;
+          else errors.push(`${arg} requires at least one check name`);
+        }
         break;
       }
       case '--only': {
-        const set = parseCommaSet(argv[++i]);
-        if (set) options.only = set;
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) {
+          const set = parseCommaSet(res.value);
+          if (set && set.size > 0) options.only = set;
+          else errors.push(`${arg} requires at least one check name`);
+        }
         break;
       }
       case '--checks': {
-        const set = parseCommaSet(argv[++i]);
-        if (set) options.checks = set;
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) {
+          const set = parseCommaSet(res.value);
+          if (set && set.size > 0) options.checks = set;
+          else errors.push(`${arg} requires at least one check name`);
+        }
         break;
       }
       case '--strict-ui-tokens':
         options.strictUiTokens = true;
         break;
-      case '--scrub-dir':
-        options.scrubDirs.push(argv[++i] ?? '');
+      case '--scrub-dir': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.scrubDirs.push(res.value);
         break;
+      }
       case '--timeout': {
-        const value = Number(argv[++i]);
-        if (Number.isFinite(value) && value > 0) options.timeoutSeconds = value;
-        else errors.push(`--timeout must be a positive number, received "${argv[i]}"`);
+        const res = takeOptionValue(argv, i, arg, errors, true);
+        i = res.nextIndex;
+        if (res.value !== undefined) {
+          const value = Number(res.value);
+          if (Number.isFinite(value) && value > 0) options.timeoutSeconds = value;
+          else errors.push(`--timeout must be a positive number, received "${res.value}"`);
+        }
         break;
       }
       default:
