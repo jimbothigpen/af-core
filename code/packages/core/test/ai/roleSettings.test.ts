@@ -357,4 +357,131 @@ describe('defineRoleCatalogue', () => {
     expect(parseTargets(formatted)).toEqual([{ modelKey: 'a::b' }]);
     expect(() => formatTargets([{ modelKey: 'a,b' }])).toThrow(/comma/i);
   });
+
+  it('uses per-chunk idle timeout for streams, handles non-aborting models/caller abort, and closes stalled HTTP connections', async () => {
+    const { createServer } = await import('node:http');
+    const OpenAI = (await import('openai')).default;
+    const { OpenAiChatModel } = await import('../../src/ai/index.js');
+
+    let serverClosedCount = 0;
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}') as { messages?: Array<{ content?: string }> };
+        const mode = parsed.messages?.[0]?.content ?? 'long';
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        if (mode === 'long') {
+          let i = 0;
+          const iv = setInterval(() => {
+            i += 1;
+            res.write(`data: ${JSON.stringify({ id: '1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { content: `c${i}` }, finish_reason: i === 8 ? 'stop' : null }] })}\n\n`);
+            if (i === 8) {
+              clearInterval(iv);
+              res.end('data: [DONE]\n\n');
+            }
+          }, 50);
+          res.on('close', () => clearInterval(iv));
+        } else {
+          // Send one chunk then stall
+          res.write(`data: ${JSON.stringify({ id: '1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { content: 'first' }, finish_reason: null }] })}\n\n`);
+          res.on('close', () => { serverClosedCount += 1; });
+        }
+      });
+    });
+    server.on('connection', (sock) => {
+      sockets.add(sock);
+      sock.on('close', () => sockets.delete(sock));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as import('node:net').AddressInfo;
+    const client = new OpenAI({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${addr.port}/v1`, maxRetries: 0 });
+    const httpModel = new OpenAiChatModel(client, 'm');
+
+    try {
+      const nextTarget = makeFakeModel('next');
+      const settingsStore = new Map<string, string>([
+        ['ai.roles.writer', JSON.stringify({ enabled: true, targets: [{ modelKey: 'http', timeoutMs: 180 }, { modelKey: 'next' }], failOpen: false })],
+      ]);
+      const cat = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+        settings: { get: (k) => settingsStore.get(k) },
+        createModel: (t) => (t.modelKey === 'http' ? httpModel : nextTarget),
+      });
+
+      // 1) Long stream: 8 chunks at 50ms = 400ms > 180ms total, succeeds without TimeoutError
+      let text = '';
+      for await (const chunk of cat.resolveRole('writer')!.stream!({ messages: [{ role: 'user', content: 'long' }] })) {
+        if (chunk.contentDelta) text += chunk.contentDelta;
+      }
+      expect(text).toBe('c1c2c3c4c5c6c7c8');
+
+      // 2) Stall after first chunk: throws after ~180ms, does NOT fall over to nextTarget, closes HTTP connection
+      const stalledChunks: string[] = [];
+      await expect(
+        (async () => {
+          for await (const chunk of cat.resolveRole('writer')!.stream!({ messages: [{ role: 'user', content: 'stall' }] })) {
+            if (chunk.contentDelta) stalledChunks.push(chunk.contentDelta);
+          }
+        })(),
+      ).rejects.toThrow(/timed out/i);
+      expect(stalledChunks).toEqual(['first']);
+      expect(nextTarget.calls).toHaveLength(0);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(serverClosedCount).toBeGreaterThanOrEqual(1);
+
+      // 3) Model that ignores signal in stream + caller abort
+      const ignoreSignal: ChatModel = {
+        model: 'ign',
+        complete: () => new Promise(() => {}),
+        async *stream() {
+          await new Promise(() => {});
+          yield { contentDelta: 'never' };
+        },
+      };
+      const catIgn = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+        settings: { get: () => JSON.stringify({ enabled: true, targets: [{ modelKey: 'ign', timeoutMs: 60 }], failOpen: false }) },
+        createModel: () => ignoreSignal,
+      });
+      await expect(
+        (async () => {
+          for await (const c of catIgn.resolveRole('writer')!.stream!({ messages: [{ role: 'user', content: 'x' }] })) void c;
+        })(),
+      ).rejects.toThrow(/timed out/i);
+
+      const ctrl = new AbortController();
+      setTimeout(() => ctrl.abort(new Error('caller-abort')), 30);
+      await expect(
+        catIgn.resolveRole('writer')!.complete({ messages: [{ role: 'user', content: 'x' }], signal: ctrl.signal }),
+      ).rejects.toThrow('caller-abort');
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('does not cache when targets were skipped and supports invalidate(key?) on key changes', () => {
+    let providerAvailable = false;
+    let apiKeyVersion = 1;
+    const cat = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+      env: { AF_RSCH_ROLE_WRITER: 'm1, m2' },
+      createModel: (t) => {
+        if (t.modelKey === 'm1' && !providerAvailable) return undefined;
+        return makeFakeModel(`${t.modelKey}-v${apiKeyVersion}`);
+      },
+    });
+
+    // m1 missing on first call -> not cached; when m1 appears, second call picks it up
+    expect(cat.resolveRole('writer')).toBeDefined();
+    providerAvailable = true;
+    const second = cat.resolveRole('writer')!;
+    expect(second).toBeDefined();
+
+    // Now nothing was skipped, so result IS cached until invalidate()
+    apiKeyVersion = 2;
+    expect(cat.resolveRole('writer')).toBe(second);
+    cat.invalidate('writer');
+    const refreshed = cat.resolveRole('writer')!;
+    expect(refreshed).not.toBe(second);
+  });
 });

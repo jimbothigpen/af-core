@@ -70,6 +70,7 @@ export interface RoleCatalogue<Key extends string = string> {
   getAllSlots(): Record<Key, RoleSlot>;
   saveSlot(key: Key, slot: Partial<RoleSlot>): Promise<void>;
   clearSlot(key: Key): Promise<void>;
+  invalidate(key?: Key): void;
   resolveRole(key: Key, resolveOptions?: ResolveRoleOptions<Key>): ChatModel | undefined;
 }
 
@@ -139,6 +140,51 @@ function parseSavedSlot(raw: string, defaultFailOpen: boolean, settingKey: strin
   };
 }
 
+function raceWithAbortAndTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  callerSignal: AbortSignal | undefined,
+  onTimeout: () => Error,
+): Promise<T> {
+  if (callerSignal?.aborted) {
+    return Promise.reject(callerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(callerSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(onTimeout());
+    }, timeoutMs);
+    callerSignal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    );
+  });
+}
+
 function withTargetTimeout(model: ChatModel, timeoutMs?: number): ChatModel {
   if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return model;
   return {
@@ -147,33 +193,44 @@ function withTargetTimeout(model: ChatModel, timeoutMs?: number): ChatModel {
       const effectiveMs = req.timeoutMs ?? timeoutMs;
       const timeoutSig = AbortSignal.timeout(effectiveMs);
       const signal = req.signal ? AbortSignal.any([req.signal, timeoutSig]) : timeoutSig;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          model.complete({ ...req, timeoutMs: effectiveMs, signal }),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new DOMException(`Target timed out after ${effectiveMs}ms`, 'TimeoutError')),
-              effectiveMs,
-            );
-          }),
-        ]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-      }
+      return raceWithAbortAndTimeout(
+        model.complete({ ...req, timeoutMs: effectiveMs, signal }),
+        effectiveMs,
+        req.signal,
+        () => new DOMException(`Target timed out after ${effectiveMs}ms`, 'TimeoutError'),
+      );
     },
     ...(model.stream
       ? {
           async *stream(req) {
             const effectiveMs = req.timeoutMs ?? timeoutMs;
-            const timeoutSig = AbortSignal.timeout(effectiveMs);
-            const signal = req.signal ? AbortSignal.any([req.signal, timeoutSig]) : timeoutSig;
-            const inner = model.stream!({ ...req, timeoutMs: effectiveMs, signal });
-            for await (const chunk of inner) {
-              signal.throwIfAborted();
-              yield chunk;
+            const controller = new AbortController();
+            const signal = req.signal
+              ? AbortSignal.any([req.signal, controller.signal])
+              : controller.signal;
+            const { timeoutMs: _omittedTimeout, ...restReq } = req;
+            const iterable = model.stream!({ ...restReq, signal });
+            const iterator = iterable[Symbol.asyncIterator]();
+            try {
+              for (;;) {
+                req.signal?.throwIfAborted();
+                const step = await raceWithAbortAndTimeout(
+                  iterator.next(),
+                  effectiveMs,
+                  req.signal,
+                  () => {
+                    const err = new DOMException(`Target timed out after ${effectiveMs}ms`, 'TimeoutError');
+                    controller.abort(err);
+                    return err;
+                  },
+                );
+                if (step.done) break;
+                yield step.value;
+              }
+            } finally {
+              if (!controller.signal.aborted) controller.abort();
+              void Promise.resolve(iterator.return?.()).catch(() => {});
             }
-            signal.throwIfAborted();
           },
         }
       : {}),
@@ -302,6 +359,14 @@ export function defineRoleCatalogue<Key extends string>(
       resolvedCache.delete(key);
       await options.settings.delete(getSettingKey(key));
     },
+    invalidate(key?: Key): void {
+      if (key !== undefined) {
+        requireEntry(key);
+        resolvedCache.delete(key);
+      } else {
+        resolvedCache.clear();
+      }
+    },
     resolveRole(key: Key, resolveOptions?: ResolveRoleOptions<Key>): ChatModel | undefined {
       const slot = this.getSlot(key);
       const useCache = resolveOptions === undefined;
@@ -311,6 +376,7 @@ export function defineRoleCatalogue<Key extends string>(
         if (cached && cached.signature === signature) return cached.model;
       }
 
+      let hadSkipped = false;
       const build = (): ChatModel | undefined => {
         if (!slot.enabled) return undefined;
 
@@ -334,8 +400,11 @@ export function defineRoleCatalogue<Key extends string>(
                 name: target.providerId ? `${target.providerId}::${target.modelKey}` : target.modelKey,
                 model: withTargetTimeout(model, target.timeoutMs),
               });
+            } else {
+              hadSkipped = true;
             }
           } catch (err) {
+            hadSkipped = true;
             lastCreateError = err;
             console.warn(
               `Skipping target for role ${JSON.stringify(key)}: ${err instanceof Error ? err.message : String(err)}`,
@@ -364,7 +433,7 @@ export function defineRoleCatalogue<Key extends string>(
       };
 
       const built = build();
-      if (useCache) {
+      if (useCache && !hadSkipped && built !== undefined) {
         resolvedCache.set(key, { signature, model: built });
       }
       return built;

@@ -291,7 +291,7 @@ when truncating structured results.
 
 ### Role catalogue (`defineRoleCatalogue`)
 
-`defineRoleCatalogue(service, definitions, { env, settings, createModel, defaultModel })` declares a service's model roles (`getSlot`, `getAllSlots`, `saveSlot`, `clearSlot`, `resolveRole`). Saved slots in `settings` (e.g., `ConfigManager`) take precedence over `AF_<SERVICE>_ROLE_<ROLE>` in `env`; `resolveRole(key)` caches the `FallbackLLM` per role until the slot changes (or falls back to `defaultModel` when `failOpen` is enabled).
+`defineRoleCatalogue(service, definitions, { env, settings, createModel, defaultModel })` declares a service's model roles (`getSlot`, `getAllSlots`, `saveSlot`, `clearSlot`, `invalidate`, `resolveRole`). Saved slots in `settings` (e.g., `ConfigManager`) take precedence over `AF_<SERVICE>_ROLE_<ROLE>` in `env`; `resolveRole(key)` caches the `FallbackLLM` per role until the slot changes (or falls back to `defaultModel` when `failOpen` is enabled). Call `invalidate(key?)` when providers, their keys/addresses, or the default model change.
 
 Use `verifyPassword(..., { legacy: [taskSaltHash, msgsScrypt] })` to accept
 legacy `af-task` and `af-msgs` password hashes with automatic `rehashOnLogin`.
