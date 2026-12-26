@@ -12,7 +12,8 @@ const nextConfig = {
   serverExternalPackages: ['better-sqlite3', 'pg'],
   async headers() {
     const securityHeaders = buildSecurityHeaders({
-      hsts: process.env.NODE_ENV === 'production',
+      publicUrl: process.env.PUBLIC_URL,
+      hsts: process.env.NODE_ENV === 'production' ? true : undefined,
     });
     return [
       {
