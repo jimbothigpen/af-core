@@ -1144,11 +1144,13 @@ async function snapshotTableSchema(client: DbClient, table: string): Promise<Tab
       .prepare<[], { name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info("${table}")`)
       .all();
     return {
-      columns: rows.map((r) => ({
-        name: r.name,
-        type: r.type.toLowerCase(),
-        notnull: Boolean(r.notnull),
-      })),
+      columns: rows
+        .map((r) => ({
+          name: r.name,
+          type: r.type.toLowerCase(),
+          notnull: Boolean(r.notnull),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
       primaryKey: rows
         .filter((r) => r.pk > 0)
         .sort((a, b) => a.pk - b.pk)
@@ -1164,7 +1166,7 @@ async function snapshotTableSchema(client: DbClient, table: string): Promise<Tab
     `SELECT column_name, udt_name, is_nullable
      FROM information_schema.columns
      WHERE table_schema = current_schema() AND table_name = $1
-     ORDER BY ordinal_position`,
+     ORDER BY column_name`,
     [table],
   );
   const pkRes = await client.pool.query<{ column_name: string }>(
@@ -1340,13 +1342,13 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           `);
           client.sqlite
             .prepare(`INSERT INTO users VALUES (?, NULL, 'https://idp.example', 'sub-1', '["admin"]', 3, '{"theme":"dark"}', ?, ?, ?)`)
-            .run(userId, now.getTime(), now.getTime(), now.getTime());
+            .run(userId, now.toISOString(), now.toISOString(), now.toISOString());
           client.sqlite
             .prepare(`INSERT INTO api_keys VALUES ('k1', ?, 'ci', 'h1', 'af_1', '["read"]', ?, ?, 'sha256', ?)`)
-            .run(userId, new Date('2026-01-01T00:00:00.000Z').getTime(), userId, now.getTime());
+            .run(userId, '2026-01-01T00:00:00.000Z', userId, now.toISOString());
           client.sqlite
             .prepare(`INSERT INTO audit_logs VALUES (?, 'login', '127.0.0.1', 'vitest', '{"ok":true}', ?)`)
-            .run(auditId, now.getTime());
+            .run(auditId, now.toISOString());
         }
 
         await withTransaction(client, async (tx) => {
