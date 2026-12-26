@@ -528,6 +528,52 @@ describe('createAgentRunner.stream', () => {
     }
   });
 
+  it('return() aborts an active tool and settles a pending next()', async () => {
+    const model = baseModel();
+    model.push(completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }));
+    let started!: (signal: AbortSignal) => void;
+    const ready = new Promise<AbortSignal>((resolve) => { started = resolve; });
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool((_, { signal }) => {
+        started(signal);
+        return new Promise<never>(() => undefined);
+      })],
+      onAudit: () => audited(),
+    });
+    const iterator = runner.stream('go')[Symbol.asyncIterator]();
+    const signal = await ready;
+    for (let i = 0; i < 4; i += 1) await iterator.next();
+    const next = iterator.next();
+    await iterator.return!();
+    expect(signal.aborted).toBe(true);
+    expect(await next).toMatchObject({ done: true });
+    await done;
+  });
+
+  it.each(['return', 'external', 'timeout'])('unblocks a full queue on %s', async (kind) => {
+    const model = baseModel();
+    model.push(completion());
+    const controller = new AbortController();
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      timeoutMs: kind === 'timeout' ? 20 : 1000,
+      onAudit: () => audited(),
+    });
+    const iterator = runner.stream('go', { signal: controller.signal, maxQueuedEvents: 1 })[Symbol.asyncIterator]();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (kind === 'return') await iterator.return!();
+    if (kind === 'external') controller.abort();
+    await done;
+    expect(model.requests).toHaveLength(0);
+  }, 1500);
+
   it('bounds slow-reader production and preserves 5000 text events', async () => {
     let calls = 0;
     const runner = createAgentRunner({
