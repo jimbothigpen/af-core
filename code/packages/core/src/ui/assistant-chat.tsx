@@ -10,19 +10,32 @@
 
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { AgentEvent, AgentRunResult } from '../agent/types.js';
+import { readAgentSse } from '../agent/sse.js';
+import type { AgentEvent, AgentRunResult, ChatMessage } from '../agent/types.js';
 import { cx } from './cx.js';
 
+export { readAgentSse };
+
+const DEFAULT_HISTORY_LIMIT = 20;
+
 /** Transport that returns a streaming `Response` (e.g. `fetch('/api/assistant', …)`). */
-export type AssistantChatTransport = (input: string, init?: { signal?: AbortSignal }) => Promise<Response>;
+export type AssistantChatTransport = (
+  input: string,
+  init?: { signal?: AbortSignal; messages?: ChatMessage[] },
+) => Promise<Response>;
 
 export interface AssistantChatProps {
   /** Async agent event stream (preferred when the runner lives in-process). */
-  stream?: (input: string, options?: { signal?: AbortSignal }) => AsyncIterable<AgentEvent>;
+  stream?: (
+    input: string,
+    options?: { signal?: AbortSignal; messages?: ChatMessage[] },
+  ) => AsyncIterable<AgentEvent>;
   /** `fetch`-style transport returning an SSE `Response`. Used when `stream` is absent. */
   transport?: AssistantChatTransport;
+  /** Maximum number of recent messages sent with each request. Defaults to `20`. */
+  historyLimit?: number;
   /** Called for every event, e.g. to feed a `GenerativeWidgetRegistry`. */
   onEvent?: (event: AgentEvent) => void;
   onDone?: (result: AgentRunResult) => void;
@@ -109,41 +122,10 @@ export function initialAssistantChatState(greeting?: string): AssistantChatState
   };
 }
 
-/** Parses an SSE `Response` body into agent events. */
-export async function* readAgentSse(body: ReadableStream<Uint8Array>): AsyncGenerator<AgentEvent> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const frames = buffer.split('\n\n');
-      buffer = frames.pop() ?? '';
-      for (const frame of frames) {
-        const dataLine = frame.split('\n').find((line) => line.startsWith('data:'));
-        if (!dataLine) continue;
-        const json = dataLine.slice('data:'.length).trim();
-        if (!json) continue;
-        yield JSON.parse(json) as AgentEvent;
-      }
-    }
-    if (buffer.trim() !== '') {
-      const dataLine = buffer.split('\n').find((line) => line.startsWith('data:'));
-      if (dataLine) {
-        const json = dataLine.slice('data:'.length).trim();
-        if (json) yield JSON.parse(json) as AgentEvent;
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 export function AssistantChat({
   stream,
   transport,
+  historyLimit = DEFAULT_HISTORY_LIMIT,
   onEvent,
   onDone,
   greeting,
@@ -157,6 +139,12 @@ export function AssistantChat({
   const [busy, setBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
   const handleEvent = useCallback(
     (event: AgentEvent): void => {
       onEvent?.(event);
@@ -167,6 +155,14 @@ export function AssistantChat({
   );
 
   const run = async (prompt: string): Promise<void> => {
+    const nextTurns: AssistantTurn[] = [...chat.turns, { role: 'user', text: prompt }];
+    const allMessages: ChatMessage[] = nextTurns.map((turn) => ({ role: turn.role, content: turn.text }));
+    const messages =
+      historyLimit > 0
+        ? Number.isFinite(historyLimit)
+          ? allMessages.slice(-historyLimit)
+          : allMessages
+        : [];
     setBusy(true);
     setChat((current) => ({
       ...current,
@@ -178,9 +174,9 @@ export function AssistantChat({
     abortRef.current = controller;
     try {
       if (stream) {
-        for await (const event of stream(prompt, { signal: controller.signal })) handleEvent(event);
+        for await (const event of stream(prompt, { signal: controller.signal, messages })) handleEvent(event);
       } else if (transport) {
-        const response = await transport(prompt, { signal: controller.signal });
+        const response = await transport(prompt, { signal: controller.signal, messages });
         if (!response.ok || !response.body) {
           throw new Error(`Assistant request failed with ${response.status}`);
         }
