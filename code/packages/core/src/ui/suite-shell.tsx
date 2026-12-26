@@ -14,6 +14,7 @@ import { createIconSvg } from '../icons/icons.js';
 import { MobileNav, type NavItem } from './app-shell.js';
 import { cx } from './cx.js';
 import { ThemeToggleButton } from './theme-toggle.js';
+import { userLabel, type UserLabelInput } from './user-label.js';
 
 export interface SuiteServiceMeta {
   /** Service slug used to resolve the canonical suite icon. */
@@ -21,9 +22,16 @@ export interface SuiteServiceMeta {
   /** Display name shown in the brand block. */
   name: string;
   /** Semantic version shown next to the service name (`v{version}`). */
-  version: string;
+  version?: string;
+  /** Optional build identifier shown next to the version. */
+  build?: string;
   /** Optional custom glyph overriding the canonical SVG badge. */
   icon?: string;
+}
+
+export interface SuiteHealthData {
+  version?: string;
+  build?: string;
 }
 
 export interface SuiteUser {
@@ -35,6 +43,8 @@ export interface SuiteShellProps {
   service: SuiteServiceMeta;
   nav: readonly NavItem[];
   activeId?: string;
+  /** Current path used for longest-prefix matching when `activeId` is omitted. */
+  currentPath?: string;
   user: SuiteUser | null;
   /** Logout endpoint used by the default POST handler. Defaults to `/api/auth/logout`. */
   logoutUrl?: string;
@@ -42,7 +52,12 @@ export interface SuiteShellProps {
   /** Called after the default `logoutUrl` POST succeeds (`res.ok`). Defaults to reloading the page. */
   onLogoutComplete?(): void | Promise<void>;
   onOpenSettings?(): void;
-  settingsHref?: string;
+  /** Settings route owned by SuiteShell. Defaults to `/settings`; pass `null` to omit. */
+  settingsHref?: string | null;
+  /** Health endpoint polled for `version` and `build`. Defaults to `/api/health`; pass `null` to disable. */
+  healthUrl?: string | null;
+  /** Pre-loaded health data; skips fetching `healthUrl` when provided. */
+  health?: SuiteHealthData | null;
   collapsed?: boolean;
   defaultCollapsed?: boolean;
   onToggleSidebar?(): void;
@@ -67,20 +82,11 @@ function parseSuiteUser(payload: unknown): SuiteUser | null {
   const record = payload as Record<string, unknown>;
   if (record.authenticated === false) return null;
 
-  const candidate =
-    'user' in record ? record.user : record;
-  if (!candidate || typeof candidate !== 'object') return null;
-  const userObj = candidate as Record<string, unknown>;
-
-  const label =
-    asNonEmptyString(userObj.label) ??
-    asNonEmptyString(userObj.displayName) ??
-    asNonEmptyString(userObj.name) ??
-    asNonEmptyString(userObj.email) ??
-    asNonEmptyString(userObj.username) ??
-    asNonEmptyString(userObj.sub);
+  const label = userLabel(record as UserLabelInput);
   if (!label) return null;
 
+  const candidate = 'user' in record ? record.user : record;
+  const userObj = candidate && typeof candidate === 'object' ? (candidate as Record<string, unknown>) : {};
   const role =
     asNonEmptyString(userObj.role) ??
     (Array.isArray(userObj.roles) ? asNonEmptyString(userObj.roles[0]) : undefined);
@@ -148,8 +154,8 @@ export function useSuiteSession(endpoint = '/api/auth/session'): SuiteSessionSta
   return { user, loading, error, refresh };
 }
 
-function userInitial(userLabel: string): string {
-  return userLabel.trim().charAt(0).toUpperCase() || '?';
+function userInitial(label: string): string {
+  return label.trim().charAt(0).toUpperCase() || '?';
 }
 
 function formatVersion(version: string): string {
@@ -157,8 +163,71 @@ function formatVersion(version: string): string {
   return trimmed.startsWith('v') ? trimmed : `v${trimmed}`;
 }
 
-function BrandBadge({ service, showText }: { service: SuiteServiceMeta; showText: boolean }): ReactNode {
-  const versionLabel = formatVersion(service.version);
+function normalizePath(path: string): string {
+  const withoutQuery = path.split(/[?#]/, 1)[0] ?? path;
+  if (withoutQuery.length > 1 && withoutQuery.endsWith('/')) {
+    return withoutQuery.slice(0, -1);
+  }
+  return withoutQuery || '/';
+}
+
+function isSettingsNavItem(item: NavItem, settingsHref: string | null): boolean {
+  if (item.id.toLowerCase() === 'settings') return true;
+  if (!item.href) return false;
+  const normalized = normalizePath(item.href);
+  if (normalized === '/settings') return true;
+  return settingsHref !== null && normalized === normalizePath(settingsHref);
+}
+
+function resolveActiveNavId(
+  nav: readonly NavItem[],
+  activeId: string | undefined,
+  currentPath: string | undefined,
+): string | undefined {
+  if (activeId !== undefined) return activeId;
+  const rawPath = currentPath ?? (typeof window !== 'undefined' ? window.location.pathname : undefined);
+  if (!rawPath) return undefined;
+
+  const target = normalizePath(rawPath);
+  let bestId: string | undefined;
+  let bestLength = -1;
+
+  for (const item of nav) {
+    if (!item.href) continue;
+    const candidate = normalizePath(item.href);
+    const matches =
+      candidate === '/'
+        ? target.startsWith('/')
+        : target === candidate || target.startsWith(`${candidate}/`);
+    if (matches && candidate.length > bestLength) {
+      bestLength = candidate.length;
+      bestId = item.id;
+    }
+  }
+  return bestId;
+}
+
+function parseHealthData(payload: unknown): SuiteHealthData | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  const version = asNonEmptyString(record.version);
+  const build = asNonEmptyString(record.build);
+  if (!version && !build) return null;
+  return { version, build };
+}
+
+function BrandBadge({
+  service,
+  health,
+  showText,
+}: {
+  service: SuiteServiceMeta;
+  health: SuiteHealthData | null;
+  showText: boolean;
+}): ReactNode {
+  const rawVersion = health?.version ?? asNonEmptyString(service.version);
+  const versionLabel = rawVersion ? formatVersion(rawVersion) : undefined;
+  const buildLabel = health?.build ?? asNonEmptyString(service.build);
   const iconDataUri = `data:image/svg+xml;utf8,${encodeURIComponent(createIconSvg(service.slug, { size: 28 }))}`;
 
   return (
@@ -185,11 +254,94 @@ function BrandBadge({ service, showText }: { service: SuiteServiceMeta; showText
           <span className="truncate text-sm font-semibold text-af-dark-primary dark:text-af-light-primary">
             {service.name}
           </span>
-          <span className="shrink-0 text-xs text-af-dark-300 dark:text-af-light-300">{versionLabel}</span>
+          {versionLabel ? (
+            <span className="shrink-0 text-xs text-af-dark-300 dark:text-af-light-300">{versionLabel}</span>
+          ) : null}
+          {buildLabel ? (
+            <span className="shrink-0 text-xs text-af-dark-300 dark:text-af-light-300">{buildLabel}</span>
+          ) : null}
         </div>
       ) : null}
     </div>
   );
+}
+
+function UserBadge({ user, collapsed }: { user: SuiteUser; collapsed: boolean }): ReactNode {
+  return (
+    <div
+      data-suite-user="true"
+      className={cx(
+        'flex items-center gap-2 rounded-af px-2 py-1.5 text-sm text-af-dark-primary dark:text-af-light-primary',
+        collapsed ? 'justify-center' : '',
+      )}
+      title={collapsed ? (user.role ? `${user.label} (${user.role})` : user.label) : undefined}
+    >
+      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-af-accent-500/15 text-xs font-medium text-af-accent-600 dark:text-af-accent-500">
+        {userInitial(user.label)}
+      </span>
+      {!collapsed ? (
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5">
+          <span className="truncate font-medium">{user.label}</span>
+          {user.role ? (
+            <span className="shrink-0 rounded-full border border-af-light-200 bg-af-light-primary px-2 py-0.5 text-[11px] font-medium text-af-dark-300 dark:border-af-dark-200 dark:bg-af-dark-primary dark:text-af-light-300">
+              {user.role}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function SettingsControl({
+  onOpenSettings,
+  settingsHref,
+  collapsed,
+  className,
+  onNavigate,
+}: {
+  onOpenSettings?(): void;
+  settingsHref: string | null;
+  collapsed: boolean;
+  className: string;
+  onNavigate?(): void;
+}): ReactNode {
+  if (onOpenSettings) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          onNavigate?.();
+          onOpenSettings();
+        }}
+        aria-label="Settings"
+        title={collapsed ? 'Settings' : undefined}
+        className={className}
+      >
+        <span aria-hidden="true" className="w-5 shrink-0 text-center">
+          ⚙
+        </span>
+        {!collapsed ? <span className="truncate">Settings</span> : null}
+      </button>
+    );
+  }
+  if (settingsHref) {
+    return (
+      <a
+        href={settingsHref}
+        onClick={onNavigate}
+        aria-label="Settings"
+        title={collapsed ? 'Settings' : undefined}
+        className={className}
+      >
+        <span aria-hidden="true" className="w-5 shrink-0 text-center">
+          ⚙
+        </span>
+        {!collapsed ? <span className="truncate">Settings</span> : null}
+      </a>
+    );
+  }
+  return null;
 }
 
 const SIDEBAR_EXPANDED = 'w-[240px]';
@@ -200,12 +352,15 @@ export function SuiteShell({
   service,
   nav,
   activeId,
+  currentPath,
   user,
   logoutUrl = '/api/auth/logout',
   onLogout,
   onLogoutComplete,
   onOpenSettings,
-  settingsHref,
+  settingsHref = '/settings',
+  healthUrl = '/api/health',
+  health,
   collapsed,
   defaultCollapsed = false,
   onToggleSidebar,
@@ -214,8 +369,36 @@ export function SuiteShell({
 }: SuiteShellProps): ReactNode {
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(defaultCollapsed);
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [fetchedHealth, setFetchedHealth] = useState<SuiteHealthData | null>(null);
 
   const isCollapsed = collapsed ?? internalCollapsed;
+  const resolvedSettingsHref = settingsHref ?? null;
+  const filteredNav = nav.filter((item) => !isSettingsNavItem(item, resolvedSettingsHref));
+  const resolvedActiveId = resolveActiveNavId(filteredNav, activeId, currentPath);
+  const effectiveHealth = health !== undefined ? health : fetchedHealth;
+
+  useEffect(() => {
+    if (health !== undefined || !healthUrl) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch(healthUrl, {
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || !res.ok) return;
+        const data: unknown = await res.json();
+        if (controller.signal.aborted) return;
+        const parsed = parseHealthData(data);
+        if (parsed) setFetchedHealth(parsed);
+      } catch {
+        /* ignore health fetch errors; fall back to service metadata */
+      }
+    })();
+    return () => controller.abort();
+  }, [health, healthUrl]);
 
   const handleToggle = (): void => {
     onToggleSidebar?.();
@@ -257,6 +440,8 @@ export function SuiteShell({
     'hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200',
     isCollapsed ? 'justify-center' : '',
   );
+  const mobileControlClass =
+    'flex w-full items-center gap-2.5 rounded-af px-2.5 py-2 text-sm text-af-dark-300 transition-colors hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200';
 
   return (
     <div
@@ -281,7 +466,7 @@ export function SuiteShell({
             isCollapsed ? 'justify-center gap-1' : 'justify-between gap-2',
           )}
         >
-          <BrandBadge service={service} showText={!isCollapsed} />
+          <BrandBadge service={service} health={effectiveHealth} showText={!isCollapsed} />
           <button
             type="button"
             onClick={handleToggle}
@@ -295,8 +480,8 @@ export function SuiteShell({
 
         {/* 2. Nav items */}
         <nav aria-label="Primary navigation" className="flex-1 space-y-1 overflow-y-auto px-2 py-2">
-          {nav.map((item) => {
-            const active = item.id === activeId;
+          {filteredNav.map((item) => {
+            const active = item.id === resolvedActiveId;
             const content = (
               <>
                 {item.icon ? <span className="w-5 shrink-0 text-center">{item.icon}</span> : null}
@@ -340,57 +525,14 @@ export function SuiteShell({
           data-suite-footer="true"
           className="space-y-1.5 border-t border-af-light-200 p-2 dark:border-af-dark-200"
         >
-          {user !== null ? (
-            <div
-              data-suite-user="true"
-              className={cx(
-                'flex items-center gap-2 rounded-af px-2 py-1.5 text-sm text-af-dark-primary dark:text-af-light-primary',
-                isCollapsed ? 'justify-center' : '',
-              )}
-              title={isCollapsed ? (user.role ? `${user.label} (${user.role})` : user.label) : undefined}
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-af-accent-500/15 text-xs font-medium text-af-accent-600 dark:text-af-accent-500">
-                {userInitial(user.label)}
-              </span>
-              {!isCollapsed ? (
-                <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5">
-                  <span className="truncate font-medium">{user.label}</span>
-                  {user.role ? (
-                    <span className="shrink-0 rounded-full border border-af-light-200 bg-af-light-primary px-2 py-0.5 text-[11px] font-medium text-af-dark-300 dark:border-af-dark-200 dark:bg-af-dark-primary dark:text-af-light-300">
-                      {user.role}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          {user !== null ? <UserBadge user={user} collapsed={isCollapsed} /> : null}
 
-          {onOpenSettings ? (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Settings"
-              title={isCollapsed ? 'Settings' : undefined}
-              className={footerControlClass}
-            >
-              <span aria-hidden="true" className="w-5 shrink-0 text-center">
-                ⚙
-              </span>
-              {!isCollapsed ? <span className="truncate">Settings</span> : null}
-            </button>
-          ) : settingsHref ? (
-            <a
-              href={settingsHref}
-              aria-label="Settings"
-              title={isCollapsed ? 'Settings' : undefined}
-              className={footerControlClass}
-            >
-              <span aria-hidden="true" className="w-5 shrink-0 text-center">
-                ⚙
-              </span>
-              {!isCollapsed ? <span className="truncate">Settings</span> : null}
-            </a>
-          ) : null}
+          <SettingsControl
+            onOpenSettings={onOpenSettings}
+            settingsHref={resolvedSettingsHref}
+            collapsed={isCollapsed}
+            className={footerControlClass}
+          />
 
           <div className={cx('flex items-center px-1', isCollapsed ? 'justify-center' : 'justify-between')}>
             {!isCollapsed ? (
@@ -421,12 +563,57 @@ export function SuiteShell({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 items-center justify-between border-b border-af-light-200 bg-af-light-secondary px-4 text-af-dark-primary dark:border-af-dark-200 dark:bg-af-dark-secondary dark:text-af-light-primary md:hidden">
-          <BrandBadge service={service} showText />
+          <BrandBadge service={service} health={effectiveHealth} showText />
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-label="Account menu"
+            aria-expanded={mobileMenuOpen}
+            className="rounded-af p-1.5 text-af-dark-300 hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200"
+          >
+            ☰
+          </button>
         </header>
+        {mobileMenuOpen ? (
+          <div
+            data-suite-mobile-menu="true"
+            className="space-y-1.5 border-b border-af-light-200 bg-af-light-secondary px-4 py-3 dark:border-af-dark-200 dark:bg-af-dark-secondary md:hidden"
+          >
+            {user !== null ? <UserBadge user={user} collapsed={false} /> : null}
+            <SettingsControl
+              onOpenSettings={onOpenSettings}
+              settingsHref={resolvedSettingsHref}
+              collapsed={false}
+              className={mobileControlClass}
+              onNavigate={() => setMobileMenuOpen(false)}
+            />
+            <div className="flex items-center justify-between px-2.5 py-1">
+              <span className="text-sm text-af-dark-300 dark:text-af-light-300">Theme</span>
+              <ThemeToggleButton />
+            </div>
+            {user !== null ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void handleLogout();
+                }}
+                disabled={loggingOut}
+                aria-label="Sign out"
+                className={cx(mobileControlClass, 'disabled:opacity-60')}
+              >
+                <span aria-hidden="true" className="w-5 shrink-0 text-center">
+                  ⎋
+                </span>
+                <span className="truncate">Sign out</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         <main className="flex-1 overflow-y-auto p-4 pb-20 md:p-6 md:pb-6">{children}</main>
       </div>
 
-      <MobileNav items={nav} activeId={activeId} />
+      <MobileNav items={filteredNav} activeId={resolvedActiveId} />
     </div>
   );
 }

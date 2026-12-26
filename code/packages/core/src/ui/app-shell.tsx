@@ -158,12 +158,6 @@ export interface AppShellProps {
   activeId?: string;
   collapsed?: boolean;
   onToggleSidebar?(): void;
-  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
-  header?: ReactNode;
-  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
-  sidebarHeader?: ReactNode;
-  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
-  sidebarFooter?: ReactNode;
   /** Signed-in user label rendered as a built-in footer pill. */
   userLabel?: string;
   /** Called when the built-in sign-out control is used. */
@@ -172,20 +166,8 @@ export interface AppShellProps {
   logoutLabel?: string;
   /** Called when the built-in settings control is used. */
   onOpenSettings?(): void;
-  /** @deprecated Use {@link SuiteShell} instead of `AppShell` layout slots. */
-  topbar?: ReactNode;
   children: ReactNode;
   className?: string;
-}
-
-let warnedDeprecatedSlots = false;
-
-function warnDeprecatedAppShellSlots(): void {
-  if (warnedDeprecatedSlots) return;
-  warnedDeprecatedSlots = true;
-  console.warn(
-    '[af-core/ui] AppShell layout slots (header, sidebarHeader, sidebarFooter, topbar) are deprecated; migrate to SuiteShell.',
-  );
 }
 
 interface FooterActionsProps {
@@ -260,51 +242,23 @@ export function AppShell({
   activeId,
   collapsed = false,
   onToggleSidebar,
-  header,
-  sidebarHeader,
-  sidebarFooter,
   userLabel,
   onLogout,
   logoutLabel = 'Sign out',
   onOpenSettings,
-  topbar,
   children,
   className,
 }: AppShellProps): ReactNode {
-  if (
-    header !== undefined ||
-    sidebarHeader !== undefined ||
-    sidebarFooter !== undefined ||
-    topbar !== undefined
-  ) {
-    warnDeprecatedAppShellSlots();
-  }
   const hasFooterActions = Boolean(userLabel || onLogout || onOpenSettings);
-  const footer =
-    hasFooterActions || sidebarFooter ? (
-      <div className="space-y-1">
-        {hasFooterActions ? (
-          <FooterActions
-            userLabel={userLabel}
-            onLogout={onLogout}
-            logoutLabel={logoutLabel}
-            onOpenSettings={onOpenSettings}
-            collapsed={collapsed}
-          />
-        ) : null}
-        {sidebarFooter ? (
-          <div
-            className={
-              hasFooterActions
-                ? 'border-t border-af-light-200 pt-2 dark:border-af-dark-200'
-                : undefined
-            }
-          >
-            {sidebarFooter}
-          </div>
-        ) : null}
-      </div>
-    ) : undefined;
+  const footer = hasFooterActions ? (
+    <FooterActions
+      userLabel={userLabel}
+      onLogout={onLogout}
+      logoutLabel={logoutLabel}
+      onOpenSettings={onOpenSettings}
+      collapsed={collapsed}
+    />
+  ) : undefined;
 
   return (
     <div className={cx('flex h-screen w-full bg-af-light-primary text-af-dark-primary dark:bg-af-dark-primary dark:text-af-light-primary', className)}>
@@ -313,14 +267,10 @@ export function AppShell({
         activeId={activeId}
         collapsed={collapsed}
         onToggle={onToggleSidebar}
-        header={sidebarHeader}
         footer={footer}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between border-b border-af-light-200 px-4 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary">
-          <div className="truncate text-sm font-semibold">{header}</div>
-          <div className="flex items-center gap-2">{topbar}</div>
-        </header>
+        <header className="flex h-14 items-center justify-between border-b border-af-light-200 px-4 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary" />
         <main className="flex-1 overflow-y-auto p-4 pb-20 md:pb-4">{children}</main>
       </div>
       <MobileNav items={items} activeId={activeId} />

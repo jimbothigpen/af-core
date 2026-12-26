@@ -7,7 +7,6 @@ import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  AppShell,
   Card,
   DataTable,
   EmptyState,
@@ -256,6 +255,7 @@ describe('SuiteShell', () => {
           service={{ slug: 'af-keys', name: 'af-keys', version: '0.1.12' }}
           nav={SAMPLE_NAV}
           user={{ label: 'Ada' }}
+          health={null}
         >
           <div>keys</div>
         </SuiteShell>
@@ -277,6 +277,7 @@ describe('SuiteShell', () => {
           nav={SAMPLE_NAV}
           user={{ label: 'Ada' }}
           onLogout={onLogout}
+          health={null}
         >
           <div>keys</div>
         </SuiteShell>
@@ -502,26 +503,6 @@ describe('useSuiteSession', () => {
     expect(latest?.loading).toBe(false);
     expect(latest?.user).toBeNull();
     expect(latest?.error).toBeNull();
-  });
-});
-
-describe('AppShell deprecation warning', () => {
-  it('emits a one-time console.warn when legacy layout slots are passed', () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-
-    renderToStaticMarkup(
-      <AppShell items={SAMPLE_NAV} header="Legacy Header">
-        <p>one</p>
-      </AppShell>,
-    );
-    renderToStaticMarkup(
-      <AppShell items={SAMPLE_NAV} sidebarFooter={<span>footer</span>} topbar={<span>top</span>}>
-        <p>two</p>
-      </AppShell>,
-    );
-
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0]?.[0]).toContain('SuiteShell');
   });
 });
 

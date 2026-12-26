@@ -25,11 +25,15 @@ export type { AppShellProps, MobileNavProps, NavItem, SidebarProps } from './app
 
 export { SuiteShell, useSuiteSession } from './suite-shell.js';
 export type {
+  SuiteHealthData,
   SuiteServiceMeta,
   SuiteSessionState,
   SuiteShellProps,
   SuiteUser,
 } from './suite-shell.js';
+
+export { userLabel } from './user-label.js';
+export type { UserLabelFields, UserLabelInput } from './user-label.js';
 
 export {
   Button,
