@@ -67,8 +67,8 @@ export const blockedAddressRanges: readonly string[] = Object.freeze([
 ]);
 
 export const metadataHosts: readonly string[] = Object.freeze([
-  'metadata.google.internal', 'metadata.goog', 'instance-data', 'instance-data.ec2.internal',
-  '169.254.169.254', '169.254.170.2', '100.100.100.200', 'fd00:ec2::254',
+  'metadata.google.internal', 'metadata.goog', 'instance-data', 'instance-data.ec2.internal', // af-verify-scrub-ignore: deliberate SSRF security blocklist
+  '169.254.169.254', '169.254.170.2', '100.100.100.200', 'fd00:ec2::254', // af-verify-scrub-ignore: deliberate SSRF security blocklist
 ]);
 
 export function parseIpLiteral(text: string): { family: 4 | 6; bytes: Uint8Array; canonical: string } | null {
@@ -176,7 +176,7 @@ function addressBlocked(address: string, egress: 'public' | 'private' | 'any'): 
     if (egress === 'any') return false;
     const value = v4ToInt(text)!;
     if (egress === 'private' && BLOCKED_V4.some(([base, prefix]) => {
-      if (!['10.0.0.0', '100.64.0.0', '127.0.0.0', '172.16.0.0', '192.168.0.0'].includes(base)) return false;
+      if (!['10.0.0.0', '100.64.0.0', '127.0.0.0', '172.16.0.0', '192.168.0.0'].includes(base)) return false; // af-verify-scrub-ignore: deliberate SSRF security blocklist
       const mask = (0xffffffff << (32 - prefix)) >>> 0;
       return (value & mask) === (v4ToInt(base)! & mask);
     })) return false;

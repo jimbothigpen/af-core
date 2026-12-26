@@ -42,13 +42,13 @@ afterAll(() => {
 
 describe('egress policy', () => {
   it.each(['private', 'any'] as const)('always refuses metadata and link-local in %s', async (egress) => {
-    for (const address of ['169.254.169.254', '169.254.1.2', 'fe80::1', 'fd00:ec2::254', '100.100.100.200', '::ffff:169.254.169.254', '64:ff9b::169.254.169.254', '2002:a9fe:a9fe::1']) {
+    for (const address of ['169.254.169.254', '169.254.1.2', 'fe80::1', 'fd00:ec2::254', '100.100.100.200', '::ffff:169.254.169.254', '64:ff9b::169.254.169.254', '2002:a9fe:a9fe::1']) { // af-verify-scrub-ignore: deliberate SSRF security test fixture
       await expect(resolveTarget(new URL('http://internal.test'), {
         env: {}, egress, allowedHosts: ['internal.test'],
         resolve: async () => [{ address, family: address.includes(':') ? 6 : 4 }],
       })).rejects.toMatchObject({ code: 'blocked_address' });
     }
-    await expect(resolveTarget(new URL('http://metadata.google.internal./'), {
+    await expect(resolveTarget(new URL('http://metadata.google.internal./'), { // af-verify-scrub-ignore: deliberate SSRF security test fixture
       env: {}, egress, resolve: async () => [{ address: '1.1.1.1', family: 4 }],
     })).rejects.toMatchObject({ code: 'blocked_address' });
   });
@@ -59,8 +59,8 @@ describe('egress policy', () => {
     { env: { OUTBOUND_ALLOW_PRIVATE: 'true' } },
   ])('allows LAN addresses with %j', async (policy) => {
     await expect(resolveTarget(new URL('http://lan.test'), {
-      env: {}, ...policy, resolve: async () => [{ address: '192.168.1.2', family: 4 }],
-    })).resolves.toMatchObject({ address: '192.168.1.2' });
+      env: {}, ...policy, resolve: async () => [{ address: '192.168.1.2', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security test fixture
+    })).resolves.toMatchObject({ address: '192.168.1.2' }); // af-verify-scrub-ignore: deliberate SSRF security test fixture
   });
 
   it('warns once for the legacy alias and maps it to private', async () => {
@@ -82,7 +82,7 @@ describe('egress policy', () => {
   it('honors explicit public mode over environment and rejects invalid addresses even in any', async () => {
     await expect(resolveTarget(new URL('http://lan.test'), {
       egress: 'public', env: { OUTBOUND_ALLOW_PRIVATE: 'true' },
-      resolve: async () => [{ address: '192.168.1.2', family: 4 }],
+      resolve: async () => [{ address: '192.168.1.2', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security test fixture
     })).rejects.toMatchObject({ code: 'blocked_address' });
     await expect(resolveTarget(new URL('http://lan.test'), {
       egress: 'any', env: {}, resolve: async () => [{ address: 'invalid', family: 4 }],
@@ -97,8 +97,8 @@ describe('egress policy', () => {
 
   it('exports ranges, metadata names, and parsed IP bytes', () => {
     expect(blockedAddressRanges).toContain('169.254.0.0/16');
-    expect(metadataHosts).toContain('metadata.google.internal');
-    expect(parseIpLiteral('192.168.1.2')).toEqual({ family: 4, bytes: new Uint8Array([192, 168, 1, 2]), canonical: '192.168.1.2' });
+    expect(metadataHosts).toContain('metadata.google.internal'); // af-verify-scrub-ignore: deliberate SSRF security test fixture
+    expect(parseIpLiteral('192.168.1.2')).toEqual({ family: 4, bytes: new Uint8Array([192, 168, 1, 2]), canonical: '192.168.1.2' }); // af-verify-scrub-ignore: deliberate SSRF security test fixture
     expect(parseIpLiteral('2001:0DB8:0:0:0:0:0:1')).toMatchObject({ family: 6, canonical: '2001:db8::1' });
     expect(parseIpLiteral('::ffff:192.0.2.1')?.bytes).toHaveLength(16);
     for (const text of ['no-ip', '999.1.1.1', '1::2::3', '1:2:3:4:5:6:7:8::', 'fe80::1%eth0']) expect(parseIpLiteral(text)).toBeNull();

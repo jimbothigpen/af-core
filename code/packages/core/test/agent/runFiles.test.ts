@@ -55,7 +55,7 @@ describe('agent run files', () => {
   describe('proxy.json', () => {
     const validMinimal: ProxyFile = { url: 'http://127.0.0.1:8080' };
     const validFull: ProxyFile = {
-      url: 'https://proxy.internal:3128/egress',
+      url: 'https://proxy.example.test:3128/egress',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o',
     };
@@ -70,7 +70,7 @@ describe('agent run files', () => {
     });
 
     it.each([
-      ['non-http/https url', { url: 'ftp://proxy.internal:21' }],
+      ['non-http/https url', { url: 'ftp://proxy.example.test:21' }],
       ['invalid url', { url: 'not-a-url' }],
       ['baseUrl not ending in /v1', { url: 'http://localhost:8080', baseUrl: 'https://api.example.com/v2', model: 'gpt-4o' }],
       ['baseUrl with trailing slash', { url: 'http://localhost:8080', baseUrl: 'https://api.example.com/v1/', model: 'gpt-4o' }],
