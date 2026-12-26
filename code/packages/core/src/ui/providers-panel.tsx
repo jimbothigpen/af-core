@@ -6,7 +6,7 @@ import type { SettingsSchema } from '../config/schema.js';
 import { ConfirmDialog } from './confirm-dialog.js';
 import { Dialog } from './dialog.js';
 import { FieldRenderer } from './field-renderer.js';
-import { Button, Input, Select } from './primitives.js';
+import { Button, Input, RequestState, Section, Select, Toolbar } from './primitives.js';
 
 export type ProviderModelType = 'chat' | 'embedding';
 
@@ -48,10 +48,13 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
   const apiRef = useRef(api);
   apiRef.current = api;
   const loadSeqRef = useRef(0);
+  const hasLoadedRef = useRef(false);
 
   const [providers, setProviders] = useState<ProviderListItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [editor, setEditor] = useState<Editor>(null);
   const [modelTarget, setModelTarget] = useState<ProviderListItem | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ProviderListItem | null>(null);
@@ -62,18 +65,27 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
 
   const reload = useCallback(async (): Promise<void> => {
     const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setError(null);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setLoadError(null);
     try {
-      const list = [...(await apiRef.current.list())];
+      const raw = await apiRef.current.list();
       if (seq !== loadSeqRef.current) return;
-      setProviders(list);
+      if (!Array.isArray(raw)) {
+        throw new Error('Unexpected reply from the providers list');
+      }
+      hasLoadedRef.current = true;
+      setProviders([...raw]);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      setError(err instanceof Error && err.message ? err.message : 'Unable to load providers');
+      setLoadError(err instanceof Error && err.message ? err.message : 'Unable to load providers');
     } finally {
       if (seq === loadSeqRef.current) {
         setLoading(false);
+        setRefreshing(false);
       }
     }
   }, []);
@@ -113,13 +125,14 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
   const confirmRemove = async (): Promise<void> => {
     if (!removeTarget) return;
     setBusy(true);
-    setError(null);
+    setRemoveError(null);
     try {
       await apiRef.current.remove(removeTarget.id);
       setRemoveTarget(null);
+      setRemoveError(null);
       await reload();
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'Unable to remove provider');
+      setRemoveError(err instanceof Error && err.message ? err.message : 'Unable to remove provider');
     } finally {
       setBusy(false);
     }
@@ -128,68 +141,99 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
   const confirmRemoveModel = async (): Promise<void> => {
     if (!modelRemoveTarget) return;
     setBusy(true);
-    setError(null);
+    setRemoveError(null);
     try {
       await apiRef.current.removeModel(modelRemoveTarget.provider.id, {
         key: modelRemoveTarget.key,
         type: modelRemoveTarget.type,
       });
       setModelRemoveTarget(null);
+      setRemoveError(null);
       await reload();
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'Unable to remove model');
+      setRemoveError(err instanceof Error && err.message ? err.message : 'Unable to remove model');
     } finally {
       setBusy(false);
     }
   };
 
+  const showInitialState = !hasLoadedRef.current && (loading || Boolean(loadError));
+
   return (
-    <div data-panel="providers" className="space-y-4">
-      {error && !removeTarget && !modelRemoveTarget ? <p role="alert">{error}</p> : null}
-      <div className="flex items-center justify-between">
-        <h2>Model providers</h2>
-        <Button
-          variant="primary"
-          disabled={loading || types.length === 0}
-          onClick={() => setEditor({ kind: 'create', type: types[0]?.key ?? '' })}
-        >
-          Add provider
-        </Button>
-      </div>
-      {loading ? <p>Loading...</p> : null}
-      {!loading && providers.length === 0 ? <p>No providers configured.</p> : null}
-      <ul>
-        {providers.map((provider) => {
-          const models = [
-            ...(provider.chatModels ?? []).map((m) => ({ ...m, type: 'chat' as const })),
-            ...(provider.embeddingModels ?? []).map((m) => ({ ...m, type: 'embedding' as const })),
-          ];
-          return (
-            <li key={provider.id} data-provider={provider.id}>
-              <div>
-                <strong>{provider.name}</strong>
-                <Button onClick={() => setEditor({ kind: 'edit', provider })}>Edit</Button>
-                <Button onClick={() => setModelTarget(provider)}>Add model</Button>
-                <Button onClick={() => setRemoveTarget(provider)}>Remove provider</Button>
-              </div>
-              <ul>
-                {models.map((model) => (
-                  <li key={`${model.type}:${model.key}`}>
-                    {model.name} ({model.type})
-                    <Button
-                      onClick={() =>
-                        setModelRemoveTarget({ provider, key: model.key, type: model.type })
-                      }
-                    >
-                      Remove model
-                    </Button>
+    <Section title="Model providers" data-panel="providers">
+      <Toolbar
+        actions={
+          <Button
+            variant="primary"
+            disabled={loading || refreshing || types.length === 0}
+            onClick={() => setEditor({ kind: 'create', type: types[0]?.key ?? '' })}
+          >
+            Add provider
+          </Button>
+        }
+      />
+
+      {showInitialState ? (
+        <RequestState loading={loading} error={loadError} onRetry={() => void reload()} />
+      ) : (
+        <>
+          {loadError ? (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-af border border-af-status-error/40 bg-af-status-error/10 px-3 py-2 text-sm text-af-status-error">
+              <span>{loadError}</span>
+              <Button variant="secondary" size="sm" onClick={() => void reload()}>Retry</Button>
+            </div>
+          ) : null}
+
+          {providers.length === 0 ? (
+            <RequestState
+              empty
+              emptyTitle="No providers configured."
+              emptyDescription="Add a model provider to get started."
+            />
+          ) : (
+            <ul className="space-y-3">
+              {providers.map((provider) => {
+                const models = [
+                  ...(provider.chatModels ?? []).map((m) => ({ ...m, type: 'chat' as const })),
+                  ...(provider.embeddingModels ?? []).map((m) => ({ ...m, type: 'embedding' as const })),
+                ];
+                return (
+                  <li key={provider.id} data-provider={provider.id}>
+                    <div>
+                      <strong>{provider.name}</strong>
+                      <Button onClick={() => setEditor({ kind: 'edit', provider })}>Edit</Button>
+                      <Button onClick={() => setModelTarget(provider)}>Add model</Button>
+                      <Button
+                        onClick={() => {
+                          setRemoveError(null);
+                          setRemoveTarget(provider);
+                        }}
+                      >
+                        Remove provider
+                      </Button>
+                    </div>
+                    <ul>
+                      {models.map((model) => (
+                        <li key={`${model.type}:${model.key}`}>
+                          {model.name} ({model.type})
+                          <Button
+                            onClick={() => {
+                              setRemoveError(null);
+                              setModelRemoveTarget({ provider, key: model.key, type: model.type });
+                            }}
+                          >
+                            Remove model
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
                   </li>
-                ))}
-              </ul>
-            </li>
-          );
-        })}
-      </ul>
+                );
+              })}
+            </ul>
+          )}
+        </>
+      )}
 
       <ProviderEditorDialog
         key={editor ? (editor.kind === 'edit' ? `edit-${editor.provider.id}` : 'create') : 'closed'}
@@ -218,10 +262,13 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
         destructive
         busy={busy}
         onConfirm={() => void confirmRemove()}
-        onCancel={() => setRemoveTarget(null)}
+        onCancel={() => {
+          setRemoveTarget(null);
+          setRemoveError(null);
+        }}
       >
         {removeTarget ? <p>Remove {removeTarget.name}?</p> : null}
-        {error ? <p role="alert">{error}</p> : null}
+        {removeError ? <p role="alert">{removeError}</p> : null}
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -231,14 +278,17 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
         destructive
         busy={busy}
         onConfirm={() => void confirmRemoveModel()}
-        onCancel={() => setModelRemoveTarget(null)}
+        onCancel={() => {
+          setModelRemoveTarget(null);
+          setRemoveError(null);
+        }}
       >
         {modelRemoveTarget ? (
           <p>Remove {modelRemoveTarget.key} from {modelRemoveTarget.provider.name}?</p>
         ) : null}
-        {error ? <p role="alert">{error}</p> : null}
+        {removeError ? <p role="alert">{removeError}</p> : null}
       </ConfirmDialog>
-    </div>
+    </Section>
   );
 }
 
@@ -294,6 +344,13 @@ function ProviderEditorDialog({
             saveLabel="Save provider"
             onSave={(payload) => onSave(payload, name)}
           />
+        </div>
+      ) : editor ? (
+        <div className="space-y-4">
+          <p>Provider type {selectedType} is not available here.</p>
+          <div className="flex justify-end">
+            <Button onClick={onClose}>Close</Button>
+          </div>
         </div>
       ) : null}
     </Dialog>

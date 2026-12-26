@@ -105,7 +105,14 @@ export function auditApi<T extends AuditListItem = AuditListItem>(
       if (!res.ok) {
         throw new Error(await readApiError(res));
       }
-      return (await res.json()) as AuditListResult<T>;
+      const body = (await res.json()) as Partial<AuditListResult<T>> | null;
+      if (!body || !Array.isArray(body.items)) {
+        throw new Error('Unexpected reply from the audit list');
+      }
+      return {
+        items: body.items,
+        nextCursor: typeof body.nextCursor === 'string' ? body.nextCursor : null,
+      };
     },
   };
 }
@@ -191,8 +198,11 @@ export function AuditPanel<T extends AuditListItem = AuditListItem>({
         to: filters.to,
       });
       if (seq !== requestSeqRef.current) return;
+      if (!result || !Array.isArray(result.items)) {
+        throw new Error('Unexpected reply from the audit list');
+      }
       setItems(result.items);
-      setNextCursor(result.nextCursor);
+      setNextCursor(result.nextCursor ?? null);
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
       setError(toErrorMessage(err));

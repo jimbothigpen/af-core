@@ -325,6 +325,20 @@ describe('auditApi', () => {
     expect(url).toBe('/custom/audit');
   });
 
+  it('throws Unexpected reply from the audit list when response lacks items', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ));
+
+    const container = mount(<AuditPanel api={auditApi()} />);
+    await flushAsync();
+
+    expect(container.textContent).toContain('Unexpected reply from the audit list');
+  });
+
   it('works end-to-end against createAuditRoutes on temporaryDb behind fetch', async () => {
     const temp = await temporaryDb('sqlite');
     try {

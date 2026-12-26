@@ -162,12 +162,47 @@ it('does not reload on inline api object re-renders and works with a fetch-backe
     addModel: async () => {},
     removeModel: async () => {},
   });
-  await mount(<ProvidersPanel api={makeFetchApi()} types={types} />);
-  await mount(<ProvidersPanel api={makeFetchApi()} types={types} />);
-  expect(listCalls).toHaveBeenCalledTimes(2);
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () => { root.render(<ProvidersPanel api={makeFetchApi()} types={types} />); });
+  await act(async () => { root.render(<ProvidersPanel api={makeFetchApi()} types={types} />); });
+  expect(listCalls).toHaveBeenCalledTimes(1);
   await click('Add provider');
   input('provider-name', 'Route Provider');
   input('token', 'sec-1');
   await click('Save provider');
   expect(document.body.textContent).toContain('Route Provider');
+});
+
+it('shows load error with Retry without empty message, handles unknown provider type, and clears removal error on cancel', async () => {
+  const api = apiFor([{ id: 'p-unk', type: 'missing-type', name: 'Mystery', config: {} }]);
+  vi.mocked(api.list).mockRejectedValueOnce(new Error('Load failed'));
+  await mount(<ProvidersPanel api={api} types={types} />);
+  expect(document.body.textContent).toContain('Load failed');
+  expect(document.body.textContent).not.toContain('No providers configured.');
+  await click('Retry');
+  expect(document.body.textContent).toContain('Mystery');
+
+  await click('Edit');
+  expect(document.body.textContent).toContain('Provider type missing-type is not available here.');
+  await click('Close');
+  expect(document.querySelector('dialog')).toBeNull();
+
+  vi.mocked(api.remove).mockRejectedValueOnce(new Error('Cannot remove'));
+  await click('Remove provider');
+  await click('Remove', document.querySelector('dialog')!);
+  expect(document.querySelector('dialog [role="alert"]')?.textContent).toContain('Cannot remove');
+  await click('Cancel', document.querySelector('dialog')!);
+  await click('Remove provider');
+  expect(document.querySelector('dialog [role="alert"]')).toBeNull();
+});
+
+it('rejects non-array list reply in ProvidersPanel', async () => {
+  const api = apiFor();
+  vi.mocked(api.list).mockResolvedValueOnce({} as unknown as any[]);
+  await mount(<ProvidersPanel api={api} types={types} />);
+  expect(document.body.textContent).toContain('Unexpected reply from the providers list');
+  expect(document.body.textContent).not.toContain('No providers configured.');
 });

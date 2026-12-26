@@ -172,14 +172,14 @@ export type {
 
 export { McpServersPanel } from './mcp-servers-panel.js';
 export type {
-McpServer,
-McpServerInput,
-McpServerScope,
-McpServerUpdate,
-McpServersApi,
-McpServersPanelProps,
-McpTestedTool,
-McpTestResult,
+  McpServer,
+  McpServerInput,
+  McpServerScope,
+  McpServerUpdate,
+  McpServersApi,
+  McpServersPanelProps,
+  McpTestedTool,
+  McpTestResult,
 } from './mcp-servers-panel.js';
 
 export { SplitWorkspace } from './split-workspace.js';
