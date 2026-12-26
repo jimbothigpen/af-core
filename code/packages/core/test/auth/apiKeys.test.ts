@@ -830,3 +830,160 @@ describe('createAfKeysClient', () => {
     expect(otherToken).not.toBe(client1);
   });
 });
+
+describe('core-331: refusal reasons and central role/groups', () => {
+  it('reports every refusal reason while preserving status and code', async () => {
+    const centralKey = 'af_live_centralkey12345';
+    const localKey = generateApiKey('rsch').key;
+    const nowMs = 1_700_000_000_000;
+
+    const throttled = await authenticateApiKey(bearerRequest(centralKey), {
+      service: 'rsch',
+      afKeys: {
+        introspect: async () => ({
+          status: 'unavailable',
+          active: false,
+          throttled: true,
+          unavailable: { reason: 'throttled', retryAfter: 4 },
+        }),
+      },
+    });
+    expect(throttled).toMatchObject({
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      reason: 'introspection_throttled',
+    });
+
+    const limiter = new RateLimiter();
+    const limitStore = createInMemoryApiKeyStore([recordFor(localKey, { rateLimitRpm: 1 })]);
+    expect((await authenticateApiKey(bearerRequest(localKey), { service: 'rsch', store: limitStore, rateLimiter: limiter, now: () => nowMs })).ok).toBe(true);
+    const keyLimited = await authenticateApiKey(bearerRequest(localKey), {
+      service: 'rsch',
+      store: limitStore,
+      rateLimiter: limiter,
+      now: () => nowMs,
+    });
+    expect(keyLimited).toMatchObject({
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      reason: 'key_limit',
+    });
+
+    const expiredStore = createInMemoryApiKeyStore([recordFor(localKey, { expiresAt: new Date(nowMs - 1) })]);
+    const expired = await authenticateApiKey(bearerRequest(localKey), {
+      service: 'rsch',
+      store: expiredStore,
+      now: () => nowMs,
+    });
+    expect(expired).toMatchObject({
+      ok: false,
+      status: 401,
+      code: 'expired',
+      reason: 'expired',
+    });
+
+    const revokedStore = createInMemoryApiKeyStore([recordFor(localKey, { revokedAt: new Date(0) })]);
+    const revoked = await authenticateApiKey(bearerRequest(localKey), {
+      service: 'rsch',
+      store: revokedStore,
+    });
+    expect(revoked).toMatchObject({
+      ok: false,
+      status: 401,
+      code: 'revoked',
+      reason: 'revoked',
+    });
+
+    const inactiveOwnerStore = createInMemoryApiKeyStore([recordFor(localKey, { ownerActive: false })]);
+    const ownerInactive = await authenticateApiKey(bearerRequest(localKey), {
+      service: 'rsch',
+      store: inactiveOwnerStore,
+    });
+    expect(ownerInactive).toMatchObject({
+      ok: false,
+      status: 401,
+      code: 'owner_inactive',
+      reason: 'owner_inactive',
+    });
+
+    const unknown = await authenticateApiKey(bearerRequest(localKey), {
+      service: 'rsch',
+      store: createInMemoryApiKeyStore(),
+    });
+    expect(unknown).toMatchObject({
+      ok: false,
+      status: 401,
+      code: 'invalid_token',
+      reason: 'unknown',
+    });
+
+    const unavailable = await authenticateApiKey(bearerRequest(centralKey), {
+      service: 'rsch',
+      afKeys: {
+        introspect: async () => ({
+          status: 'unavailable',
+          active: false,
+          unavailable: { reason: 'network', retryAfter: 5 },
+        }),
+      },
+    });
+    expect(unavailable).toMatchObject({
+      ok: false,
+      status: 503,
+      code: 'introspection_unavailable',
+      reason: 'unavailable',
+    });
+  });
+
+  it('carries role and groups from af-keys reply when present and omits them when absent', async () => {
+    const centralKey = 'af_live_centralkey12345';
+    const withRoleAndGroups = createAfKeysClient({
+      url: 'https://keys.example.test',
+      introspectToken: 't',
+      fetch: (async () => new Response(JSON.stringify({
+        active: true,
+        subject: 'usr-1',
+        role: 'admin',
+        groups: ['eng', 'ops'],
+        grants: ['rsch:read'],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+    });
+
+    const presentResult = await authenticateApiKey(bearerRequest(centralKey), {
+      service: 'rsch',
+      afKeys: withRoleAndGroups,
+    });
+    expect(presentResult).toMatchObject({
+      ok: true,
+      authMethod: 'af_keys',
+      subject: 'usr-1',
+      role: 'admin',
+      groups: ['eng', 'ops'],
+      grants: ['rsch:read'],
+    });
+
+    const withoutRoleAndGroups = createAfKeysClient({
+      url: 'https://keys.example.test',
+      introspectToken: 't',
+      fetch: (async () => new Response(JSON.stringify({
+        active: true,
+        subject: 'usr-2',
+        grants: ['rsch:read'],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+    });
+
+    const absentResult = await authenticateApiKey(bearerRequest(centralKey), {
+      service: 'rsch',
+      afKeys: withoutRoleAndGroups,
+    });
+    expect(absentResult.ok).toBe(true);
+    if (absentResult.ok) {
+      expect(absentResult.role).toBeUndefined();
+      expect(absentResult.groups).toBeUndefined();
+      expect('role' in absentResult).toBe(false);
+      expect('groups' in absentResult).toBe(false);
+    }
+  });
+});
