@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -131,8 +132,20 @@ export class LocalStorageProvider implements BlobStorageProvider {
 
   async putObject(key: string, body: Buffer): Promise<string> {
     const target = this.resolvePath(key);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, body);
+    const dir = path.dirname(target);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = path.join(dir, `.${path.basename(target)}.tmp-${crypto.randomUUID()}`);
+    try {
+      fs.writeFileSync(tmpPath, body);
+      fs.renameSync(tmpPath, target);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure if temp file was not created or already removed
+      }
+      throw err;
+    }
     return key;
   }
 
