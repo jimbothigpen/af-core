@@ -373,7 +373,7 @@ export function createScopeMatcher(options: McpScopeMatcherOptions = {}): McpSco
   return (grantedScopes, requiredScope) => {
     for (const granted of grantedScopes) {
       if (granted === requiredScope || adminScopes.has(granted)) return true;
-      const implied = aliases[granted];
+      const implied = Object.hasOwn(aliases, granted) ? aliases[granted] : undefined;
       if (implied?.some((scope) => scope === requiredScope || adminScopes.has(scope))) {
         return true;
       }
@@ -599,8 +599,16 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   const scopeMatcher = resolveScopeMatcher(options.scopeMatcher);
   const limiter = options.rateLimit ? (options.rateLimit.limiter ?? createRateLimiter()) : undefined;
   const logger = options.logger ?? getDefaultMcpLogger();
-  const mapError: McpErrorMapper =
-    options.errorMapper ?? ((error) => publicError(error, { logger }));
+  const mapError: McpErrorMapper = async (error, request) => {
+    try {
+      return await (options.errorMapper
+        ? options.errorMapper(error, request)
+        : publicError(error, { logger }));
+    } catch (mapperError) {
+      logger.error('MCP error mapper failed', { error: redactSensitiveFields(mapperError) });
+      return apiError(500, 'internal_error', 'Internal error');
+    }
+  };
 
   const emitAudit = async (event: McpToolAuditEvent): Promise<void> => {
     if (!options.onAudit) return;
@@ -637,22 +645,22 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     const auth: McpAuthContext = authResult;
     const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
 
-    if (options.rateLimit && limiter) {
-      const rateKey = options.rateLimit.key
-        ? options.rateLimit.key(request, auth)
-        : `mcp:${tenantId}:${auth.subject ?? 'anonymous'}`;
-      const decision = await limiter.check(rateKey, {
-        limit: options.rateLimit.limit,
-        windowMs: options.rateLimit.windowMs,
-      });
-      if (!decision.allowed) {
-        return apiError(429, 'rate_limited', 'Rate limit exceeded', {
-          retryAfter: decision.info?.retryAfter ?? 1,
-        });
-      }
-    }
-
     try {
+      if (options.rateLimit && limiter) {
+        const rateKey = options.rateLimit.key
+          ? options.rateLimit.key(request, auth)
+          : `mcp:${tenantId}:${auth.subject ?? 'anonymous'}`;
+        const decision = await limiter.check(rateKey, {
+          limit: options.rateLimit.limit,
+          windowMs: options.rateLimit.windowMs,
+        });
+        if (!decision.allowed) {
+          return apiError(429, 'rate_limited', 'Rate limit exceeded', {
+            retryAfter: decision.info?.retryAfter ?? 1,
+          });
+        }
+      }
+
       let effectiveRequest = request;
       if (options.maxBodyBytes !== undefined) {
         const bytes = await readBodyWithLimit(request, { maxBytes: options.maxBodyBytes });

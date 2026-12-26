@@ -1,0 +1,200 @@
+
+> @agent-fabric/core@0.3.3 test
+> vitest run test/agent/sseWriter.test.ts test/mcp/server.test.ts test/mcp/paginate.test.ts test/db/cursor.test.ts
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-2/scratch/run-20261226T054115Z-f6673c47/repo/code/packages/core[39m
+
+ [31m❯[39m test/mcp/paginate.test.ts [2m([22m[2m8 tests[22m[2m | [22m[31m3 failed[39m[2m)[22m[32m 10[2mms[22m[39m
+   [31m❯[39m paginate [2m(8)[22m
+     [32m✓[39m returns an empty page without nextCursor for an empty list[32m 1[2mms[22m[39m
+     [32m✓[39m returns all items without nextCursor when they fit in one page[32m 0[2mms[22m[39m
+     [32m✓[39m paginates 500 items over several pages within maxChars[32m 2[2mms[22m[39m
+     [32m✓[39m throws RangeError when a single item is larger than a page[32m 0[2mms[22m[39m
+     [32m✓[39m throws RangeError when budget is below 200 characters[32m 0[2mms[22m[39m
+[31m     [31m×[31m throws the shared public InvalidCursorError for not-a-cursor[39m[32m 3[2mms[22m[39m
+[31m     [31m×[31m throws the shared public InvalidCursorError for -1[39m[32m 0[2mms[22m[39m
+[31m     [31m×[31m throws the shared public InvalidCursorError for 9007199254740992[39m[32m 0[2mms[22m[39m
+ [31m❯[39m test/agent/sseWriter.test.ts [2m([22m[2m13 tests[22m[2m | [22m[31m2 failed[39m[2m)[22m[32m 28[2mms[22m[39m
+   [32m✓[39m formatSseEvent [2m(3)[22m
+     [32m✓[39m formats multiline data as multiple data lines[32m 1[2mms[22m[39m
+     [32m✓[39m includes id and retry fields when provided[32m 0[2mms[22m[39m
+     [32m✓[39m omits event when not provided[32m 0[2mms[22m[39m
+   [31m❯[39m createSseResponse [2m(9)[22m
+     [32m✓[39m sets SSE headers and merges custom headers[32m 14[2mms[22m[39m
+     [32m✓[39m emits heartbeat comment lines with fake timers and disables when heartbeatMs is 0[32m 2[2mms[22m[39m
+     [32m✓[39m does not emit heartbeats when heartbeatMs is 0[32m 1[2mms[22m[39m
+     [32m✓[39m calls source return() when the client leaves[32m 0[2mms[22m[39m
+     [32m✓[39m calls source return() and closes when signal aborts[32m 1[2mms[22m[39m
+[31m     [31m×[31m ends cleanly when cleanup throws on abort[39m[32m 4[2mms[22m[39m
+[31m     [31m×[31m ends cleanly when cleanup throws on cancel[39m[32m 2[2mms[22m[39m
+     [32m✓[39m emits one error event with public text then ends when source throws a PublicError[32m 1[2mms[22m[39m
+     [32m✓[39m masks internal error details and emits one error event with public text then ends[32m 0[2mms[22m[39m
+   [32m✓[39m AgentEvent SSE output compatibility [2m(1)[22m
+     [32m✓[39m keeps encodeSseEvent and toSseResponse output byte-for-byte unchanged[32m 1[2mms[22m[39m
+ [32m✓[39m test/db/cursor.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+ [31m❯[39m test/mcp/server.test.ts [2m([22m[2m27 tests[22m[2m | [22m[31m5 failed[39m[2m)[22m[32m 57[2mms[22m[39m
+   [32m✓[39m createMcpHandler transport contract [2m(6)[22m
+     [32m✓[39m rejects requests without a bearer token with 401 + WWW-Authenticate[32m 15[2mms[22m[39m
+     [32m✓[39m rejects an unknown bearer token with 401[32m 1[2mms[22m[39m
+     [32m✓[39m treats a throwing authenticator as unauthenticated[32m 0[2mms[22m[39m
+     [32m✓[39m answers GET and DELETE with 405 + Allow: POST[32m 1[2mms[22m[39m
+     [32m✓[39m rejects non-strict tool schemas at construction time[32m 1[2mms[22m[39m
+     [32m✓[39m rejects duplicate tool names at construction time[32m 0[2mms[22m[39m
+   [32m✓[39m createMcpHandler protocol [2m(8)[22m
+     [32m✓[39m handles initialize with server info[32m 13[2mms[22m[39m
+     [32m✓[39m lists tools with annotations and strict JSON schemas[32m 2[2mms[22m[39m
+     [32m✓[39m calls a tool and returns compact JSON[32m 3[2mms[22m[39m
+     [32m✓[39m rejects unknown keys in tool arguments (strict schema)[32m 1[2mms[22m[39m
+     [32m✓[39m enforces per-tool scopes[32m 2[2mms[22m[39m
+     [32m✓[39m truncates oversized output to the maxOutputChars budget[32m 1[2mms[22m[39m
+     [32m✓[39m reports handler errors as tool errors and audits them[32m 1[2mms[22m[39m
+     [32m✓[39m supports concurrent stateless requests[32m 3[2mms[22m[39m
+   [31m❯[39m createMcpHandler hardening options (core-312) [2m(13)[22m
+[31m     [31m×[31m maps rejected rate limit checks (custom mapper: false)[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m maps rejected rate limit checks (custom mapper: true)[39m[32m 0[2mms[22m[39m
+[31m     [31m×[31m contains mapper failures and audits tool errors (async: false)[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m contains mapper failures and audits tool errors (async: true)[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m ignores inherited scope aliases, including constructor[39m[32m 0[2mms[22m[39m
+     [32m✓[39m returns 404 when MCP_ENABLED=false or enabled=false[32m 0[2mms[22m[39m
+     [32m✓[39m allows admin scope for all tools by default and supports aliases[32m 1[2mms[22m[39m
+     [32m✓[39m enforces rateLimit and returns 429 with Retry-After[32m 1[2mms[22m[39m
+     [32m✓[39m enforces maxBodyBytes and returns 413 for oversized payloads[32m 1[2mms[22m[39m
+     [32m✓[39m enforces allowedOrigins when configured[32m 1[2mms[22m[39m
+     [32m✓[39m logs a failing audit hook after success and keeps the tool result[32m 2[2mms[22m[39m
+     [32m✓[39m hides unexpected database errors via default publicError mapper[32m 1[2mms[22m[39m
+     [32m✓[39m truncates long errors and long tool descriptions to maxOutputChars[32m 1[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 10 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m test/agent/sseWriter.test.ts[2m > [22mcreateSseResponse[2m > [22mends cleanly when cleanup throws on abort
+[31m[1mAssertionError[22m: expected "vi.fn()" to not be called at all, but actually been called 1 times[90m
+
+Received:
+
+[1m  1st vi.fn() call:
+
+[22m    Array [
+      [Error: cleanup failed],
+      Promise {},
+    ]
+[31m[90m
+
+Number of calls: [1m1[22m
+[31m[39m
+[36m [2m❯[22m test/agent/sseWriter.test.ts:[2m197:23[22m[39m
+    [90m195|[39m [35mawait[39m [35mnew[39m [33mPromise[39m[33m<[39m[35mvoid[39m[33m>[39m((resolve) [33m=>[39m [34msetImmediate[39m(resolve))[33m;[39m
+    [90m196|[39m [34mexpect[39m(cleanedUp)[33m.[39m[34mtoBe[39m([35mtrue[39m)[33m;[39m
+    [90m197|[39m [34mexpect[39m(unhandled)[33m.[39mnot[33m.[39m[34mtoHaveBeenCalled[39m()[33m;[39m
+    [90m   |[39m                       [31m^[39m
+    [90m198|[39m } [35mfinally[39m {
+    [90m199|[39m process[33m.[39m[34moff[39m([32m'unhandledRejection'[39m[33m,[39m unhandled)[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/8]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/agent/sseWriter.test.ts[2m > [22mcreateSseResponse[2m > [22mends cleanly when cleanup throws on cancel
+[31m[1mAssertionError[22m: promise rejected "Error: cleanup failed" instead of resolving[39m
+[36m [2m❯[22m test/agent/sseWriter.test.ts:[2m192:30[22m[39m
+    [90m190|[39m controller[33m.[39m[34mabort[39m()[33m;[39m
+    [90m191|[39m } [35melse[39m {
+    [90m192|[39m [35mawait[39m [34mexpect[39m(reader[33m.[39m[34mcancel[39m())[33m.[39mresolves[33m.[39m[34mtoBeUndefined[39m()[33m;[39m
+    [90m   |[39m                              [31m^[39m
+    [90m193|[39m }
+    [90m194|[39m [34mexpect[39m(([35mawait[39m reader[33m.[39m[34mread[39m())[33m.[39mdone)[33m.[39m[34mtoBe[39m([35mtrue[39m)[33m;[39m
+
+[31m[1mCaused by: Error[22m: cleanup failed[39m
+[36m [2m❯[22m source test/agent/sseWriter.test.ts:[2m179:7[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/8]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/mcp/paginate.test.ts[2m > [22mpaginate[2m > [22mthrows the shared public InvalidCursorError for not-a-cursor
+[31m[1mAssertionError[22m: expected RangeError: Invalid pagination cursor: no… to be an instance of InvalidCursorError[39m
+[36m [2m❯[22m test/mcp/paginate.test.ts:[2m64:20[22m[39m
+    [90m 62|[39m       caught [33m=[39m error[33m;[39m
+    [90m 63|[39m     }
+    [90m 64|[39m     [34mexpect[39m(caught)[33m.[39m[34mtoBeInstanceOf[39m([33mInvalidCursorError[39m)[33m;[39m
+    [90m   |[39m                    [31m^[39m
+    [90m 65|[39m     [35mconst[39m response [33m=[39m [34mpublicError[39m(caught)[33m;[39m
+    [90m 66|[39m     [34mexpect[39m(response[33m.[39mstatus)[33m.[39m[34mtoBe[39m([34m400[39m)[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/8]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/mcp/paginate.test.ts[2m > [22mpaginate[2m > [22mthrows the shared public InvalidCursorError for -1
+[31m[1mAssertionError[22m: expected RangeError: Invalid pagination cursor: -1 to be an instance of InvalidCursorError[39m
+[36m [2m❯[22m test/mcp/paginate.test.ts:[2m64:20[22m[39m
+    [90m 62|[39m       caught [33m=[39m error[33m;[39m
+    [90m 63|[39m     }
+    [90m 64|[39m     [34mexpect[39m(caught)[33m.[39m[34mtoBeInstanceOf[39m([33mInvalidCursorError[39m)[33m;[39m
+    [90m   |[39m                    [31m^[39m
+    [90m 65|[39m     [35mconst[39m response [33m=[39m [34mpublicError[39m(caught)[33m;[39m
+    [90m 66|[39m     [34mexpect[39m(response[33m.[39mstatus)[33m.[39m[34mtoBe[39m([34m400[39m)[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/8]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/mcp/paginate.test.ts[2m > [22mpaginate[2m > [22mthrows the shared public InvalidCursorError for 9007199254740992
+[31m[1mAssertionError[22m: expected RangeError: Invalid pagination cursor: 90… to be an instance of InvalidCursorError[39m
+[36m [2m❯[22m test/mcp/paginate.test.ts:[2m64:20[22m[39m
+    [90m 62|[39m       caught [33m=[39m error[33m;[39m
+    [90m 63|[39m     }
+    [90m 64|[39m     [34mexpect[39m(caught)[33m.[39m[34mtoBeInstanceOf[39m([33mInvalidCursorError[39m)[33m;[39m
+    [90m   |[39m                    [31m^[39m
+    [90m 65|[39m     [35mconst[39m response [33m=[39m [34mpublicError[39m(caught)[33m;[39m
+    [90m 66|[39m     [34mexpect[39m(response[33m.[39mstatus)[33m.[39m[34mtoBe[39m([34m400[39m)[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/8]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/mcp/server.test.ts[2m > [22mcreateMcpHandler hardening options (core-312)[2m > [22mmaps rejected rate limit checks (custom mapper: false)
+[41m[1m FAIL [22m[49m test/mcp/server.test.ts[2m > [22mcreateMcpHandler hardening options (core-312)[2m > [22mmaps rejected rate limit checks (custom mapper: true)
+[31m[1mError[22m: redis down[39m
+[36m [2m❯[22m Object.check test/mcp/server.test.ts:[2m306:84[22m[39m
+    [90m304|[39m     [35mconst[39m handler [33m=[39m [34mcreateMcpHandler[39m({
+    [90m305|[39m       name: 'af-test', version: '1.0.0', authenticate: authFromHeader,…
+    [90m306|[39m       rateLimit: { limit: 1, windowMs: 1000, limiter: { check: async (…
+    [90m   |[39m                                                                                    [31m^[39m
+    [90m307|[39m       [33m...[39m(custom [33m?[39m { errorMapper } [33m:[39m {})[33m,[39m
+    [90m308|[39m     })[33m;[39m
+[90m [2m❯[22m mcpHandler src/mcp/server.ts:[2m644:38[22m[39m
+[90m [2m❯[22m test/mcp/server.test.ts:[2m309:22[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/mcp/server.test.ts[2m > [22mcreateMcpHandler hardening options (core-312)[2m > [22mcontains mapper failures and audits tool errors (async: false)
+[41m[1m FAIL [22m[49m test/mcp/server.test.ts[2m > [22mcreateMcpHandler hardening options (core-312)[2m > [22mcontains mapper failures and audits tool errors (async: true)
+[31m[1mTypeError[22m: Cannot read properties of undefined (reading 'content')[39m
+[36m [2m❯[22m toolText test/mcp/server.test.ts:[2m85:17[22m[39m
+    [90m 83|[39m [35mfunction[39m [34mtoolText[39m(body[33m:[39m [33mJsonRpcResponse[39m)[33m:[39m string {
+    [90m 84|[39m   const result = body.result as { content: { type: string; text: strin…
+    [90m 85|[39m   [35mreturn[39m result[33m.[39mcontent[[34m0[39m][33m![39m[33m.[39mtext[33m;[39m
+    [90m   |[39m                 [31m^[39m
+    [90m 86|[39m }
+    [90m 87|[39m
+[90m [2m❯[22m test/mcp/server.test.ts:[2m330:12[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/mcp/server.test.ts[2m > [22mcreateMcpHandler hardening options (core-312)[2m > [22mignores inherited scope aliases, including constructor
+[31m[1mTypeError[22m: implied?.some is not a function[39m
+[36m [2m❯[22m src/mcp/server.ts:[2m377:20[22m[39m
+    [90m375|[39m       if (granted === requiredScope || adminScopes.has(granted)) retur…
+    [90m376|[39m       [35mconst[39m implied [33m=[39m aliases[granted][33m;[39m
+    [90m377|[39m       if (implied?.some((scope) => scope === requiredScope || adminSco…
+    [90m   |[39m                    [31m^[39m
+    [90m378|[39m         [35mreturn[39m [35mtrue[39m[33m;[39m
+    [90m379|[39m       }
+[90m [2m❯[22m test/mcp/server.test.ts:[2m338:12[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/8]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m1 passed[39m[22m[90m (4)[39m
+[2m      Tests [22m [1m[31m10 failed[39m[22m[2m | [22m[1m[32m41 passed[39m[22m[90m (51)[39m
+[2m   Start at [22m 00:55:50
+[2m   Duration [22m 320ms[2m (transform 52%, import 32%, tests 14%, worker 2%)[22m
+
+npm error Lifecycle script `test` failed with error:
+npm error code 1
+npm error path /var/tmp/af-worker/af-worker-2/scratch/run-20261226T054115Z-f6673c47/repo/code/packages/core
+npm error workspace @agent-fabric/core@0.3.3
+npm error location /var/tmp/af-worker/af-worker-2/scratch/run-20261226T054115Z-f6673c47/repo/code/packages/core
+npm error command failed
+npm error command sh -c vitest run test/agent/sseWriter.test.ts test/mcp/server.test.ts test/mcp/paginate.test.ts test/db/cursor.test.ts

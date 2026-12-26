@@ -1,0 +1,2 @@
+PASS: MCP dependency graph excludes drizzle-orm, pg, better-sqlite3, db/client
+Database paths: [ 'packages/core/src/db/cursor.ts' ]

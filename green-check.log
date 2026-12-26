@@ -1,0 +1,17 @@
+
+> @agent-fabric/core@0.3.3 test
+> vitest run test/agent/sseWriter.test.ts test/mcp/server.test.ts test/mcp/paginate.test.ts test/db/cursor.test.ts
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-2/scratch/run-20261226T054115Z-f6673c47/repo/code/packages/core[39m
+
+ [32m✓[39m test/mcp/paginate.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+ [32m✓[39m test/db/cursor.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+ [32m✓[39m test/agent/sseWriter.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m✓[39m test/mcp/server.test.ts [2m([22m[2m27 tests[22m[2m)[22m[32m 61[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m4 passed[39m[22m[90m (4)[39m
+[2m      Tests [22m [1m[32m51 passed[39m[22m[90m (51)[39m
+[2m   Start at [22m 01:11:40
+[2m   Duration [22m 283ms[2m (import 43%, transform 32%, tests 23%, worker 2%)[22m
+
