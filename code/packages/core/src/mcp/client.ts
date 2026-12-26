@@ -212,8 +212,7 @@ function createSseParser<T>(requestId: number) {
         .map((line) => line.slice(5).trimStart()).join('\n').trim();
       if (!raw || raw === '[DONE]') continue;
       const value = parseJson(raw);
-      if (isRecord(value) && value.method !== undefined && value.id === undefined
-        && value.result === undefined && value.error === undefined) continue;
+      if (isRecord(value) && value.method !== undefined) continue;
       return validateResponse<T>(value, requestId);
     }
   };
