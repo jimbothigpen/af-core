@@ -7,9 +7,8 @@
  * runtime without requiring `playwright` in `package.json`.
  */
 
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export type GalleryTheme = 'light' | 'dark';
 export type GalleryViewport = 1440 | 390 | number;
@@ -392,17 +391,4 @@ export async function runGalleryCommand(
     `gallery: captured ${result.entries.length} screenshot(s) -> ${result.htmlPath}\n`,
   );
   return 0;
-}
-
-const invokedDirectly =
-  process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invokedDirectly) {
-  runGalleryCommand(process.argv.slice(2))
-    .then((code) => process.exit(code))
-    .catch((error) => {
-      process.stderr.write(
-        `gallery: fatal: ${error instanceof Error ? error.message : String(error)}\n`,
-      );
-      process.exit(2);
-    });
 }
