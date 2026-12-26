@@ -21,8 +21,8 @@ export default function StatesReferencePage() {
       </Section>
       <Section title="Request states">
         <div className="space-y-3">
-          <RequestState status="loading" loadingMessage="Loading items..." />
-          <RequestState status="error" error="Unable to load items." />
+          <RequestState loading loadingLabel="Loading items..." />
+          <RequestState error="Unable to load items." />
         </div>
       </Section>
     </div>
