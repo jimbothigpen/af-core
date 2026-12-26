@@ -344,19 +344,19 @@ describe('runAdvisoryMigrations (sqlite)', () => {
   });
 
   it('exposes extended shared columns on Drizzle tables and supports opt-in migrations', async () => {
-    expect(corePgTables.users.issuer).toBeDefined();
-    expect(corePgTables.users.oidcSubject).toBeDefined();
-    expect(corePgTables.users.groups).toBeDefined();
-    expect(corePgTables.users.sessionVersion).toBeDefined();
-    expect(corePgTables.users.preferences).toBeDefined();
-    expect(corePgTables.users.lastLoginAt).toBeDefined();
-    expect(corePgTables.apiKeys.scopes).toBeDefined();
-    expect(corePgTables.apiKeys.expiresAt).toBeDefined();
-    expect(corePgTables.apiKeys.createdBy).toBeDefined();
-    expect(corePgTables.apiKeys.hashKind).toBeDefined();
-    expect(corePgTables.auditLogs.ip).toBeDefined();
-    expect(corePgTables.auditLogs.userAgent).toBeDefined();
-    expect(corePgTables.auditLogs.detailJson).toBeDefined();
+    expect(corePgTables.usersExtended.issuer).toBeDefined();
+    expect(corePgTables.usersExtended.oidcSubject).toBeDefined();
+    expect(corePgTables.usersExtended.groups).toBeDefined();
+    expect(corePgTables.usersExtended.sessionVersion).toBeDefined();
+    expect(corePgTables.usersExtended.preferences).toBeDefined();
+    expect(corePgTables.usersExtended.lastLoginAt).toBeDefined();
+    expect(corePgTables.apiKeysExtended.scopes).toBeDefined();
+    expect(corePgTables.apiKeysExtended.expiresAt).toBeDefined();
+    expect(corePgTables.apiKeysExtended.createdBy).toBeDefined();
+    expect(corePgTables.apiKeysExtended.hashKind).toBeDefined();
+    expect(corePgTables.auditLogsExtended.ip).toBeDefined();
+    expect(corePgTables.auditLogsExtended.userAgent).toBeDefined();
+    expect(corePgTables.auditLogsExtended.detailJson).toBeDefined();
 
     client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
     await runAdvisoryMigrations(client, {
@@ -364,7 +364,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     });
 
     const now = new Date();
-    await client.db.insert(coreSqliteTables.users).values({
+    await client.db.insert(coreSqliteTables.usersExtended).values({
       id: 'u-ext',
       email: null,
       issuer: 'https://idp.example',
@@ -375,7 +375,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       lastLoginAt: now,
       tenantId: 'tenant-x',
     });
-    const [u] = await client.db.select().from(coreSqliteTables.users);
+    const [u] = await client.db.select().from(coreSqliteTables.usersExtended);
     expect(u?.email).toBeNull();
     expect(u?.issuer).toBe('https://idp.example');
     expect(u?.oidcSubject).toBe('sub-ext');
@@ -383,7 +383,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(u?.sessionVersion).toBe(2);
     expect(u?.preferences).toBe('{"theme":"dark"}');
 
-    await client.db.insert(coreSqliteTables.apiKeys).values({
+    await client.db.insert(coreSqliteTables.apiKeysExtended).values({
       id: 'k-ext',
       userId: 'u-ext',
       name: 'service-key',
@@ -395,12 +395,12 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       hashKind: 'sha256',
       tenantId: 'tenant-x',
     });
-    const [k] = await client.db.select().from(coreSqliteTables.apiKeys);
+    const [k] = await client.db.select().from(coreSqliteTables.apiKeysExtended);
     expect(k?.scopes).toBe('["read","write"]');
     expect(k?.createdBy).toBe('u-ext');
     expect(k?.hashKind).toBe('sha256');
 
-    await client.db.insert(coreSqliteTables.auditLogs).values({
+    await client.db.insert(coreSqliteTables.auditLogsExtended).values({
       id: 'a-ext',
       action: 'key.create',
       ip: '127.0.0.1',
@@ -408,7 +408,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       detailJson: '{"keyId":"k-ext"}',
       tenantId: 'tenant-x',
     });
-    const [a] = await client.db.select().from(coreSqliteTables.auditLogs);
+    const [a] = await client.db.select().from(coreSqliteTables.auditLogsExtended);
     expect(a?.ip).toBe('127.0.0.1');
     expect(a?.userAgent).toBe('af-cli/1.0');
     expect(a?.detailJson).toBe('{"keyId":"k-ext"}');

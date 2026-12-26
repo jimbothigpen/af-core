@@ -32,6 +32,29 @@ export const users = sqliteTable(
   (table) => [uniqueIndex('users_email_key').on(table.email)],
 );
 
+export const usersExtended = sqliteTable(
+  'users',
+  {
+    id: text('id').primaryKey(),
+    email: text('email'),
+    username: text('username'),
+    displayName: text('display_name'),
+    passwordHash: text('password_hash'),
+    issuer: text('issuer'),
+    oidcSubject: text('oidc_subject'),
+    groups: text('groups').notNull().default('[]'),
+    sessionVersion: integer('session_version').notNull().default(1),
+    preferences: text('preferences').notNull().default('{}'),
+    lastLoginAt: integer('last_login_at', { mode: 'timestamp_ms' }),
+    role: text('role').notNull().default('user'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [uniqueIndex('users_tenant_email_key').on(table.tenantId, table.email)],
+);
+
 export const userSessions = sqliteTable(
   'user_sessions',
   {
@@ -64,6 +87,27 @@ export const apiKeys = sqliteTable(
   (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
 );
 
+export const apiKeysExtended = sqliteTable(
+  'api_keys',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    keyHash: text('key_hash').notNull(),
+    keyPrefix: text('key_prefix').notNull(),
+    rateLimitRpm: integer('rate_limit_rpm'),
+    scopes: text('scopes').notNull().default('[]'),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+    createdBy: text('created_by'),
+    hashKind: text('hash_kind'),
+    lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
+    revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
+);
+
 export const auditLogs = sqliteTable(
   'audit_logs',
   {
@@ -75,6 +119,26 @@ export const auditLogs = sqliteTable(
     action: text('action').notNull(),
     summary: text('summary'),
     detail: text('detail'),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [index('audit_logs_created_at_idx').on(table.createdAt)],
+);
+
+export const auditLogsExtended = sqliteTable(
+  'audit_logs',
+  {
+    id: text('id').primaryKey(),
+    actor: text('actor'),
+    authMethod: text('auth_method'),
+    resourceType: text('resource_type'),
+    resourceId: text('resource_id'),
+    action: text('action').notNull(),
+    summary: text('summary'),
+    detail: text('detail'),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+    detailJson: text('detail_json'),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
@@ -106,10 +170,13 @@ export const localUsers = sqliteTable(
 export const coreSqliteTables = {
   appConfig,
   users,
+  usersExtended,
   localUsers,
   userSessions,
   apiKeys,
+  apiKeysExtended,
   auditLogs,
+  auditLogsExtended,
 } as const;
 
 export type CoreSqliteTables = typeof coreSqliteTables;
