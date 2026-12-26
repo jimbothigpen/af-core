@@ -14,6 +14,9 @@ export type { ThemeToggleButtonProps } from './theme-toggle.js';
 export { StatusPill } from './status-pill.js';
 export type { StatusPillProps } from './status-pill.js';
 
+export { Dialog, SecretOnceDialog } from './dialog.js';
+export type { DialogProps, SecretOnceDialogProps } from './dialog.js';
+
 export { ConfirmDialog } from './confirm-dialog.js';
 export type { ConfirmDialogProps } from './confirm-dialog.js';
 
