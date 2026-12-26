@@ -18,7 +18,7 @@ import type { McpEventCursorStore } from './eventClient.js';
 export interface FileCursorStoreOptions {
   /** Path to the cursor file. */
   path: string;
-  /** Called when an existing cursor file cannot be read or parsed. */
+  /** Called when an existing cursor file cannot be parsed. */
   onError?: (error: unknown) => void;
 }
 
@@ -75,8 +75,8 @@ export function createFileCursorStore(options: FileCursorStoreOptions): McpEvent
         if (isErrnoException(error) && error.code === 'ENOENT') {
           return null;
         }
-        reportError(error);
-        return null;
+        // Unreadable is not damaged: the caller must retry, not start from now.
+        throw error;
       }
 
       try {
