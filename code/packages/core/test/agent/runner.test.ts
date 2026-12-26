@@ -782,4 +782,98 @@ describe('createAgentRunner.stream', () => {
     expect(done.type).toBe('done');
     expect(done.result.finishReason).toBe('timeout');
   }, 1000);
+
+  it('delivers final done event to slow reader after timeout on full queue', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: 'partial',
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }],
+      }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool()],
+      timeoutMs: 150,
+    });
+    const stream = runner.stream('go', { maxQueuedEvents: 4 });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const events = await collect(stream);
+    expect(events.slice(0, 4)).toEqual([
+      { type: 'status', status: 'started' },
+      { type: 'status', status: 'thinking' },
+      { type: 'text_delta', text: 'partial' },
+      { type: 'status', status: 'tool_call' },
+    ]);
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('timeout');
+  }, 2000);
+
+  it('delivers final error and done events to slow reader when model times out on full queue', async () => {
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => ({
+        model: 'hang',
+        stream: async function* () {},
+        complete: () => new Promise<never>(() => undefined),
+      }),
+      timeoutMs: 150,
+    });
+    const stream = runner.stream('go', { maxQueuedEvents: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const events = await collect(stream);
+    expect(events.slice(0, 2)).toEqual([
+      { type: 'status', status: 'started' },
+      { type: 'status', status: 'thinking' },
+    ]);
+    const error = events.find((e) => e.type === 'error');
+    expect(error).toMatchObject({ type: 'error', finishReason: 'timeout' });
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('timeout');
+  }, 2000);
+
+  it('delivers final error and done events to slow reader on external abort with full queue', async () => {
+    const controller = new AbortController();
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => ({
+        model: 'hang',
+        stream: async function* () {},
+        complete: () => new Promise<never>(() => undefined),
+      }),
+      timeoutMs: 5000,
+    });
+    const stream = runner.stream('go', { signal: controller.signal, maxQueuedEvents: 2 });
+    setTimeout(() => controller.abort(new Error('client aborted')), 50);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const events = await collect(stream);
+    const error = events.find((e) => e.type === 'error');
+    expect(error).toMatchObject({ type: 'error', finishReason: 'aborted' });
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('aborted');
+  }, 2000);
+
+  it('delivers no final event after SSE body cancel()', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'hello' }));
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      onAudit: () => audited(),
+    });
+    const response = runner.stream('go', { maxQueuedEvents: 1 }).toSseResponse();
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    await reader.cancel();
+    await done;
+    const after = await reader.read();
+    expect(after.done).toBe(true);
+  }, 1500);
 });
