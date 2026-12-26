@@ -60,6 +60,74 @@ describe('cache client helpers', () => {
     expect(unsubscribe).toHaveBeenCalledWith('events');
   });
 
+  it('calls a throwing handler once with parsed JSON and reports to onHandlerError or log', () => {
+    const client = fakeClient();
+    const onHandlerError = vi.fn();
+    const handler = vi.fn(() => {
+      throw new Error('boom');
+    });
+
+    const stop = subscribeChannel(client, 'events', handler, { onHandlerError });
+    client.emit('message', 'events', '{"ok":true}');
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalledWith({ ok: true });
+    expect(onHandlerError).toHaveBeenCalledOnce();
+    expect(onHandlerError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    stop();
+
+    const log = vi.fn();
+    const defaultHandler = vi.fn(() => {
+      throw new Error('boom-default');
+    });
+    const stopDefault = subscribeChannel(client, 'events', defaultHandler, { log });
+    client.emit('message', 'events', '{"ok":true}');
+
+    expect(defaultHandler).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledOnce();
+    stopDefault();
+  });
+
+  it('still passes raw text when JSON.parse fails', () => {
+    const client = fakeClient();
+    const handler = vi.fn();
+    const onHandlerError = vi.fn();
+
+    const stop = subscribeChannel(client, 'events', handler, { onHandlerError });
+    client.emit('message', 'events', 'not-json');
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalledWith('not-json');
+    expect(onHandlerError).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('catches async handler rejections and reports to onHandlerError or log', async () => {
+    const client = fakeClient();
+    const onHandlerError = vi.fn();
+    const handler = vi.fn().mockRejectedValue(new Error('async boom'));
+
+    const stop = subscribeChannel(client, 'events', handler, { onHandlerError });
+    client.emit('message', 'events', '{"ok":true}');
+    await Promise.resolve();
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalledWith({ ok: true });
+    expect(onHandlerError).toHaveBeenCalledOnce();
+    expect(onHandlerError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    stop();
+
+    const log = vi.fn();
+    const defaultHandler = vi.fn().mockRejectedValue(new Error('async boom default'));
+    const stopDefault = subscribeChannel(client, 'events', defaultHandler, { log });
+    client.emit('message', 'events', '{"ok":true}');
+    await Promise.resolve();
+
+    expect(defaultHandler).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledOnce();
+    stopDefault();
+  });
+
   it('returns listenerCount to baseline after repeated subscribe/unsubscribe cycles', () => {
     const client = fakeClient();
     const baseline = client.listenerCount('message');
