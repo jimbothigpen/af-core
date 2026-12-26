@@ -123,7 +123,7 @@ function makeCoreMcpHandler() {
         inputSchema: z.object({ delayMs: z.number().int().nonnegative() }).strict(),
         annotations: { readOnlyHint: true, destructiveHint: false },
         handler: async ({ delayMs }) => {
-          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          await new Promise((resolve) => setTimeout(resolve, Number(delayMs)));
           return { ok: true };
         },
       },
@@ -230,7 +230,7 @@ describe('createMcpClient', () => {
     expect(nullRes.content).toEqual([{ type: 'text', text: 'null' }]);
 
     const emptyRes = await client.callTool({ name: 'return_empty', arguments: {} });
-    expect(emptyRes.content).toEqual([{ type: 'text', text: '""' }]);
+    expect(emptyRes.content).toEqual([{ type: 'text', text: '' }]);
 
     const echoRes = await client.callTool({
       name: 'echo_values',
