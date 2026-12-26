@@ -884,3 +884,48 @@ describe('createAgentRunner.stream', () => {
     expect(after.done).toBe(true);
   }, 1500);
 });
+
+describe('createAgentRunner usage accounting', () => {
+  it('computes totalTokens from promptTokens + completionTokens to enforce maxTotalTokens', async () => {
+    const model = baseModel();
+    model.push({
+      model: 'fake-model',
+      content: 'step 1',
+      toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"a"}' }],
+      finishReason: 'tool_calls',
+      usage: { promptTokens: 60, completionTokens: 50 },
+    });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool()],
+      maxTotalTokens: 100,
+    });
+
+    const result = await runner.run('go');
+    expect(result.finishReason).toBe('budget');
+    expect(result.audit.promptTokens).toBe(60);
+    expect(result.audit.completionTokens).toBe(50);
+    expect(result.audit.totalTokens).toBe(110);
+  });
+
+  it('keeps audit usage fields undefined when no usage is reported', async () => {
+    const model = baseModel();
+    model.push({
+      model: 'fake-model',
+      content: 'done',
+      toolCalls: [],
+      finishReason: 'stop',
+    });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+    });
+
+    const result = await runner.run('hi');
+    expect(result.finishReason).toBe('stop');
+    expect(result.audit.promptTokens).toBeUndefined();
+    expect(result.audit.completionTokens).toBeUndefined();
+    expect(result.audit.totalTokens).toBeUndefined();
+  });
+});

@@ -229,4 +229,67 @@ describe('OpenAI-compatible adapters', () => {
     expect(ai.embedding().model).toBe('embed-model');
     expect(await ai.listModels()).toEqual([{ id: 'm1' }]);
   });
+
+  it('forwards model, toolChoice: required, responseFormat json_schema, and timeoutMs', async () => {
+    const { fetchImpl, calls } = captureFetch(() => jsonResponse(CHAT_RESPONSE));
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    const model = new OpenAiChatModel(client, 'default-model');
+
+    await model.complete({
+      model: 'override-model',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ name: 'search', description: 'Search', parameters: { type: 'object' } }],
+      toolChoice: 'required',
+      responseFormat: {
+        type: 'json_schema',
+        name: 'Answer',
+        schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+        strict: true,
+      },
+      timeoutMs: 2500,
+    });
+
+    const body = JSON.parse(calls[0]!.init.body as string) as Record<string, unknown>;
+    expect(body.model).toBe('override-model');
+    expect(body.tool_choice).toBe('required');
+    expect(body.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: {
+        name: 'Answer',
+        schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+        strict: true,
+      },
+    });
+    expect(calls[0]!.init.signal).toBeDefined();
+  });
+
+  it('keeps missing usage and missing usage fields undefined instead of fabricating zeros', async () => {
+    const noUsageResponse = {
+      id: 'chat-2',
+      object: 'chat.completion',
+      created: 1,
+      model: 'm',
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+    };
+    const partialUsageResponse = {
+      ...noUsageResponse,
+      usage: { prompt_tokens: 7 },
+    };
+
+    const { fetchImpl: fetchNoUsage } = captureFetch(() => jsonResponse(noUsageResponse));
+    const res1 = await new OpenAiChatModel(
+      createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchNoUsage }),
+      'm',
+    ).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(res1.usage).toBeUndefined();
+
+    const { fetchImpl: fetchPartial } = captureFetch(() => jsonResponse(partialUsageResponse));
+    const res2 = await new OpenAiChatModel(
+      createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchPartial }),
+      'm',
+    ).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(res2.usage).toEqual({ promptTokens: 7 });
+    expect(res2.usage?.completionTokens).toBeUndefined();
+    expect(res2.usage?.totalTokens).toBeUndefined();
+  });
 });
