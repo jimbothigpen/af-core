@@ -88,9 +88,7 @@ describe('assertCsrf', () => {
     ).not.toThrow();
   });
 
-  it('bypasses a cookie-authenticated mutation with a stray Bearer under the default config', () => {
-    // Cookie-authenticated mutating request that also carries a Bearer header:
-    // with prefersBearer default (true) the bearer bypasses CSRF.
+  it('rejects a cookie-authenticated mutation with a stray Bearer under the default config', () => {
     expect(() =>
       assertCsrf(
         mutation({
@@ -100,7 +98,47 @@ describe('assertCsrf', () => {
         }),
         config,
       ),
+    ).toThrow(CsrfError);
+  });
+
+  it('allows explicit bearer-first authentication with a session cookie', () => {
+    expect(() =>
+      assertCsrf(
+        mutation({
+          origin: 'https://evil.example.test',
+          cookie: `${SESSION}=v1.a.b`,
+          authorization: 'Bearer af_rsch_live_x',
+        }),
+        { ...config, prefersBearer: true },
+      ),
     ).not.toThrow();
+  });
+
+  it.each(['authorization', 'x-api-key'])('allows same-origin cookies with %s', (header) => {
+    expect(() =>
+      assertCsrf(mutation({ origin: PUBLIC_URL, cookie: `${SESSION}=v1.a.b`, [header]: 'Bearer key' }), config),
+    ).not.toThrow();
+  });
+
+  it('rejects cross-origin cookies even with an API key', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://evil.example.test', cookie: `${SESSION}=v1.a.b`, 'x-api-key': 'key' }), config),
+    ).toThrow(CsrfError);
+  });
+
+  it.each(['authorization', 'x-api-key', 'x-custom-key'])('bypasses %s without cookies when no cookie name is configured', (header) => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://evil.example.test', [header]: 'Bearer key' }), {
+        publicUrl: PUBLIC_URL,
+        apiKeyHeaders: ['x-api-key', 'x-custom-key'],
+      }),
+    ).not.toThrow();
+  });
+
+  it('does not bypass unconfigured API key headers', () => {
+    expect(() =>
+      assertCsrf(mutation({ origin: 'https://evil.example.test', 'x-custom-key': 'key' }), { publicUrl: PUBLIC_URL }),
+    ).toThrow(CsrfError);
   });
 
   it('rejects a cross-site cookie-authenticated mutation with a stray Bearer when prefersBearer is false', () => {
