@@ -369,6 +369,121 @@ describe('MCP client protocol negotiation', () => {
     expect(server.records.filter((record) => record.method === 'server/discover').length).toBeGreaterThanOrEqual(2);
   });
 
+  it('recovers once after a server restart invalidates its session', async () => {
+    let session = 'before-restart';
+    const sessions: Array<string | null> = [];
+    const server = track(await startHttpServer(async (request) => {
+      const message = await request.clone().json() as { method: string };
+      if (message.method === 'tools/call') {
+        sessions.push(request.headers.get('mcp-session-id'));
+        if (request.headers.get('mcp-session-id') !== session) return new Response(null, { status: 404 });
+      }
+      const response = await serveV1(request);
+      if (message.method === 'initialize') response.headers.set('mcp-session-id', session);
+      return response;
+    }));
+    const client = createMcpClient({ url: server.url, egress: 'private', retries: 0 });
+    await client.listTools();
+    session = 'after-restart';
+
+    expect(textOf(await client.callTool({ name: ECHO, arguments: { text: 'recovered' } }))).toBe('v1:recovered');
+    expect(sessions).toEqual(['before-restart', 'after-restart']);
+    expect(server.records.filter((record) => record.method === 'initialize')).toHaveLength(2);
+  });
+
+  it('recovers once after a 2026-07-28 server rolls back with a null-id refusal', async () => {
+    const server = track(await startHttpServer(serveV2));
+    const client = createMcpClient({ url: server.url, egress: 'private', retries: 0 });
+    await client.listTools();
+    const calls: Array<string | null> = [];
+    server.setBackend(async (request) => {
+      const message = await request.clone().json() as { method: string };
+      if (message.method === 'tools/call') calls.push(request.headers.get('mcp-protocol-version'));
+      if (request.headers.get('mcp-protocol-version') === '2026-07-28') {
+        return Response.json({ jsonrpc: '2.0', id: null,
+          error: { code: -32000, message: 'Unsupported protocol version' } }, { status: 400 });
+      }
+      return serveV1(request);
+    });
+
+    expect(textOf(await client.callTool({ name: ECHO, arguments: { text: 'rollback' } }))).toBe('v1:rollback');
+    expect(calls).toEqual(['2026-07-28', '2025-11-25']);
+    expect(server.records.filter((record) => record.method === 'initialize')).toHaveLength(1);
+    expect(server.records.filter((record) => record.method === 'server/discover')).toHaveLength(2);
+  });
+
+  it('does not repeat a 404 when no session was established', async () => {
+    const server = track(await startHttpServer(serveV1));
+    const client = createMcpClient({ url: server.url, egress: 'private', retries: 0 });
+    await client.listTools();
+    server.records.length = 0;
+    server.setBackend(async () => new Response(null, { status: 404 }));
+
+    await expect(client.callTool({ name: ECHO })).rejects.toMatchObject({ status: 404 });
+    expect(server.records.map((record) => record.method)).toEqual(['tools/call']);
+  });
+
+  it('rejects an empty SSE response immediately rather than waiting for the overall timeout', async () => {
+    const server = track(await startHttpServer(serveV1));
+    const client = createMcpClient({ url: server.url, egress: 'private', timeoutMs: 2_000, retries: 0 });
+    await client.listTools();
+    server.setBackend(async () => new Response(null, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+
+    const started = Date.now();
+    const error = await client.callTool({ name: ECHO }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(McpProtocolError);
+    expect(String(error)).toMatch(/empty|invalid SSE/i);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('accepts tools without inputSchema', async () => {
+    const server = track(await startHttpServer(serveV1));
+    const client = createMcpClient({ url: server.url, egress: 'private' });
+    await client.listTools();
+    const result = { tools: [{ name: 'schema-free', description: 'No schema' }] };
+    server.setBackend(async (request) => {
+      const { id } = await request.json() as { id: number };
+      return Response.json({ jsonrpc: '2.0', id, result });
+    });
+    await expect(client.listTools()).resolves.toEqual(result);
+  });
+
+  it.each([
+    ['unknown content types', { content: [{ type: 'future', payload: { value: 42 } }] }],
+    ['structuredContent lists', { content: [], structuredContent: [{ value: 42 }] }],
+    ['extra content fields', { content: [{ type: 'text', text: 'ok', extension: { value: 42 } }] }],
+  ])('accepts and preserves %s', async (_name, result) => {
+    const server = track(await startHttpServer(serveV1));
+    const client = createMcpClient({ url: server.url, egress: 'private' });
+    await client.listTools();
+    server.setBackend(async (request) => {
+      const { id } = await request.json() as { id: number };
+      return Response.json({ jsonrpc: '2.0', id, result });
+    });
+    await expect(client.callTool({ name: ECHO })).resolves.toEqual(result);
+  });
+
+  it('accepts a 200 JSON response without content-type', async () => {
+    const server = track(await startHttpServer(serveV1));
+    const client = createMcpClient({ url: server.url, egress: 'private' });
+    await client.listTools();
+    const result = { content: [{ type: 'text', text: 'untyped' }] };
+    server.setBackend(async (request) => {
+      const { id } = await request.json() as { id: number };
+      return new Response(new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id, result })));
+    });
+    await expect(client.callTool({ name: ECHO })).resolves.toEqual(result);
+  });
+
+  it('preserves the HTTP 400 status and message', async () => {
+    const server = track(await startHttpServer(serveV1));
+    const client = createMcpClient({ url: server.url, egress: 'private', retries: 0 });
+    await client.listTools();
+    server.setBackend(async () => new Response(null, { status: 400 }));
+    const error = await client.callTool({ name: ECHO }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ name: 'HttpStatusError', status: 400, message: 'MCP server responded with HTTP 400' });
+  });
+
   it('preserves transport errors after negotiation', async () => {
     const server = await startHttpServer(serveV2);
     const client = createMcpClient({ url: server.url, egress: 'private' });
