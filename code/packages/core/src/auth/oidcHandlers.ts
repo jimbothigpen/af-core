@@ -278,7 +278,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         ...(options.access ?? {}),
         isFirstUser: options.isFirstUser ? await options.isFirstUser(identity, request) : false,
       });
-      if (!access.allowed) {
+      if (!access.allowed || !access.role) {
         return callbackError(access.reason, 'User sign-in rejected', 403);
       }
       const resolvedIdentity: ExchangeAndVerifyResult = {
