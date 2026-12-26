@@ -144,6 +144,7 @@
 
 ### `@agent-fabric/verify`
 
+- **Non-breaking**: added `mcp-events` check to validate `server/discover`, legacy `initialize`, event schemas/names (`thing.happened`), and `capabilities.events` vs `events/list` agreement (`core-348`).
 - **Non-breaking**: added the `af-verify gallery` subcommand (defaulting to `/settings`, `/users`, `/states` at `1440px`/`390px` in `light`/`dark`, failing on HTTP `>= 400` or invalid flags), updated `ui` to scan CSS per declaration (ignoring `url(#...)` and `rgb(var(--...))`, flagging multi-line and named colours), and required a non-empty `reason` on `af-verify.json` `ui.exceptions`. (`core-605`)
 - **Non-breaking**: added `af-verify --checks adapters` contract checks for `db`, `secrets`, `auth`, `mcp`, `ai`, `logger`, `audit`, `storage`, and `cache` adapters against core contracts. (`core-604`)
 - Fixed: `httpCheck` rejects authenticated MCP `initialize`/`tools/list` JSON-RPC error envelopes even on HTTP 200, requires a `tools` array, and verifies advertised `skill://index.json` is readable. (`core-132`)
