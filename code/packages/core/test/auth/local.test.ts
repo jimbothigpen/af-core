@@ -901,4 +901,161 @@ describe('legacy password verifiers and case-insensitive usernames (core-306)', 
       client.close();
     }
   });
+
+  it('masks case collisions on sign-in as wrong password, logs the clash, and preserves exact-case login', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await runAdvisoryMigrations(client);
+      const store = createDbLocalUserStore(client);
+      const bobUpperHash = await hashPassword('pw-Bob', FAST);
+      const bobLowerHash = await hashPassword('pw-bob', FAST);
+
+      const now = Date.now();
+      const insert = sqlite.prepare(
+        `INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, session_version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insert.run('u-bob-upper', 'default', 'Bob', bobUpperHash, 'user', 1, 1, now, now);
+      insert.run('u-bob-lower', 'default', 'bob', bobLowerHash, 'user', 1, 1, now, now);
+
+      // Ambiguous case-variant sign-in must return null (not 409) and log the clash.
+      await expect(
+        authenticateLocalUser(store, { username: 'BOB', password: 'wrong-password' }, { dummyParams: FAST }),
+      ).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalled();
+      expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('Bob') && String(call[0]).includes('bob'))).toBe(
+        true,
+      );
+
+      // Even with a matching password for one of the colliding accounts, non-exact 'BOB' must return null.
+      await expect(
+        authenticateLocalUser(store, { username: 'BOB', password: 'pw-Bob' }, { dummyParams: FAST }),
+      ).resolves.toBeNull();
+
+      // Exact letter-for-letter match succeeds for both Bob and bob.
+      const authedUpper = await authenticateLocalUser(
+        store,
+        { username: 'Bob', password: 'pw-Bob' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      );
+      expect(authedUpper?.id).toBe('u-bob-upper');
+
+      const authedLower = await authenticateLocalUser(
+        store,
+        { username: 'bob', password: 'pw-bob' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      );
+      expect(authedLower?.id).toBe('u-bob-lower');
+
+      // Exact match with wrong password returns null.
+      await expect(
+        authenticateLocalUser(store, { username: 'Bob', password: 'wrong-password' }, { dummyParams: FAST }),
+      ).resolves.toBeNull();
+
+      // Admin creation of another case variant still throws 409 LocalUserConflictError.
+      await expect(store.createUser({ username: 'BOB', passwordHash: bobUpperHash })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+    } finally {
+      warnSpy.mockRestore();
+      client.close();
+    }
+  });
+
+  it('folds ASCII A-Z only for non-English capitals in SQLite and composite stores', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    try {
+      await runAdvisoryMigrations(client);
+      const store = createDbLocalUserStore(client);
+      const hashUpper = await hashPassword('pw-aerzte-1', FAST);
+      const hashLower = await hashPassword('pw-aerzte-2', FAST);
+
+      const createdUpper = await store.createUser({ username: 'Ärzte', passwordHash: hashUpper });
+      // Sign-in with exact 'Ärzte' and ASCII-folded 'ÄRZTE' both succeed.
+      expect(
+        (
+          await authenticateLocalUser(
+            store,
+            { username: 'Ärzte', password: 'pw-aerzte-1' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe(createdUpper.id);
+      expect(
+        (
+          await authenticateLocalUser(
+            store,
+            { username: 'ÄRZTE', password: 'pw-aerzte-1' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe(createdUpper.id);
+
+      // ASCII-only variant 'ÄRZTE' collides with 'Ärzte'.
+      await expect(store.createUser({ username: 'ÄRZTE', passwordHash: hashUpper })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+
+      // Non-ASCII 'ärzte' does not fold to 'Ärzte' under the single ASCII-only rule.
+      const createdLower = await store.createUser({ username: 'ärzte', passwordHash: hashLower });
+      expect(createdLower.id).not.toBe(createdUpper.id);
+      expect(
+        (
+          await authenticateLocalUser(
+            store,
+            { username: 'ärzte', password: 'pw-aerzte-2' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe(createdLower.id);
+      expect(
+        await authenticateLocalUser(
+          store,
+          { username: 'ärzte', password: 'pw-aerzte-1' },
+          { rehashOnLogin: false, dummyParams: FAST },
+        ),
+      ).toBeNull();
+
+      // Env/composite store follows the same ASCII-only rule.
+      const composite = createCompositeLocalUserStore({
+        dbStore: store,
+        env: { LOCAL_ADMIN_USERNAME: 'Öffentlich', LOCAL_ADMIN_PASSWORD_HASH: hashUpper },
+      });
+      await expect(composite.createUser({ username: 'ÖFFENTLICH', passwordHash: hashUpper })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+      expect(
+        (
+          await authenticateLocalUser(
+            composite,
+            { username: 'ÖFFENTLICH', password: 'pw-aerzte-1' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe('env:Öffentlich');
+    } finally {
+      client.close();
+    }
+  });
 });

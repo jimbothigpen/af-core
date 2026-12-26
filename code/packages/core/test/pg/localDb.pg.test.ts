@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
   LocalUserConflictError,
@@ -197,5 +197,92 @@ describe.skipIf(!testDbUrl)('localDb and audit persistence (PostgreSQL)', () => 
       apiKey: '[REDACTED]',
       password: '[REDACTED]',
     });
+  });
+
+  it('masks case collisions on sign-in and folds ASCII A-Z only for non-English capitals on PostgreSQL', async () => {
+    const client = await schema.createClient();
+    await runAdvisoryMigrations(client);
+    const store = createDbLocalUserStore(client);
+
+    const bobUpperHash = await hashPassword('pw-Bob', FAST);
+    const bobLowerHash = await hashPassword('pw-bob', FAST);
+    await client.db.insert(corePgTables.localUsers).values([
+      {
+        id: 'u-pg-bob-upper',
+        tenantId: 'default',
+        username: 'Bob',
+        passwordHash: bobUpperHash,
+        role: 'user',
+        isActive: true,
+        sessionVersion: 1,
+      },
+      {
+        id: 'u-pg-bob-lower',
+        tenantId: 'default',
+        username: 'bob',
+        passwordHash: bobLowerHash,
+        role: 'user',
+        isActive: true,
+        sessionVersion: 1,
+      },
+    ]);
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        authenticateLocalUser(store, { username: 'BOB', password: 'wrong-password' }, { dummyParams: FAST }),
+      ).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalled();
+
+      const exact = await authenticateLocalUser(
+        store,
+        { username: 'Bob', password: 'pw-Bob' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      );
+      expect(exact?.id).toBe('u-pg-bob-upper');
+
+      await expect(store.createUser({ username: 'BOB', passwordHash: bobUpperHash })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    const hashUpper = await hashPassword('pw-aerzte-1', FAST);
+    const hashLower = await hashPassword('pw-aerzte-2', FAST);
+    const createdUpper = await store.createUser({ username: 'Ärzte', passwordHash: hashUpper });
+    expect(
+      (
+        await authenticateLocalUser(
+          store,
+          { username: 'Ärzte', password: 'pw-aerzte-1' },
+          { rehashOnLogin: false, dummyParams: FAST },
+        )
+      )?.id,
+    ).toBe(createdUpper.id);
+    expect(
+      (
+        await authenticateLocalUser(
+          store,
+          { username: 'ÄRZTE', password: 'pw-aerzte-1' },
+          { rehashOnLogin: false, dummyParams: FAST },
+        )
+      )?.id,
+    ).toBe(createdUpper.id);
+    await expect(store.createUser({ username: 'ÄRZTE', passwordHash: hashUpper })).rejects.toBeInstanceOf(
+      LocalUserConflictError,
+    );
+
+    const createdLower = await store.createUser({ username: 'ärzte', passwordHash: hashLower });
+    expect(createdLower.id).not.toBe(createdUpper.id);
+    expect(
+      (
+        await authenticateLocalUser(
+          store,
+          { username: 'ärzte', password: 'pw-aerzte-2' },
+          { rehashOnLogin: false, dummyParams: FAST },
+        )
+      )?.id,
+    ).toBe(createdLower.id);
   });
 });
