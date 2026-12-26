@@ -91,23 +91,29 @@ function parseSessionUser(payload: unknown): AuthSessionUser | null {
 
 function parseCapabilities(payload: unknown): AuthCapabilities | null {
   if (!payload || typeof payload !== 'object') return null;
-  const record = payload as Record<string, unknown>;
+  const {
+    local: localRaw,
+    localEnabled,
+    oidc: oidcRaw,
+    oidcEnabled,
+    bootstrap: bootstrapRaw,
+  } = payload as Record<string, unknown>;
   const local =
-    typeof record.local === 'boolean'
-      ? record.local
-      : typeof record.localEnabled === 'boolean'
-        ? record.localEnabled
+    typeof localRaw === 'boolean'
+      ? localRaw
+      : typeof localEnabled === 'boolean'
+        ? localEnabled
         : undefined;
   const oidc =
-    typeof record.oidc === 'boolean'
-      ? record.oidc
-      : typeof record.oidcEnabled === 'boolean'
-        ? record.oidcEnabled
+    typeof oidcRaw === 'boolean'
+      ? oidcRaw
+      : typeof oidcEnabled === 'boolean'
+        ? oidcEnabled
         : undefined;
   if (local === undefined || oidc === undefined) {
     return null;
   }
-  const bootstrap = typeof record.bootstrap === 'boolean' ? record.bootstrap : undefined;
+  const bootstrap = typeof bootstrapRaw === 'boolean' ? bootstrapRaw : undefined;
   return {
     local,
     oidc,
