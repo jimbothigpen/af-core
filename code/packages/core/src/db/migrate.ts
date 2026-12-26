@@ -1,6 +1,12 @@
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import type { DbBackend, DbClient, PgDbClient, SqliteDbClient } from './client.js';
 import { connectWithErrorGuard } from './poolClient.js';
+import {
+  checkPgTableShape,
+  checkSqliteTableShape,
+  TableShapeError,
+  type CoreTableName,
+} from './tableShape.js';
 import type { TransactionClient } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
 
@@ -25,6 +31,8 @@ export interface Migration {
    * `PRAGMA foreign_keys` setting in `finally`.
    */
   sqliteForeignKeysOff?: boolean;
+  /** Optional core table whose shape is verified before the migration runs. */
+  targetTable?: CoreTableName;
   run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => void | Promise<void>;
 }
 
@@ -245,6 +253,97 @@ export const coreMigrations: Migration[] = [
   },
 ];
 
+/**
+ * Opt-in migrations extending core's `users` table with OIDC, session-version,
+ * preferences, nullable email, and `(tenant_id, email)` uniqueness.
+ */
+export const usersMigrations: Migration[] = [
+  {
+    id: '0004_users_shared_columns',
+    targetTable: 'users',
+    pg: [
+      `ALTER TABLE users ALTER COLUMN email DROP NOT NULL`,
+      `DROP INDEX IF EXISTS users_email_key`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS issuer text`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS oidc_subject text`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS groups text NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 1`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS preferences text NOT NULL DEFAULT '{}'`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at timestamptz`,
+    ],
+    sqlite: [
+      `CREATE TABLE users_new (
+        id text PRIMARY KEY,
+        email text,
+        username text,
+        display_name text,
+        password_hash text,
+        issuer text,
+        oidc_subject text,
+        groups text NOT NULL DEFAULT '[]',
+        session_version integer NOT NULL DEFAULT 1,
+        preferences text NOT NULL DEFAULT '{}',
+        last_login_at integer,
+        role text NOT NULL DEFAULT 'user',
+        is_active integer NOT NULL DEFAULT 1,
+        tenant_id text NOT NULL DEFAULT 'default',
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL
+      )`,
+      `INSERT INTO users_new (id, email, username, display_name, password_hash, role, is_active, tenant_id, created_at, updated_at)
+       SELECT id, email, username, display_name, password_hash, role, is_active, tenant_id, created_at, updated_at FROM users`,
+      `DROP TABLE users`,
+      `ALTER TABLE users_new RENAME TO users`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_key ON users (tenant_id, email)`,
+    ],
+  },
+];
+
+/**
+ * Opt-in migrations extending core's `api_keys` table with scopes, expiration,
+ * creator attribution, and hash kind.
+ */
+export const apiKeysMigrations: Migration[] = [
+  {
+    id: '0005_api_keys_shared_columns',
+    targetTable: 'api_keys',
+    pg: [
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scopes text NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS expires_at timestamptz`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS created_by text`,
+      `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS hash_kind text`,
+    ],
+    sqlite: [
+      `ALTER TABLE api_keys ADD COLUMN scopes text NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE api_keys ADD COLUMN expires_at integer`,
+      `ALTER TABLE api_keys ADD COLUMN created_by text`,
+      `ALTER TABLE api_keys ADD COLUMN hash_kind text`,
+    ],
+  },
+];
+
+/**
+ * Opt-in migrations extending core's `audit_logs` table with client IP,
+ * user-agent, and structured JSON detail.
+ */
+export const auditMigrations: Migration[] = [
+  {
+    id: '0006_audit_logs_shared_columns',
+    targetTable: 'audit_logs',
+    pg: [
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS ip text`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_agent text`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS detail_json text`,
+    ],
+    sqlite: [
+      `ALTER TABLE audit_logs ADD COLUMN ip text`,
+      `ALTER TABLE audit_logs ADD COLUMN user_agent text`,
+      `ALTER TABLE audit_logs ADD COLUMN detail_json text`,
+    ],
+  },
+];
+
 export interface MigrationResult {
   applied: string[];
   skipped: string[];
@@ -290,10 +389,18 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
 
     const applied: string[] = [];
     const skipped: string[] = [];
+    const checkedTables = new Set<CoreTableName>();
     for (const migration of migrations) {
       if (done.has(migration.id)) {
         skipped.push(migration.id);
         continue;
+      }
+      if (migration.targetTable && !checkedTables.has(migration.targetTable)) {
+        const shape = await checkPgTableShape(connection, migration.targetTable);
+        if (!shape.matches) {
+          throw new TableShapeError(migration.targetTable, shape.differences);
+        }
+        checkedTables.add(migration.targetTable);
       }
       await connection.query('BEGIN');
       try {
@@ -351,6 +458,7 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
           .map((row) => row.id),
       )
     : new Set<string>();
+  const checkedTables = new Set<CoreTableName>();
 
   for (const migration of migrations) {
     if (done.has(migration.id)) {
@@ -372,6 +480,13 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
         // that read `ran_migrations` before committing do not re-apply.
         if (sqlite.prepare('SELECT 1 FROM ran_migrations WHERE id = ?').get(migration.id)) {
           return;
+        }
+        if (migration.targetTable && !checkedTables.has(migration.targetTable)) {
+          const shape = checkSqliteTableShape(sqlite, migration.targetTable);
+          if (!shape.matches) {
+            throw new TableShapeError(migration.targetTable, shape.differences);
+          }
+          checkedTables.add(migration.targetTable);
         }
         for (const statement of migration.sqlite) sqlite.exec(statement);
         const result = migration.run?.(
@@ -415,7 +530,6 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
       }
     }
   }
-
   return { applied, skipped };
 }
 

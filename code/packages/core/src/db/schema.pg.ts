@@ -30,6 +30,29 @@ export const users = pgTable(
   (table) => [uniqueIndex('users_email_key').on(table.email)],
 );
 
+export const usersExtended = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email'),
+    username: text('username'),
+    displayName: text('display_name'),
+    passwordHash: text('password_hash'),
+    issuer: text('issuer'),
+    oidcSubject: text('oidc_subject'),
+    groups: text('groups').notNull().default('[]'),
+    sessionVersion: integer('session_version').notNull().default(1),
+    preferences: text('preferences').notNull().default('{}'),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    role: text('role').notNull().default('user'),
+    isActive: boolean('is_active').notNull().default(true),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('users_tenant_email_key').on(table.tenantId, table.email)],
+);
+
 export const userSessions = pgTable(
   'user_sessions',
   {
@@ -62,6 +85,27 @@ export const apiKeys = pgTable(
   (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
 );
 
+export const apiKeysExtended = pgTable(
+  'api_keys',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    keyHash: text('key_hash').notNull(),
+    keyPrefix: text('key_prefix').notNull(),
+    rateLimitRpm: integer('rate_limit_rpm'),
+    scopes: text('scopes').notNull().default('[]'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    createdBy: text('created_by'),
+    hashKind: text('hash_kind'),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
+);
+
 export const auditLogs = pgTable(
   'audit_logs',
   {
@@ -73,6 +117,26 @@ export const auditLogs = pgTable(
     action: text('action').notNull(),
     summary: text('summary'),
     detail: text('detail'),
+    tenantId: text('tenant_id').notNull().default('default'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('audit_logs_created_at_idx').on(table.createdAt)],
+);
+
+export const auditLogsExtended = pgTable(
+  'audit_logs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    actor: text('actor'),
+    authMethod: text('auth_method'),
+    resourceType: text('resource_type'),
+    resourceId: text('resource_id'),
+    action: text('action').notNull(),
+    summary: text('summary'),
+    detail: text('detail'),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+    detailJson: text('detail_json'),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -104,10 +168,13 @@ export const localUsers = pgTable(
 export const corePgTables = {
   appConfig,
   users,
+  usersExtended,
   localUsers,
   userSessions,
   apiKeys,
+  apiKeysExtended,
   auditLogs,
+  auditLogsExtended,
 } as const;
 
 export type CorePgTables = typeof corePgTables;
