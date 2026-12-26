@@ -318,6 +318,7 @@ export const coreMigrations: Migration[] = [
       rebuildSqliteTablePreservingCustomObjects(tx, {
         table: 'user_sessions',
         migrationId: '0005_user_sessions_text_user_id',
+        excludeIndexes: new Set(['user_sessions_user_id_idx']),
         rebuild: (sqlite) => {
           sqlite.exec(`CREATE TABLE user_sessions_text_user_id (
             id text PRIMARY KEY,

@@ -321,7 +321,7 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
       create: async () => { throw new Error('db down'); },
       get: async () => null,
       touch: async () => null,
-      revoke: async () => { throw new Error('ECONNREFUSED 10.0.0.5:5432'); },
+      revoke: async () => { throw new Error('ECONNREFUSED db.example.test:5432'); },
       revokeSubject: async () => 0,
     };
     const logout = createLogoutHandler({
@@ -334,7 +334,7 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     expect(res.status).toBe(503);
     expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
     const body = await res.text();
-    expect(body).not.toContain('10.0.0.5');
+    expect(body).not.toContain('db.example.test');
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
