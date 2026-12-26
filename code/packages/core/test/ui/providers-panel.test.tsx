@@ -1,0 +1,127 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { defineSettings } from '../../src/config/index.js';
+import { ProvidersPanel, type ProvidersPanelApi, type ProviderListItem } from '../../src/ui/index.js';
+
+const roots: Root[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
+  document.body.replaceChildren();
+});
+const types = [{ key: 'custom', name: 'Custom', fields: defineSettings({
+  endpoint: { type: 'string' }, token: { type: 'string', secret: true },
+}) }];
+const provider: ProviderListItem = {
+  id: 'p1', type: 'custom', name: 'First', config: { endpoint: 'https://example.com', token: '********' },
+  chatModels: [{ key: 'm1', name: 'Model one' }], embeddingModels: [],
+};
+function apiFor(rows: ProviderListItem[] = [provider]): ProvidersPanelApi {
+  return {
+    list: vi.fn().mockResolvedValue(rows), create: vi.fn().mockResolvedValue(undefined),
+    update: vi.fn().mockResolvedValue(undefined), remove: vi.fn().mockResolvedValue(undefined),
+    addModel: vi.fn().mockResolvedValue(undefined), removeModel: vi.fn().mockResolvedValue(undefined),
+  };
+}
+async function mount(node: ReactNode) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.push(root);
+  await act(async () => root.render(node));
+  return host;
+}
+async function click(label: string, scope: ParentNode = document) {
+  const button = Array.from(scope.querySelectorAll('button')).find((b) => b.textContent === label)!;
+  expect(button).toBeTruthy();
+  await act(async () => button.click());
+}
+function input(name: string, value: string) {
+  const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(`dialog [name="${name}"]`)!;
+  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  act(() => {
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+it('adds a provider with typed config and closes the shared dialog', async () => {
+  const api = apiFor([]);
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Add provider');
+  input('provider-name', 'Second'); input('endpoint', 'https://new.example'); input('token', 'new-secret');
+  await click('Save provider');
+  expect(api.create).toHaveBeenCalledWith({ type: 'custom', name: 'Second', config: { endpoint: 'https://new.example', token: 'new-secret' } });
+  expect(document.querySelector('dialog')).toBeNull();
+});
+it('changes a provider without revealing or sending the saved secret', async () => {
+  const api = apiFor();
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Edit');
+  expect(document.querySelector('[data-secret-status]')?.textContent).toBe('set');
+  expect(document.querySelector<HTMLInputElement>('[name="token"]')!.value).toBe('');
+  expect(document.body.innerHTML).not.toContain('********');
+  input('provider-name', 'Renamed');
+  await click('Save provider');
+  expect(api.update).toHaveBeenCalledWith('p1', { name: 'Renamed', config: { endpoint: 'https://example.com' } });
+});
+it('confirms provider removal before calling the api', async () => {
+  const api = apiFor();
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Remove provider');
+  expect(api.remove).not.toHaveBeenCalled();
+  await click('Remove', document.querySelector('dialog')!);
+  expect(api.remove).toHaveBeenCalledWith('p1');
+});
+it('adds an embedding model and confirms model removal with key and type', async () => {
+  const api = apiFor();
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Add model');
+  input('model-key', 'embed1'); input('model-name', 'Embedding'); input('model-type', 'embedding');
+  await click('Save model');
+  expect(api.addModel).toHaveBeenCalledWith('p1', { key: 'embed1', name: 'Embedding', type: 'embedding' });
+  await click('Remove model');
+  expect(api.removeModel).not.toHaveBeenCalled();
+  await click('Remove', document.querySelector('dialog')!);
+  expect(api.removeModel).toHaveBeenCalledWith('p1', { key: 'm1', type: 'chat' });
+});
+it('keeps name and secret input inside the dialog after a failed save, then retries', async () => {
+  const api = apiFor([]);
+  vi.mocked(api.create).mockRejectedValueOnce(new Error('Save failed'));
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Add provider'); input('provider-name', 'Keep me'); input('token', 'keep-secret');
+  await click('Save provider');
+  expect(document.querySelector('dialog [role="alert"]')?.textContent).toContain('Save failed');
+  expect(document.querySelector<HTMLInputElement>('[name="provider-name"]')!.value).toBe('Keep me');
+  expect(document.querySelector<HTMLInputElement>('[name="token"]')!.value).toBe('keep-secret');
+  await click('Save provider');
+  expect(api.create).toHaveBeenLastCalledWith({ type: 'custom', name: 'Keep me', config: { token: 'keep-secret' } });
+});
+it('switches provider schema without submitting config from the previous type', async () => {
+  const api = apiFor([]);
+  const other = { key: 'other', name: 'Other', fields: defineSettings({ enabled: { type: 'boolean', default: true } }) };
+  await mount(<ProvidersPanel api={api} types={[...types, other]} />);
+  await click('Add provider');
+  input('provider-name', 'Second'); input('token', 'discard-me'); input('provider-type', 'other');
+  expect(document.querySelector('[name="token"]')).toBeNull();
+  await click('Save provider');
+  expect(api.create).toHaveBeenCalledWith({ type: 'other', name: 'Second', config: { enabled: true } });
+});
+it('sends a replacement secret only after it is entered', async () => {
+  const api = apiFor();
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Edit'); input('token', 'replacement');
+  await click('Save provider');
+  expect(api.update).toHaveBeenCalledWith('p1', { name: 'First', config: { endpoint: 'https://example.com', token: 'replacement' } });
+});
+it('retains model input after an add failure', async () => {
+  const api = apiFor();
+  vi.mocked(api.addModel).mockRejectedValueOnce(new Error('Model rejected'));
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Add model'); input('model-key', 'bad'); input('model-name', 'Retry');
+  await click('Save model');
+  expect(document.querySelector('dialog [role="alert"]')?.textContent).toBe('Model rejected');
+  expect(document.querySelector<HTMLInputElement>('[name="model-key"]')!.value).toBe('bad');
+});
