@@ -72,13 +72,14 @@ export type {
   SubscribeMcpEventsOptions,
 } from './eventClient.js';
 
-export { defineMcpEvent } from './events.js';
+export { DEFAULT_EVENT_WEBHOOK_TTL_MS, defineMcpEvent } from './events.js';
 export type {
   McpEventContext,
   McpEventDefinition,
   McpEventInput,
   McpEventOptions,
   McpEventResult,
+  McpEventWebhookOptions,
 } from './events.js';
 
 export { createSqlWebhookSubscriptionStore } from './eventWebhooks.js';

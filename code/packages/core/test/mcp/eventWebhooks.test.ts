@@ -21,6 +21,7 @@ import {
   type McpAuthContext,
   type McpEventContext,
   type McpEventOptions,
+  type SqlWebhookSubscriptionRecord,
   type SqlWebhookSubscriptionStore,
 } from '../../src/mcp/index.js';
 import { createSqlSecretStore } from '../../src/secrets/index.js';
@@ -192,7 +193,7 @@ function makeSecretTracker(): {
 }
 
 describe('MCP Events webhooks (SEP-3415)', () => {
-  const cleanups: Array<() => Promise<void>> = [];
+  const cleanups: Array<() => void | Promise<void>> = [];
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -315,13 +316,22 @@ describe('MCP Events webhooks (SEP-3415)', () => {
       } as never,
       z.object({ id: z.string(), refreshBefore: z.string() }).passthrough(),
     );
+    cleanups.push(() =>
+      conn.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
+    );
 
     tracker.bindSubscription(subResult.id, secret);
     expect(seenKinds).toContain('verification');
     expect(sawSignatureHeader).toBe(true);
 
     // Saved record has tenantId and subject taken from principal
-    const saved = await store.get(subResult.id);
+    const saved = (await store.get(subResult.id)) as SqlWebhookSubscriptionRecord | undefined;
     expect(saved?.tenantId).toBe('tenant-a');
     expect(saved?.subject).toBe('alice');
 
@@ -390,6 +400,15 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         },
       } as never,
       z.object({ id: z.string() }).passthrough(),
+    );
+    cleanups.push(() =>
+      conn.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
     );
     tracker.bindSubscription(subResult.id, secret);
 
@@ -607,10 +626,20 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         params: {
           name: 'order.created',
           arguments: {},
+          cursor: '0',
           delivery: { mode: 'webhook', url: receiver.url, secret },
         },
       } as never,
       z.object({ id: z.string() }).passthrough(),
+    );
+    cleanups.push(() =>
+      conn2.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
     );
     expect(sub2.id).toBe(sub1.id);
 
@@ -754,6 +783,15 @@ describe('MCP Events webhooks (SEP-3415)', () => {
       } as never,
       z.object({ id: z.string() }).passthrough(),
     );
+    cleanups.push(() =>
+      conn.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
+    );
     tracker.bindSubscription(sub.id, secret);
 
     // Still not called before any delivery
@@ -806,15 +844,132 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         params: {
           name: 'order.created',
           arguments: {},
-          delivery: { mode: 'webhook', url: receiver.url, secret: secret2 },
+          delivery: { mode: 'webhook', url: `${receiver.url}/2`, secret: secret2 },
         },
       } as never,
       z.object({ id: z.string() }).passthrough(),
+    );
+    cleanups.push(() =>
+      connFail.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: `${receiver.url}/2` } },
+        } as never,
+        z.any(),
+      ),
     );
     tracker.bindSubscription(sub2.id, secret2);
 
     eventStore.push({ id: 'evt-p3', tenantId: 'tenant-a', orderId: 'ord-p3' });
     await waitFor(() => loggedErrors.length > 0 && deliveredEvents.length >= 3);
     expect(loggedErrors.some((e) => e.message.toLowerCase().includes('prune'))).toBe(true);
+  });
+
+  it('keeps tenant separation in one shared webhook store', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredBySub = new Map<string, unknown[]>();
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        const list = deliveredBySub.get(verified.subscriptionId) ?? [];
+        list.push(verified.event.data);
+        deliveredBySub.set(verified.subscriptionId, list);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const handler = createMcpHandler({
+      name: 'webhooks-tenants',
+      version: '1.0.0',
+      authenticate: (req) => {
+        const auth = req.headers.get('authorization');
+        if (auth === 'Bearer tok-a') return makeAuth('alice', 'tenant-a');
+        if (auth === 'Bearer tok-b') return makeAuth('bob', 'tenant-b');
+        return null;
+      },
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const connA = await connectV2(handler, 'tok-a');
+    cleanups.push(connA.close);
+    const connB = await connectV2(handler, 'tok-b');
+    cleanups.push(connB.close);
+
+    const secretA = generateWebhookSecret();
+    const secretB = generateWebhookSecret();
+    tracker.addPending(secretA);
+    tracker.addPending(secretB);
+
+    const subA = await connA.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret: secretA },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    cleanups.push(() =>
+      connA.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
+    );
+    tracker.bindSubscription(subA.id, secretA);
+
+    const subB = await connB.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret: secretB },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    cleanups.push(() =>
+      connB.client.request(
+        {
+          method: 'events/unsubscribe',
+          params: { name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url } },
+        } as never,
+        z.any(),
+      ),
+    );
+    tracker.bindSubscription(subB.id, secretB);
+
+    expect(subA.id).not.toBe(subB.id);
+    expect(((await store.get(subA.id)) as SqlWebhookSubscriptionRecord | undefined)?.tenantId).toBe('tenant-a');
+    expect(((await store.get(subB.id)) as SqlWebhookSubscriptionRecord | undefined)?.tenantId).toBe('tenant-b');
+
+    eventStore.push({ id: 'evt-a', tenantId: 'tenant-a', orderId: 'ord-a' });
+    eventStore.push({ id: 'evt-b', tenantId: 'tenant-b', orderId: 'ord-b' });
+
+    await waitFor(
+      () => (deliveredBySub.get(subA.id)?.length ?? 0) === 1 && (deliveredBySub.get(subB.id)?.length ?? 0) === 1,
+    );
+    expect(deliveredBySub.get(subA.id)).toEqual([{ orderId: 'ord-a', tenantId: 'tenant-a' }]);
+    expect(deliveredBySub.get(subB.id)).toEqual([{ orderId: 'ord-b', tenantId: 'tenant-b' }]);
   });
 });

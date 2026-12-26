@@ -17,7 +17,9 @@ import {
   type CheckContext,
   type EventInput,
   type EventResult,
+  type WebhookSubscriptionStore,
 } from '@modelcontextprotocol/server/ext/events';
+import { nodeWebhookSender } from '@modelcontextprotocol/server/ext/events/node';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import type { ErrorLogger } from '../ops/errors.js';
 import { redactSensitiveFields } from '../ops/logger.js';
@@ -32,6 +34,18 @@ import type {
 export const DEFAULT_EVENT_CHECK_INTERVAL_MS = 2_000;
 export const DEFAULT_EVENT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_EVENT_RECHECK_AUTH_MS = 60_000;
+export const DEFAULT_EVENT_WEBHOOK_TTL_MS = 3_600_000;
+const WEBHOOK_PRUNE_INTERVAL_MS = 3_600_000;
+
+/** Webhook delivery options for SEP-3415 events. */
+export interface McpEventWebhookOptions {
+  /** Shared subscription store (one for all tenants). */
+  store: WebhookSubscriptionStore;
+  /** Longest webhook subscription TTL granted in milliseconds. Defaults to `3600000` (1 hour). */
+  ttlMs?: number;
+  /** Exact origins (`scheme://host:port`) exempt from https/private-address rules. Defaults to none. */
+  trustedOrigins?: readonly string[];
+}
 
 /** Stream and subscription options forwarded to `EventsExtension`. */
 export interface McpEventOptions {
@@ -45,6 +59,8 @@ export interface McpEventOptions {
   maxSubscriptions?: number;
   /** Interval between re-authentication checks on open streams in milliseconds. Defaults to `60000`. */
   recheckAuthMs?: number;
+  /** Enables SEP-3415 webhook delivery when set. Off by default. */
+  webhooks?: McpEventWebhookOptions;
 }
 
 const EVENT_NAME_PATTERN = /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/;
@@ -141,6 +157,27 @@ function formatPrincipal(auth: McpAuthContext): string {
   return JSON.stringify([tenantId, auth.subject]);
 }
 
+function parsePrincipalAuth(principal: string | null): McpAuthContext | undefined {
+  if (!principal) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(principal);
+    if (Array.isArray(parsed)) {
+      const tenantId = typeof parsed[0] === 'string' && parsed[0].length > 0
+        ? normalizeTenantId(parsed[0])
+        : DEFAULT_TENANT_ID;
+      const subject = typeof parsed[1] === 'string' && parsed[1].length > 0
+        ? parsed[1]
+        : undefined;
+      if (subject) {
+        return { subject, tenantId, scopes: [] };
+      }
+    }
+  } catch {
+    // Ignore malformed principal.
+  }
+  return undefined;
+}
+
 function missingScopes(
   event: McpEventDefinition<unknown, unknown>,
   auth: McpAuthContext,
@@ -221,6 +258,33 @@ export function createMcpEventsController(options: {
   const pollSubscriptionTtlMs = options.eventOptions?.pollSubscriptionTtlMs;
   const maxSubscriptions = options.eventOptions?.maxSubscriptions ?? options.maxSubscriptions;
   const recheckAuthMs = options.eventOptions?.recheckAuthMs ?? DEFAULT_EVENT_RECHECK_AUTH_MS;
+  const webhooks = options.eventOptions?.webhooks;
+  if (webhooks !== undefined) {
+    if (!webhooks || typeof webhooks !== 'object' || !webhooks.store || typeof webhooks.store !== 'object') {
+      throw new TypeError('eventOptions.webhooks.store is required');
+    }
+  }
+
+  let lastWebhookPruneAt: number | undefined;
+  function maybePruneExpiredWebhooks(): void {
+    if (!webhooks) return;
+    const pruneExpired = (webhooks.store as { pruneExpired?: (beforeMs?: number) => Promise<number> }).pruneExpired;
+    if (typeof pruneExpired !== 'function') return;
+    const now = Date.now();
+    if (lastWebhookPruneAt !== undefined && now - lastWebhookPruneAt < WEBHOOK_PRUNE_INTERVAL_MS) {
+      return;
+    }
+    lastWebhookPruneAt = now;
+    void Promise.resolve(pruneExpired.call(webhooks.store, now - WEBHOOK_PRUNE_INTERVAL_MS)).catch((err) => {
+      try {
+        options.logger?.error('MCP webhook pruneExpired failed', {
+          error: redactSensitiveFields(err),
+        });
+      } catch {
+        // Never let logger failures affect event delivery.
+      }
+    });
+  }
 
   async function recheckSubscriptionAuth(
     event: McpEventDefinition<unknown, unknown>,
@@ -281,6 +345,14 @@ export function createMcpEventsController(options: {
     ...(pollSubscriptionTtlMs !== undefined ? { pollSubscriptionTtlMs } : {}),
     ...(maxSubscriptions !== undefined && maxSubscriptions > 0
       ? { maxSubscriptions }
+      : {}),
+    ...(webhooks !== undefined
+      ? {
+        webhookTtlMs: webhooks.ttlMs ?? DEFAULT_EVENT_WEBHOOK_TTL_MS,
+        webhookSender: nodeWebhookSender(),
+        webhookStore: webhooks.store,
+        ...(webhooks.trustedOrigins !== undefined ? { trustedOrigins: webhooks.trustedOrigins } : {}),
+      }
       : {}),
     ...(options.logger
       ? {
@@ -345,6 +417,9 @@ export function createMcpEventsController(options: {
         let auth: McpAuthContext | undefined;
         if (ctx.mode === 'poll') {
           auth = authStorage.getStore()?.auth;
+        } else if (ctx.mode === 'webhook') {
+          const entry = subscriptions.get(ctx.subscriptionId);
+          auth = entry?.auth ?? parsePrincipalAuth(ctx.principal);
         } else {
           const entry = subscriptions.get(ctx.subscriptionId);
           if (entry) {
@@ -356,7 +431,7 @@ export function createMcpEventsController(options: {
         }
         const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
         try {
-          return await event.check(
+          const result = await event.check(
             {
               auth: { ...auth, tenantId },
               tenantId,
@@ -367,6 +442,10 @@ export function createMcpEventsController(options: {
             args,
             cursor,
           );
+          if (ctx.mode === 'webhook' && result.events.length > 0) {
+            maybePruneExpiredWebhooks();
+          }
+          return result;
         } catch (err) {
           if (err instanceof EventsError) throw err;
           try {
@@ -411,7 +490,11 @@ export function createMcpEventsController(options: {
           }),
         };
       });
-      server.server.use('events/poll', async (request, ctx, next) => {
+      const authorizeEventRequest: Parameters<McpServer['server']['use']>[1] = async (
+        request,
+        ctx,
+        next,
+      ) => {
         const params = (request as { params?: unknown }).params;
         const name = params && typeof params === 'object'
           ? (params as { name?: unknown }).name
@@ -421,7 +504,9 @@ export function createMcpEventsController(options: {
           await authorize(event, auth);
         }
         return next(request, ctx);
-      });
+      };
+      server.server.use('events/poll', authorizeEventRequest);
+      server.server.use('events/subscribe', authorizeEventRequest);
     },
   };
 }
