@@ -225,8 +225,9 @@ export function toSseResponse(events: AsyncIterable<AgentEvent>): Response {
             };
           }
         },
-        async return(reason?: unknown) {
-          return (await iterator.return?.(reason)) ?? { value: undefined, done: true };
+        async return(reason?: unknown): Promise<IteratorResult<SseEvent>> {
+          await iterator.return?.(reason);
+          return { value: undefined, done: true };
         },
       };
     },
