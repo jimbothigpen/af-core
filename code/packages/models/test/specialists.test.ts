@@ -228,6 +228,61 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     expect(breaker.isOpen(key)).toBe(false);
   });
 
+  it.each([
+    {
+      name: 'prefers parsed retryAfterMs over headers',
+      error: { status: 429, retryAfterMs: 7000, headers: { 'retry-after': '12' } },
+      expectedMs: 7000,
+    },
+    {
+      name: 'reads Retry-After headers when parsed milliseconds are absent',
+      error: { status: 429, headers: new Headers({ 'Retry-After': '7' }) },
+      expectedMs: 7000,
+    },
+    {
+      name: 'uses the default when no waiting time is provided',
+      error: { status: 429 },
+      expectedMs: 5000,
+    },
+  ])('$name', ({ error, expectedMs }) => {
+    let now = 10_000;
+    const breaker = new RoleCircuitBreaker({ now: () => now });
+    const key = circuitKey('ocr', { modelKey: 'm1' });
+
+    expect(breaker.recordFailure(key, error)).toBe(expectedMs);
+    now += expectedMs - 1;
+    expect(breaker.isOpen(key)).toBe(true);
+    now += 1;
+    expect(breaker.isOpen(key)).toBe(false);
+  });
+
+  it('keeps the waiting time from an HTTP 429 response', () => {
+    let now = 10_000;
+    const breaker = new RoleCircuitBreaker({ now: () => now });
+    const key = circuitKey('ocr', { modelKey: 'm1' });
+    const error = createHttpStatusError(new Response('busy', {
+      status: 429,
+      headers: { 'Retry-After': '7' },
+    }));
+
+    expect(breaker.recordFailure(key, error)).toBe(7000);
+    now += 6999;
+    expect(breaker.isOpen(key)).toBe(true);
+    now += 1;
+    expect(breaker.isOpen(key)).toBe(false);
+  });
+
+  it.each([NaN, Infinity, -1, '7000'])('ignores invalid retryAfterMs %s', (retryAfterMs) => {
+    const breaker = new RoleCircuitBreaker();
+    const key = circuitKey('ocr', { modelKey: 'm1' });
+
+    expect(breaker.recordFailure(key, {
+      status: 429,
+      retryAfterMs,
+      response: { headers: { 'Retry-After': '7' } },
+    })).toBe(7000);
+  });
+
   it('rejects unknown provider id without falling back to env and continues to next target', async () => {
     const resolveEndpoint = createGatewayEndpointResolver({
       getConfiguredProviders: () => [
