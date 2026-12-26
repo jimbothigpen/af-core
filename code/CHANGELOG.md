@@ -4,6 +4,9 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `sendWebhook` and `isDeliverableUrl` to `@agent-fabric/core/net` for signed POST webhook delivery (`X-AF-Timestamp`, `X-AF-Signature`, configurable `headerNames`, redirect refusal, opt-in `timeoutMs`, and save-time egress/port validation). (`core-319`)
+- **Non-breaking**: `safeFetch` `allowedHosts` and `OUTBOUND_ALLOWED_HOSTS` (with `SCRAPER_ALLOWED_INTERNAL_HOSTS` fallback) accept `host`, `host:port`, and `*.domain` (matching one or more subdomain labels, never the bare domain); listed hosts may resolve to private ranges while metadata and link-local addresses remain refused, and 6to4/NAT64 addresses are judged by their embedded IPv4 address. (`core-332`)
+- **Breaking** (`@agent-fabric/core/ai`): `ChatCompletionResult.usage` and `TokenUsage` fields are now optional (`undefined` when unknown, never `0`). (`core-402`)
 - **Non-breaking**: added `createGuardedFetch` to `@agent-fabric/core/net` for SSRF-guarded native `fetch` requests (`Request`, `URL`, `Headers`, `FormData`, `Blob`), streamed replies, per-hop redirect validation with cross-origin credential stripping, and `AbortSignal` cancellation. (`core-318`)
 - Fixed: `withTransaction`, `runAdvisoryMigrations` (PostgreSQL), and `PostgresAdvisoryLock` acquire pool clients via `connectWithErrorGuard`, attaching an `'error'` listener so unexpected backend disconnects do not crash the process and releasing errored/poisoned connections via `client.release(err)` so the pool discards them. (`core-204c`)
 - **Non-breaking**: added opt-in shared table migrations (`usersMigrations` with `sqliteForeignKeysOff: true`, `apiKeysMigrations`, `auditMigrations`), extended Drizzle schemas (`usersExtended`, `apiKeysExtended`, `auditLogsExtended`), and `checkTableShape` / `TableShapeError` in `@agent-fabric/core/db`. (`core-206`)
@@ -68,6 +71,8 @@
 
 ### `@agent-fabric/models`
 
+- **Breaking**: `OpenAILLM` forwards `signal?: AbortSignal` on `GenerateTextInput` / `GenerateObjectInput` / `GenerateOptions`, reads token `usage` from replies and streams (`stream_options: { include_usage: true }`, omitting unknown fields instead of `0`), throws `InvalidToolArgumentsError` on non-JSON tool arguments (instead of `{}`), and `OpenAIProvider` throws on invalid `customHeaders` at creation. (`core-403`)
+- **Non-breaking**: added `toChatModel(provider, modelId, options?)` and `toEmbedder(provider, modelId, options?)` in `@agent-fabric/models` (`coreAdapter.ts`) to adapt model providers to `@agent-fabric/core/ai` `ChatModel` and `EmbeddingModel`. (`core-402`)
 - Fixed: `OllamaLLM` unifies `generateText` and `streamText` tool schemas via `toOllamaTools` (full `z.toJSONSchema`) and makes context size configurable via `numCtx` (default `32000`). (`core-117`)
 - Fixed: `createGatewayEndpointResolver` throws `unknown provider <id>` without falling back to `OPENAI_*` env vars when `providerId` is unknown (and `ModelSlotRunner` skips those targets with error recording), and `RoleCircuitBreaker` skips cooldown on HTTP 400. (`core-118`)
 - **Breaking**: Enabled `piiGuard` (`scrubPii`) now fails closed by default with exported `PiiUnavailableError` when no usable targets remain; set `failOpen: true` to allow degraded unfiltered output. (`core-129`)
