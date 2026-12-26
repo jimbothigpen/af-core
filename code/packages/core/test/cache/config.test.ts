@@ -55,12 +55,12 @@ describe('cache Redis configuration', () => {
   });
 
   it('passes host and port for standalone without url and rejects url with host', () => {
-    const options = buildRedisOptions({ backend: 'standalone', host: 'redis.internal', port: 6380 });
-    expect(options.host).toBe('redis.internal');
+    const options = buildRedisOptions({ backend: 'standalone', host: 'redis.example.test', port: 6380 });
+    expect(options.host).toBe('redis.example.test');
     expect(options.port).toBe(6380);
 
     expect(() =>
-      buildRedisOptions({ backend: 'standalone', url: 'redis://redis.example.test', host: 'redis.internal' }),
+      buildRedisOptions({ backend: 'standalone', url: 'redis://redis.example.test', host: 'redis.example.test' }),
     ).toThrow(/url.*host|host.*url/i);
   });
 
