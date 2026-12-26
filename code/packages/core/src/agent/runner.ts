@@ -342,6 +342,12 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         usage: completion.usage,
       });
 
+      if (config.maxTotalTokens !== undefined && totalUsage.totalTokens > config.maxTotalTokens) {
+        finished = true;
+        finishReason = 'budget';
+        break;
+      }
+
       if (completion.toolCalls.length === 0) {
         finished = true;
         finishReason = 'stop';
@@ -387,11 +393,6 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
 
       if (signal.aborted) {
         finishReason = timedOut ? 'timeout' : 'aborted';
-        break;
-      }
-
-      if (config.maxTotalTokens !== undefined && totalUsage.totalTokens > config.maxTotalTokens) {
-        finishReason = 'budget';
         break;
       }
     }
