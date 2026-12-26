@@ -12,11 +12,13 @@ import {
   type McpEventDefinition,
   type McpToolDefinition,
 } from '@agent-fabric/core/mcp';
-import { createCapabilitiesHandler, type CapabilityEventInput } from '@agent-fabric/core/ops';
+import { createCapabilitiesHandler } from '@agent-fabric/core/ops';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { mcpEventsCheck } from '../../packages/verify/src/mcpEvents.js';
-import type { RunCommandOptions } from '../../packages/verify/src/exec.js';
+import { mcpEventsCheck } from '../src/mcpEvents.js';
+import type { RunCommandOptions } from '../src/exec.js';
+
+type CapabilityEventInput = NonNullable<NonNullable<Parameters<typeof createCapabilitiesHandler>[0]>['events']>[number];
 
 const runOptions: RunCommandOptions = { cwd: process.cwd(), timeoutMs: 10_000, verbose: false };
 const servers: Array<() => void> = [];
