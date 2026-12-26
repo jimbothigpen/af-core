@@ -10,6 +10,7 @@ import type {
   Model,
   ModelList,
   ProviderRuntimeContext,
+  ProviderStatus,
   ThinkingLevel,
 } from './types.js';
 
@@ -98,6 +99,8 @@ export interface ModelRegistryOptions {
   fetchImpl?: FetchLike;
   /** Optional dynamic thinking-level resolver forwarded to LLM instances. */
   getThinkingLevel?: () => ThinkingLevel | undefined;
+  /** Optional discovery timeout in milliseconds (defaults to provider `discover()` default). */
+  discoveryTimeoutMs?: number;
   /** Optional error logger (defaults to `console.error`). */
   onError?: (message: string, err: unknown) => void;
 }
@@ -192,9 +195,18 @@ export class ModelRegistry {
     type: string,
     id: string,
     contextLabel: string,
-  ): Promise<ModelList> {
+  ): Promise<{ models: ModelList; status: ProviderStatus; error?: string }> {
     try {
-      return await instance.getModelList();
+      const models =
+        typeof instance.discover === 'function'
+          ? await instance.discover({
+              timeoutMs: this.options.discoveryTimeoutMs,
+            })
+          : await instance.getModelList();
+      return {
+        models,
+        status: 'ok',
+      };
     } catch (err: any) {
       const message = err instanceof Error ? err.message : String(err);
       this.logError(
@@ -202,8 +214,9 @@ export class ModelRegistry {
         err,
       );
       return {
-        chat: [{ key: 'error', name: message }],
-        embedding: [],
+        models: { chat: [], embedding: [] },
+        status: 'error',
+        error: message,
       };
     }
   }
@@ -217,7 +230,7 @@ export class ModelRegistry {
 
         await Promise.all(
           this.activeProviders.map(async (p) => {
-            const m = await this.fetchProviderModelsSafe(
+            const result = await this.fetchProviderModelsSafe(
               p.provider,
               p.type,
               p.id,
@@ -227,8 +240,10 @@ export class ModelRegistry {
             active.push({
               id: p.id,
               name: p.name,
-              chatModels: m.chat,
-              embeddingModels: m.embedding,
+              chatModels: result.models.chat,
+              embeddingModels: result.models.embedding,
+              status: result.status,
+              ...(result.error !== undefined ? { error: result.error } : {}),
             });
           }),
         );
@@ -265,9 +280,14 @@ export class ModelRegistry {
       throw new Error('ModelRegistry: saveProvider option is required');
     }
 
-    await this.options.validateConfig?.(type, config);
+    const parsedConfig = Provider.parseAndValidate(config);
+    await this.options.validateConfig?.(type, parsedConfig);
 
-    const newProvider = await this.options.saveProvider(type, name, config);
+    const newProvider = await this.options.saveProvider(
+      type,
+      name,
+      parsedConfig,
+    );
     const instance = createProviderInstance(
       Provider,
       newProvider.id,
@@ -276,7 +296,7 @@ export class ModelRegistry {
       this.createRuntimeContext(),
     );
 
-    const m = await this.fetchProviderModelsSafe(
+    const result = await this.fetchProviderModelsSafe(
       instance,
       type,
       newProvider.id,
@@ -291,8 +311,10 @@ export class ModelRegistry {
 
     return {
       ...newProvider,
-      chatModels: m.chat || [],
-      embeddingModels: m.embedding || [],
+      chatModels: result.models.chat || [],
+      embeddingModels: result.models.embedding || [],
+      status: result.status,
+      ...(result.error !== undefined ? { error: result.error } : {}),
     };
   }
 
@@ -317,10 +339,26 @@ export class ModelRegistry {
       throw new Error('ModelRegistry: updateProvider option is required');
     }
 
-    const existing = this.activeProviders.find((p) => p.id === providerId);
-    await this.options.validateConfig?.(existing?.type ?? '', config);
+    const existing =
+      this.activeProviders.find((p) => p.id === providerId) ??
+      this.options.loadProviders().find((p) => p.id === providerId);
+    const existingProvider = existing
+      ? this.providerMap[existing.type]
+      : undefined;
+    if (existing && !existingProvider) {
+      throw new Error('Invalid provider type');
+    }
 
-    const updated = await this.options.updateProvider(providerId, name, config);
+    const parsedConfig = existingProvider
+      ? existingProvider.parseAndValidate(config)
+      : config;
+    await this.options.validateConfig?.(existing?.type ?? '', parsedConfig);
+
+    const updated = await this.options.updateProvider(
+      providerId,
+      name,
+      parsedConfig,
+    );
     const Provider = this.providerMap[updated.type];
     if (!Provider) throw new Error('Invalid provider type');
 
@@ -332,7 +370,7 @@ export class ModelRegistry {
       this.createRuntimeContext(),
     );
 
-    const m = await this.fetchProviderModelsSafe(
+    const result = await this.fetchProviderModelsSafe(
       instance,
       updated.type,
       updated.id,
@@ -355,8 +393,10 @@ export class ModelRegistry {
 
     return {
       ...updated,
-      chatModels: m.chat || [],
-      embeddingModels: m.embedding || [],
+      chatModels: result.models.chat || [],
+      embeddingModels: result.models.embedding || [],
+      status: result.status,
+      ...(result.error !== undefined ? { error: result.error } : {}),
     };
   }
 

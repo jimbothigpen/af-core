@@ -707,4 +707,113 @@ describe('providers metadata & helpers', () => {
       })(),
     ).rejects.toBeInstanceOf(InvalidToolArgumentsError);
   });
+
+  it('sends Gemini API key in x-goog-api-key header and never in URL', async () => {
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        calls.push({
+          url: String(input),
+          headers: new Headers(init?.headers),
+        });
+        return new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/text-embedding-004',
+                displayName: 'Text Embedding 004',
+                supportedGenerationMethods: ['embedContent'],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    );
+
+    const gemini = createProviderInstance(
+      GeminiProvider,
+      'g1',
+      'Gemini',
+      { apiKey: 'secret-gemini-key' },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    );
+
+    const models = await gemini.discover();
+    expect(models.chat).toEqual([
+      { key: 'models/gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+    ]);
+    expect(models.embedding).toEqual([
+      { key: 'models/text-embedding-004', name: 'Text Embedding 004' },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models',
+    );
+    expect(calls[0]?.url).not.toContain('secret-gemini-key');
+    expect(calls[0]?.url).not.toContain('key=');
+    expect(calls[0]?.headers.get('x-goog-api-key')).toBe('secret-gemini-key');
+  });
+
+  it('supports discover({ timeoutMs, signal }) across providers and aborts hanging discovery', async () => {
+    const makeHangingFetch = () =>
+      vi.fn(
+        (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            if (init?.signal?.aborted) {
+              reject(init.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                reject(
+                  init.signal?.reason ??
+                    new DOMException('Aborted', 'AbortError'),
+                );
+              },
+              { once: true },
+            );
+          }),
+      );
+
+    const geminiFetch = makeHangingFetch();
+    const gemini = createProviderInstance(
+      GeminiProvider,
+      'g-hang',
+      'Gemini',
+      { apiKey: 'secret-gemini-key' },
+      { fetchImpl: geminiFetch as unknown as typeof fetch },
+    );
+    await expect(gemini.discover({ timeoutMs: 30 })).rejects.toThrow();
+    expect(geminiFetch).toHaveBeenCalledTimes(1);
+
+    const anthropicFetch = makeHangingFetch();
+    const anthropic = createProviderInstance(
+      AnthropicProvider,
+      'a-hang',
+      'Anthropic',
+      { apiKey: 'secret-anthropic-key' },
+      { fetchImpl: anthropicFetch as unknown as typeof fetch },
+    );
+    const ac = new AbortController();
+    const pending = anthropic.discover({ timeoutMs: 5000, signal: ac.signal });
+    ac.abort(new Error('user cancelled discovery'));
+    await expect(pending).rejects.toThrow(/user cancelled discovery/);
+
+    const ollamaFetch = makeHangingFetch();
+    const ollama = createProviderInstance(
+      OllamaProvider,
+      'o-hang',
+      'Ollama',
+      { baseURL: 'http://127.0.0.1:11434' },
+      { fetchImpl: ollamaFetch as unknown as typeof fetch },
+    );
+    await expect(ollama.discover({ timeoutMs: 30 })).rejects.toThrow();
+  });
 });
