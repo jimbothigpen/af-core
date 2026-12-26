@@ -4,7 +4,8 @@
  */
 
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
-import { BodyTooLargeError, InvalidJsonError, readJsonWithLimit } from '../ops/bodyLimit.js';
+import { readJsonWithLimit } from '../ops/bodyLimit.js';
+import { isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { normalizeTenantId } from './actor.js';
 import { checkLoginCsrfAndMediaType, type LoginCsrfGuardOptions } from './csrf.js';
@@ -200,11 +201,8 @@ export function createLocalLoginHandler<TUser extends AuthUserLike = AuthUserLik
       }
       body = parsed;
     } catch (error) {
-      if (error instanceof BodyTooLargeError) {
-        return jsonResponse({ error: error.code, message: error.message }, 413);
-      }
-      if (error instanceof InvalidJsonError) {
-        return jsonResponse({ error: error.code, message: error.message }, 400);
+      if (isPublicError(error)) {
+        return jsonResponse({ error: error.code, message: error.message }, error.status);
       }
       throw error;
     }
