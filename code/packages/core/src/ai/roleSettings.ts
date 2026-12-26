@@ -101,16 +101,22 @@ export function parseTargets(raw?: string): RoleSlotTarget[] {
 /** Formats ordered {@link RoleSlotTarget} entries back into `'provider::model, model'`. */
 export function formatTargets(targets: readonly RoleSlotTarget[]): string {
   return normalizeTargets(targets)
-    .map((target) => (target.providerId ? `${target.providerId}::${target.modelKey}` : target.modelKey))
+    .map((target) => {
+      if (target.providerId?.includes(',') || target.modelKey.includes(',')) {
+        throw new Error('Role target providerId and modelKey cannot contain commas');
+      }
+      if (target.providerId) return `${target.providerId}::${target.modelKey}`;
+      return target.modelKey.includes('::') ? `::${target.modelKey}` : target.modelKey;
+    })
     .join(', ');
 }
 
-function parseSavedSlot(raw: string, defaultFailOpen: boolean): RoleSlot {
+function parseSavedSlot(raw: string, defaultFailOpen: boolean, settingKey: string): RoleSlot | null {
   const trimmed = raw.trim();
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed) as Partial<RoleSlot> | null;
-      if (parsed && typeof parsed === 'object') {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const targets = Array.isArray(parsed.targets)
           ? normalizeTargets(parsed.targets as RoleSlotTarget[])
           : [];
@@ -121,13 +127,56 @@ function parseSavedSlot(raw: string, defaultFailOpen: boolean): RoleSlot {
         };
       }
     } catch {
-      // Fall through to target-list parsing for non-JSON strings.
+      // Fall through to warning + null below.
     }
+    console.warn(`Ignoring invalid saved role setting for "${settingKey}"`);
+    return null;
   }
   return {
     enabled: true,
     targets: parseTargets(trimmed),
     failOpen: defaultFailOpen,
+  };
+}
+
+function withTargetTimeout(model: ChatModel, timeoutMs?: number): ChatModel {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return model;
+  return {
+    model: model.model,
+    async complete(req) {
+      const effectiveMs = req.timeoutMs ?? timeoutMs;
+      const timeoutSig = AbortSignal.timeout(effectiveMs);
+      const signal = req.signal ? AbortSignal.any([req.signal, timeoutSig]) : timeoutSig;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          model.complete({ ...req, timeoutMs: effectiveMs, signal }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new DOMException(`Target timed out after ${effectiveMs}ms`, 'TimeoutError')),
+              effectiveMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    },
+    ...(model.stream
+      ? {
+          async *stream(req) {
+            const effectiveMs = req.timeoutMs ?? timeoutMs;
+            const timeoutSig = AbortSignal.timeout(effectiveMs);
+            const signal = req.signal ? AbortSignal.any([req.signal, timeoutSig]) : timeoutSig;
+            const inner = model.stream!({ ...req, timeoutMs: effectiveMs, signal });
+            for await (const chunk of inner) {
+              signal.throwIfAborted();
+              yield chunk;
+            }
+            signal.throwIfAborted();
+          },
+        }
+      : {}),
   };
 }
 
@@ -182,12 +231,10 @@ export function defineRoleCatalogue<Key extends string>(
     if (!options.settings) return undefined;
     const primary = options.settings.get(getSettingKey(key));
     if (primary !== undefined && primary.trim() !== '') return primary;
-    if (!customSettingKey) {
-      const envNamed = options.settings.get(roleEnvVar(service, key));
-      if (envNamed !== undefined && envNamed.trim() !== '') return envNamed;
-    }
     return undefined;
   };
+
+  const resolvedCache = new Map<Key, { signature: string; model: ChatModel | undefined }>();
 
   return {
     service,
@@ -207,7 +254,8 @@ export function defineRoleCatalogue<Key extends string>(
 
       const savedRaw = readSavedRaw(key);
       if (savedRaw !== undefined) {
-        return parseSavedSlot(savedRaw, defaultFailOpen);
+        const parsed = parseSavedSlot(savedRaw, defaultFailOpen, getSettingKey(key));
+        if (parsed !== null) return parsed;
       }
 
       const envRaw = getEnvOrFile(roleEnvVar(service, key), env);
@@ -243,6 +291,7 @@ export function defineRoleCatalogue<Key extends string>(
         targets: slot.targets !== undefined ? normalizeTargets(slot.targets) : current.targets,
         failOpen: typeof slot.failOpen === 'boolean' ? slot.failOpen : (current.failOpen ?? Boolean(entry.defaultFailOpen)),
       };
+      resolvedCache.delete(key);
       await options.settings.set(getSettingKey(key), JSON.stringify(next));
     },
     async clearSlot(key: Key): Promise<void> {
@@ -250,43 +299,75 @@ export function defineRoleCatalogue<Key extends string>(
       if (!options.settings?.delete) {
         throw new Error('Cannot clear role slot: settings store does not implement delete()');
       }
+      resolvedCache.delete(key);
       await options.settings.delete(getSettingKey(key));
     },
     resolveRole(key: Key, resolveOptions?: ResolveRoleOptions<Key>): ChatModel | undefined {
       const slot = this.getSlot(key);
-      if (!slot.enabled) return undefined;
-
-      const defaultModel = resolveDefaultModel(resolveOptions?.defaultModel ?? options.defaultModel);
-      if (slot.targets.length === 0) {
-        return slot.failOpen ? defaultModel : undefined;
+      const useCache = resolveOptions === undefined;
+      const signature = JSON.stringify(slot);
+      if (useCache) {
+        const cached = resolvedCache.get(key);
+        if (cached && cached.signature === signature) return cached.model;
       }
 
-      const createModel = resolveOptions?.createModel ?? options.createModel;
-      if (!createModel) {
-        throw new Error(`Cannot resolve role ${JSON.stringify(key)} for service ${JSON.stringify(service)} without createModel`);
-      }
+      const build = (): ChatModel | undefined => {
+        if (!slot.enabled) return undefined;
 
-      const fallbackTargets: FallbackTarget[] = [];
-      for (const target of slot.targets) {
-        const model = createModel(target, key);
-        if (model) {
-          fallbackTargets.push({
-            name: formatTargets([target]),
-            model,
-          });
+        const defaultModel = resolveDefaultModel(resolveOptions?.defaultModel ?? options.defaultModel);
+        if (slot.targets.length === 0) {
+          return slot.failOpen ? defaultModel : undefined;
         }
-      }
 
-      if (fallbackTargets.length === 0) {
-        return slot.failOpen ? defaultModel : undefined;
-      }
+        const createModel = resolveOptions?.createModel ?? options.createModel;
+        if (!createModel) {
+          throw new Error(`Cannot resolve role ${JSON.stringify(key)} for service ${JSON.stringify(service)} without createModel`);
+        }
 
-      return createFallbackLLM({
-        ...options.fallbackOptions,
-        ...resolveOptions?.fallbackOptions,
-        targets: fallbackTargets,
-        fallbackLlm: slot.failOpen ? defaultModel : undefined,
-      });
+        const fallbackTargets: FallbackTarget[] = [];
+        let lastCreateError: unknown;
+        for (const target of slot.targets) {
+          try {
+            const model = createModel(target, key);
+            if (model) {
+              fallbackTargets.push({
+                name: target.providerId ? `${target.providerId}::${target.modelKey}` : target.modelKey,
+                model: withTargetTimeout(model, target.timeoutMs),
+              });
+            }
+          } catch (err) {
+            lastCreateError = err;
+            console.warn(
+              `Skipping target for role ${JSON.stringify(key)}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+
+        if (fallbackTargets.length === 0) {
+          if (slot.failOpen) return defaultModel;
+          if (lastCreateError !== undefined) {
+            throw new Error(
+              `No targets could be created for role ${JSON.stringify(key)}: ${
+                lastCreateError instanceof Error ? lastCreateError.message : String(lastCreateError)
+              }`,
+            );
+          }
+          return undefined;
+        }
+
+        return createFallbackLLM({
+          ...options.fallbackOptions,
+          ...resolveOptions?.fallbackOptions,
+          targets: fallbackTargets,
+          fallbackLlm: slot.failOpen ? defaultModel : undefined,
+        });
+      };
+
+      const built = build();
+      if (useCache) {
+        resolvedCache.set(key, { signature, model: built });
+      }
+      return built;
     },
   };
 }

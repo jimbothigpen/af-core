@@ -36,7 +36,7 @@ import {
   type ScryptParams,
 } from './local.js';
 import { clientIp, clientIpHash, isLocalLoginEnabled, localLoginThrottleHeaders } from './login.js';
-import type { SessionManager } from './session.js';
+import type { AsyncSessionManager, SessionManager } from './session.js';
 
 export const DEFAULT_MIN_PASSWORD_LENGTH = 8;
 export const DEFAULT_MAX_PASSWORD_LENGTH = 1024;
@@ -63,7 +63,7 @@ export interface LocalUsersRouteOptions {
    */
   authenticate?: (request: Request) => Promise<Actor | null> | Actor | null;
   /** Optional session manager; used via `createLocalSessionAuthenticator` when `authenticate` is omitted. */
-  sessionManager?: SessionManager;
+  sessionManager?: SessionManager | AsyncSessionManager;
   /**
    * Requires local actors (`authMethod === 'local'`) from custom `authenticate`
    * to carry at least one revocation claim (`sessionVersion`, `issuedAtMs`,

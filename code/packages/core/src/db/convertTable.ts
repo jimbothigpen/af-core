@@ -238,7 +238,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
     columns: new Set(['id', 'user_id', 'data', 'expires_at', 'tenant_id', 'created_at']),
     columnTypesPg: {
       id: 'text',
-      user_id: 'uuid',
+      user_id: 'text',
       data: 'text',
       expires_at: 'timestamptz',
       tenant_id: 'text',
@@ -248,7 +248,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
     pg: [
       `CREATE TABLE IF NOT EXISTS user_sessions (
         id text PRIMARY KEY,
-        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        user_id text NOT NULL,
         data text,
         expires_at timestamptz NOT NULL,
         tenant_id text NOT NULL DEFAULT 'default',
@@ -259,7 +259,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
     sqlite: [
       `CREATE TABLE IF NOT EXISTS user_sessions (
         id text PRIMARY KEY,
-        user_id text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        user_id text NOT NULL,
         data text,
         expires_at integer NOT NULL,
         tenant_id text NOT NULL DEFAULT 'default',

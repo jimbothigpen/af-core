@@ -256,4 +256,105 @@ describe('defineRoleCatalogue', () => {
     expect(second.calls).toHaveLength(1);
     expect(defaultModel.calls).toHaveLength(0);
   });
+
+  it('caches built FallbackLLM per role until slot changes and skips cache when resolveOptions are passed', async () => {
+    const first = makeFakeModel('m1', { failWith: Object.assign(new Error('HTTP 503'), { status: 503 }) });
+    const second = makeFakeModel('m2');
+    const createModel = vi.fn((t: { modelKey: string }) => (t.modelKey === 'm1' ? first : second));
+    const catalogue = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+      env: { AF_RSCH_ROLE_WRITER: 'm1, m2' },
+      createModel,
+    });
+
+    await catalogue.resolveRole('writer')!.complete({ messages: [{ role: 'user', content: '1' }] });
+    await catalogue.resolveRole('writer')!.complete({ messages: [{ role: 'user', content: '2' }] });
+    expect(createModel).toHaveBeenCalledTimes(2);
+    // m1 cooled down on call 1, so call 2 skips m1 directly
+    expect(first.calls).toHaveLength(1);
+    expect(second.calls).toHaveLength(2);
+
+    // Passing resolveOptions bypasses cache
+    catalogue.resolveRole('writer', { createModel });
+    expect(createModel).toHaveBeenCalledTimes(4);
+  });
+
+  it('enforces target.timeoutMs and fails over when a target hangs', async () => {
+    const hanging: ChatModel = {
+      model: 'hang',
+      complete: () => new Promise(() => {}),
+    };
+    const fast = makeFakeModel('fast');
+    const settingsStore = new Map<string, string>([
+      ['ai.roles.writer', JSON.stringify({ enabled: true, targets: [{ modelKey: 'hang', timeoutMs: 50 }, { modelKey: 'fast' }], failOpen: false })],
+    ]);
+    const catalogue = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+      settings: { get: (k) => settingsStore.get(k) },
+      createModel: (t) => (t.modelKey === 'hang' ? hanging : fast),
+    });
+
+    const res = await catalogue.resolveRole('writer')!.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(res.content).toBe('reply:fast');
+  });
+
+  it('works with a real ConfigManager and ignores damaged saved JSON with a warning', async () => {
+    const { ConfigManager, defineSettings } = await import('../../src/config/index.js');
+    const schema = defineSettings({ 'ai.roles.writer': { type: 'string' } });
+    const cfg = new ConfigManager({ schema, env: { AF_RSCH_ROLE_WRITER: 'env-model' } });
+    const model = makeFakeModel('env-model');
+    const catalogue = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+      env: { AF_RSCH_ROLE_WRITER: 'env-model' },
+      settings: {
+        get: (k) => cfg.get(k),
+        set: (k, v) => cfg.set(k, v),
+        delete: async (k) => { await cfg.delete(k); },
+      },
+      createModel: () => model,
+    });
+
+    expect(catalogue.getSlot('writer').targets).toEqual([{ modelKey: 'env-model' }]);
+    await catalogue.saveSlot('writer', { targets: [{ modelKey: 'saved-model' }] });
+    expect(catalogue.getSlot('writer').targets).toEqual([{ modelKey: 'saved-model' }]);
+    await catalogue.clearSlot('writer');
+    expect(catalogue.getSlot('writer').targets).toEqual([{ modelKey: 'env-model' }]);
+
+    await cfg.set('ai.roles.writer', '{"enabled":tru');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(catalogue.getSlot('writer').targets).toEqual([{ modelKey: 'env-model' }]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).not.toContain('{"enabled":tru');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('skips targets whose createModel throws and throws naming role if all fail with failOpen off', () => {
+    const good = makeFakeModel('good');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const cat1 = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+        env: { AF_RSCH_ROLE_WRITER: 'bad::m1, good' },
+        createModel: (t) => {
+          if (t.providerId === 'bad') throw new Error('provider deleted');
+          return good;
+        },
+      });
+      expect(cat1.resolveRole('writer')).toBeDefined();
+
+      const cat2 = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+        env: { AF_RSCH_ROLE_WRITER: 'bad::m1' },
+        createModel: () => { throw new Error('provider deleted'); },
+      });
+      expect(() => cat2.resolveRole('writer')).toThrow(/writer/);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('roundtrips modelKey containing :: via formatTargets/parseTargets and rejects commas in formatTargets', () => {
+    const formatted = formatTargets([{ modelKey: 'a::b' }]);
+    expect(formatted).toBe('::a::b');
+    expect(parseTargets(formatted)).toEqual([{ modelKey: 'a::b' }]);
+    expect(() => formatTargets([{ modelKey: 'a,b' }])).toThrow(/comma/i);
+  });
 });

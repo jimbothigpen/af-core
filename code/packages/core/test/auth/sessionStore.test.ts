@@ -203,4 +203,172 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     expect(await store.get(hash1)).toBeNull();
     expect(await store.get(hashOther)).not.toBeNull();
   });
+
+  it('supports local users, non-UUID OIDC subjects, and migrating user_sessions with existing rows on SQLite', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const { drizzle } = await import('drizzle-orm/better-sqlite3');
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE ran_migrations (id text PRIMARY KEY, applied_at integer NOT NULL);
+      CREATE TABLE users (id text PRIMARY KEY, email text NOT NULL);
+      CREATE TABLE user_sessions (
+        id text PRIMARY KEY,
+        user_id text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        data text,
+        expires_at integer NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
+        created_at integer NOT NULL
+      );
+      CREATE INDEX user_sessions_user_id_idx ON user_sessions (user_id);
+      INSERT INTO users (id, email) VALUES ('u-1', 'u1@example.test');
+      INSERT INTO user_sessions (id, user_id, data, expires_at, tenant_id, created_at)
+        VALUES ('s-old', 'u-1', '{}', ${Date.now() + 60_000}, 'default', ${Date.now()});
+    `);
+    const db = drizzle(sqlite);
+    const { coreMigrations, runAdvisoryMigrations } = await import('../../src/db/migrate.js');
+    const m5 = coreMigrations.find((m) => m.id === '0005_user_sessions_text_user_id')!;
+    await runAdvisoryMigrations({ backend: 'sqlite', db, sqlite } as never, { migrations: [m5] });
+
+    const rows = sqlite.prepare('SELECT id, user_id FROM user_sessions').all() as Array<{ id: string; user_id: string }>;
+    expect(rows).toEqual([{ id: 's-old', user_id: 'u-1' }]);
+
+    const store = createSqlSessionStore({ backend: 'sqlite', db, sqlite } as never, { tenantId: 'acme' });
+    const manager = createSessionManager({
+      service: 'test',
+      secret: 'test-session-secret-that-is-32-chars!!',
+      publicUrl: 'http://localhost:3000',
+      store,
+    });
+
+    // Non-UUID OIDC subject + store default tenantId ('acme')
+    const oidc = await manager.create({ sub: 'oidc|4711' });
+    const oidcReq = new Request('http://localhost/me', { headers: { cookie: `af_test_session=${oidc.token}` } });
+    const oidcPayload = await manager.get(oidcReq);
+    expect(oidcPayload?.sub).toBe('oidc|4711');
+    expect(oidcPayload?.tenantId).toBe('acme');
+    expect(await manager.revokeSubject('oidc|4711')).toBe(1);
+    expect(await manager.get(oidcReq)).toBeNull();
+
+    // Local user sign-in -> authenticate -> logout -> reuse refused
+    const { createDbLocalUserStore, createLocalUserSession, createLocalSessionAuthenticator, createLogoutHandler } =
+      await import('../../src/auth/index.js');
+    const { localUsersMigrations } = await import('../../src/db/audit.js').catch(() => ({ localUsersMigrations: undefined }));
+    void localUsersMigrations;
+    sqlite.exec(`
+      CREATE TABLE local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        password_hash text NOT NULL,
+        display_name text,
+        role text NOT NULL DEFAULT 'user',
+        is_active integer NOT NULL DEFAULT 1,
+        session_version integer NOT NULL DEFAULT 1,
+        password_changed_at integer,
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL
+      );
+    `);
+    const localStore = createDbLocalUserStore({ backend: 'sqlite', db, sqlite } as never);
+    const localUser = await localStore.createUser({ username: 'alice', password: 'correct-horse-battery-staple' });
+    const session = await createLocalUserSession(manager, localUser);
+    const authedReq = new Request('http://localhost/me', { headers: { cookie: `af_test_session=${session.token}` } });
+    const auth = createLocalSessionAuthenticator({ sessionManager: manager, store: localStore });
+    expect((await auth(authedReq))?.subject).toBe(localUser.id);
+
+    const logout = createLogoutHandler({
+      service: 'test',
+      publicUrl: 'http://localhost:3000',
+      sessionManager: manager,
+      revokeSession: { sessionManager: manager, store: localStore },
+    });
+    const logoutRes = await logout(new Request('http://localhost/logout', { method: 'POST', headers: { cookie: `af_test_session=${session.token}` } }));
+    expect(logoutRes.status).toBe(204);
+    expect(await auth(authedReq)).toBeNull();
+    sqlite.close();
+  });
+
+  it('cleans expired SQL sessions on create at most once per minute (fail-open) and returns 503 with clearing cookie on logout store failure', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const { drizzle } = await import('drizzle-orm/better-sqlite3');
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE user_sessions (
+        id text PRIMARY KEY,
+        user_id text NOT NULL,
+        data text,
+        expires_at integer NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
+        created_at integer NOT NULL
+      );
+    `);
+    const db = drizzle(sqlite);
+    let nowMs = 1_000_000;
+    const store = createSqlSessionStore({ backend: 'sqlite', db, sqlite } as never, { now: () => new Date(nowMs) });
+    await store.create({ idHash: 'expired-1', sub: 'u1', expiresAt: new Date(nowMs - 1000) });
+    nowMs += 61_000;
+    await store.create({ idHash: 'fresh-1', sub: 'u1', expiresAt: new Date(nowMs + 60_000) });
+    const remaining = sqlite.prepare('SELECT id FROM user_sessions').all() as Array<{ id: string }>;
+    expect(remaining.map((r) => r.id)).toEqual(['fresh-1']);
+    sqlite.close();
+
+    const { createLogoutHandler } = await import('../../src/auth/index.js');
+    const onError = vi.fn();
+    const failingStore: SessionStore = {
+      create: async () => { throw new Error('db down'); },
+      get: async () => null,
+      touch: async () => null,
+      revoke: async () => { throw new Error('ECONNREFUSED 10.0.0.5:5432'); },
+      revokeSubject: async () => 0,
+    };
+    const logout = createLogoutHandler({
+      service: 'test',
+      publicUrl: 'http://localhost:3000',
+      sessionStore: failingStore,
+      onError,
+    });
+    const res = await logout(new Request('http://localhost/logout', { method: 'POST', headers: { cookie: 'af_test_session=abc' } }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
+    const body = await res.text();
+    expect(body).not.toContain('10.0.0.5');
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('Redis touch uses SET PX XX and manager does not resurrect a concurrently revoked session', async () => {
+    const data = new Map<string, string>();
+    const fakeRedis = {
+      pttl: async () => -2,
+      multi: () => {
+        const ops: Array<() => void> = [];
+        const m = {
+          set: (k: string, v: string) => { ops.push(() => data.set(k, v)); return m; },
+          sadd: () => m,
+          pexpire: () => m,
+          del: (k: string) => { ops.push(() => data.delete(k)); return m; },
+          srem: () => m,
+          exec: async () => ops.map((fn) => [null, fn()]),
+        };
+        return m;
+      },
+      get: async (k: string) => {
+        const val = data.get(k) ?? null;
+        // Simulate concurrent logout deleting the key right after touch's read
+        if (val) data.delete(k);
+        return val;
+      },
+      set: async (k: string, v: string, ...args: unknown[]) => {
+        if (args.includes('XX') && !data.has(k)) return null;
+        data.set(k, v);
+        return 'OK';
+      },
+      del: async (k: string) => (data.delete(k) ? 1 : 0),
+      srem: async () => 0,
+      smembers: async () => [],
+    };
+    const store = createRedisSessionStore(fakeRedis as never);
+    const created = await store.create({ idHash: 'h1', sub: 'u1', expiresAt: new Date(Date.now() + 60_000) });
+    expect(created.idHash).toBe('h1');
+    expect(await store.touch('h1')).toBeNull();
+  });
 });

@@ -7,7 +7,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, lte } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Redis } from 'ioredis';
 import type { DbClient } from '../db/client.js';
@@ -153,6 +153,8 @@ export function createSqlSessionStore(
     };
   };
 
+  let lastCleanupAt = 0;
+
   return {
     async create(input) {
       const now = input.now ?? clock();
@@ -166,6 +168,14 @@ export function createSqlSessionStore(
         tenantId,
         createdAt: now,
       });
+      if (now.getTime() - lastCleanupAt >= 60_000) {
+        lastCleanupAt = now.getTime();
+        try {
+          await db.delete(table).where(lte(table.expiresAt, now));
+        } catch {
+          // Best-effort expired-row cleanup must not break sign-in.
+        }
+      }
       return {
         idHash: input.idHash,
         sub: input.sub,
@@ -327,7 +337,8 @@ export function createRedisSessionStore(
         return null;
       }
       const updated: RedisStoredSession = { ...parsed, lastAccessedAt: at.getTime() };
-      await redis.set(sessKey(idHash), JSON.stringify(updated), 'PX', ttlMs);
+      const written = await redis.set(sessKey(idHash), JSON.stringify(updated), 'PX', ttlMs, 'XX');
+      if (written !== 'OK') return null;
       return toRecordFromRedis(updated);
     },
 
