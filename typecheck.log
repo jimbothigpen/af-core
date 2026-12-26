@@ -1,0 +1,67 @@
+
+> af-core-workspace@0.0.0 typecheck
+> npm run typecheck --workspaces --if-present
+
+
+> @agent-fabric/core@0.3.3 typecheck
+> tsc --noEmit
+
+
+> @agent-fabric/models@0.3.3 typecheck
+> tsc --noEmit
+
+src/reranker.ts(8,8): error TS2307: Cannot find module '@agent-fabric/core/ai' or its corresponding type declarations.
+src/slotRunner.ts(9,8): error TS2307: Cannot find module '@agent-fabric/core/ai' or its corresponding type declarations.
+test/reranker.test.ts(202,29): error TS7006: Parameter 'r' implicitly has an 'any' type.
+test/reranker.test.ts(227,29): error TS7006: Parameter 'r' implicitly has an 'any' type.
+test/reranker.test.ts(255,31): error TS7006: Parameter 'r' implicitly has an 'any' type.
+npm error Lifecycle script `typecheck` failed with error:
+npm error code 2
+npm error path /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/models
+npm error workspace @agent-fabric/models@0.3.3
+npm error location /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/models
+npm error command failed
+npm error command sh -c tsc --noEmit
+
+
+> @agent-fabric/verify@0.3.3 typecheck
+> tsc --noEmit
+
+
+> af-template@0.2.1 typecheck
+> tsc --noEmit
+
+src/app/api/auth/login/route.ts(35,44): error TS2558: Expected 0 type arguments, but got 1.
+src/app/api/auth/logout/route.ts(32,3): error TS2322: Type 'Response | Promise<Response>' is not assignable to type 'Response'.
+  Type 'Promise<Response>' is missing the following properties from type 'Response': headers, ok, redirected, status, and 12 more.
+src/app/api/auth/logout/route.ts(36,3): error TS2322: Type 'Response | Promise<Response>' is not assignable to type 'Response'.
+  Type 'Promise<Response>' is missing the following properties from type 'Response': headers, ok, redirected, status, and 12 more.
+src/app/api/auth/logout/route.ts(40,3): error TS2322: Type 'Response | Promise<Response>' is not assignable to type 'Response'.
+  Type 'Promise<Response>' is missing the following properties from type 'Response': headers, ok, redirected, status, and 12 more.
+src/app/api/auth/logout/route.ts(44,3): error TS2322: Type 'Response | Promise<Response>' is not assignable to type 'Response'.
+  Type 'Promise<Response>' is missing the following properties from type 'Response': headers, ok, redirected, status, and 12 more.
+src/app/api/mcp/route.ts(1,33): error TS2305: Module '"@agent-fabric/core/mcp"' has no exported member 'McpAuthenticate'.
+src/app/api/mcp/route.ts(1,55): error TS2305: Module '"@agent-fabric/core/mcp"' has no exported member 'McpToolDefinition'.
+src/app/api/mcp/route.ts(2,52): error TS2305: Module '"@agent-fabric/core/auth"' has no exported member 'ApiKeyStore'.
+src/app/api/mcp/route.ts(22,46): error TS7006: Parameter 'request' implicitly has an 'any' type.
+src/app/api/mcp/route.ts(32,13): error TS7006: Parameter 'args' implicitly has an 'any' type.
+src/app/api/mcp/route.ts(41,13): error TS7006: Parameter 'event' implicitly has an 'any' type.
+src/app/assistant/page.tsx(4,15): error TS2305: Module '"@agent-fabric/core/agent"' has no exported member 'AgentEvent'.
+src/components/settings-panel.tsx(3,15): error TS2724: '"@agent-fabric/core/auth"' has no exported member named 'PublicLocalUser'. Did you mean 'toPublicLocalUser'?
+src/lib/auth.ts(26,8): error TS2305: Module '"@agent-fabric/core/auth"' has no exported member 'LocalSessionActor'.
+src/lib/auth.ts(27,8): error TS2305: Module '"@agent-fabric/core/auth"' has no exported member 'LocalUserRecord'.
+src/lib/auth.ts(28,8): error TS2305: Module '"@agent-fabric/core/auth"' has no exported member 'LocalUserStore'.
+src/lib/auth.ts(29,8): error TS2724: '"@agent-fabric/core/auth"' has no exported member named 'LoginCapabilities'. Did you mean 'getLoginCapabilities'?
+src/lib/auth.ts(30,8): error TS2724: '"@agent-fabric/core/auth"' has no exported member named 'PublicLocalUser'. Did you mean 'toPublicLocalUser'?
+src/lib/auth.ts(31,8): error TS2305: Module '"@agent-fabric/core/auth"' has no exported member 'SessionManager'.
+src/lib/capabilities.ts(10,8): error TS2305: Module '"@agent-fabric/core/ops"' has no exported member 'CapabilityMcpToolInput'.
+src/lib/capabilities.ts(11,8): error TS2305: Module '"@agent-fabric/core/ops"' has no exported member 'CapabilitiesScope'.
+src/lib/capabilities.ts(12,8): error TS2305: Module '"@agent-fabric/core/ops"' has no exported member 'ConfigUiHint'.
+src/lib/server.ts(8,54): error TS2305: Module '"@agent-fabric/core/db"' has no exported member 'DbClient'.
+npm error Lifecycle script `typecheck` failed with error:
+npm error code 2
+npm error path /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/template
+npm error workspace af-template@0.2.1
+npm error location /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/template
+npm error command failed
+npm error command sh -c tsc --noEmit

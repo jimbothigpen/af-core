@@ -1,0 +1,488 @@
+
+> af-core-workspace@0.0.0 test
+> node --test scripts/release.test.mjs && npm run test --workspaces --if-present
+
+✔ check passes when the tag matches and the commit is on main (122.39784ms)
+✔ check refuses a tag that differs from a version to be published (120.809623ms)
+✔ check refuses a tag without the v prefix (129.281203ms)
+✔ check refuses a missing tag (114.978662ms)
+✔ check skips the version match for an already published package (119.897959ms)
+✔ check ignores private packages (87.448209ms)
+✔ check refuses a commit that is not contained in origin/main (55.7012ms)
+✔ check stops when origin/main is missing (59.818173ms)
+✔ check stops when the commit is unknown or not given (88.310982ms)
+✔ check stops on a E401 answer from npm view and publishes nothing (126.032248ms)
+✔ publish stops on a E401 answer from npm view and publishes nothing (118.933577ms)
+✔ check stops on a E403 answer from npm view and publishes nothing (116.012943ms)
+✔ publish stops on a E403 answer from npm view and publishes nothing (118.459233ms)
+✔ check stops on a E500 answer from npm view and publishes nothing (253.733946ms)
+✔ publish stops on a E500 answer from npm view and publishes nothing (331.334085ms)
+✔ check stops on a ECONNREFUSED answer from npm view and publishes nothing (139.938609ms)
+✔ publish stops on a ECONNREFUSED answer from npm view and publishes nothing (115.05679ms)
+✔ check stops on a garbage answer from npm view and publishes nothing (117.584834ms)
+✔ publish stops on a garbage answer from npm view and publishes nothing (122.499054ms)
+✔ check stops on a empty answer from npm view and publishes nothing (109.541162ms)
+✔ publish stops on a empty answer from npm view and publishes nothing (120.447278ms)
+✔ publish skips published packages and publishes the rest (149.778687ms)
+✔ a repository.url mismatch stops the check (50.687669ms)
+✔ release.yml runs the check before the publish step, in the npm-release environment (0.470513ms)
+✔ publish only reads a skipped package, so its latest tag cannot move (122.90572ms)
+✔ models builds the workspace core before its tests, because release.yml tests before it builds (0.225448ms)
+✔ core, verify and models carry one version number (0.247831ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3077.508732
+
+> @agent-fabric/core@0.3.3 test
+> vitest run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core[39m
+
+ [32m✓[39m test/auth/login.test.ts [2m([22m[2m28 tests[22m[2m)[22m[32m 122[2mms[22m[39m
+ [32m✓[39m test/mcp/prm.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 82[2mms[22m[39m
+ [32m✓[39m test/auth/introspectionAvailability.test.ts [2m([22m[2m178 tests[22m[2m)[22m[33m 445[2mms[22m[39m
+ [32m✓[39m test/mcp/skills.test.ts [2m([22m[2m38 tests[22m[2m)[22m[33m 316[2mms[22m[39m
+ [32m✓[39m test/ops/triad.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 123[2mms[22m[39m
+ [32m✓[39m test/auth/session.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 149[2mms[22m[39m
+ [32m✓[39m test/config/manager.test.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+ [32m✓[39m test/db/db.test.ts [2m([22m[2m41 tests[22m[2m | [22m[33m3 skipped[39m[2m)[22m[32m 258[2mms[22m[39m
+ [32m✓[39m test/auth/apiKeys.test.ts [2m([22m[2m54 tests[22m[2m)[22m[33m 727[2mms[22m[39m
+ [32m✓[39m test/net/safeFetch.test.ts [2m([22m[2m47 tests[22m[2m)[22m[33m 780[2mms[22m[39m
+ [32m✓[39m test/config/crypto.test.ts [2m([22m[2m31 tests[22m[2m)[22m[32m 48[2mms[22m[39m
+ [32m✓[39m test/ops/logger.test.ts [2m([22m[2m57 tests[22m[2m)[22m[32m 120[2mms[22m[39m
+[90mstdout[2m | test/secrets/sql.test.ts
+[22m[39m[pg] Skipping SecretStore shared contract (postgres): TEST_DATABASE_URL is not set.
+
+ [32m✓[39m test/secrets/openbao.test.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 949[2mms[22m[39m
+   [32m✓[39m OpenBaoSecretStore audit remediations (CORE-002, CORE-007, CORE-008) [2m(4)[22m
+     [33m[2m✓[22m[39m enforces timeout across stalled response bodies, caps body size, and recovers authPromise (CORE-008)[33m 436[2mms[22m[39m
+ [32m✓[39m test/storage/storage.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 135[2mms[22m[39m
+ [32m✓[39m test/ai/fallback.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 167[2mms[22m[39m
+ [32m✓[39m test/secrets/sql.test.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 513[2mms[22m[39m
+ [32m✓[39m test/mcp/sep2640-conformance.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 66[2mms[22m[39m
+ [32m✓[39m test/agent/runner.test.ts [2m([22m[2m43 tests[22m[2m)[22m[33m 1604[2mms[22m[39m
+   [32m✓[39m createAgentRunner.stream [2m(16)[22m
+     [33m[2m✓[22m[39m delivers final done event to slow reader after timeout on full queue[33m 401[2mms[22m[39m
+     [33m[2m✓[22m[39m delivers final error and done events to slow reader when model times out on full queue[33m 402[2mms[22m[39m
+[90mstderr[2m | test/mcp/sep2640-serializer.test.ts[2m > [22m[2mskills that cannot be served conformantly[2m > [22m[2mare omitted from skills/list, never served lossily
+[22m[39mskills/list omits an ineligible skill: Skill "plain" has no YAML frontmatter; SEP-2640 requires it
+skills/list omits an ineligible skill: Skill "mismatch": frontmatter.name "other" must equal the skill name in skill://mismatch/SKILL.md
+skills/list omits an ineligible skill: Skill "nodesc": frontmatter.description must be a non-empty string
+
+ [32m✓[39m test/mcp/sep2640-serializer.test.ts [2m([22m[2m32 tests[22m[2m)[22m[33m 331[2mms[22m[39m
+ [32m✓[39m test/mcp/server.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 206[2mms[22m[39m
+ [32m✓[39m test/auth/csrf.test.ts [2m([22m[2m22 tests[22m[2m)[22m[32m 91[2mms[22m[39m
+[90mstderr[2m | test/ui/assistant.test.tsx[2m > [22m[2mSplitWorkspace (static render)[2m > [22m[2mrenders chat and canvas panes inside the app shell
+[22m[39m[af-core/ui] AppShell layout slots (header, sidebarHeader, sidebarFooter, topbar) are deprecated; migrate to SuiteShell.
+
+ [32m✓[39m test/ui/assistant.test.tsx [2m([22m[2m17 tests[22m[2m)[22m[32m 130[2mms[22m[39m
+ [32m✓[39m test/ai/client.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 99[2mms[22m[39m
+ [32m✓[39m test/mcp/naming.test.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 397[2mms[22m[39m
+ [32m✓[39m test/ops/bodyLimit.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 98[2mms[22m[39m
+ [32m✓[39m test/ops/errors.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 89[2mms[22m[39m
+[90mstderr[2m | test/cache/client.test.ts[2m > [22m[2mcache client helpers[2m > [22m[2mpublishes best effort
+[22m[39mredis publish dropped (transient=false) channel=events: NOPERM denied
+
+[90mstderr[2m | test/cache/client.test.ts[2m > [22m[2mcache client helpers[2m > [22m[2mfails open cache operations and prefixes once
+[22m[39mredis cache get failed key=af:key: closed
+
+[90mstderr[2m | test/cache/client.test.ts[2m > [22m[2mcache client helpers[2m > [22m[2mfails open cache operations and prefixes once
+[22m[39mredis cache set failed key=af:key: closed
+
+[90mstderr[2m | test/cache/client.test.ts[2m > [22m[2mcache client helpers[2m > [22m[2mfails open cache operations and prefixes once
+[22m[39mredis cache del failed key=af:key: closed
+
+ [32m✓[39m test/cache/client.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m✓[39m test/auth/oidc.test.ts [2m([22m[2m66 tests[22m[2m)[22m[33m 2087[2mms[22m[39m
+   [32m✓[39m JWKS signature verification [2m(17)[22m
+     [33m[2m✓[22m[39m rejects tokens signed by a different key[33m 425[2mms[22m[39m
+   [32m✓[39m JWKS rotation [2m(2)[22m
+     [33m[2m✓[22m[39m rate-limits the refresh: a second unknown kid within the interval rethrows[33m 343[2mms[22m[39m
+ [32m✓[39m test/ops/uiGate.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 93[2mms[22m[39m
+ [32m✓[39m test/auth/localUsersRoutes.test.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 2091[2mms[22m[39m
+   [32m✓[39m localUsersRoutes [2m(14)[22m
+     [33m[2m✓[22m[39m creates, lists, updates, resets password, and audits without leaking secrets[33m 977[2mms[22m[39m
+     [33m[2m✓[22m[39m rejects mutating env break-glass accounts and enforces self-password-change rules[33m 724[2mms[22m[39m
+ [32m✓[39m test/ai/reranker.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+ [32m✓[39m test/auth/tenant.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 81[2mms[22m[39m
+ [32m✓[39m test/ui/config-assistant.test.tsx [2m([22m[2m17 tests[22m[2m)[22m[32m 39[2mms[22m[39m
+[90mstdout[2m | test/pg/localDb.pg.test.ts
+[22m[39m[pg] Skipping localDb.pg.test.ts: TEST_DATABASE_URL is not set.
+
+ [2m[90m↓[39m[22m test/pg/localDb.pg.test.ts [2m([22m[2m3 tests[22m[2m | [22m[33m3 skipped[39m[2m)[22m
+ [32m✓[39m test/otel/otel.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 86[2mms[22m[39m
+[90mstdout[2m | test/db/transaction.test.ts
+[22m[39m[pg] Skipping transaction.test.ts (postgres): TEST_DATABASE_URL is not set.
+
+ [32m✓[39m test/db/transaction.test.ts [2m([22m[2m10 tests[22m[2m | [22m[33m4 skipped[39m[2m)[22m[32m 44[2mms[22m[39m
+ [32m✓[39m test/config/secret-validation.test.ts [2m([22m[2m45 tests[22m[2m)[22m[32m 71[2mms[22m[39m
+ [32m✓[39m test/ai/embeddings.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 68[2mms[22m[39m
+ [32m✓[39m test/ai/retryAfter.test.ts [2m([22m[2m20 tests[22m[2m)[22m[32m 152[2mms[22m[39m
+[90mstderr[2m | test/ui/components.test.tsx[2m > [22m[2m@agent-fabric/core/ui components (static render)[2m > [22m[2mLoginScreen disables all actions while busy
+[22m[39mThe current testing environment is not configured to support act(...)
+
+[90mstderr[2m | test/ui/components.test.tsx[2m > [22m[2m@agent-fabric/core/ui components (static render)[2m > [22m[2mLoginScreen disables all actions while busy
+[22m[39mThe current testing environment is not configured to support act(...)
+
+ [32m✓[39m test/cache/config.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 44[2mms[22m[39m
+ [32m✓[39m test/auth/session-purpose.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 72[2mms[22m[39m
+[90mstderr[2m | test/ui/components.test.tsx[2m > [22m[2m@agent-fabric/core/ui components (static render)[2m > [22m[2mLoginScreen expands the local form when Local admin sign in is clicked
+[22m[39mThe current testing environment is not configured to support act(...)
+The current testing environment is not configured to support act(...)
+
+[90mstderr[2m | test/ui/components.test.tsx[2m > [22m[2m@agent-fabric/core/ui components (static render)[2m > [22m[2mLoginScreen expands the local form when Local admin sign in is clicked
+[22m[39mThe current testing environment is not configured to support act(...)
+
+Not implemented: navigation to another Document
+[90mstderr[2m | test/ui/components.test.tsx[2m > [22m[2m@agent-fabric/core/ui components (static render)[2m > [22m[2mAppShell renders sidebar nav and a mobile bottom nav
+[22m[39m[af-core/ui] AppShell layout slots (header, sidebarHeader, sidebarFooter, topbar) are deprecated; migrate to SuiteShell.
+
+ [32m✓[39m test/ui/components.test.tsx [2m([22m[2m25 tests[22m[2m)[22m[32m 290[2mms[22m[39m
+ [32m✓[39m test/secrets/local.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 55[2mms[22m[39m
+Not implemented: navigation to another Document
+ [32m✓[39m test/db/audit.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 231[2mms[22m[39m
+ [32m✓[39m test/ui/suite-shell.test.tsx [2m([22m[2m14 tests[22m[2m)[22m[33m 525[2mms[22m[39m
+ [32m✓[39m test/mcp/lazy.test.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 343[2mms[22m[39m
+ [32m✓[39m test/auth/mode.test.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 48[2mms[22m[39m
+[90mstderr[2m | test/ui/contrast.test.tsx[2m > [22m[2mdark-mode contrast classes[2m > [22m[2mAppShell sets contrast on the sidebar, mobile nav, and header
+[22m[39m[af-core/ui] AppShell layout slots (header, sidebarHeader, sidebarFooter, topbar) are deprecated; migrate to SuiteShell.
+
+ [32m✓[39m test/ui/contrast.test.tsx [2m([22m[2m8 tests[22m[2m)[22m[32m 115[2mms[22m[39m
+ [32m✓[39m test/ui/local-users-panel.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[33m 820[2mms[22m[39m
+   [32m✓[39m LocalUsersPanel [2m(5)[22m
+     [33m[2m✓[22m[39m creates a user, disables with ConfirmDialog, resets password, and changes own password[33m 441[2mms[22m[39m
+[90mstdout[2m | test/pg/migrate.pg.test.ts
+[22m[39m[pg] Skipping migrate.pg.test.ts: TEST_DATABASE_URL is not set.
+
+ [2m[90m↓[39m[22m test/pg/migrate.pg.test.ts [2m([22m[2m4 tests[22m[2m | [22m[33m4 skipped[39m[2m)[22m
+ [32m✓[39m test/ops/securityHeaders.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 184[2mms[22m[39m
+ [32m✓[39m test/cache/key-prefix.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 65[2mms[22m[39m
+ [32m✓[39m test/config/env.test.ts [2m([22m[2m25 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+ [32m✓[39m test/agent/mcpTools.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 75[2mms[22m[39m
+ [32m✓[39m test/auth/afKeysCacheLayers.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 30[2mms[22m[39m
+ [32m✓[39m test/auth/audit.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 85[2mms[22m[39m
+ [32m✓[39m test/ops/health.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 236[2mms[22m[39m
+ [32m✓[39m test/auth/serviceGrants.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 154[2mms[22m[39m
+ [32m✓[39m test/cache/client-from-env.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 62[2mms[22m[39m
+ [32m✓[39m test/db/tenant.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 185[2mms[22m[39m
+ [32m✓[39m test/db/topology.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 68[2mms[22m[39m
+ [32m✓[39m test/ai/roles.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 45[2mms[22m[39m
+ [32m✓[39m test/mcp/tenant.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 281[2mms[22m[39m
+ [32m✓[39m test/agent/sse.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 132[2mms[22m[39m
+ [32m✓[39m test/tailwind/styles.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 45[2mms[22m[39m
+ [32m✓[39m test/mcp/budget.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 104[2mms[22m[39m
+ [32m✓[39m test/agent/tenant.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 42[2mms[22m[39m
+ [32m✓[39m test/mcp/authRejection.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 157[2mms[22m[39m
+ [32m✓[39m test/icons/icons.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+ [32m✓[39m test/tailwind/tokens.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m✓[39m test/icons/png.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 291[2mms[22m[39m
+ [32m✓[39m test/manifest.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m test/secrets/types.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 37[2mms[22m[39m
+ [32m✓[39m test/db/cursor.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+ [32m✓[39m test/ai/similarity.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+ [32m✓[39m test/tailwind/cjs.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+ [32m✓[39m test/ai/text.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 784[2mms[22m[39m
+   [32m✓[39m getTokenCount and splitText [2m(4)[22m
+     [33m[2m✓[22m[39m returns 0 tokens and empty array for empty text[33m 538[2mms[22m[39m
+ [32m✓[39m test/auth/localDb.test.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 6217[2mms[22m[39m
+   [32m✓[39m createDbLocalUserStore (SQLite) [2m(5)[22m
+     [33m[2m✓[22m[39m creates, lists, counts, updates, and authenticates local users[33m 2324[2mms[22m[39m
+     [33m[2m✓[22m[39m transparently upgrades legacy scrypt hashes in the database on login[33m 2676[2mms[22m[39m
+     [33m[2m✓[22m[39m creates only one admin across two parallel bootstrapFirstRunAdmin calls on SQLite[33m 658[2mms[22m[39m
+   [32m✓[39m createCompositeLocalUserStore & resolveLocalUserStore [2m(7)[22m
+     [33m[2m✓[22m[39m falls back to env break-glass admin on empty DB and protects it from mutations[33m 411[2mms[22m[39m
+ [32m✓[39m test/auth/local.test.ts [2m([22m[2m38 tests[22m[2m)[22m[33m 9919[2mms[22m[39m
+   [32m✓[39m M5 scrypt cost [2m(2)[22m
+     [33m[2m✓[22m[39m hashes new passwords at N=2^17 and verifies legacy N=16384 hashes[33m 1971[2mms[22m[39m
+   [32m✓[39m first-run bootstrap [2m(6)[22m
+     [33m[2m✓[22m[39m creates an admin on an empty store[33m 1529[2mms[22m[39m
+     [33m[2m✓[22m[39m uses createFirstUser when present and returns null on false[33m 1468[2mms[22m[39m
+     [33m[2m✓[22m[39m returns credentials when createFirstUser returns true[33m 1126[2mms[22m[39m
+   [32m✓[39m LocalUserStore [2m(8)[22m
+     [33m[2m✓[22m[39m authenticates an active user with the correct password[33m 325[2mms[22m[39m
+     [33m[2m✓[22m[39m rejects a wrong password, an unknown user and a disabled user[33m 932[2mms[22m[39m
+     [33m[2m✓[22m[39m rehashes a legacy N=16384 password on login and skips rehash on subsequent logins[33m 978[2mms[22m[39m
+     [33m[2m✓[22m[39m succeeds cleanly when setPassword throws on a read-only store with a legacy N=16384 hash[33m 1093[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m77 passed[39m[22m[2m | [22m[33m2 skipped[39m[90m (79)[39m
+[2m      Tests [22m [1m[32m1421 passed[39m[22m[2m | [22m[33m14 skipped[39m[90m (1435)[39m
+[2m   Start at [22m 00:04:57
+[2m   Duration [22m 11.76s[2m (tests 45%, transform 25%, import 24%, environment 5%, worker 1%)[22m
+
+[2m    Isolate [22m [33m79 workers spawned[39m[2m · ~412ms startup each (spawn + environment, per file)[22m
+[2m            [22m [2mat least ~1.76s faster with [22m[33misolate: false[39m[2m — reuses workers across files instead of one per file[22m
+
+
+> @agent-fabric/models@0.3.3 pretest
+> npm run build --prefix ../core
+
+
+> @agent-fabric/core@0.3.3 build
+> npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs
+
+
+> @agent-fabric/core@0.3.3 clean
+> node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"
+
+CLI Building entry: {"db/index":"src/db/index.ts","config/index":"src/config/index.ts","auth/index":"src/auth/index.ts","mcp/index":"src/mcp/index.ts","ops/index":"src/ops/index.ts","ai/index":"src/ai/index.ts","agent/index":"src/agent/index.ts","icons/index":"src/icons/index.ts","net/index":"src/net/index.ts","cache/index":"src/cache/index.ts","storage/index":"src/storage/index.ts","otel/index":"src/otel/index.ts","secrets/index":"src/secrets/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"tailwind/index":"src/tailwind/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"ui/index":"src/ui/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core/tsup.config.ts
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CJS Build start
+CLI Target: node22
+ESM Build start
+CJS dist/tailwind/index.cjs     1.50 KB
+CJS dist/tailwind/index.cjs.map 3.99 KB
+CJS ⚡️ Build success in 63ms
+ESM dist/tailwind/index.js     1.31 KB
+ESM dist/tailwind/index.js.map 3.99 KB
+ESM ⚡️ Build success in 64ms
+DTS Build start
+DTS Build start
+"createCipheriv", "randomBytes" and "timingSafeEqual" are imported from external module "crypto" but never used in "dist/ai/index.js".
+"createHash", "randomBytes", "scrypt" and "timingSafeEqual" are imported from external module "crypto" but never used in "dist/ops/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/secrets/index.js".
+DTS Build start
+ESM dist/ui/index.js     110.11 KB
+ESM dist/ui/index.js.map 226.43 KB
+ESM ⚡️ Build success in 922ms
+ESM dist/config/index.js      21.02 KB
+ESM dist/db/index.js          45.88 KB
+ESM dist/mcp/index.js         48.24 KB
+ESM dist/ai/index.js          41.35 KB
+ESM dist/agent/index.js       21.88 KB
+ESM dist/icons/index.js       5.76 KB
+ESM dist/net/index.js         15.43 KB
+ESM dist/cache/index.js       11.96 KB
+ESM dist/storage/index.js     7.18 KB
+ESM dist/otel/index.js        8.52 KB
+ESM dist/ops/index.js         40.78 KB
+ESM dist/secrets/index.js     79.53 KB
+ESM dist/auth/index.js        144.35 KB
+ESM dist/config/index.js.map  52.06 KB
+ESM dist/db/index.js.map      115.61 KB
+ESM dist/mcp/index.js.map     130.61 KB
+ESM dist/ai/index.js.map      124.26 KB
+ESM dist/agent/index.js.map   63.23 KB
+ESM dist/icons/index.js.map   16.26 KB
+ESM dist/cache/index.js.map   29.20 KB
+ESM dist/net/index.js.map     40.00 KB
+ESM dist/storage/index.js.map 19.87 KB
+ESM dist/otel/index.js.map    29.03 KB
+ESM dist/ops/index.js.map     162.20 KB
+ESM dist/secrets/index.js.map 190.91 KB
+ESM dist/auth/index.js.map    402.05 KB
+ESM ⚡️ Build success in 929ms
+DTS ⚡️ Build success in 1908ms
+DTS dist/tailwind/index.d.ts  3.01 KB
+DTS dist/tailwind/index.d.cts 3.01 KB
+DTS ⚡️ Build success in 2499ms
+DTS dist/ui/index.d.ts 34.11 KB
+DTS ⚡️ Build success in 14405ms
+DTS dist/agent/index.d.ts      11.42 KB
+DTS dist/ai/index.d.ts         16.50 KB
+DTS dist/auth/index.d.ts       80.61 KB
+DTS dist/cache/index.d.ts      2.90 KB
+DTS dist/config/index.d.ts     6.80 KB
+DTS dist/db/index.d.ts         8.12 KB
+DTS dist/icons/index.d.ts      2.37 KB
+DTS dist/mcp/index.d.ts        22.95 KB
+DTS dist/net/index.d.ts        3.25 KB
+DTS dist/ops/index.d.ts        23.78 KB
+DTS dist/otel/index.d.ts       1.67 KB
+DTS dist/secrets/index.d.ts    12.97 KB
+DTS dist/storage/index.d.ts    3.50 KB
+DTS dist/client-9HbaUwro.d.ts  7.40 KB
+DTS dist/audit-Bs6jsrFj.d.ts   1.95 KB
+DTS dist/crypto-DW-ZNxyY.d.ts  4.13 KB
+DTS dist/migrate-Dcy7VYhp.d.ts 3.27 KB
+DTS dist/client-BA9bzh-u.d.ts  138.80 KB
+af: 'use client'; ensured in dist/ui/index.js
+af: dist/styles.css copied
+
+> @agent-fabric/models@0.3.3 test
+> vitest run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/models[39m
+
+ [32m✓[39m test/manifest.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m test/registry.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfails closed when all targets fail with failOpen=undefined
+[22m[39mPII guard target "pii-1" failed (fail-open=undefined): HTTP 503
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfails closed when all targets fail with failOpen=undefined
+[22m[39mPII guard target "pii-2" failed (fail-open=undefined): HTTP 503
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfails closed when all targets fail with failOpen=false
+[22m[39mPII guard target "pii-1" failed (fail-open=false): HTTP 503
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfails closed when all targets fail with failOpen=false
+[22m[39mPII guard target "pii-2" failed (fail-open=false): HTTP 503
+
+[90mstderr[2m | test/specialists.test.ts[2m > [22m[2mspecialists (OCR, STT, TTS) and RoleCircuitBreaker[2m > [22m[2mextracts text via OCR and fails open on upstream error
+[22m[39mOCR target "ocr-vision" failed (fail-open): HTTP 500
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfails open when failOpen=true and throws when failOpen=false
+[22m[39mPII guard target "pii-1" failed (fail-open=true): HTTP 503
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfails open when failOpen=true and throws when failOpen=false
+[22m[39mPII guard target "pii-1" failed (fail-open=false): HTTP 503
+
+[90mstderr[2m | test/specialists.test.ts[2m > [22m[2mspecialists (OCR, STT, TTS) and RoleCircuitBreaker[2m > [22m[2mtranscribes audio via STT and falls back to audioUnderstanding
+[22m[39mSTT target "stt-primary" failed (fail-open): HTTP 503
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (empty object) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=false): Invalid PII guard response: missing boolean hadPii
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (empty object) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=true): Invalid PII guard response: missing boolean hadPii
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (hadPii true without redactedText) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=false): Invalid PII guard response: hadPii is true without non-empty redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (hadPii true without redactedText) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=true): Invalid PII guard response: hadPii is true without non-empty redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (hadPii true with empty redactedText) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=false): Invalid PII guard response: hadPii is true without non-empty redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (hadPii true with empty redactedText) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=true): Invalid PII guard response: hadPii is true without non-empty redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (hadPii true with whitespace redactedText) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=false): Invalid PII guard response: hadPii is true without non-empty redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (hadPii true with whitespace redactedText) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=true): Invalid PII guard response: hadPii is true without non-empty redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (non-boolean hadPii) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=false): Invalid PII guard response: missing boolean hadPii
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects malformed reply (non-boolean hadPii) under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=true): Invalid PII guard response: missing boolean hadPii
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfalls back to a second target when the first target returns an invalid PII guard reply
+[22m[39mPII guard target "pii-bad" failed (fail-open=false): Invalid PII guard response: hadPii is true without non-empty redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects exact echoed redactedText when hadPii is true under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=false): Invalid PII guard response: hadPii is true with unchanged redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects exact echoed redactedText when hadPii is true under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=true): Invalid PII guard response: hadPii is true with unchanged redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects whitespace-differing echoed redactedText when hadPii is true under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=false): Invalid PII guard response: hadPii is true with unchanged redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mrejects whitespace-differing echoed redactedText when hadPii is true under failOpen=false and degrades under failOpen=true
+[22m[39mPII guard target "pii-1" failed (fail-open=true): Invalid PII guard response: hadPii is true with unchanged redactedText
+
+[90mstderr[2m | test/piiGuard.test.ts[2m > [22m[2mscrubPii[2m > [22m[2mfalls back to a second target when the first target echoes unchanged redactedText
+[22m[39mPII guard target "pii-echo" failed (fail-open=false): Invalid PII guard response: hadPii is true with unchanged redactedText
+
+[90mstderr[2m | test/specialists.test.ts[2m > [22m[2mspecialists (OCR, STT, TTS) and RoleCircuitBreaker[2m > [22m[2mdoes not cool down a model on HTTP 400
+[22m[39mOCR target "m1" failed (fail-open): HTTP 400
+
+ [32m✓[39m test/specialists.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+ [32m✓[39m test/piiGuard.test.ts [2m([22m[2m25 tests[22m[2m)[22m[32m 43[2mms[22m[39m
+ [32m✓[39m test/providers.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 50[2mms[22m[39m
+ [32m✓[39m test/reranker.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 54[2mms[22m[39m
+ [32m✓[39m test/systemOne.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 64[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m7 passed[39m[22m[90m (7)[39m
+[2m      Tests [22m [1m[32m82 passed[39m[22m[90m (82)[39m
+[2m   Start at [22m 00:05:25
+[2m   Duration [22m 528ms[2m (import 46%, transform 42%, tests 11%, worker 1%)[22m
+
+
+> @agent-fabric/verify@0.3.3 test
+> vitest run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/verify[39m
+
+ [32m✓[39m test/args.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+ [32m✓[39m test/scrub.test.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 127[2mms[22m[39m
+ [32m✓[39m test/http.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 190[2mms[22m[39m
+ [32m✓[39m test/adapters.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 242[2mms[22m[39m
+ [32m✓[39m test/toolPrefix.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 285[2mms[22m[39m
+af-verify: /tmp/af-verify-ui-lml2eF
+✓ ui (0.0s)
+
+af-verify: 1/1 checks passed
+af-verify: /tmp/af-verify-ui-7Cxq5i
+✗ ui (0.0s) — 1 UI error(s)
+    src/app/layout.tsx: [error] missing-suite-shell: root layout does not render <SuiteShell>
+
+af-verify: 0/1 checks passed
+ [32m✓[39m test/ui.test.ts [2m([22m[2m18 tests[22m[2m)[22m[33m 347[2mms[22m[39m
+ [32m✓[39m test/cli.test.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 1143[2mms[22m[39m
+   [32m✓[39m af-verify CLI [2m(13)[22m
+     [33m[2m✓[22m[39m fails --timeout 1 against an unresponsive server in under 3s[33m 1006[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m7 passed[39m[22m[90m (7)[39m
+[2m      Tests [22m [1m[32m105 passed[39m[22m[90m (105)[39m
+[2m   Start at [22m 00:05:26
+[2m   Duration [22m 1.43s[2m (tests 78%, transform 15%, import 6%, worker 1%)[22m
+
+
+> af-template@0.2.1 test
+> vitest run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/template[39m
+
+ [32m✓[39m test/proxy-security.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 26[2mms[22m[39m
+ [32m✓[39m test/config.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+{"ts":"2026-12-26T05:05:29.941Z","level":"info","service":"af-template","msg":"migrations complete","backend":"sqlite"}
+{"ts":"2026-12-26T05:05:30.036Z","level":"warn","service":"af-template","msg":"OIDC_ENABLED is set, but af-template exposes local auth routes only; reporting oidcEnabled=false"}
+{"ts":"2026-12-26T05:05:30.121Z","level":"info","service":"af-template","msg":"migrations complete","backend":"sqlite"}
+{"ts":"2026-12-26T05:05:30.121Z","level":"info","service":"af-template","msg":"service ready","version":"0.2.1","backend":"sqlite"}
+{"ts":"2026-12-26T05:05:30.124Z","level":"info","service":"af-template","msg":"mcp tool call","tool":"template_echo","subject":"k1","authMethod":"api_key","tenantId":"default","scopes":["template:mcp:invoke"],"ok":true,"durationMs":1,"outputChars":40,"truncated":false}
+ [32m✓[39m test/mcp-tools.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 103[2mms[22m[39m
+{"ts":"2026-12-26T05:05:30.123Z","level":"error","service":"af-template","msg":"boot migrations failed","error":"ENOTDIR: not a directory, mkdir '/tmp/af-template-ready-retry-Dgla5w/db-dir/data'"}
+{"ts":"2026-12-26T05:06:00.123Z","level":"info","service":"af-template","msg":"migrations complete","backend":"sqlite"}
+{"ts":"2026-12-26T05:06:00.123Z","level":"info","service":"af-template","msg":"service ready","version":"0.2.1","backend":"sqlite"}
+{"ts":"2026-12-26T05:05:30.158Z","level":"info","service":"af-template","msg":"migrations complete","backend":"sqlite"}
+{"ts":"2026-12-26T05:05:30.158Z","level":"info","service":"af-template","msg":"service ready","version":"0.2.1","backend":"sqlite"}
+ [32m✓[39m test/mcp-route.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 94[2mms[22m[39m
+ [32m✓[39m test/triad-routes.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 196[2mms[22m[39m
+ [32m✓[39m test/entrypoint.test.ts [2m([22m[2m24 tests[22m[2m)[22m[33m 1188[2mms[22m[39m
+ [32m✓[39m test/started-app.test.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 1721[2mms[22m[39m
+   [32m✓[39m started Next.js app (.next missing skips) [2m(2)[22m
+     [33m[2m✓[22m[39m GET /api/ready returns 200 within 20s when started with SQLite[33m 1130[2mms[22m[39m
+     [33m[2m✓[22m[39m GET /api/ready returns 503 when configured with an unreachable PostgreSQL address[33m 589[2mms[22m[39m
+{"ts":"2026-12-26T05:05:41.608Z","level":"info","service":"af-template","msg":"service ready","version":"0.2.1","backend":"sqlite"}
+{"ts":"2026-12-26T05:05:41.609Z","level":"warn","service":"af-template","msg":"OIDC_ENABLED is set, but af-template exposes local auth routes only; reporting oidcEnabled=false"}
+ [32m✓[39m test/auth-routes.test.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 19529[2mms[22m[39m
+   [32m✓[39m template local auth, session revocation, and local-users router [2m(9)[22m
+     [33m[2m✓[22m[39m supports login, session hydration, local-user CRUD, revocation on disable/password-change, and logout[33m 3701[2mms[22m[39m
+     [33m[2m✓[22m[39m CORE-027: rejects cross-origin and non-JSON login requests before parsing or throttling[33m 1250[2mms[22m[39m
+     [33m[2m✓[22m[39m CORE-028: enforces default process-wide unknown-IP ceiling (20) across distinct usernames[33m 7016[2mms[22m[39m
+     [33m[2m✓[22m[39m throttles repeated failed local login attempts with 429 and Retry-After[33m 571[2mms[22m[39m
+     [33m[2m✓[22m[39m CORE-033: replaying an already-logged-out or pre-reset cookie to logout does not revoke a newer active session[33m 2428[2mms[22m[39m
+     [33m[2m✓[22m[39m CORE-034: repeated failed attempts on one username with no trusted IP do not lock out another username[33m 4350[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m8 passed[39m[22m[90m (8)[39m
+[2m      Tests [22m [1m[32m63 passed[39m[22m[90m (63)[39m
+[2m   Start at [22m 00:05:28
+[2m   Duration [22m 20.36s[2m (tests 85%, import 8%, transform 6%)[22m
+

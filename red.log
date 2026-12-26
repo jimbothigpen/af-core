@@ -1,0 +1,197 @@
+
+> @agent-fabric/core@0.3.3 test
+> vitest run --run test/secrets/openbao.test.ts
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core[39m
+
+ [31m❯[39m test/secrets/openbao.test.ts [2m([22m[2m22 tests[22m[2m | [22m[31m13 failed[39m[2m)[22m[33m 750[2mms[22m[39m
+   [31m❯[39m OpenBao checked envelopes and shared list contract [2m(11)[22m
+[31m     [31m×[31m rejects malformed read  without writing[39m[32m 13[2mms[22m[39m
+[31m     [31m×[31m rejects malformed read {} without writing[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m rejects malformed read null without writing[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m rejects malformed read [] without writing[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m rejects malformed read {bad without writing[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m rejects malformed read {"data":{"data":{}}} without writing[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m rejects malformed read {"data":{"data":{},"metadata":{"version":0}}} without writing[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m exposes record version and requires explicit replacement[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m rejects malformed write, list, login and delete successes[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m soft deletes latest or selected versions and destroys only explicitly[39m[32m 1[2mms[22m[39m
+[31m     [31m×[31m matches core-212 full sorted recursive literal-prefix list cases and hides deleted keys[39m[32m 4[2mms[22m[39m
+   [32m✓[39m resolveOpenBaoConfig [2m(4)[22m
+     [32m✓[39m returns null when OPENBAO_ADDR is unset or blank[32m 1[2mms[22m[39m
+     [32m✓[39m reads config from env and *_FILE with defaults[32m 1[2mms[22m[39m
+     [32m✓[39m requires https for non-loopback hosts unless OPENBAO_ALLOW_INSECURE_HTTP=true[32m 1[2mms[22m[39m
+     [32m✓[39m rejects embedded URL credentials, invalid schemes, bad timeouts, and missing auth[32m 1[2mms[22m[39m
+   [31m❯[39m OpenBaoSecretStore with local HTTP server [2m(1)[22m
+[31m     [31m×[31m authenticates with AppRole and performs KV v2 CRUD, list, bao: refs, and healthCheck[39m[32m 35[2mms[22m[39m
+   [32m✓[39m OpenBaoSecretStore token lifecycle and security [2m(2)[22m
+     [32m✓[39m uses single-flight AppRole login, renews via renew-self, and falls back to re-login on 403[32m 33[2mms[22m[39m
+     [32m✓[39m rejects path traversal and never leaks secret_id, tokens, or secret values in errors[32m 1[2mms[22m[39m
+   [31m❯[39m OpenBaoSecretStore audit remediations (CORE-002, CORE-007, CORE-008) [2m(4)[22m
+[31m     [31m×[31m merges #field writes with KV v2 CAS and preserves concurrent field updates (CORE-002)[39m[32m 41[2mms[22m[39m
+     [32m✓[39m bounds CAS conflict retries and surfaces request_failed on persistent 409[32m 176[2mms[22m[39m
+     [32m✓[39m uses redirect: manual and rejects 3xx redirects without forwarding credentials (CORE-007)[32m 13[2mms[22m[39m
+     [33m[2m✓[22m[39m enforces timeout across stalled response bodies, caps body size, and recovers authPromise (CORE-008)[33m 421[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 13 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed read  without writing
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed read {} without writing
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed read null without writing
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed read [] without writing
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed read {bad without writing
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed read {"data":{"data":{}}} without writing
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed read {"data":{"data":{},"metadata":{"version":0}}} without writing
+[31m[1mAssertionError[22m: promise resolved "null" instead of rejecting[39m
+
+[32m- Expected:[39m
+Error {
+  "message": "rejected promise",
+}
+
+[31m+ Received:[39m
+null
+
+[36m [2m❯[22m test/secrets/openbao.test.ts:[2m49:35[22m[39m
+    [90m 47|[39m       [35mreturn[39m [35mnew[39m [33mResponse[39m(body[33m,[39m { status[33m:[39m [34m200[39m })[33m;[39m
+    [90m 48|[39m     })[33m;[39m
+    [90m 49|[39m     await expect(store.get('app')).rejects.toBeInstanceOf(SecretStoreP…
+    [90m   |[39m                                   [31m^[39m
+    [90m 50|[39m     await expect(store.getRecord('app')).rejects.toBeInstanceOf(Secret…
+    [90m 51|[39m     await expect(store.set('bao:secret/app#a', 'v')).rejects.toBeInsta…
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/7]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mexposes record version and requires explicit replacement
+[31m[1mTypeError[22m: store.getRecordWithVersion is not a function[39m
+[36m [2m❯[22m test/secrets/openbao.test.ts:[2m64:24[22m[39m
+    [90m 62|[39m       return Response.json({ data: { data: { a: '1' }, metadata: { ver…
+    [90m 63|[39m     })[33m;[39m
+    [90m 64|[39m     expect(await store.getRecordWithVersion('app')).toEqual({ data: { …
+    [90m   |[39m                        [31m^[39m
+    [90m 65|[39m     await expect(store.setRecord('app', { b: '2' })).rejects.toMatchOb…
+    [90m 66|[39m     [35mawait[39m store[33m.[39m[34msetRecord[39m([32m'app'[39m[33m,[39m { b[33m:[39m [32m'2'[39m }[33m,[39m { replace[33m:[39m [35mtrue[39m })[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/7]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mrejects malformed write, list, login and delete successes
+[31m[1mAssertionError[22m: promise resolved "undefined" instead of rejecting[39m
+
+[32m- Expected:[39m
+Error {
+  "message": "rejected promise",
+}
+
+[31m+ Received:[39m
+undefined
+
+[36m [2m❯[22m test/secrets/openbao.test.ts:[2m72:64[22m[39m
+    [90m 70|[39m   it('rejects malformed write, list, login and delete successes', asyn…
+    [90m 71|[39m     [35mconst[39m store [33m=[39m [34mtestStore[39m([35masync[39m () [33m=>[39m [33mResponse[39m[33m.[39m[34mjson[39m({}))[33m;[39m
+    [90m 72|[39m     await expect(store.setRecord('app', {}, { replace: true })).reject…
+    [90m   |[39m                                                                [31m^[39m
+    [90m 73|[39m     await expect(store.list()).rejects.toBeInstanceOf(SecretStoreProto…
+    [90m 74|[39m     await expect(store.delete('app')).rejects.toBeInstanceOf(SecretSto…
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/7]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22msoft deletes latest or selected versions and destroys only explicitly
+[31m[1mTypeError[22m: store.deleteVersions is not a function[39m
+[36m [2m❯[22m test/secrets/openbao.test.ts:[2m90:17[22m[39m
+    [90m 88|[39m     })[33m;[39m
+    [90m 89|[39m     [35mawait[39m store[33m.[39m[35mdelete[39m([32m'app'[39m)[33m;[39m
+    [90m 90|[39m     [35mawait[39m store[33m.[39m[34mdeleteVersions[39m([32m'app'[39m[33m,[39m [[34m1[39m[33m,[39m [34m3[39m])[33m;[39m
+    [90m   |[39m                 [31m^[39m
+    [90m 91|[39m     [35mawait[39m store[33m.[39m[34mdestroyAll[39m([32m'app'[39m)[33m;[39m
+    [90m 92|[39m     [34mexpect[39m(calls)[33m.[39m[34mtoEqual[39m([
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/7]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBao checked envelopes and shared list contract[2m > [22mmatches core-212 full sorted recursive literal-prefix list cases and hides deleted keys
+[31m[1mAssertionError[22m: expected [ 'z/', 'app/', 'app_other/', …(2) ] to deeply equal [ Array(6) ][39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  [[22m
+[32m-   "app/db/host",[39m
+[32m-   "app/redis/url",[39m
+[32m-   "app_other/key",[39m
+[32m-   "pct%key/a",[39m
+[32m-   "pctXkey/b",[39m
+[32m-   "z/last",[39m
+[31m+   "z/",[39m
+[31m+   "app/",[39m
+[31m+   "app_other/",[39m
+[31m+   "pct%key/",[39m
+[31m+   "pctXkey/",[39m
+[2m  ][22m
+
+[36m [2m❯[22m test/secrets/openbao.test.ts:[2m117:32[22m[39m
+    [90m115|[39m     })[33m;[39m
+    [90m116|[39m     [35mconst[39m visible [33m=[39m keys[33m.[39m[34mfilter[39m(k [33m=>[39m k [33m!==[39m [32m'app/db/pass'[39m)[33m.[39m[34msort[39m()[33m;[39m
+    [90m117|[39m     [34mexpect[39m([35mawait[39m store[33m.[39m[34mlist[39m())[33m.[39m[34mtoEqual[39m(visible)[33m;[39m
+    [90m   |[39m                                [31m^[39m
+    [90m118|[39m     expect(await store.list('app/')).toEqual(['app/db/host', 'app/redi…
+    [90m119|[39m     [34mexpect[39m([35mawait[39m store[33m.[39m[34mlist[39m([32m'app/db/'[39m))[33m.[39m[34mtoEqual[39m([[32m'app/db/host'[39m])[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/7]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBaoSecretStore with local HTTP server[2m > [22mauthenticates with AppRole and performs KV v2 CRUD, list, bao: refs, and healthCheck
+[31m[1mAssertionError[22m: expected [ 'api/key' ] to deeply equal [ 'apps/api/key' ][39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  [[22m
+[32m-   "apps/api/key",[39m
+[31m+   "api/key",[39m
+[2m  ][22m
+
+[36m [2m❯[22m test/secrets/openbao.test.ts:[2m379:44[22m[39m
+    [90m377|[39m       })[33m;[39m
+    [90m378|[39m
+    [90m379|[39m       [34mexpect[39m([35mawait[39m baoStore[33m.[39m[34mlist[39m([32m'apps/'[39m))[33m.[39m[34mtoEqual[39m([[32m'apps/api/key'[39m])[33m;[39m
+    [90m   |[39m                                            [31m^[39m
+    [90m380|[39m       [34mexpect[39m([35mawait[39m baoStore[33m.[39m[34mlist[39m([32m'nonexistent/'[39m))[33m.[39m[34mtoEqual[39m([])[33m;[39m
+    [90m381|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/7]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m test/secrets/openbao.test.ts[2m > [22mOpenBaoSecretStore audit remediations (CORE-002, CORE-007, CORE-008)[2m > [22mmerges #field writes with KV v2 CAS and preserves concurrent field updates (CORE-002)
+[31m[1mAssertionError[22m: expected { value: '3', d: '4' } to deeply equal { Object (a, b, ...) }[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "a": "1",[39m
+[32m-   "b": "new",[39m
+[2m    "d": "4",[22m
+[2m    "value": "3",[22m
+[2m  }[22m
+
+[36m [2m❯[22m test/secrets/openbao.test.ts:[2m660:42[22m[39m
+    [90m658|[39m         store[33m.[39m[35mset[39m([32m'bao:secret/app#d'[39m[33m,[39m [32m'4'[39m)[33m,[39m
+    [90m659|[39m       ])[33m;[39m
+    [90m660|[39m       [34mexpect[39m(kv[33m.[39m[35mget[39m([32m'secret/app'[39m)[33m?.[39mdata)[33m.[39m[34mtoEqual[39m({
+    [90m   |[39m                                          [31m^[39m
+    [90m661|[39m         a[33m:[39m [32m'1'[39m[33m,[39m
+    [90m662|[39m         b[33m:[39m [32m'new'[39m[33m,[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/7]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m13 failed[39m[22m[2m | [22m[1m[32m9 passed[39m[22m[90m (22)[39m
+[2m   Start at [22m 23:56:17
+[2m   Duration [22m 997ms[2m (tests 84%, import 9%, transform 7%)[22m
+
+npm error Lifecycle script `test` failed with error:
+npm error code 1
+npm error path /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core
+npm error workspace @agent-fabric/core@0.3.3
+npm error location /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core
+npm error command failed
+npm error command sh -c vitest run --run test/secrets/openbao.test.ts

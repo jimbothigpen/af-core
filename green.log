@@ -1,0 +1,16 @@
+
+> @agent-fabric/core@0.3.3 test
+> vitest run --run test/secrets/openbao.test.ts
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core[39m
+
+ [32m✓[39m test/secrets/openbao.test.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 759[2mms[22m[39m
+   [32m✓[39m OpenBaoSecretStore audit remediations (CORE-002, CORE-007, CORE-008) [2m(4)[22m
+     [33m[2m✓[22m[39m enforces timeout across stalled response bodies, caps body size, and recovers authPromise (CORE-008)[33m 406[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m22 passed[39m[22m[90m (22)[39m
+[2m   Start at [22m 00:02:10
+[2m   Duration [22m 1.02s[2m (tests 83%, import 9%, transform 7%)[22m
+

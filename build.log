@@ -1,0 +1,195 @@
+
+> af-core-workspace@0.0.0 build
+> npm run build --workspaces --if-present
+
+
+> @agent-fabric/core@0.3.3 build
+> npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs
+
+
+> @agent-fabric/core@0.3.3 clean
+> node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"
+
+CLI Building entry: {"db/index":"src/db/index.ts","config/index":"src/config/index.ts","auth/index":"src/auth/index.ts","mcp/index":"src/mcp/index.ts","ops/index":"src/ops/index.ts","ai/index":"src/ai/index.ts","agent/index":"src/agent/index.ts","icons/index":"src/icons/index.ts","net/index":"src/net/index.ts","cache/index":"src/cache/index.ts","storage/index":"src/storage/index.ts","otel/index":"src/otel/index.ts","secrets/index":"src/secrets/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"tailwind/index":"src/tailwind/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"ui/index":"src/ui/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/core/tsup.config.ts
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CJS Build start
+CLI Target: node22
+ESM Build start
+CJS dist/tailwind/index.cjs     1.50 KB
+CJS dist/tailwind/index.cjs.map 3.99 KB
+CJS ⚡️ Build success in 314ms
+ESM dist/tailwind/index.js     1.31 KB
+ESM dist/tailwind/index.js.map 3.99 KB
+ESM ⚡️ Build success in 319ms
+DTS Build start
+ESM dist/ui/index.js     110.11 KB
+ESM dist/ui/index.js.map 226.43 KB
+ESM ⚡️ Build success in 649ms
+DTS Build start
+DTS Build start
+"createHash", "randomBytes", "scrypt" and "timingSafeEqual" are imported from external module "crypto" but never used in "dist/ops/index.js".
+"createCipheriv", "randomBytes" and "timingSafeEqual" are imported from external module "crypto" but never used in "dist/ai/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/secrets/index.js".
+ESM dist/config/index.js      21.02 KB
+ESM dist/db/index.js          45.88 KB
+ESM dist/ops/index.js         40.78 KB
+ESM dist/ai/index.js          41.35 KB
+ESM dist/agent/index.js       21.88 KB
+ESM dist/net/index.js         15.43 KB
+ESM dist/cache/index.js       11.96 KB
+ESM dist/icons/index.js       5.76 KB
+ESM dist/storage/index.js     7.18 KB
+ESM dist/otel/index.js        8.52 KB
+ESM dist/secrets/index.js     79.53 KB
+ESM dist/mcp/index.js         48.24 KB
+ESM dist/auth/index.js        144.35 KB
+ESM dist/config/index.js.map  52.06 KB
+ESM dist/ai/index.js.map      124.26 KB
+ESM dist/agent/index.js.map   63.23 KB
+ESM dist/db/index.js.map      115.61 KB
+ESM dist/net/index.js.map     40.00 KB
+ESM dist/cache/index.js.map   29.20 KB
+ESM dist/icons/index.js.map   16.26 KB
+ESM dist/otel/index.js.map    29.03 KB
+ESM dist/storage/index.js.map 19.87 KB
+ESM dist/ops/index.js.map     162.20 KB
+ESM dist/mcp/index.js.map     130.61 KB
+ESM dist/secrets/index.js.map 190.91 KB
+ESM dist/auth/index.js.map    402.05 KB
+ESM ⚡️ Build success in 1565ms
+DTS ⚡️ Build success in 1412ms
+DTS dist/tailwind/index.d.ts  3.01 KB
+DTS dist/tailwind/index.d.cts 3.01 KB
+DTS ⚡️ Build success in 2684ms
+DTS dist/ui/index.d.ts 34.11 KB
+DTS ⚡️ Build success in 14825ms
+DTS dist/agent/index.d.ts      11.42 KB
+DTS dist/ai/index.d.ts         16.50 KB
+DTS dist/auth/index.d.ts       80.61 KB
+DTS dist/cache/index.d.ts      2.90 KB
+DTS dist/config/index.d.ts     6.80 KB
+DTS dist/db/index.d.ts         8.12 KB
+DTS dist/icons/index.d.ts      2.37 KB
+DTS dist/mcp/index.d.ts        22.95 KB
+DTS dist/net/index.d.ts        3.25 KB
+DTS dist/ops/index.d.ts        23.78 KB
+DTS dist/otel/index.d.ts       1.67 KB
+DTS dist/secrets/index.d.ts    12.97 KB
+DTS dist/storage/index.d.ts    3.50 KB
+DTS dist/client-9HbaUwro.d.ts  7.40 KB
+DTS dist/audit-Bs6jsrFj.d.ts   1.95 KB
+DTS dist/crypto-DW-ZNxyY.d.ts  4.13 KB
+DTS dist/migrate-Dcy7VYhp.d.ts 3.27 KB
+DTS dist/client-BA9bzh-u.d.ts  138.80 KB
+af: 'use client'; ensured in dist/ui/index.js
+af: dist/styles.css copied
+
+> @agent-fabric/models@0.3.3 build
+> npm run clean && tsup
+
+
+> @agent-fabric/models@0.3.3 clean
+> node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"
+
+CLI Building entry: {"index":"src/index.ts","providers/index":"src/providers/index.ts","registry":"src/registry.ts","specialists":"src/specialists.ts","piiGuard":"src/piiGuard.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/models/tsup.config.ts
+CLI Target: node22
+ESM Build start
+DTS Build start
+ESM dist/specialists.js         15.18 KB
+ESM dist/providers/index.js     50.77 KB
+ESM dist/registry.js            57.12 KB
+ESM dist/piiGuard.js            12.46 KB
+ESM dist/index.js               100.87 KB
+ESM dist/specialists.js.map     39.49 KB
+ESM dist/providers/index.js.map 118.76 KB
+ESM dist/registry.js.map        137.80 KB
+ESM dist/piiGuard.js.map        32.43 KB
+ESM dist/index.js.map           240.77 KB
+ESM ⚡️ Build success in 374ms
+DTS ⚡️ Build success in 3680ms
+DTS dist/index.d.ts               11.46 KB
+DTS dist/piiGuard.d.ts            587.00 B
+DTS dist/providers/index.d.ts     9.92 KB
+DTS dist/registry.d.ts            3.85 KB
+DTS dist/specialists.d.ts         1.70 KB
+DTS dist/provider-BtDNVbEH.d.ts   2.40 KB
+DTS dist/slotRunner-CnjqFReP.d.ts 4.58 KB
+DTS dist/types-DCLmE8Uf.d.ts      4.76 KB
+
+> @agent-fabric/verify@0.3.3 build
+> tsup
+
+CLI Building entry: {"cli":"src/cli.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-worker/af-worker-1/scratch/run-20261226T044320Z-632dbf55/repo/code/packages/verify/tsup.config.ts
+CLI Target: node22
+CLI Cleaning output folder
+ESM Build start
+ESM dist/cli.js     48.22 KB
+ESM dist/cli.js.map 98.69 KB
+ESM ⚡️ Build success in 38ms
+
+> af-template@0.2.1 build
+> next build
+
+▲ Next.js 16.5.0 (Turbopack)
+✓ Running next.config.mjs took 104ms
+Attention: Next.js now collects completely anonymous telemetry regarding usage.
+This information is used to shape Next.js' roadmap and prioritize features.
+You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+https://nextjs.org/telemetry
+
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 7.3s
+  Running TypeScript ...
+  Finished TypeScript in 5.4s ...
+  Collecting page data using 15 workers ...
+  Generating static pages using 15 workers (0/1) ...
+✓ Generating static pages using 15 workers (1/1) in 82ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ƒ /
+├ ƒ /_not-found
+├ ƒ /.well-known/oauth-protected-resource
+├ ƒ /api/auth/capabilities
+├ ƒ /api/auth/local-users
+├ ƒ /api/auth/local-users/[id]
+├ ƒ /api/auth/local-users/[id]/reset-password
+├ ƒ /api/auth/local-users/password
+├ ƒ /api/auth/login
+├ ƒ /api/auth/logout
+├ ƒ /api/auth/session
+├ ƒ /api/capabilities
+├ ƒ /api/health
+├ ƒ /api/mcp
+├ ƒ /api/openapi.json
+├ ƒ /api/ready
+├ ƒ /assistant
+├ ƒ /login
+└ ƒ /settings
+
+
+ƒ Proxy (Middleware)
+
+ƒ  (Dynamic)  server-rendered on demand
+
