@@ -142,12 +142,14 @@ describe('ModelRolesPanel', () => {
     await flushAsync();
 
     const writerCard = container.querySelector('[data-role-key="writer"]')!;
-    const writerEnableSwitch = writerCard.querySelector('button[role="switch"][data-role-control="enabled"]') as HTMLButtonElement;
-    const writerFailOpenSwitch = writerCard.querySelector('button[role="switch"][data-role-control="fail-open"]') as HTMLButtonElement;
+    const writerEnableSwitch = writerCard.querySelector('button[role="switch"][name="writer.enabled"]') as HTMLButtonElement;
+    const writerFailOpenSwitch = writerCard.querySelector('button[role="switch"][name="writer.failOpen"]') as HTMLButtonElement;
     const writerInput = writerCard.querySelector('input[type="text"]') as HTMLInputElement;
 
     act(() => {
       writerEnableSwitch.click();
+    });
+    act(() => {
       writerFailOpenSwitch.click();
       setInputValue(writerInput, 'anthropic::claude-3-7-sonnet, gpt-4o-mini');
     });
