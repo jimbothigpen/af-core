@@ -260,9 +260,42 @@ export function createMcpEventsController(options: {
   const recheckAuthMs = options.eventOptions?.recheckAuthMs ?? DEFAULT_EVENT_RECHECK_AUTH_MS;
   const webhooks = options.eventOptions?.webhooks;
   if (webhooks !== undefined) {
-    if (!webhooks || typeof webhooks !== 'object' || !webhooks.store || typeof webhooks.store !== 'object') {
+    const store = webhooks?.store as Partial<WebhookSubscriptionStore> | undefined;
+    if (!store || (['get', 'put', 'delete', 'listByName'] as const).some((name) => typeof store[name] !== 'function')) {
       throw new TypeError('eventOptions.webhooks.store is required');
     }
+  }
+
+  /** Callers see a neutral text when the store fails; the cause is logged. */
+  function storeFailed(operation: string, err: unknown): Error {
+    try {
+      options.logger?.error('MCP webhook store failed', { operation, error: redactSensitiveFields(err) });
+    } catch {
+      // Never let logger failures replace the neutral error.
+    }
+    return new Error('Webhook subscriptions are unavailable');
+  }
+
+  function neutralStore(store: WebhookSubscriptionStore): WebhookSubscriptionStore {
+    const guard = async <T>(operation: string, run: () => Promise<T> | T): Promise<T> => {
+      try {
+        return await run();
+      } catch (err) {
+        throw storeFailed(operation, err);
+      }
+    };
+    return {
+      get: (id) => guard('get', () => store.get(id)),
+      put: (record) => guard('put', () => store.put(record)),
+      delete: (id) => guard('delete', () => store.delete(id)),
+      async *listByName(name) {
+        try {
+          yield* store.listByName(name);
+        } catch (err) {
+          throw storeFailed('listByName', err);
+        }
+      },
+    };
   }
 
   let lastWebhookPruneAt: number | undefined;
@@ -350,7 +383,7 @@ export function createMcpEventsController(options: {
       ? {
         webhookTtlMs: webhooks.ttlMs ?? DEFAULT_EVENT_WEBHOOK_TTL_MS,
         webhookSender: nodeWebhookSender(),
-        webhookStore: webhooks.store,
+        webhookStore: neutralStore(webhooks.store),
         ...(webhooks.trustedOrigins !== undefined ? { trustedOrigins: webhooks.trustedOrigins } : {}),
       }
       : {}),
@@ -419,7 +452,8 @@ export function createMcpEventsController(options: {
           auth = authStorage.getStore()?.auth;
         } else if (ctx.mode === 'webhook') {
           const entry = subscriptions.get(ctx.subscriptionId);
-          auth = entry?.auth ?? parsePrincipalAuth(ctx.principal);
+          // The first check of a renewal can run before the renewal is answered.
+          auth = entry?.auth ?? authStorage.getStore()?.auth ?? parsePrincipalAuth(ctx.principal);
         } else {
           const entry = subscriptions.get(ctx.subscriptionId);
           if (entry) {
@@ -500,10 +534,22 @@ export function createMcpEventsController(options: {
           ? (params as { name?: unknown }).name
           : undefined;
         const event = typeof name === 'string' ? eventsByName.get(name) : undefined;
-        if (event) {
-          await authorize(event, auth);
+        if (!event) return next(request, ctx);
+        const authorized = await authorize(event, auth);
+        const result = await next(request, ctx);
+        // A renewal does not run onSubscribe, and it may reach another process than the first request.
+        const mode = (params as { delivery?: { mode?: unknown } }).delivery?.mode;
+        const id = (result as { id?: unknown } | undefined)?.id;
+        if (mode === 'webhook' && typeof id === 'string') {
+          const stored = authStorage.getStore();
+          subscriptions.set(id, {
+            auth: authorized,
+            headers: stored?.headers ?? new Headers(),
+            requestUrl: stored?.requestUrl ?? 'http://localhost/mcp',
+            lastAuthCheckAt: Date.now(),
+          });
         }
-        return next(request, ctx);
+        return result;
       };
       server.server.use('events/poll', authorizeEventRequest);
       server.server.use('events/subscribe', authorizeEventRequest);
