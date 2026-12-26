@@ -256,7 +256,7 @@ describe('safeFetch (X10)', () => {
       safeFetch(`${base}/x`, {
         env: {},
         allowedHosts: ['127.0.0.1'],
-        allowedPorts: [new URL(base).port],
+        allowedPorts: [80, new URL(base).port],
         resolve: async () => [{ address: '127.0.0.1', family: 4 }],
       }),
     ).rejects.toThrow(/private or reserved/);
@@ -412,7 +412,7 @@ describe('safeFetch (X10)', () => {
       safeFetch(`http://127.0.0.1:${port}/start`, {
         env: {},
         allowedHosts: ['127.0.0.1', 'hang-hop.example.test'],
-        allowedPorts: [port],
+        allowedPorts: [80, port],
         timeoutMs: 100,
         resolve: (hostname) =>
           hostname === '127.0.0.1'
