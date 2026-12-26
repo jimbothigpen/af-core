@@ -10,6 +10,7 @@ const OIDC_ERROR_MESSAGES: Record<string, string> = {
   no_role: 'Your account does not have an assigned role for this service.',
   invalid_state: 'Your sign-in session expired or was invalid. Please try again.',
   provider_unavailable: 'The identity provider is currently unavailable. Please try again later.',
+  service_unavailable: 'Sign-in service is temporarily unavailable. Please try again later.',
 };
 
 function resolveLoginError(code: string | string[] | undefined): string | undefined {

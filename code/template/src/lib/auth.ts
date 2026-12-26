@@ -4,7 +4,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { getEnvBool } from '@agent-fabric/core/config';
+import { getEnvBool, getEnvOrFile } from '@agent-fabric/core/config';
 import {
   authenticateLocalUser,
   createLocalSessionAuthenticator,
@@ -226,8 +226,8 @@ export function isTemplateOidcEnabled(env: NodeJS.ProcessEnv = process.env): boo
   const flag = getEnvBool('OIDC_ENABLED', config.oidc.enabled, env);
   if (!flag) return false;
   const missing: string[] = [];
-  if (!env.OIDC_ISSUER?.trim()) missing.push('OIDC_ISSUER');
-  if (!env.OIDC_CLIENT_ID?.trim()) missing.push('OIDC_CLIENT_ID');
+  if (!getEnvOrFile('OIDC_ISSUER', env)?.trim()) missing.push('OIDC_ISSUER');
+  if (!getEnvOrFile('OIDC_CLIENT_ID', env)?.trim()) missing.push('OIDC_CLIENT_ID');
   if (missing.length > 0) {
     if (!oidcConfigWarned) {
       oidcConfigWarned = true;

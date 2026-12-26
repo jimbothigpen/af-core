@@ -1,5 +1,5 @@
 import { getTemplateOidcHandlers, isTemplateOidcEnabled } from '@/lib/auth';
-import { config } from '@/lib/server';
+import { config, log } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,7 +14,11 @@ export async function GET(request: Request): Promise<Response> {
       return Response.redirect(`${publicUrl}/login?error=provider_unavailable`, 302);
     }
     return res;
-  } catch {
-    return Response.redirect(`${publicUrl}/login?error=provider_unavailable`, 302);
+  } catch (error) {
+    log.warn('oidc route error', {
+      step: 'login',
+      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+    });
+    return Response.redirect(`${publicUrl}/login?error=service_unavailable`, 302);
   }
 }

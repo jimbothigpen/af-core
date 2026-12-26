@@ -152,7 +152,7 @@ describe('template local auth, session revocation, and local-users router', () =
     );
     expect(await sessionRes.json()).toMatchObject({
       authenticated: true,
-      user: { id: aliceId, role: 'admin', authMethod: 'local' },
+      user: { id: aliceId, label: 'alice', role: 'admin', authMethod: 'local' },
     });
 
     // Alice changes her own password -> prior cookie is immediately revoked
@@ -491,7 +491,7 @@ describe('template local auth, session revocation, and local-users router', () =
       const hydrated = await (await session(new Request('http://localhost:3000/api/auth/session', { headers: { cookie: sessionCookie } }))).json();
       expect(hydrated).toMatchObject({
         authenticated: true,
-        user: { id: 'oidc-template-user', role: 'user', authMethod: 'oidc' },
+        user: { id: 'oidc-template-user', label: 'OIDC User', role: 'user', authMethod: 'oidc' },
       });
       expect(JSON.stringify(hydrated)).not.toContain('provider-secret');
       expect((await logout(new Request('http://localhost:3000/api/auth/oidc/logout', { method: 'POST', headers: { cookie: sessionCookie, origin: 'https://evil.example' } }))).status).toBe(403);
@@ -624,7 +624,7 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(sessionAfterReplay.status).toBe(200);
     expect(await sessionAfterReplay.json()).toMatchObject({
       authenticated: true,
-      user: { id: carolId, authMethod: 'local' },
+      user: { id: carolId, label: 'carol-logout', authMethod: 'local' },
     });
 
     // 2. Copied cookie from BEFORE password reset posting to logout leaves post-reset cookie3 valid.
@@ -662,7 +662,7 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(sessionAfterResetReplay.status).toBe(200);
     expect(await sessionAfterResetReplay.json()).toMatchObject({
       authenticated: true,
-      user: { id: carolId, authMethod: 'local' },
+      user: { id: carolId, label: 'carol-logout', authMethod: 'local' },
     });
   });
 
@@ -787,6 +787,30 @@ describe('template local auth, session revocation, and local-users router', () =
       expect(res.headers.get('location')).toBe('http://localhost:3000/login?error=provider_unavailable');
     } finally {
       fetchMock.mockRestore();
+    }
+  });
+
+  it('supports OIDC_ISSUER_FILE and OIDC_CLIENT_ID_FILE in isTemplateOidcEnabled', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'af-oidc-file-'));
+    try {
+      const issuerFile = join(dir, 'oidc-issuer.txt');
+      const clientIdFile = join(dir, 'oidc-client-id.txt');
+      writeFileSync(issuerFile, 'https://file-idp.example.test\n');
+      writeFileSync(clientIdFile, 'file-client-id\n');
+
+      vi.stubEnv('OIDC_ENABLED', 'true');
+      vi.stubEnv('OIDC_ISSUER', '');
+      vi.stubEnv('OIDC_CLIENT_ID', '');
+      vi.stubEnv('OIDC_ISSUER_FILE', issuerFile);
+      vi.stubEnv('OIDC_CLIENT_ID_FILE', clientIdFile);
+
+      const { isTemplateOidcEnabled } = await import('../src/lib/auth');
+      expect(isTemplateOidcEnabled()).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
