@@ -257,12 +257,49 @@ function assertScopesPermitted(
   }
 }
 
-function parseOptionalExpiresAt(raw: unknown, nowMs: number): Date | null {
-  if (raw === undefined || raw === null) return null;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > MAX_EXPIRES_DAYS) {
-    throw new ValidationError(`expiresInDays must be a positive number up to ${MAX_EXPIRES_DAYS}`);
+const ALLOWED_CREATE_FIELDS = new Set([
+  'name',
+  'scopes',
+  'expiresInDays',
+  'expiresAt',
+  'rateLimitRpm',
+]);
+
+function assertNoUnknownCreateFields(body: Record<string, unknown>): void {
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_CREATE_FIELDS.has(key)) {
+      throw new ValidationError(`Unknown field: ${key}`);
+    }
   }
-  return new Date(nowMs + raw * MS_PER_DAY);
+}
+
+function parseOptionalExpires(
+  expiresInDays: unknown,
+  expiresAt: unknown,
+  nowMs: number,
+): Date | null {
+  const hasDays = expiresInDays !== undefined && expiresInDays !== null;
+  const hasAt = expiresAt !== undefined && expiresAt !== null;
+  if (hasDays && hasAt) {
+    throw new ValidationError('Specify either expiresInDays or expiresAt, not both');
+  }
+  if (hasDays) {
+    if (typeof expiresInDays !== 'number' || !Number.isFinite(expiresInDays) || expiresInDays <= 0 || expiresInDays > MAX_EXPIRES_DAYS) {
+      throw new ValidationError(`expiresInDays must be a positive number up to ${MAX_EXPIRES_DAYS}`);
+    }
+    return new Date(nowMs + expiresInDays * MS_PER_DAY);
+  }
+  if (hasAt) {
+    if (typeof expiresAt !== 'string' || expiresAt.trim() === '') {
+      throw new ValidationError('expiresAt must be an ISO-8601 timestamp string');
+    }
+    const ts = Date.parse(expiresAt);
+    if (!Number.isFinite(ts) || ts <= nowMs || ts > nowMs + MAX_EXPIRES_DAYS * MS_PER_DAY) {
+      throw new ValidationError(`expiresAt must be a future ISO time at most ${MAX_EXPIRES_DAYS} days ahead`);
+    }
+    return new Date(ts);
+  }
+  return null;
 }
 
 function parseOptionalRateLimitRpm(raw: unknown): number | null {
@@ -349,6 +386,7 @@ export async function handleCreateApiKey(
     if (!isPlainObject(rawBody)) {
       throw new ValidationError('Request body must be a JSON object');
     }
+    assertNoUnknownCreateFields(rawBody);
 
     if (typeof rawBody.name !== 'string') {
       throw new ValidationError('name is required');
@@ -359,7 +397,7 @@ export async function handleCreateApiKey(
     }
     const scopes = validateScopesInput(rawBody.scopes);
     const nowDate = options.now ? options.now() : new Date();
-    const expiresAt = parseOptionalExpiresAt(rawBody.expiresInDays, nowDate.getTime());
+    const expiresAt = parseOptionalExpires(rawBody.expiresInDays, rawBody.expiresAt, nowDate.getTime());
     const rateLimitRpm = parseOptionalRateLimitRpm(rawBody.rateLimitRpm);
 
     const manageAll = await resolveCanManageAll(options, actor);
