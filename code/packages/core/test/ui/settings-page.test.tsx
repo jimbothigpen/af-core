@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { SettingsPage, type SettingsSection } from '../../src/ui/index.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
@@ -158,5 +159,36 @@ describe('SettingsPage', () => {
     expect(layout.className).toContain('flex-col');
     expect(layout.className).toMatch(/\b(md|lg):flex-row\b/);
     expect(nav.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('hydrates at ?section=security after SSR without window with no recoverable hydration error', () => {
+    const sections = makeSections();
+    let html = '';
+    vi.stubGlobal('window', undefined);
+    try {
+      html = renderToString(<SettingsPage sections={sections} />);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(html).toContain('General settings content');
+
+    window.history.replaceState(null, '', '/settings?section=security');
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    document.body.appendChild(container);
+
+    const onRecoverableError = vi.fn();
+    let root!: Root;
+    act(() => {
+      root = hydrateRoot(container, <SettingsPage sections={sections} />, {
+        onRecoverableError,
+      });
+    });
+    mounted.push({ root, container });
+
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Security settings content');
+    expect(container.textContent).not.toContain('General settings content');
   });
 });
