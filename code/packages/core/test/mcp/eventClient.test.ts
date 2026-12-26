@@ -2,6 +2,7 @@ import http from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
+  createInMemoryCursorStore,
   createMcpHandler,
   defineMcpEvent,
   subscribeMcpEvents,
@@ -21,6 +22,7 @@ async function readBody(req: http.IncomingMessage): Promise<Uint8Array> {
 
 async function startHttpServer(handlerRef: { current: Handler }): Promise<{
   url: string;
+  cutConnections: () => void;
   close: () => Promise<void>;
 }> {
   const sockets = new Set<import('node:net').Socket>();
@@ -52,6 +54,7 @@ async function startHttpServer(handlerRef: { current: Handler }): Promise<{
       res.end();
       return;
     }
+    res.flushHeaders();
     const reader = webResponse.body.getReader();
     try {
       while (true) {
@@ -74,6 +77,9 @@ async function startHttpServer(handlerRef: { current: Handler }): Promise<{
   const port = (server.address() as { port: number }).port;
   return {
     url: `http://127.0.0.1:${port}/api/mcp`,
+    cutConnections: () => {
+      for (const s of sockets) s.destroy();
+    },
     close: async () => {
       for (const s of sockets) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -172,6 +178,7 @@ describe('subscribeMcpEvents', () => {
       headers: { authorization: 'Bearer k1' },
       event: 'ops.incident',
       args: { channel: 'alerts' },
+      cursorStore: createInMemoryCursorStore('0'),
       initialBackoffMs: 20,
       maxBackoffMs: 80,
       onEvent: (ev) => {
@@ -197,6 +204,7 @@ describe('subscribeMcpEvents', () => {
       if (serverDown) return new Response('unavailable', { status: 503 });
       return restartedHandler(req);
     };
+    srv.cutConnections();
     await waitFor(() => errors.length > errorsBeforeCut);
     serverDown = false;
 
@@ -217,7 +225,7 @@ describe('subscribeMcpEvents', () => {
     const srv = await startHttpServer(handlerRef);
     cleanups.push(srv.close);
 
-    let savedCursor: string | null = null;
+    let savedCursor: string | null = '0';
     const setCalls: Array<string | null> = [];
     const cursorStore: McpEventCursorStore = {
       get: () => savedCursor,
@@ -290,6 +298,7 @@ describe('subscribeMcpEvents', () => {
       },
       event: 'ops.incident',
       args: { channel: 'alerts' },
+      cursorStore: createInMemoryCursorStore('0'),
       initialBackoffMs: 20,
       maxBackoffMs: 50,
       onEvent: (ev) => {
@@ -306,11 +315,12 @@ describe('subscribeMcpEvents', () => {
     // Rotate key on server, then renew key in client provider.
     activeKey = 'new-key';
     store.push({ id: 'e2', message: 'with-new-key' });
-    // Trigger an auth failure on a fresh request by restarting handler with new key.
+    // Trigger an auth failure on a fresh request by restarting handler with new key and cutting the stream.
     handlerRef.current = makeEventHandler({
       store,
       validTokens: () => new Set([activeKey]),
     });
+    srv.cutConnections();
     await waitFor(() => errors.length >= 1);
     clientKey = 'new-key';
 
@@ -411,6 +421,7 @@ describe('subscribeMcpEvents', () => {
       headers: { authorization: 'Bearer k1' },
       event: 'ops.incident',
       args: { channel: 'alerts' },
+      cursorStore: createInMemoryCursorStore('0'),
       initialBackoffMs: 20,
       pollIntervalFloorMs: 10,
       onEvent: (ev) => {
@@ -449,6 +460,7 @@ describe('subscribeMcpEvents', () => {
       headers: { authorization: 'Bearer k1' },
       event: 'ops.incident',
       args: { channel: 'alerts' },
+      cursorStore: createInMemoryCursorStore('0'),
       initialBackoffMs: 20,
       pollIntervalFloorMs: 10,
       onEvent: (ev) => {
