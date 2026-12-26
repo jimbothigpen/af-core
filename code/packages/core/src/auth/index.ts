@@ -203,6 +203,17 @@ export type {
   ApiKeyHeader,
 } from './apiKeys.js';
 
+export { createDbApiKeyStore } from './apiKeysDb.js';
+export type {
+  CreateDbApiKeyInput,
+  CreatedApiKey,
+  DbApiKeyRecord,
+  DbApiKeyStore,
+  DbApiKeyStoreOptions,
+  ListDbApiKeysOptions,
+  PublicApiKeyRecord,
+} from './apiKeysDb.js';
+
 export {
   AUTH_MODE_ENV,
   AuthConfigurationError,

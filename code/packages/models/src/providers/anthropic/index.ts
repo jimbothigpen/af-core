@@ -51,7 +51,7 @@ class AnthropicProvider extends BaseModelProvider<AnthropicConfig> {
     );
 
     if (!res.ok) {
-      throw new Error(`Failed to fetch Anthropic models: ${res.statusText}`);
+      throw new Error(`Anthropic API returned HTTP ${res.status}`);
     }
 
     const payload = (await res.json()) as { data?: any[] };
@@ -79,15 +79,10 @@ class AnthropicProvider extends BaseModelProvider<AnthropicConfig> {
   }
 
   async loadChatModel(key: string): Promise<BaseLLM<any>> {
-    const modelList = await this.getModelList();
-
-    const exists = modelList.chat.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Anthropic Chat Model. Invalid Model Selected',
-      );
-    }
+    await this.ensureChatModelExists(
+      key,
+      'Error Loading Anthropic Chat Model. Invalid Model Selected',
+    );
 
     return new AnthropicLLM({
       apiKey: this.config.apiKey,

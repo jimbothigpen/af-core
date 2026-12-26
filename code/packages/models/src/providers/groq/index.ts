@@ -47,7 +47,7 @@ class GroqProvider extends BaseModelProvider<GroqConfig> {
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to fetch Groq models: ${res.statusText}`);
+      throw new Error(`Groq API returned HTTP ${res.status}`);
     }
 
     const data = (await res.json()) as { data?: any[] };
@@ -78,13 +78,10 @@ class GroqProvider extends BaseModelProvider<GroqConfig> {
   }
 
   async loadChatModel(key: string): Promise<BaseLLM<any>> {
-    const modelList = await this.getModelList();
-
-    const exists = modelList.chat.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error('Error Loading Groq Chat Model. Invalid Model Selected');
-    }
+    await this.ensureChatModelExists(
+      key,
+      'Error Loading Groq Chat Model. Invalid Model Selected',
+    );
 
     return new GroqLLM({
       apiKey: this.config.apiKey,

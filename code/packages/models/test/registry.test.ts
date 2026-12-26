@@ -3,7 +3,7 @@ import BaseEmbedding from '../src/base/embedding.js';
 import BaseLLM from '../src/base/llm.js';
 import BaseModelProvider from '../src/base/provider.js';
 import { ModelRegistry, createInMemoryRegistryCache } from '../src/registry.js';
-import type { ConfigModelProvider, ModelList } from '../src/types.js';
+import type { ConfigModelProvider, FetchLike, ModelList } from '../src/types.js';
 
 class MockChatLLM extends BaseLLM<Record<string, any>> {
   async generateText() {
@@ -133,12 +133,15 @@ describe('ModelRegistry', () => {
         name: 'Good Provider',
         chatModels: [{ key: 'm-chat', name: 'M Chat' }],
         embeddingModels: [{ key: 'm-embed', name: 'M Embed' }],
+        status: 'ok',
       },
       {
         id: 'p-bad',
         name: 'Failing Provider',
-        chatModels: [{ key: 'error', name: 'upstream timeout' }],
+        chatModels: [],
         embeddingModels: [],
+        status: 'error',
+        error: 'upstream timeout',
       },
     ]);
 
@@ -232,4 +235,295 @@ describe('ModelRegistry', () => {
     await registry.removeProvider('id-1');
     expect(await registry.getActiveProviders()).toHaveLength(0);
   });
+
+  it('does not save or update invalid provider settings and persists parsed settings', async () => {
+    const store: ConfigModelProvider[] = [];
+    const saveProvider = vi.fn((type: string, name: string, config: Record<string, any>) => {
+      const created: ConfigModelProvider = {
+        id: `id-${store.length + 1}`,
+        name,
+        type,
+        chatModels: [],
+        embeddingModels: [],
+        config,
+      };
+      store.push(created);
+      return created;
+    });
+    const updateProvider = vi.fn((id: string, name: string, config: Record<string, any>) => {
+      const entry = store.find((p) => p.id === id)!;
+      entry.name = name;
+      entry.config = config;
+      return entry;
+    });
+
+    const registry = new ModelRegistry({
+      loadProviders: () => store,
+      saveProvider,
+      updateProvider,
+      fetchImpl: vi.fn(async () =>
+        new Response(JSON.stringify({ data: [] }), { status: 200 }),
+      ) as unknown as typeof fetch,
+    });
+
+    await expect(registry.addProvider('gemini', 'Bad Gemini', {})).rejects.toThrow(
+      /API key/i,
+    );
+    expect(saveProvider).not.toHaveBeenCalled();
+
+    const added = await registry.addProvider('openai', 'Gateway', {
+      baseURL: 'https://gateway.example.com/v1///',
+    });
+    expect(saveProvider).toHaveBeenCalledWith('openai', 'Gateway', {
+      apiKey: 'not-needed',
+      baseURL: 'https://gateway.example.com/v1',
+      customHeaders: undefined,
+    });
+    expect(added.config.baseURL).toBe('https://gateway.example.com/v1');
+
+    await expect(
+      registry.updateProvider(added.id, 'Bad Update', { baseURL: '' }),
+    ).rejects.toThrow(/Base URL/i);
+    expect(updateProvider).not.toHaveBeenCalled();
+
+    const updated = await registry.updateProvider(added.id, 'Gateway 2', {
+      baseURL: 'https://gateway2.example.com/v1/',
+    });
+    expect(updateProvider).toHaveBeenCalledWith(added.id, 'Gateway 2', {
+      apiKey: 'not-needed',
+      baseURL: 'https://gateway2.example.com/v1',
+      customHeaders: undefined,
+    });
+    expect(updated.config.baseURL).toBe('https://gateway2.example.com/v1');
+  });
+
+  it('reports hanging or failing provider discovery as status error with no models', async () => {
+    class HangingProvider extends BaseModelProvider<Record<string, any>> {
+      async getDefaultModels(): Promise<ModelList> {
+        return new Promise(() => {});
+      }
+      async getModelList(): Promise<ModelList> {
+        return this.getDefaultModels();
+      }
+      async loadChatModel() {
+        return new MockChatLLM({});
+      }
+      async loadEmbeddingModel() {
+        return new MockEmbedding({});
+      }
+      static override parseAndValidate(raw: any) {
+        return raw ?? {};
+      }
+      static override getProviderConfigFields() {
+        return [];
+      }
+      static override getProviderMetadata() {
+        return { key: 'hanging', name: 'Hanging' };
+      }
+    }
+
+    const store: ConfigModelProvider[] = [
+      {
+        id: 'p-hang',
+        name: 'Hanging Provider',
+        type: 'hanging',
+        chatModels: [],
+        embeddingModels: [],
+        config: {},
+      },
+    ];
+    const onError = vi.fn();
+
+    const registry = new ModelRegistry({
+      loadProviders: () => store,
+      saveProvider: (type, name, config) => ({
+        id: 'p-hang-2',
+        name,
+        type,
+        chatModels: [],
+        embeddingModels: [],
+        config,
+      }),
+      providers: { hanging: HangingProvider },
+      discoveryTimeoutMs: 30,
+      onError,
+    });
+
+    const active = await registry.getActiveProviders();
+    expect(active).toHaveLength(1);
+    expect(active[0]?.chatModels).toEqual([]);
+    expect(active[0]?.embeddingModels).toEqual([]);
+    expect(active[0]?.status).toBe('error');
+    expect(active[0]?.error).toBeTruthy();
+
+    const added = await registry.addProvider('hanging', 'Hanging 2', {});
+    expect(added.chatModels).toEqual([]);
+    expect(added.embeddingModels).toEqual([]);
+    expect(added.status).toBe('error');
+    expect(added.error).toBeTruthy();
+  });
+
+  it.each([
+    {
+      type: 'openai',
+      config: {
+        apiKey: `${'sk'}-secret-key-openai-1234`,
+        baseURL: 'https://compat.example.com/v1',
+      },
+    },
+    {
+      type: 'groq',
+      config: { apiKey: `${'gsk'}_secret_key_groq_1234` },
+    },
+    {
+      type: 'gemini',
+      config: { apiKey: `${'AIza'}SecretGeminiKey1234` },
+    },
+    {
+      type: 'anthropic',
+      config: { apiKey: `${'sk'}-ant-secret-key-1234` },
+    },
+    {
+      type: 'ollama',
+      config: { baseURL: 'http://127.0.0.1:11434' },
+    },
+    {
+      type: 'lmstudio',
+      config: { baseURL: 'http://127.0.0.1:1234/v1' },
+    },
+    {
+      type: 'lemonade',
+      config: { baseURL: 'http://127.0.0.1:8000/api/v1', apiKey: 'lem-secret-key-1234' },
+    },
+  ])(
+    'reports status error without leaking keys or body on 401, connection refused, and hang for $type',
+    async ({ type, config }) => {
+      const secretMarker =
+        typeof (config as { apiKey?: unknown }).apiKey === 'string'
+          ? (config as { apiKey: string }).apiKey
+          : '';
+      const bodyMarker = 'UPSTREAM_SENSITIVE_BODY_MARKER';
+
+      const modes: Array<'401' | 'refused' | 'hang'> = ['401', 'refused', 'hang'];
+      for (const mode of modes) {
+        const fetchImpl: FetchLike = (_input, init) => {
+          if (mode === '401') {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: bodyMarker, key: secretMarker }), {
+                status: 401,
+                statusText: `Unauthorized ${bodyMarker} ${secretMarker}`,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            );
+          }
+          if (mode === 'refused') {
+            return Promise.reject(new TypeError('fetch failed: ECONNREFUSED'));
+          }
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(init.signal?.reason ?? new Error('aborted'));
+            });
+          });
+        };
+
+        const registry = new ModelRegistry({
+          loadProviders: () => [
+            {
+              id: `p-${type}-${mode}`,
+              name: `${type}-${mode}`,
+              type,
+              chatModels: [],
+              embeddingModels: [],
+              config,
+            },
+          ],
+          fetchImpl,
+          discoveryTimeoutMs: 30,
+          onError: () => {},
+        });
+
+        const active = await registry.getActiveProviders();
+        expect(active).toHaveLength(1);
+        expect(active[0]?.status).toBe('error');
+        expect(active[0]?.chatModels).toEqual([]);
+        expect(active[0]?.embeddingModels).toEqual([]);
+        expect(active[0]?.error).toBeTruthy();
+        expect(active[0]!.error!.length).toBeLessThanOrEqual(200);
+        expect(active[0]?.error).not.toContain(bodyMarker);
+        if (secretMarker) {
+          expect(active[0]?.error).not.toContain(secretMarker);
+        }
+      }
+    },
+  );
+
+  it.each([
+    {
+      type: 'openai',
+      config: {
+        apiKey: `${'sk'}-custom-openai`,
+        baseURL: 'https://compat.example.com/v1',
+      },
+    },
+    {
+      type: 'groq',
+      config: { apiKey: `${'gsk'}_custom_groq` },
+    },
+    {
+      type: 'gemini',
+      config: { apiKey: `${'AIza'}CustomGemini` },
+    },
+    {
+      type: 'anthropic',
+      config: { apiKey: `${'sk'}-ant-custom` },
+    },
+    {
+      type: 'ollama',
+      config: { baseURL: 'http://127.0.0.1:11434' },
+    },
+    {
+      type: 'lmstudio',
+      config: { baseURL: 'http://127.0.0.1:1234/v1' },
+    },
+    {
+      type: 'lemonade',
+      config: { baseURL: 'http://127.0.0.1:8000/api/v1' },
+    },
+  ])(
+    'keeps configured custom models loadable and listed alongside status error on 404 for $type',
+    async ({ type, config }) => {
+      const fetchImpl: FetchLike = () =>
+        Promise.resolve(
+          new Response('Not Found', { status: 404, statusText: 'Not Found' }),
+        );
+
+      const registry = new ModelRegistry({
+        loadProviders: () => [
+          {
+            id: `p-custom-${type}`,
+            name: `Custom ${type}`,
+            type,
+            chatModels: [{ key: 'mine', name: 'Mine' }],
+            embeddingModels: [],
+            config,
+          },
+        ],
+        fetchImpl,
+        onError: () => {},
+      });
+
+      const active = await registry.getActiveProviders();
+      expect(active).toHaveLength(1);
+      expect(active[0]?.status).toBe('error');
+      expect(active[0]?.error).toContain('404');
+      expect(active[0]?.chatModels).toEqual([{ key: 'mine', name: 'Mine' }]);
+
+      const loadedMine = await registry.loadChatModel(`p-custom-${type}`, 'mine');
+      expect(loadedMine).toBeDefined();
+
+      await expect(
+        registry.loadChatModel(`p-custom-${type}`, 'unknown-model'),
+      ).rejects.toThrow(/404/);
+    },
+  );
 });

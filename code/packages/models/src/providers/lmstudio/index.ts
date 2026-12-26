@@ -91,15 +91,10 @@ class LMStudioProvider extends BaseModelProvider<LMStudioConfig> {
   }
 
   async loadChatModel(key: string): Promise<BaseLLM<any>> {
-    const modelList = await this.getModelList();
-
-    const exists = modelList.chat.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading LM Studio Chat Model. Invalid Model Selected',
-      );
-    }
+    await this.ensureChatModelExists(
+      key,
+      'Error Loading LM Studio Chat Model. Invalid Model Selected',
+    );
 
     return new LMStudioLLM({
       apiKey: 'lm-studio',
@@ -111,14 +106,10 @@ class LMStudioProvider extends BaseModelProvider<LMStudioConfig> {
   }
 
   async loadEmbeddingModel(key: string): Promise<BaseEmbedding<any>> {
-    const modelList = await this.getModelList();
-    const exists = modelList.embedding.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading LM Studio Embedding Model. Invalid Model Selected.',
-      );
-    }
+    await this.ensureEmbeddingModelExists(
+      key,
+      'Error Loading LM Studio Embedding Model. Invalid Model Selected.',
+    );
 
     return new LMStudioEmbedding({
       apiKey: 'lm-studio',

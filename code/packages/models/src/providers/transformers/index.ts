@@ -61,14 +61,10 @@ class TransformersProvider extends BaseModelProvider<TransformersConfig> {
   }
 
   async loadEmbeddingModel(key: string): Promise<BaseEmbedding<any>> {
-    const modelList = await this.getModelList();
-    const exists = modelList.embedding.find((m) => m.key === key);
-
-    if (!exists) {
-      throw new Error(
-        'Error Loading Transformers Embedding Model. Invalid Model Selected.',
-      );
-    }
+    await this.ensureEmbeddingModelExists(
+      key,
+      'Error Loading Transformers Embedding Model. Invalid Model Selected.',
+    );
 
     return new TransformerEmbedding({
       model: key,

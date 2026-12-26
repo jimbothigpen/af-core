@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CONFIG_INVALIDATE_CHANNEL,
@@ -8,6 +11,7 @@ import {
   type ConfigRow,
   type ConfigStore,
 } from '../../src/config/manager.js';
+import { UnknownSettingError, defineSettings } from '../../src/config/schema.js';
 import { ENCRYPTED_PREFIX } from '../../src/config/crypto.js';
 
 const KEY = 'c'.repeat(64);
@@ -364,5 +368,400 @@ describe('ConfigManager.set store state synchronization', () => {
     expect(upsertSpy).not.toHaveBeenCalled();
     expect(store.rows.get('TOKEN')!.value).toBe('old');
     expect(manager.get('TOKEN')).toBe('old');
+  });
+});
+
+describe('ConfigManager schema enforcement (unknown key, defaults, env)', () => {
+  const schema = defineSettings({
+    host: { type: 'string', default: 'localhost', env: 'APP_HOST' },
+    port: { type: 'int', default: 3000, env: 'APP_PORT' },
+    enabled: { type: 'boolean', default: true },
+    apiKey: { type: 'string', secret: true },
+    provider: { type: 'document', secretPaths: ['apiKey', 'nested.token'] },
+  });
+
+  it('refuses unknown keys on reads, writes, and deletes', async () => {
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env, schema });
+
+    expect(() => manager.get('unknown')).toThrow(UnknownSettingError);
+    expect(() => manager.getBool('unknown')).toThrow(UnknownSettingError);
+    expect(() => manager.getInt('unknown', 0)).toThrow(UnknownSettingError);
+    expect(() => manager.getDocument('unknown')).toThrow(UnknownSettingError);
+    await expect(manager.getFresh('unknown')).rejects.toBeInstanceOf(UnknownSettingError);
+    await expect(manager.set('unknown', 'val')).rejects.toBeInstanceOf(UnknownSettingError);
+    await expect(manager.setDocument('unknown', { a: 1 })).rejects.toBeInstanceOf(UnknownSettingError);
+    await expect(manager.delete('unknown')).rejects.toBeInstanceOf(UnknownSettingError);
+    expect(store.rows.size).toBe(0);
+  });
+
+  it('falls back to env and schema defaults when not in store, and encrypts schema secrets automatically', async () => {
+    const store = memoryStore();
+    const withEnv = { ...env, APP_HOST: 'api.example.com' } as NodeJS.ProcessEnv;
+    const manager = new ConfigManager({ store, env: withEnv, schema });
+
+    expect(manager.get('host')).toBe('api.example.com');
+    expect(manager.getInt('port', 0)).toBe(3000);
+    expect(manager.getBool('enabled')).toBe(true);
+
+    await manager.set('apiKey', 'sk-schema-secret');
+    expect(store.rows.get('apiKey')!.isSecret).toBe(true);
+    expect(store.rows.get('apiKey')!.value.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(manager.get('apiKey')).toBe('sk-schema-secret');
+  });
+});
+
+describe('ConfigManager nested documents & per-field secrets', () => {
+  it('stores one JSON row per top-level key and encrypts nested secrets one by one', async () => {
+    const store = memoryStore();
+    const schema = defineSettings({
+      llm: { type: 'document', secretPaths: ['apiKey', 'auth.token'] },
+    });
+    const manager = new ConfigManager({ store, env, schema });
+
+    await manager.setDocument('llm', {
+      endpoint: 'https://api.example.test',
+      apiKey: 'sk-top-secret',
+      auth: { token: 'tok-nested-secret', region: 'us-east-1' },
+    });
+
+    const rawRow = store.rows.get('llm')!;
+    expect(rawRow).toBeDefined();
+    expect(rawRow.isSecret).toBe(false);
+    const parsedRaw = JSON.parse(rawRow.value) as {
+      endpoint: string;
+      apiKey: string;
+      auth: { token: string; region: string };
+    };
+    expect(parsedRaw.endpoint).toBe('https://api.example.test');
+    expect(parsedRaw.auth.region).toBe('us-east-1');
+    expect(parsedRaw.apiKey.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(parsedRaw.auth.token.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    // Encrypted one by one (distinct ciphertexts/IVs)
+    expect(parsedRaw.apiKey).not.toBe(parsedRaw.auth.token);
+
+    // Public snapshots never leak encrypted blobs
+    expect(JSON.stringify(manager.toPublicObject())).not.toContain(ENCRYPTED_PREFIX);
+    expect(JSON.stringify(manager.toPublicEntries())).not.toContain(ENCRYPTED_PREFIX);
+
+    const reloaded = new ConfigManager({ store, env, schema });
+    await reloaded.load();
+    expect(reloaded.getDocument('llm')).toEqual({
+      endpoint: 'https://api.example.test',
+      apiKey: 'sk-top-secret',
+      auth: { token: 'tok-nested-secret', region: 'us-east-1' },
+    });
+  });
+
+  it('leaves the old document value intact when setDocument write fails', async () => {
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env });
+    await manager.setDocument('profile', { name: 'old', token: 'old-tok' }, { secretPaths: ['token'] });
+
+    store.upsert = async () => {
+      throw new Error('disk full');
+    };
+
+    await expect(
+      manager.setDocument('profile', { name: 'new', token: 'new-tok' }, { secretPaths: ['token'] }),
+    ).rejects.toThrow('disk full');
+    expect(manager.getDocument('profile')).toEqual({ name: 'old', token: 'old-tok' });
+  });
+});
+
+describe('ConfigManager read during reload, getFresh, and custom invalidationChannel', () => {
+  it('keeps old values readable during reload after invalidation while getFresh awaits the new value', async () => {
+    const store = memoryStore([{ key: 'mode', value: 'v1' }]);
+    const manager = new ConfigManager({ store, env });
+    await manager.load();
+    expect(manager.get('mode')).toBe('v1');
+
+    let resolveReload!: (rows: ConfigRow[]) => void;
+    store.loadAll = () =>
+      new Promise<ConfigRow[]>((resolve) => {
+        resolveReload = resolve;
+      });
+
+    const invalidationPromise = manager.invalidate();
+    // Old value remains readable while reload is in flight
+    expect(manager.get('mode')).toBe('v1');
+
+    let freshResolved = false;
+    const freshPromise = manager.getFresh('mode').then((val) => {
+      freshResolved = true;
+      return val;
+    });
+    await Promise.resolve();
+    expect(freshResolved).toBe(false);
+
+    resolveReload([{ key: 'mode', value: 'v2' }]);
+    await invalidationPromise;
+    await expect(freshPromise).resolves.toBe('v2');
+    expect(manager.get('mode')).toBe('v2');
+  });
+
+  it('uses a custom invalidationChannel when provided', async () => {
+    let handler: ((message: string) => void) | undefined;
+    const publish = vi.fn().mockResolvedValue(1);
+    const subscribe = vi.fn(async (_channel: string, cb: (message: string) => void) => {
+      handler = cb;
+    });
+    const store = memoryStore([{ key: 'k', value: 'initial' }]);
+    const manager = new ConfigManager({
+      store,
+      redis: { publish, subscribe },
+      env,
+      invalidationChannel: 'mmry:config:invalidate',
+    });
+    await manager.load();
+    await manager.subscribe();
+
+    expect(subscribe).toHaveBeenCalledWith('mmry:config:invalidate', expect.any(Function));
+
+    await manager.set('k', 'updated');
+    expect(publish).toHaveBeenCalledWith('mmry:config:invalidate', expect.any(String));
+
+    store.rows.set('k', { key: 'k', value: 'remote' });
+    handler!('{}');
+    await vi.waitFor(() => expect(manager.get('k')).toBe('remote'));
+  });
+
+  it('enforces INFRA_CONFIG_LOCKED on all write paths (set, setDocument, delete)', async () => {
+    const store = memoryStore([{ key: 'existing', value: 'keep' }]);
+    const lockedEnv = { ...env, INFRA_CONFIG_LOCKED: 'true' } as NodeJS.ProcessEnv;
+    const manager = new ConfigManager({ store, env: lockedEnv });
+    await manager.load();
+
+    await expect(manager.set('a', 'b')).rejects.toBeInstanceOf(ConfigLockedError);
+    await expect(manager.setDocument('doc', { x: 1 })).rejects.toBeInstanceOf(ConfigLockedError);
+    await expect(manager.delete('existing')).rejects.toBeInstanceOf(ConfigLockedError);
+
+    expect(store.rows.size).toBe(1);
+    expect(manager.get('existing')).toBe('keep');
+  });
+
+  it('preserves redacted secrets inside arrays by id/key/name and errors without writing when missing or unreadable', async () => {
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env });
+
+    await manager.setDocument(
+      'providers',
+      {
+        list: [
+          { id: 1, apiKey: 'secret-one' },
+          { key: 'k2', apiKey: 'secret-two' },
+          { name: 'n3', apiKey: 'secret-three' },
+        ],
+        one: { token: 'top-token' },
+      },
+      { secretPaths: ['list.apiKey', 'one.token'] },
+    );
+
+    // Reordered list with redacted values matched by id/key/name
+    await manager.setDocument(
+      'providers',
+      {
+        list: [
+          { name: 'n3', apiKey: REDACTED },
+          { id: 1, apiKey: REDACTED },
+          { key: 'k2', apiKey: 'new-two' },
+        ],
+        one: { token: REDACTED },
+      },
+      { secretPaths: ['list.apiKey', 'one.token'] },
+    );
+
+    expect(manager.getDocument('providers')).toEqual({
+      list: [
+        { name: 'n3', apiKey: 'secret-three' },
+        { id: 1, apiKey: 'secret-one' },
+        { key: 'k2', apiKey: 'new-two' },
+      ],
+      one: { token: 'top-token' },
+    });
+
+    // Unmatched entry with REDACTED throws and writes nothing
+    const before = store.rows.get('providers')!.value;
+    await expect(
+      manager.setDocument(
+        'providers',
+        { list: [{ id: 999, apiKey: REDACTED }], one: { token: REDACTED } },
+        { secretPaths: ['list.apiKey', 'one.token'] },
+      ),
+    ).rejects.toThrow(/existing value/i);
+    expect(store.rows.get('providers')!.value).toBe(before);
+
+    // Unreadable ciphertext (wrong key) throws and writes nothing
+    const wrongKeyManager = new ConfigManager({
+      store,
+      env: { APP_ENCRYPTION_KEY: 'd'.repeat(64) } as NodeJS.ProcessEnv,
+    });
+    await wrongKeyManager.load();
+    await expect(
+      wrongKeyManager.setDocument(
+        'providers',
+        { list: [], one: { token: REDACTED } },
+        { secretPaths: ['one.token'] },
+      ),
+    ).rejects.toThrow();
+    expect(store.rows.get('providers')!.value).toBe(before);
+  });
+
+  it('redacts schema secret keys and secretPaths in toPublicObject and toPublicEntries even when stored in clear', async () => {
+    const schema = defineSettings({
+      pw: { type: 'string', secret: true },
+      cfg: { type: 'document', secretPaths: ['one.token'] },
+    });
+    const store = memoryStore([
+      { key: 'pw', value: 'PLAIN', isSecret: false },
+      { key: 'cfg', value: JSON.stringify({ one: { token: 'PLAIN_TOKEN' }, pub: 'ok' }), isSecret: false },
+    ]);
+    const manager = new ConfigManager({ store, env, schema });
+    await manager.load();
+
+    expect(manager.toPublicObject()).toEqual({
+      pw: REDACTED,
+      cfg: JSON.stringify({ one: { token: REDACTED }, pub: 'ok' }),
+    });
+    expect(manager.toPublicEntries()).toEqual([
+      { key: 'pw', value: REDACTED, isSecret: true, updatedAt: null },
+      {
+        key: 'cfg',
+        value: JSON.stringify({ one: { token: REDACTED }, pub: 'ok' }),
+        isSecret: false,
+        updatedAt: null,
+      },
+    ]);
+  });
+
+  it('routes set() on document settings through setDocument() and validates schema types', async () => {
+    const schema = defineSettings({
+      providers: { type: 'document', secretPaths: ['apiKey'] },
+      port: { type: 'int' },
+      ratio: { type: 'number' },
+      flag: { type: 'boolean' },
+      meta: { type: 'json' },
+    });
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env, schema });
+
+    await manager.set('providers', JSON.stringify({ apiKey: 'secret-via-set', host: 'x' }));
+    expect(store.rows.get('providers')!.value).not.toContain('secret-via-set');
+    expect(manager.getDocument('providers')).toEqual({ apiKey: 'secret-via-set', host: 'x' });
+
+    await expect(manager.set('providers', 'not-json')).rejects.toThrow(/setDocument/);
+    await expect(manager.set('port', 'abc')).rejects.toThrow(/int/);
+    await expect(manager.set('ratio', 'nan')).rejects.toThrow(/number/);
+    await expect(manager.set('flag', 'maybe')).rejects.toThrow(/boolean/);
+    await expect(manager.set('meta', '{bad')).rejects.toThrow(/json/);
+
+    await manager.set('port', '8080');
+    await manager.set('ratio', '0.75');
+    await manager.set('flag', 'true');
+    await manager.set('meta', '{"a":1}');
+    expect(manager.getInt('port', 0)).toBe(8080);
+  });
+
+  it('preserves row isSecret on setDocument() unless declassify: true is passed', async () => {
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env });
+
+    await manager.set('blob', JSON.stringify({ a: 1 }), { secret: true });
+    expect(store.rows.get('blob')!.isSecret).toBe(true);
+
+    await manager.setDocument('blob', { a: 2 });
+    expect(store.rows.get('blob')!.isSecret).toBe(true);
+    expect(store.rows.get('blob')!.value.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(manager.getDocument('blob')).toEqual({ a: 2 });
+
+    await manager.setDocument('blob', { a: 3 }, { secret: false, declassify: true });
+    expect(store.rows.get('blob')!.isSecret).toBe(false);
+    expect(manager.getDocument('blob')).toEqual({ a: 3 });
+  });
+
+  it('does not lose writes or deletes that happen while a reload is in flight', async () => {
+    const rows = new Map<string, ConfigRow>([
+      ['k', { key: 'k', value: 'old' }],
+      ['del', { key: 'del', value: 'present' }],
+    ]);
+    let releaseFirstLoad!: () => void;
+    let loadCount = 0;
+    const store: ConfigStore = {
+      async loadAll() {
+        loadCount += 1;
+        if (loadCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstLoad = resolve;
+          });
+        }
+        return [...rows.values()];
+      },
+      async upsert(row) {
+        rows.set(row.key, row);
+      },
+      async remove(key) {
+        rows.delete(key);
+      },
+    };
+
+    const manager = new ConfigManager({ store, env });
+    const loadPromise = manager.load();
+    await manager.set('k', 'new');
+    await manager.delete('del');
+    releaseFirstLoad();
+    await loadPromise;
+
+    expect(manager.get('k')).toBe('new');
+    expect(manager.get('del')).toBeUndefined();
+  });
+
+  it('reads <NAME>_FILE via getEnvOrFile for schema env fallbacks', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-cfg-env-'));
+    try {
+      const secretFile = join(dir, 'secret.txt');
+      writeFileSync(secretFile, 'from-swarm-file\n', 'utf8');
+      const schema = defineSettings({
+        apiToken: { type: 'string', secret: true, env: 'API_TOKEN' },
+      });
+      const manager = new ConfigManager({
+        env: { ...env, API_TOKEN_FILE: secretFile } as NodeJS.ProcessEnv,
+        schema,
+      });
+      expect(manager.get('apiToken')).toBe('from-swarm-file');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('shows empty secrets as empty string in public snapshots and preserves or refuses redacted leaves on secret rows', async () => {
+    const schema = defineSettings({
+      plainSecret: { type: 'string', secret: true },
+      docWithEmpty: { type: 'document', secretPaths: ['one.token'] },
+    });
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env, schema });
+
+    await manager.set('plainSecret', '');
+    await manager.setDocument('docWithEmpty', { one: { token: '' }, label: 'ok' });
+
+    expect(manager.toPublicObject()).toEqual({
+      plainSecret: '',
+      docWithEmpty: JSON.stringify({ one: { token: '' }, label: 'ok' }),
+    });
+
+    // Re-saving the empty secret from public snapshot succeeds without error
+    await manager.setDocument('docWithEmpty', { one: { token: '' }, label: 'ok2' });
+    expect(manager.getDocument('docWithEmpty')).toEqual({ one: { token: '' }, label: 'ok2' });
+
+    // Secret row without secretPaths: preserves old value on REDACTED, errors when missing
+    const unschemed = new ConfigManager({ store: memoryStore(), env });
+    await unschemed.setDocument('secDoc', { a: 'top-secret', b: 1 }, { secret: true });
+    await unschemed.setDocument('secDoc', { a: REDACTED, b: 2 });
+    expect(unschemed.getDocument('secDoc')).toEqual({ a: 'top-secret', b: 2 });
+
+    await expect(
+      unschemed.setDocument('secDoc', { a: 'ok', missing: REDACTED }),
+    ).rejects.toThrow(/existing value/i);
+    expect(unschemed.getDocument('secDoc')).toEqual({ a: 'top-secret', b: 2 });
   });
 });

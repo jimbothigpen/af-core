@@ -23,6 +23,11 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 - `toChatModel(provider, modelId, options?: CoreAdapterOptions): ChatModel` — Adapts a `BaseModelProvider` or `ActiveModelProvider` to the `@agent-fabric/core/ai` `ChatModel` interface (`complete` and `stream`), forwarding `options?.timeoutMs` and `options?.signal` alongside per-request `AbortSignal`s.
 - `toEmbedder(provider, modelId, options?: CoreAdapterOptions): EmbeddingModel` — Adapts a `BaseModelProvider` or `ActiveModelProvider` to the `@agent-fabric/core/ai` `EmbeddingModel` interface (`embed`), composing `options?.timeoutMs` and `options?.signal` with per-request cancellation.
 
+## Provider Discovery & Error Reporting
+
+- `provider.discover({ timeoutMs = 8000, signal })` bounds model discovery requests and supports `AbortSignal` cancellation.
+- In `ModelRegistry`, failed or timed-out discovery returns empty `chatModels` / `embeddingModels` lists with `status: 'error'` and `error` set to the failure message (never a synthetic model entry), and `addProvider` / `updateProvider` run `Provider.parseAndValidate` before persisting settings.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

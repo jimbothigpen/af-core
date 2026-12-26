@@ -1,0 +1,120 @@
+import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
+
+export type SettingType = 'string' | 'boolean' | 'number' | 'int' | 'json' | 'document';
+
+const VALID_SETTING_TYPES = new Set<SettingType>([
+  'string',
+  'boolean',
+  'number',
+  'int',
+  'json',
+  'document',
+]);
+
+export interface SettingFieldDefinition {
+  type: SettingType;
+  secret?: boolean;
+  /** Dot-separated paths (or leaf keys) inside a `json`/`document` setting to encrypt individually. */
+  secretPaths?: readonly string[];
+  default?: unknown;
+  env?: string;
+  description?: string;
+}
+
+export type SettingsDefinition = Record<string, SettingFieldDefinition>;
+
+export class UnknownSettingError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly status = 400 as const;
+  readonly code = 'unknown_setting' as const;
+  readonly key: string;
+
+  constructor(key: string) {
+    super(`Unknown setting key: "${key}"`);
+    this.name = 'UnknownSettingError';
+    this.key = key;
+  }
+}
+
+export interface SettingsSchema<T extends SettingsDefinition = SettingsDefinition> {
+  readonly definition: Readonly<T>;
+  readonly keys: readonly (keyof T & string)[];
+  has(key: string): key is keyof T & string;
+  get(key: string): SettingFieldDefinition | undefined;
+  assertKnownKey(key: string): void;
+  isSecret(key: string): boolean;
+  getSecretPaths(key: string): readonly string[];
+  getDefault(key: string): unknown;
+  getEnvName(key: string): string | undefined;
+}
+
+/**
+ * Declares the known configuration keys for a service so unknown keys are
+ * refused at read/write time and defaults/env fallbacks/secret metadata can be
+ * enforced centrally by `ConfigManager`.
+ */
+export function defineSettings<T extends SettingsDefinition>(definition: T): SettingsSchema<T> {
+  if (typeof definition !== 'object' || definition === null || Array.isArray(definition)) {
+    throw new Error('defineSettings requires a plain object mapping setting keys to definitions');
+  }
+
+  const frozenEntries: Record<string, SettingFieldDefinition> = {};
+  const keys: string[] = [];
+
+  for (const [key, field] of Object.entries(definition)) {
+    if (!key || key.trim() === '') {
+      throw new Error('Setting key must be a non-empty string');
+    }
+    if (!field || typeof field !== 'object' || !VALID_SETTING_TYPES.has(field.type)) {
+      throw new Error(`Invalid setting type for "${key}": ${String((field as { type?: unknown })?.type)}`);
+    }
+    if (field.env !== undefined && (typeof field.env !== 'string' || field.env.trim() === '')) {
+      throw new Error(`Invalid env name for setting "${key}"`);
+    }
+    if (
+      field.secretPaths !== undefined &&
+      (!Array.isArray(field.secretPaths) || field.secretPaths.some((p) => typeof p !== 'string' || p.trim() === ''))
+    ) {
+      throw new Error(`Invalid secretPaths for setting "${key}"`);
+    }
+
+    const cloned: SettingFieldDefinition = {
+      ...field,
+      ...(field.secretPaths ? { secretPaths: Object.freeze([...field.secretPaths]) } : {}),
+    };
+    frozenEntries[key] = Object.freeze(cloned);
+    keys.push(key);
+  }
+
+  const frozenDefinition = Object.freeze(frozenEntries) as Readonly<T>;
+  const frozenKeys = Object.freeze(keys) as readonly (keyof T & string)[];
+  const keySet = new Set<string>(keys);
+
+  return {
+    definition: frozenDefinition,
+    keys: frozenKeys,
+    has(key: string): key is keyof T & string {
+      return keySet.has(key);
+    },
+    get(key: string): SettingFieldDefinition | undefined {
+      return keySet.has(key) ? frozenDefinition[key] : undefined;
+    },
+    assertKnownKey(key: string): void {
+      if (!keySet.has(key)) {
+        throw new UnknownSettingError(key);
+      }
+    },
+    isSecret(key: string): boolean {
+      return keySet.has(key) && frozenDefinition[key]?.secret === true;
+    },
+    getSecretPaths(key: string): readonly string[] {
+      return (keySet.has(key) ? frozenDefinition[key]?.secretPaths : undefined) ?? [];
+    },
+    getDefault(key: string): unknown {
+      return keySet.has(key) ? frozenDefinition[key]?.default : undefined;
+    },
+    getEnvName(key: string): string | undefined {
+      return keySet.has(key) ? frozenDefinition[key]?.env : undefined;
+    },
+  };
+}

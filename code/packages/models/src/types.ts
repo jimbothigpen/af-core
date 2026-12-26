@@ -113,6 +113,13 @@ export type ModelList = {
   chat: Model[];
 };
 
+export type DiscoverOptions = {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+};
+
+export type ProviderStatus = 'ok' | 'error';
+
 export type ProviderMetadata = {
   name: string;
   key: string;
@@ -123,6 +130,8 @@ export type MinimalProvider = {
   name: string;
   chatModels: Model[];
   embeddingModels: Model[];
+  status?: ProviderStatus;
+  error?: string;
 };
 
 export type ModelWithProvider = {
@@ -144,6 +153,8 @@ export type ConfigModelProvider = {
   embeddingModels: Model[];
   config: Record<string, any>;
   hash?: string;
+  status?: ProviderStatus;
+  error?: string;
 };
 
 export type ChatToolChoice =
