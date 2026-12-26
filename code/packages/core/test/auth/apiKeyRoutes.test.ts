@@ -5,14 +5,13 @@ import {
   createDbApiKeyStore,
   createInMemoryAuditStore,
   type Actor,
-  type DbApiKeyStore,
 } from '../../src/auth/index.js';
 import {
   apiKeysMigrations,
   coreMigrations,
   createDbClient,
   runAdvisoryMigrations,
-  type DbClient,
+  type SqliteDbClient,
 } from '../../src/db/index.js';
 
 const MIGRATIONS = [...coreMigrations, ...apiKeysMigrations];
@@ -34,11 +33,18 @@ function jsonReq(
 }
 
 describe('apiKeyRoutes', () => {
-  let client: DbClient;
+  let client: SqliteDbClient;
+  const user1Id = '00000000-0000-4000-8000-000000000001';
+  const user2Id = '00000000-0000-4000-8000-000000000002';
 
   beforeEach(async () => {
-    client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
+    client = (await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} })) as SqliteDbClient;
     await runAdvisoryMigrations(client, { migrations: MIGRATIONS });
+    client.sqlite.exec(`
+      INSERT INTO users (id, username, email, role, password_hash, is_active, tenant_id, created_at, updated_at)
+      VALUES ('${user1Id}', 'user-1', 'u1@example.com', 'user', 'hash', 1, 'acme', 0, 0),
+             ('${user2Id}', 'user-2', 'u2@example.com', 'user', 'hash', 1, 'acme', 0, 0);
+    `);
   });
 
   afterEach(async () => {
@@ -86,7 +92,7 @@ describe('apiKeyRoutes', () => {
 
   it('creates a key, returns plain key once, never returns keyHash, and writes an audit row', async () => {
     const actor = createActor({
-      subject: 'user-1',
+      subject: user1Id,
       tenantId: 'acme',
       authMethod: 'oidc',
       scopes: ['read:items', 'write:items'],
@@ -113,7 +119,7 @@ describe('apiKeyRoutes', () => {
     expect(created.name).toBe('ci-key');
     expect(created.prefix).toBe((created.key as string).slice(0, 16));
     expect(created.scopes).toEqual(['read:items']);
-    expect(created.userId).toBe('user-1');
+    expect(created.userId).toBe(user1Id);
     expect(created.rateLimitRpm).toBe(60);
     expect(typeof created.expiresAt).toBe('string');
     expect(created.lastUsedAt).toBeNull();
@@ -123,7 +129,7 @@ describe('apiKeyRoutes', () => {
 
     expect(audit.rows).toHaveLength(1);
     expect(audit.rows[0]).toMatchObject({
-      actor: 'user-1',
+      actor: user1Id,
       authMethod: 'oidc',
       resourceType: 'api_key',
       resourceId: created.id,
@@ -141,7 +147,7 @@ describe('apiKeyRoutes', () => {
       name: 'ci-key',
       prefix: created.prefix,
       scopes: ['read:items'],
-      userId: 'user-1',
+      userId: user1Id,
       rateLimitRpm: 60,
       expiresAt: created.expiresAt,
       lastUsedAt: null,
@@ -175,8 +181,8 @@ describe('apiKeyRoutes', () => {
   });
 
   it('shows own keys to regular users and all tenant keys to canManageAll', async () => {
-    const user1 = createActor({ subject: 'user-1', tenantId: 'acme', scopes: ['read:items'] });
-    const user2 = createActor({ subject: 'user-2', tenantId: 'acme', scopes: ['read:items'] });
+    const user1 = createActor({ subject: user1Id, tenantId: 'acme', scopes: ['read:items'] });
+    const user2 = createActor({ subject: user2Id, tenantId: 'acme', scopes: ['read:items'] });
     const admin = createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'], scopes: ['read:items'] });
 
     const { router, setActor } = setup({
@@ -203,9 +209,9 @@ describe('apiKeyRoutes', () => {
   });
 
   it('returns 404 for foreign key and foreign tenant on DELETE, and writes audit row on own revoke', async () => {
-    const user1 = createActor({ subject: 'user-1', tenantId: 'acme', scopes: ['read:items'] });
-    const user2 = createActor({ subject: 'user-2', tenantId: 'acme', scopes: ['read:items'] });
-    const foreignTenantUser = createActor({ subject: 'user-1', tenantId: 'other-tenant', scopes: ['read:items'] });
+    const user1 = createActor({ subject: user1Id, tenantId: 'acme', scopes: ['read:items'] });
+    const user2 = createActor({ subject: user2Id, tenantId: 'acme', scopes: ['read:items'] });
+    const foreignTenantUser = createActor({ subject: user1Id, tenantId: 'other-tenant', scopes: ['read:items'] });
 
     const { router, store, audit, setActor } = setup({
       actor: user1,
@@ -245,7 +251,7 @@ describe('apiKeyRoutes', () => {
     const revokeAudits = audit.rows.filter((r) => r.action === 'api_key.revoke');
     expect(revokeAudits).toHaveLength(1);
     expect(revokeAudits[0]).toMatchObject({
-      actor: 'user-1',
+      actor: user1Id,
       resourceType: 'api_key',
       resourceId: created.id,
       tenantId: 'acme',

@@ -341,3 +341,27 @@ export type {
   OidcHandlersOptions,
   OidcOnUserResult,
 } from './oidcHandlers.js';
+
+export {
+  createApiKeyHandlers,
+  createApiKeyRoutes,
+  handleCreateApiKey,
+  handleListApiKeys,
+  handleRevokeApiKey,
+} from './apiKeyRoutes.js';
+export type {
+  ApiKeyAuditSink,
+  ApiKeyCreateRouteItem,
+  ApiKeyHandlers,
+  ApiKeyRouteAction,
+  ApiKeyRouteItem,
+  ApiKeyRouteResponsePayload,
+  ApiKeyRoutesOptions,
+} from './apiKeyRoutes.js';
+
+export { createAuditRoutes, handleListAudit } from './auditRoutes.js';
+export type {
+  AuditRouteItem,
+  AuditRoutesOptions,
+  AuditRoutesResponsePayload,
+} from './auditRoutes.js';
