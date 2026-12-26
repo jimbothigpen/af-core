@@ -170,6 +170,18 @@ export type {
   TableWidget,
 } from './generative-widget-registry.js';
 
+export { McpServersPanel } from './mcp-servers-panel.js';
+export type {
+McpServer,
+McpServerInput,
+McpServerScope,
+McpServerUpdate,
+McpServersApi,
+McpServersPanelProps,
+McpTestedTool,
+McpTestResult,
+} from './mcp-servers-panel.js';
+
 export { SplitWorkspace } from './split-workspace.js';
 export type { SplitWorkspaceProps } from './split-workspace.js';
 
