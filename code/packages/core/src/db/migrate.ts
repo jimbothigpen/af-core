@@ -360,6 +360,47 @@ export const coreMigrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS af_idempotency_expires_at_idx ON af_idempotency (expires_at)`,
     ],
   },
+  {
+    id: '0007_events',
+    pg: [
+      `CREATE TABLE IF NOT EXISTS af_events (
+        id bigserial PRIMARY KEY,
+        event_id uuid NOT NULL,
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        subject text,
+        data jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS af_events_event_id_key ON af_events (event_id)`,
+      `CREATE INDEX IF NOT EXISTS af_events_tenant_name_id_idx ON af_events (tenant_id, name, id)`,
+      `CREATE TABLE IF NOT EXISTS af_event_marks (
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        pruned_through_id bigint NOT NULL,
+        PRIMARY KEY (tenant_id, name)
+      )`,
+    ],
+    sqlite: [
+      `CREATE TABLE IF NOT EXISTS af_events (
+        id integer PRIMARY KEY AUTOINCREMENT,
+        event_id text NOT NULL,
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        subject text,
+        data text NOT NULL,
+        created_at integer NOT NULL
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS af_events_event_id_key ON af_events (event_id)`,
+      `CREATE INDEX IF NOT EXISTS af_events_tenant_name_id_idx ON af_events (tenant_id, name, id)`,
+      `CREATE TABLE IF NOT EXISTS af_event_marks (
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        pruned_through_id integer NOT NULL,
+        PRIMARY KEY (tenant_id, name)
+      )`,
+    ],
+  },
 ];
 
 const USERS_MANAGED_INDEXES = new Set(['users_email_key', 'users_tenant_email_key']);

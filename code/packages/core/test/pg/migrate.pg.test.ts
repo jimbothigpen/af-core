@@ -153,6 +153,7 @@ describe.skipIf(!testDbUrl)('runAdvisoryMigrations (PostgreSQL)', () => {
       '0004_tenant_app_config',
       '0005_user_sessions_text_user_id',
       '0006_idempotency',
+      '0007_events',
     ]);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 

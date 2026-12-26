@@ -165,6 +165,33 @@ export const localUsers = sqliteTable(
   ],
 );
 
+export const afEvents = sqliteTable(
+  'af_events',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    eventId: text('event_id').notNull(),
+    tenantId: text('tenant_id').notNull(),
+    name: text('name').notNull(),
+    subject: text('subject'),
+    data: text('data').notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [
+    uniqueIndex('af_events_event_id_key').on(table.eventId),
+    index('af_events_tenant_name_id_idx').on(table.tenantId, table.name, table.id),
+  ],
+);
+
+export const afEventMarks = sqliteTable(
+  'af_event_marks',
+  {
+    tenantId: text('tenant_id').notNull(),
+    name: text('name').notNull(),
+    prunedThroughId: integer('pruned_through_id').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
+);
+
 export const coreSqliteTables = {
   appConfig,
   users,
@@ -175,6 +202,8 @@ export const coreSqliteTables = {
   apiKeysExtended,
   auditLogs,
   auditLogsExtended,
+  afEvents,
+  afEventMarks,
 } as const;
 
 export type CoreSqliteTables = typeof coreSqliteTables;
