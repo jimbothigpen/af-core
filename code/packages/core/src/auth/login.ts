@@ -260,7 +260,10 @@ export async function throttleLocalLoginAsync(
     }
   };
   let decision = await check(key, rpm);
-  if (decision.allowed && ip && globalRpm > 0) decision = await check(`g:${ip}`, globalRpm);
+  if (decision.allowed && ip && globalRpm > 0) {
+    const globalDecision = await check(`g:${ip}`, globalRpm);
+    if (!globalDecision.allowed) decision = globalDecision;
+  }
   return {
     allowed: decision.allowed,
     ip,
