@@ -43,6 +43,33 @@ describe('resolveBackend', () => {
     expect(resolveBackend({})).toBe('sqlite');
     expect(resolveBackend({ DB_BACKEND: 'sqlite' })).toBe('sqlite');
   });
+
+  it('throws when DATABASE_URL is set together with DB_BACKEND=sqlite', () => {
+    expect(() =>
+      resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db', DB_BACKEND: 'sqlite' }),
+    ).toThrow(/DATABASE_URL.*sqlite|sqlite.*DATABASE_URL/i);
+
+    const path = join(dir, 'url');
+    writeFileSync(path, 'postgres://u:p@localhost:5432/db\n');
+    expect(() => resolveBackend({ DATABASE_URL_FILE: path, DB_BACKEND: 'sqlite' })).toThrow(
+      /DATABASE_URL.*sqlite|sqlite.*DATABASE_URL/i,
+    );
+  });
+
+  it('throws on an unknown backend', () => {
+    expect(() => resolveBackend({ DB_BACKEND: 'mysql' })).toThrow(/mysql|unknown/i);
+  });
+
+  it('lets options.backend win over the environment', () => {
+    expect(resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db' }, { backend: 'sqlite' })).toBe('sqlite');
+    expect(resolveBackend({ DB_BACKEND: 'postgres' }, { backend: 'sqlite' })).toBe('sqlite');
+    expect(
+      resolveBackend(
+        { DATABASE_URL: 'postgres://u:p@localhost:5432/db', DB_BACKEND: 'sqlite' },
+        { backend: 'postgres' },
+      ),
+    ).toBe('postgres');
+  });
 });
 
 describe('resolveSqlitePath', () => {
@@ -52,6 +79,10 @@ describe('resolveSqlitePath', () => {
 
   it('accepts an explicit override', () => {
     expect(resolveSqlitePath({}, { sqlitePath: join(dir, 'custom.sqlite') })).toBe(join(dir, 'custom.sqlite'));
+  });
+
+  it('keeps :memory: in memory without resolving to a filesystem path', () => {
+    expect(resolveSqlitePath({}, { sqlitePath: ':memory:' })).toBe(':memory:');
   });
 });
 
@@ -97,6 +128,36 @@ describe('createDbClient (sqlite)', () => {
     expect(pg.backend).toBe('postgres');
     if (pg.backend === 'postgres') await pg.close();
     expect(existsSync(join(dir, 'data', 'db.sqlite'))).toBe(false);
+  });
+
+  it('opens :memory: in memory without creating a file on disk', async () => {
+    client = (await createDbClient({ env: {}, sqlitePath: ':memory:' })) as SqliteDbClient;
+    expect(client.backend).toBe('sqlite');
+    expect(client.path).toBe(':memory:');
+    expect(client.sqlite.name).toBe(':memory:');
+  });
+
+  it('uses options.backend over environment DATABASE_URL', async () => {
+    client = (await createDbClient({
+      env: sqliteEnv({ DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' }),
+      backend: 'sqlite',
+      sqlitePath: ':memory:',
+    })) as SqliteDbClient;
+    expect(client.backend).toBe('sqlite');
+    expect(client.path).toBe(':memory:');
+  });
+
+  it('requires assertHa: false to bypass HA check, even for :memory:', async () => {
+    await expect(
+      createDbClient({ env: sqliteEnv({ REPLICAS: '2' }), sqlitePath: ':memory:' }),
+    ).rejects.toThrow(/sqlite/i);
+
+    client = (await createDbClient({
+      env: sqliteEnv({ HA_MODE: 'true', REPLICAS: '2' }),
+      sqlitePath: ':memory:',
+      assertHa: false,
+    })) as SqliteDbClient;
+    expect(client.backend).toBe('sqlite');
   });
 });
 

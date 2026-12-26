@@ -43,7 +43,7 @@ export type DbClient = PgDbClient | SqliteDbClient;
 
 export interface CreateDbClientOptions {
   env?: NodeJS.ProcessEnv;
-  /** Explicit backend override; still ignored in favour of a configured URL. */
+  /** Explicit backend override; wins over the environment. */
   backend?: DbBackend;
   databaseUrl?: string;
   readUrl?: string;
@@ -62,15 +62,37 @@ export interface CreateDbClientOptions {
 }
 
 export function resolveBackend(env: NodeJS.ProcessEnv = process.env, options: CreateDbClientOptions = {}): DbBackend {
+  if (options.backend !== undefined) {
+    const explicit = String(options.backend).trim().toLowerCase();
+    if (explicit !== 'postgres' && explicit !== 'sqlite') {
+      throw new Error(`Unknown database backend: ${String(options.backend)}`);
+    }
+    if (explicit === 'sqlite' && options.databaseUrl && options.databaseUrl.trim() !== '') {
+      throw new Error('Cannot set both databaseUrl and backend=sqlite');
+    }
+    return explicit;
+  }
+
+  const rawEnvBackend = env.DB_BACKEND?.trim().toLowerCase();
   const url = options.databaseUrl ?? getEnvOrFile('DATABASE_URL', env);
-  if (url && url.trim() !== '') return 'postgres';
-  const explicit = options.backend ?? (env.DB_BACKEND?.trim().toLowerCase() as DbBackend | undefined);
-  if (explicit === 'postgres') return 'postgres';
-  return 'sqlite';
+  const hasUrl = Boolean(url && url.trim() !== '');
+
+  if (rawEnvBackend !== undefined && rawEnvBackend !== '') {
+    if (rawEnvBackend !== 'postgres' && rawEnvBackend !== 'sqlite') {
+      throw new Error(`Unknown DB_BACKEND: ${env.DB_BACKEND}`);
+    }
+    if (rawEnvBackend === 'sqlite' && hasUrl) {
+      throw new Error('DATABASE_URL cannot be set together with DB_BACKEND=sqlite');
+    }
+    return rawEnvBackend;
+  }
+
+  return hasUrl ? 'postgres' : 'sqlite';
 }
 
 export function resolveSqlitePath(env: NodeJS.ProcessEnv = process.env, options: CreateDbClientOptions = {}): string {
   if (options.sqlitePath) {
+    if (options.sqlitePath === ':memory:') return ':memory:';
     // turbopackIgnore: the SQLite path is a runtime value (never a bundler input).
     return isAbsolute(options.sqlitePath) ? options.sqlitePath : resolve(/* turbopackIgnore: true */ options.sqlitePath);
   }
@@ -113,7 +135,9 @@ async function createPgClient(options: CreateDbClientOptions, env: NodeJS.Proces
 
 async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): Promise<SqliteDbClient> {
   const path = resolveSqlitePath(env, options);
-  mkdirSync(dirname(path), { recursive: true });
+  if (path !== ':memory:') {
+    mkdirSync(dirname(path), { recursive: true });
+  }
 
   const { default: BetterSqlite } = await import('better-sqlite3');
   const { drizzle } = await import('drizzle-orm/better-sqlite3');
