@@ -186,3 +186,59 @@ export async function readJsonWithLimit<T = unknown>(
     throw new InvalidJsonError('Request body must be valid JSON', { cause: error });
   }
 }
+
+/** Minimal zod-compatible schema shape accepted by {@link parseJsonBody}. */
+export interface JsonBodySchema<T> {
+  safeParse(input: unknown):
+    | { success: true; data: T }
+    | { success: false; error?: unknown };
+}
+
+function isJsonMediaType(header: string | null): boolean {
+  const mediaType = header?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (!mediaType) return false;
+  if (mediaType === 'application/json') return true;
+  return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/.test(mediaType);
+}
+
+function validationFieldPaths(error: unknown): string[] {
+  if (typeof error !== 'object' || error === null) return [];
+  const issues = (error as { issues?: unknown }).issues;
+  if (!Array.isArray(issues)) return [];
+  const paths: string[] = [];
+  for (const issue of issues) {
+    if (typeof issue !== 'object' || issue === null) continue;
+    const path = (issue as { path?: unknown }).path;
+    if (!Array.isArray(path) || path.length === 0) continue;
+    const joined = path.map((segment) => String(segment)).join('.');
+    if (joined && !paths.includes(joined)) paths.push(joined);
+  }
+  return paths;
+}
+
+/**
+ * Parses a JSON `Request` body with a schema that exposes `safeParse` (zod).
+ *
+ * Requires an `application/json` or `+json` Content-Type (`415`), reuses the
+ * bounded JSON reader (`413`/`400 invalid_json`), and rejects schema failures
+ * with `400 invalid_request` naming only the failing field paths.
+ */
+export async function parseJsonBody<T>(
+  request: Request,
+  schema: JsonBodySchema<T>,
+  options: ReadBodyOptions = {},
+): Promise<T> {
+  if (!isJsonMediaType(request.headers.get('content-type'))) {
+    throw new PublicError(415, 'unsupported_media_type', 'Content-Type must be application/json');
+  }
+  const input = await readJsonWithLimit(request, options);
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    const paths = validationFieldPaths(result.error);
+    const message = paths.length > 0
+      ? `Invalid request body: ${paths.join(', ')}`
+      : 'Invalid request body';
+    throw new PublicError(400, 'invalid_request', message);
+  }
+  return result.data;
+}

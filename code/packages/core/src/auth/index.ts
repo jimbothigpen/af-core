@@ -274,6 +274,8 @@ export {
   type Actor,
 } from './actor.js';
 
+export { getCookie, parseBearer, parseCookies } from './util.js';
+
 export {
   buildAuditLogRow,
   createAuditWriter,

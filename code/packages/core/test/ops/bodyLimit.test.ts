@@ -245,12 +245,12 @@ describe('parseJsonBody', () => {
 
   function jsonRequest(
     body: unknown,
-    contentType: string | undefined = 'application/json',
+    contentType: string | null = 'application/json',
   ): Request {
     const text = typeof body === 'string' ? body : JSON.stringify(body);
     return new Request('https://api.example.test/items', {
       method: 'POST',
-      headers: contentType === undefined ? undefined : { 'content-type': contentType },
+      headers: contentType === null ? undefined : { 'content-type': contentType },
       body: text,
     });
   }
@@ -275,7 +275,7 @@ describe('parseJsonBody', () => {
   });
 
   it('rejects missing or non-JSON Content-Type with PublicError 415', async () => {
-    for (const contentType of [undefined, 'text/plain', 'application/x-www-form-urlencoded']) {
+    for (const contentType of [null, 'text/plain', 'application/x-www-form-urlencoded']) {
       const error = await parseJsonBody(jsonRequest({ name: 'alpha', count: 3 }, contentType), Schema)
         .catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(PublicError);
