@@ -1,3 +1,5 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -99,6 +101,38 @@ function firstContent(body: JsonRpcResponse): { uri: string; mimeType?: string; 
   const result = body.result as { contents: { uri: string; mimeType?: string; text: string }[] };
   return result.contents[0]!;
 }
+
+describe('MCP v2 migration', () => {
+  it('ships the maintained server instead of the v1 runtime', async () => {
+    const manifest = JSON.parse(await (await import('node:fs/promises')).readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+    expect(manifest.dependencies['@modelcontextprotocol/server']).toBe('^2.6.0');
+    expect(manifest.dependencies['@modelcontextprotocol/sdk']).toBeUndefined();
+    expect(manifest.devDependencies['@modelcontextprotocol/sdk']).toBeDefined();
+  });
+
+  it('lets a v1 client connect, list tools and authorized skills, and call a tool', async () => {
+    const provider = await createSkillProvider({ skills: [...inMemorySkills, {
+      name: 'private', description: 'Private', scopes: ['private'],
+      body: '---\nname: private\ndescription: Private\n---\nPrivate',
+    }] });
+    const handler = handlerWithSkills(provider);
+    const client = new Client({ name: 'v1-client', version: '1' });
+    const transport = new StreamableHTTPClientTransport(new URL(ENDPOINT), {
+      fetch: async (input, init) => handler(new Request(input, init)),
+    });
+    try {
+      await client.connect(transport);
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['noop']);
+      const skills = await client.request({ method: 'skills/list', params: {} }, z.object({
+        resultType: z.literal('complete'), skills: z.array(z.object({ uri: z.string() }).passthrough()),
+      }));
+      expect(skills.skills.map((skill) => skill.uri)).toEqual(['skill://research/SKILL.md', 'skill://writing/SKILL.md']);
+      expect(await client.callTool({ name: 'noop', arguments: {} })).toEqual({ content: [{ type: 'text', text: '{"ok":true}' }] });
+    } finally {
+      await client.close();
+    }
+  });
+});
 
 describe('skill path helpers', () => {
   it('resolves plain relative paths', () => {
