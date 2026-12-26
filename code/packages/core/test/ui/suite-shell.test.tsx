@@ -7,7 +7,6 @@ import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  AppShell,
   Card,
   DataTable,
   EmptyState,
@@ -20,6 +19,7 @@ import {
   Toolbar,
   createIconSvg,
   useSuiteSession,
+  userLabel,
 } from '../../src/ui/index.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
@@ -255,6 +255,7 @@ describe('SuiteShell', () => {
           service={{ slug: 'af-keys', name: 'af-keys', version: '0.1.12' }}
           nav={SAMPLE_NAV}
           user={{ label: 'Ada' }}
+          health={null}
         >
           <div>keys</div>
         </SuiteShell>
@@ -276,6 +277,7 @@ describe('SuiteShell', () => {
           nav={SAMPLE_NAV}
           user={{ label: 'Ada' }}
           onLogout={onLogout}
+          health={null}
         >
           <div>keys</div>
         </SuiteShell>
@@ -307,6 +309,138 @@ describe('SuiteShell', () => {
     click(container.querySelector('button[aria-label="Collapse sidebar"]'));
     expect(aside?.getAttribute('data-collapsed')).toBe('true');
     expect(container.querySelector('button[aria-label="Expand sidebar"]')).not.toBeNull();
+  });
+
+  it('shows Settings, theme toggle, and sign-out in the small-screen menu', () => {
+    const container = mount(
+      <ThemeProvider>
+        <SuiteShell
+          service={{ slug: 'af-wiki', name: 'af-wiki', version: '0.1.12' }}
+          nav={SAMPLE_NAV}
+          user={{ label: 'Ada Lovelace', role: 'admin' }}
+          settingsHref="/settings"
+        >
+          <div>wiki</div>
+        </SuiteShell>
+      </ThemeProvider>,
+    );
+
+    expect(container.querySelector('[data-suite-mobile-menu="true"]')).toBeNull();
+    click(container.querySelector('button[aria-label="Account menu"]'));
+    const menu = container.querySelector('[data-suite-mobile-menu="true"]');
+    expect(menu).not.toBeNull();
+    expect(menu?.querySelector('a[href="/settings"][aria-label="Settings"]')).not.toBeNull();
+    expect(menu?.querySelector('button[aria-label="Toggle theme"]')).not.toBeNull();
+    expect(menu?.querySelector('button[aria-label="Sign out"]')).not.toBeNull();
+  });
+
+  it('owns Settings and renders exactly one Settings link even if nav includes settings', () => {
+    const container = mount(
+      <ThemeProvider>
+        <SuiteShell
+          service={{ slug: 'af-wiki', name: 'af-wiki', version: '0.1.12' }}
+          nav={[...SAMPLE_NAV, { id: 'settings', label: 'Settings', href: '/settings' }]}
+          settingsHref="/settings"
+          user={{ label: 'Ada' }}
+          health={null}
+        >
+          <div>wiki</div>
+        </SuiteShell>
+      </ThemeProvider>,
+    );
+
+    const primaryNav = container.querySelector('nav[aria-label="Primary navigation"]');
+    expect(primaryNav?.querySelector('a[href="/settings"]')).toBeNull();
+    const settingsLinks = container.querySelectorAll('a[href="/settings"], [aria-label="Settings"]');
+    expect(settingsLinks).toHaveLength(1);
+  });
+
+  it('marks the longest matching nav href when activeId is omitted', () => {
+    const html = renderToStaticMarkup(
+      <ThemeProvider>
+        <SuiteShell
+          service={{ slug: 'af-docs', name: 'af-docs', version: '0.1.12' }}
+          nav={[
+            { id: 'home', label: 'Home', href: '/' },
+            { id: 'docs', label: 'Docs', href: '/docs' },
+            { id: 'api', label: 'API', href: '/docs/api' },
+          ]}
+          currentPath="/docs/api/v1"
+          user={null}
+          health={null}
+        >
+          <div>docs</div>
+        </SuiteShell>
+      </ThemeProvider>,
+    );
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+    const activeLinks = doc.querySelectorAll('nav[aria-label="Primary navigation"] a[aria-current="page"]');
+    expect(activeLinks).toHaveLength(1);
+    expect(activeLinks[0]?.textContent).toContain('API');
+  });
+
+  it('displays version and build from health data', async () => {
+    const fetchSpy = vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'ok', service: 'af-task', version: '2.0.0', build: 'b42' }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const container = mount(
+      <ThemeProvider>
+        <SuiteShell
+          service={{ slug: 'af-task', name: 'af-task' }}
+          nav={SAMPLE_NAV}
+          user={null}
+        >
+          <div>tasks</div>
+        </SuiteShell>
+      </ThemeProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/health',
+      expect.objectContaining({ credentials: 'same-origin' }),
+    );
+    expect(container.textContent).toContain('v2.0.0');
+    expect(container.textContent).toContain('b42');
+  });
+});
+
+describe('userLabel', () => {
+  it('resolves display name, user name, e-mail, then short id in order', () => {
+    expect(
+      userLabel({
+        displayName: 'Ada Lovelace',
+        username: 'ada',
+        email: 'ada@example.com',
+        id: '1234567890abcdef',
+      }),
+    ).toBe('Ada Lovelace');
+    expect(
+      userLabel({
+        username: 'ada',
+        email: 'ada@example.com',
+        id: '1234567890abcdef',
+      }),
+    ).toBe('ada');
+    expect(
+      userLabel({
+        email: 'ada@example.com',
+        id: '1234567890abcdef',
+      }),
+    ).toBe('ada@example.com');
+    expect(userLabel({ id: '1234567890abcdef' })).toBe('12345678…');
+    expect(userLabel({ user: { sub: 'u1' } })).toBe('u1');
+    expect(userLabel({ authenticated: false, displayName: 'Ada' })).toBeNull();
+    expect(userLabel(null)).toBeNull();
   });
 });
 
@@ -369,26 +503,6 @@ describe('useSuiteSession', () => {
     expect(latest?.loading).toBe(false);
     expect(latest?.user).toBeNull();
     expect(latest?.error).toBeNull();
-  });
-});
-
-describe('AppShell deprecation warning', () => {
-  it('emits a one-time console.warn when legacy layout slots are passed', () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-
-    renderToStaticMarkup(
-      <AppShell items={SAMPLE_NAV} header="Legacy Header">
-        <p>one</p>
-      </AppShell>,
-    );
-    renderToStaticMarkup(
-      <AppShell items={SAMPLE_NAV} sidebarFooter={<span>footer</span>} topbar={<span>top</span>}>
-        <p>two</p>
-      </AppShell>,
-    );
-
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0]?.[0]).toContain('SuiteShell');
   });
 });
 

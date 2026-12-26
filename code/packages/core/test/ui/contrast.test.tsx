@@ -75,7 +75,6 @@ describe('dark-mode contrast classes', () => {
     const html = renderToStaticMarkup(
       <AppShell
         items={[{ id: 'home', label: 'Home', href: '/' }]}
-        header="af-rsch"
         userLabel="Ada Lovelace"
         onOpenSettings={() => undefined}
         onLogout={() => undefined}

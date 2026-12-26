@@ -224,12 +224,10 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
           { id: 'search', label: 'Search' },
         ]}
         activeId="home"
-        header="af-rsch"
       >
         <p>content</p>
       </AppShell>,
     );
-    expect(html).toContain('af-rsch');
     expect(html).toContain('Home');
     expect(html).toContain('Search');
     expect(html).toContain('aria-current="page"');
@@ -238,7 +236,7 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
 
   it('AppShell renders built-in user pill, settings and sign-out in the sidebar footer', () => {
     const html = renderToStaticMarkup(
-      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]} header="af-rsch" userLabel="Ada Lovelace" onOpenSettings={() => undefined} onLogout={() => undefined}>
+      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]} userLabel="Ada Lovelace" onOpenSettings={() => undefined} onLogout={() => undefined}>
         <p>content</p>
       </AppShell>,
     );
@@ -250,15 +248,13 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
     expect(html).toContain('>Sign out<');
   });
 
-  it('AppShell honours a custom logoutLabel and composes with sidebarFooter', () => {
+  it('AppShell honours a custom logoutLabel', () => {
     const html = renderToStaticMarkup(
       <AppShell
         items={[{ id: 'home', label: 'Home', href: '/' }]}
-        header="af-rsch"
         userLabel="Ada"
         logoutLabel="Log out"
         onLogout={() => undefined}
-        sidebarFooter={<span>v0.1.1</span>}
       >
         <p>content</p>
       </AppShell>,
@@ -266,14 +262,12 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
     expect(html).toContain('aria-label="Log out"');
     expect(html).toContain('>Log out<');
     expect(html).not.toContain('>Sign out<');
-    expect(html).toContain('v0.1.1');
   });
 
   it('AppShell renders compact footer controls when the sidebar is collapsed', () => {
     const html = renderToStaticMarkup(
       <AppShell
         items={[{ id: 'home', label: 'Home', href: '/' }]}
-        header="af-rsch"
         collapsed
         userLabel="Ada Lovelace"
         onOpenSettings={() => undefined}
@@ -293,7 +287,7 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
 
   it('AppShell omits built-in footer controls when no handlers or label are given', () => {
     const html = renderToStaticMarkup(
-      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]} header="af-rsch">
+      <AppShell items={[{ id: 'home', label: 'Home', href: '/' }]}>
         <p>content</p>
       </AppShell>,
     );
