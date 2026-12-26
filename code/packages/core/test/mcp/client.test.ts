@@ -381,4 +381,23 @@ describe('createMcpClient', () => {
     );
     expect(output).toBe('{"flag":false,"empty":""}');
   });
+
+  it('skips server-initiated SSE JSON-RPC messages that have a method property before the response', async () => {
+    const server = await startServer(async (request) => {
+      const body = (await request.json()) as { id?: unknown; method?: string };
+      const ssePayload = [
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 999, method: 'ping' })}\n\n`,
+        `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`,
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [] } })}\n\n`,
+      ].join('');
+      return new Response(ssePayload, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    closers.push(server.close);
+
+    const client = createMcpClient({ url: server.url, egress: 'private' });
+    await expect(client.listTools()).resolves.toEqual({ tools: [] });
+  });
 });

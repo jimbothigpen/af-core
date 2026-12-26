@@ -266,4 +266,125 @@ main().catch((err) => {
       client.close();
     }
   });
+
+  it('keeps views and cross-table triggers working across usersMigrations on SQLite and resets legacy_alter_table on error', async () => {
+    const client = (await createDbClient({
+      backend: 'sqlite',
+      sqlitePath: ':memory:',
+      assertHa: false,
+    })) as SqliteDbClient;
+
+    try {
+      await runAdvisoryMigrations(client, { migrations: coreMigrations });
+
+      client.sqlite.exec(`
+        INSERT INTO users (id, email, created_at, updated_at) VALUES ('u1', 'u1@example.com', 1, 1);
+        CREATE VIEW v_active_users AS SELECT id, email FROM users WHERE is_active = 1;
+        CREATE TABLE user_activity (id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
+        CREATE TABLE user_activity_log (user_id TEXT NOT NULL);
+        CREATE TRIGGER trg_user_activity_check AFTER INSERT ON user_activity
+        BEGIN
+          INSERT INTO user_activity_log (user_id)
+          SELECT id FROM users WHERE id = NEW.user_id;
+        END;
+      `);
+
+      await runAdvisoryMigrations(client, { migrations: usersMigrations });
+
+      expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+      expect(client.sqlite.prepare(`SELECT id, email FROM v_active_users`).all()).toEqual([
+        { id: 'u1', email: 'u1@example.com' },
+      ]);
+
+      client.sqlite.prepare(`INSERT INTO user_activity (id, user_id) VALUES ('a1', 'u1')`).run();
+      expect(client.sqlite.prepare(`SELECT user_id FROM user_activity_log`).all()).toEqual([
+        { user_id: 'u1' },
+      ]);
+    } finally {
+      client.close();
+    }
+
+    const errClient = (await createDbClient({
+      backend: 'sqlite',
+      sqlitePath: ':memory:',
+      assertHa: false,
+    })) as SqliteDbClient;
+
+    try {
+      await runAdvisoryMigrations(errClient, { migrations: coreMigrations });
+      // Force an error mid-rebuild while legacy_alter_table is ON.
+      errClient.sqlite.exec(`CREATE TABLE users_new (id TEXT PRIMARY KEY);`);
+
+      await expect(
+        runAdvisoryMigrations(errClient, { migrations: usersMigrations }),
+      ).rejects.toThrow(/users_new/);
+
+      expect(errClient.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+    } finally {
+      errClient.close();
+    }
+  });
+
+  it('keeps views and cross-table triggers working across 0004_tenant_app_config and preserves custom indexes and triggers on SQLite', async () => {
+    const client = (await createDbClient({
+      backend: 'sqlite',
+      sqlitePath: ':memory:',
+      assertHa: false,
+    })) as SqliteDbClient;
+
+    try {
+      await runAdvisoryMigrations(client, { migrations: coreMigrations.slice(0, 3) });
+
+      client.sqlite.exec(`
+        INSERT INTO app_config (key, value, is_secret, tenant_id, updated_at)
+        VALUES ('site_name', '"af"', 0, 'default', 1);
+        CREATE INDEX idx_app_config_updated_at ON app_config (updated_at);
+        CREATE TABLE app_config_audit (cfg_key TEXT NOT NULL);
+        CREATE TRIGGER trg_app_config_custom_insert AFTER INSERT ON app_config
+        BEGIN
+          INSERT INTO app_config_audit (cfg_key) VALUES (NEW.key);
+        END;
+        CREATE VIEW v_app_config_keys AS SELECT tenant_id, key, value FROM app_config;
+        CREATE TABLE config_touch (id TEXT PRIMARY KEY, cfg_key TEXT NOT NULL);
+        CREATE TABLE config_touch_log (cfg_key TEXT NOT NULL);
+        CREATE TRIGGER trg_config_touch_ref AFTER INSERT ON config_touch
+        BEGIN
+          INSERT INTO config_touch_log (cfg_key)
+          SELECT key FROM app_config WHERE key = NEW.cfg_key;
+        END;
+      `);
+
+      await runAdvisoryMigrations(client, { migrations: coreMigrations });
+
+      expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+
+      const customIdx = client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'app_config' AND name = 'idx_app_config_updated_at'`)
+        .get();
+      expect(customIdx).toEqual({ name: 'idx_app_config_updated_at' });
+
+      const customTrg = client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'app_config' AND name = 'trg_app_config_custom_insert'`)
+        .get();
+      expect(customTrg).toEqual({ name: 'trg_app_config_custom_insert' });
+
+      expect(client.sqlite.prepare(`SELECT tenant_id, key, value FROM v_app_config_keys`).all()).toEqual([
+        { tenant_id: 'default', key: 'site_name', value: '"af"' },
+      ]);
+
+      client.sqlite
+        .prepare(`INSERT INTO app_config (key, value, is_secret, tenant_id, updated_at) VALUES ('theme', '"dark"', 0, 't2', 2)`)
+        .run();
+      expect(client.sqlite.prepare(`SELECT cfg_key FROM app_config_audit`).all()).toEqual([
+        { cfg_key: 'theme' },
+      ]);
+
+      client.sqlite.prepare(`INSERT INTO config_touch (id, cfg_key) VALUES ('c1', 'site_name')`).run();
+      expect(client.sqlite.prepare(`SELECT cfg_key FROM config_touch_log`).all()).toEqual([
+        { cfg_key: 'site_name' },
+      ]);
+    } finally {
+      client.close();
+    }
+  });
 });
