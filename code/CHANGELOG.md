@@ -4,6 +4,12 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `pendingMigrations` and `runAdvisoryMigrations({ dryRun: true })` in `@agent-fabric/core/db` to inspect unapplied migrations without applying them. (`core-205`)
+- **Non-breaking**: added `list(prefix)` on `LocalSecretStore` / `SqlSecretStore`, with literal prefix filtering and sorted full keys including nested paths. (`core-212`)
+- **Breaking** (implicit replacement, permanent delete, relative list): `OpenBaoSecretStore` validates KV v2 envelopes (`SecretStoreProtocolError`), merges scalar `set` with CAS, requires `replace: true` in `setRecord`, soft-deletes in `delete`, adds `getRecordWithVersion` / `deleteVersions` / `destroyAll`, and lists sorted recursive full keys. (`core-213`)
+- **Non-breaking**: added `convertTable`, `revertTable`, and ready-made column converters (`uuidToText`, `isoTextToTimestamp`, `toJsonText`, `toBoolean`, `booleanToInt`, `intToBoolean`) in `@agent-fabric/core/db`. (`core-215`)
+- **Breaking** (unknown-IP common bucket): added `throttleLocalLoginAsync` and `AsyncRateLimiter` support in `authenticateApiKey` (sign-in fails closed, API keys fail open by default), and removed the unknown-IP common login bucket. (`core-305`)
+- **Non-breaking**: added `writeAudit` (`ip`, `userAgent`, `redactText` detail cleaning, `onAuditError`, never throws), `listAudit` (tenant-scoped cursor pagination), and optional `auditAppendOnly` migration triggers in `@agent-fabric/core/db`. (`core-321`)
 - Added: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` UI primitives in `@agent-fabric/core/ui`, and removed `PageLayout` double margin. (`core-501`)
 - Added: keyboard-accessible native `<dialog>` `Dialog` and `SecretOnceDialog` in `@agent-fabric/core/ui`, and updated `ConfirmDialog` to use `Dialog`. (`core-502`)
 - **Breaking**: added `SettingsPage` (`?section=id` query routing, responsive section nav, read-only locked sections) in `@agent-fabric/core/ui`; deprecated `SettingsDialogue` and removed its placeholder `apiKeys`, `auditLog`, and `models` tabs. (`core-503`)
@@ -63,6 +69,7 @@
 
 ### `@agent-fabric/verify`
 
+- **Non-breaking**: added `af-verify --checks adapters` contract checks for `db`, `secrets`, `auth`, `mcp`, `ai`, `logger`, `audit`, `storage`, and `cache` adapters against core contracts. (`core-604`)
 - Fixed: `httpCheck` rejects authenticated MCP `initialize`/`tools/list` JSON-RPC error envelopes even on HTTP 200, requires a `tools` array, and verifies advertised `skill://index.json` is readable. (`core-132`)
 - Fixed: CLI rejects missing check/flag values and enforces a per-check deadline. (`core-130`)
 - Fixed: `scrub` scans `Dockerfile`, `Containerfile`, `.npmrc`, and entrypoint scripts. (`core-131`)
@@ -70,6 +77,7 @@
 
 ### `af-template`
 
+- **Non-breaking**: aligned the `@agent-fabric/verify` devDependency with workspace version `0.3.3`. (`core-606`)
 - Fixed: `/api/ready` reports `503` until boot migrations succeed, `boot.ts` exports `migrationState()` (shared via `globalThis`) and retries failed migrations every 30 s, and `server.ts` resets `dbPromise`/`migrationsPromise` on failure. (`core-125`)
 - **Breaking**: `config` rejects unknown `DB_BACKEND` values and accepts PostgreSQL aliases (`pg`, `postgresql`). (`core-127`)
 - Fixed: `entrypoint.sh` preserves multi-line `*_FILE` secrets (such as PEM keys), trimming only trailing line breaks. (`core-126`)
