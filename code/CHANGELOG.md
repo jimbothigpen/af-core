@@ -4,6 +4,10 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `coreRoutes` / `buildCoreRoutes` / `buildCoreSecuritySchemes` / `coreErrorSchema` in `@agent-fabric/core/ops`, `includeCoreRoutes` / `coreRouteOptions` on `createOpenApiDocument` / `createOpenApiHandler`, and OpenAPI 3.1 tuple/exclusive-bound normalization (rejecting unsupported legacy keywords). (`core-315`)
+- **Non-breaking**: added repeat protection (`idempotency` helper) in `@agent-fabric/core/ops`. (`core-320`)
+- **Non-breaking**: added `ApiKeysPanel` and `apiKeysApi` to `@agent-fabric/core/ui` for self-service API key creation, listing, and revocation. (`core-510`)
+
 - **Non-breaking**: added `createApiKeyRoutes`/`createApiKeyHandlers` and `createAuditRoutes`/`handleListAudit` in `@agent-fabric/core/auth` for tenant-scoped API key management and keyset-paginated audit log listing. (`core-329`)
 - **Non-breaking**: added opt-in `@agent-fabric/core/testing` helpers (`fakeOidcProvider`, `fakeAfKeys`, `temporaryDb`) for service tests. (`core-603`)
 - **Non-breaking**: added `AuthGate` and `useSession` in `@agent-fabric/core/ui`, and updated `LoginScreen` to read `return_to` via `safeReturnPath`. (`core-515`)
