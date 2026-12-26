@@ -103,6 +103,7 @@ export interface DbApiKeyRecord extends ApiKeyRecord {
 }
 
 export interface DbApiKeyStore extends ApiKeyStore {
+  readonly tenantId: string;
   create(input: CreateDbApiKeyInput): Promise<CreatedApiKey>;
   list(options?: ListDbApiKeysOptions): Promise<PublicApiKeyRecord[]>;
   revoke(id: string, at?: Date): Promise<PublicApiKeyRecord | null>;
@@ -336,5 +337,7 @@ export function createDbApiKeyStore(
         .set({ lastUsedAt: at })
         .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
     },
+
+    tenantId: tenant,
   };
 }

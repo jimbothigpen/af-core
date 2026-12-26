@@ -1,0 +1,528 @@
+/**
+ * Web-Standard HTTP handlers and router for API key management
+ * (`@agent-fabric/core/auth`).
+ *
+ * Enforces tenant isolation (`normalizeTenantId(actor.tenantId)`), ownership
+ * (`canManageAll` vs own keys), scope-grant restrictions (nobody can grant a
+ * scope they do not hold), CSRF validation on mutations, `Cache-Control: no-store`,
+ * and never exposes `keyHash` (nor plaintext `key` outside `POST` create).
+ */
+
+import { readJsonWithLimit } from '../ops/bodyLimit.js';
+import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
+import { jsonResponse } from '../ops/response.js';
+import { normalizeTenantId, type Actor } from './actor.js';
+import type { DbApiKeyStore, PublicApiKeyRecord } from './apiKeysDb.js';
+import { writeAuditLog, type AuditEntryInput, type AuditStore } from './audit.js';
+import { assertCsrf, type CsrfConfig } from './csrf.js';
+import {
+  NO_STORE_HEADERS,
+  notifyRouteError,
+  routeErrorResponse,
+  withNoStoreAndCookies,
+  type RouteErrorContext,
+} from './routeSupport.js';
+
+const MS_PER_DAY = 86_400_000;
+const MAX_NAME_LENGTH = 200;
+const MAX_SCOPE_LENGTH = 200;
+const MAX_SCOPES_COUNT = 200;
+const MAX_EXPIRES_DAYS = 36_500;
+const MAX_RATE_LIMIT_RPM = 1_000_000;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+export interface ApiKeyRouteItem {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  userId: string | null;
+  rateLimitRpm: number | null;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface ApiKeyCreateRouteItem extends ApiKeyRouteItem {
+  key: string;
+}
+
+export type ApiKeyRouteAction = 'list' | 'create' | 'revoke';
+
+export type ApiKeyRouteResponsePayload =
+  | { items: ApiKeyRouteItem[] }
+  | ApiKeyCreateRouteItem
+  | ApiKeyRouteItem;
+
+export type ApiKeyAuditSink =
+  | AuditStore
+  | ((input: AuditEntryInput) => Promise<unknown> | unknown);
+
+export interface ApiKeyRoutesOptions {
+  /** API key store (or per-tenant store factory). */
+  store: DbApiKeyStore | ((tenantId: string) => DbApiKeyStore);
+  /** Authenticates an incoming request to an `Actor`, or returns `null`. */
+  authenticate: (request: Request) => Promise<Actor | null> | Actor | null;
+  /** Optional allowlist of scopes that may be granted via these routes. */
+  allowedScopes?: readonly string[];
+  /** Whether the caller can list and revoke all keys of their tenant; defaults to `false`. */
+  canManageAll?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
+  /** Optional audit store or callback for `api_key.create` and `api_key.revoke` events. */
+  audit?: ApiKeyAuditSink;
+  /** Base path prefix for {@link createApiKeyRoutes}; defaults to `'/api/keys'`. */
+  basePath?: string;
+  /** CSRF config for mutating requests; pass `false` to disable. Defaults to `{}`. */
+  csrf?: CsrfConfig | false;
+  /** Maximum JSON request body size in bytes; defaults to `DEFAULT_MAX_JSON_BYTES`. */
+  maxBodyBytes?: number;
+  /** Optional response mapper for keeping service-specific fields for one release. */
+  mapResponse?: (
+    payload: ApiKeyRouteResponsePayload,
+    context: { action: ApiKeyRouteAction; actor: Actor; tenantId: string },
+  ) => unknown;
+  /** Clock override for expiry calculation and audit timestamps. */
+  now?: () => Date;
+  /** Optional error hook called on unexpected failures. */
+  onError?: (error: unknown, context: RouteErrorContext<ApiKeyRouteAction>) => void;
+  /** Optional resolver for the `userId` stored on created keys (defaults to `actor.subject` for `'local'` auth, else `null`). */
+  userId?: (actor: Actor) => string | null;
+}
+
+export interface ApiKeyHandlers {
+  list(request: Request): Promise<Response>;
+  create(request: Request): Promise<Response>;
+  revoke(request: Request, keyId: string): Promise<Response>;
+  collection(request: Request): Promise<Response>;
+}
+
+class ValidationError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly status = 400;
+  readonly code: string;
+  constructor(message: string, code = 'validation_error') {
+    super(message);
+    this.name = 'ValidationError';
+    this.code = code;
+  }
+}
+
+class ForbiddenError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly status = 403;
+  readonly code: string;
+  constructor(message: string, code = 'forbidden') {
+    super(message);
+    this.name = 'ForbiddenError';
+    this.code = code;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function toIso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function toIsoOrNull(value: Date | string | null | undefined): string | null {
+  return value == null ? null : toIso(value);
+}
+
+function toApiKeyRouteItem(record: PublicApiKeyRecord): ApiKeyRouteItem {
+  return {
+    id: record.id,
+    name: record.name,
+    prefix: record.keyPrefix,
+    scopes: [...record.scopes],
+    userId: record.userId ?? record.createdBy ?? null,
+    rateLimitRpm: record.rateLimitRpm ?? null,
+    expiresAt: toIsoOrNull(record.expiresAt),
+    lastUsedAt: toIsoOrNull(record.lastUsedAt),
+    revokedAt: toIsoOrNull(record.revokedAt),
+    createdAt: toIso(record.createdAt),
+  };
+}
+
+function isOwnKey(record: PublicApiKeyRecord, subject: string | undefined): boolean {
+  if (!subject) return false;
+  return record.userId === subject || (record.userId === null && record.createdBy === subject);
+}
+
+function storeMatchesTenant(store: DbApiKeyStore, tenantId: string): boolean {
+  if (!('tenantId' in store) || typeof store.tenantId !== 'string') return true;
+  return normalizeTenantId(store.tenantId) === tenantId;
+}
+
+function resolveStore(options: ApiKeyRoutesOptions, tenantId: string): DbApiKeyStore {
+  return typeof options.store === 'function' ? options.store(tenantId) : options.store;
+}
+
+async function resolveCanManageAll(options: ApiKeyRoutesOptions, actor: Actor): Promise<boolean> {
+  if (typeof options.canManageAll === 'function') {
+    return Boolean(await options.canManageAll(actor));
+  }
+  return Boolean(options.canManageAll);
+}
+
+async function emitAudit(
+  options: ApiKeyRoutesOptions,
+  actor: Actor,
+  tenantId: string,
+  action: 'api_key.create' | 'api_key.revoke',
+  record: PublicApiKeyRecord,
+  summary: string,
+): Promise<void> {
+  if (!options.audit) return;
+  const entry: AuditEntryInput = {
+    actor: actor.subject ?? null,
+    authMethod: actor.authMethod ?? null,
+    resourceType: 'api_key',
+    resourceId: record.id,
+    action,
+    summary,
+    detail: {
+      name: record.name,
+      prefix: record.keyPrefix,
+      scopes: record.scopes,
+    },
+    tenantId,
+  };
+  if (typeof options.audit === 'function') {
+    await options.audit(entry);
+  } else {
+    await writeAuditLog(entry, { store: options.audit, now: options.now });
+  }
+}
+
+function validateScopesInput(raw: unknown): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw new ValidationError('scopes must be an array of strings');
+  }
+  if (raw.length > MAX_SCOPES_COUNT) {
+    throw new ValidationError(`scopes must contain at most ${MAX_SCOPES_COUNT} entries`);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new ValidationError('scopes must contain non-empty strings');
+    }
+    const trimmed = item.trim();
+    if (trimmed.length > MAX_SCOPE_LENGTH || CONTROL_CHARS_RE.test(trimmed)) {
+      throw new ValidationError(`each scope must be at most ${MAX_SCOPE_LENGTH} characters without control characters`);
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function assertScopesPermitted(
+  requestedScopes: string[],
+  actor: Actor,
+  manageAll: boolean,
+  allowedScopes: readonly string[] | undefined,
+): void {
+  if (allowedScopes !== undefined) {
+    const allowedSet = new Set(allowedScopes);
+    for (const scope of requestedScopes) {
+      if (!allowedSet.has(scope)) {
+        throw new ForbiddenError(`Scope "${scope}" is not allowed`);
+      }
+    }
+  }
+
+  const hasExplicitActorScopes = actor.scopes !== undefined || actor.grants !== undefined;
+  if (hasExplicitActorScopes) {
+    const actorScopes = new Set([...(actor.scopes ?? []), ...(actor.grants ?? [])]);
+    if (actorScopes.has('*')) return;
+    for (const scope of requestedScopes) {
+      if (!actorScopes.has(scope)) {
+        throw new ForbiddenError(`Cannot grant scope "${scope}" you do not hold`);
+      }
+    }
+    return;
+  }
+
+  // Session-authenticated actors without explicit `scopes`/`grants` may only
+  // grant scopes when `canManageAll` permits them.
+  if (!manageAll && requestedScopes.length > 0) {
+    throw new ForbiddenError('Cannot grant a scope you do not hold');
+  }
+}
+
+function parseOptionalExpiresAt(raw: unknown, nowMs: number): Date | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > MAX_EXPIRES_DAYS) {
+    throw new ValidationError(`expiresInDays must be a positive number up to ${MAX_EXPIRES_DAYS}`);
+  }
+  return new Date(nowMs + raw * MS_PER_DAY);
+}
+
+function parseOptionalRateLimitRpm(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0 || raw > MAX_RATE_LIMIT_RPM) {
+    throw new ValidationError(`rateLimitRpm must be a positive integer up to ${MAX_RATE_LIMIT_RPM}`);
+  }
+  return raw;
+}
+
+async function authenticateRequest(
+  request: Request,
+  options: ApiKeyRoutesOptions,
+  mutate: boolean,
+): Promise<{ actor: Actor; tenantId: string } | Response> {
+  if (mutate && options.csrf !== false) {
+    assertCsrf(request, options.csrf ?? {});
+  }
+  const actor = await options.authenticate(request);
+  if (!actor) {
+    return jsonResponse({ error: 'unauthorized', message: 'Authentication required' }, 401, NO_STORE_HEADERS);
+  }
+  return { actor, tenantId: normalizeTenantId(actor.tenantId) };
+}
+
+async function formatResponse(
+  options: ApiKeyRoutesOptions,
+  payload: ApiKeyRouteResponsePayload,
+  context: { action: ApiKeyRouteAction; actor: Actor; tenantId: string },
+  status: number,
+): Promise<Response> {
+  const body = options.mapResponse ? await options.mapResponse(payload, context) : payload;
+  if (body instanceof Response) {
+    return withNoStoreAndCookies(body);
+  }
+  return jsonResponse(body, status, NO_STORE_HEADERS);
+}
+
+/** `GET <basePath>` — lists API keys visible to the caller in their tenant. */
+export async function handleListApiKeys(
+  request: Request,
+  options: ApiKeyRoutesOptions,
+): Promise<Response> {
+  try {
+    const auth = await authenticateRequest(request, options, false);
+    if (auth instanceof Response) return auth;
+    const { actor, tenantId } = auth;
+
+    const manageAll = await resolveCanManageAll(options, actor);
+    if (!manageAll && (!actor.subject || actor.subject.trim() === '')) {
+      return await formatResponse(options, { items: [] }, { action: 'list', actor, tenantId }, 200);
+    }
+
+    const store = resolveStore(options, tenantId);
+    if (!storeMatchesTenant(store, tenantId)) {
+      return await formatResponse(options, { items: [] }, { action: 'list', actor, tenantId }, 200);
+    }
+
+    const records = await store.list();
+    const items = records
+      .filter((record) => normalizeTenantId(record.tenantId) === tenantId)
+      .filter((record) => manageAll || isOwnKey(record, actor.subject))
+      .map(toApiKeyRouteItem);
+
+    return await formatResponse(options, { items }, { action: 'list', actor, tenantId }, 200);
+  } catch (error) {
+    return routeErrorResponse(error, options.onError, 'list', 'API key service unavailable');
+  }
+}
+
+/** `POST <basePath>` — creates a new API key in the caller's tenant. */
+export async function handleCreateApiKey(
+  request: Request,
+  options: ApiKeyRoutesOptions,
+): Promise<Response> {
+  let storeRef: DbApiKeyStore | undefined;
+  let createdKeyId: string | undefined;
+  try {
+    const auth = await authenticateRequest(request, options, true);
+    if (auth instanceof Response) return auth;
+    const { actor, tenantId } = auth;
+
+    const rawBody = await readJsonWithLimit<unknown>(request, { maxBytes: options.maxBodyBytes });
+    if (!isPlainObject(rawBody)) {
+      throw new ValidationError('Request body must be a JSON object');
+    }
+
+    if (typeof rawBody.name !== 'string') {
+      throw new ValidationError('name is required');
+    }
+    const name = rawBody.name.trim();
+    if (name.length === 0 || name.length > MAX_NAME_LENGTH || CONTROL_CHARS_RE.test(rawBody.name)) {
+      throw new ValidationError(`name must be 1..${MAX_NAME_LENGTH} characters without control characters`);
+    }
+    const scopes = validateScopesInput(rawBody.scopes);
+    const nowDate = options.now ? options.now() : new Date();
+    const expiresAt = parseOptionalExpiresAt(rawBody.expiresInDays, nowDate.getTime());
+    const rateLimitRpm = parseOptionalRateLimitRpm(rawBody.rateLimitRpm);
+
+    const manageAll = await resolveCanManageAll(options, actor);
+    assertScopesPermitted(scopes, actor, manageAll, options.allowedScopes);
+
+    const store = resolveStore(options, tenantId);
+    if (!storeMatchesTenant(store, tenantId)) {
+      throw new ForbiddenError('API key store tenant mismatch');
+    }
+    storeRef = store;
+
+    const resolvedUserId = options.userId
+      ? options.userId(actor)
+      : actor.authMethod === 'local'
+        ? (actor.subject ?? null)
+        : null;
+    const created = await store.create({
+      name,
+      userId: resolvedUserId,
+      scopes,
+      rateLimitRpm,
+      expiresAt,
+      createdBy: actor.subject ?? null,
+    });
+    createdKeyId = created.record.id;
+
+    await emitAudit(
+      options,
+      actor,
+      tenantId,
+      'api_key.create',
+      created.record,
+      `Created API key ${created.record.name}`,
+    );
+
+    const payload: ApiKeyCreateRouteItem = {
+      ...toApiKeyRouteItem(created.record),
+      key: created.key,
+    };
+    return await formatResponse(options, payload, { action: 'create', actor, tenantId }, 201);
+  } catch (error) {
+    if (storeRef && createdKeyId) {
+      try {
+        await storeRef.revoke(createdKeyId, options.now ? options.now() : new Date());
+      } catch {
+        // Best-effort rollback if audit or mapResponse failed after key creation.
+      }
+    }
+    return routeErrorResponse(error, options.onError, 'create', 'API key service unavailable');
+  }
+}
+
+/** `DELETE <basePath>/:id` — revokes an API key owned by the caller (or any tenant key if `canManageAll`). */
+export async function handleRevokeApiKey(
+  request: Request,
+  keyId: string,
+  options: ApiKeyRoutesOptions,
+): Promise<Response> {
+  try {
+    const auth = await authenticateRequest(request, options, true);
+    if (auth instanceof Response) return auth;
+    const { actor, tenantId } = auth;
+
+    const trimmedId = keyId.trim();
+    if (!trimmedId) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    const manageAll = await resolveCanManageAll(options, actor);
+    const store = resolveStore(options, tenantId);
+    if (!storeMatchesTenant(store, tenantId)) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    const existing = (await store.list()).find(
+      (record) => record.id === trimmedId && normalizeTenantId(record.tenantId) === tenantId,
+    );
+    if (!existing || existing.revokedAt !== null) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+    if (!manageAll && !isOwnKey(existing, actor.subject)) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    const revokedAt = options.now ? options.now() : new Date();
+    const revoked = await store.revoke(trimmedId, revokedAt);
+    if (!revoked) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    try {
+      await emitAudit(
+        options,
+        actor,
+        tenantId,
+        'api_key.revoke',
+        revoked,
+        `Revoked API key ${revoked.name}`,
+      );
+    } catch (auditErr) {
+      notifyRouteError(options.onError, auditErr, 'revoke');
+    }
+
+    return await formatResponse(options, toApiKeyRouteItem(revoked), { action: 'revoke', actor, tenantId }, 200);
+  } catch (error) {
+    return routeErrorResponse(error, options.onError, 'revoke', 'API key service unavailable');
+  }
+}
+
+function methodNotAllowed(allow: string): Response {
+  return jsonResponse({ error: 'method_not_allowed', message: 'Method not allowed' }, 405, {
+    allow,
+  });
+}
+
+/** Creates bound Web-Standard handlers for API key management. */
+export function createApiKeyHandlers(options: ApiKeyRoutesOptions): ApiKeyHandlers {
+  return {
+    list: (request) => handleListApiKeys(request, options),
+    create: (request) => handleCreateApiKey(request, options),
+    revoke: (request, keyId) => handleRevokeApiKey(request, keyId, options),
+    async collection(request) {
+      if (request.method === 'GET') return handleListApiKeys(request, options);
+      if (request.method === 'POST') return handleCreateApiKey(request, options);
+      return methodNotAllowed('GET, POST');
+    },
+  };
+}
+
+/**
+ * Single Web-Standard router matching:
+ * - `GET    <basePath>`
+ * - `POST   <basePath>`
+ * - `DELETE <basePath>/:id`
+ */
+export function createApiKeyRoutes(
+  options: ApiKeyRoutesOptions,
+): (request: Request) => Promise<Response> {
+  const basePath = (options.basePath ?? '/api/keys').replace(/\/+$/, '');
+  const handlers = createApiKeyHandlers(options);
+
+  return async function apiKeyRouter(request: Request): Promise<Response> {
+    const pathname = new URL(request.url).pathname.replace(/\/+$/, '') || '/';
+    if (pathname === basePath) {
+      return handlers.collection(request);
+    }
+    if (!pathname.startsWith(`${basePath}/`)) {
+      return jsonResponse({ error: 'not_found', message: 'Not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    const suffix = pathname.slice(basePath.length + 1);
+    const segments = suffix.split('/').filter(Boolean);
+    if (segments.length === 1) {
+      if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
+      let keyId: string;
+      try {
+        keyId = decodeURIComponent(segments[0]!);
+      } catch {
+        return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+      }
+      return handlers.revoke(request, keyId);
+    }
+
+    return jsonResponse({ error: 'not_found', message: 'Not found' }, 404, NO_STORE_HEADERS);
+  };
+}

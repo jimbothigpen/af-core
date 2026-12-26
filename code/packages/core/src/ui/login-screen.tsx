@@ -14,20 +14,23 @@
 
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { safeReturnPath } from '../auth/returnPath.js';
 import { cx } from './cx.js';
 
 export interface LoginScreenProps {
 /** Service name shown in the heading. */
 service: string;
-/** Called with local credentials when the form is submitted. */
-onLocalLogin?(credentials: { username: string; password: string }): void | Promise<void>;
-/** Called when the user chooses the OIDC/SSO button. */
-onOidcLogin?(): void;
+/** Called with local credentials and sanitized `returnTo` when the form is submitted. */
+onLocalLogin?(credentials: { username: string; password: string; returnTo: string }): void | Promise<void>;
+/** Called with sanitized `returnTo` when the user chooses the OIDC/SSO button. */
+onOidcLogin?(returnTo: string): void;
 /** Whether to render the OIDC button. Defaults to `false`. */
 oidcEnabled?: boolean;
 localEnabled?: boolean;
 /** Label for the OIDC button. Defaults to `Sign in with SSO`. */
 oidcLabel?: string;
+/** Optional explicit return path (sanitized via `safeReturnPath`). Defaults to `return_to` query param. */
+returnTo?: string;
 /** Error message to display (e.g. invalid credentials). Also expands the local form. */
 error?: string;
 /** Disable inputs while submitting. */
@@ -42,6 +45,13 @@ const INPUT_CLASS =
 
 const LOCAL_FORM_ID = 'af-local-signin-form';
 
+function readSafeReturnTo(explicit?: string): string {
+if (explicit !== undefined) return safeReturnPath(explicit);
+if (typeof window === 'undefined') return '/';
+const param = new URLSearchParams(window.location.search).get('return_to');
+return safeReturnPath(param);
+}
+
 export function LoginScreen({
 service,
 onLocalLogin,
@@ -49,6 +59,7 @@ onOidcLogin,
 oidcEnabled = false,
 localEnabled = Boolean(onLocalLogin),
 oidcLabel = 'Sign in with SSO',
+returnTo,
 error,
 busy = false,
 footer,
@@ -67,7 +78,7 @@ const description = oidcActive
 
 const submit = (event: FormEvent<HTMLFormElement>): void => {
 event.preventDefault();
-void onLocalLogin?.({ username, password });
+void onLocalLogin?.({ username, password, returnTo: readSafeReturnTo(returnTo) });
 };
 
 const localForm = (
@@ -124,7 +135,7 @@ className,
 {oidcActive ? (
 <button
 type="button"
-onClick={onOidcLogin}
+onClick={() => onOidcLogin?.(readSafeReturnTo(returnTo))}
 disabled={busy}
 className="mt-4 w-full rounded-af bg-af-accent-500 px-3 py-2 text-sm font-medium text-white hover:bg-af-accent-600 disabled:opacity-60"
 >
