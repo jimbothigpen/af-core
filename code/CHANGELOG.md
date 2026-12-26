@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **BREAKING (template sessions)**: enabled shared OIDC sign-in (`createOidcHandlers`), persisted opaque revocable SQL sessions (`createSqlSessionStore`), wired the core DB API key adapter (`createDbApiKeyStore`) and shared OpenAPI descriptors (`includeCoreRoutes: true`) in `code/template/`; existing signed template session cookies require sign-in again. (`core-601`)
 - **Non-breaking**: added `createEventLog`, `toCheck`, `EventCursorError`, and `EventDataTooLargeError` in `@agent-fabric/core/db` backed by `0007_events` (`af_events`, `af_event_marks`) for transactional, multi-process event streaming. (`core-338`)
 - **Non-breaking**: added `AuditPanel` and `auditApi` (`core-511`), `ProvidersPanel` (`core-513`), and `McpServersPanel` (`core-514`) in `@agent-fabric/core/ui`.
 - **Non-breaking**: added `'default'` export condition alongside `'import'` in `@agent-fabric/core` and `@agent-fabric/models` `package.json` `exports` so Node 22+ CommonJS `require()` resolves ESM entrypoints (`core-609`).

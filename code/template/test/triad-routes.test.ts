@@ -51,12 +51,14 @@ describe('template discovery triad routes', () => {
     vi.stubEnv('UI_ENABLED', 'false');
     vi.stubEnv('LOCAL_LOGIN_ENABLED', 'false');
     vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', 'https://idp.example.test');
+    vi.stubEnv('OIDC_CLIENT_ID', 'client-123');
     const updated = (await getCapabilities().json()) as { runtimeFlags: Record<string, unknown> };
     expect(updated.runtimeFlags.ui).toBe(false);
     expect(updated.runtimeFlags.uiEnabled).toBe(false);
     expect(updated.runtimeFlags.localLogin).toBe(false);
-    expect(updated.runtimeFlags.oidc).toBe(false);
-    expect(updated.runtimeFlags.oidcEnabled).toBe(false);
+    expect(updated.runtimeFlags.oidc).toBe(true);
+    expect(updated.runtimeFlags.oidcEnabled).toBe(true);
   });
 
   it('GET /api/openapi.json returns an OpenAPI 3.1.0 document covering all template routes', async () => {

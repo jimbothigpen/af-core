@@ -1,10 +1,12 @@
-import { getTemplateLoginCapabilities } from '@/lib/auth';
+import { createLoginCapabilitiesHandler } from '@agent-fabric/core/auth';
+import { isTemplateOidcEnabled } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
-export function GET(): Response {
-  return Response.json(getTemplateLoginCapabilities(), {
-    status: 200,
-    headers: { 'cache-control': 'no-store' },
-  });
+const handler = createLoginCapabilitiesHandler({
+  oidc: () => isTemplateOidcEnabled(),
+});
+
+export async function GET(request: Request): Promise<Response> {
+  return handler(request);
 }

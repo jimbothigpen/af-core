@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { generateTestKey, signJwt, futureClaims, pkceChallenge } from '../../packages/core/test/auth/jwt-helpers';
 import { DEFAULT_SCRYPT_PARAMS, hashPassword, resetLocalLoginThrottle, resetLocalUsersRateLimit } from '@agent-fabric/core/auth';
 
 let tempDir: string;
@@ -54,7 +55,10 @@ describe('template local auth, session revocation, and local-users router', () =
     const { getCurrentPublicUser, toSuiteUser } = await import('../src/lib/auth');
 
     // Auth capabilities reflect LOCAL_LOGIN_ENABLED dynamically
-    expect(await getAuthCaps().json()).toEqual({ oidcEnabled: false, localEnabled: true });
+    expect(await (await getAuthCaps(new Request('http://localhost:3000/api/auth/capabilities'))).json()).toMatchObject({
+      oidc: false,
+      local: true,
+    });
 
     vi.stubEnv('LOCAL_LOGIN_ENABLED', 'false');
     const disabledLogin = await postLogin(
@@ -148,7 +152,7 @@ describe('template local auth, session revocation, and local-users router', () =
     );
     expect(await sessionRes.json()).toMatchObject({
       authenticated: true,
-      user: { id: aliceId, username: 'alice', role: 'admin' },
+      user: { id: aliceId, label: 'Alice Admin', role: 'admin', authMethod: 'local' },
     });
 
     // Alice changes her own password -> prior cookie is immediately revoked
@@ -224,10 +228,17 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
 
     // CORE-025: DB-backed user logout revokes sessionVersion immediately so copied cookies fail
+    const adminReloginRes = await postLogin(new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'breakglass-admin', password: adminPassword }),
+    }));
+    expect(adminReloginRes.status).toBe(200);
+    const freshAdminCookie = extractCookiePair(adminReloginRes.headers.get('set-cookie'));
     const bobCreateRes = await createUser(
       new Request('http://localhost:3000/api/auth/local-users', {
         method: 'POST',
-        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        headers: { cookie: freshAdminCookie, 'content-type': 'application/json' },
         body: JSON.stringify({
           username: 'bob',
           password: 'bob-password-123',
@@ -396,15 +407,112 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(await ready.json()).toMatchObject({ status: 'ready' });
   });
 
-  it('CORE-030: reports oidcEnabled=false on auth capabilities even when OIDC_ENABLED=true', async () => {
+  it('CORE-030: reports configured OIDC sign-in on auth capabilities only when issuer and clientId are set', async () => {
     vi.stubEnv('OIDC_ENABLED', 'true');
     const { GET: getAuthCaps } = await import('../src/app/api/auth/capabilities/route');
     const { isTemplateOidcEnabled } = await import('../src/lib/auth');
 
     expect(isTemplateOidcEnabled()).toBe(false);
-    const res = getAuthCaps();
+    const missingRes = await getAuthCaps(new Request('http://localhost:3000/api/auth/capabilities'));
+    expect(missingRes.status).toBe(200);
+    expect(await missingRes.json()).toMatchObject({ oidc: false, local: true });
+
+    vi.stubEnv('OIDC_ISSUER', 'https://idp.example.test');
+    vi.stubEnv('OIDC_CLIENT_ID', 'client-123');
+    expect(isTemplateOidcEnabled()).toBe(true);
+    const res = await getAuthCaps(new Request('http://localhost:3000/api/auth/capabilities'));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ oidcEnabled: false, localEnabled: true });
+    expect(await res.json()).toMatchObject({ oidc: true, local: true });
+  });
+
+  it('stores opaque sessions and revokes copied break-glass cookies on logout', async () => {
+    const password = 'opaque-admin-password';
+    vi.stubEnv('LOCAL_ADMIN_USERNAME', 'opaque-admin');
+    vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', await hashPassword(password, { ...DEFAULT_SCRYPT_PARAMS, N: 1024 }));
+    const { POST: login } = await import('../src/app/api/auth/login/route');
+    const { POST: logout } = await import('../src/app/api/auth/logout/route');
+    const { GET: session } = await import('../src/app/api/auth/session/route');
+    const response = await login(new Request('http://localhost:3000/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'opaque-admin', password }),
+    }));
+    expect(response.status).toBe(200);
+    const cookie = extractCookiePair(response.headers.get('set-cookie'));
+    expect(cookie.split('=')[1]).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect((await logout(new Request('http://localhost:3000/api/auth/logout', {
+      method: 'POST', headers: { cookie },
+    }))).status).toBe(204);
+    expect(await (await session(new Request('http://localhost:3000/api/auth/session', {
+      headers: { cookie },
+    }))).json()).toEqual({ authenticated: false, user: null });
+  });
+
+  it('signs in through the fake OIDC provider, hydrates the session, and revokes it on logout', async () => {
+    const issuer = 'https://template-idp.example.test';
+    vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', issuer);
+    vi.stubEnv('OIDC_CLIENT_ID', 'template-client');
+    vi.stubEnv('OIDC_DEFAULT_ROLE', 'user');
+    const key = generateTestKey('RS256');
+    let nonce = '';
+    let challenge = '';
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/.well-known/openid-configuration')) return Response.json({
+        issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
+      });
+      if (url === `${issuer}/jwks`) return Response.json({ keys: [key.publicJwk] });
+      if (url === `${issuer}/token`) {
+        const body = new URLSearchParams(String(init?.body));
+        expect(pkceChallenge(body.get('code_verifier')!)).toBe(challenge);
+        expect(body.get('redirect_uri')).toBe('http://localhost:3000/api/auth/oidc/callback');
+        return Response.json({ access_token: 'provider-secret', token_type: 'Bearer', id_token: signJwt(futureClaims({
+          iss: issuer, aud: 'template-client', sub: 'oidc-template-user', nonce, name: 'OIDC User', email: 'oidc@example.test',
+        }), key) });
+      }
+      throw new Error(`Unexpected provider URL: ${url}`);
+    });
+    try {
+      const { GET: login } = await import('../src/app/api/auth/oidc/login/route');
+      const { GET: callback } = await import('../src/app/api/auth/oidc/callback/route');
+      const { POST: logout } = await import('../src/app/api/auth/oidc/logout/route');
+      const { GET: session } = await import('../src/app/api/auth/session/route');
+      const start = await login(new Request('http://localhost:3000/api/auth/oidc/login?returnTo=/settings'));
+      expect(start.status).toBe(302);
+      const authUrl = new URL(start.headers.get('location')!);
+      nonce = authUrl.searchParams.get('nonce')!;
+      challenge = authUrl.searchParams.get('code_challenge')!;
+      expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
+      const cookie = extractCookiePair(start.headers.get('set-cookie'));
+      const result = await callback(new Request(`http://localhost:3000/api/auth/oidc/callback?code=fake-code&state=${authUrl.searchParams.get('state')}`, { headers: { cookie } }));
+      expect(result.status).toBe(302);
+      expect(result.headers.get('location')).toBe('/settings');
+      const sessionCookie = extractCookiePair(result.headers.get('set-cookie'));
+      const hydrated = await (await session(new Request('http://localhost:3000/api/auth/session', { headers: { cookie: sessionCookie } }))).json();
+      expect(hydrated).toMatchObject({
+        authenticated: true,
+        user: { id: 'oidc-template-user', label: 'OIDC User', role: 'user', authMethod: 'oidc' },
+      });
+      expect(JSON.stringify(hydrated)).not.toContain('provider-secret');
+      expect((await logout(new Request('http://localhost:3000/api/auth/oidc/logout', { method: 'POST', headers: { cookie: sessionCookie, origin: 'https://evil.example' } }))).status).toBe(403);
+      expect((await logout(new Request('http://localhost:3000/api/auth/oidc/logout', { method: 'POST', headers: { cookie: sessionCookie } }))).status).toBe(204);
+      expect(await (await session(new Request('http://localhost:3000/api/auth/session', { headers: { cookie: sessionCookie } }))).json()).toEqual({ authenticated: false, user: null });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('uses the tenant-scoped core API key database adapter without leaking stored hashes', async () => {
+    const { getApiKeyStore } = await import('../src/lib/auth');
+    const { authenticateApiKey } = await import('@agent-fabric/core/auth');
+    const store = await getApiKeyStore();
+    const issued = await store.create({ name: 'template-test', scopes: ['template:mcp:invoke'] });
+    expect(JSON.stringify(issued.record)).not.toContain('keyHash');
+    const request = new Request('http://localhost:3000/api/mcp', { headers: { authorization: `Bearer ${issued.key}` } });
+    expect((await authenticateApiKey(request, { service: 'af-template', store })).ok).toBe(true);
+    expect((await authenticateApiKey(request, { service: 'af-template', store: await getApiKeyStore('other-tenant') })).ok).toBe(false);
+    await store.revoke(issued.record.id);
+    expect((await authenticateApiKey(request, { service: 'af-template', store })).ok).toBe(false);
   });
 
   it('throttles repeated failed local login attempts with 429 and Retry-After', async () => {
@@ -516,7 +624,7 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(sessionAfterReplay.status).toBe(200);
     expect(await sessionAfterReplay.json()).toMatchObject({
       authenticated: true,
-      user: { id: carolId, username: 'carol-logout' },
+      user: { id: carolId, label: 'carol-logout', authMethod: 'local' },
     });
 
     // 2. Copied cookie from BEFORE password reset posting to logout leaves post-reset cookie3 valid.
@@ -554,7 +662,7 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(sessionAfterResetReplay.status).toBe(200);
     expect(await sessionAfterResetReplay.json()).toMatchObject({
       authenticated: true,
-      user: { id: carolId, username: 'carol-logout' },
+      user: { id: carolId, label: 'carol-logout', authMethod: 'local' },
     });
   });
 
@@ -583,5 +691,126 @@ describe('template local auth, session revocation, and local-users router', () =
       }),
     );
     expect(otherUserRes.status).toBe(401);
+  });
+
+  it('allows OIDC admin to manage local users and denies OIDC non-admin with 403', async () => {
+    const issuer = 'https://admin-idp.example.test';
+    vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', issuer);
+    vi.stubEnv('OIDC_CLIENT_ID', 'template-client');
+    vi.stubEnv('OIDC_ROLE_MAPPING', JSON.stringify({ admins: 'admin', users: 'user' }));
+    const key = generateTestKey('RS256');
+    let nonce = '';
+    let currentGroups = ['admins'];
+    let currentSub = 'oidc-admin-1';
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({
+          issuer,
+          authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`,
+          jwks_uri: `${issuer}/jwks`,
+        });
+      }
+      if (url === `${issuer}/jwks`) return Response.json({ keys: [key.publicJwk] });
+      if (url === `${issuer}/token`) {
+        return Response.json({
+          access_token: 'tok',
+          token_type: 'Bearer',
+          id_token: signJwt(
+            futureClaims({
+              iss: issuer,
+              aud: 'template-client',
+              sub: currentSub,
+              nonce,
+              groups: currentGroups,
+            }),
+            key,
+          ),
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    try {
+      const { GET: oidcLogin } = await import('../src/app/api/auth/oidc/login/route');
+      const { GET: oidcCallback } = await import('../src/app/api/auth/oidc/callback/route');
+      const { GET: getUsers, POST: createUser } = await import('../src/app/api/auth/local-users/route');
+
+      const signIn = async () => {
+        const start = await oidcLogin(new Request('http://localhost:3000/api/auth/oidc/login'));
+        const authUrl = new URL(start.headers.get('location')!);
+        nonce = authUrl.searchParams.get('nonce')!;
+        const txCookie = extractCookiePair(start.headers.get('set-cookie'));
+        const cb = await oidcCallback(
+          new Request(
+            `http://localhost:3000/api/auth/oidc/callback?code=c&state=${authUrl.searchParams.get('state')}`,
+            { headers: { cookie: txCookie } },
+          ),
+        );
+        return extractCookiePair(cb.headers.get('set-cookie'));
+      };
+
+      const adminCookie = await signIn();
+      const listRes = await getUsers(new Request('http://localhost:3000/api/auth/local-users', { headers: { cookie: adminCookie } }));
+      expect(listRes.status).toBe(200);
+      const createRes = await createUser(
+        new Request('http://localhost:3000/api/auth/local-users', {
+          method: 'POST',
+          headers: { cookie: adminCookie, 'content-type': 'application/json' },
+          body: JSON.stringify({ username: 'oidc-created-user', password: 'strong-password-123', role: 'user' }),
+        }),
+      );
+      expect(createRes.status).toBe(201);
+
+      currentGroups = ['users'];
+      currentSub = 'oidc-user-2';
+      const userCookie = await signIn();
+      const deniedRes = await getUsers(new Request('http://localhost:3000/api/auth/local-users', { headers: { cookie: userCookie } }));
+      expect(deniedRes.status).toBe(403);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('redirects OIDC provider errors to /login?error=provider_unavailable', async () => {
+    vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', 'https://down-idp.example.test');
+    vi.stubEnv('OIDC_CLIENT_ID', 'template-client');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ECONNREFUSED'));
+    try {
+      const { GET: oidcLogin } = await import('../src/app/api/auth/oidc/login/route');
+      const res = await oidcLogin(new Request('http://localhost:3000/api/auth/oidc/login'));
+      expect(res.status).toBe(302);
+      expect(res.headers.get('location')).toBe('http://localhost:3000/login?error=provider_unavailable');
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('supports OIDC_ISSUER_FILE and OIDC_CLIENT_ID_FILE in isTemplateOidcEnabled', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'af-oidc-file-'));
+    try {
+      const issuerFile = join(dir, 'oidc-issuer.txt');
+      const clientIdFile = join(dir, 'oidc-client-id.txt');
+      writeFileSync(issuerFile, 'https://file-idp.example.test\n');
+      writeFileSync(clientIdFile, 'file-client-id\n');
+
+      vi.stubEnv('OIDC_ENABLED', 'true');
+      vi.stubEnv('OIDC_ISSUER', '');
+      vi.stubEnv('OIDC_CLIENT_ID', '');
+      vi.stubEnv('OIDC_ISSUER_FILE', issuerFile);
+      vi.stubEnv('OIDC_CLIENT_ID_FILE', clientIdFile);
+
+      const { isTemplateOidcEnabled } = await import('../src/lib/auth');
+      expect(isTemplateOidcEnabled()).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
