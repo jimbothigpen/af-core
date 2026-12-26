@@ -13,6 +13,8 @@ export {
   identityFromClaims,
   mapRoles,
   mergeUserInfoClaims,
+  parseAllowedGroups,
+  parseDefaultRole,
   parseRoleMapping,
   resolveOidcConfig,
   revokeOidcToken,

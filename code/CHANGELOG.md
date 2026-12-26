@@ -4,7 +4,8 @@
 
 ### `@agent-fabric/core`
 
-- **Non-breaking**: added `resolveOidcAccess` and `deriveKeyRole` in `@agent-fabric/core/auth` for unified OIDC group/role/first-user evaluation and `<service>:admin` API-key role derivation. (`core-311`)
+- **Non-breaking**: added `resolveOidcAccess` (reading `process.env` when `settings.env` is omitted) and `deriveKeyRole` in `@agent-fabric/core/auth` for unified OIDC group/role/first-user evaluation and `<service>:admin` API-key role derivation. (`core-311`)
+- **Behavior change** (`@agent-fabric/core/auth`): `parseAllowedGroups`, `parseRoleMapping`, and `parseDefaultRole` (used by `resolveOidcConfig`, `identityFromClaims`, and `resolveOidcAccess`) now accept JSON array syntax (`["group a","group b"]`) for `OIDC_ALLOWED_GROUPS`, treat `OIDC_DEFAULT_ROLE=none` (any case) or `defaultRole: null` as no default role (while unset/empty remains `'user'`), and throw `OidcError` naming the setting without leaking values on mistyped or empty-result `OIDC_ALLOWED_GROUPS` / `OIDC_ROLE_MAPPING` values. (`core-311`)
 
 - **Non-breaking**: added `parseCookies`, `getCookie`, and `parseBearer` to `@agent-fabric/core/auth` and `parseJsonBody` to `@agent-fabric/core/ops`, enforcing `application/json`/`+json` Content-Type (`415`), bounded reads (`413`), valid JSON (`400 invalid_json`), and schema validation (`400 invalid_request` naming field paths without input values). (`core-327`)
 

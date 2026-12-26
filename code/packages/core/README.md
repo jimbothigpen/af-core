@@ -287,7 +287,7 @@ when truncating structured results.
 
 `parseCookies(header)`, `getCookie(request, name)`, and `parseBearer(header)` are exported from `@agent-fabric/core/auth`. `parseBearer` accepts the `Bearer` scheme in any case and returns the token only when exactly one token is present, otherwise `null`.
 
-Use `resolveOidcAccess(claims, settings)` to evaluate `OIDC_ALLOWED_GROUPS`, `OIDC_ROLE_MAPPING`, `OIDC_DEFAULT_ROLE`, and `OIDC_FIRST_USER_ADMIN` (`true` required for first-user admin promotion) consistently across services, and `deriveKeyRole(scopes, service)` to grant `'admin'` only when `<service>:admin` is present in `scopes`.
+Use `resolveOidcAccess(claims, settings)` (`settings.env` defaults to `process.env`) to evaluate `OIDC_ALLOWED_GROUPS` (comma/whitespace list or JSON array `["group a","b"]`), `OIDC_ROLE_MAPPING` (JSON object or `group=role,...`), `OIDC_DEFAULT_ROLE` (unset/empty defaults to `'user'`; `'none'` in any case or `defaultRole: null` disables the default role so unmapped users get `no_role`), and `OIDC_FIRST_USER_ADMIN` (`true` required for first-user admin promotion) consistently across services; mistyped or empty-result `OIDC_ALLOWED_GROUPS` / `OIDC_ROLE_MAPPING` values throw `OidcError` naming the setting without echoing the value. Use `deriveKeyRole(scopes, service)` to grant `'admin'` only when `<service>:admin` is present in `scopes`.
 
 ### Session stores
 

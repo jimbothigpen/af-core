@@ -67,10 +67,12 @@ export interface OidcConfig {
   defaultRole?: string;
 }
 
-export interface OidcClientOptions extends Partial<OidcConfig> {
+export interface OidcClientOptions extends Partial<Omit<OidcConfig, 'defaultRole'>> {
   /** Issuer URL; required unless supplied via `OIDC_ISSUER`. */
   issuer?: string;
   clientId?: string;
+  /** Default role when no mapping matches (`null` or `'none'` disables fallback). */
+  defaultRole?: string | null;
   /** Injectable fetch for tests. */
   fetch?: typeof fetch;
   env?: NodeJS.ProcessEnv;
@@ -105,21 +107,73 @@ export class OidcError extends Error {
 export function parseRoleMapping(raw: string | undefined): Record<string, string> {
   if (!raw || raw.trim() === '') return {};
   const trimmed = raw.trim();
+  const out: Record<string, string> = {};
   if (trimmed.startsWith('{')) {
-    const parsed: unknown = JSON.parse(trimmed);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new OidcError('invalid_role_mapping', 'OIDC_ROLE_MAPPING must be a valid JSON object');
+    }
     if (!isPlainObject(parsed)) throw new OidcError('invalid_role_mapping', 'OIDC_ROLE_MAPPING must be a JSON object');
-    const out: Record<string, string> = {};
     for (const [group, role] of Object.entries(parsed)) {
       if (typeof role === 'string') out[group] = role;
     }
-    return out;
+  } else {
+    for (const pair of trimmed.split(',')) {
+      const [group, role] = pair.split('=').map((part) => part.trim());
+      if (group && role) out[group] = role;
+    }
   }
-  const out: Record<string, string> = {};
-  for (const pair of trimmed.split(',')) {
-    const [group, role] = pair.split('=').map((part) => part.trim());
-    if (group && role) out[group] = role;
+  if (Object.keys(out).length === 0) {
+    throw new OidcError('invalid_role_mapping', 'OIDC_ROLE_MAPPING must contain at least one group=role mapping');
   }
   return out;
+}
+
+/** Parses `OIDC_ALLOWED_GROUPS` (JSON array of non-empty strings or comma/whitespace list). */
+export function parseAllowedGroups(raw: string[] | string | undefined): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => item.trim()).filter(Boolean);
+  }
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (trimmed === '') return [];
+  let groups: string[];
+  if (trimmed.startsWith('[')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new OidcError(
+        'invalid_allowed_groups',
+        'OIDC_ALLOWED_GROUPS must be a valid JSON array of non-empty strings',
+      );
+    }
+    if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== 'string' || item.trim() === '')) {
+      throw new OidcError('invalid_allowed_groups', 'OIDC_ALLOWED_GROUPS must be a JSON array of non-empty strings');
+    }
+    groups = parsed.map((item) => item.trim());
+  } else {
+    groups = trimmed
+      .split(/[,\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (groups.length === 0) {
+    throw new OidcError('invalid_allowed_groups', 'OIDC_ALLOWED_GROUPS must contain at least one group name');
+  }
+  return groups;
+}
+
+/** Parses `OIDC_DEFAULT_ROLE`: unset/empty -> `'user'`, `'none'` (any case) or `null` -> `undefined`. */
+export function parseDefaultRole(raw: string | null | undefined): string | undefined {
+  if (raw === null) return undefined;
+  if (raw === undefined) return 'user';
+  const trimmed = raw.trim();
+  if (!trimmed) return 'user';
+  if (trimmed.toLowerCase() === 'none') return undefined;
+  return trimmed;
 }
 
 function splitList(raw: string | undefined): string[] {
@@ -130,7 +184,10 @@ function splitList(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
-function mergeOidcConfig(env: NodeJS.ProcessEnv, overrides: Partial<OidcConfig> = {}): OidcConfig {
+function mergeOidcConfig(
+  env: NodeJS.ProcessEnv,
+  overrides: Partial<Omit<OidcConfig, 'defaultRole'>> & { defaultRole?: string | null } = {},
+): OidcConfig {
   const issuer = (overrides.issuer ?? getEnvOrFile('OIDC_ISSUER', env))?.trim();
   const clientId = (overrides.clientId ?? getEnvOrFile('OIDC_CLIENT_ID', env))?.trim();
   const redirectUri = (overrides.redirectUri ?? getEnvOrFile('OIDC_REDIRECT_URI', env))?.trim();
@@ -147,8 +204,13 @@ function mergeOidcConfig(env: NodeJS.ProcessEnv, overrides: Partial<OidcConfig> 
     scopes: overrides.scopes ?? (envScopes.length ? envScopes : ['openid', 'profile', 'email']),
     groupsClaim: overrides.groupsClaim ?? (getEnvOrFile('OIDC_GROUPS_CLAIM', env)?.trim() || 'groups'),
     roleMapping: overrides.roleMapping ?? parseRoleMapping(getEnvOrFile('OIDC_ROLE_MAPPING', env)),
-    allowedGroups: overrides.allowedGroups ?? splitList(getEnvOrFile('OIDC_ALLOWED_GROUPS', env)),
-    defaultRole: overrides.defaultRole ?? (getEnvOrFile('OIDC_DEFAULT_ROLE', env)?.trim() || 'user'),
+    allowedGroups:
+      overrides.allowedGroups !== undefined
+        ? parseAllowedGroups(overrides.allowedGroups)
+        : parseAllowedGroups(getEnvOrFile('OIDC_ALLOWED_GROUPS', env)),
+    defaultRole: parseDefaultRole(
+      overrides.defaultRole !== undefined ? overrides.defaultRole : getEnvOrFile('OIDC_DEFAULT_ROLE', env),
+    ),
   };
 }
 
@@ -426,7 +488,7 @@ export interface IdentityOptions {
   groupsClaim?: string;
   roleMapping?: Record<string, string>;
   allowedGroups?: string[];
-  defaultRole?: string;
+  defaultRole?: string | null;
   /** Explicit tenant id; otherwise read from the token's `tenant_id` claim. */
   tenantId?: string | null;
   /** Claim carrying the tenant id; defaults to `tenant_id`. */
@@ -439,19 +501,20 @@ export interface IdentityOptions {
  */
 export function identityFromClaims(claims: IdTokenClaims, options: IdentityOptions = {}): VerifiedIdentity {
   const groups = extractGroups(claims, options.groupsClaim ?? 'groups');
-  const allowed = options.allowedGroups ?? [];
+  const allowed = options.allowedGroups !== undefined ? parseAllowedGroups(options.allowedGroups) : [];
   if (allowed.length > 0 && !groups.some((group) => allowed.includes(group))) {
     throw new OidcError('group_not_allowed', 'Authenticated user is not a member of any allowed group');
   }
   const tenantClaim = options.tenantClaim ?? 'tenant_id';
   const claimTenant = claims[tenantClaim];
+  const defaultRole = options.defaultRole !== undefined ? parseDefaultRole(options.defaultRole) : undefined;
   return {
     subject: claims.sub,
     email: typeof claims.email === 'string' ? claims.email : undefined,
     name: typeof claims.name === 'string' ? claims.name : undefined,
     preferredUsername: typeof claims.preferred_username === 'string' ? claims.preferred_username : undefined,
     groups,
-    roles: mapRoles(groups, options.roleMapping ?? {}, options.defaultRole),
+    roles: mapRoles(groups, options.roleMapping ?? {}, defaultRole),
     tenantId: normalizeTenantId(options.tenantId ?? (typeof claimTenant === 'string' ? claimTenant : undefined)),
     claims,
   };

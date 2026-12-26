@@ -8,7 +8,7 @@
 
 import { getEnvOrFile } from '../config/env.js';
 import type { LocalUserRole } from './local.js';
-import { extractGroups, parseRoleMapping } from './oidc.js';
+import { extractGroups, parseAllowedGroups, parseDefaultRole, parseRoleMapping } from './oidc.js';
 
 export type OidcAccessReason =
   | 'first_user_admin'
@@ -40,32 +40,21 @@ export interface OidcAccessResult {
   reason: OidcAccessReason;
 }
 
-function resolveAllowedGroups(raw: string[] | string | undefined, env?: NodeJS.ProcessEnv): string[] {
-  if (Array.isArray(raw)) {
-    return raw.map((item) => item.trim()).filter(Boolean);
-  }
-  const value = raw !== undefined ? raw : env ? getEnvOrFile('OIDC_ALLOWED_GROUPS', env) : undefined;
-  if (!value) return [];
-  return value
-    .split(/[,\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+function resolveAllowedGroups(raw: string[] | string | undefined, env: NodeJS.ProcessEnv): string[] {
+  return parseAllowedGroups(raw !== undefined ? raw : getEnvOrFile('OIDC_ALLOWED_GROUPS', env));
 }
 
 function resolveRoleMapping(
   raw: Record<string, string> | string | undefined,
-  env?: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv,
 ): Record<string, string> {
   if (typeof raw === 'string') return parseRoleMapping(raw);
   if (raw !== undefined) return raw;
-  return env ? parseRoleMapping(getEnvOrFile('OIDC_ROLE_MAPPING', env)) : {};
+  return parseRoleMapping(getEnvOrFile('OIDC_ROLE_MAPPING', env));
 }
 
-function resolveDefaultRole(raw: string | null | undefined, env?: NodeJS.ProcessEnv): string | undefined {
-  if (raw !== undefined) {
-    return raw === null ? undefined : raw.trim() || undefined;
-  }
-  return env ? getEnvOrFile('OIDC_DEFAULT_ROLE', env)?.trim() || undefined : undefined;
+function resolveDefaultRole(raw: string | null | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  return parseDefaultRole(raw !== undefined ? raw : getEnvOrFile('OIDC_DEFAULT_ROLE', env));
 }
 
 function resolveFirstUserAdmin(raw: boolean | undefined, env?: NodeJS.ProcessEnv): boolean {
@@ -87,22 +76,20 @@ export function resolveOidcAccess(
   claims: Record<string, unknown>,
   settings: OidcAccessSettings = {},
 ): OidcAccessResult {
-  const groupsClaim =
-    settings.groupsClaim?.trim() ||
-    (settings.env ? getEnvOrFile('OIDC_GROUPS_CLAIM', settings.env)?.trim() : undefined) ||
-    'groups';
+  const env = settings.env ?? process.env;
+  const groupsClaim = settings.groupsClaim?.trim() || getEnvOrFile('OIDC_GROUPS_CLAIM', env)?.trim() || 'groups';
   const groups = extractGroups(claims, groupsClaim);
-  const allowedGroups = resolveAllowedGroups(settings.allowedGroups, settings.env);
+  const allowedGroups = resolveAllowedGroups(settings.allowedGroups, env);
 
   if (allowedGroups.length > 0 && !groups.some((group) => allowedGroups.includes(group))) {
     return { allowed: false, role: null, reason: 'group_not_allowed' };
   }
 
-  if (settings.isFirstUser === true && resolveFirstUserAdmin(settings.firstUserAdmin, settings.env)) {
+  if (settings.isFirstUser === true && resolveFirstUserAdmin(settings.firstUserAdmin, env)) {
     return { allowed: true, role: 'admin', reason: 'first_user_admin' };
   }
 
-  const roleMapping = resolveRoleMapping(settings.roleMapping, settings.env);
+  const roleMapping = resolveRoleMapping(settings.roleMapping, env);
   const mappedRoles: string[] = [];
   for (const group of groups) {
     const mapped = roleMapping[group];
@@ -116,7 +103,7 @@ export function resolveOidcAccess(
     return { allowed: true, role, reason: 'mapped_role' };
   }
 
-  const defaultRole = resolveDefaultRole(settings.defaultRole, settings.env);
+  const defaultRole = resolveDefaultRole(settings.defaultRole, env);
   if (defaultRole) {
     return { allowed: true, role: defaultRole, reason: 'default_role' };
   }

@@ -5,6 +5,7 @@ import {
   type OidcAccessResult,
   type OidcAccessSettings,
 } from '../../src/auth/access.js';
+import { OidcError } from '../../src/auth/oidc.js';
 
 interface AccessCase {
   name: string;
@@ -15,10 +16,16 @@ interface AccessCase {
 
 const ACCESS_CASES: AccessCase[] = [
   {
-    name: '1. no group, no mapping, no default role -> denied (no_role)',
+    name: '1. no group, no mapping, defaultRole null -> denied (no_role)',
+    claims: {},
+    settings: { defaultRole: null },
+    expected: { allowed: false, role: null, reason: 'no_role' },
+  },
+  {
+    name: '1b. no group, no mapping, unset defaultRole -> allowed with user',
     claims: {},
     settings: {},
-    expected: { allowed: false, role: null, reason: 'no_role' },
+    expected: { allowed: true, role: 'user', reason: 'default_role' },
   },
   {
     name: '2. no group, no mapping, with default role -> allowed with default role',
@@ -51,15 +58,15 @@ const ACCESS_CASES: AccessCase[] = [
     expected: { allowed: true, role: 'user', reason: 'default_role' },
   },
   {
-    name: '7. single group does not match mapping, no default role -> denied (no_role)',
+    name: '7. single group does not match mapping, defaultRole null -> denied (no_role)',
     claims: { groups: ['guests'] },
-    settings: { roleMapping: { admins: 'admin' } },
+    settings: { roleMapping: { admins: 'admin' }, defaultRole: null },
     expected: { allowed: false, role: null, reason: 'no_role' },
   },
   {
-    name: '8. single group in allowedGroups, no mapping, no default role -> denied (no_role)',
+    name: '8. single group in allowedGroups, no mapping, defaultRole none -> denied (no_role)',
     claims: { groups: ['staff'] },
-    settings: { allowedGroups: ['staff'] },
+    settings: { allowedGroups: ['staff'], defaultRole: 'NONE' },
     expected: { allowed: false, role: null, reason: 'no_role' },
   },
   {
@@ -117,9 +124,9 @@ const ACCESS_CASES: AccessCase[] = [
     expected: { allowed: true, role: 'user', reason: 'default_role' },
   },
   {
-    name: '18. first user with firstUserAdmin=false and no default role -> denied (no_role)',
+    name: '18. first user with firstUserAdmin=false and defaultRole null -> denied (no_role)',
     claims: { groups: [] },
-    settings: { isFirstUser: true, firstUserAdmin: false },
+    settings: { isFirstUser: true, firstUserAdmin: false, defaultRole: null },
     expected: { allowed: false, role: null, reason: 'no_role' },
   },
   {
@@ -138,7 +145,69 @@ const ACCESS_CASES: AccessCase[] = [
 
 describe('resolveOidcAccess', () => {
   it.each(ACCESS_CASES)('$name', ({ claims, settings, expected }) => {
-    expect(resolveOidcAccess(claims, settings)).toEqual(expected);
+    expect(resolveOidcAccess(claims, { env: {}, ...settings })).toEqual(expected);
+  });
+
+  it('defaults settings.env to process.env when omitted', () => {
+    const prevGroups = process.env.OIDC_ALLOWED_GROUPS;
+    const prevDefault = process.env.OIDC_DEFAULT_ROLE;
+    try {
+      process.env.OIDC_ALLOWED_GROUPS = '["authentik Admins","b"]';
+      process.env.OIDC_DEFAULT_ROLE = 'none';
+      expect(resolveOidcAccess({ groups: ['authentik Admins'] })).toEqual({
+        allowed: false,
+        role: null,
+        reason: 'no_role',
+      });
+      expect(resolveOidcAccess({ groups: ['other'] })).toEqual({
+        allowed: false,
+        role: null,
+        reason: 'group_not_allowed',
+      });
+    } finally {
+      if (prevGroups === undefined) delete process.env.OIDC_ALLOWED_GROUPS;
+      else process.env.OIDC_ALLOWED_GROUPS = prevGroups;
+      if (prevDefault === undefined) delete process.env.OIDC_DEFAULT_ROLE;
+      else process.env.OIDC_DEFAULT_ROLE = prevDefault;
+    }
+  });
+
+  it('treats empty OIDC_DEFAULT_ROLE as "user" and "none" (any case) as no default role', () => {
+    expect(resolveOidcAccess({}, { env: { OIDC_DEFAULT_ROLE: '' } })).toEqual({
+      allowed: true,
+      role: 'user',
+      reason: 'default_role',
+    });
+    expect(resolveOidcAccess({}, { env: { OIDC_DEFAULT_ROLE: 'None' } })).toEqual({
+      allowed: false,
+      role: null,
+      reason: 'no_role',
+    });
+  });
+
+  it('parses JSON array OIDC_ALLOWED_GROUPS and rejects mistyped OIDC_ALLOWED_GROUPS or OIDC_ROLE_MAPPING', () => {
+    expect(
+      resolveOidcAccess(
+        { groups: ['authentik Admins'] },
+        { env: { OIDC_ALLOWED_GROUPS: '["authentik Admins","b"]' } },
+      ),
+    ).toEqual({ allowed: true, role: 'user', reason: 'default_role' });
+
+    for (const badGroups of ['["a"', '[123]', '[""]', '[]', ' , ']) {
+      expect(() => resolveOidcAccess({}, { env: { OIDC_ALLOWED_GROUPS: badGroups } })).toThrow(OidcError);
+      expect(() => resolveOidcAccess({}, { env: { OIDC_ALLOWED_GROUPS: badGroups } })).toThrow(/OIDC_ALLOWED_GROUPS/);
+    }
+
+    const badMapping = '{"a":';
+    try {
+      resolveOidcAccess({}, { env: { OIDC_ROLE_MAPPING: badMapping } });
+      expect.unreachable('should have thrown');
+    } catch (err) {
+      expect(err).toBeInstanceOf(OidcError);
+      expect((err as Error).message).toContain('OIDC_ROLE_MAPPING');
+      expect((err as Error).message).not.toContain(badMapping);
+    }
+    expect(() => resolveOidcAccess({}, { env: { OIDC_ROLE_MAPPING: ' , ' } })).toThrow(/OIDC_ROLE_MAPPING/);
   });
 
   it('reads OIDC_ALLOWED_GROUPS, OIDC_ROLE_MAPPING, OIDC_DEFAULT_ROLE, OIDC_GROUPS_CLAIM, and OIDC_FIRST_USER_ADMIN from env', () => {
