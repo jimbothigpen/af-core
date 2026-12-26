@@ -470,6 +470,7 @@ function createChannel(maxQueuedEvents: number, onReturn: () => void): Channel {
 
   return {
     async push(value): Promise<void> {
+      const isFinal = value.type === 'error' || value.type === 'done';
       while (!closed) {
         if (waiting) {
           const resolve = waiting;
@@ -486,7 +487,11 @@ function createChannel(maxQueuedEvents: number, onReturn: () => void): Channel {
           last.text += value.text;
           return;
         }
-        if (aborted) return;
+        if (aborted) {
+          // Deliver terminal events even when aborted on a full queue, unless the reader closed.
+          if (isFinal) buffer.push(value);
+          return;
+        }
         await new Promise<void>((resolve) => { space = resolve; });
       }
     },
