@@ -110,6 +110,8 @@
   - Wraps `openai` SDK with `/models` discovery, encrypted provider keys, and `FallbackLLM` target lists.
 - **Service Role Subsets (`defineServiceRoles`):**
   - Services declare only the model roles they use (e.g., `assistant`, `writerBalanced`, `embedding`, `reranker`), bound via `AF_<SVC>_ROLE_<ROLE>` or `app_config`.
+- **Role Catalogue & Saved Slots (`defineRoleCatalogue`, `parseTargets`, `formatTargets`):**
+  - Declares service role catalogues with `AF_<SERVICE>_ROLE_<ROLE>` env fallbacks, saved slot overrides (`{ enabled, targets, failOpen }`) from the settings manager, and `resolveRole(key)` backed by `FallbackLLM` (with `failOpen` falling back to the service default model).
 - **Shared-GPU Operational Guardrails:**
   - `Retry-After` parsing (`5s` transient busy cooldown / `180s` circuit cooldown on `429`/`503`).
   - Reranker defaults: `MAX_RERANK_DOCS = 16`, `MAX_RERANK_DOC_CHARS = 450`, `RERANK_TIMEOUT_MS = 35_000`, strictly fail-open, skip when candidates `<= 3`.
