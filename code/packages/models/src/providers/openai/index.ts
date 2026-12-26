@@ -9,7 +9,9 @@ import type {
   UIConfigField,
 } from '../../types.js';
 import OpenAIEmbedding from './openaiEmbedding.js';
-import OpenAILLM from './openaiLLM.js';
+import OpenAILLM, { InvalidToolArgumentsError } from './openaiLLM.js';
+
+export { InvalidToolArgumentsError };
 
 export interface OpenAIConfig {
   apiKey: string;
@@ -91,21 +93,24 @@ export function parseCustomHeaders(
   raw?: string,
 ): Record<string, string> | undefined {
   if (!raw || raw.trim() === '') return undefined;
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return undefined;
-    }
-    const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (k.trim() && v !== undefined && v !== null) {
-        headers[k.trim()] = String(v);
-      }
-    }
-    return Object.keys(headers).length > 0 ? headers : undefined;
-  } catch {
-    return undefined;
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error('Invalid custom headers: expected a JSON object', {
+      cause: err,
+    });
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid custom headers: expected a JSON object');
+  }
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (k.trim() && v !== undefined && v !== null) {
+      headers[k.trim()] = String(v);
+    }
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined;
 }
 
 function isLikelyEmbeddingModel(id: string): boolean {
@@ -133,6 +138,7 @@ class OpenAIProvider extends BaseModelProvider<OpenAIConfig> {
     context?: ProviderRuntimeContext,
   ) {
     super(id, name, config, context);
+    parseCustomHeaders(config.customHeaders);
   }
 
   private getNormalizedBaseURL(): string {
@@ -274,10 +280,15 @@ class OpenAIProvider extends BaseModelProvider<OpenAIConfig> {
         'Invalid config provided. API key must be provided for official OpenAI API',
       );
 
+    const customHeaders = raw.customHeaders
+      ? String(raw.customHeaders)
+      : undefined;
+    parseCustomHeaders(customHeaders);
+
     return {
       apiKey: raw.apiKey ? String(raw.apiKey) : 'not-needed',
       baseURL: normalizeBaseURL(String(raw.baseURL)),
-      customHeaders: raw.customHeaders ? String(raw.customHeaders) : undefined,
+      customHeaders,
     };
   }
 
