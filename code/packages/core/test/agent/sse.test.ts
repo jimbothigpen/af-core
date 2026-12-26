@@ -1,3 +1,6 @@
+import { createAgentRunner } from '../../src/agent/runner.js';
+import type { ChatRequest } from '../../src/ai/client.js';
+import { completion } from '../ai/fakes.js';
 import { describe, expect, it } from 'vitest';
 import { SSE_HEADERS, encodeSseEvent, parseSse, toSseResponse } from '../../src/agent/sse.js';
 import type { AgentEvent } from '../../src/agent/types.js';
@@ -37,6 +40,32 @@ describe('SSE encoding', () => {
 });
 
 describe('toSseResponse', () => {
+  it('aborts the model when the SSE reader cancels', async () => {
+    let started!: (signal: AbortSignal) => void;
+    const ready = new Promise<AbortSignal>((resolve) => { started = resolve; });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => ({
+        model: 'pending',
+        stream: async function* () {},
+        complete: async (request: ChatRequest) => {
+          started(request.signal!);
+          await pending;
+          return completion();
+        },
+      }),
+    });
+    const reader = runner.stream('go').toSseResponse().body!.getReader();
+    const signal = await ready;
+    await reader.cancel();
+    try {
+      expect(signal.aborted).toBe(true);
+    } finally {
+      finish();
+    }
+  });
   it('streams events as a Web Standard Response', async () => {
     async function* source(): AsyncGenerator<AgentEvent> {
       for (const event of events) yield event;

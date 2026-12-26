@@ -33,22 +33,26 @@ export function toSseResponse(events: AsyncIterable<AgentEvent>): Response {
   const encoder = new TextEncoder();
   const iterator = events[Symbol.asyncIterator]();
 
+  let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const { value, done } = await iterator.next();
+        if (cancelled) return;
         if (done) {
           controller.close();
           return;
         }
         controller.enqueue(encoder.encode(encodeSseEvent(value)));
       } catch (error) {
+        if (cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
         controller.enqueue(encoder.encode(encodeSseEvent({ type: 'error', error: message, finishReason: 'error' })));
         controller.close();
       }
     },
     async cancel(reason) {
+      cancelled = true;
       await iterator.return?.(reason);
     },
   });
