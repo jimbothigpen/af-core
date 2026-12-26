@@ -14,6 +14,9 @@ export type { ThemeToggleButtonProps } from './theme-toggle.js';
 export { StatusPill } from './status-pill.js';
 export type { StatusPillProps } from './status-pill.js';
 
+export { Dialog, SecretOnceDialog } from './dialog.js';
+export type { DialogProps, SecretOnceDialogProps } from './dialog.js';
+
 export { ConfirmDialog } from './confirm-dialog.js';
 export type { ConfirmDialogProps } from './confirm-dialog.js';
 
@@ -29,16 +32,26 @@ export type {
 } from './suite-shell.js';
 
 export {
+  Button,
   Card,
   DataTable,
   EmptyState,
   FormField,
+  Input,
   PageHeader,
   PageLayout,
+  RequestState,
   Section,
+  Select,
+  Switch,
+  Tabs,
+  Textarea,
   Toolbar,
 } from './primitives.js';
 export type {
+  ButtonProps,
+  ButtonSize,
+  ButtonVariant,
   CardProps,
   DataTableColumn,
   DataTableProps,
@@ -46,17 +59,27 @@ export type {
   DataTableSortDirection,
   EmptyStateProps,
   FormFieldProps,
+  InputProps,
   PageHeaderProps,
   PageLayoutProps,
+  RequestStateKind,
+  RequestStateProps,
   SectionProps,
+  SelectOption,
+  SelectProps,
+  SwitchProps,
+  TabItem,
+  TabsProps,
+  TextareaProps,
   ToolbarProps,
 } from './primitives.js';
 
 export { LoginScreen } from './login-screen.js';
 export type { LoginScreenProps } from './login-screen.js';
 
-export { LocalUsersPanel } from './local-users-panel.js';
+export { AuthenticationSection, LocalUsersPanel } from './local-users-panel.js';
 export type {
+  AuthenticationSectionProps,
   ChangeOwnPasswordPayload,
   CreateLocalUserPayload,
   LocalUserListItem,
@@ -68,6 +91,9 @@ export type {
 
 export { BUILT_IN_SETTINGS_TAB_IDS, SettingsDialogue, defaultSettingsTabs } from './settings-dialogue.js';
 export type { SettingsDialogueProps, SettingsTab } from './settings-dialogue.js';
+
+export { SettingsPage } from './settings-page.js';
+export type { SettingsPageProps, SettingsSection, SettingsSectionContext } from './settings-page.js';
 
 export {
   CONFIG_DIFF_TOOL,

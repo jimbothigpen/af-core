@@ -4,6 +4,14 @@
 
 ### `@agent-fabric/core`
 
+- Added: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` UI primitives in `@agent-fabric/core/ui`, and removed `PageLayout` double margin. (`core-501`)
+- Added: keyboard-accessible native `<dialog>` `Dialog` and `SecretOnceDialog` in `@agent-fabric/core/ui`, and updated `ConfirmDialog` to use `Dialog`. (`core-502`)
+- **Breaking**: added `SettingsPage` (`?section=id` query routing, responsive section nav, read-only locked sections) in `@agent-fabric/core/ui`; deprecated `SettingsDialogue` and removed its placeholder `apiKeys`, `auditLog`, and `models` tabs. (`core-503`)
+- **Breaking**: required `localEnabled`, `isAdmin`, and `canChangeOwnPassword` props on `LocalUsersPanel` in `@agent-fabric/core/ui`, added distinct `no-access`/`error`/`empty` states, and added `AuthenticationSection`. (`core-505`)
+- Added: `formatSseEvent` and `createSseResponse` in `@agent-fabric/core/agent` (no Node built-ins) and routed `encodeSseEvent`/`toSseResponse` through them. (`core-330`)
+- Added: moved `readAgentSse` to `agent/sse.ts`, sent last 20 messages (`historyLimit`) in `AssistantChat`, aborted active stream on unmount, and appended `text_delta` parts. (`core-508`)
+- **Breaking**: (tool error mapping) added `enabled` (`MCP_ENABLED`), `scopeMatcher` (`admin`/`*` + aliases), `rateLimit`, `maxBodyBytes`, `allowedOrigins`, resilient `onAudit`, `errorMapper` (default `publicError`), and `maxOutputChars` on errors/descriptions to `createMcpHandler` / `createLazyMcpGatewayHandler`. (`core-312`)
+- **Breaking**: (for `< 200` char budgets) added `paginate(items, { cursor, maxChars })` in `@agent-fabric/core/mcp`, threw `RangeError` for `maxChars < 200` in `applyOutputBudget`/`paginate`, and guaranteed valid JSON when truncating structured results. (`core-313`)
 - Fixed: `withTransaction` releases the PostgreSQL connection with the error after a failed `ROLLBACK`, so the pool discards the broken connection. (`core-204b`)
 - Added: `createRateLimiter` (`AsyncRateLimiter`) and `createLock` (`Lock`) in `@agent-fabric/core/cache` supporting in-memory (default), Redis shared counters/fenced locks, PostgreSQL advisory locks, and `onStoreError: 'open' | 'closed'`. (`core-304`)
 - Added: `taskSaltHash` (`af-task`) and `msgsScrypt` (`af-msgs`) legacy password verifiers in `verifyPassword(..., { legacy })` with automatic `rehashOnLogin`, plus case-insensitive local username matching (`LocalUserConflictError` on collisions). (`core-306`)

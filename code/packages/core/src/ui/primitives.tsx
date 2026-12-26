@@ -8,8 +8,15 @@
 
 'use client';
 
-import { useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import type {
+  ButtonHTMLAttributes,
+  InputHTMLAttributes,
+  KeyboardEvent,
+  ReactNode,
+  SelectHTMLAttributes,
+  TextareaHTMLAttributes,
+} from 'react';
 import { cx } from './cx.js';
 
 export interface PageLayoutProps {
@@ -30,7 +37,7 @@ export function PageLayout({
     <div
       data-component="page-layout"
       className={cx(
-        'mx-auto w-full max-w-7xl px-4 py-4 text-af-dark-primary dark:text-af-light-primary md:px-6 md:py-6',
+        'mx-auto w-full max-w-7xl text-af-dark-primary dark:text-af-light-primary',
         className,
       )}
     >
@@ -427,4 +434,654 @@ export function FormField({
       ) : null}
     </div>
   );
+}
+
+export type ButtonVariant = 'primary' | 'secondary' | 'danger';
+export type ButtonSize = 'sm' | 'md';
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  /** Disables interaction and shows a loading spinner. */
+  busy?: boolean;
+}
+
+const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
+  primary: 'bg-af-accent-500 text-white hover:bg-af-accent-600',
+  secondary:
+    'border border-af-light-300 bg-af-light-primary text-af-dark-primary hover:border-af-accent-500 dark:border-af-dark-300 dark:bg-af-dark-primary dark:text-af-light-primary',
+  danger: 'bg-af-status-error text-white hover:opacity-90',
+};
+
+const BUTTON_SIZES: Record<ButtonSize, string> = {
+  sm: 'px-2.5 py-1 text-xs',
+  md: 'px-3 py-1.5 text-sm',
+};
+
+/** Native button with `primary`, `secondary`, and `danger` variants plus `busy` state. */
+export function Button({
+  variant = 'primary',
+  size = 'md',
+  busy = false,
+  disabled = false,
+  type = 'button',
+  children,
+  className,
+  ...rest
+}: ButtonProps): ReactNode {
+  return (
+    <button
+      {...rest}
+      type={type}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
+      data-component="button"
+      data-variant={variant}
+      className={cx(
+        'inline-flex items-center justify-center gap-2 rounded-af font-medium transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-af-accent-500',
+        'disabled:cursor-not-allowed disabled:opacity-60',
+        BUTTON_VARIANTS[variant],
+        BUTTON_SIZES[size],
+        className,
+      )}
+    >
+      {busy ? (
+        <span
+          aria-hidden="true"
+          data-spinner="true"
+          className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent"
+        />
+      ) : null}
+      {children}
+    </button>
+  );
+}
+
+interface FieldMeta {
+  fieldId: string;
+  errorId: string | undefined;
+  hintId: string | undefined;
+  describedBy: string | undefined;
+}
+
+function useFieldMeta(id?: string, error?: ReactNode, hint?: ReactNode, ariaDescribedBy?: string): FieldMeta {
+  const generatedId = useId();
+  const fieldId = id ?? generatedId;
+  const errorId = error ? `${fieldId}-error` : undefined;
+  const hintId = !error && hint ? `${fieldId}-hint` : undefined;
+  const describedBy = cx(ariaDescribedBy, errorId, hintId) || undefined;
+  return { fieldId, errorId, hintId, describedBy };
+}
+
+function fieldControlClass(hasError: boolean, className?: string): string {
+  return cx(
+    'w-full rounded-af border bg-af-light-primary px-3 py-1.5 text-sm text-af-dark-primary',
+    'placeholder:text-af-dark-300 dark:bg-af-dark-primary dark:text-af-light-primary dark:placeholder:text-af-light-300',
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-af-accent-500',
+    'disabled:cursor-not-allowed disabled:opacity-60',
+    hasError ? 'border-af-status-error' : 'border-af-light-300 dark:border-af-dark-300',
+    className,
+  );
+}
+
+function FieldChrome({
+  label,
+  fieldId,
+  required,
+  error,
+  errorId,
+  hint,
+  hintId,
+  className,
+  children,
+}: {
+  label?: ReactNode;
+  fieldId: string;
+  required?: boolean;
+  error?: ReactNode;
+  errorId?: string;
+  hint?: ReactNode;
+  hintId?: string;
+  className?: string;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <div className={cx('space-y-1.5', className)}>
+      {label ? (
+        <label
+          htmlFor={fieldId}
+          className="block text-sm font-medium text-af-dark-primary dark:text-af-light-primary"
+        >
+          {label}
+          {required ? (
+            <span aria-hidden="true" className="ml-0.5 text-af-status-error">
+              *
+            </span>
+          ) : null}
+        </label>
+      ) : null}
+      {children}
+      {error ? (
+        <p id={errorId} role="alert" className="text-xs text-af-status-error">
+          {error}
+        </p>
+      ) : hint ? (
+        <p id={hintId} className="text-xs text-af-dark-300 dark:text-af-light-300">
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
+  label?: ReactNode;
+  hint?: ReactNode;
+  error?: ReactNode;
+  wrapperClassName?: string;
+}
+
+/** Native text input with linked label, hint, and announced error text. */
+export function Input({
+  label,
+  hint,
+  error,
+  required = false,
+  id,
+  className,
+  wrapperClassName,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
+  ...rest
+}: InputProps): ReactNode {
+  const { fieldId, errorId, hintId, describedBy } = useFieldMeta(id, error, hint, ariaDescribedBy);
+
+  return (
+    <FieldChrome
+      label={label}
+      fieldId={fieldId}
+      required={required}
+      error={error}
+      errorId={errorId}
+      hint={hint}
+      hintId={hintId}
+      className={wrapperClassName}
+    >
+      <input
+        {...rest}
+        id={fieldId}
+        required={required}
+        aria-invalid={error ? true : ariaInvalid}
+        aria-describedby={describedBy}
+        data-component="input"
+        className={fieldControlClass(Boolean(error), className)}
+      />
+    </FieldChrome>
+  );
+}
+
+export interface SelectOption {
+  value: string;
+  label: ReactNode;
+  disabled?: boolean;
+}
+
+export interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
+  label?: ReactNode;
+  hint?: ReactNode;
+  error?: ReactNode;
+  options?: readonly SelectOption[];
+  wrapperClassName?: string;
+}
+
+/** Native select control with linked label, hint, and announced error text. */
+export function Select({
+  label,
+  hint,
+  error,
+  options,
+  children,
+  required = false,
+  id,
+  className,
+  wrapperClassName,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
+  ...rest
+}: SelectProps): ReactNode {
+  const { fieldId, errorId, hintId, describedBy } = useFieldMeta(id, error, hint, ariaDescribedBy);
+
+  return (
+    <FieldChrome
+      label={label}
+      fieldId={fieldId}
+      required={required}
+      error={error}
+      errorId={errorId}
+      hint={hint}
+      hintId={hintId}
+      className={wrapperClassName}
+    >
+      <select
+        {...rest}
+        id={fieldId}
+        required={required}
+        aria-invalid={error ? true : ariaInvalid}
+        aria-describedby={describedBy}
+        data-component="select"
+        className={fieldControlClass(Boolean(error), className)}
+      >
+        {options
+          ? options.map((opt) => (
+              <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+                {opt.label}
+              </option>
+            ))
+          : children}
+      </select>
+    </FieldChrome>
+  );
+}
+
+export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+  label?: ReactNode;
+  hint?: ReactNode;
+  error?: ReactNode;
+  wrapperClassName?: string;
+}
+
+/** Native textarea with linked label, hint, and announced error text. */
+export function Textarea({
+  label,
+  hint,
+  error,
+  required = false,
+  id,
+  className,
+  wrapperClassName,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
+  ...rest
+}: TextareaProps): ReactNode {
+  const { fieldId, errorId, hintId, describedBy } = useFieldMeta(id, error, hint, ariaDescribedBy);
+
+  return (
+    <FieldChrome
+      label={label}
+      fieldId={fieldId}
+      required={required}
+      error={error}
+      errorId={errorId}
+      hint={hint}
+      hintId={hintId}
+      className={wrapperClassName}
+    >
+      <textarea
+        {...rest}
+        id={fieldId}
+        required={required}
+        aria-invalid={error ? true : ariaInvalid}
+        aria-describedby={describedBy}
+        data-component="textarea"
+        className={fieldControlClass(Boolean(error), className)}
+      />
+    </FieldChrome>
+  );
+}
+
+export interface SwitchProps {
+  checked?: boolean;
+  defaultChecked?: boolean;
+  onCheckedChange?(checked: boolean): void;
+  label?: ReactNode;
+  hint?: ReactNode;
+  error?: ReactNode;
+  disabled?: boolean;
+  required?: boolean;
+  id?: string;
+  name?: string;
+  className?: string;
+  'aria-label'?: string;
+}
+
+/** Accessible toggle switch built on a native `<button role="switch">` with linked label and error text. */
+export function Switch({
+  checked,
+  defaultChecked = false,
+  onCheckedChange,
+  label,
+  hint,
+  error,
+  disabled = false,
+  required = false,
+  id,
+  name,
+  className,
+  'aria-label': ariaLabel,
+}: SwitchProps): ReactNode {
+  const [internalChecked, setInternalChecked] = useState<boolean>(defaultChecked);
+  const isChecked = checked ?? internalChecked;
+  const { fieldId, errorId, hintId, describedBy } = useFieldMeta(id, error, hint);
+
+  const toggle = (): void => {
+    if (disabled) return;
+    const next = !isChecked;
+    if (checked === undefined) setInternalChecked(next);
+    onCheckedChange?.(next);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      toggle();
+    }
+  };
+
+  return (
+    <div className={cx('space-y-1', className)}>
+      <div className="flex items-center gap-2.5">
+        <button
+          id={fieldId}
+          name={name}
+          type="button"
+          role="switch"
+          aria-checked={isChecked}
+          aria-required={required || undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy}
+          aria-label={ariaLabel}
+          disabled={disabled}
+          onClick={toggle}
+          onKeyDown={handleKeyDown}
+          data-component="switch"
+          data-state={isChecked ? 'checked' : 'unchecked'}
+          className={cx(
+            'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-af-accent-500',
+            'disabled:cursor-not-allowed disabled:opacity-60',
+            isChecked
+              ? 'border-af-accent-500 bg-af-accent-500'
+              : 'border-af-light-300 bg-af-light-200 dark:border-af-dark-300 dark:bg-af-dark-200',
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cx(
+              'inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform',
+              isChecked ? 'translate-x-4' : 'translate-x-0.5',
+            )}
+          />
+        </button>
+        {label ? (
+          <label
+            htmlFor={fieldId}
+            className={cx(
+              'text-sm font-medium text-af-dark-primary dark:text-af-light-primary',
+              disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+            )}
+          >
+            {label}
+            {required ? (
+              <span aria-hidden="true" className="ml-0.5 text-af-status-error">
+                *
+              </span>
+            ) : null}
+          </label>
+        ) : null}
+      </div>
+      {error ? (
+        <p id={errorId} role="alert" className="text-xs text-af-status-error">
+          {error}
+        </p>
+      ) : hint ? (
+        <p id={hintId} className="text-xs text-af-dark-300 dark:text-af-light-300">
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export interface TabItem {
+  id: string;
+  label: ReactNode;
+  content: ReactNode;
+  disabled?: boolean;
+}
+
+export interface TabsProps {
+  tabs: readonly TabItem[];
+  activeId?: string;
+  defaultTabId?: string;
+  onTabChange?(id: string): void;
+  label?: string;
+  className?: string;
+}
+
+/** Keyboard-navigable WAI-ARIA tablist and tabpanel primitive. */
+export function Tabs({
+  tabs,
+  activeId,
+  defaultTabId,
+  onTabChange,
+  label = 'Tabs',
+  className,
+}: TabsProps): ReactNode {
+  const baseId = useId();
+  const firstEnabled = tabs.find((tab) => !tab.disabled)?.id ?? tabs[0]?.id ?? '';
+  const [internalId, setInternalId] = useState<string>(defaultTabId ?? firstEnabled);
+  const currentId = activeId ?? internalId;
+  const activeTab = tabs.find((tab) => tab.id === currentId) ?? tabs[0];
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const selectTab = (id: string): void => {
+    if (activeId === undefined) setInternalId(id);
+    onTabChange?.(id);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number): void => {
+    const enabledIndices = tabs
+      .map((tab, idx) => (tab.disabled ? -1 : idx))
+      .filter((idx) => idx !== -1);
+    if (enabledIndices.length === 0) return;
+
+    const pos = enabledIndices.indexOf(currentIndex);
+    let targetIndex: number | undefined;
+
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      targetIndex = enabledIndices[(pos + 1) % enabledIndices.length];
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      targetIndex = enabledIndices[(pos - 1 + enabledIndices.length) % enabledIndices.length];
+    } else if (event.key === 'Home') {
+      targetIndex = enabledIndices[0];
+    } else if (event.key === 'End') {
+      targetIndex = enabledIndices[enabledIndices.length - 1];
+    }
+
+    if (targetIndex === undefined) return;
+    event.preventDefault();
+    const nextTab = tabs[targetIndex];
+    if (!nextTab) return;
+    selectTab(nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
+  };
+
+  return (
+    <div data-component="tabs" className={cx('space-y-3', className)}>
+      <div
+        role="tablist"
+        aria-label={label}
+        className="flex flex-wrap gap-1 border-b border-af-light-200 dark:border-af-dark-200"
+      >
+        {tabs.map((tab, index) => {
+          const isActive = tab.id === activeTab?.id;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`${baseId}-tab-${tab.id}`}
+              aria-selected={isActive}
+              aria-controls={`${baseId}-panel-${tab.id}`}
+              tabIndex={isActive ? 0 : -1}
+              disabled={tab.disabled}
+              onClick={() => selectTab(tab.id)}
+              onKeyDown={(event) => handleKeyDown(event, index)}
+              className={cx(
+                '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-af-accent-500',
+                'disabled:cursor-not-allowed disabled:opacity-50',
+                isActive
+                  ? 'border-af-accent-500 font-medium text-af-accent-600 dark:text-af-accent-500'
+                  : 'border-transparent text-af-dark-300 hover:text-af-dark-primary dark:text-af-light-300 dark:hover:text-af-light-primary',
+              )}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+      {activeTab ? (
+        <div
+          role="tabpanel"
+          id={`${baseId}-panel-${activeTab.id}`}
+          aria-labelledby={`${baseId}-tab-${activeTab.id}`}
+          tabIndex={0}
+          className="text-af-dark-primary dark:text-af-light-primary focus-visible:outline-none"
+        >
+          {activeTab.content}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export type RequestStateKind = 'loading' | 'empty' | 'error' | 'no-access' | 'ready';
+
+export interface RequestStateProps {
+  /** Explicit state override. When omitted, derived from `error`, `noAccess`, `loading`, and `empty`. */
+  state?: RequestStateKind;
+  loading?: boolean;
+  empty?: boolean;
+  error?: ReactNode | Error | null | false;
+  noAccess?: boolean;
+  onRetry?(): void;
+  retryLabel?: string;
+  loadingLabel?: ReactNode;
+  emptyTitle?: ReactNode;
+  emptyDescription?: ReactNode;
+  emptyAction?: ReactNode;
+  errorTitle?: ReactNode;
+  noAccessTitle?: ReactNode;
+  noAccessDescription?: ReactNode;
+  children?: ReactNode;
+  className?: string;
+}
+
+/** Unified async state container covering `loading`, `empty`, `error` (with retry), and `no-access`. */
+export function RequestState({
+  state,
+  loading = false,
+  empty = false,
+  error,
+  noAccess = false,
+  onRetry,
+  retryLabel = 'Retry',
+  loadingLabel = 'Loading…',
+  emptyTitle = 'Nothing here yet',
+  emptyDescription,
+  emptyAction,
+  errorTitle = 'Something went wrong',
+  noAccessTitle = 'Access denied',
+  noAccessDescription = 'You do not have permission to view this content.',
+  children,
+  className,
+}: RequestStateProps): ReactNode {
+  const hasError = state === 'error' || (state === undefined && Boolean(error));
+  if (hasError) {
+    const errorMessage = error instanceof Error ? error.message : error || null;
+    return (
+      <div
+        data-component="request-state"
+        data-state="error"
+        role="alert"
+        className={cx(
+          'flex flex-col items-center justify-center rounded-af border border-af-status-error/30 bg-af-status-error/10 px-6 py-8 text-center',
+          'text-af-dark-primary dark:text-af-light-primary',
+          className,
+        )}
+      >
+        <h3 className="text-sm font-semibold text-af-status-error">{errorTitle}</h3>
+        {errorMessage ? (
+          <p className="mt-1 max-w-md text-sm text-af-dark-300 dark:text-af-light-300">{errorMessage}</p>
+        ) : null}
+        {onRetry ? (
+          <div className="mt-4">
+            <Button variant="secondary" onClick={onRetry}>
+              {retryLabel}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const isNoAccess = state === 'no-access' || (state === undefined && noAccess);
+  if (isNoAccess) {
+    return (
+      <div
+        data-component="request-state"
+        data-state="no-access"
+        className={cx(
+          'flex flex-col items-center justify-center rounded-af border border-af-light-200 bg-af-light-secondary px-6 py-8 text-center',
+          'text-af-dark-primary dark:border-af-dark-200 dark:bg-af-dark-secondary dark:text-af-light-primary',
+          className,
+        )}
+      >
+        <h3 className="text-sm font-semibold text-af-dark-primary dark:text-af-light-primary">{noAccessTitle}</h3>
+        {noAccessDescription ? (
+          <p className="mt-1 max-w-md text-sm text-af-dark-300 dark:text-af-light-300">{noAccessDescription}</p>
+        ) : null}
+      </div>
+    );
+  }
+
+  const isLoading = state === 'loading' || (state === undefined && loading);
+  if (isLoading) {
+    return (
+      <div
+        data-component="request-state"
+        data-state="loading"
+        role="status"
+        aria-busy="true"
+        className={cx(
+          'flex flex-col items-center justify-center gap-3 rounded-af border border-af-light-200 bg-af-light-secondary/50 px-6 py-8 text-center',
+          'text-af-dark-300 dark:border-af-dark-200 dark:bg-af-dark-secondary/50 dark:text-af-light-300',
+          className,
+        )}
+      >
+        <span
+          aria-hidden="true"
+          data-spinner="true"
+          className="h-5 w-5 animate-spin rounded-full border-2 border-af-accent-500 border-t-transparent"
+        />
+        <span className="text-sm">{loadingLabel}</span>
+      </div>
+    );
+  }
+
+  const isEmpty = state === 'empty' || (state === undefined && empty);
+  if (isEmpty) {
+    return (
+      <div data-component="request-state" data-state="empty" className={className}>
+        <EmptyState title={emptyTitle} description={emptyDescription} action={emptyAction} />
+      </div>
+    );
+  }
+
+  return children ?? null;
 }

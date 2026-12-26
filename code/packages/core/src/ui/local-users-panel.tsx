@@ -12,7 +12,7 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ConfirmDialog } from './confirm-dialog.js';
 import { cx } from './cx.js';
-import { Card, DataTable, EmptyState, FormField, Section, Toolbar, type DataTableColumn } from './primitives.js';
+import { Card, DataTable, FormField, RequestState, Section, Toolbar, type DataTableColumn } from './primitives.js';
 import { StatusPill } from './status-pill.js';
 
 export type LocalUserUiRole = 'admin' | 'user';
@@ -55,14 +55,14 @@ export interface ChangeOwnPasswordPayload {
 export interface LocalUsersPanelProps {
   /** Controlled user rows. When omitted, fetches from `baseUrl` when `isAdmin` is true. */
   users?: readonly LocalUserListItem[];
-  /** When `false` (OIDC-only mode), renders `null`. Defaults to `true`. */
-  localEnabled?: boolean;
-  /** Shows admin management controls (directory, create, edit, disable, reset password). Defaults to `true`. */
-  isAdmin?: boolean;
+  /** When `false` (OIDC-only mode), renders `null`. */
+  localEnabled: boolean;
+  /** Shows admin management controls (directory, create, edit, disable, reset password). */
+  isAdmin: boolean;
   /** Authenticated user's id or username; prevents self-disable and self-demotion in the UI. */
   currentUserId?: string;
-  /** Shows the self-service password change card. Defaults to `true`. */
-  canChangeOwnPassword?: boolean;
+  /** Shows the self-service password change card. */
+  canChangeOwnPassword: boolean;
   /** API base path used by the default `fetch` transport. Defaults to `'/api/auth/local-users'`. */
   baseUrl?: string;
   /** Minimum password length enforced before submit. Defaults to `8`. */
@@ -87,6 +87,16 @@ const BTN_PRIMARY =
 const BTN_SECONDARY =
   'rounded-af border border-af-light-300 px-2.5 py-1 text-xs font-medium text-af-dark-primary hover:border-af-accent-500 disabled:opacity-50 dark:border-af-dark-300 dark:text-af-light-primary';
 
+class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function readApiError(res: Response): Promise<string> {
   try {
     const body = (await res.json()) as { message?: unknown; error?: unknown };
@@ -109,17 +119,17 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!res.ok) {
-    throw new Error(await readApiError(res));
+    throw new ApiError(res.status, await readApiError(res));
   }
   return (await res.json()) as T;
 }
 
 export function LocalUsersPanel({
   users,
-  localEnabled = true,
-  isAdmin = true,
+  localEnabled,
+  isAdmin,
   currentUserId,
-  canChangeOwnPassword = true,
+  canChangeOwnPassword,
   baseUrl = '/api/auth/local-users',
   minPasswordLength = 8,
   loading,
@@ -137,6 +147,8 @@ export function LocalUsersPanel({
 
   const [fetchedUsers, setFetchedUsers] = useState<LocalUserListItem[]>([]);
   const [fetching, setFetching] = useState<boolean>(false);
+  const [fetchFailure, setFetchFailure] = useState<'no-access' | 'not-reachable' | null>(null);
+  const [fetchErrorMessage, setFetchErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -172,6 +184,8 @@ export function LocalUsersPanel({
     async (signal?: AbortSignal): Promise<void> => {
       if (typeof fetch !== 'function') return;
       setFetching(true);
+      setFetchFailure(null);
+      setFetchErrorMessage(null);
       try {
         const data = await apiJson<{ users?: LocalUserListItem[] }>(normalizedBaseUrl, { signal });
         if (!signal?.aborted) {
@@ -179,7 +193,13 @@ export function LocalUsersPanel({
         }
       } catch (fetchErr) {
         if (!signal?.aborted) {
-          setError(fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
+          const message = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+          if (fetchErr instanceof ApiError && (fetchErr.status === 401 || fetchErr.status === 403)) {
+            setFetchFailure('no-access');
+          } else {
+            setFetchFailure('not-reachable');
+          }
+          setFetchErrorMessage(message);
         }
       } finally {
         if (!signal?.aborted) setFetching(false);
@@ -724,10 +744,26 @@ export function LocalUsersPanel({
             </Card>
           ) : null}
 
-          {rows.length === 0 && !loading && !fetching ? (
-            <EmptyState
-              title="No local users"
-              description="Create a local user account or configure LOCAL_ADMIN_* break-glass credentials."
+          {fetchFailure === 'no-access' ? (
+            <RequestState
+              state="no-access"
+              noAccessTitle="Access denied"
+              noAccessDescription={
+                fetchErrorMessage || 'Administrator privileges are required to view local users.'
+              }
+            />
+          ) : fetchFailure === 'not-reachable' ? (
+            <RequestState
+              state="error"
+              errorTitle="Local users service not reachable"
+              error={fetchErrorMessage || 'Unable to reach the local users endpoint.'}
+              onRetry={() => void refreshList()}
+            />
+          ) : rows.length === 0 && !loading && !fetching ? (
+            <RequestState
+              state="empty"
+              emptyTitle="No local users"
+              emptyDescription="Create a local user account or configure LOCAL_ADMIN_* break-glass credentials."
             />
           ) : (
             <DataTable
@@ -807,6 +843,81 @@ export function LocalUsersPanel({
           </p>
         ) : null}
       </ConfirmDialog>
+    </div>
+  );
+}
+
+export interface AuthenticationSectionProps
+  extends Omit<LocalUsersPanelProps, 'canChangeOwnPassword'> {
+  /** Whether OIDC sign-in is enabled. */
+  oidcEnabled: boolean;
+  /** Optional OIDC settings summary or controls rendered in the authentication card. */
+  oidcSettings?: ReactNode;
+  /** Current user's authentication method (`'local'` or `'oidc'`). OIDC users see no password form. */
+  authMethod?: string | null;
+  /** Optional current user label shown in the authentication overview. */
+  currentUserLabel?: string;
+  /** Override for showing the self-service password change form (suppressed for OIDC users). */
+  canChangeOwnPassword?: boolean;
+  /** Sign-in link href when unauthenticated and `localEnabled` is true. Defaults to `'/login'`. */
+  loginHref?: string;
+}
+
+/**
+ * Combines OIDC settings, local user administration, and self-service password
+ * management. OIDC-authenticated users never see the local password form.
+ */
+export function AuthenticationSection({
+  oidcEnabled,
+  oidcSettings,
+  authMethod,
+  currentUserLabel,
+  canChangeOwnPassword,
+  loginHref = '/login',
+  localEnabled,
+  isAdmin,
+  currentUserId,
+  className,
+  ...panelProps
+}: AuthenticationSectionProps): ReactNode {
+  const isOidcUser = Boolean(authMethod && authMethod !== 'local');
+  const allowOwnPassword = !isOidcUser && (canChangeOwnPassword ?? Boolean(currentUserId));
+
+  return (
+    <div data-section="authentication" className={cx('space-y-6', className)}>
+      <Section title="Authentication" description="Active sign-in methods for this service.">
+        <Card>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <StatusPill status={localEnabled ? 'success' : 'warning'}>
+                {localEnabled ? 'Local login enabled' : 'Local login disabled'}
+              </StatusPill>
+              <StatusPill status={oidcEnabled ? 'success' : 'info'}>
+                {oidcEnabled ? 'OIDC enabled' : 'OIDC disabled'}
+              </StatusPill>
+              {currentUserLabel ? (
+                <span className="text-af-dark-300 dark:text-af-light-300">{currentUserLabel}</span>
+              ) : !currentUserId && localEnabled ? (
+                <a
+                  href={loginHref}
+                  className="rounded-af bg-af-accent-500 px-3 py-1.5 text-xs font-medium text-af-light-primary hover:bg-af-accent-600"
+                >
+                  Sign in
+                </a>
+              ) : null}
+            </div>
+            {oidcSettings ? <div>{oidcSettings}</div> : null}
+          </div>
+        </Card>
+      </Section>
+
+      <LocalUsersPanel
+        {...panelProps}
+        localEnabled={localEnabled}
+        isAdmin={isAdmin}
+        currentUserId={currentUserId}
+        canChangeOwnPassword={allowOwnPassword}
+      />
     </div>
   );
 }

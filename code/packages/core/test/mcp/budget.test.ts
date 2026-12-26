@@ -26,7 +26,7 @@ describe('compactJson', () => {
 
 describe('applyOutputBudget', () => {
   it('returns the payload untouched when within budget', () => {
-    const result = applyOutputBudget({ ok: true }, 100);
+    const result = applyOutputBudget({ ok: true }, 200);
     expect(result).toEqual({ text: '{"ok":true}', truncated: false, originalChars: 11 });
   });
 
@@ -54,14 +54,21 @@ describe('applyOutputBudget', () => {
     expect(applyOutputBudget(payload, 300)).toEqual(applyOutputBudget(payload, 300));
   });
 
-  it('hard-slices when the budget cannot hold even the empty envelope', () => {
-    const result = applyOutputBudget('z'.repeat(1_000), 5);
+  it('always produces valid JSON when cutting a structured result', () => {
+    const payload = {
+      rows: Array.from({ length: 100 }, (_, i) => ({ id: i, label: `item-${i}` })),
+    };
+    const result = applyOutputBudget(payload, 200);
     expect(result.truncated).toBe(true);
-    expect(result.text).toBe('{"tru');
-    expect(result.text.length).toBe(5);
+    expect(result.text.length).toBeLessThanOrEqual(200);
+    const parsed = JSON.parse(result.text) as { truncated: boolean; note: string; preview: string };
+    expect(parsed.truncated).toBe(true);
+    expect(typeof parsed.preview).toBe('string');
   });
 
-  it('rejects non-positive or fractional budgets', () => {
+  it('rejects budgets below 200, non-positive, or fractional budgets', () => {
+    expect(() => applyOutputBudget('x', 199)).toThrow(RangeError);
+    expect(() => applyOutputBudget('x', 100)).toThrow(RangeError);
     expect(() => applyOutputBudget('x', 0)).toThrow(RangeError);
     expect(() => applyOutputBudget('x', -1)).toThrow(RangeError);
     expect(() => applyOutputBudget('x', 1.5)).toThrow(RangeError);
