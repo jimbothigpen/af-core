@@ -59,6 +59,14 @@ export type { OutputBudgetResult } from './budget.js';
 
 export { DEFAULT_MCP_LIST_TTL_MS } from './protocol.js';
 
+export { defineMcpEvent } from './events.js';
+export type {
+  McpEventContext,
+  McpEventDefinition,
+  McpEventInput,
+  McpEventResult,
+} from './events.js';
+
 export { paginate } from './paginate.js';
 export type { PaginateOptions, PaginateResult } from './paginate.js';
 
