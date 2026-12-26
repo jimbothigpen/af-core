@@ -6,7 +6,7 @@
  * redaction used by the structured logger so secrets never reach the table.
  */
 
-import { redactSensitiveFields, redactSensitiveText } from '../ops/logger.js';
+import { redactSensitiveFields, redactText } from '../ops/logger.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 
 export interface AuditEntryInput {
@@ -17,6 +17,8 @@ export interface AuditEntryInput {
   action: string;
   summary?: string | null;
   detail?: unknown;
+  ip?: string | null;
+  userAgent?: string | null;
   /** Tenant scope; defaults to `'default'`. */
   tenantId?: string | null;
 }
@@ -45,13 +47,33 @@ export interface WriteAuditLogOptions {
 
 function redactOptional(value: string | null | undefined): string | null {
   if (value === undefined || value === null || value === '') return null;
-  return redactSensitiveText(value);
+  return redactText(value);
+}
+
+function mergeContextDetail(detail: unknown, ip: string | null, userAgent: string | null): unknown {
+  if (!ip && !userAgent) return detail;
+  const extra: Record<string, string> = {};
+  if (ip) extra.ip = ip;
+  if (userAgent) extra.userAgent = userAgent;
+
+  if (detail === undefined || detail === null) {
+    return extra;
+  }
+  if (
+    typeof detail === 'object' &&
+    !Array.isArray(detail) &&
+    !(detail instanceof Date) &&
+    !(detail instanceof Error)
+  ) {
+    return { ...(detail as Record<string, unknown>), ...extra };
+  }
+  return { detail, ...extra };
 }
 
 function serializeDetail(detail: unknown): string | null {
   if (detail === undefined || detail === null) return null;
   const redacted = redactSensitiveFields(detail);
-  if (typeof redacted === 'string') return redactSensitiveText(redacted);
+  if (typeof redacted === 'string') return redactText(redacted);
   try {
     return JSON.stringify(redacted);
   } catch {
@@ -64,6 +86,10 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
   if (!input.action || input.action.trim() === '') {
     throw new Error('writeAuditLog requires a non-empty action');
   }
+  const ip = redactOptional(input.ip);
+  const userAgent = redactOptional(input.userAgent);
+  const mergedDetail = mergeContextDetail(input.detail, ip, userAgent);
+
   return {
     actor: redactOptional(input.actor),
     authMethod: redactOptional(input.authMethod),
@@ -71,7 +97,7 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
     resourceId: redactOptional(input.resourceId),
     action: input.action.trim(),
     summary: redactOptional(input.summary),
-    detail: serializeDetail(input.detail),
+    detail: serializeDetail(mergedDetail),
     tenantId: normalizeTenantId(input.tenantId ?? DEFAULT_TENANT_ID),
     createdAt: now(),
   };
