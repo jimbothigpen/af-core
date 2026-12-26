@@ -345,8 +345,9 @@ const customMigration: Migration = {
   id: '0100_convert_legacy_users',
   pg: [],
   sqlite: [],
-  run: async (tx) => {
-    await convertTable(tx, {
+  sqliteForeignKeysOff: true,
+  run: (tx) =>
+    convertTable(tx, {
       table: 'users',
       extended: true,
       backupName: 'users_before_core',
@@ -365,21 +366,21 @@ const customMigration: Migration = {
         created_at: (row) => isoTextToTimestamp(row.created_at),
         updated_at: (row) => isoTextToTimestamp(row.updated_at),
       },
-    });
-  },
+    }),
 };
 
 export async function migrateService(client: DbClient) {
-  // Run convertTable first so legacy tables match the core shape before usersMigrations
+  // Run convertTable first so legacy tables match the core shape before usersMigrations.
+  // A missing table returns matches: true, so new databases skip conversion.
+  const shape = await checkTableShape(client, 'users');
   const all = [
-    customMigration,
+    ...(shape.matches ? [] : [customMigration]),
     ...coreMigrations,
     ...usersMigrations,
     ...apiKeysMigrations,
     ...auditMigrations,
   ];
   const pending = await pendingMigrations(client, all);
-  const shape = await checkTableShape(client, 'users');
   const result = await runAdvisoryMigrations(client, {
     migrations: all,
     dryRun: false,
@@ -394,9 +395,8 @@ export async function rollbackUsersTable(client: DbClient) {
         id: '0101_revert_users',
         pg: [],
         sqlite: [],
-        run: async (tx) => {
-          await revertTable(tx, 'users');
-        },
+        sqliteForeignKeysOff: true,
+        run: (tx) => revertTable(tx, 'users'),
       },
     ],
   });
@@ -408,6 +408,7 @@ export async function rollbackUsersTable(client: DbClient) {
 | Symbol | Option / Setting | Default | Notes |
 | --- | --- | --- | --- |
 | `runAdvisoryMigrations` | `lockKey`, `migrations`, `env`, `dryRun` | `'af_core_migrations'`, `coreMigrations`, `false` | `dryRun: true` reports pending IDs without writing; on SQLite, `run(tx, ctx)` must be synchronous |
+| `Migration` | `sqliteForeignKeysOff` | `false` | Disables SQLite `PRAGMA foreign_keys` around a migration and runs `PRAGMA foreign_key_check` before commit |
 | `pendingMigrations` | `client`, `migrations` | — | Read-only check returning unapplied migration IDs |
 | Opt-in migration lists | `usersMigrations`, `apiKeysMigrations`, `auditMigrations` | opt-in | Extends core tables; runs `checkTableShape` first and throws `TableShapeError` on mismatch |
 | `convertTable` | `backupName`, `batchSize`, `rewireForeignKeys`, `extended` | `'<table>_before_core'`, `500`, `false`, `false` | Verifies row counts; throws naming referencing tables unless `rewireForeignKeys: true` |
