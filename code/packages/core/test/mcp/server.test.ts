@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { PublicError } from '../../src/ops/errors.js';
-import { createMcpHandler, type McpAuthContext, type McpToolAuditEvent } from '../../src/mcp/server.js';
+import { createScopeMatcher, createMcpHandler, type McpAuthContext, type McpToolAuditEvent } from '../../src/mcp/server.js';
 
 const ENDPOINT = 'http://localhost/api/mcp';
 
@@ -298,6 +298,48 @@ describe('createMcpHandler protocol', () => {
 });
 
 describe('createMcpHandler hardening options (core-312)', () => {
+  it.each([false, true])('maps rejected rate limit checks (custom mapper: %s)', async (custom) => {
+    const logger = { error: vi.fn() };
+    const errorMapper = vi.fn(() => new Response(JSON.stringify({ message: 'Unavailable' }), { status: 503 }));
+    const handler = createMcpHandler({
+      name: 'af-test', version: '1.0.0', authenticate: authFromHeader, tools: [], logger,
+      rateLimit: { limit: 1, windowMs: 1000, limiter: { check: async () => { throw new Error('redis down'); } } },
+      ...(custom ? { errorMapper } : {}),
+    });
+    const response = await handler(new Request(ENDPOINT, { method: 'POST', headers: { authorization: 'Bearer read-token' }, body: '{}' }));
+    expect(response.status).toBe(custom ? 503 : 500);
+    await expect(response.json()).resolves.toMatchObject({ message: custom ? 'Unavailable' : 'Internal error' });
+    if (custom) expect(errorMapper).toHaveBeenCalledWith(expect.objectContaining({ message: 'redis down' }), expect.any(Request));
+    else expect(logger.error).toHaveBeenCalled();
+  });
+
+  it.each([false, true])('contains mapper failures and audits tool errors (async: %s)', async (asyncMapper) => {
+    const logger = { error: vi.fn() };
+    const audit: McpToolAuditEvent[] = [];
+    const fail = () => { throw new Error('secret in mapper'); };
+    const handler = createMcpHandler({
+      name: 'af-test', version: '1.0.0', authenticate: authFromHeader, logger,
+      errorMapper: asyncMapper ? async () => fail() : fail,
+      onAudit: (event) => { audit.push(event); },
+      tools: [{ name: 'fail', description: 'Fails', inputSchema: z.object({}).strict(),
+        annotations: { readOnlyHint: true, destructiveHint: false },
+        handler: () => { throw new Error('tool failed'); },
+      }],
+    });
+    const { body } = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fail', arguments: {} } });
+    expect(toolText(body)).toBe('Internal error');
+    expect(logger.error).toHaveBeenCalled();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ tool: 'fail', ok: false, error: 'tool failed' });
+  });
+
+  it('ignores inherited scope aliases, including constructor', () => {
+    const matcher = createScopeMatcher({ aliases: Object.create({ inherited: ['read'] }) });
+    expect(matcher(['constructor'], 'read')).toBe(false);
+    expect(matcher(['inherited'], 'read')).toBe(false);
+    expect(createScopeMatcher()(['constructor'], 'read')).toBe(false);
+    expect(createScopeMatcher({ aliases: { constructor: ['read'] } })(['constructor'], 'read')).toBe(true);
+  });
   const originalMcpEnabled = process.env.MCP_ENABLED;
 
   afterEach(() => {

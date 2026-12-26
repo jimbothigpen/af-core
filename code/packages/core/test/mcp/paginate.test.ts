@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { InvalidCursorError } from '../../src/db/cursor.js';
+import { publicError } from '../../src/ops/errors.js';
 import { paginate } from '../../src/mcp/paginate.js';
 
 describe('paginate', () => {
@@ -52,8 +54,16 @@ describe('paginate', () => {
     expect(() => paginate([1, 2, 3], { maxChars: 200.5 })).toThrow(RangeError);
   });
 
-  it('throws RangeError for invalid cursors', () => {
-    expect(() => paginate([1, 2, 3], { cursor: 'not-a-cursor' })).toThrow(RangeError);
-    expect(() => paginate([1, 2, 3], { cursor: '-1' })).toThrow(RangeError);
+  it.each(['not-a-cursor', '-1', '9007199254740992'])('throws the shared public InvalidCursorError for %s', async (cursor) => {
+    let caught: unknown;
+    try {
+      paginate([1, 2, 3], { cursor });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(InvalidCursorError);
+    const response = publicError(caught);
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'invalid_cursor' });
   });
 });

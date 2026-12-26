@@ -169,7 +169,38 @@ describe('createSseResponse', () => {
     expect(returnCalled).toBe(true);
   });
 
-  it('emits one error event with public text then ends when source throws a PublicError', async () => {
+  it.each(['abort', 'cancel'] as const)('ends cleanly when cleanup throws on %s', async (mode) => {
+let cleanedUp = false;
+async function* source() {
+try {
+while (true) yield { data: 'event' };
+} finally {
+cleanedUp = true;
+throw new Error('cleanup failed');
+}
+}
+const unhandled = vi.fn();
+process.on('unhandledRejection', unhandled);
+try {
+const controller = new AbortController();
+const response = createSseResponse(source(), { heartbeatMs: 0, signal: controller.signal });
+const reader = response.body!.getReader();
+expect((await reader.read()).done).toBe(false);
+if (mode === 'abort') {
+controller.abort();
+} else {
+await expect(reader.cancel()).resolves.toBeUndefined();
+}
+expect((await reader.read()).done).toBe(true);
+await new Promise<void>((resolve) => setImmediate(resolve));
+expect(cleanedUp).toBe(true);
+expect(unhandled).not.toHaveBeenCalled();
+} finally {
+process.off('unhandledRejection', unhandled);
+}
+});
+
+it('emits one error event with public text then ends when source throws a PublicError', async () => {
     async function* failingSource() {
       yield { event: 'status', data: 'started' };
       throw new PublicError(400, 'bad_request', 'Invalid stream parameter');
