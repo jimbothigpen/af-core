@@ -22,6 +22,14 @@ import { RateLimiter } from '../../src/auth/apiKeys.js';
 import { createRateLimiter } from '../../src/cache/rateLimit.js';
 
 describe('throttleLocalLoginAsync', () => {
+it('preserves the per-user decision when the trusted-address ceiling allows', async () => {
+const limiter = createRateLimiter();
+const options = { env: {}, limiter, rpm: 2, globalRpm: 10, socketAddress: '203.0.113.5', username: 'alice', now: 1000 };
+const result = await throttleLocalLoginAsync(request(), options);
+expect(result).toMatchObject({ allowed: true, limit: 2, globalLimit: 10, decision: { info: { limit: 2, remaining: 1 } } });
+expect(result).toEqual(throttleLocalLogin(request(), { ...options, limiter: new RateLimiter() }));
+});
+
   it('shares one budget across callers and isolates users without a trusted address', async () => {
     const limiter = createRateLimiter();
     const first = { env: {}, limiter, rpm: 1, unknownIpRpm: 1, now: 1000 };
