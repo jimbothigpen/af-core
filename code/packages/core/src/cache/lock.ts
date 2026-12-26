@@ -1,6 +1,7 @@
 import type { Redis } from 'ioredis';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool } from 'pg';
 
+import { connectWithErrorGuard, type AcquiredPoolClient } from '../db/poolClient.js';
 import type { OnStoreError } from './rateLimit.js';
 
 export interface LockHandle {
@@ -229,16 +230,20 @@ class PostgresAdvisoryLock implements Lock {
 
   async acquire(key: string, ttlMs: number): Promise<LockHandle | null> {
     assertValidTtl(ttlMs);
-    let client: PoolClient | undefined;
+    let acquired: AcquiredPoolClient | undefined;
+    let onLost: ((error: Error) => void) | undefined;
 
     try {
-      client = await this.pool.connect();
+      acquired = await connectWithErrorGuard(this.pool, (error) => {
+        onLost?.(error);
+      });
+      const client = acquired.client;
       const res = await client.query<{ acquired: boolean }>(
         'SELECT pg_try_advisory_lock(hashtext($1)) AS acquired',
         [key],
       );
       if (!res.rows[0]?.acquired) {
-        client.release();
+        acquired.release();
         return null;
       }
 
@@ -250,34 +255,26 @@ class PostgresAdvisoryLock implements Lock {
         throw new Error(`Invalid Postgres fencing token: ${String(tokenRes.rows[0]?.token)}`);
       }
 
-      const heldClient = client;
+      const held = acquired;
       let active = true;
-      let clientReleased = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
 
-      const releaseClient = (destroy: boolean) => {
-        if (clientReleased) return;
-        clientReleased = true;
-        try {
-          heldClient.release(destroy);
-        } catch {
-          // ignore double-release
-        }
-      };
-
-      const onClientError = (error: unknown) => {
+      onLost = (error: Error) => {
         if (active) {
           active = false;
           if (timer) {
             clearTimeout(timer);
             timer = undefined;
           }
-          const message = error instanceof Error ? error.message : String(error);
-          this.log(`postgres advisory lock connection lost key=${key}: ${message}`);
+          this.log(`postgres advisory lock connection lost key=${key}: ${error.message}`);
         }
-        releaseClient(true);
+        held.release(true);
       };
-      heldClient.on('error', onClientError);
+
+      if (held.error) {
+        onLost(held.error);
+        throw held.error;
+      }
 
       const unlockAndRelease = async () => {
         if (!active) return false;
@@ -287,14 +284,13 @@ class PostgresAdvisoryLock implements Lock {
           timer = undefined;
         }
         try {
-          await heldClient.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
-          heldClient.removeListener('error', onClientError);
-          releaseClient(false);
+          await held.client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+          held.release(false);
           return true;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.log(`postgres advisory lock unlock failed key=${key}: ${message}`);
-          releaseClient(true);
+          held.release(true);
           return false;
         }
       };
@@ -320,12 +316,10 @@ class PostgresAdvisoryLock implements Lock {
         release: async (): Promise<boolean> => unlockAndRelease(),
       };
     } catch (error) {
-      if (client) {
-        try {
-          client.release(true);
-        } catch {
-          // ignore
-        }
+      try {
+        acquired?.release(true);
+      } catch {
+        // ignore
       }
       const message = error instanceof Error ? error.message : String(error);
       this.log(`postgres advisory lock acquire failed key=${key}: ${message}`);

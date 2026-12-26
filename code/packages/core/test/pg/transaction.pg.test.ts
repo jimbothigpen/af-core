@@ -37,23 +37,14 @@ describe.skipIf(!testDbUrl)('withTransaction connection resilience (PostgreSQL)'
     if (client.backend !== 'postgres') throw new Error('Expected postgres client');
 
     const pgClient: PgDbClient = client;
-    let capturedClient: PoolClient | undefined;
     let releaseSpy: ReturnType<typeof vi.spyOn> | undefined;
-    const origConnect = pgClient.pool.connect.bind(pgClient.pool);
-    vi.spyOn(pgClient.pool, 'connect').mockImplementation(async () => {
-      const pc = await origConnect();
-      if (!capturedClient) {
-        capturedClient = pc;
-        releaseSpy = vi.spyOn(pc, 'release');
-      }
-      return pc;
-    });
 
     try {
       await pgClient.pool.query('CREATE TABLE items (id TEXT PRIMARY KEY)');
 
       await expect(
         withTransaction(pgClient, async (tx) => {
+          releaseSpy = vi.spyOn(tx.client, 'release');
           const { rows } = await tx.client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
           const pid = rows[0]!.pid;
 
@@ -94,28 +85,25 @@ describe.skipIf(!testDbUrl)('withTransaction connection resilience (PostgreSQL)'
 
     try {
       let observedClient: PoolClient | undefined;
-      let baselineListeners: number | undefined;
       const listenerCountsAfterTx: number[] = [];
 
       for (let i = 0; i < 20; i++) {
         await withTransaction(client, async (tx) => {
           if (!observedClient) {
             observedClient = tx.client;
-            // Inside the transaction, at least one error listener is attached.
-            expect(observedClient.listenerCount('error')).toBeGreaterThanOrEqual(1);
-            baselineListeners = observedClient.listenerCount('error') - 1;
           } else {
             expect(tx.client).toBe(observedClient);
           }
+          expect(observedClient.listenerCount('error')).toBeGreaterThanOrEqual(1);
           await tx.client.query('SELECT 1');
         });
         listenerCountsAfterTx.push(observedClient!.listenerCount('error'));
       }
 
-      expect(baselineListeners).toBeDefined();
-      for (const count of listenerCountsAfterTx) {
-        expect(count).toBe(baselineListeners);
-      }
+      expect(listenerCountsAfterTx).toHaveLength(20);
+      // pg-pool attaches 1 idle error listener when a client is released; our listener must not accumulate.
+      expect(new Set(listenerCountsAfterTx).size).toBe(1);
+      expect(listenerCountsAfterTx[0]).toBeLessThanOrEqual(1);
     } finally {
       await client.close();
     }

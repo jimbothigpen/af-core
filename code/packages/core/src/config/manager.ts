@@ -50,8 +50,8 @@ export interface SetConfigOptions {
 
 export class ConfigLockedError extends Error {
   readonly [PUBLIC_ERROR_SYMBOL] = true as const;
-readonly status = 409 as const;
-readonly code = 'config_locked' as const;
+  readonly status = 409 as const;
+  readonly code = 'config_locked' as const;
   constructor() {
     super('Configuration is locked by INFRA_CONFIG_LOCKED; runtime changes are not permitted');
     this.name = 'ConfigLockedError';

@@ -1,4 +1,5 @@
 import type { DbClient, PgDbClient, SqliteDbClient } from './client.js';
+import { connectWithErrorGuard } from './poolClient.js';
 
 /**
  * Boot-time migrations guarded by a cross-process lock so that N replicas
@@ -239,7 +240,9 @@ export interface MigrationResult {
 async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions): Promise<MigrationResult> {
   const lockKey = options.lockKey ?? 'af_core_migrations';
   const migrations = options.migrations ?? coreMigrations;
-  const connection = await client.pool.connect();
+  const acquired = await connectWithErrorGuard(client.pool);
+  const connection = acquired.client;
+  let releaseError: boolean | Error | undefined;
   try {
     await connection.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
     await connection.query(LEDGER_PG);
@@ -265,11 +268,19 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       }
     }
     return { applied, skipped };
+  } catch (error) {
+    releaseError = error instanceof Error ? error : true;
+    throw error;
   } finally {
     try {
       await connection.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]);
+    } catch (unlockErr) {
+      if (!releaseError) {
+        releaseError = unlockErr instanceof Error ? unlockErr : true;
+        throw unlockErr;
+      }
     } finally {
-      connection.release();
+      acquired.release(releaseError);
     }
   }
 }
