@@ -19,16 +19,20 @@ import {
   hasEnvLocalAdmin,
   hasLocalUserSource,
   isLocalAdminEnabled,
-  msgsScrypt,
   needsFirstRunBootstrap,
   needsPasswordRehash,
   parsePasswordHash,
   scryptMaxmem,
-  taskSaltHash,
   verifyPassword,
   type LocalUserRecord,
   type LocalUserStore,
 } from '../../src/auth/local.js';
+import {
+  msgsScrypt,
+  taskSaltHash,
+  type LegacyPasswordVerifier,
+  type VerifyPasswordOptions,
+} from '../../src/auth/index.js';
 import { createDbLocalUserStore } from '../../src/auth/localDb.js';
 import { createSessionManager } from '../../src/auth/session.js';
 import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
@@ -755,7 +759,8 @@ describe('legacy password verifiers and case-insensitive usernames (core-306)', 
     await expect(verifyPassword('task-secret-pw', TASK_LEGACY_HASH)).resolves.toBe(false);
     await expect(verifyPassword('msgs-secret-pw', MSGS_LEGACY_HASH)).resolves.toBe(false);
 
-    const opts = { legacy: [taskSaltHash, msgsScrypt] };
+    const legacy: readonly LegacyPasswordVerifier[] = [taskSaltHash, msgsScrypt];
+    const opts: VerifyPasswordOptions = { legacy };
     await expect(verifyPassword('task-secret-pw', TASK_LEGACY_HASH, opts)).resolves.toBe(true);
     await expect(verifyPassword('wrong-password', TASK_LEGACY_HASH, opts)).resolves.toBe(false);
 
