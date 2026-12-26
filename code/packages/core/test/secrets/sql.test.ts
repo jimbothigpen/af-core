@@ -40,11 +40,11 @@ function runSharedSecretStoreSuite(harness: StoreHarness): void {
 
     it('seeds starting values via init(seed), reads, updates, and deletes', async () => {
       await store.init?.({
-        'app/db/host': 'db.internal',
+        'app/db/host': 'db.example.test',
         'app/db/pass': 's3cr3t',
       });
 
-      expect(await store.get('app/db/host')).toBe('db.internal');
+      expect(await store.get('app/db/host')).toBe('db.example.test');
       expect(await store.get('app/db/pass')).toBe('s3cr3t');
       expect(await store.get('app/missing')).toBeNull();
 
@@ -113,11 +113,11 @@ function runSharedSecretStoreSuite(harness: StoreHarness): void {
     });
 
     it('supports getJson and resolveRef', async () => {
-      await store.set('cfg/db', JSON.stringify({ host: 'pg.local', port: 5432 }));
+      await store.set('cfg/db', JSON.stringify({ host: 'pg.example.test', port: 5432 }));
       await store.set('cfg/bad', 'not-json');
       await store.set('cfg/arr', '[1, 2, 3]');
 
-      expect(await store.getJson?.('cfg/db')).toEqual({ host: 'pg.local', port: 5432 });
+      expect(await store.getJson?.('cfg/db')).toEqual({ host: 'pg.example.test', port: 5432 });
       expect(await store.getJson?.('cfg/missing')).toBeNull();
       await expect(store.getJson?.('cfg/bad')).rejects.toMatchObject({ code: 'request_failed' });
       await expect(store.getJson?.('cfg/arr')).rejects.toMatchObject({ code: 'request_failed' });

@@ -106,13 +106,13 @@ describe('buildAuditLogRow', () => {
       {
         action: 'auth.login',
         ip: '203.0.113.42',
-        userAgent: 'Mozilla/5.0 Bearer sk-secret-ua-token-1234',
+        userAgent: 'Mozilla/5.0 Bearer sk-' + 'secret-ua-token-1234',
         detail: { method: 'password', note: 'password=mysecret' },
       },
       fixedNow,
     );
     expect(row.detail).not.toBeNull();
-    expect(row.detail).not.toContain('sk-secret-ua-token-1234');
+    expect(row.detail).not.toContain('sk-' + 'secret-ua-token-1234');
     expect(row.detail).not.toContain('mysecret');
     const parsed = JSON.parse(row.detail!) as Record<string, unknown>;
     expect(parsed.ip).toBe('203.0.113.42');

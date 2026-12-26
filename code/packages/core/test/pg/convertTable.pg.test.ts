@@ -307,7 +307,7 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
 
     const u1 = '11111111-1111-4111-8111-111111111111';
     await client.pool.query(
-      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ($1, 'idp', 's1', 'a@b.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ($1, 'idp', 's1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
       [u1],
     );
     await client.pool.query(`INSERT INTO wiki_notes (id, author_id) VALUES ('n1', $1)`, [u1]);
@@ -341,7 +341,7 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
     const client = await schema.createClient();
     await createAfWikiPgTables(client);
     await client.pool.query(
-      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ('u1', 'idp', 's1', 'a@b.com', 'not-iso', '2025-01-01T00:00:00.000Z')`,
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ('u1', 'idp', 's1', 'a@example.com', 'not-iso', '2025-01-01T00:00:00.000Z')`,
     );
 
     await expect(
