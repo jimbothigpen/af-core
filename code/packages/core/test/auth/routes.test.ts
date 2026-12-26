@@ -361,7 +361,7 @@ describe('createLoginCapabilitiesHandler', () => {
         OIDC_ISSUER: 'https://idp.example',
         OIDC_CLIENT_ID: 'client-1',
       },
-      mapResponse: (caps) => ({ localEnabled: caps.local, oidcEnabled: caps.oidc }),
+      mapResponse: ({ local: localEnabled, oidc: oidcEnabled }) => ({ localEnabled, oidcEnabled }),
     });
 
     const getRes = await handler(new Request('https://app.example/api/auth/capabilities'));

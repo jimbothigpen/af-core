@@ -347,11 +347,12 @@ export function createLoginCapabilitiesHandler(
     }
 
     const env = options.env ?? process.env;
+    const { local: localOverride } = options;
     const local =
-      options.local !== undefined
-        ? typeof options.local === 'function'
-          ? Boolean(await options.local(env))
-          : Boolean(options.local)
+      localOverride !== undefined
+        ? typeof localOverride === 'function'
+          ? Boolean(await localOverride(env))
+          : Boolean(localOverride)
         : isLocalLoginEnabled(env);
 
     const oidc =
