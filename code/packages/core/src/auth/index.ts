@@ -2,6 +2,7 @@ export {
   DEFAULT_CLOCK_SKEW_SECONDS,
   DEFAULT_OIDC_REQUEST_TIMEOUT_MS,
   DEFAULT_USERINFO_TIMEOUT_MS,
+  DISCOVERY_CACHE_MS,
   OidcError,
   SUPPORTED_ALGORITHMS,
   WELL_KNOWN_PATH,
@@ -37,6 +38,7 @@ export type {
   OidcDiscoveryDocument,
   OidcRevocationRequest,
   OidcSigningAlgorithm,
+  OidcTokenAuthMethod,
   OidcTokenTypeHint,
   PkcePair,
   RevokeOidcTokenInput,
@@ -325,3 +327,17 @@ export type {
   OidcAccessResult,
   OidcAccessSettings,
 } from './access.js';
+
+export { safeReturnPath } from './returnPath.js';
+
+export {
+  DEFAULT_OIDC_TX_COOKIE_SUFFIX,
+  DEFAULT_OIDC_TX_TTL_SECONDS,
+  createOidcHandlers,
+} from './oidcHandlers.js';
+export type {
+  OidcHandlerPaths,
+  OidcHandlers,
+  OidcHandlersOptions,
+  OidcOnUserResult,
+} from './oidcHandlers.js';

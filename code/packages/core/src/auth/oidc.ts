@@ -13,7 +13,7 @@ import { normalizeTenantId } from './actor.js';
 import { base64UrlDecode, base64UrlEncode, isPlainObject } from './util.js';
 
 export const WELL_KNOWN_PATH = '/.well-known/openid-configuration';
-export const DISCOVERY_CACHE_MS = 5 * 60_000;
+export const DISCOVERY_CACHE_MS = 60 * 60_000;
 export const DEFAULT_USERINFO_TIMEOUT_MS = 5_000;
 /** Timeout for discovery, JWKS and token-endpoint requests (default 10s). */
 export const DEFAULT_OIDC_REQUEST_TIMEOUT_MS = 10_000;
@@ -26,6 +26,7 @@ export const DEFAULT_CLOCK_SKEW_SECONDS = 60;
 export const DEFAULT_JWKS_REFRESH_INTERVAL_MS = 30_000;
 
 export type OidcSigningAlgorithm = 'RS256' | 'RS384' | 'RS512' | 'ES256' | 'ES384' | 'ES512';
+export type OidcTokenAuthMethod = 'client_secret_basic' | 'client_secret_post';
 
 const ALGORITHM_CONFIG: Record<OidcSigningAlgorithm, { digest: string; kty: 'RSA' | 'EC'; crv?: string }> = {
   RS256: { digest: 'sha256', kty: 'RSA' },
@@ -65,6 +66,8 @@ export interface OidcConfig {
   allowedGroups: string[];
   /** Default role when no mapping matches. */
   defaultRole?: string;
+  /** Token endpoint client authentication method (defaults to `'client_secret_basic'`). */
+  tokenAuthMethod?: OidcTokenAuthMethod;
 }
 
 export interface OidcClientOptions extends Partial<Omit<OidcConfig, 'defaultRole'>> {
@@ -211,6 +214,7 @@ function mergeOidcConfig(
     defaultRole: parseDefaultRole(
       overrides.defaultRole !== undefined ? overrides.defaultRole : getEnvOrFile('OIDC_DEFAULT_ROLE', env),
     ),
+    ...(overrides.tokenAuthMethod !== undefined ? { tokenAuthMethod: overrides.tokenAuthMethod } : {}),
   };
 }
 
@@ -292,6 +296,7 @@ export interface ExchangeAndVerifyInput {
   codeVerifier: string;
   redirectUri?: string;
   nonce?: string;
+  tokenAuthMethod?: OidcTokenAuthMethod;
 }
 
 export interface ExchangeAndVerifyResult extends VerifiedIdentity {
@@ -534,7 +539,12 @@ export interface OidcClient {
   discover(force?: boolean): Promise<OidcDiscoveryDocument>;
   getJwks(force?: boolean): Promise<Jwks>;
   createAuthorizationUrl(request?: AuthorizationRequest): Promise<AuthorizationRequestResult>;
-  exchangeCode(input: { code: string; codeVerifier: string; redirectUri?: string }): Promise<TokenResponse>;
+  exchangeCode(input: {
+    code: string;
+    codeVerifier: string;
+    redirectUri?: string;
+    tokenAuthMethod?: OidcTokenAuthMethod;
+  }): Promise<TokenResponse>;
   /** Fetches UserInfo claims; returns `null` when the provider advertises no endpoint. */
   fetchUserInfo(accessToken: string, metadata?: OidcDiscoveryDocument): Promise<UserInfoClaims | null>;
   /** Exchanges a code, verifies the ID token, and enriches identity from UserInfo (fail-soft). */
@@ -652,11 +662,54 @@ function validateDiscoveryEndpoints(document: OidcDiscoveryDocument): void {
   if (document.revocation_endpoint) requireHttpsOrLoopback(document.revocation_endpoint, 'revocation_endpoint');
 }
 
-/** Creates an OIDC client from an explicit config or the environment. */
+const MAX_OIDC_CLIENT_CACHE = 64;
+const oidcClients = new Map<string, OidcClient>();
+const oidcClientRefIds = new WeakMap<object, number>();
+let nextOidcClientRefId = 1;
+
+function oidcRefId(value: object): string {
+  let id = oidcClientRefIds.get(value);
+  if (id === undefined) {
+    id = nextOidcClientRefId++;
+    oidcClientRefIds.set(value, id);
+  }
+  return `ref:${id}`;
+}
+
+function oidcClientCacheKey(
+  config: OidcConfig,
+  options: Pick<
+    OidcClientOptions,
+    'fetch' | 'now' | 'warn' | 'discoveryTtlMs' | 'userInfoTimeoutMs' | 'requestTimeoutMs' | 'clockSkewSeconds' | 'jwksRefreshIntervalMs'
+  >,
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        config,
+        discoveryTtlMs: options.discoveryTtlMs ?? DISCOVERY_CACHE_MS,
+        userInfoTimeoutMs: options.userInfoTimeoutMs ?? DEFAULT_USERINFO_TIMEOUT_MS,
+        requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_OIDC_REQUEST_TIMEOUT_MS,
+        clockSkewSeconds: options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS,
+        jwksRefreshIntervalMs: options.jwksRefreshIntervalMs ?? DEFAULT_JWKS_REFRESH_INTERVAL_MS,
+        fetch: options.fetch ? oidcRefId(options.fetch) : 'default',
+        now: options.now ? oidcRefId(options.now) : 'default',
+        warn: options.warn ? oidcRefId(options.warn) : 'default',
+      }),
+      'utf8',
+    )
+    .digest('hex');
+}
+
+/** Creates an OIDC client from an explicit config or the environment (one client per configuration). */
 export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
   const env = options.env ?? process.env;
   const config = mergeOidcConfig(env, options);
   requireHttpsOrLoopback(config.issuer, 'OIDC_ISSUER');
+
+  const cacheKey = oidcClientCacheKey(config, options);
+  const existing = oidcClients.get(cacheKey);
+  if (existing) return existing;
 
   const fetchImpl = options.fetch ?? fetch;
   const now = options.now ?? (() => new Date());
@@ -769,8 +822,13 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         'content-type': 'application/x-www-form-urlencoded',
         accept: 'application/json',
       };
+      const authMethod = input.tokenAuthMethod ?? config.tokenAuthMethod ?? 'client_secret_basic';
       if (config.clientSecret) {
-        headers.authorization = encodeBasicClient(config.clientId, config.clientSecret);
+        if (authMethod === 'client_secret_post') {
+          body.set('client_secret', config.clientSecret);
+        } else {
+          headers.authorization = encodeBasicClient(config.clientId, config.clientSecret);
+        }
       }
       const response = await fetchImpl(discovery.token_endpoint, {
         method: 'POST',
@@ -810,6 +868,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         code: input.code,
         codeVerifier: input.codeVerifier,
         ...(input.redirectUri !== undefined ? { redirectUri: input.redirectUri } : {}),
+        ...(input.tokenAuthMethod !== undefined ? { tokenAuthMethod: input.tokenAuthMethod } : {}),
       });
       if (!tokens.id_token) {
         throw new OidcError('missing_id_token', 'Token response is missing id_token');
@@ -880,5 +939,10 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
     },
   };
 
+  if (oidcClients.size >= MAX_OIDC_CLIENT_CACHE) {
+    const oldest = oidcClients.keys().next().value;
+    if (oldest !== undefined) oidcClients.delete(oldest);
+  }
+  oidcClients.set(cacheKey, client);
   return client;
 }
