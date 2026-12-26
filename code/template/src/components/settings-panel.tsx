@@ -13,7 +13,6 @@ import {
   type ConfigAssistantConfig,
   type SettingsSection,
 } from '@agent-fabric/core/ui';
-import { TEMPLATE_SCOPES } from '@/lib/capabilities';
 
 export interface SettingsPanelProps {
   service: string;
@@ -22,13 +21,8 @@ export interface SettingsPanelProps {
   oidcEnabled: boolean;
   user: PublicLocalUser | null;
   authMethod?: string | null;
+  scopes?: readonly ApiKeyScopeOption[];
 }
-
-const API_KEY_SCOPE_OPTIONS: ApiKeyScopeOption[] = TEMPLATE_SCOPES.map((scope) =>
-  typeof scope === 'string'
-    ? { id: scope, label: scope }
-    : { id: scope.name, label: scope.name, description: scope.description },
-);
 
 /**
  * Composes core settings sections (sign-in, API keys, admin-only audit log, assistant)
@@ -41,6 +35,7 @@ export function SettingsPanel({
   oidcEnabled,
   user,
   authMethod,
+  scopes = [],
 }: SettingsPanelProps) {
   const audit = useMemo(() => auditApi(), []);
   const assistantConfig = useMemo<ConfigAssistantConfig>(
@@ -81,7 +76,7 @@ export function SettingsPanel({
       {
         id: 'api-keys',
         title: 'API Keys',
-        render: () => <ApiKeysPanel canManageAll={isAdmin} scopes={API_KEY_SCOPE_OPTIONS} />,
+        render: () => <ApiKeysPanel canManageAll={isAdmin} scopes={scopes} />,
       },
       ...(isAdmin
         ? [
@@ -98,7 +93,7 @@ export function SettingsPanel({
         render: () => <ConfigAssistantPanel config={assistantConfig} service={service} />,
       },
     ],
-    [localEnabled, oidcEnabled, isAdmin, isOidcUser, user?.id, currentUserLabel, audit, assistantConfig, service],
+    [localEnabled, oidcEnabled, isAdmin, isOidcUser, user?.id, currentUserLabel, scopes, audit, assistantConfig, service],
   );
 
   return (

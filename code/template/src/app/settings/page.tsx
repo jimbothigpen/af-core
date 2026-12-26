@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { AuthGate } from '@agent-fabric/core/ui';
+import { AuthGate, type ApiKeyScopeOption } from '@agent-fabric/core/ui';
 import { SettingsPanel } from '@/components/settings-panel';
 import {
   getCurrentPublicUser,
@@ -7,7 +7,14 @@ import {
   isLocalLoginEnabled,
   isTemplateOidcEnabled,
 } from '@/lib/auth';
+import { TEMPLATE_SCOPES } from '@/lib/capabilities';
 import { config } from '@/lib/server';
+
+const API_KEY_SCOPE_OPTIONS: ApiKeyScopeOption[] = TEMPLATE_SCOPES.map((scope) =>
+  typeof scope === 'string'
+    ? { id: scope, label: scope }
+    : { id: scope.name, label: scope.name, description: scope.description },
+);
 
 export const dynamic = 'force-dynamic';
 
@@ -33,6 +40,7 @@ export default async function SettingsPage() {
         oidcEnabled={isTemplateOidcEnabled()}
         user={user}
         authMethod={authMethod}
+        scopes={API_KEY_SCOPE_OPTIONS}
       />
     </AuthGate>
   );
