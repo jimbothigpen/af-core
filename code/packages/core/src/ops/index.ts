@@ -1,3 +1,11 @@
+export { idempotent, createRedisIdempotencyStore, createSqlIdempotencyStore } from './idempotency.js';
+export type {
+  IdempotencyErrorContext,
+  IdempotencyRecord,
+  IdempotencyStore,
+  IdempotentOptions,
+} from './idempotency.js';
+
 export { json } from './response.js';
 export { PUBLIC_ERROR_SYMBOL, isPublicError } from './publicErrorMark.js';
 export type { PublicErrorLike } from './publicErrorMark.js';
@@ -105,3 +113,12 @@ export type {
   OpenApiServer,
   OpenApiTag,
 } from './openapi.js';
+
+export {
+  buildCoreRoutes,
+  buildCoreSecuritySchemes,
+  coreErrorSchema,
+  coreRoutes,
+  resolveCoreSessionCookieName,
+} from './routes.js';
+export type { CoreRouteGroup, CoreRouteOptions } from './routes.js';

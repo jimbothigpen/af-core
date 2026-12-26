@@ -337,6 +337,29 @@ export const coreMigrations: Migration[] = [
       });
     },
   },
+  {
+    id: '0006_idempotency',
+    pg: [
+      `CREATE TABLE IF NOT EXISTS af_idempotency (
+        key text PRIMARY KEY,
+        token text NOT NULL,
+        fingerprint text NOT NULL,
+        reply text,
+        expires_at timestamptz NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS af_idempotency_expires_at_idx ON af_idempotency (expires_at)`,
+    ],
+    sqlite: [
+      `CREATE TABLE IF NOT EXISTS af_idempotency (
+        key text PRIMARY KEY,
+        token text NOT NULL,
+        fingerprint text NOT NULL,
+        reply text,
+        expires_at integer NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS af_idempotency_expires_at_idx ON af_idempotency (expires_at)`,
+    ],
+  },
 ];
 
 const USERS_MANAGED_INDEXES = new Set(['users_email_key', 'users_tenant_email_key']);

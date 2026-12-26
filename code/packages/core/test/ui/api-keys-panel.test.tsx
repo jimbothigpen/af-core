@@ -1,0 +1,532 @@
+// @vitest-environment jsdom
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import type { ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import {
+  createApiKeyRoutes,
+  createDbApiKeyStore,
+  type Actor,
+} from '../../src/auth/index.js';
+import {
+  apiKeysMigrations,
+  coreMigrations,
+} from '../../src/db/index.js';
+import { temporaryDb } from '../../src/testing/index.js';
+import {
+  ApiKeysApiError,
+  ApiKeysPanel,
+  apiKeysApi,
+  type ApiKeyItem,
+  type ApiKeyScopeOption,
+  type ApiKeysApi,
+} from '../../src/ui/index.js';
+
+const mounted: { root: Root; container: HTMLDivElement }[] = [];
+
+function mount(node: ReactNode): HTMLDivElement {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => root.render(node));
+  mounted.push({ root, container });
+  return container;
+}
+
+async function flushAsync(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  descriptor?.set?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function findButton(root: ParentNode, text: string): HTMLButtonElement {
+  const btn = Array.from(root.querySelectorAll('button')).find((el) => el.textContent?.trim() === text);
+  if (!btn) throw new Error(`Button "${text}" not found`);
+  return btn;
+}
+
+afterEach(() => {
+  for (const { root, container } of mounted.splice(0)) {
+    act(() => root.unmount());
+    container.remove();
+  }
+  vi.restoreAllMocks();
+});
+
+const SCOPES: ApiKeyScopeOption[] = [
+  { id: 'read', label: 'Read', description: 'Read-only access to resources' },
+  { id: 'write', label: 'Write', description: 'Create and update resources' },
+  { id: 'admin', label: 'Admin', description: 'Full administrative access' },
+];
+
+const SAMPLE_KEYS: ApiKeyItem[] = [
+  {
+    id: 'key-active',
+    name: 'CI Runner',
+    prefix: 'rsch_abc123',
+    userId: 'user-1',
+    scopes: ['read', 'write'],
+    rateLimitRpm: null,
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    lastUsedAt: '2026-12-20T12:00:00.000Z',
+    revokedAt: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    id: 'key-expired',
+    name: 'Old Script',
+    prefix: 'rsch_exp456',
+    userId: 'user-2',
+    scopes: ['read'],
+    rateLimitRpm: null,
+    expiresAt: '2020-01-01T00:00:00.000Z',
+    lastUsedAt: null,
+    revokedAt: null,
+    createdAt: '2019-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'key-revoked',
+    name: 'Compromised Token',
+    prefix: 'rsch_rev789',
+    userId: 'user-3',
+    scopes: ['admin'],
+    rateLimitRpm: null,
+    expiresAt: null,
+    lastUsedAt: null,
+    revokedAt: '2026-12-10T08:00:00.000Z',
+    createdAt: '2026-11-01T00:00:00.000Z',
+  },
+];
+
+describe('ApiKeysPanel', () => {
+  it('create shows the key once in SecretOnceDialog and removes it when closed', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({
+        key: 'rsch_secret_once_value_999',
+        id: 'key-new',
+        name: 'Deploy Key',
+        prefix: 'rsch_secret_',
+        userId: null,
+        scopes: ['read'],
+        rateLimitRpm: null,
+        expiresAt: null,
+        lastUsedAt: null,
+        revokedAt: null,
+        createdAt: '2026-12-26T00:00:00.000Z',
+      }),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(
+      <ApiKeysPanel api={api} scopes={SCOPES} defaultScopes={['read']} />,
+    );
+    await flushAsync();
+
+    expect(container.querySelector('[data-state="empty"]')).not.toBeNull();
+
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+
+    const nameInput = container.querySelector<HTMLInputElement>('input[name="name"]');
+    expect(nameInput).not.toBeNull();
+    act(() => {
+      setInputValue(nameInput!, 'Deploy Key');
+    });
+
+    const readCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"][value="read"]');
+    const writeCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"][value="write"]');
+    expect(readCheckbox?.checked).toBe(true);
+    expect(writeCheckbox?.checked).toBe(false);
+
+    const form = container.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+
+    expect(api.create).toHaveBeenCalledWith({
+      name: 'Deploy Key',
+      scopes: ['read'],
+      expiresAt: null,
+    });
+
+    const secretEl = document.body.querySelector('[data-secret-once="true"]');
+    expect(secretEl?.textContent).toBe('rsch_secret_once_value_999');
+
+    act(() => {
+      findButton(document.body, 'Done').click();
+    });
+
+    expect(document.body.querySelector('[data-secret-once="true"]')).toBeNull();
+    expect(container.textContent).toContain('Deploy Key');
+  });
+
+  it('revoke requires a second click in ConfirmDialog before calling api.revoke', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([SAMPLE_KEYS[0]!]),
+      create: vi.fn(),
+      revoke: vi.fn().mockResolvedValue({
+        ...SAMPLE_KEYS[0]!,
+        revokedAt: '2026-12-26T10:00:00.000Z',
+      }),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    act(() => {
+      findButton(container, 'Revoke').click();
+    });
+
+    // First click only opens ConfirmDialog; revoke must not be called yet.
+    expect(api.revoke).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-component="dialog"]')).not.toBeNull();
+
+    // Cancelling closes the dialog without revoking.
+    act(() => {
+      findButton(document.body, 'Cancel').click();
+    });
+    expect(api.revoke).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-component="dialog"]')).toBeNull();
+
+    // Open again and confirm (second click).
+    act(() => {
+      findButton(container, 'Revoke').click();
+    });
+    await act(async () => {
+      findButton(document.body, 'Revoke key').click();
+    });
+    await flushAsync();
+
+    expect(api.revoke).toHaveBeenCalledTimes(1);
+    expect(api.revoke).toHaveBeenCalledWith('key-active');
+    expect(container.textContent).toContain('Revoked');
+  });
+
+  it('renders error state with retry and recovers on retry', async () => {
+    const listMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockResolvedValueOnce(SAMPLE_KEYS);
+
+    const api: ApiKeysApi = {
+      list: listMock,
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    const errorState = container.querySelector('[data-component="request-state"][data-state="error"]');
+    expect(errorState).not.toBeNull();
+    expect(errorState?.textContent).toContain('Network timeout');
+
+    await act(async () => {
+      findButton(container, 'Retry').click();
+    });
+    await flushAsync();
+
+    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-state="error"]')).toBeNull();
+    expect(container.textContent).toContain('CI Runner');
+  });
+
+  it('renders no-access state when api.list rejects with 401 or 403', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockRejectedValue(new ApiKeysApiError(403, 'Forbidden')),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    const noAccessState = container.querySelector('[data-component="request-state"][data-state="no-access"]');
+    expect(noAccessState).not.toBeNull();
+    expect(container.querySelector('button')).toBeNull();
+  });
+
+  it('marks expired and revoked keys and shows owner column when canManageAll is true', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue(SAMPLE_KEYS),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(
+      <ApiKeysPanel api={api} scopes={SCOPES} canManageAll={true} />,
+    );
+    await flushAsync();
+
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    expect(rows).toHaveLength(3);
+
+    expect(rows[0]!.textContent).toContain('Active');
+    expect(rows[1]!.textContent).toContain('Expired');
+    expect(rows[2]!.textContent).toContain('Revoked');
+
+    // Owner column is visible when canManageAll is true.
+    expect(container.textContent).toContain('user-1');
+    expect(container.textContent).toContain('user-2');
+
+    // Already-revoked key has disabled Revoke button.
+    const revokedRowButton = rows[2]!.querySelector('button');
+    expect(revokedRowButton?.disabled).toBe(true);
+  });
+
+  it('apiKeysApi targets baseUrl routes and maps 401/403 to ApiKeysApiError', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [SAMPLE_KEYS[0]] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...SAMPLE_KEYS[0], key: 'af_test_1' }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, { status: 204 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'forbidden', message: 'Denied' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = apiKeysApi('/custom/keys/');
+    const list = await client.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.prefix).toBe('rsch_abc123');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/custom/keys',
+      expect.objectContaining({ credentials: 'same-origin' }),
+    );
+
+    const created = await client.create({ name: 'Test', scopes: ['read'] });
+    expect(created.key).toBe('af_test_1');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/custom/keys',
+      expect.objectContaining({ method: 'POST' }),
+    );
+
+    await client.revoke('key/1');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/custom/keys/key%2F1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+
+    await expect(client.list()).rejects.toMatchObject({
+      name: 'ApiKeysApiError',
+      status: 403,
+    });
+  });
+
+  it('keeps table and open form on refresh error, prevents double submit, and refuses past expiry', async () => {
+    let resolveCreate!: (value: ApiKeyItem & { key: string }) => void;
+    const api: ApiKeysApi = {
+      list: vi
+        .fn()
+        .mockResolvedValueOnce([SAMPLE_KEYS[0]!])
+        .mockRejectedValueOnce(new Error('Refresh failed')),
+      create: vi.fn(
+        () =>
+          new Promise<ApiKeyItem & { key: string }>((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} defaultScopes={['read']} />);
+    await flushAsync();
+
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+    const nameInput = container.querySelector<HTMLInputElement>('input[name="name"]')!;
+    const expiresInput = container.querySelector<HTMLInputElement>('input[name="expiresAt"]')!;
+    act(() => {
+      setInputValue(nameInput, 'Locked Key');
+      setInputValue(expiresInput, '2020-01-01');
+    });
+
+    const form = container.querySelector('form')!;
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(container.textContent).toContain('Expiration date must be in the future.');
+    expect(api.create).not.toHaveBeenCalled();
+
+    act(() => {
+      setInputValue(expiresInput, '2099-01-02');
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(api.create).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      findButton(container, 'Refresh').click();
+    });
+    await flushAsync();
+
+    expect(container.textContent).toContain('Refresh failed');
+    expect(container.textContent).toContain('CI Runner');
+    expect(container.querySelector('form')).not.toBeNull();
+    expect(findButton(container, 'Retry')).toBeDefined();
+
+    await act(async () => {
+      resolveCreate({ ...SAMPLE_KEYS[0]!, id: 'key-locked', name: 'Locked Key', key: 'af_locked_secret' });
+    });
+    await flushAsync();
+    expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('af_locked_secret');
+  });
+
+  it('works end-to-end against createApiKeyRoutes on temporaryDb behind fetch', async () => {
+    const temp = await temporaryDb('sqlite', { migrations: [...coreMigrations, ...apiKeysMigrations] });
+    try {
+      const store = createDbApiKeyStore(temp.client, { service: 'test' });
+      const actor: Actor = { subject: 'u1', authMethod: 'oidc', tenantId: 'default', roles: ['admin'] };
+      const handler = createApiKeyRoutes({
+        store,
+        authenticate: () => actor,
+        csrf: false,
+        canManageAll: true,
+        allowedScopes: ['read', 'write'],
+      });
+
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const req = new Request(`http://localhost${url}`, init);
+        return handler(req);
+      });
+
+      const container = mount(
+        <ApiKeysPanel scopes={SCOPES} defaultScopes={['read']} />,
+      );
+      await flushAsync();
+
+      act(() => {
+        findButton(container, 'Create key').click();
+      });
+      act(() => {
+        setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Real Route Key');
+        setInputValue(container.querySelector<HTMLInputElement>('input[name="expiresAt"]')!, '2099-05-01');
+      });
+      await act(async () => {
+        container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      await flushAsync();
+
+      const secret = document.body.querySelector('[data-secret-once="true"]')?.textContent;
+      expect(secret).toMatch(/^test_/);
+      expect(container.textContent).toContain('Real Route Key');
+
+      // Unknown field and both expiresInDays + expiresAt return 400.
+      const unknownRes = await fetch('/api/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad', scopes: [], bogus: true }),
+      });
+      expect(unknownRes.status).toBe(400);
+
+      const bothRes = await fetch('/api/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Both',
+          scopes: [],
+          expiresInDays: 5,
+          expiresAt: '2099-05-01T00:00:00.000Z',
+        }),
+      });
+      expect(bothRes.status).toBe(400);
+    } finally {
+      await temp.cleanup();
+    }
+  });
+
+  it('shows sign-in alert on 401/403 refresh and drops stale list responses after create or revoke', async () => {
+    let resolveSlowRefresh!: (items: ApiKeyItem[]) => void;
+    const listMock = vi
+      .fn()
+      .mockResolvedValueOnce([SAMPLE_KEYS[0]!])
+      .mockImplementationOnce(
+        () =>
+          new Promise<ApiKeyItem[]>((resolve) => {
+            resolveSlowRefresh = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new ApiKeysApiError(401, 'Unauthorized'));
+
+    const api: ApiKeysApi = {
+      list: listMock,
+      create: vi.fn().mockResolvedValue({
+        ...SAMPLE_KEYS[0]!,
+        id: 'key-created-race',
+        name: 'Race Winner',
+        key: 'af_race_secret',
+      }),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    // Start a slow refresh, then create a key before refresh resolves.
+    act(() => {
+      findButton(container, 'Refresh').click();
+    });
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Race Winner');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Race Winner');
+
+    // Now the older refresh resolves with only SAMPLE_KEYS[0] — must be dropped!
+    await act(async () => {
+      resolveSlowRefresh([SAMPLE_KEYS[0]!]);
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Race Winner');
+
+    // Refresh returning 401 shows alert above table instead of blanking out.
+    await act(async () => {
+      findButton(container, 'Refresh').click();
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('You no longer have access. Sign in again.');
+    expect(container.textContent).toContain('Race Winner');
+  });
+});

@@ -1,6 +1,7 @@
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import type { z } from 'zod';
 import { jsonResponse } from './response.js';
+import { buildCoreRoutes, buildCoreSecuritySchemes, type CoreRouteOptions } from './routes.js';
 
 /**
  * OpenAPI 3.1.0 schema and handler helpers for `@agent-fabric/core/ops`.
@@ -124,7 +125,11 @@ export interface OpenApiDocumentOptions {
   tags?: readonly OpenApiTag[];
   security?: readonly Record<string, string[]>[];
   components?: OpenApiComponentsInput;
-  routes: readonly OpenApiRoute[];
+  routes?: readonly OpenApiRoute[];
+  /** When true, includes built-in `@agent-fabric/core` routes and security schemes. */
+  includeCoreRoutes?: boolean;
+  /** Customization options for built-in core routes when `includeCoreRoutes` is true. */
+  coreRouteOptions?: CoreRouteOptions;
 }
 
 export interface OpenApiOperation {
@@ -210,7 +215,62 @@ export function zodToOpenApi(schema: z.ZodTypeAny): Record<string, unknown> {
 export function toOpenApiSchema(schemaOrRaw: z.ZodTypeAny | Record<string, unknown>): Record<string, unknown> {
   if (isZodSchema(schemaOrRaw)) return zodToOpenApi(schemaOrRaw);
   const { $schema: _removed, ...rest } = schemaOrRaw;
-  return rest;
+  return normalizeLegacyJsonSchema(rest);
+}
+
+function normalizeLegacyJsonSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return mapSchemaNodes(schema, (node) => {
+    if ('dependencies' in node) {
+      throw new Error('Unsupported legacy JSON Schema keyword "dependencies"; use "dependentRequired" or "dependentSchemas"');
+    }
+    if ('nullable' in node) {
+      throw new Error('Unsupported OpenAPI 3.0 keyword "nullable"; use OpenAPI 3.1 type arrays or anyOf with "null"');
+    }
+    if (typeof node.id === 'string') {
+      throw new Error('Unsupported Draft-04 JSON Schema keyword "id"; use "$id"');
+    }
+
+    const next: Record<string, unknown> = { ...node };
+
+    if (Array.isArray(next.items)) {
+      next.prefixItems = next.items;
+      delete next.items;
+      if ('additionalItems' in next) {
+        if (next.additionalItems !== undefined) {
+          next.items = next.additionalItems;
+        }
+        delete next.additionalItems;
+      }
+    } else if ('additionalItems' in next) {
+      throw new Error('Unsupported legacy JSON Schema keyword "additionalItems" without tuple "items"');
+    }
+
+    if (typeof next.exclusiveMinimum === 'boolean') {
+      if (next.exclusiveMinimum) {
+        if (typeof next.minimum !== 'number') {
+          throw new Error('Invalid legacy JSON Schema: boolean "exclusiveMinimum: true" requires numeric "minimum"');
+        }
+        next.exclusiveMinimum = next.minimum;
+        delete next.minimum;
+      } else {
+        delete next.exclusiveMinimum;
+      }
+    }
+
+    if (typeof next.exclusiveMaximum === 'boolean') {
+      if (next.exclusiveMaximum) {
+        if (typeof next.maximum !== 'number') {
+          throw new Error('Invalid legacy JSON Schema: boolean "exclusiveMaximum: true" requires numeric "maximum"');
+        }
+        next.exclusiveMaximum = next.maximum;
+        delete next.maximum;
+      } else {
+        delete next.exclusiveMaximum;
+      }
+    }
+
+    return next;
+  });
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -656,19 +716,25 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions): OpenApiD
   }
 
   const paths: Record<string, Record<string, OpenApiOperation>> = {};
+  const seenCanonicalRoutes = new Set<string>();
+  const canonicalizePath = (path: string): string => path.replace(/\{[^}]+\}/g, '{}');
 
-  for (const route of options.routes) {
+  const addRoute = (route: OpenApiRoute, skipIfExists: boolean): void => {
     const method = route.method.toLowerCase() as HttpMethod;
     if (!VALID_HTTP_METHODS.has(method)) {
       throw new Error(`Unsupported HTTP method ${JSON.stringify(route.method)} on ${route.path}`);
     }
 
-    const parameters = normalizeParameters(route, method, hoist);
-    const pathItem = (paths[route.path] ??= {});
-    if (pathItem[method]) {
+    const canonicalKey = `${method}:${canonicalizePath(route.path)}`;
+    if (seenCanonicalRoutes.has(canonicalKey)) {
+      if (skipIfExists) return;
       throw new Error(`Duplicate OpenAPI route ${method.toUpperCase()} ${route.path}`);
     }
+    seenCanonicalRoutes.add(canonicalKey);
 
+    const pathItem = (paths[route.path] ??= {});
+
+    const parameters = normalizeParameters(route, method, hoist);
     const operation: OpenApiOperation = {
       ...(route.operationId ? { operationId: route.operationId } : {}),
       ...(route.summary ? { summary: route.summary } : {}),
@@ -681,15 +747,37 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions): OpenApiD
       responses: normalizeResponses(route.responses, hoist),
     };
     pathItem[method] = operation;
+  };
+
+  for (const route of options.routes ?? []) {
+    addRoute(route, false);
+  }
+
+  let coreSecuritySchemes: Record<string, Record<string, unknown>> | undefined;
+  if (options.includeCoreRoutes) {
+    const resolvedCoreOptions: CoreRouteOptions = {
+      ...options.coreRouteOptions,
+      service: options.coreRouteOptions?.service ?? options.service ?? options.title ?? options.info?.title,
+    };
+    for (const route of buildCoreRoutes(resolvedCoreOptions)) {
+      addRoute(route, true);
+    }
+    coreSecuritySchemes = buildCoreSecuritySchemes(resolvedCoreOptions);
   }
 
   const hasSchemas = Object.keys(hoistedSchemas).length > 0;
-  const securitySchemes = options.components?.securitySchemes;
+  const mergedSecuritySchemes =
+    coreSecuritySchemes || options.components?.securitySchemes
+      ? {
+          ...(coreSecuritySchemes ?? {}),
+          ...(options.components?.securitySchemes ?? {}),
+        }
+      : undefined;
   const components: OpenApiDocument['components'] =
-    hasSchemas || securitySchemes
+    hasSchemas || mergedSecuritySchemes
       ? {
           ...(hasSchemas ? { schemas: hoistedSchemas } : {}),
-          ...(securitySchemes ? { securitySchemes } : {}),
+          ...(mergedSecuritySchemes ? { securitySchemes: mergedSecuritySchemes } : {}),
         }
       : undefined;
 
