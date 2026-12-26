@@ -503,12 +503,11 @@ describe('ModelRegistry', () => {
             id: `p-custom-${type}`,
             name: `Custom ${type}`,
             type,
-            chatModels: [],
+            chatModels: [{ key: 'mine', name: 'Mine' }],
             embeddingModels: [],
             config,
           },
         ],
-        getConfiguredModels: () => [{ key: 'mine', name: 'Mine' }],
         fetchImpl,
         onError: () => {},
       });
