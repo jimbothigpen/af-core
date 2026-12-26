@@ -114,14 +114,14 @@ export interface EventCheckContext {
   signal?: AbortSignal;
 }
 
-export interface EventCheckEvent {
+export interface EventCheckEvent<TData = Record<string, unknown>> {
   eventId: string;
   timestamp: string;
-  data: Record<string, unknown>;
+  data: TData;
 }
 
-export interface EventCheckResult {
-  events: EventCheckEvent[];
+export interface EventCheckResult<TData = Record<string, unknown>> {
+  events: EventCheckEvent<TData>[];
   cursor: string;
   hasMore: boolean;
   truncated: boolean;
@@ -654,10 +654,10 @@ export function createEventLog(options: CreateEventLogOptions): EventLog {
 /**
  * Builds an MCP event check callback (for `core-337`) backed by `EventLog.read`.
  */
-export function toCheck<TArgs = unknown>(
+export function toCheck<TArgs = unknown, TData = Record<string, unknown>>(
   log: EventLog,
   options: ToCheckOptions<TArgs>,
-): (ctx: EventCheckContext, args: TArgs, cursor: string | null) => Promise<EventCheckResult> {
+): (ctx: EventCheckContext, args: TArgs, cursor: string | null) => Promise<EventCheckResult<TData>> {
   return async (ctx, args, cursor) => {
     let subject: string | undefined;
     if (options.subjectOf) {
@@ -684,7 +684,7 @@ export function toCheck<TArgs = unknown>(
           entry.data && typeof entry.data === 'object' && !Array.isArray(entry.data)
             ? entry.data
             : { value: entry.data }
-        ) as Record<string, unknown>,
+        ) as TData,
       })),
       cursor: result.cursor,
       hasMore: result.hasMore,
