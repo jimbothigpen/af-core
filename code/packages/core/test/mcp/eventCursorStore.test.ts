@@ -215,6 +215,15 @@ describe('createFileCursorStore', () => {
     expect(statSync(filePath).mode & 0o777).toBe(0o600);
   });
 
+  it('rejects without calling onError when the cursor path cannot be read', async () => {
+    const dir = makeTempDir();
+    const onError = vi.fn();
+    const store = createFileCursorStore({ path: dir, onError });
+
+    await expect(store.get()).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('resumes subscribeMcpEvents across stop and start without losing or duplicating events', async () => {
     const dir = makeTempDir();
     const filePath = join(dir, 'sub.cursor.json');
