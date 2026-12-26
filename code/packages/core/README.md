@@ -106,6 +106,12 @@ Declassification requires `{ secret: false, declassify: true }`; the masked valu
 
 ## Secrets
 
+**Breaking (`core-212`):** `createSecretStore()` without configuration now throws
+instead of silently returning an in-memory store. Pass explicit
+`createSecretStore({ backend: 'memory' })` for ephemeral storage, or configure
+`DATA_DIR` (SQLite), `DATABASE_URL` (PostgreSQL), or `OPENBAO_ADDR` (OpenBao,
+with its authentication settings) for a persistent backend.
+
 `LocalSecretStore` and `SqlSecretStore` expose `list(prefix)` with literal prefix
 matching (not SQL wildcard matching) and sorted full keys, including nested
 paths. Local listing covers mutable backing-store keys, not environment fallback
@@ -134,7 +140,9 @@ versions of that record. Delete operations target records, not `#field` refs.
 not names relative to the supplied prefix. Prefix matching is literal; `%` and
 `_` are not wildcards. A `bao:<mount>/<path>` prefix selects a mount, but returned
 keys do not include the `bao:` prefix or mount. Deleted/missing records are
-excluded; listing also requires read access to candidate records.
+excluded; listing also requires read access to candidate records. Traversal starts
+at the deepest folder in the prefix (`svc/me/` for both `svc/me/` and `svc/me/a`),
+so service-scoped policies need no mount-root list permission.
 
 ## Agent Streaming
 

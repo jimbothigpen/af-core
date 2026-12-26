@@ -928,7 +928,8 @@ export class OpenBaoSecretStore implements SecretStore {
         }
       }
     };
-    await visit([]);
+    const folder = filter.slice(0, filter.lastIndexOf('/') + 1);
+    await visit(folder ? folder.slice(0, -1).split('/') : []);
     return [...result].sort();
   }
 
