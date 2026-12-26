@@ -24,7 +24,6 @@ import {
   getEnvBoolStrict,
   getEnvIntStrict,
   getEnvOrFile,
-  requireEnvOrFile,
 } from '@agent-fabric/core/config';
 import type { DbClient } from '@agent-fabric/core/db';
 
@@ -48,7 +47,6 @@ export async function createSettings(
   const port = getEnvIntStrict('PORT', { fallback: 3000, min: 1, max: 65535 });
   const strictTls = getEnvBoolStrict('STRICT_TLS', { fallback: true });
   const appEnv = getEnvOrFile('APP_ENV') ?? 'development';
-  const serviceKey = requireEnvOrFile('SERVICE_KEY');
 
   const manager = new ConfigManager({
     schema: settingsSchema,
@@ -59,16 +57,32 @@ export async function createSettings(
 
   await manager.load();
   const currentName = await manager.getFresh('app.name');
-  await manager.set('app.mode', 'strict');
-  await manager.setIfUnchanged('app.name', currentName, 'af-example-v2');
+  const currentMode = await manager.getFresh('app.mode');
+  const providerConfig = await manager.getFreshDocument<{ endpoint: string; apiKey: string }>(
+    'provider.config',
+  );
+
+  return { manager, port, strictTls, appEnv, currentName, currentMode, providerConfig };
+}
+
+export interface SettingsUpdateInput {
+  expectedName: string;
+  name: string;
+  mode: 'standard' | 'strict';
+  endpoint?: string;
+  apiKey: string;
+}
+
+// Called from an admin settings route (never at startup)
+export async function updateSettingsFromRoute(manager: ConfigManager, input: SettingsUpdateInput) {
+  await manager.set('app.mode', input.mode);
+  await manager.setIfUnchanged('app.name', input.expectedName, input.name);
 
   const doc = await manager.getFreshDocument<{ endpoint: string; apiKey: string }>('provider.config');
   await manager.setDocument('provider.config', {
-    endpoint: doc?.endpoint ?? 'https://api.example.com',
-    apiKey: serviceKey,
+    endpoint: input.endpoint ?? doc?.endpoint ?? 'https://api.example.com',
+    apiKey: input.apiKey,
   });
-
-  return { manager, port, strictTls, appEnv };
 }
 ```
 
@@ -121,12 +135,14 @@ import {
   decryptSecret,
   encryptSecret,
   getEnvOrFile,
+  requireEnvOrFile,
 } from '@agent-fabric/core/config';
 import type { DbClient } from '@agent-fabric/core/db';
 import {
   OpenBaoSecretStore,
   createSecretStore,
   createSqlSecretStore,
+  type SecretStore,
 } from '@agent-fabric/core/secrets';
 
 export async function initSecrets(client: DbClient, env: NodeJS.ProcessEnv = process.env) {
@@ -143,19 +159,32 @@ export async function initSecrets(client: DbClient, env: NodeJS.ProcessEnv = pro
 
   // Selects OpenBao if OPENBAO_ADDR is set, otherwise SQL via client
   const store = createSecretStore({ env, client });
-  if (store.init) {
-    await store.init({ 'service/bootstrap': 'initial-value' });
-  }
+  return { store };
+}
 
-  // Direct encryption with key ring (enc:v2) or legacy codec decryption
+export async function seedBootstrapSecret(
+  store: SecretStore,
+  key: string,
+  initialValue: string,
+) {
+  if (store.init) {
+    await store.init({ [key]: initialValue });
+  }
+}
+
+export function rotateSecretCipher(
+  plaintext: string,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  // Direct encryption with key ring (enc:v2); read both keys from env/files
   const keyRing = [
-    { id: 'k2', key: getEnvOrFile('APP_ENCRYPTION_KEY', env) ?? '' },
-    { id: 'k1', key: 'previous-32-char-encryption-key-0000' },
+    { id: 'k2', key: requireEnvOrFile('APP_ENCRYPTION_KEY', env) },
+    { id: 'k1', key: requireEnvOrFile('APP_ENCRYPTION_KEY_PREVIOUS', env) },
   ];
-  const cipher = encryptSecret('top-secret', { writeFormat: 'enc:v2', keys: keyRing });
+  const cipher = encryptSecret(plaintext, { writeFormat: 'enc:v2', keys: keyRing });
   const plain = decryptSecret(cipher, { keys: keyRing });
 
-  return { store, cipher, plain };
+  return { cipher, plain };
 }
 
 export async function updateOpenBaoField(bao: OpenBaoSecretStore, sqlClient: DbClient) {
@@ -341,14 +370,21 @@ const customMigration: Migration = {
 };
 
 export async function migrateService(client: DbClient) {
-  const all = [...coreMigrations, ...usersMigrations, ...apiKeysMigrations, ...auditMigrations];
+  // Run convertTable first so legacy tables match the core shape before usersMigrations
+  const all = [
+    customMigration,
+    ...coreMigrations,
+    ...usersMigrations,
+    ...apiKeysMigrations,
+    ...auditMigrations,
+  ];
   const pending = await pendingMigrations(client, all);
   const shape = await checkTableShape(client, 'users');
   const result = await runAdvisoryMigrations(client, {
     migrations: all,
     dryRun: false,
   });
-  return { pending, shape, result, customMigration };
+  return { pending, shape, result };
 }
 
 export async function rollbackUsersTable(client: DbClient) {
