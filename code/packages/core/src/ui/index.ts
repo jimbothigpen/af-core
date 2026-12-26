@@ -180,6 +180,15 @@ export type {
   ModelRolesPanelProps,
 } from './model-roles-panel.js';
 
+export { AuditPanel, auditApi } from './audit-panel.js';
+export type {
+  AuditApi,
+  AuditListItem,
+  AuditListQuery,
+  AuditListResult,
+  AuditPanelProps,
+} from './audit-panel.js';
+
 export {
   DEFAULT_GLYPH,
   SERVICE_GLYPHS,
