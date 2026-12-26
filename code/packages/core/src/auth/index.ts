@@ -13,6 +13,8 @@ export {
   identityFromClaims,
   mapRoles,
   mergeUserInfoClaims,
+  parseAllowedGroups,
+  parseDefaultRole,
   parseRoleMapping,
   resolveOidcConfig,
   revokeOidcToken,
@@ -302,6 +304,8 @@ export {
   type Actor,
 } from './actor.js';
 
+export { getCookie, parseBearer, parseCookies } from './util.js';
+
 export {
   buildAuditLogRow,
   createAuditWriter,
@@ -314,3 +318,10 @@ export type {
   AuditStore,
   WriteAuditLogOptions,
 } from './audit.js';
+
+export { deriveKeyRole, resolveOidcAccess } from './access.js';
+export type {
+  OidcAccessReason,
+  OidcAccessResult,
+  OidcAccessSettings,
+} from './access.js';

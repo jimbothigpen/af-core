@@ -1,6 +1,6 @@
 /**
- * Small internal helpers shared by the auth modules (base64url, cookies,
- * constant-time comparison). Not part of the public `@agent-fabric/core/auth` surface.
+ * Small helpers shared by the auth modules and exported for services
+ * (base64url, cookies, bearer tokens, constant-time comparison).
  */
 
 import { timingSafeEqual } from 'node:crypto';
@@ -32,7 +32,7 @@ export function timingSafeEqualString(a: string, b: string): boolean {
 
 /** Parses a `Cookie` request header into a name→value record. */
 export function parseCookies(header: string | null | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
   if (!header) return out;
   for (const part of header.split(';')) {
     const index = part.indexOf('=');
@@ -52,4 +52,11 @@ export function parseCookies(header: string | null | undefined): Record<string, 
 /** Reads a single cookie value from a `Request`. */
 export function getCookie(req: Request, name: string): string | undefined {
   return parseCookies(req.headers.get('cookie'))[name];
+}
+
+/** Parses a single-token `Authorization: Bearer <token>` header (scheme in any case). */
+export function parseBearer(header: string | null | undefined): string | null {
+  if (!header) return null;
+  const match = /^Bearer[ \t]+(\S+)$/i.exec(header.trim());
+  return match ? (match[1] as string) : null;
 }

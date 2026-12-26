@@ -59,6 +59,37 @@ describe('resolveOidcConfig', () => {
     expect(config.defaultRole).toBe('user');
   });
 
+  it('supports OIDC_DEFAULT_ROLE=none and JSON array OIDC_ALLOWED_GROUPS', () => {
+    const config = resolveOidcConfig({
+      OIDC_ISSUER: ISSUER,
+      OIDC_CLIENT_ID: CLIENT_ID,
+      OIDC_REDIRECT_URI: 'https://app.example.test/api/auth/callback',
+      OIDC_ALLOWED_GROUPS: '["authentik Admins","b"]',
+      OIDC_DEFAULT_ROLE: 'NoNe',
+    });
+    expect(config.allowedGroups).toEqual(['authentik Admins', 'b']);
+    expect(config.defaultRole).toBeUndefined();
+  });
+
+  it('rejects mistyped OIDC_ALLOWED_GROUPS and OIDC_ROLE_MAPPING without leaking values', () => {
+    const base = {
+      OIDC_ISSUER: ISSUER,
+      OIDC_CLIENT_ID: CLIENT_ID,
+      OIDC_REDIRECT_URI: 'https://app.example.test/api/auth/callback',
+    };
+    expect(() => resolveOidcConfig({ ...base, OIDC_ALLOWED_GROUPS: '["unclosed"' })).toThrow(/OIDC_ALLOWED_GROUPS/);
+    expect(() => resolveOidcConfig({ ...base, OIDC_ALLOWED_GROUPS: ' , ' })).toThrow(/OIDC_ALLOWED_GROUPS/);
+    const badMapping = '{"secretGroup":';
+    try {
+      resolveOidcConfig({ ...base, OIDC_ROLE_MAPPING: badMapping });
+      expect.unreachable('should have thrown');
+    } catch (err) {
+      expect(err).toBeInstanceOf(OidcError);
+      expect((err as Error).message).toContain('OIDC_ROLE_MAPPING');
+      expect((err as Error).message).not.toContain(badMapping);
+    }
+  });
+
   it('throws when required values are missing', () => {
     expect(() => resolveOidcConfig({})).toThrow(/OIDC_ISSUER/);
     expect(() => resolveOidcConfig({ OIDC_ISSUER: ISSUER })).toThrow(/OIDC_CLIENT_ID/);
@@ -72,6 +103,9 @@ describe('parseRoleMapping', () => {
     expect(parseRoleMapping('admins=admin, staff=editor')).toEqual({ admins: 'admin', staff: 'editor' });
     expect(parseRoleMapping(undefined)).toEqual({});
     expect(parseRoleMapping('')).toEqual({});
+    expect(() => parseRoleMapping('{"a":')).toThrow(OidcError);
+    expect(() => parseRoleMapping('{}')).toThrow(/OIDC_ROLE_MAPPING/);
+    expect(() => parseRoleMapping(' , ')).toThrow(/OIDC_ROLE_MAPPING/);
   });
 });
 
@@ -261,6 +295,8 @@ describe('group and role mapping', () => {
   it('enforces OIDC_ALLOWED_GROUPS', () => {
     const claims = { iss: ISSUER, sub: 'u', aud: CLIENT_ID, iat: 0, exp: 1, groups: ['staff'] };
     expect(identityFromClaims(claims, { allowedGroups: ['staff'] }).groups).toEqual(['staff']);
+    expect(identityFromClaims(claims, { defaultRole: 'none' }).roles).toEqual([]);
+    expect(identityFromClaims(claims, { defaultRole: null }).roles).toEqual([]);
     expect(() => identityFromClaims(claims, { allowedGroups: ['admins'] })).toThrow(OidcError);
   });
 });
