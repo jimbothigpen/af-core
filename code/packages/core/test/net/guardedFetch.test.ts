@@ -1,9 +1,10 @@
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createGuardedFetch } from '../../src/net/index.js';
+import { CROSS_ORIGIN_SECRET_HEADERS, createGuardedFetch } from '../../src/net/index.js';
 
 const servers: Server[] = [];
+const tcpServers: TcpServer[] = [];
 async function serve(handler: Parameters<typeof createServer>[1]) {
   const server = createServer(handler);
   servers.push(server);
@@ -11,9 +12,30 @@ async function serve(handler: Parameters<typeof createServer>[1]) {
   const { port } = server.address() as AddressInfo;
   return { url: new URL(`http://127.0.0.1:${port}`), fetch: createGuardedFetch({ egress: 'private', allowedPorts: [port] }) };
 }
+async function serveRaw(rawResponse: string) {
+  let socketClosed!: () => void;
+  const closed = new Promise<void>((resolve) => { socketClosed = resolve; });
+  const server = createTcpServer((socket) => {
+    socket.on('close', socketClosed);
+    socket.once('data', () => {
+      socket.write(rawResponse);
+    });
+  });
+  tcpServers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: new URL(`http://127.0.0.1:${port}`),
+    fetch: createGuardedFetch({ egress: 'private', allowedPorts: [port] }),
+    closed,
+  };
+}
 afterAll(() => {
   for (const server of servers) {
     server.closeAllConnections();
+    server.close();
+  }
+  for (const server of tcpServers) {
     server.close();
   }
 });
@@ -117,5 +139,71 @@ describe('createGuardedFetch', () => {
 
   it('defaults to public egress regardless of ambient private settings', async () => {
     await expect(createGuardedFetch()('http://127.0.0.1/')).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('rejects invalid HTTP status codes with invalid_response and closes the connection', async () => {
+    const { url, fetch, closed } = await serveRaw('HTTP/1.1 999 Invalid\r\nContent-Length: 0\r\n\r\n');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'invalid_response' });
+    await closed;
+  });
+
+  it('rejects control characters in statusText with invalid_response and closes the connection', async () => {
+    const { url, fetch, closed } = await serveRaw('HTTP/1.1 200 Bad\x07Text\r\nContent-Length: 0\r\n\r\n');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'invalid_response' });
+    await closed;
+  });
+
+  it('rejects 101 Switching Protocols upgrade responses with invalid_response and closes the socket', async () => {
+    const { url, fetch, closed } = await serveRaw('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    await expect(fetch(url)).rejects.toMatchObject({ code: 'invalid_response' });
+    await closed;
+  });
+
+  it('allows up to 20 redirects and rejects the 21st with too_many_redirects', async () => {
+    const { url, fetch } = await serve((req, res) => {
+      const step = Number(req.url?.slice(1) ?? '0');
+      if (step < 21) {
+        res.writeHead(302, { location: `/${step + 1}` });
+        res.end();
+        return;
+      }
+      res.end('ok');
+    });
+    await expect(fetch(new URL('/1', url))).resolves.toMatchObject({ status: 200 });
+    await expect(fetch(new URL('/0', url))).rejects.toMatchObject({ code: 'too_many_redirects' });
+  });
+
+  it('strips x-goog-api-key and api-key on cross-origin redirects using CROSS_ORIGIN_SECRET_HEADERS', async () => {
+    expect(CROSS_ORIGIN_SECRET_HEADERS).toEqual(
+      expect.arrayContaining(['authorization', 'cookie', 'x-api-key', 'x-goog-api-key', 'api-key', 'proxy-authorization']),
+    );
+    const destination = await serve((req, res) => {
+      res.end(JSON.stringify({
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie,
+        xApiKey: req.headers['x-api-key'],
+        xGoogApiKey: req.headers['x-goog-api-key'],
+        apiKey: req.headers['api-key'],
+        proxyAuthorization: req.headers['proxy-authorization'],
+        xTrace: req.headers['x-trace'],
+      }));
+    });
+    const source = await serve((_req, res) => {
+      res.writeHead(302, { location: destination.url.href });
+      res.end();
+    });
+    const fetch = createGuardedFetch({ egress: 'private', allowedPorts: [source.url.port, destination.url.port] });
+    const response = await fetch(source.url, {
+      headers: {
+        authorization: 'Bearer secret',
+        cookie: 'c=1',
+        'x-api-key': 'k1',
+        'x-goog-api-key': 'k2',
+        'api-key': 'k3',
+        'proxy-authorization': 'Basic p',
+        'x-trace': 'keep',
+      },
+    });
+    expect(await response.json()).toEqual({ xTrace: 'keep' });
   });
 });

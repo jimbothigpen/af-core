@@ -567,6 +567,8 @@ describe('safeFetch credential headers across redirects (CORE-1)', () => {
     const headers = {
       authorization: 'Bearer secret',
       'x-api-key': 'k',
+      'x-goog-api-key': 'gk',
+      'api-key': 'ak',
       cookie: 'c=1',
       'proxy-authorization': 'Basic proxy',
       'x-trace': 'keep',
@@ -581,6 +583,8 @@ describe('safeFetch credential headers across redirects (CORE-1)', () => {
     expect(received.authorization).toBeUndefined();
     expect(received.cookie).toBeUndefined();
     expect(received['x-api-key']).toBeUndefined();
+    expect(received['x-goog-api-key']).toBeUndefined();
+    expect(received['api-key']).toBeUndefined();
     expect(received['proxy-authorization']).toBeUndefined();
     expect(received['x-trace']).toBe('keep');
     expect(headers.authorization).toBe('Bearer secret');
