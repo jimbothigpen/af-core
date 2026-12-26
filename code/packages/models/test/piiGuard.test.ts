@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { scrubPii } from '../src/piiGuard.js';
+import { PiiUnavailableError, scrubPii } from '../src/piiGuard.js';
 import { ModelSlotRunner, type RoleSlotConfig } from '../src/slotRunner.js';
 
 function createRunner(options: {
@@ -21,6 +21,73 @@ function createRunner(options: {
 }
 
 describe('scrubPii', () => {
+  it.each([undefined, false])('fails closed for an empty enabled slot with failOpen=%s', async (failOpen) => {
+    const fetchMock = vi.fn();
+    const runner = createRunner({
+      slot: { enabled: true, targets: [], failOpen },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, false])('fails closed when all targets fail with failOpen=%s', async (failOpen) => {
+    const fetchMock = vi.fn(async () => new Response('down', { status: 503 }));
+    const runner = createRunner({
+      slot: { enabled: true, targets: [{ modelKey: 'pii-1' }, { modelKey: 'pii-2' }], failOpen },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, false, true])('handles an enabled slot without usable endpoints with failOpen=%s', async (failOpen) => {
+    const fetchMock = vi.fn();
+    const runner = new ModelSlotRunner({
+      getRoleSlot: () => ({ enabled: true, targets: [{ modelKey: 'unavailable' }], failOpen }),
+      resolveEndpoint: () => null,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      enableSlotProbing: false,
+    });
+
+    if (failOpen === true) {
+      expect(await scrubPii('sensitive text', runner)).toEqual({
+        text: 'sensitive text', redacted: false, entityTypes: [], degraded: true,
+      });
+    } else {
+      await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('degrades for an empty enabled slot only when failOpen=true', async () => {
+    const fetchMock = vi.fn();
+    const runner = createRunner({
+      slot: { enabled: true, targets: [], failOpen: true },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await scrubPii('sensitive text', runner)).toEqual({
+      text: 'sensitive text', redacted: false, entityTypes: [], degraded: true,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, false, true])('keeps a disabled slot a no-op with failOpen=%s', async (failOpen) => {
+    const fetchMock = vi.fn();
+    const runner = createRunner({
+      slot: { enabled: false, targets: [], failOpen },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await scrubPii('sensitive text', runner)).toEqual({
+      text: 'sensitive text', redacted: false, entityTypes: [], degraded: false,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('returns immediately on empty or whitespace input without calling fetch', async () => {
     const fetchMock = vi.fn();
     const runner = createRunner({
