@@ -381,4 +381,97 @@ describe('FallbackLLM unified engine keep behaviors', () => {
       expect(llm.status()[0]).toMatchObject({ coolingDown: false, failures: 0 });
     }
   });
+
+  it('aborts cooldown wait immediately when request.signal aborts', async () => {
+    const controller = new AbortController();
+    const model: ChatModel = {
+      model: 'sat-model',
+      complete: async () => {
+        throw Object.assign(new Error('HTTP 429'), { status: 429 });
+      },
+    };
+    const llm = new FallbackLLM({ targets: [{ model }], maxWaitMs: 8000 });
+    const timer = setTimeout(() => controller.abort(new Error('user-cancel')), 40);
+    const started = Date.now();
+    try {
+      await expect(llm.complete({ ...request, signal: controller.signal })).rejects.toThrow('user-cancel');
+      expect(Date.now() - started).toBeLessThan(1000);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it('does not treat HTTP 400 with "timeout" in message as a timeout cooldown', async () => {
+    const events: Array<{ cooldown?: { cooldownMs: number } }> = [];
+    const model: ChatModel = {
+      model: 'bad-req',
+      complete: async () => {
+        throw Object.assign(new Error('invalid parameter: timeout'), { status: 400 });
+      },
+    };
+    const llm = new FallbackLLM({ targets: [{ model }], onFallback: (e) => events.push(e) });
+    await expect(llm.complete(request)).rejects.toThrow(AllTargetsFailedError);
+    expect(events[0]?.cooldown).toBeUndefined();
+    expect(llm.status()[0]).toMatchObject({ coolingDown: false, failures: 0 });
+  });
+
+  it('throws on mid-stream timeout and caller abort against a real HTTP server without emitting servedBy', async () => {
+    const { createServer } = await import('node:http');
+    const OpenAI = (await import('openai')).default;
+    const { OpenAiChatModel } = await import('../../src/ai/index.js');
+
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write(
+        `data: ${JSON.stringify({ id: '1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { content: 'par' }, finish_reason: null }] })}\n\n`,
+      );
+    });
+    server.on('connection', (sock) => {
+      sockets.add(sock);
+      sock.on('close', () => sockets.delete(sock));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as import('node:net').AddressInfo;
+    const baseURL = `http://127.0.0.1:${addr.port}/v1`;
+
+    try {
+      const client = new OpenAI({ apiKey: 'test-key', baseURL, maxRetries: 0 });
+      const chatModel = new OpenAiChatModel(client, 'm');
+      const events: Array<{ cooldown?: { cooldownMs: number } }> = [];
+      const llm = new FallbackLLM({ targets: [{ name: 'local', model: chatModel }], onFallback: (e) => events.push(e) });
+
+      // 1) Mid-stream timeout: must throw, not emit servedBy, and record timeout in streak
+      const chunksTimeout: unknown[] = [];
+      await expect(
+        (async () => {
+          for await (const chunk of llm.stream({ ...request, timeoutMs: 120 })) {
+            chunksTimeout.push(chunk);
+          }
+        })(),
+      ).rejects.toThrow();
+      expect(chunksTimeout.some((c) => Boolean((c as { servedBy?: unknown }).servedBy))).toBe(false);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.cooldown?.cooldownMs).toBe(5000);
+      expect(llm.status()[0]?.coolingDown).toBe(true);
+
+      // 2) Mid-stream caller cancel: must throw, not emit servedBy, and not record a failure
+      const llm2 = new FallbackLLM({ targets: [{ name: 'local', model: chatModel }] });
+      const controller = new AbortController();
+      const chunksAbort: unknown[] = [];
+      await expect(
+        (async () => {
+          for await (const chunk of llm2.stream({ ...request, signal: controller.signal })) {
+            chunksAbort.push(chunk);
+            controller.abort(new Error('mid-stream-cancel'));
+          }
+        })(),
+      ).rejects.toThrow('mid-stream-cancel');
+      expect(chunksAbort.some((c) => Boolean((c as { servedBy?: unknown }).servedBy))).toBe(false);
+      expect(llm2.status()[0]).toMatchObject({ coolingDown: false, failures: 0 });
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

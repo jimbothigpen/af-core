@@ -133,6 +133,32 @@ describe('defineServiceRoles', () => {
     expect(() => roles.resolveTargets('assistant')).toThrow(RoleNotConfiguredError);
   });
 
+  it('skips empty entries, empty models, and normalizes empty providerId in resolveTargets', () => {
+    const roles = defineServiceRoles('af-rsch', ['assistant', 'empty', 'noProvider'], {
+      env: {
+        AF_RSCH_ROLE_ASSISTANT: 'a, p::b ,',
+        AF_RSCH_ROLE_EMPTY: 'p:: , ,',
+        AF_RSCH_ROLE_NO_PROVIDER: '::x, a,,b',
+      },
+      strict: false,
+    });
+    expect(roles.resolveTargets('assistant')).toEqual([
+      { modelKey: 'a' },
+      { providerId: 'p', modelKey: 'b' },
+    ]);
+    expect(roles.resolveTargets('empty')).toEqual([]);
+    expect(roles.resolveTargets('noProvider')).toEqual([
+      { modelKey: 'x' },
+      { modelKey: 'a' },
+      { modelKey: 'b' },
+    ]);
+
+    const strictRoles = defineServiceRoles('af-rsch', ['empty'], {
+      env: { AF_RSCH_ROLE_EMPTY: 'p::' },
+    });
+    expect(() => strictRoles.resolveTargets('empty')).toThrow(RoleNotConfiguredError);
+  });
+
   it('rejects empty services, invalid roles and duplicates', () => {
     expect(() => defineServiceRoles('', ['assistant'])).toThrow(/service name/);
     expect(() => defineServiceRoles('af-x', [])).toThrow(/at least one role/);

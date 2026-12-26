@@ -43,7 +43,7 @@ export interface FallbackLlmOptions {
   /** Clock injection for deterministic tests. */
   now?: () => number;
   /** Sleep injection for deterministic tests. */
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Called whenever a target fails over. */
   onFallback?: (event: FallbackFailureEvent) => void;
 }
@@ -80,6 +80,10 @@ function errorMessage(error: unknown): string {
 
 export function isTimeoutError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
+  const status = getErrorStatus(error);
+  if (status !== undefined) {
+    return status === 408 || status === 504;
+  }
   const candidate = error as { name?: unknown; code?: unknown; message?: unknown };
   if (candidate.name === 'TimeoutError' || candidate.name === 'APIConnectionTimeoutError') return true;
   if (
@@ -94,8 +98,6 @@ export function isTimeoutError(error: unknown): boolean {
   ) {
     return true;
   }
-  const status = getErrorStatus(error);
-  if (status === 408 || status === 504) return true;
   return typeof candidate.message === 'string' && /\b(?:timed?\s*out|timeout|ETIMEDOUT)\b/i.test(candidate.message);
 }
 
@@ -278,7 +280,22 @@ interface TargetState {
 
 const TARGET_KEY = 'target';
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+};
 
 /**
  * An ordered, cooldown-aware set of chat models.
@@ -290,7 +307,7 @@ export class FallbackLLM implements ChatModel {
   readonly model: string;
   private readonly states: TargetState[];
   private readonly maxWaitMs: number;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly onFallback: ((event: FallbackFailureEvent) => void) | undefined;
   private readonly defaultSaturation: readonly number[];
 
@@ -355,7 +372,8 @@ export class FallbackLLM implements ChatModel {
       if (available.length === 0) {
         const waitMs = this.earliestRemaining();
         if (this.maxWaitMs > 0 && waitMs > 0 && waited + waitMs <= this.maxWaitMs) {
-          await this.sleep(waitMs);
+          await this.sleep(waitMs, request.signal);
+          request.signal?.throwIfAborted();
           waited += waitMs;
           continue;
         }
@@ -384,7 +402,8 @@ export class FallbackLLM implements ChatModel {
         request.signal?.throwIfAborted();
         const waitMs = this.earliestRemaining();
         if (cooledThisPass && waitMs > 0 && this.maxWaitMs > 0 && waited + waitMs <= this.maxWaitMs) {
-          await this.sleep(waitMs);
+          await this.sleep(waitMs, request.signal);
+          request.signal?.throwIfAborted();
           waited += waitMs;
           continue;
         }
@@ -407,6 +426,7 @@ export class FallbackLLM implements ChatModel {
           emittedAny = true;
           yield chunk;
         }
+        request.signal?.throwIfAborted();
         state.breaker.recordSuccess(TARGET_KEY);
         yield { servedBy: this.servedByFor(state) };
         return;

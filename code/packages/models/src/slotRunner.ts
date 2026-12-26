@@ -6,6 +6,7 @@ import {
   extractTargetCooldownMs,
   filterAvailableTargets,
   parseRetryAfter,
+  parseRoleTargets,
   runFallbackCandidates,
 } from '@agent-fabric/core/ai';
 import { normalizeBaseURL, parseCustomHeaders } from './providers/openai/index.js';
@@ -59,22 +60,7 @@ export function circuitKey(role: string, target: RoleTarget): string {
 }
 
 export function parseRoleTargetsEnv(raw?: string): RoleTarget[] {
-  if (!raw || raw.trim() === '') return [];
-  return raw
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const sep = entry.indexOf('::');
-      if (sep > 0) {
-        return {
-          providerId: entry.slice(0, sep).trim(),
-          modelKey: entry.slice(sep + 2).trim(),
-        };
-      }
-      return { modelKey: entry };
-    })
-    .filter((t) => t.modelKey.length > 0);
+  return parseRoleTargets(raw);
 }
 
 export function parseRetryAfterMs(value?: string | null, now: number = Date.now()): number | null {

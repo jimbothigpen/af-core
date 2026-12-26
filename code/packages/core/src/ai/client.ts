@@ -69,7 +69,7 @@ export interface ChatCompletionResult {
   toolCalls: ChatToolCall[];
   finishReason: string | null;
   usage?: TokenUsage;
-servedBy?: { target: string; model?: string };
+  servedBy?: { target: string; model?: string };
   raw?: unknown;
 }
 
@@ -79,7 +79,7 @@ export interface ChatStreamChunk {
   toolCallDeltas?: Array<{ index: number; id?: string; name?: string; argumentsDelta?: string }>;
   finishReason?: string;
   usage?: TokenUsage;
-servedBy?: { target: string; model?: string };
+  servedBy?: { target: string; model?: string };
 }
 
 /**
@@ -437,6 +437,7 @@ export class OpenAiChatModel implements ChatModel {
         ...(usage !== undefined ? { usage } : {}),
       };
     }
+    signal?.throwIfAborted();
   }
 }
 

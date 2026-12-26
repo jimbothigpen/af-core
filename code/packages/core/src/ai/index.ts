@@ -54,7 +54,14 @@ export {
 } from './retryAfter.js';
 export type { CooldownDecision, CooldownKind, CooldownTrackerOptions, ComputeCooldownInput } from './retryAfter.js';
 
-export { RoleNotConfiguredError, defineServiceRoles, roleEnvSuffix, roleEnvVar, serviceEnvPrefix } from './roles.js';
+export {
+  RoleNotConfiguredError,
+  defineServiceRoles,
+  parseRoleTargets,
+  roleEnvSuffix,
+  roleEnvVar,
+  serviceEnvPrefix,
+} from './roles.js';
 export type { DefineServiceRolesOptions, RoleConfigSource, RoleTarget, ServiceRoles } from './roles.js';
 
 export {

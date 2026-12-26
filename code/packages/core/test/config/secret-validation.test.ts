@@ -281,4 +281,44 @@ describe('requireValidSecretEnv', () => {
       expect((error as SecretValidationError).message).toContain('Custom Secret');
     }
   });
+
+  it('assertSecrets ignores blank extraPlaceholders, validates SECRET_CHECK_MODE case-insensitively, and reports all invalid secrets', () => {
+    const validSecret = 'x'.repeat(40);
+    expect(() =>
+      assertSecrets([{ name: 'GOOD_KEY', value: validSecret }], {
+        mode: 'enforce',
+        extraPlaceholders: { prefixes: [''], contains: ['   '] },
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertSecrets([{ name: 'SHORT_KEY', value: 'abc' }], {
+        env: { NODE_ENV: 'development', SECRET_CHECK_MODE: 'Enforce' },
+      }),
+    ).toThrow(SecretValidationError);
+
+    expect(() =>
+      assertSecrets([{ name: 'GOOD_KEY', value: validSecret }], {
+        env: { SECRET_CHECK_MODE: 'enforced' },
+      }),
+    ).toThrow(/SECRET_CHECK_MODE.*enforce.*warn/i);
+
+    let multiError: unknown;
+    try {
+      assertSecrets(
+        [
+          { name: 'FIRST_SECRET', value: 'secret-val-1' },
+          { name: 'SECOND_SECRET', value: '   ' },
+        ],
+        { mode: 'enforce' },
+      );
+    } catch (error) {
+      multiError = error;
+    }
+    expect(multiError).toBeInstanceOf(SecretValidationError);
+    expect((multiError as SecretValidationError).reason).toBe('too_short');
+    expect((multiError as SecretValidationError).message).toContain('FIRST_SECRET');
+    expect((multiError as SecretValidationError).message).toContain('SECOND_SECRET');
+    expect((multiError as SecretValidationError).message).not.toContain('secret-val-1');
+  });
 });

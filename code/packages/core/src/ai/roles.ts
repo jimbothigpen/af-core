@@ -99,6 +99,24 @@ export interface ServiceRoles<Role extends string> {
   envVar(role: Role): string;
 }
 
+export function parseRoleTargets(raw?: string): RoleTarget[] {
+  if (!raw || raw.trim() === '') return [];
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry): RoleTarget => {
+      const separator = entry.indexOf('::');
+      if (separator !== -1) {
+        const providerId = entry.slice(0, separator).trim();
+        const modelKey = entry.slice(separator + 2).trim();
+        return providerId ? { providerId, modelKey } : { modelKey };
+      }
+      return { modelKey: entry };
+    })
+    .filter((target) => target.modelKey.length > 0);
+}
+
 /**
  * Declares the model roles a service uses and binds them via env/config.
  *
@@ -148,17 +166,13 @@ export function defineServiceRoles<Role extends string>(
       return value;
     },
     resolveTargets(role: Role): RoleTarget[] {
-      const value = this.resolve(role);
-      if (value === undefined) return [];
-      return value.split(',').map((entry) => {
-        const target = entry.trim();
-        const separator = target.indexOf('::');
-        if (separator === -1) return { modelKey: target };
-        return {
-          providerId: target.slice(0, separator).trim(),
-          modelKey: target.slice(separator + 2).trim(),
-        };
-      });
+      const value = lookup(role);
+      const parsed = parseRoleTargets(value);
+      if (parsed.length === 0) {
+        if (strict) throw new RoleNotConfiguredError(service, role);
+        return [];
+      }
+      return parsed;
     },
     tryResolve: (role: Role) => lookup(role),
     resolveAll(): Record<Role, string> {

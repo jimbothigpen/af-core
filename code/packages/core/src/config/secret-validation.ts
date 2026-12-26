@@ -39,10 +39,27 @@ export function assertSecrets(
   options: AssertSecretsOptions = {},
 ): void {
   const env = options.env ?? process.env;
-  const override = env.SECRET_CHECK_MODE;
-  const mode = override === 'enforce' || override === 'warn'
-    ? override
-    : options.mode ?? (env.NODE_ENV === 'production' ? 'enforce' : 'warn');
+  const rawOverride = env.SECRET_CHECK_MODE;
+  let override: 'enforce' | 'warn' | undefined;
+  if (rawOverride !== undefined && rawOverride.trim() !== '') {
+    const normalizedOverride = rawOverride.trim().toLowerCase();
+    if (normalizedOverride === 'enforce' || normalizedOverride === 'warn') {
+      override = normalizedOverride;
+    } else {
+      throw new Error(
+        `Invalid SECRET_CHECK_MODE ${JSON.stringify(rawOverride)}; expected "enforce" or "warn"`,
+      );
+    }
+  }
+  const mode = override ?? options.mode ?? (env.NODE_ENV === 'production' ? 'enforce' : 'warn');
+  const extraPrefixes = (options.extraPlaceholders?.prefixes ?? [])
+    .map((prefix) => prefix.trim().toLowerCase())
+    .filter((prefix) => prefix.length > 0);
+  const extraContains = (options.extraPlaceholders?.contains ?? [])
+    .map((word) => word.trim().toLowerCase())
+    .filter((word) => word.length > 0);
+
+  const failures: Array<{ reason: SecretValidationReason; message: string }> = [];
 
   for (const { name, value, minLength = 32, optional } of secrets) {
     if (optional && (value === undefined || value.trim() === '')) continue;
@@ -50,10 +67,9 @@ export function assertSecrets(
     let result = validateSecret(value, { name, minLength });
     if (value !== undefined && value.trim() !== '') {
       const normalized = value.trim().toLowerCase();
-      const extra = options.extraPlaceholders;
       if (
-        extra?.prefixes?.some((prefix) => normalized.startsWith(prefix.trim().toLowerCase())) ||
-        extra?.contains?.some((word) => normalized.includes(word.trim().toLowerCase()))
+        extraPrefixes.some((prefix) => normalized.startsWith(prefix)) ||
+        extraContains.some((word) => normalized.includes(word))
       ) {
         result = {
           valid: false,
@@ -64,9 +80,16 @@ export function assertSecrets(
     }
 
     if (!result.valid) {
-      if (mode === 'enforce') throw new SecretValidationError(result.message, result.reason);
-      console.warn(result.message);
+      if (mode === 'enforce') {
+        failures.push({ reason: result.reason, message: result.message });
+      } else {
+        console.warn(result.message);
+      }
     }
+  }
+
+  if (mode === 'enforce' && failures.length > 0) {
+    throw new SecretValidationError(failures.map((f) => f.message).join('; '), failures[0]!.reason);
   }
 }
 
