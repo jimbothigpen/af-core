@@ -157,6 +157,16 @@ export type {
 } from './login.js';
 
 export {
+  DEFAULT_FAILED_ATTEMPT_WINDOW_MS,
+  createFailedAttemptLimiter,
+} from './failedAttempts.js';
+export type {
+  CreateFailedAttemptLimiterOptions,
+  FailedAttemptCallOptions,
+  FailedAttemptLimiter,
+} from './failedAttempts.js';
+
+export {
   DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS,
   DEFAULT_INTROSPECTION_TIMEOUT_MS,
   DEFAULT_INTROSPECTION_TTL_MS,

@@ -67,6 +67,57 @@ expect(result).toEqual(throttleLocalLogin(request(), { ...options, limiter: new 
     expect((await throttleLocalLoginAsync(request(), options)).allowed).toBe(false);
     expect((await throttleLocalLoginAsync(request(), { ...options, onStoreError: 'open' })).allowed).toBe(true);
   });
+
+  it('limits many addresses targeting one username when accountRpm is set', async () => {
+    const limiter = createRateLimiter();
+    const base = { env: {}, limiter, rpm: 10, globalRpm: 100, accountRpm: 3, username: 'alice', now: 1000 };
+    expect((await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.1' })).allowed).toBe(true);
+    expect((await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.2' })).allowed).toBe(true);
+    expect((await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.3' })).allowed).toBe(true);
+
+    const fourth = await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.4' });
+    expect(fourth.allowed).toBe(false);
+    expect(fourth.retryAfter).toBeGreaterThanOrEqual(1);
+
+    // Another username from the same address is not affected.
+    const bob = await throttleLocalLoginAsync(request(), {
+      ...base,
+      username: 'bob',
+      socketAddress: '203.0.113.4',
+    });
+    expect(bob.allowed).toBe(true);
+  });
+
+  it('leaves behaviour unchanged when accountRpm is unset or 0', async () => {
+    const limiter = createRateLimiter();
+    for (let i = 0; i < 5; i += 1) {
+      const res = await throttleLocalLoginAsync(request(), {
+        env: {},
+        limiter,
+        rpm: 2,
+        globalRpm: 10,
+        socketAddress: `203.0.113.${i + 1}`,
+        username: 'alice',
+        now: 1000,
+      });
+      expect(res.allowed).toBe(true);
+    }
+
+    const zeroLimiter = createRateLimiter();
+    for (let i = 0; i < 5; i += 1) {
+      const res = await throttleLocalLoginAsync(request(), {
+        env: {},
+        limiter: zeroLimiter,
+        rpm: 2,
+        globalRpm: 10,
+        accountRpm: 0,
+        socketAddress: `203.0.113.${i + 1}`,
+        username: 'alice',
+        now: 1000,
+      });
+      expect(res.allowed).toBe(true);
+    }
+  });
 });
 
 function request(headers: Record<string, string> = {}, url = 'https://app.example.test/api/auth/local'): Request {
