@@ -23,6 +23,69 @@ import { isPlainObject } from './util.js';
 
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
 
+export type AuthRouteStep = 'login' | 'session' | 'capabilities';
+
+export interface AuthRouteErrorContext {
+  step: AuthRouteStep;
+}
+
+function defaultRouteOnError(error: unknown, context: AuthRouteErrorContext): void {
+  const name = error instanceof Error ? error.name : typeof error;
+  const code =
+    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : undefined;
+  console.warn(`[authRoutes] step=${context.step} error=${name}${code ? ` code=${code}` : ''}`);
+}
+
+function notifyRouteError(
+  onError: ((error: unknown, context: AuthRouteErrorContext) => void) | undefined,
+  error: unknown,
+  step: AuthRouteStep,
+): void {
+  try {
+    (onError ?? defaultRouteOnError)(error, { step });
+  } catch {
+    // A failing onError hook must not alter the HTTP response.
+  }
+}
+
+function routeErrorResponse(
+  error: unknown,
+  onError: ((error: unknown, context: AuthRouteErrorContext) => void) | undefined,
+  step: AuthRouteStep,
+): Response {
+  notifyRouteError(onError, error, step);
+  if (isPublicError(error)) {
+    return jsonResponse(
+      { error: error.code, message: error.message },
+      error.status,
+      {
+        ...NO_STORE_HEADERS,
+        ...(error.retryAfter !== undefined ? { 'retry-after': String(error.retryAfter) } : {}),
+      },
+    );
+  }
+  return jsonResponse(
+    { error: 'service_unavailable', message: 'Authentication service unavailable' },
+    503,
+    NO_STORE_HEADERS,
+  );
+}
+
+function withNoStoreAndCookies(response: Response, cookies: string[] = []): Response {
+  const headers = new Headers(response.headers);
+  headers.set('cache-control', 'no-store');
+  for (const cookie of cookies) {
+    headers.append('set-cookie', cookie);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function methodNotAllowed(allow: string): Response {
   return jsonResponse({ error: 'method_not_allowed' }, 405, { allow });
 }
@@ -126,6 +189,8 @@ export interface LocalLoginHandlerOptions<TUser extends AuthUserLike = AuthUserL
   socketAddress?: string | null;
   /** Clock override for session `issuedAtMs`. */
   now?: () => Date;
+  /** Optional error hook called on unexpected failures. */
+  onError?: (error: unknown, context: AuthRouteErrorContext) => void;
 }
 
 async function runLoginThrottle<TUser extends AuthUserLike>(
@@ -212,50 +277,83 @@ export function createLocalLoginHandler<TUser extends AuthUserLike = AuthUserLik
     const tenantId =
       typeof body.tenantId === 'string' && body.tenantId.trim() !== '' ? body.tenantId.trim() : undefined;
 
-    const throttled = await runLoginThrottle(
-      request,
-      username,
-      options,
-      env,
-    );
+    let throttled: Response | null;
+    try {
+      throttled = await runLoginThrottle(request, username, options, env);
+    } catch (error) {
+      return routeErrorResponse(error, options.onError, 'login');
+    }
     if (throttled) return throttled;
 
-    const user = password
-      ? await options.verify({ username, password, tenantId, request })
-      : null;
-    if (!user) {
-      return jsonResponse(
-        { error: 'invalid_credentials', message: 'Invalid username or password' },
-        401,
-      );
+    let createdCookie: string | undefined;
+    try {
+      const user = password
+        ? await options.verify({ username, password, tenantId, request })
+        : null;
+      if (!user) {
+        return jsonResponse(
+          { error: 'invalid_credentials', message: 'Invalid username or password' },
+          401,
+          NO_STORE_HEADERS,
+        );
+      }
+
+      const sessionUser = toSessionInfoUser(user, 'local');
+      if (!sessionUser.id || sessionUser.id.trim() === '') {
+        throw new Error('Authenticated user is missing id');
+      }
+
+      const roles =
+        Array.isArray(user.roles) && user.roles.length > 0
+          ? user.roles.filter((r): r is string => typeof r === 'string' && r.trim() !== '')
+          : [];
+      const displayName =
+        user.label?.trim() || user.displayName?.trim() || user.name?.trim() || user.username?.trim();
+      const email = user.email?.trim();
+
+      const sessionData: SessionData = {
+        sub: sessionUser.id,
+        tenantId: sessionUser.tenantId,
+        authMethod: 'local',
+        roles: roles.length > 0 ? roles : [sessionUser.role],
+        ...(displayName ? { name: displayName } : {}),
+        ...(email ? { email } : {}),
+        ...(user.sessionVersion !== undefined ? { sessionVersion: user.sessionVersion } : {}),
+        issuedAtMs: clock().getTime(),
+      };
+      const session = await options.sessions.create(sessionData);
+      createdCookie = session.setCookie;
+
+      const context: LocalLoginSignedInContext<TUser> = { user, request, session };
+      if (options.onSignedIn) {
+        await options.onSignedIn(context);
+      }
+
+      const defaultPayload: SessionInfoResponse = {
+        authenticated: true,
+        user: sessionUser,
+      };
+      const responseBody = options.mapResponse
+        ? await options.mapResponse(defaultPayload, context)
+        : defaultPayload;
+      if (responseBody instanceof Response) {
+        return withNoStoreAndCookies(responseBody, [session.setCookie]);
+      }
+
+      return jsonResponse(responseBody, 200, { ...NO_STORE_HEADERS, 'set-cookie': session.setCookie });
+    } catch (error) {
+      if (createdCookie) {
+        const cookiePair = createdCookie.split(';')[0] ?? '';
+        try {
+          await options.sessions.destroy(
+            new Request(request.url, { headers: cookiePair ? { cookie: cookiePair } : {} }),
+          );
+        } catch {
+          // Best-effort cleanup of the newly created session before returning the error.
+        }
+      }
+      return routeErrorResponse(error, options.onError, 'login');
     }
-
-    const sessionUser = toSessionInfoUser(user, 'local');
-    const sessionData: SessionData = {
-      sub: sessionUser.id,
-      tenantId: sessionUser.tenantId,
-      authMethod: 'local',
-      roles: [sessionUser.role],
-      ...(user.sessionVersion !== undefined ? { sessionVersion: user.sessionVersion } : {}),
-      issuedAtMs: clock().getTime(),
-    };
-    const session = await options.sessions.create(sessionData);
-
-    const context: LocalLoginSignedInContext<TUser> = { user, request, session };
-    if (options.onSignedIn) {
-      await options.onSignedIn(context);
-    }
-
-    const defaultPayload: SessionInfoResponse = {
-      authenticated: true,
-      user: sessionUser,
-    };
-    const responseBody = options.mapResponse
-      ? await options.mapResponse(defaultPayload, context)
-      : defaultPayload;
-    if (responseBody instanceof Response) return responseBody;
-
-    return jsonResponse(responseBody, 200, { 'set-cookie': session.setCookie });
   };
 }
 
@@ -268,6 +366,8 @@ export interface SessionInfoHandlerOptions<TUser extends AuthUserLike = AuthUser
     payload: SessionInfoResponse,
     context: { rawUser: TUser | null; request: Request },
   ) => Promise<unknown> | unknown;
+  /** Optional error hook called on unexpected failures. */
+  onError?: (error: unknown, context: AuthRouteErrorContext) => void;
 }
 
 /**
@@ -284,17 +384,23 @@ export function createSessionInfoHandler<TUser extends AuthUserLike = AuthUserLi
       return methodNotAllowed('GET');
     }
 
-    const rawUser = (await options.authenticate(request)) ?? null;
-    const defaultPayload: SessionInfoResponse = rawUser
-      ? { authenticated: true, user: toSessionInfoUser(rawUser) }
-      : { authenticated: false, user: null };
+    try {
+      const rawUser = (await options.authenticate(request)) ?? null;
+      const defaultPayload: SessionInfoResponse = rawUser
+        ? { authenticated: true, user: toSessionInfoUser(rawUser) }
+        : { authenticated: false, user: null };
 
-    const responseBody = options.mapResponse
-      ? await options.mapResponse(defaultPayload, { rawUser, request })
-      : defaultPayload;
-    if (responseBody instanceof Response) return responseBody;
+      const responseBody = options.mapResponse
+        ? await options.mapResponse(defaultPayload, { rawUser, request })
+        : defaultPayload;
+      if (responseBody instanceof Response) {
+        return withNoStoreAndCookies(responseBody);
+      }
 
-    return jsonResponse(responseBody, 200, NO_STORE_HEADERS);
+      return jsonResponse(responseBody, 200, NO_STORE_HEADERS);
+    } catch (error) {
+      return routeErrorResponse(error, options.onError, 'session');
+    }
   };
 }
 
@@ -322,6 +428,8 @@ export interface LoginCapabilitiesHandlerOptions {
     capabilities: RouteLoginCapabilities,
     context: { request: Request },
   ) => Promise<unknown> | unknown;
+  /** Optional error hook called on unexpected failures. */
+  onError?: (error: unknown, context: AuthRouteErrorContext) => void;
 }
 
 function isOidcCapabilityEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -346,37 +454,43 @@ export function createLoginCapabilitiesHandler(
       return methodNotAllowed('GET');
     }
 
-    const env = options.env ?? process.env;
-    const { local: localOverride } = options;
-    const local =
-      localOverride !== undefined
-        ? typeof localOverride === 'function'
-          ? Boolean(await localOverride(env))
-          : Boolean(localOverride)
-        : isLocalLoginEnabled(env);
+    try {
+      const env = options.env ?? process.env;
+      const { local: localOverride } = options;
+      const local =
+        localOverride !== undefined
+          ? typeof localOverride === 'function'
+            ? Boolean(await localOverride(env))
+            : Boolean(localOverride)
+          : isLocalLoginEnabled(env);
 
-    const oidc =
-      options.oidc !== undefined
-        ? typeof options.oidc === 'function'
-          ? Boolean(await options.oidc(env))
-          : Boolean(options.oidc)
-        : isOidcCapabilityEnabled(env);
+      const oidc =
+        options.oidc !== undefined
+          ? typeof options.oidc === 'function'
+            ? Boolean(await options.oidc(env))
+            : Boolean(options.oidc)
+          : isOidcCapabilityEnabled(env);
 
-    const bootstrap =
-      options.bootstrap !== undefined
-        ? typeof options.bootstrap === 'function'
-          ? Boolean(await options.bootstrap(env))
-          : Boolean(options.bootstrap)
-        : options.store
-          ? await needsFirstRunBootstrap(options.store, env)
-          : false;
+      const bootstrap =
+        options.bootstrap !== undefined
+          ? typeof options.bootstrap === 'function'
+            ? Boolean(await options.bootstrap(env))
+            : Boolean(options.bootstrap)
+          : options.store
+            ? await needsFirstRunBootstrap(options.store, env)
+            : false;
 
-    const capabilities: RouteLoginCapabilities = { local, oidc, bootstrap };
-    const responseBody = options.mapResponse
-      ? await options.mapResponse(capabilities, { request })
-      : capabilities;
-    if (responseBody instanceof Response) return responseBody;
+      const capabilities: RouteLoginCapabilities = { local, oidc, bootstrap };
+      const responseBody = options.mapResponse
+        ? await options.mapResponse(capabilities, { request })
+        : capabilities;
+      if (responseBody instanceof Response) {
+        return withNoStoreAndCookies(responseBody);
+      }
 
-    return jsonResponse(responseBody, 200, NO_STORE_HEADERS);
+      return jsonResponse(responseBody, 200, NO_STORE_HEADERS);
+    } catch (error) {
+      return routeErrorResponse(error, options.onError, 'capabilities');
+    }
   };
 }

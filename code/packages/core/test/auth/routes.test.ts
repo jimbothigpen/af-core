@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PublicError } from '../../src/ops/errors.js';
+import { PUBLIC_ERROR_SYMBOL } from '../../src/ops/publicErrorMark.js';
 import {
   createLocalLoginThrottler,
   createLoginCapabilitiesHandler,
@@ -372,5 +374,149 @@ describe('createLoginCapabilitiesHandler', () => {
     const postRes = await handler(new Request('https://app.example/api/auth/capabilities', { method: 'POST' }));
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get('allow')).toBe('GET');
+  });
+});
+
+describe('auth routes error handling, session cleanup, and Response mapResponse', () => {
+  it('catches raw exceptions with 503 + onError, preserves marked PublicError, destroys session if onSignedIn fails, and refuses missing user id', async () => {
+    const errors: string[] = [];
+    const destroyed: string[] = [];
+    const sessions = {
+      cookieName: 'af_test_session',
+      create: async () => ({ token: 'tok-1', setCookie: 'af_test_session=tok-1; Path=/; HttpOnly' }),
+      get: async () => null,
+      destroy: async (req: Request) => {
+        destroyed.push(req.headers.get('cookie') ?? '');
+        return 'af_test_session=; Max-Age=0';
+      },
+      revokeSubject: async () => 0,
+    };
+
+    // Missing id -> 503, no session created
+    const noIdHandler = createLocalLoginHandler({
+      sessions,
+      verify: async () => ({ username: 'alice' }),
+      onError: (_err, ctx) => errors.push(ctx.step),
+    });
+    const noIdRes = await noIdHandler(
+      new Request('https://app.example/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://app.example' },
+        body: JSON.stringify({ username: 'alice', password: 'pw' }),
+      }),
+    );
+    expect(noIdRes.status).toBe(503);
+    expect(noIdRes.headers.get('cache-control')).toBe('no-store');
+    expect(await noIdRes.json()).toMatchObject({ error: 'service_unavailable' });
+    expect(destroyed).toHaveLength(0);
+
+    // onSignedIn fails after session created -> session destroyed + 503
+    const onSignedInFail = createLocalLoginHandler({
+      sessions,
+      verify: async () => ({ id: 'u1', username: 'alice', roles: ['admin', 'editor'], displayName: 'Alice', email: 'a@x.test' }),
+      onSignedIn: async () => {
+        throw new Error('db: connection refused');
+      },
+      onError: (_err, ctx) => errors.push(ctx.step),
+    });
+    const failRes = await onSignedInFail(
+      new Request('https://app.example/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://app.example' },
+        body: JSON.stringify({ username: 'alice', password: 'pw' }),
+      }),
+    );
+    expect(failRes.status).toBe(503);
+    expect(await failRes.text()).not.toContain('connection refused');
+    expect(destroyed).toEqual(['af_test_session=tok-1']);
+
+    // Foreign PublicError keeps status/code/retryAfter
+    class ForeignPublicError extends Error {
+      readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+      readonly status = 429;
+      readonly code = 'locked';
+      readonly retryAfter = 30;
+    }
+    const pubHandler = createLocalLoginHandler({
+      sessions,
+      verify: async () => {
+        throw new ForeignPublicError('Locked');
+      },
+      onError: (_err, ctx) => errors.push(ctx.step),
+    });
+    const pubRes = await pubHandler(
+      new Request('https://app.example/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://app.example' },
+        body: JSON.stringify({ username: 'alice', password: 'pw' }),
+      }),
+    );
+    expect(pubRes.status).toBe(429);
+    expect(pubRes.headers.get('retry-after')).toBe('30');
+    expect(await pubRes.json()).toEqual({ error: 'locked', message: 'Locked' });
+
+    // Session & capabilities unexpected errors -> 503 (e.g., missing OIDC_ISSUER_FILE)
+    const sessionErrHandler = createSessionInfoHandler({
+      authenticate: async () => {
+        throw new Error('redis timeout');
+      },
+      onError: (_err, ctx) => errors.push(ctx.step),
+    });
+    const sErrRes = await sessionErrHandler(new Request('https://app.example/api/auth/session'));
+    expect(sErrRes.status).toBe(503);
+    expect(sErrRes.headers.get('cache-control')).toBe('no-store');
+
+    const capErrHandler = createLoginCapabilitiesHandler({
+      env: { OIDC_ISSUER_FILE: '/nonexistent/oidc-issuer-file' },
+      onError: (_err, ctx) => errors.push(ctx.step),
+    });
+    const cErrRes = await capErrHandler(new Request('https://app.example/api/auth/capabilities'));
+    expect(cErrRes.status).toBe(503);
+    expect(cErrRes.headers.get('cache-control')).toBe('no-store');
+    expect(errors).toEqual(['login', 'login', 'login', 'session', 'capabilities']);
+  });
+
+  it('preserves set-cookie and cache-control: no-store when mapResponse returns a Response, and stores all roles + name + email', async () => {
+    let savedSession: Record<string, unknown> | undefined;
+    const sessions = {
+      cookieName: 'af_test_session',
+      create: async (data: Record<string, unknown>) => {
+        savedSession = data;
+        return { token: 'tok-2', setCookie: 'af_test_session=tok-2; Path=/; HttpOnly' };
+      },
+      get: async () => null,
+      destroy: async () => 'af_test_session=; Max-Age=0',
+      revokeSubject: async () => 0,
+    };
+
+    const handler = createLocalLoginHandler({
+      sessions: sessions as never,
+      verify: async () => ({
+        id: 'u1',
+        username: 'alice',
+        displayName: 'Alice Smith',
+        email: 'alice@example.test',
+        roles: ['admin', 'editor'],
+      }),
+      mapResponse: () => new Response(JSON.stringify({ custom: true }), { status: 200 }),
+    });
+
+    const res = await handler(
+      new Request('https://app.example/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://app.example' },
+        body: JSON.stringify({ username: 'alice', password: 'pw' }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.getSetCookie()).toContain('af_test_session=tok-2; Path=/; HttpOnly');
+    expect(await res.json()).toEqual({ custom: true });
+    expect(savedSession).toMatchObject({
+      sub: 'u1',
+      roles: ['admin', 'editor'],
+      name: 'Alice Smith',
+      email: 'alice@example.test',
+    });
   });
 });

@@ -176,7 +176,7 @@ describe('ModelRolesPanel', () => {
         targets: [{ providerId: 'anthropic', modelKey: 'claude-3-7-sonnet' }, { modelKey: 'gpt-4o-mini' }],
         failOpen: false,
       },
-    });
+    }, { changed: ['writer'] });
   });
 
   it('shows a wrong target text error at the field and prevents save', async () => {
@@ -262,5 +262,138 @@ describe('ModelRolesPanel', () => {
     await flushAsync();
 
     expect(container.textContent).toContain('Assistant');
+  });
+
+  it('keeps api in a ref across re-renders, preserves timeoutMs, passes changed keys to save, and reloads after save', async () => {
+    const loadData: ModelRolesLoadResult = {
+      definitions: SAMPLE_LOAD.definitions,
+      roles: {
+        assistant: {
+          enabled: true,
+          targets: [{ providerId: 'openai', modelKey: 'gpt-4o', timeoutMs: 9000 }],
+          failOpen: false,
+          fromEnv: true,
+          envVar: 'AF_APP_ROLE_ASSISTANT',
+        },
+        writer: {
+          enabled: false,
+          targets: [],
+          failOpen: true,
+          fromEnv: true,
+          envVar: 'AF_APP_ROLE_WRITER',
+        },
+      },
+    };
+    const loadFn = vi.fn().mockResolvedValueOnce(loadData).mockResolvedValueOnce({
+      ...loadData,
+      roles: {
+        ...loadData.roles,
+        assistant: {
+          enabled: true,
+          targets: [{ providerId: 'openai', modelKey: 'gpt-4o', timeoutMs: 9000 }, { modelKey: 'claude-3' }],
+          failOpen: false,
+          fromEnv: false,
+        },
+      },
+    });
+    const saveFn = vi.fn(async () => {});
+    const testFn = vi.fn(async () => ({ ok: true, message: 'OK' }));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <ModelRolesPanel
+          api={{ load: loadFn, save: saveFn, test: testFn }}
+          categoryLabels={CATEGORY_LABELS}
+        />,
+      );
+    });
+    await flushAsync();
+    expect(loadFn).toHaveBeenCalledTimes(1);
+
+    // Re-render with a fresh inline api object -> must not reload
+    await act(async () => {
+      root.render(
+        <ModelRolesPanel
+          api={{ load: loadFn, save: saveFn, test: testFn }}
+          categoryLabels={CATEGORY_LABELS}
+        />,
+      );
+    });
+    await flushAsync();
+    expect(loadFn).toHaveBeenCalledTimes(1);
+
+    // Off role's input stays editable
+    const writerCard = container.querySelector('[data-role-key="writer"]')!;
+    const writerInput = writerCard.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(writerInput.disabled).toBe(false);
+
+    // Edit assistant targets -> keep timeoutMs on openai::gpt-4o, report only changed: ['assistant']
+    const assistantCard = container.querySelector('[data-role-key="assistant"]')!;
+    const assistantInput = assistantCard.querySelector('input[type="text"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(assistantInput, 'openai::gpt-4o, claude-3');
+    });
+    const saveBtn = findButton(container, 'Save');
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flushAsync();
+
+    expect(saveFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assistant: {
+          enabled: true,
+          targets: [{ providerId: 'openai', modelKey: 'gpt-4o', timeoutMs: 9000 }, { modelKey: 'claude-3' }],
+          failOpen: false,
+        },
+      }),
+      { changed: ['assistant'] },
+    );
+    expect(loadFn).toHaveBeenCalledTimes(2);
+    expect(assistantCard.textContent).not.toContain('From environment');
+    expect(writerCard.textContent).toContain('From environment');
+  });
+
+  it('clears stale test results on edit, ignores late results, and tracks running state per role', async () => {
+    let resolveFirst!: (val: { ok: boolean; message: string }) => void;
+    let resolveSecond!: (val: { ok: boolean; message: string }) => void;
+    const api = makeApi({
+      test: vi
+        .fn()
+        .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+        .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; })),
+    });
+    const container = mount(<ModelRolesPanel api={api} categoryLabels={CATEGORY_LABELS} />);
+    await flushAsync();
+
+    const assistantCard = container.querySelector('[data-role-key="assistant"]')!;
+    const writerCard = container.querySelector('[data-role-key="writer"]')!;
+    const assistantTest = findButton(assistantCard, 'Test');
+    const writerTest = findButton(writerCard, 'Test');
+
+    await act(async () => {
+      assistantTest.click();
+      writerTest.click();
+    });
+    expect(assistantTest.textContent).toContain('Testing');
+    expect(writerTest.textContent).toContain('Testing');
+
+    // Edit assistant while its test is still in flight -> drops late result
+    const assistantInput = assistantCard.querySelector('input[type="text"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(assistantInput, 'openai::gpt-4o-mini');
+    });
+
+    await act(async () => {
+      resolveFirst({ ok: true, message: 'Stale OK' });
+      resolveSecond({ ok: true, message: 'Writer OK' });
+    });
+    await flushAsync();
+
+    expect(assistantCard.textContent).not.toContain('Stale OK');
+    expect(writerCard.textContent).toContain('Writer OK');
   });
 });

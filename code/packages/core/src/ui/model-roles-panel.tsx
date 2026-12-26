@@ -51,7 +51,7 @@ export interface ModelRoleTestResult {
 
 export interface ModelRolesApi {
   load(): Promise<ModelRolesLoadResult>;
-  save(roles: Record<string, RoleSlot>): Promise<void>;
+  save(roles: Record<string, RoleSlot>, meta?: { changed: string[] }): Promise<void>;
   test(key: string, slot: RoleSlot): Promise<ModelRoleTestResult>;
 }
 
@@ -164,10 +164,47 @@ function groupDefinitionsByCategory(
   return groups;
 }
 
-function toRoleSlot(draft: RoleDraft): RoleSlot {
+function targetIdentityKey(target: { providerId?: string; modelKey: string }): string {
+  return `${target.providerId ?? ''}::${target.modelKey}`;
+}
+
+function buildLoadedTimeouts(
+  definitions: readonly ModelRoleDefinition[],
+  roles: Record<string, ModelRoleSlotState>,
+): Record<string, Map<string, number>> {
+  const timeouts: Record<string, Map<string, number>> = {};
+  for (const def of definitions) {
+    const map = new Map<string, number>();
+    const slot = roles[def.key];
+    if (slot?.targets) {
+      for (const target of slot.targets) {
+        if (typeof target.timeoutMs === 'number') {
+          map.set(targetIdentityKey(target), target.timeoutMs);
+        }
+      }
+    }
+    timeouts[def.key] = map;
+  }
+  return timeouts;
+}
+
+function isRoleDraftChanged(draft: RoleDraft, initial: RoleDraft | undefined): boolean {
+  if (!initial) return true;
+  return (
+    draft.enabled !== initial.enabled ||
+    draft.failOpen !== initial.failOpen ||
+    draft.targetsText.trim() !== initial.targetsText.trim()
+  );
+}
+
+function toRoleSlot(draft: RoleDraft, timeouts?: Map<string, number>): RoleSlot {
+  const targets = parseTargets(draft.targetsText).map((target) => {
+    const timeoutMs = timeouts?.get(targetIdentityKey(target));
+    return timeoutMs !== undefined ? { ...target, timeoutMs } : target;
+  });
   return {
     enabled: draft.enabled,
-    targets: parseTargets(draft.targetsText),
+    targets,
     failOpen: draft.failOpen,
   };
 }
@@ -269,7 +306,7 @@ function RoleRow({
               type="text"
               value={draft.targetsText}
               placeholder={definition.placeholder ?? 'provider::model, model'}
-              disabled={disabled || !draft.enabled}
+              disabled={disabled}
               aria-invalid={fieldError ? true : undefined}
               onChange={(event) => onChange({ targetsText: event.target.value })}
             />
@@ -281,7 +318,7 @@ function RoleRow({
               label="Fail open"
               aria-label={`Fail open for ${definition.name}`}
               checked={draft.failOpen}
-              disabled={disabled || !draft.enabled}
+              disabled={disabled}
               onCheckedChange={(failOpen) => onChange({ failOpen })}
             />
           </div>
@@ -301,7 +338,12 @@ export function ModelRolesPanel({
   className,
 }: ModelRolesPanelProps): ReactNode {
   const baseId = useId();
+  const apiRef = useRef(api);
+  apiRef.current = api;
   const loadSeqRef = useRef(0);
+  const testSeqRef = useRef<Record<string, number>>({});
+  const initialDraftsRef = useRef<Record<string, RoleDraft>>({});
+  const loadedTimeoutsRef = useRef<Record<string, Map<string, number>>>({});
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -309,24 +351,29 @@ export function ModelRolesPanel({
   const [drafts, setDrafts] = useState<Record<string, RoleDraft>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string | undefined>>({});
   const [testResults, setTestResults] = useState<Record<string, ModelRoleTestResult | undefined>>({});
-  const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [testingKeys, setTestingKeys] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
-  const loadRoles = useCallback(async () => {
+  const loadRoles = useCallback(async (opts: { silent?: boolean; notice?: string } = {}) => {
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    if (!opts.silent) {
+      setLoading(true);
+    }
     setLoadError(null);
     try {
-      const result = await api.load();
+      const result = await apiRef.current.load();
       if (seq !== loadSeqRef.current) return;
+      const nextDrafts = buildInitialDrafts(result.definitions, result.roles);
+      initialDraftsRef.current = nextDrafts;
+      loadedTimeoutsRef.current = buildLoadedTimeouts(result.definitions, result.roles);
       setDefinitions(result.definitions);
-      setDrafts(buildInitialDrafts(result.definitions, result.roles));
+      setDrafts(nextDrafts);
       setFieldErrors({});
       setTestResults({});
       setSaveError(null);
-      setSaveNotice(null);
+      setSaveNotice(opts.notice ?? null);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : 'Failed to load model roles');
@@ -335,7 +382,7 @@ export function ModelRolesPanel({
         setLoading(false);
       }
     }
-  }, [api]);
+  }, []);
 
   useEffect(() => {
     void loadRoles();
@@ -352,6 +399,10 @@ export function ModelRolesPanel({
       if (!current) return prev;
       return { ...prev, [key]: { ...current, ...patch } };
     });
+    if (patch.targetsText !== undefined || patch.enabled !== undefined || patch.failOpen !== undefined) {
+      testSeqRef.current[key] = (testSeqRef.current[key] ?? 0) + 1;
+      setTestResults((prev) => ({ ...prev, [key]: undefined }));
+    }
     if (patch.targetsText !== undefined) {
       const error = validateTargetsText(patch.targetsText);
       setFieldErrors((prev) => ({ ...prev, [key]: error }));
@@ -368,11 +419,14 @@ export function ModelRolesPanel({
       return;
     }
 
-    setTestingKey(key);
+    const seq = (testSeqRef.current[key] = (testSeqRef.current[key] ?? 0) + 1);
+    setTestingKeys((prev) => ({ ...prev, [key]: true }));
     try {
-      const result = await api.test(key, toRoleSlot(draft));
+      const result = await apiRef.current.test(key, toRoleSlot(draft, loadedTimeoutsRef.current[key]));
+      if (testSeqRef.current[key] !== seq) return;
       setTestResults((prev) => ({ ...prev, [key]: result }));
     } catch (err) {
+      if (testSeqRef.current[key] !== seq) return;
       setTestResults((prev) => ({
         ...prev,
         [key]: {
@@ -381,7 +435,7 @@ export function ModelRolesPanel({
         },
       }));
     } finally {
-      setTestingKey((current) => (current === key ? null : current));
+      setTestingKeys((prev) => ({ ...prev, [key]: false }));
     }
   };
 
@@ -392,9 +446,18 @@ export function ModelRolesPanel({
 
     const nextErrors: Record<string, string | undefined> = {};
     let hasError = false;
+    const changed: string[] = [];
     for (const def of definitions) {
       const draft = drafts[def.key];
-      const err = draft ? validateTargetsText(draft.targetsText) : undefined;
+      if (!draft) continue;
+      const isChanged = isRoleDraftChanged(draft, initialDraftsRef.current[def.key]);
+      if (isChanged) {
+        changed.push(def.key);
+      }
+      if (!draft.enabled && !isChanged) {
+        continue;
+      }
+      const err = validateTargetsText(draft.targetsText);
       if (err) {
         nextErrors[def.key] = err;
         hasError = true;
@@ -409,21 +472,14 @@ export function ModelRolesPanel({
     for (const def of definitions) {
       const draft = drafts[def.key];
       if (draft) {
-        payload[def.key] = toRoleSlot(draft);
+        payload[def.key] = toRoleSlot(draft, loadedTimeoutsRef.current[def.key]);
       }
     }
 
     setSaving(true);
     try {
-      await api.save(payload);
-      setDrafts((prev) => {
-        const updated: Record<string, RoleDraft> = {};
-        for (const [k, d] of Object.entries(prev)) {
-          updated[k] = { ...d, fromEnv: false };
-        }
-        return updated;
-      });
-      setSaveNotice('Saved');
+      await apiRef.current.save(payload, { changed });
+      await loadRoles({ silent: true, notice: 'Saved' });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save model roles');
     } finally {
@@ -465,7 +521,7 @@ export function ModelRolesPanel({
                   draft={draft}
                   fieldError={fieldErrors[def.key]}
                   testResult={testResults[def.key]}
-                  testing={testingKey === def.key}
+                  testing={Boolean(testingKeys[def.key])}
                   disabled={saving}
                   baseId={baseId}
                   onChange={(patch) => updateDraft(def.key, patch)}
