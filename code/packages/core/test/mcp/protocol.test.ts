@@ -489,3 +489,218 @@ describe('legacy batch and mapped gateway failures', () => {
   });
 });
 
+describe('refused requests (1.x and 2.x)', () => {
+  it('refuses Mcp-Method or Mcp-Name that does not fit the body (2.x only)', async () => {
+    const handler = makeEager();
+
+    const badMethod = await parseResponse(await modernPost(handler, 'tools/list', {}, {
+      headers: { 'mcp-method': 'tools/call' },
+    }));
+    expect(badMethod.status).toBe(400);
+
+    const badName = await parseResponse(await modernPost(
+      handler,
+      'tools/call',
+      { name: 'lookup', arguments: { query: 'alpha' } },
+      { headers: { 'mcp-name': 'other_tool' } },
+    ));
+    expect(badName.status).toBe(400);
+  });
+
+  it.each(['1.x', '2.x'] as const)('refuses too large body with 413 (%s)', async (era) => {
+    const handler = makeEager({ maxBodyBytes: 256 });
+    const statuses: number[] = [];
+    const trackingHandler: Handler = async (request) => {
+      const response = await handler(request);
+      statuses.push(response.status);
+      return response;
+    };
+
+    const client = era === '2.x'
+      ? await connectV2(trackingHandler)
+      : await connectLegacy(trackingHandler);
+    try {
+      await expect(
+        client.callTool({ name: 'lookup', arguments: { query: 'x'.repeat(500) } }),
+      ).rejects.toThrow();
+      expect(statuses).toContain(413);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each(['1.x', '2.x'] as const)('refuses unauthenticated requests with 401 and WWW-Authenticate (%s)', async (era) => {
+    const handler = makeEager();
+    const seen: Array<{ status: number; wwwAuthenticate: string | null }> = [];
+    const noAuthHandler: Handler = async (request) => {
+      const headers = new Headers(request.headers);
+      headers.delete('authorization');
+      const response = await handler(new Request(request, { headers }));
+      seen.push({ status: response.status, wwwAuthenticate: response.headers.get('www-authenticate') });
+      return response;
+    };
+
+    if (era === '2.x') {
+      await expect(connectV2(noAuthHandler, ENDPOINT, '')).rejects.toThrow();
+    } else {
+      await expect(connectLegacy(noAuthHandler, ENDPOINT, '')).rejects.toThrow();
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]!.status).toBe(401);
+    expect(seen[0]!.wwwAuthenticate).toMatch(/^Bearer/);
+  });
+});
+
+describe('concurrent users isolation (1.x and 2.x)', () => {
+  it.each(['1.x', '2.x'] as const)('two users at the same time never see each other\'s tools (%s)', async (era) => {
+    const handler = createLazyMcpGatewayHandler({
+      name: 'tenant-gateway',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      catalog: async (auth) => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        const tenant = auth.tenantId ?? 'default';
+        return [
+          {
+            name: `tool_${tenant}`,
+            description: `Tool for ${tenant}`,
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            annotations: { readOnlyHint: true },
+          },
+        ];
+      },
+      dispatch: (name, _args, context) => ({ called: name, tenant: context.tenantId, subject: context.auth.subject }),
+    });
+
+    const connect = (token: string) => (era === '2.x'
+      ? connectV2(handler, ENDPOINT, token)
+      : connectLegacy(handler, ENDPOINT, token));
+
+    const [clientA, clientB] = await Promise.all([
+      connect('user-a-token'),
+      connect('user-b-token'),
+    ]);
+
+    try {
+      const [listA, listB] = await Promise.all([
+        clientA.listTools(),
+        clientB.listTools(),
+      ]);
+      expect(listA.tools.map((t) => t.name)).toEqual(['tool_tenant-a']);
+      expect(listB.tools.map((t) => t.name)).toEqual(['tool_tenant-b']);
+
+      const [callA, callB] = await Promise.all([
+        clientA.callTool({ name: 'tool_tenant-a', arguments: {} }),
+        clientB.callTool({ name: 'tool_tenant-b', arguments: {} }),
+      ]);
+      expect(JSON.parse((callA.content as Array<{ text: string }>)[0]!.text)).toEqual({
+        called: 'tool_tenant-a',
+        tenant: 'tenant-a',
+        subject: 'user-a',
+      });
+      expect(JSON.parse((callB.content as Array<{ text: string }>)[0]!.text)).toEqual({
+        called: 'tool_tenant-b',
+        tenant: 'tenant-b',
+        subject: 'user-b',
+      });
+
+      const [crossA, crossB] = await Promise.all([
+        clientA.callTool({ name: 'tool_tenant-b', arguments: {} }),
+        clientB.callTool({ name: 'tool_tenant-a', arguments: {} }),
+      ]);
+      expect(crossA.isError).toBe(true);
+      expect(crossB.isError).toBe(true);
+    } finally {
+      await Promise.all([clientA.close(), clientB.close()]);
+    }
+  });
+});
+
+describe('cancellation and long-running handle hygiene (1.x and 2.x)', () => {
+  it.each(['1.x', '2.x'] as const)('cancelling a request aborts context.signal (%s)', async (era) => {
+    let signalAborted = false;
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    let abortedResolve!: () => void;
+    const aborted = new Promise<void>((resolve) => {
+      abortedResolve = resolve;
+    });
+
+    const slowTool = {
+      name: 'slow',
+      description: 'Waits until aborted',
+      inputSchema: z.object({}).strict(),
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      handler: async (_args: Record<string, unknown>, context: { signal: AbortSignal }) => {
+        if (context.signal.aborted) {
+          signalAborted = true;
+          abortedResolve();
+        } else {
+          context.signal.addEventListener('abort', () => {
+            signalAborted = true;
+            abortedResolve();
+          }, { once: true });
+        }
+        startedResolve();
+        await aborted;
+        return { aborted: true };
+      },
+    };
+
+    const handler = createMcpHandler({
+      name: 'cancel-test',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      tools: [slowTool],
+    });
+
+    const client = era === '2.x'
+      ? await connectV2(handler)
+      : await connectLegacy(handler);
+    try {
+      const controller = new AbortController();
+      const pending = era === '2.x'
+        ? (client as ClientV2).callTool({ name: 'slow', arguments: {} }, { signal: controller.signal })
+        : (client as Client).callTool({ name: 'slow', arguments: {} }, undefined, { signal: controller.signal });
+      await started;
+      if (era === '2.x') {
+        controller.abort(new Error('client cancelled'));
+      } else {
+        // 1.x StreamableHTTPClientTransport only aborts the in-flight HTTP request on transport/client close.
+        await client.close();
+      }
+      await expect(pending).rejects.toThrow();
+      await aborted;
+      expect(signalAborted).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each(['1.x', '2.x'] as const)('200 calls leave no open handle (%s)', async (era) => {
+    const handler = makeEager();
+    const client = era === '2.x'
+      ? await connectV2(handler)
+      : await connectLegacy(handler);
+
+    // Warm up once so any one-time timers/resources are already accounted for.
+    await client.callTool({ name: 'lookup', arguments: { query: 'warmup' } });
+    const baseline = process.getActiveResourcesInfo().length;
+
+    try {
+      for (let i = 0; i < 200; i += 1) {
+        const res = await client.callTool({ name: 'lookup', arguments: { query: `q-${i}` } });
+        expect((res.content as Array<{ text: string }>)[0]!.text).toBe(`{"query":"q-${i}","score":1}`);
+      }
+    } finally {
+      await client.close();
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const after = process.getActiveResourcesInfo().length;
+    expect(after).toBeLessThanOrEqual(baseline);
+  });
+});
+
