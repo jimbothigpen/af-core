@@ -6,6 +6,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { z } from 'zod';
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -109,8 +110,13 @@ export class McpProtocolError extends Error {
   }
 }
 
+// Servers differ in small details; the checks that matter to callers are in listTools and callTool.
+const looseResultSchema = z.looseObject({});
+
 class HttpStatusError extends Error {
   readonly status: number;
+  /** JSON-RPC error code in the body of a 400 answer. */
+  rpcCode?: number;
   readonly retryAfterMs?: number;
 
   constructor(status: number, message: string, retryAfterMs?: number) {
@@ -214,6 +220,10 @@ export function createMcpClient(options: McpClientOptions): McpClient {
     fail(error: unknown): void;
     id?: string | number;
     done?: boolean;
+    /** An answer to this request has arrived. */
+    answered?: boolean;
+    /** False while the connection is being negotiated. */
+    connected?: boolean;
     stops: Set<() => void>;
   }
   const callSignals = new AsyncLocalStorage<RequestContext>();
@@ -318,18 +328,31 @@ export function createMcpClient(options: McpClientOptions): McpClient {
       }
       if (!response.ok) {
         if (response.status === 400) {
+          let rpcCode: number | undefined;
           try {
-            const message = parseJSONRPCMessage(await response.clone().json());
-            if (isJSONRPCResponse(message) && 'error' in message && message.error.code === -32022) {
+            // Read loosely: servers answer a refused request with id null.
+            const body: unknown = await response.clone().json();
+            if (isRecord(body) && isRecord(body.error) && typeof body.error.code === 'number') rpcCode = body.error.code;
+            if (rpcCode === -32022) {
               resolveResponse(new Response(await response.text(), { status: 200, headers: response.headers }));
               return;
             }
           } catch {}
-          resolveResponse(new Response(null, { status: 400 }));
-          return;
+          if (!context?.connected) {
+            resolveResponse(new Response(null, { status: 400 }));
+            return;
+          }
+          const refused = new HttpStatusError(400, 'MCP server responded with HTTP 400');
+          refused.rpcCode = rpcCode;
+          throw refused;
         }
         throw new HttpStatusError(response.status, `MCP server responded with HTTP ${response.status}`,
           parseRetryAfterMs(response.headers.get('retry-after')));
+      }
+      if (!response.headers.get('content-type') && response.status === 200) {
+        const responseHeaders = new Headers(response.headers);
+        responseHeaders.set('content-type', 'application/json');
+        response = new Response(await response.text(), { status: 200, headers: responseHeaders });
       }
       if (response.headers.get('content-type')?.toLowerCase().includes('application/json') && response.status !== 202) {
         parseJSONRPCMessage(await response.clone().json());
@@ -377,6 +400,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
                   for (const stop of context.stops) stop();
                   return;
                 }
+                if (context) context.answered = true;
                 handler(message);
                 if (context) for (const stop of context.stops) stop();
               } else handler(message);
@@ -387,14 +411,20 @@ export function createMcpClient(options: McpClientOptions): McpClient {
         transport.send = async (message, sendOptions) => {
           const parent = callSignals.getStore();
           if (isJSONRPCRequest(message)) {
-            const context: RequestContext = { signal: parent?.signal, fail: parent?.fail ?? (() => {}), id: message.id, stops: new Set() };
+            const context: RequestContext = { signal: parent?.signal, fail: parent?.fail ?? (() => {}), id: message.id, connected: parent?.connected, stops: new Set() };
             const stop = () => {
               context.done = true;
               for (const close of context.stops) close();
             };
             parent?.stops.add(stop);
             try {
-              await callSignals.run(context, () => send(message, sendOptions));
+              await callSignals.run(context, () => send(message, {
+                ...sendOptions,
+                onRequestStreamEnd: () => {
+                  sendOptions?.onRequestStreamEnd?.();
+                  if (!context.done && !context.answered) context.fail(new McpProtocolError('MCP server returned an empty or invalid SSE response'));
+                },
+              }));
             } catch (error) {
               stop();
               throw error;
@@ -458,7 +488,8 @@ export function createMcpClient(options: McpClientOptions): McpClient {
                 signal?.throwIfAborted();
                 const { client } = await getConnection();
                 signal?.throwIfAborted();
-                return await client.request({ method: method as 'tools/list' | 'tools/call', params }, {
+                context.connected = true;
+                return await client.request({ method, params }, looseResultSchema, {
                   signal, timeout: sdkTimeout,
                 }) as T;
               })(),
@@ -474,7 +505,13 @@ export function createMcpClient(options: McpClientOptions): McpClient {
         try {
           result = await invoke();
         } catch (error) {
-          if (!(error instanceof UnsupportedProtocolVersionError)
+          // The server was restarted (404: session unknown) or replaced by an older version (400, -32000):
+          // it has not run the request, so negotiate again and repeat it once.
+          const hadSession = error instanceof HttpStatusError && error.status === 404
+            && (await connection?.catch(() => undefined))?.transport.sessionId !== undefined;
+          const serverReplaced = error instanceof HttpStatusError
+            && ((error.status === 404 && hadSession) || (error.status === 400 && error.rpcCode === -32000));
+          if (!serverReplaced && !(error instanceof UnsupportedProtocolVersionError)
             && !(isRecord(error) && error.code === -32022)) throw error;
           const previous = connection;
           connection = undefined;
