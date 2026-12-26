@@ -20,9 +20,9 @@ import { getEnvOrFile } from '../config/env.js';
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 export type TokenUsage = {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 };
 
 /** A tool call requested by the model. */
@@ -48,12 +48,16 @@ export type ChatMessage =
 
 /** A normalized chat completion request. */
 export interface ChatRequest {
+  model?: string;
   messages: ChatMessage[];
   tools?: ChatToolDefinition[];
   temperature?: number;
   maxTokens?: number;
-  toolChoice?: 'auto' | 'none' | { name: string };
-  responseFormat?: { type: 'json_object' };
+  toolChoice?: 'auto' | 'none' | 'required' | { name: string } | { type: 'function'; function: { name: string } };
+  responseFormat?:
+    | { type: 'text' | 'json_object' }
+    | { type: 'json_schema'; name: string; schema: Record<string, unknown>; strict?: boolean };
+  timeoutMs?: number;
   signal?: AbortSignal;
 }
 
@@ -64,7 +68,7 @@ export interface ChatCompletionResult {
   content: string | null;
   toolCalls: ChatToolCall[];
   finishReason: string | null;
-  usage: TokenUsage;
+  usage?: TokenUsage;
   raw?: unknown;
 }
 
@@ -278,15 +282,64 @@ function toSdkTools(tools: ChatToolDefinition[] | undefined): OpenAI.Chat.Comple
 function toSdkToolChoice(
   choice: ChatRequest['toolChoice'],
 ): OpenAI.Chat.Completions.ChatCompletionToolChoiceOption | undefined {
-  if (choice === undefined || choice === 'auto' || choice === 'none') return choice;
-  return { type: 'function', function: { name: choice.name } };
+  if (choice === undefined || choice === 'auto' || choice === 'none' || choice === 'required') {
+    return choice;
+  }
+  if ('name' in choice) {
+    return { type: 'function', function: { name: choice.name } };
+  }
+  return choice;
 }
 
-function normalizeUsage(usage: OpenAI.CompletionUsage | undefined): TokenUsage {
+function toSdkResponseFormat(
+  responseFormat: ChatRequest['responseFormat'],
+): OpenAI.Chat.Completions.ChatCompletionCreateParams['response_format'] | undefined {
+  if (!responseFormat) return undefined;
+  if (responseFormat.type === 'json_schema') {
+    return {
+      type: 'json_schema',
+      json_schema: {
+        name: responseFormat.name,
+        schema: responseFormat.schema,
+        ...(responseFormat.strict !== undefined ? { strict: responseFormat.strict } : {}),
+      },
+    };
+  }
+  return { type: responseFormat.type };
+}
+
+function composeRequestSignal(request: Pick<ChatRequest, 'signal' | 'timeoutMs'>): AbortSignal | undefined {
+  const signals: AbortSignal[] = [];
+  if (request.signal) signals.push(request.signal);
+  if (request.timeoutMs !== undefined && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0) {
+    signals.push(AbortSignal.timeout(request.timeoutMs));
+  }
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) return signals[0];
+  return AbortSignal.any(signals);
+}
+
+function normalizeUsage(usage: OpenAI.CompletionUsage | null | undefined): TokenUsage | undefined {
+  if (!usage || typeof usage !== 'object') return undefined;
+  const promptTokens =
+    typeof usage.prompt_tokens === 'number' && Number.isFinite(usage.prompt_tokens)
+      ? usage.prompt_tokens
+      : undefined;
+  const completionTokens =
+    typeof usage.completion_tokens === 'number' && Number.isFinite(usage.completion_tokens)
+      ? usage.completion_tokens
+      : undefined;
+  const totalTokens =
+    typeof usage.total_tokens === 'number' && Number.isFinite(usage.total_tokens)
+      ? usage.total_tokens
+      : undefined;
+  if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) {
+    return undefined;
+  }
   return {
-    promptTokens: usage?.prompt_tokens ?? 0,
-    completionTokens: usage?.completion_tokens ?? 0,
-    totalTokens: usage?.total_tokens ?? 0,
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
   };
 }
 
@@ -302,17 +355,23 @@ export class OpenAiChatModel implements ChatModel {
 
   async complete(request: ChatRequest): Promise<ChatCompletionResult> {
     const tools = toSdkTools(request.tools);
+    const signal = composeRequestSignal(request);
     const completion = await this.client.chat.completions.create(
       {
-        model: this.model,
+        model: request.model ?? this.model,
         messages: toSdkMessages(request.messages),
         ...(tools ? { tools } : {}),
         ...(request.toolChoice !== undefined ? { tool_choice: toSdkToolChoice(request.toolChoice) } : {}),
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
-        ...(request.responseFormat !== undefined ? { response_format: request.responseFormat } : {}),
+        ...(request.responseFormat !== undefined
+          ? { response_format: toSdkResponseFormat(request.responseFormat) }
+          : {}),
       },
-      { ...(request.signal ? { signal: request.signal } : {}) },
+      {
+        ...(signal ? { signal } : {}),
+        ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
+      },
     );
 
     const choice = completion.choices[0];
@@ -322,22 +381,24 @@ export class OpenAiChatModel implements ChatModel {
       if (call.type !== 'function') continue;
       toolCalls.push({ id: call.id, name: call.function.name, arguments: call.function.arguments ?? '' });
     }
+    const usage = normalizeUsage(completion.usage);
 
     return {
-      model: completion.model ?? this.model,
+      model: completion.model ?? request.model ?? this.model,
       content: message?.content ?? null,
       toolCalls,
       finishReason: choice?.finish_reason ?? null,
-      usage: normalizeUsage(completion.usage),
+      ...(usage !== undefined ? { usage } : {}),
       raw: completion,
     };
   }
 
   async *stream(request: ChatRequest): AsyncIterable<ChatStreamChunk> {
     const tools = toSdkTools(request.tools);
+    const signal = composeRequestSignal(request);
     const stream = await this.client.chat.completions.create(
       {
-        model: this.model,
+        model: request.model ?? this.model,
         messages: toSdkMessages(request.messages),
         stream: true,
         stream_options: { include_usage: true },
@@ -345,9 +406,14 @@ export class OpenAiChatModel implements ChatModel {
         ...(request.toolChoice !== undefined ? { tool_choice: toSdkToolChoice(request.toolChoice) } : {}),
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
-        ...(request.responseFormat !== undefined ? { response_format: request.responseFormat } : {}),
+        ...(request.responseFormat !== undefined
+          ? { response_format: toSdkResponseFormat(request.responseFormat) }
+          : {}),
       },
-      { ...(request.signal ? { signal: request.signal } : {}) },
+      {
+        ...(signal ? { signal } : {}),
+        ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
+      },
     );
 
     for await (const chunk of stream) {
@@ -361,11 +427,12 @@ export class OpenAiChatModel implements ChatModel {
           ...(call.function?.arguments !== undefined ? { argumentsDelta: call.function.arguments } : {}),
         });
       }
+      const usage = normalizeUsage(chunk.usage);
       yield {
         ...(choice?.delta?.content ? { contentDelta: choice.delta.content } : {}),
         ...(deltas.length > 0 ? { toolCallDeltas: deltas } : {}),
         ...(choice?.finish_reason ? { finishReason: choice.finish_reason } : {}),
-        ...(chunk.usage ? { usage: normalizeUsage(chunk.usage) } : {}),
+        ...(usage !== undefined ? { usage } : {}),
       };
     }
   }

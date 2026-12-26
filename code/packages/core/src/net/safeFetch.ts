@@ -223,14 +223,69 @@ function addressBlocked(address: string, egress: 'public' | 'private' | 'any'): 
   return false;
 }
 
-function allowedHosts(env: NodeJS.ProcessEnv): Set<string> {
-  const raw = getEnvOrFile('SCRAPER_ALLOWED_INTERNAL_HOSTS', env) ?? '';
-  return new Set(
-    raw
-      .split(',')
-      .map((host) => host.trim().toLowerCase())
-      .filter(Boolean),
-  );
+function allowedHosts(env: NodeJS.ProcessEnv): string[] {
+  const raw =
+    getEnvOrFile('OUTBOUND_ALLOWED_HOSTS', env) ??
+    getEnvOrFile('SCRAPER_ALLOWED_INTERNAL_HOSTS', env) ??
+    '';
+  return raw
+    .split(',')
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function parseAllowedHostPattern(entry: string): { host: string; port?: string } | null {
+  const raw = entry.trim().toLowerCase();
+  if (!raw) return null;
+
+  let patternHost: string;
+  let patternPort: string | undefined;
+
+  if (raw.startsWith('[')) {
+    const close = raw.indexOf(']');
+    if (close === -1) return null;
+    patternHost = raw.slice(1, close);
+    const rest = raw.slice(close + 1);
+    if (rest === '') {
+      patternPort = undefined;
+    } else if (rest.startsWith(':') && /^\d+$/.test(rest.slice(1))) {
+      patternPort = rest.slice(1);
+    } else {
+      return null;
+    }
+  } else {
+    const firstColon = raw.indexOf(':');
+    if (firstColon === -1) {
+      patternHost = raw;
+    } else if (raw.indexOf(':', firstColon + 1) === -1) {
+      patternHost = raw.slice(0, firstColon);
+      const portPart = raw.slice(firstColon + 1);
+      if (!/^\d+$/.test(portPart)) return null;
+      patternPort = portPart;
+    } else {
+      patternHost = raw;
+    }
+  }
+
+  patternHost = patternHost.replace(/\.$/, '');
+  if (!patternHost) return null;
+  return { host: patternHost, port: patternPort };
+}
+
+function isHostAllowed(host: string, port: string, entries: Iterable<string>): boolean {
+  for (const entry of entries) {
+    const parsed = parseAllowedHostPattern(entry);
+    if (!parsed) continue;
+    if (parsed.port !== undefined && parsed.port !== port) continue;
+    if (parsed.host.startsWith('*.')) {
+      const domain = parsed.host.slice(2);
+      if (!domain || domain.includes('*') || isIP(host) !== 0) continue;
+      if (host.endsWith(`.${domain}`) && host.length > domain.length + 1) return true;
+      continue;
+    }
+    if (parsed.host === host) return true;
+  }
+  return false;
 }
 
 /** Validates scheme, credentials, port and hash; returns a normalized URL. */
@@ -266,7 +321,7 @@ export interface SafeFetchOptions {
   timeoutMs?: number;
   egress?: 'public' | 'private' | 'any';
   allowPrivate?: boolean;
-  /** Explicit host allow-list; defaults to `SCRAPER_ALLOWED_INTERNAL_HOSTS`. */
+  /** Explicit host allow-list; defaults to `OUTBOUND_ALLOWED_HOSTS` (or `SCRAPER_ALLOWED_INTERNAL_HOSTS`). */
   allowedHosts?: Iterable<string>;
   env?: NodeJS.ProcessEnv;
   /** External abort signal (combined with the internal timeout). */
@@ -373,11 +428,10 @@ export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): P
   const egress = options.egress ?? (options.allowPrivate !== undefined
     ? (options.allowPrivate ? 'private' : 'public')
     : (getEnvBool('OUTBOUND_ALLOW_PRIVATE', legacy, env) ? 'private' : 'public'));
-  const allowList = new Set(
-    [...(options.allowedHosts ?? allowedHosts(env))].map((host) => host.toLowerCase()),
-  );
+  const allowEntries = options.allowedHosts ?? allowedHosts(env);
   const host = url.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
-  const trustedHost = allowList.has(host);
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  const trustedHost = isHostAllowed(host, port, allowEntries);
   if (metadataHosts.includes(host) || (isIP(host) !== 0 && addressBlocked(host, 'any'))) {
     throw new SafeFetchError('blocked_address', `Refusing to fetch ${host}: resolves to a private or reserved address`);
   }

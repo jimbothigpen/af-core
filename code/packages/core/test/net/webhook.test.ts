@@ -1,0 +1,106 @@
+import { createHmac } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { isDeliverableUrl, sendWebhook } from '../../src/net/index.js';
+
+const servers: Server[] = [];
+async function serve(handler: Parameters<typeof createServer>[1]) {
+const server = createServer(handler);
+servers.push(server);
+await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+const { port } = server.address() as AddressInfo;
+return { url: `http://127.0.0.1:${port}/hook`, allowedPorts: [port], egress: 'private' as const };
+}
+afterAll(() => {
+for (const server of servers) {
+server.closeAllConnections();
+server.close();
+}
+});
+
+describe('sendWebhook', () => {
+it('POSTs exact UTF-8 bytes and a recomputable timestamp-bound signature', async () => {
+const target = await serve(async (req, res) => {
+const chunks = [];
+for await (const chunk of req) chunks.push(chunk);
+res.end(JSON.stringify({ method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() }));
+});
+const body = '{"message":"héllo 🌍"}';
+const before = Math.floor(Date.now() / 1000);
+const response = await sendWebhook({ ...target, body, secret: 'test-secret' });
+expect(response.status).toBe(200);
+const received = await response.json();
+expect(received.method).toBe('POST');
+expect(received.body).toBe(body);
+expect(received.headers['content-type']).toBe('application/json');
+const timestamp = received.headers['x-af-timestamp'];
+expect(Number(timestamp)).toBeGreaterThanOrEqual(before);
+expect(Number(timestamp)).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+expect(received.headers['x-af-signature']).toBe(`sha256=${createHmac('sha256', 'test-secret').update(`${timestamp}.${body}`).digest('hex')}`);
+expect(JSON.stringify(received)).not.toContain('test-secret');
+});
+
+it('supports legacy header names without also sending default names', async () => {
+const target = await serve((req, res) => res.end(JSON.stringify(req.headers)));
+const response = await sendWebhook({ ...target, body: '{}', secret: 'legacy-secret', headerNames: { signature: 'X-Task-Signature', timestamp: 'X-Task-Timestamp' } });
+const headers = await response.json();
+expect(headers['x-task-signature']).toBe(`sha256=${createHmac('sha256', 'legacy-secret').update(`${headers['x-task-timestamp']}.{}`).digest('hex')}`);
+expect(headers['x-af-signature']).toBeUndefined();
+expect(headers['x-af-timestamp']).toBeUndefined();
+});
+
+it('refuses redirects rather than forwarding signatures to another target', async () => {
+let called = false;
+const destination = await serve((_req, res) => { called = true; res.end(); });
+const source = await serve((_req, res) => { res.writeHead(307, { location: destination.url }); res.end(); });
+await expect(sendWebhook({ ...source, allowedPorts: [...source.allowedPorts, ...destination.allowedPorts], body: '{}', secret: 'secret' })).rejects.toThrow('Redirect forbidden');
+expect(called).toBe(false);
+});
+
+it.each([
+  { timeoutMs: undefined, expectedTimeoutMs: 10_000 },
+  { timeoutMs: 20_000, expectedTimeoutMs: 20_000 },
+])('aborts a hung receiver with timeoutMs=$timeoutMs using $expectedTimeoutMs ms', async ({ timeoutMs, expectedTimeoutMs }) => {
+  const hanging = await serve(() => {});
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => nativeTimeout(30));
+  try {
+    const delivery = sendWebhook({ ...hanging, body: '{}', secret: 'secret', timeoutMs });
+    void delivery.catch(() => {});
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(expectedTimeoutMs);
+    await expect(delivery).rejects.toMatchObject({ name: 'TimeoutError' });
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
+it('honors an explicit timeout and preserves non-success HTTP responses', async () => {
+const hanging = await serve(() => {});
+await expect(sendWebhook({ ...hanging, body: '{}', secret: 'secret', timeoutMs: 30 })).rejects.toMatchObject({ name: 'TimeoutError' });
+const failed = await serve((_req, res) => { res.writeHead(503); res.end('retry later'); });
+const response = await sendWebhook({ ...failed, body: '{}', secret: 'secret' });
+expect(response.status).toBe(503);
+expect(await response.text()).toBe('retry later');
+});
+});
+
+describe('isDeliverableUrl', () => {
+it('refuses a port at save time using the same settings as delivery', async () => {
+const target = await serve((_req, res) => res.end());
+expect(await isDeliverableUrl(target.url, { egress: 'private' })).toBe(false);
+await expect(sendWebhook({ url: target.url, egress: 'private', body: '{}', secret: 'secret' })).rejects.toMatchObject({ code: 'invalid_port' });
+expect(await isDeliverableUrl(target.url, target)).toBe(true);
+expect((await sendWebhook({ ...target, body: '{}', secret: 'secret' })).status).toBe(200);
+});
+
+it('rejects invalid URLs, credentials, private egress by default, and metadata in every mode', async () => {
+for (const url of ['not a URL', 'file:///etc/passwd', 'https://user:pass@example.test', 'http://127.0.0.1/']) {
+expect(await isDeliverableUrl(url)).toBe(false);
+}
+for (const egress of ['public', 'private', 'any'] as const) {
+expect(await isDeliverableUrl('http://169.254.169.254/', { egress })).toBe(false);
+}
+expect(await isDeliverableUrl('http://127.0.0.1/', { egress: 'private' })).toBe(true);
+});
+});

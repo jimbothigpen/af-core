@@ -62,15 +62,36 @@ const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_BASE_MS = 5_000;
 const DEFAULT_RETRY_MAX_MS = 180_000;
 
-const ZERO_USAGE: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+function addUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage | undefined {
+  const bTotal =
+    b.totalTokens ??
+    (b.promptTokens !== undefined || b.completionTokens !== undefined
+      ? (b.promptTokens ?? 0) + (b.completionTokens ?? 0)
+      : undefined);
+
+  if (b.promptTokens === undefined && b.completionTokens === undefined && bTotal === undefined) {
+    return a;
+  }
+
+  const promptTokens =
+    a?.promptTokens !== undefined || b.promptTokens !== undefined
+      ? (a?.promptTokens ?? 0) + (b.promptTokens ?? 0)
+      : undefined;
+  const completionTokens =
+    a?.completionTokens !== undefined || b.completionTokens !== undefined
+      ? (a?.completionTokens ?? 0) + (b.completionTokens ?? 0)
+      : undefined;
+  const totalTokens =
+    a?.totalTokens !== undefined || bTotal !== undefined
+      ? (a?.totalTokens ?? 0) + (bTotal ?? 0)
+      : undefined;
+
   return {
-    promptTokens: a.promptTokens + b.promptTokens,
-    completionTokens: a.completionTokens + b.completionTokens,
-    totalTokens: a.totalTokens + b.totalTokens,
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
   };
 }
 
@@ -281,7 +302,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
 
   const messages = buildInitialMessages(config, input);
   const steps: AgentStepTrace[] = [];
-  let totalUsage: TokenUsage = { ...ZERO_USAGE };
+  let totalUsage: TokenUsage | undefined;
   let toolCallCount = 0;
   let finishReason: AgentFinishReason = 'stop';
   let error: string | undefined;
@@ -336,7 +357,9 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
 
       const turnStarted = now();
       const completion = await performTurn(request);
-      totalUsage = addUsage(totalUsage, completion.usage);
+      if (completion.usage) {
+        totalUsage = addUsage(totalUsage, completion.usage);
+      }
 
       if (completion.content) {
         lastContent = completion.content;
@@ -355,10 +378,14 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         durationMs: now() - turnStarted,
         ...(completion.content ? { text: completion.content } : {}),
         ...(completion.toolCalls.length > 0 ? { toolCalls: completion.toolCalls } : {}),
-        usage: completion.usage,
+        ...(completion.usage !== undefined ? { usage: completion.usage } : {}),
       });
 
-      if (config.maxTotalTokens !== undefined && totalUsage.totalTokens > config.maxTotalTokens) {
+      if (
+        config.maxTotalTokens !== undefined &&
+        totalUsage?.totalTokens !== undefined &&
+        totalUsage.totalTokens > config.maxTotalTokens
+      ) {
         finished = true;
         finishReason = 'budget';
         break;
@@ -435,9 +462,9 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
     tenantId,
     steps: steps.length,
     toolCalls: toolCallCount,
-    promptTokens: totalUsage.promptTokens,
-    completionTokens: totalUsage.completionTokens,
-    totalTokens: totalUsage.totalTokens,
+    ...(totalUsage?.promptTokens !== undefined ? { promptTokens: totalUsage.promptTokens } : {}),
+    ...(totalUsage?.completionTokens !== undefined ? { completionTokens: totalUsage.completionTokens } : {}),
+    ...(totalUsage?.totalTokens !== undefined ? { totalTokens: totalUsage.totalTokens } : {}),
     durationMs: now() - startedAt,
     finishReason,
     ...(error !== undefined ? { error } : {}),

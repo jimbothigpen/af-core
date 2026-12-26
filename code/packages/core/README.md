@@ -24,7 +24,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/ui` — `'use client'` React Suite Chrome (`SuiteShell`, `useSuiteSession`, `ThemeProvider`, `LoginScreen`, `LocalUsersPanel`, `AuthenticationSection`, `SettingsPage`, deprecated `SettingsDialogue`, `Dialog`, `SecretOnceDialog`, `ConfirmDialog`, `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, `RequestState`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`, `AssistantChat`, `SplitWorkspace`, `GenerativeWidgetView`).
 - `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`) and base theme styles.
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
-- `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), URL validation (`assertPublicUrl`), and response size caps.
+- `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), `sendWebhook` / `isDeliverableUrl`, URL validation (`assertPublicUrl`), and response size caps.
 - `@agent-fabric/core/cache` — Redis/Sentinel config and fail-open `createCache` / pub-sub helpers.
 - `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`).
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
@@ -301,6 +301,11 @@ per-response `formAction` CSP sources. The template forwards `PUBLIC_URL`.
 cloud metadata and link-local addresses. `OUTBOUND_ALLOW_PRIVATE=true` maps
 to `'private'`; `SCRAPER_ALLOW_INTERNAL_URLS=true` is a deprecated warn-once
 alias. `allowedPorts` is an exact allow-list, defaulting to `[80, 443]`.
+`allowedHosts` and `OUTBOUND_ALLOWED_HOSTS` (with `SCRAPER_ALLOWED_INTERNAL_HOSTS`
+fallback) accept `host`, `host:port`, and `*.domain` (matching one or more
+subdomain labels, never the bare domain); listed hosts may resolve to private
+ranges while metadata and link-local addresses remain refused, and 6to4/NAT64
+addresses are judged by their embedded IPv4 address.
 `@agent-fabric/core/net` also exports `blockedAddressRanges`, `metadataHosts`,
 and `parseIpLiteral`.
 
@@ -318,6 +323,17 @@ with cross-origin stripping of `CROSS_ORIGIN_SECRET_HEADERS` (`authorization`,
 and requests support `AbortSignal` cancellation. A request body that is a stream
 is buffered/kept in memory until the reply arrives because a redirect may need
 to replay it.
+
+`isDeliverableUrl(url, settings?)` validates a webhook target URL at save time
+using `assertPublicUrl` (`allowedPorts`) and `resolveTarget` (`egress`,
+defaulting to `'public'`, without consulting `OUTBOUND_ALLOWED_HOSTS`), returning
+`true` when deliverable or `false` on `SafeFetchError`. `sendWebhook(options)`
+delivers signed `POST` JSON webhooks via `createGuardedFetch`, setting
+`X-AF-Timestamp` (Unix seconds) and `X-AF-Signature` (`sha256=<hex>` HMAC-SHA256
+over `${timestamp}.${body}`), with configurable `headerNames` (`signature`,
+`timestamp`), `redirect: 'error'` redirect refusal, and `timeoutMs` defaulting to
+`10_000` ms (10s) via `AbortSignal.timeout`. An explicit `timeoutMs` overrides
+this default. `WebhookSettings` configures `egress` and `allowedPorts`.
 
 ## OTel
 

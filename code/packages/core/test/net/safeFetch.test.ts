@@ -165,6 +165,83 @@ describe('resolveTarget (X10)', () => {
   });
 });
 
+describe('allowedHosts and OUTBOUND_ALLOWED_HOSTS (core-332)', () => {
+  it('matches *.domain for one or more labels, never for the domain itself', async () => {
+    const opts = {
+      env: {},
+      allowedHosts: ['*.example.test'],
+      resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
+    };
+    await expect(resolveTarget(new URL('http://api.example.test/'), opts)).resolves.toMatchObject({ address: '10.0.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://v1.api.example.test/'), opts)).resolves.toMatchObject({ address: '10.0.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://example.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://notexample.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('matches host:port only on the specified port', async () => {
+    const opts = {
+      env: {},
+      allowedHosts: ['svc.example.test:8080', 'tls.example.test:443'],
+      resolve: async () => [{ address: '192.168.1.10', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
+    };
+    await expect(resolveTarget(new URL('http://svc.example.test:8080/'), opts)).resolves.toMatchObject({ address: '192.168.1.10' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('https://tls.example.test/'), opts)).resolves.toMatchObject({ address: '192.168.1.10' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://svc.example.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://svc.example.test:9090/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://tls.example.test/'), opts)).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('reads OUTBOUND_ALLOWED_HOSTS with host, host:port, and *.domain', async () => {
+    const env = { OUTBOUND_ALLOWED_HOSTS: 'exact.test, ported.test:8443, *.wild.test' };
+    const resolve = async () => [{ address: '172.16.0.5', family: 4 }]; // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://exact.test/'), { env, resolve })).resolves.toMatchObject({ address: '172.16.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('https://ported.test:8443/'), { env, resolve })).resolves.toMatchObject({ address: '172.16.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('https://ported.test/'), { env, resolve })).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(resolveTarget(new URL('http://sub.wild.test/'), { env, resolve })).resolves.toMatchObject({ address: '172.16.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+    await expect(resolveTarget(new URL('http://wild.test/'), { env, resolve })).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('refuses a listed name that points to 169.254.169.254 or link-local', async () => {
+    const env = { OUTBOUND_ALLOWED_HOSTS: 'listed.test, *.listed.test, ported.test:8080' };
+    for (const url of ['http://listed.test/', 'http://sub.listed.test/', 'http://ported.test:8080/']) {
+      await expect(
+        resolveTarget(new URL(url), {
+          env,
+          resolve: async () => [{ address: '169.254.169.254', family: 4 }],
+        }),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+      await expect(
+        resolveTarget(new URL(url), {
+          env,
+          resolve: async () => [{ address: 'fe80::1', family: 6 }],
+        }),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+    }
+  });
+
+  it('refuses 6to4 and NAT64 forms of private addresses in resolveTarget', async () => {
+    for (const address of [
+      '2002:0a00:0001::1',
+      '2002:ac10:0001::1',
+      '2002:c0a8:0101::1',
+      '2002:7f00:0001::1',
+      '2002:a9fe:a9fe::1',
+      '64:ff9b::10.0.0.5', // af-verify-scrub-ignore: deliberate SSRF security fixture
+      '64:ff9b::172.16.0.1', // af-verify-scrub-ignore: deliberate SSRF security fixture
+      '64:ff9b::192.168.1.1', // af-verify-scrub-ignore: deliberate SSRF security fixture
+      '64:ff9b::c0a8:0101',
+      '64:ff9b::169.254.169.254',
+    ]) {
+      await expect(
+        resolveTarget(new URL('https://dual.example.test/'), {
+          env: {},
+          resolve: async () => [{ address, family: 6 }],
+        }),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+    }
+  });
+});
+
 describe('safeFetch (X10)', () => {
   it.each([204, 205, 304])('returns a %i response with an empty body', async (status) => {
     const base = await listen((_req, res) => {

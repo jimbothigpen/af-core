@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import {
+  InvalidToolArgumentsError,
+  OpenAILLM,
+} from '../src/index.js';
+import {
   AnthropicProvider,
   GeminiProvider,
   GroqProvider,
@@ -44,8 +48,8 @@ describe('providers metadata & helpers', () => {
       'https://api.example.com/v1',
     );
     expect(parseCustomHeaders('')).toBeUndefined();
-    expect(parseCustomHeaders('not-json')).toBeUndefined();
-    expect(parseCustomHeaders('["a"]')).toBeUndefined();
+    expect(() => parseCustomHeaders('not-json')).toThrow(/JSON object/i);
+    expect(() => parseCustomHeaders('["a"]')).toThrow(/JSON object/i);
     expect(
       parseCustomHeaders('{"X-Test":"one","Empty":null,"X-Num":42}'),
     ).toEqual({
@@ -404,5 +408,303 @@ describe('providers metadata & helpers', () => {
     await expect(
       countMismatchEmbedder.embedText(['first', 'second']),
     ).rejects.toThrow(/count/i);
+  });
+
+  it('throws at OpenAIProvider creation and parseAndValidate when customHeaders is invalid', () => {
+    expect(() =>
+      createProviderInstance(OpenAIProvider, 'p-bad', 'Bad', {
+        baseURL: 'https://gateway.example.com/v1',
+        apiKey: 'k',
+        customHeaders: 'not-json',
+      }),
+    ).toThrow(/JSON object/i);
+
+    expect(() =>
+      OpenAIProvider.parseAndValidate({
+        baseURL: 'https://gateway.example.com/v1',
+        apiKey: 'k',
+        customHeaders: '["not-an-object"]',
+      }),
+    ).toThrow(/JSON object/i);
+  });
+
+  it('passes AbortSignal from input and options to OpenAI SDK requests', async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request, init?: RequestInit) => {
+        signals.push(init?.signal);
+        if (init?.signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        if (body.stream) {
+          const sse = [
+            `data: ${JSON.stringify({ id: '1', choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: 'stop' }] })}\n\n`,
+            'data: [DONE]\n\n',
+          ].join('');
+          return new Response(sse, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        const content = body.response_format ? '{"ok":true}' : 'hello';
+        return new Response(
+          JSON.stringify({
+            id: '1',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    );
+
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      maxRetries: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const textController = new AbortController();
+    await llm.generateText({
+      messages: [{ role: 'user', content: 'hi' }],
+      signal: textController.signal,
+    });
+    expect(signals[0]).toBeDefined();
+
+    const streamController = new AbortController();
+    for await (const _chunk of llm.streamText({
+      messages: [{ role: 'user', content: 'hi' }],
+      options: { signal: streamController.signal },
+    })) {
+      // drain
+    }
+    expect(signals[1]).toBeDefined();
+
+    const objController = new AbortController();
+    await llm.generateObject({
+      messages: [{ role: 'user', content: 'hi' }],
+      schema: z.object({ ok: z.boolean() }),
+      signal: objController.signal,
+    });
+    expect(signals[2]).toBeDefined();
+
+    const abortedController = new AbortController();
+    abortedController.abort(new Error('caller cancelled'));
+    await expect(
+      llm.generateText({
+        messages: [{ role: 'user', content: 'hi' }],
+        signal: abortedController.signal,
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('reads token usage from reply and stream without fabricating zeros', async () => {
+    const capturedBodies: Array<Record<string, any>> = [];
+    let mode: 'with-usage' | 'without-usage' | 'partial-usage' = 'with-usage';
+
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        capturedBodies.push(body);
+        if (body.stream) {
+          const events = [
+            `data: ${JSON.stringify({ id: '1', choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: null }] })}\n\n`,
+            `data: ${JSON.stringify({ id: '1', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
+          ];
+          if (mode === 'with-usage') {
+            events.push(
+              `data: ${JSON.stringify({
+                id: '1',
+                choices: [],
+                usage: {
+                  prompt_tokens: 12,
+                  completion_tokens: 8,
+                  total_tokens: 20,
+                },
+              })}\n\n`,
+            );
+          }
+          events.push('data: [DONE]\n\n');
+          return new Response(events.join(''), {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+
+        const usage =
+          mode === 'with-usage'
+            ? { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+            : mode === 'partial-usage'
+              ? { prompt_tokens: 7 }
+              : undefined;
+
+        return new Response(
+          JSON.stringify({
+            id: '1',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'ok' },
+                finish_reason: 'stop',
+              },
+            ],
+            ...(usage !== undefined ? { usage } : {}),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    );
+
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    mode = 'with-usage';
+    const replyWithUsage = await llm.generateText({
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(replyWithUsage.additionalInfo?.usage).toEqual({
+      promptTokens: 10,
+      completionTokens: 5,
+      totalTokens: 15,
+    });
+
+    mode = 'partial-usage';
+    const replyPartialUsage = await llm.generateText({
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(replyPartialUsage.additionalInfo?.usage).toEqual({
+      promptTokens: 7,
+    });
+    expect(
+      replyPartialUsage.additionalInfo?.usage?.completionTokens,
+    ).toBeUndefined();
+
+    mode = 'without-usage';
+    const replyWithoutUsage = await llm.generateText({
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(replyWithoutUsage.additionalInfo?.usage).toBeUndefined();
+
+    mode = 'with-usage';
+    const streamChunksWithUsage = [];
+    for await (const chunk of llm.streamText({
+      messages: [{ role: 'user', content: 'hi' }],
+    })) {
+      streamChunksWithUsage.push(chunk);
+    }
+    expect(
+      capturedBodies.find((b) => b.stream)?.stream_options,
+    ).toEqual({ include_usage: true });
+    expect(
+      streamChunksWithUsage.some(
+        (c) =>
+          c.additionalInfo?.usage?.promptTokens === 12 &&
+          c.additionalInfo?.usage?.completionTokens === 8 &&
+          c.additionalInfo?.usage?.totalTokens === 20,
+      ),
+    ).toBe(true);
+
+    mode = 'without-usage';
+    const streamChunksWithoutUsage = [];
+    for await (const chunk of llm.streamText({
+      messages: [{ role: 'user', content: 'hi' }],
+    })) {
+      streamChunksWithoutUsage.push(chunk);
+    }
+    for (const chunk of streamChunksWithoutUsage) {
+      expect(chunk.additionalInfo?.usage).toBeUndefined();
+    }
+  });
+
+  it('raises InvalidToolArgumentsError when tool arguments are not valid JSON', async () => {
+    let streamMode = false;
+    const fetchMock = vi.fn(async () => {
+      if (streamMode) {
+        const sse = [
+          `data: ${JSON.stringify({
+            id: '1',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_1',
+                      type: 'function',
+                      function: { name: 'search', arguments: '{not-json' },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+          'data: [DONE]\n\n',
+        ].join('');
+        return new Response(sse, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          id: '1',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'search', arguments: '{not-json' },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(InvalidToolArgumentsError).toBeDefined();
+    await expect(
+      llm.generateText({ messages: [{ role: 'user', content: 'hi' }] }),
+    ).rejects.toBeInstanceOf(InvalidToolArgumentsError);
+
+    streamMode = true;
+    await expect(
+      (async () => {
+        for await (const _chunk of llm.streamText({
+          messages: [{ role: 'user', content: 'hi' }],
+        })) {
+          // drain
+        }
+      })(),
+    ).rejects.toBeInstanceOf(InvalidToolArgumentsError);
   });
 });
