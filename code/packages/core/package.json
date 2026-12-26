@@ -88,6 +88,7 @@
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:pg": "vitest run test/pg",
     "test:watch": "vitest"
   },
   "dependencies": {
