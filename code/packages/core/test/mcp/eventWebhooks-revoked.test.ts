@@ -611,7 +611,7 @@ describe('MCP Events webhooks revocation and keyId enforcement', () => {
         payloadSchema: z.object({ orderId: z.string() }).strict(),
         scopes: ['events:read'],
         check: () => {
-          if (forbidden) throw new EventsError('forbidden');
+          if (forbidden) throw new EventsError('forbidden', 'Key revoked');
           return { events: [], cursor: '0' };
         },
       })],
