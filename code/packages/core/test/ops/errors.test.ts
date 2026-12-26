@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CsrfError,
+  LocalUserConflictError,
+  LocalUserNotFoundError,
+  LocalUserReadOnlyError,
+} from '../../src/auth/index.js';
+import {
+  BodyTooLargeError,
+  InvalidJsonError,
   PublicError,
+  UiDisabledError,
   apiError,
   createLogger,
   json,
   publicError,
 } from '../../src/ops/index.js';
 import { jsonResponse } from '../../src/ops/response.js';
+import { SecretStoreError } from '../../src/secrets/index.js';
 
 describe('ops/response json()', () => {
   it('returns JSON with content-type and cache-control: no-store', async () => {
@@ -139,5 +149,95 @@ describe('ops/errors apiError() & publicError()', () => {
       requestId: 'req-legacy',
       detail: 'Internal error',
     });
+  });
+
+  it('publicError maps BodyTooLargeError to 413 payload_too_large with Cache-Control: no-store', async () => {
+    const res = publicError(new BodyTooLargeError(10, 20));
+    expect(res.status).toBe(413);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    await expect(res.json()).resolves.toEqual({
+      error: 'payload_too_large',
+      message: 'Request body exceeds the 10-byte limit',
+    });
+  });
+
+  it('publicError maps all caller-facing status+code errors in core', async () => {
+    const cases = [
+      {
+        err: new InvalidJsonError('Malformed JSON'),
+        status: 400,
+        code: 'invalid_json',
+        message: 'Malformed JSON',
+      },
+      {
+        err: new UiDisabledError(),
+        status: 404,
+        code: 'ui_disabled',
+        message: 'Web UI is disabled (UI_ENABLED=false). Use the REST API or MCP endpoint.',
+      },
+      {
+        err: new CsrfError('csrf_rejected', 'Cross-site request rejected'),
+        status: 403,
+        code: 'csrf_rejected',
+        message: 'Cross-site request rejected',
+      },
+      {
+        err: new LocalUserConflictError(),
+        status: 409,
+        code: 'conflict',
+        message: 'Username already exists',
+      },
+      {
+        err: new LocalUserNotFoundError(),
+        status: 404,
+        code: 'not_found',
+        message: 'Local user not found',
+      },
+      {
+        err: new LocalUserReadOnlyError(),
+        status: 403,
+        code: 'read_only_user',
+        message: 'The env break-glass local admin is read-only; change LOCAL_ADMIN_* instead',
+      },
+    ];
+
+    for (const tc of cases) {
+      const res = publicError(tc.err);
+      expect(res.status).toBe(tc.status);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      await expect(res.json()).resolves.toEqual({
+        error: tc.code,
+        message: tc.message,
+      });
+    }
+  });
+
+  it('publicError preserves retryAfter on caller-facing errors when present', async () => {
+    const err = Object.assign(new BodyTooLargeError(10, 20), { retryAfter: 15 });
+    const res = publicError(err);
+    expect(res.status).toBe(413);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('retry-after')).toBe('15');
+    await expect(res.json()).resolves.toEqual({
+      error: 'payload_too_large',
+      message: 'Request body exceeds the 10-byte limit',
+    });
+  });
+
+  it('publicError does not expose internal SecretStoreError even when status is set', async () => {
+    const lines: string[] = [];
+    const logger = createLogger('test-svc', { sink: (line) => lines.push(line) });
+    const err = new SecretStoreError('auth_failed', 'OpenBao request denied with status 403', {
+      status: 403,
+    });
+    const res = publicError(err, { logger, requestId: 'req-secret-1' });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    await expect(res.json()).resolves.toEqual({
+      error: 'internal_error',
+      message: 'Internal error',
+      requestId: 'req-secret-1',
+    });
+    expect(lines).toHaveLength(1);
   });
 });
