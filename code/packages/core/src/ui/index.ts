@@ -99,6 +99,9 @@ export type { SettingsDialogueProps, SettingsTab } from './settings-dialogue.js'
 export { SettingsPage } from './settings-page.js';
 export type { SettingsPageProps, SettingsSection, SettingsSectionContext } from './settings-page.js';
 
+export { ProvidersPanel } from './providers-panel.js';
+export type { ProviderListItem, ProviderModelType, ProviderTypeDefinition, ProvidersPanelApi, ProvidersPanelProps } from './providers-panel.js';
+
 export { FieldRenderer } from './field-renderer.js';
 export type {
   FieldRendererFieldOverride,

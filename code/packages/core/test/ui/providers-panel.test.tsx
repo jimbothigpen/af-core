@@ -99,3 +99,29 @@ it('keeps name and secret input inside the dialog after a failed save, then retr
   await click('Save provider');
   expect(api.create).toHaveBeenLastCalledWith({ type: 'custom', name: 'Keep me', config: { token: 'keep-secret' } });
 });
+it('switches provider schema without submitting config from the previous type', async () => {
+  const api = apiFor([]);
+  const other = { key: 'other', name: 'Other', fields: defineSettings({ enabled: { type: 'boolean', default: true } }) };
+  await mount(<ProvidersPanel api={api} types={[...types, other]} />);
+  await click('Add provider');
+  input('provider-name', 'Second'); input('token', 'discard-me'); input('provider-type', 'other');
+  expect(document.querySelector('[name="token"]')).toBeNull();
+  await click('Save provider');
+  expect(api.create).toHaveBeenCalledWith({ type: 'other', name: 'Second', config: { enabled: true } });
+});
+it('sends a replacement secret only after it is entered', async () => {
+  const api = apiFor();
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Edit'); input('token', 'replacement');
+  await click('Save provider');
+  expect(api.update).toHaveBeenCalledWith('p1', { name: 'First', config: { endpoint: 'https://example.com', token: 'replacement' } });
+});
+it('retains model input after an add failure', async () => {
+  const api = apiFor();
+  vi.mocked(api.addModel).mockRejectedValueOnce(new Error('Model rejected'));
+  await mount(<ProvidersPanel api={api} types={types} />);
+  await click('Add model'); input('model-key', 'bad'); input('model-name', 'Retry');
+  await click('Save model');
+  expect(document.querySelector('dialog [role="alert"]')?.textContent).toBe('Model rejected');
+  expect(document.querySelector<HTMLInputElement>('[name="model-key"]')!.value).toBe('bad');
+});
