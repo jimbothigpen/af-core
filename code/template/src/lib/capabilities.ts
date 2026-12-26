@@ -48,6 +48,14 @@ export const TEMPLATE_MCP_TOOLS: readonly CapabilityMcpToolInput[] = [
   },
 ];
 
+export const TEMPLATE_EVENTS = [
+  {
+    name: EXAMPLE_CREATED_EVENT,
+    description: 'An example was created.',
+    scopes: ['template:mcp:invoke'],
+  },
+] as const;
+
 export const templateConfigSchema = z
   .object({
     publicUrl: z.string().url().describe('Canonical external base URL used for cookies and OIDC redirects.'),
@@ -171,6 +179,7 @@ export function buildTemplateCapabilitiesHandler(env: NodeJS.ProcessEnv = proces
     runtimeFlags,
     scopes: TEMPLATE_SCOPES,
     mcpTools: TEMPLATE_MCP_TOOLS,
+    events: TEMPLATE_EVENTS,
     config: {
       schema: templateConfigSchema,
       uiHints: templateConfigUiHints,
