@@ -585,4 +585,167 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       .all() as Array<{ name: string; tbl_name: string }>;
     expect(idxs).toEqual([{ name: 'users_email_key', tbl_name: 'users' }]);
   });
+
+  it('preserves 3-level ON DELETE CASCADE FKs and triggers across convertTable and revertTable via runAdvisoryMigrations', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite.exec(`
+      CREATE TABLE trigger_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        msg TEXT NOT NULL
+      );
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE TABLE comments (
+        id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        body TEXT NOT NULL
+      );
+      CREATE TRIGGER notes_after_insert AFTER INSERT ON notes
+      BEGIN
+        INSERT INTO trigger_log (msg) VALUES ('note:' || NEW.id);
+      END;
+      CREATE TRIGGER comments_after_insert AFTER INSERT ON comments
+      BEGIN
+        INSERT INTO trigger_log (msg) VALUES ('comment:' || NEW.id);
+      END;
+    `);
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+    client.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
+    client.sqlite.prepare(`INSERT INTO comments (id, note_id, body) VALUES (?, ?, ?)`).run('c1', 'n1', 'hello');
+
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0001_convert_users',
+          pg: [],
+          sqlite: [],
+          run(tx) {
+            convertTable(tx, {
+              table: 'users',
+              rewireForeignKeys: true,
+              columns: {
+                id: 'id',
+                email: 'email',
+                created_at: (r) => isoTextToTimestamp(r.createdAt),
+                updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+              },
+            });
+          },
+        },
+      ],
+    });
+
+    expect(client.sqlite.prepare(`SELECT id, author_id FROM notes`).all()).toEqual([{ id: 'n1', author_id: 'u1' }]);
+    expect(client.sqlite.prepare(`SELECT id, note_id, body FROM comments`).all()).toEqual([
+      { id: 'c1', note_id: 'n1', body: 'hello' },
+    ]);
+
+    const triggersAfterConvert = (
+      client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`)
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    expect(triggersAfterConvert).toEqual(['comments_after_insert', 'notes_after_insert']);
+
+    // Triggers still fire after convertTable
+    client.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES (?, ?)`).run('n2', 'u1');
+    client.sqlite.prepare(`INSERT INTO comments (id, note_id, body) VALUES (?, ?, ?)`).run('c2', 'n2', 'world');
+    expect(
+      (client.sqlite.prepare(`SELECT msg FROM trigger_log ORDER BY id`).all() as Array<{ msg: string }>).map(
+        (r) => r.msg,
+      ),
+    ).toEqual(['note:n1', 'comment:c1', 'note:n2', 'comment:c2']);
+
+    await withTransaction(client, (tx) => {
+      revertTable(tx, 'users');
+    });
+
+    expect(client.sqlite.prepare(`SELECT id, author_id FROM notes ORDER BY id`).all()).toEqual([
+      { id: 'n1', author_id: 'u1' },
+      { id: 'n2', author_id: 'u1' },
+    ]);
+    expect(client.sqlite.prepare(`SELECT id, note_id, body FROM comments ORDER BY id`).all()).toEqual([
+      { id: 'c1', note_id: 'n1', body: 'hello' },
+      { id: 'c2', note_id: 'n2', body: 'world' },
+    ]);
+
+    const triggersAfterRevert = (
+      client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`)
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    expect(triggersAfterRevert).toEqual(['comments_after_insert', 'notes_after_insert']);
+
+    // Triggers still fire after revertTable
+    client.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES (?, ?)`).run('n3', 'u1');
+    expect(
+      (client.sqlite.prepare(`SELECT msg FROM trigger_log ORDER BY id`).all() as Array<{ msg: string }>).map(
+        (r) => r.msg,
+      ),
+    ).toEqual(['note:n1', 'comment:c1', 'note:n2', 'comment:c2', 'note:n3']);
+  });
+
+  it('preserves 3-level ON DELETE SET NULL FKs without nullifying child rows across convertTable and revertTable via runAdvisoryMigrations', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite.exec(`
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        author_id TEXT REFERENCES users(id) ON DELETE SET NULL
+      );
+      CREATE TABLE comments (
+        id TEXT PRIMARY KEY,
+        note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+        body TEXT NOT NULL
+      );
+    `);
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+    client.sqlite.prepare(`INSERT INTO notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
+    client.sqlite.prepare(`INSERT INTO comments (id, note_id, body) VALUES (?, ?, ?)`).run('c1', 'n1', 'hello');
+
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0001_convert_users_set_null',
+          pg: [],
+          sqlite: [],
+          run(tx) {
+            convertTable(tx, {
+              table: 'users',
+              rewireForeignKeys: true,
+              columns: {
+                id: 'id',
+                email: 'email',
+                created_at: (r) => isoTextToTimestamp(r.createdAt),
+                updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+              },
+            });
+          },
+        },
+      ],
+    });
+
+    expect(client.sqlite.prepare(`SELECT id, author_id FROM notes`).all()).toEqual([{ id: 'n1', author_id: 'u1' }]);
+    expect(client.sqlite.prepare(`SELECT id, note_id, body FROM comments`).all()).toEqual([
+      { id: 'c1', note_id: 'n1', body: 'hello' },
+    ]);
+
+    await withTransaction(client, (tx) => {
+      revertTable(tx, 'users');
+    });
+
+    expect(client.sqlite.prepare(`SELECT id, author_id FROM notes`).all()).toEqual([{ id: 'n1', author_id: 'u1' }]);
+    expect(client.sqlite.prepare(`SELECT id, note_id, body FROM comments`).all()).toEqual([
+      { id: 'c1', note_id: 'n1', body: 'hello' },
+    ]);
+  });
 });
