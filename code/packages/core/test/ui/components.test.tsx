@@ -6,10 +6,18 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   AppShell,
+  Button,
   ConfirmDialog,
+  Input,
   LoginScreen,
+  PageLayout,
+  RequestState,
+  Select,
   SettingsDialogue,
   StatusPill,
+  Switch,
+  Tabs,
+  Textarea,
   ThemeProvider,
   ThemeToggleButton,
   defaultSettingsTabs,
@@ -322,5 +330,242 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
     expect(tabs).toHaveLength(5);
     expect(tabs.map((tab) => tab.id)).toEqual(['appearance', 'apiKeys', 'auditLog', 'models', 'configAssistant']);
     expect(tabs.every((tab) => isValidElement(tab.content))).toBe(true);
+  });
+});
+
+describe('UI primitives: Button, form fields, Tabs, RequestState, PageLayout', () => {
+  it('Button renders primary, secondary, danger variants and handles busy/disabled/click', () => {
+    const primary = renderToStaticMarkup(<Button variant="primary">Save</Button>);
+    const secondary = renderToStaticMarkup(<Button variant="secondary">Cancel</Button>);
+    const danger = renderToStaticMarkup(<Button variant="danger">Delete</Button>);
+
+    expect(primary).toContain('<button');
+    expect(primary).toContain('bg-af-accent-500');
+    expect(secondary).toContain('border-af-light-300');
+    expect(danger).toContain('bg-af-status-error');
+
+    const busyHtml = renderToStaticMarkup(<Button busy>Saving</Button>);
+    expect(busyHtml).toContain('disabled');
+    expect(busyHtml).toContain('aria-busy="true"');
+    expect(busyHtml).toContain('animate-spin');
+
+    let clicks = 0;
+    const container = mount(
+      <>
+        <Button onClick={() => { clicks += 1; }}>Active</Button>
+        <Button disabled onClick={() => { clicks += 1; }}>Disabled</Button>
+      </>,
+    );
+    const buttons = container.querySelectorAll('button');
+    expect(buttons[1]?.hasAttribute('disabled')).toBe(true);
+    click(buttons[0] ?? null);
+    click(buttons[1] ?? null);
+    expect(clicks).toBe(1);
+  });
+
+  it('Input links label, announces error, supports disabled and keyboard input', () => {
+    const container = mount(
+      <>
+        <Input label="API Key" error="Key is required" defaultValue="" />
+        <Input label="Locked" disabled defaultValue="abc" />
+      </>,
+    );
+    const labels = container.querySelectorAll('label');
+    const inputs = container.querySelectorAll('input');
+    const alert = container.querySelector('[role="alert"]');
+
+    expect(inputs[0]?.id).toBeTruthy();
+    expect(labels[0]?.getAttribute('for')).toBe(inputs[0]?.id);
+    expect(inputs[0]?.getAttribute('aria-invalid')).toBe('true');
+    expect(alert?.textContent).toBe('Key is required');
+    expect(alert?.id).toBeTruthy();
+    expect(inputs[0]?.getAttribute('aria-describedby')).toContain(alert!.id);
+
+    expect(inputs[1]?.hasAttribute('disabled')).toBe(true);
+    act(() => {
+      inputs[0]!.focus();
+      inputs[0]!.value = 'secret-1';
+      inputs[0]!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(inputs[0]?.value).toBe('secret-1');
+  });
+
+  it('Select links label, announces error, supports disabled and keyboard/change selection', () => {
+    let selected = 'a';
+    const container = mount(
+      <>
+        <Select
+          label="Role"
+          error="Select a role"
+          value={selected}
+          onChange={(e) => { selected = e.target.value; }}
+          options={[
+            { value: 'a', label: 'Admin' },
+            { value: 'u', label: 'User' },
+          ]}
+        />
+        <Select label="Locked role" disabled options={[{ value: 'x', label: 'X' }]} />
+      </>,
+    );
+    const labels = container.querySelectorAll('label');
+    const selects = container.querySelectorAll('select');
+    const alert = container.querySelector('[role="alert"]');
+
+    expect(selects[0]?.id).toBeTruthy();
+    expect(labels[0]?.getAttribute('for')).toBe(selects[0]?.id);
+    expect(selects[0]?.getAttribute('aria-invalid')).toBe('true');
+    expect(alert?.textContent).toBe('Select a role');
+    expect(selects[0]?.getAttribute('aria-describedby')).toContain(alert!.id);
+    expect(selects[1]?.hasAttribute('disabled')).toBe(true);
+
+    act(() => {
+      selects[0]!.value = 'u';
+      selects[0]!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(selected).toBe('u');
+  });
+
+  it('Textarea links label, announces error, supports disabled and input', () => {
+    const container = mount(
+      <>
+        <Textarea label="Notes" error="Too short" defaultValue="hi" />
+        <Textarea label="Readonly" disabled defaultValue="locked" />
+      </>,
+    );
+    const labels = container.querySelectorAll('label');
+    const textareas = container.querySelectorAll('textarea');
+    const alert = container.querySelector('[role="alert"]');
+
+    expect(textareas[0]?.id).toBeTruthy();
+    expect(labels[0]?.getAttribute('for')).toBe(textareas[0]?.id);
+    expect(textareas[0]?.getAttribute('aria-invalid')).toBe('true');
+    expect(alert?.textContent).toBe('Too short');
+    expect(textareas[0]?.getAttribute('aria-describedby')).toContain(alert!.id);
+    expect(textareas[1]?.hasAttribute('disabled')).toBe(true);
+
+    act(() => {
+      textareas[0]!.value = 'updated note';
+      textareas[0]!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(textareas[0]?.value).toBe('updated note');
+  });
+
+  it('Switch links label, announces error, respects disabled, and toggles with Space/Enter', () => {
+    const changes: boolean[] = [];
+    const container = mount(
+      <>
+        <Switch
+          label="Enable SSO"
+          error="Must be enabled"
+          defaultChecked={false}
+          onCheckedChange={(next) => changes.push(next)}
+        />
+        <Switch label="Locked switch" disabled defaultChecked onCheckedChange={(next) => changes.push(next)} />
+      </>,
+    );
+    const labels = container.querySelectorAll('label');
+    const switches = container.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+    const alert = container.querySelector('[role="alert"]');
+
+    expect(switches[0]?.id).toBeTruthy();
+    expect(labels[0]?.getAttribute('for')).toBe(switches[0]?.id);
+    expect(switches[0]?.getAttribute('aria-checked')).toBe('false');
+    expect(switches[0]?.getAttribute('aria-invalid')).toBe('true');
+    expect(alert?.textContent).toBe('Must be enabled');
+    expect(switches[0]?.getAttribute('aria-describedby')).toContain(alert!.id);
+    expect(switches[1]?.hasAttribute('disabled')).toBe(true);
+
+    act(() => {
+      switches[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    expect(switches[0]?.getAttribute('aria-checked')).toBe('true');
+
+    act(() => {
+      switches[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(switches[0]?.getAttribute('aria-checked')).toBe('false');
+
+    act(() => {
+      switches[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    expect(changes).toEqual([true, false]);
+  });
+
+  it('Tabs supports keyboard navigation (ArrowRight, ArrowLeft, Home, End) and disabled tabs', () => {
+    const container = mount(
+      <Tabs
+        label="Sections"
+        tabs={[
+          { id: 'one', label: 'One', content: <p>Panel One</p> },
+          { id: 'two', label: 'Two', content: <p>Panel Two</p>, disabled: true },
+          { id: 'three', label: 'Three', content: <p>Panel Three</p> },
+        ]}
+      />,
+    );
+    const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    expect(tabs).toHaveLength(3);
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(tabs[1]?.hasAttribute('disabled')).toBe(true);
+    expect(container.querySelector('[role="tabpanel"]')?.textContent).toBe('Panel One');
+
+    act(() => {
+      tabs[0]!.focus();
+      tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    // Skips disabled tab 'two' and selects 'three'
+    expect(tabs[2]?.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs[2]);
+    expect(container.querySelector('[role="tabpanel"]')?.textContent).toBe('Panel Three');
+
+    act(() => {
+      tabs[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    });
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+
+    act(() => {
+      tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    });
+    expect(tabs[2]?.getAttribute('aria-selected')).toBe('true');
+
+    act(() => {
+      tabs[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    });
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('RequestState renders loading, empty, error with retry, no-access, and never shows a spinner after an error', () => {
+    const loadingHtml = renderToStaticMarkup(<RequestState loading loadingLabel="Fetching…" />);
+    expect(loadingHtml).toContain('role="status"');
+    expect(loadingHtml).toContain('animate-spin');
+    expect(loadingHtml).toContain('Fetching…');
+
+    const emptyHtml = renderToStaticMarkup(<RequestState empty emptyTitle="No items" emptyDescription="Add one" />);
+    expect(emptyHtml).toContain('No items');
+    expect(emptyHtml).toContain('Add one');
+
+    const noAccessHtml = renderToStaticMarkup(<RequestState noAccess />);
+    expect(noAccessHtml).toContain('Access denied');
+
+    let retried = 0;
+    const container = mount(
+      <RequestState loading error="Network failed" onRetry={() => { retried += 1; }} />,
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Network failed');
+    expect(container.innerHTML).not.toContain('animate-spin');
+    expect(container.querySelector('[data-spinner="true"]')).toBeNull();
+    click(container.querySelector('button'));
+    expect(retried).toBe(1);
+  });
+
+  it('PageLayout does not add a second margin/padding inside SuiteShell', () => {
+    const html = renderToStaticMarkup(
+      <PageLayout>
+        <p>Body</p>
+      </PageLayout>,
+    );
+    expect(html).not.toContain('px-4');
+    expect(html).not.toContain('py-4');
+    expect(html).not.toContain('md:px-6');
+    expect(html).not.toContain('md:py-6');
   });
 });
