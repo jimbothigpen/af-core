@@ -62,17 +62,19 @@ const backend = process.env.TEST_DATABASE_URL ? 'postgres' : 'sqlite';
     });
 
     it('calls the tool and delivers example.created with the saved id and title', async () => {
+      const initial = await tenantA.client.request({ method: 'events/poll', params: { name: 'example.created', arguments: {} } }, PollEventsResultSchema);
       const subscription = await tenantA.events.subscribe<{ id: string; title: string }>({
-        name: 'example.created', arguments: {}, delivery: 'poll',
+        name: 'example.created', arguments: {}, delivery: 'poll', cursor: initial.cursor,
       });
       try {
         const result = await tenantA.client.callTool({ name: 'template_example_create', arguments: { title: 'First example' } });
         expect(result.isError).not.toBe(true);
         const saved = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
         expect(saved).toEqual({ id: expect.any(String), title: 'First example' });
-        const received = await subscription[Symbol.asyncIterator]().next();
-        expect(received.done).toBe(false);
-        expect(received.value).toMatchObject({ eventId: expect.any(String), data: saved });
+        const received = await tenantA.client.request({
+          method: 'events/poll', params: { name: 'example.created', arguments: {}, cursor: subscription.cursor },
+        }, PollEventsResultSchema);
+        expect(received.events).toEqual([expect.objectContaining({ eventId: expect.any(String), data: saved })]);
         expect(await rows(database.client, 'template_examples')).toContainEqual(expect.objectContaining({ ...saved, tenant_id: 'tenant-a' }));
       } finally {
         await subscription.cancel();
@@ -80,7 +82,8 @@ const backend = process.env.TEST_DATABASE_URL ? 'postgres' : 'sqlite';
     });
 
     it('delivers nothing to a subscriber authenticated in another tenant', async () => {
-      const subscription = await tenantB.events.subscribe({ name: 'example.created', arguments: {}, delivery: 'poll' });
+      const initial = await tenantB.client.request({ method: 'events/poll', params: { name: 'example.created', arguments: {} } }, PollEventsResultSchema);
+      const subscription = await tenantB.events.subscribe({ name: 'example.created', arguments: {}, delivery: 'poll', cursor: initial.cursor });
       try {
         const result = await tenantA.client.callTool({ name: 'template_example_create', arguments: { title: 'Private example' } });
         expect(result.isError).not.toBe(true);
