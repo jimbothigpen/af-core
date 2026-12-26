@@ -29,16 +29,26 @@ export type {
 } from './suite-shell.js';
 
 export {
+  Button,
   Card,
   DataTable,
   EmptyState,
   FormField,
+  Input,
   PageHeader,
   PageLayout,
+  RequestState,
   Section,
+  Select,
+  Switch,
+  Tabs,
+  Textarea,
   Toolbar,
 } from './primitives.js';
 export type {
+  ButtonProps,
+  ButtonSize,
+  ButtonVariant,
   CardProps,
   DataTableColumn,
   DataTableProps,
@@ -46,9 +56,18 @@ export type {
   DataTableSortDirection,
   EmptyStateProps,
   FormFieldProps,
+  InputProps,
   PageHeaderProps,
   PageLayoutProps,
+  RequestStateKind,
+  RequestStateProps,
   SectionProps,
+  SelectOption,
+  SelectProps,
+  SwitchProps,
+  TabItem,
+  TabsProps,
+  TextareaProps,
   ToolbarProps,
 } from './primitives.js';
 
