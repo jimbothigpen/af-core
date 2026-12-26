@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createRedisSessionStore,
+  createSessionManager,
   createSqlSessionStore,
+  hashPassword,
   hashSessionId,
   type SessionStore,
 } from '../../src/auth/index.js';
@@ -252,8 +254,6 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     // Local user sign-in -> authenticate -> logout -> reuse refused
     const { createDbLocalUserStore, createLocalUserSession, createLocalSessionAuthenticator, createLogoutHandler } =
       await import('../../src/auth/index.js');
-    const { localUsersMigrations } = await import('../../src/db/audit.js').catch(() => ({ localUsersMigrations: undefined }));
-    void localUsersMigrations;
     sqlite.exec(`
       CREATE TABLE local_users (
         id text PRIMARY KEY,
@@ -270,7 +270,10 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
       );
     `);
     const localStore = createDbLocalUserStore({ backend: 'sqlite', db, sqlite } as never);
-    const localUser = await localStore.createUser({ username: 'alice', password: 'correct-horse-battery-staple' });
+    const localUser = await localStore.createUser({
+      username: 'alice',
+      passwordHash: await hashPassword('correct-horse-battery-staple'),
+    });
     const session = await createLocalUserSession(manager, localUser);
     const authedReq = new Request('http://localhost/me', { headers: { cookie: `af_test_session=${session.token}` } });
     const auth = createLocalSessionAuthenticator({ sessionManager: manager, store: localStore });
