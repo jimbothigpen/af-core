@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { CsrfError } from '../auth/csrf.js';
+import {
+  LocalUserConflictError,
+  LocalUserNotFoundError,
+  LocalUserReadOnlyError,
+} from '../auth/local.js';
+import { BodyTooLargeError, InvalidJsonError } from './bodyLimit.js';
 import { createLogger, redactSensitiveFields, type Logger } from './logger.js';
 import { json } from './response.js';
+import { UiDisabledError } from './uiGate.js';
 
 /**
  * Standard API error helpers for `@agent-fabric/core/ops`.
@@ -102,19 +110,43 @@ export function apiError(
   return json(body, status, headers);
 }
 
+interface CallerFacingError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly retryAfter?: number;
+}
+
+function isCallerFacingError(err: unknown): err is CallerFacingError {
+  return (
+    err instanceof PublicError ||
+    err instanceof BodyTooLargeError ||
+    err instanceof InvalidJsonError ||
+    err instanceof UiDisabledError ||
+    err instanceof CsrfError ||
+    err instanceof LocalUserConflictError ||
+    err instanceof LocalUserNotFoundError ||
+    err instanceof LocalUserReadOnlyError
+  );
+}
+
 /**
  * Converts an unknown thrown value into a safe HTTP `Response`.
  *
- * `PublicError` instances are returned as-is; all other errors produce a `500`
- * `internal_error` response with a `requestId` while logging the redacted detail.
+ * `PublicError` and caller-facing core error instances (`BodyTooLargeError`,
+ * `InvalidJsonError`, `UiDisabledError`, `CsrfError`, `LocalUserConflictError`,
+ * `LocalUserNotFoundError`, `LocalUserReadOnlyError`) are returned with their
+ * `status`, `code`, `message`, and optional `retryAfter`; all other errors
+ * produce a `500` `internal_error` response with a `requestId` while logging
+ * the redacted detail.
  */
 export function publicError(
   err: unknown,
   options?: PublicErrorHandlerOptions,
 ): Response {
-  if (err instanceof PublicError) {
+  if (isCallerFacingError(err)) {
+    const retryAfter = typeof err.retryAfter === 'number' ? err.retryAfter : undefined;
     return apiError(err.status, err.code, err.message, {
-      retryAfter: err.retryAfter,
+      retryAfter,
       legacyFields: options?.legacyFields,
       requestId: options?.requestId,
       headers: options?.headers,
