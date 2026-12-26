@@ -6,6 +6,7 @@ import {
   intToBoolean,
   isoTextToTimestamp,
   revertTable,
+  runAdvisoryMigrations,
   toBoolean,
   toJsonText,
   uuidToText,
@@ -363,5 +364,226 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
         });
       }),
     ).rejects.toThrow(/user_notes/);
+  });
+
+  it('works synchronously inside runAdvisoryMigrations on SQLite and returns ConvertTableResult directly', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+
+    let syncResult: unknown;
+    const res = await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0001_convert_users',
+          pg: [],
+          sqlite: [],
+          run(tx) {
+            syncResult = convertTable(tx, {
+              table: 'users',
+              columns: {
+                id: 'id',
+                email: 'email',
+                created_at: (r) => isoTextToTimestamp(r.createdAt),
+                updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+              },
+            });
+          },
+        },
+      ],
+    });
+
+    expect(res.applied).toEqual(['0001_convert_users']);
+    expect(syncResult).toBeDefined();
+    expect(typeof (syncResult as { then?: unknown }).then).not.toBe('function');
+    expect(syncResult).toMatchObject({ table: 'users', copiedRows: 1 });
+  });
+
+  it('refuses an async converter on SQLite before any table changes', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+
+    await expect(
+      withTransaction(client, async (tx) => {
+        await convertTable(tx, {
+          table: 'users',
+          columns: {
+            id: 'id',
+            email: async (r) => String(r.email),
+            created_at: (r) => isoTextToTimestamp(r.createdAt),
+            updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+          },
+        });
+      }),
+    ).rejects.toThrow(/async/i);
+
+    const tables = (
+      client.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    expect(tables).not.toContain('users_before_core');
+  });
+
+  it('restores original index names on revertTable for local_users', async () => {
+    client.sqlite.exec(`
+      CREATE TABLE local_users (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        username TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX local_users_tenant_username_key ON local_users (tenant_id, username);
+      CREATE INDEX local_users_tenant_idx ON local_users (tenant_id);
+    `);
+    client.sqlite
+      .prepare(
+        `INSERT INTO local_users (id, tenant_id, username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('lu1', 'default', 'alice', 'hash', 1000, 1000);
+
+    await withTransaction(client, (tx) => {
+      convertTable(tx, {
+        table: 'local_users',
+        columns: {
+          id: 'id',
+          tenant_id: 'tenant_id',
+          username: 'username',
+          password_hash: 'password_hash',
+          created_at: 'created_at',
+          updated_at: 'updated_at',
+        },
+      });
+    });
+
+    await withTransaction(client, (tx) => {
+      revertTable(tx, 'local_users');
+    });
+
+    const idxs = client.sqlite
+      .prepare(`SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'local_users' AND sql IS NOT NULL`)
+      .all() as Array<{ name: string; tbl_name: string }>;
+    expect(idxs.map((i) => i.name).sort()).toEqual([
+      'local_users_tenant_idx',
+      'local_users_tenant_username_key',
+    ]);
+  });
+
+  it('rewires foreign keys on SQLite and restores them on revertTable', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite.exec(`
+      CREATE TABLE user_notes (
+        id TEXT PRIMARY KEY,
+        author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+    client.sqlite.prepare(`INSERT INTO user_notes (id, author_id) VALUES (?, ?)`).run('n1', 'u1');
+
+    let convertRes: ReturnType<typeof convertTable> | undefined;
+    await withTransaction(client, (tx) => {
+      convertRes = convertTable(tx, {
+        table: 'users',
+        rewireForeignKeys: true,
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.createdAt),
+          updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+        },
+      });
+    });
+
+    expect(convertRes?.rewiredForeignKeys).toEqual(
+      expect.arrayContaining([expect.objectContaining({ table: 'user_notes' })]),
+    );
+    const fkAfterConvert = client.sqlite.prepare(`PRAGMA foreign_key_list(user_notes)`).all() as Array<{
+      table: string;
+      from: string;
+      to: string;
+    }>;
+    expect(fkAfterConvert[0]).toMatchObject({ table: 'users', from: 'author_id', to: 'id' });
+
+    // Nonexistent user should fail FK check
+    expect(() =>
+      client.sqlite.prepare(`INSERT INTO user_notes (id, author_id) VALUES ('n2', 'missing')`).run(),
+    ).toThrow(/FOREIGN KEY/i);
+
+    // Revert should restore FK pointing back to restored users
+    await withTransaction(client, (tx) => {
+      revertTable(tx, 'users');
+    });
+
+    const fkAfterRevert = client.sqlite.prepare(`PRAGMA foreign_key_list(user_notes)`).all() as Array<{
+      table: string;
+      from: string;
+      to: string;
+    }>;
+    expect(fkAfterRevert[0]).toMatchObject({ table: 'users', from: 'author_id', to: 'id' });
+
+    // Inserting a new user after revert and referencing it must work without FK violation
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u2', 'idp', 'sub2', 'b@example.com', '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z');
+    client.sqlite.prepare(`INSERT INTO user_notes (id, author_id) VALUES (?, ?)`).run('n2', 'u2');
+  });
+
+  it('re-converts after a revert and ensures all core indexes exist on the new table', async () => {
+    createAfWikiSqliteTables();
+    client.sqlite
+      .prepare(
+        `INSERT INTO users (id, issuer, oidcSub, email, createdAt, lastLoginAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('u1', 'idp', 'sub1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+
+    await withTransaction(client, (tx) => {
+      convertTable(tx, {
+        table: 'users',
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.createdAt),
+          updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+        },
+      });
+    });
+
+    await withTransaction(client, (tx) => {
+      revertTable(tx, 'users');
+    });
+
+    // Convert again while users_core still exists
+    await withTransaction(client, (tx) => {
+      convertTable(tx, {
+        table: 'users',
+        backupName: 'users_before_core_2',
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.createdAt),
+          updated_at: (r) => isoTextToTimestamp(r.lastLoginAt),
+        },
+      });
+    });
+
+    const idxs = client.sqlite
+      .prepare(`SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND name = 'users_email_key'`)
+      .all() as Array<{ name: string; tbl_name: string }>;
+    expect(idxs).toEqual([{ name: 'users_email_key', tbl_name: 'users' }]);
   });
 });
