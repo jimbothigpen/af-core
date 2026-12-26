@@ -1,0 +1,207 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { drizzle as drizzlePg, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
+import type { Pool, PoolClient } from 'pg';
+import type { DbClient } from './client.js';
+import * as pgSchema from './schema.pg.js';
+import type * as sqliteSchema from './schema.sqlite.js';
+
+export type IsolationLevel =
+  | 'read uncommitted'
+  | 'read committed'
+  | 'repeatable read'
+  | 'serializable';
+
+const ISOLATION_SQL: Record<IsolationLevel, string> = {
+  'read uncommitted': 'READ UNCOMMITTED',
+  'read committed': 'READ COMMITTED',
+  'repeatable read': 'REPEATABLE READ',
+  serializable: 'SERIALIZABLE',
+};
+
+export interface WithTransactionOptions {
+  isolation?: IsolationLevel;
+}
+
+export interface PgTransactionClient {
+  readonly backend: 'postgres';
+  readonly db: NodePgDatabase<typeof pgSchema>;
+  readonly pool: Pool;
+  readonly client: PoolClient;
+}
+
+export interface SqliteTransactionClient {
+  readonly backend: 'sqlite';
+  readonly db: BetterSQLite3Database<typeof sqliteSchema>;
+  readonly sqlite: BetterSqliteDatabase;
+}
+
+export type TransactionClient = PgTransactionClient | SqliteTransactionClient;
+
+export type TransactionClientFor<TClient extends DbClient | TransactionClient> = TClient extends {
+  backend: 'postgres';
+}
+  ? PgTransactionClient
+  : TClient extends { backend: 'sqlite' }
+    ? SqliteTransactionClient
+    : TransactionClient;
+
+interface ActiveTxState {
+  txClient: TransactionClient;
+  savepointSeq: number;
+}
+
+const txStorage = new AsyncLocalStorage<Map<object, ActiveTxState>>();
+const sqliteMutexes = new WeakMap<BetterSqliteDatabase, Promise<void>>();
+
+function resolveIsolationSql(isolation?: IsolationLevel): string | undefined {
+  if (isolation === undefined) return undefined;
+  const sql = ISOLATION_SQL[isolation];
+  if (!sql) {
+    throw new Error(`Unsupported transaction isolation level: ${String(isolation)}`);
+  }
+  return sql;
+}
+
+function getRootKey(client: DbClient | TransactionClient): object {
+  return client.backend === 'postgres' ? client.pool : client.sqlite;
+}
+
+function isTransactionClient(client: DbClient | TransactionClient): client is TransactionClient {
+  return client.backend === 'postgres' ? 'client' in client : !('path' in client);
+}
+
+async function withSqliteLock<T>(sqlite: BetterSqliteDatabase, fn: () => Promise<T>): Promise<T> {
+  const prev = sqliteMutexes.get(sqlite) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  sqliteMutexes.set(sqlite, prev.then(() => next, () => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+async function runInSavepoint<T>(
+  state: ActiveTxState,
+  fn: (tx: TransactionClient) => Promise<T> | T,
+): Promise<T> {
+  const sp = `tx_sp_${++state.savepointSeq}`;
+  const tx = state.txClient;
+
+  if (tx.backend === 'postgres') {
+    await tx.client.query(`SAVEPOINT ${sp}`);
+    try {
+      const result = await fn(tx);
+      await tx.client.query(`RELEASE SAVEPOINT ${sp}`);
+      return result;
+    } catch (error) {
+      await tx.client.query(`ROLLBACK TO SAVEPOINT ${sp}`).catch(() => {});
+      await tx.client.query(`RELEASE SAVEPOINT ${sp}`).catch(() => {});
+      throw error;
+    }
+  }
+
+  tx.sqlite.exec(`SAVEPOINT ${sp}`);
+  try {
+    const result = await fn(tx);
+    tx.sqlite.exec(`RELEASE SAVEPOINT ${sp}`);
+    return result;
+  } catch (error) {
+    try {
+      tx.sqlite.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+      tx.sqlite.exec(`RELEASE SAVEPOINT ${sp}`);
+    } catch {
+      // Preserve the original callback error if rollback fails.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Runs `fn` inside a database transaction for either PostgreSQL or SQLite.
+ * Nested calls (via the `tx` handle or the same root `client` within the
+ * async call chain) automatically use SQL savepoints.
+ */
+export async function withTransaction<TClient extends DbClient | TransactionClient, TResult>(
+  client: TClient,
+  fn: (tx: TransactionClientFor<TClient>) => Promise<TResult> | TResult,
+  options: WithTransactionOptions = {},
+): Promise<TResult> {
+  const isolationSql = resolveIsolationSql(options.isolation);
+  const rootKey = getRootKey(client);
+  const currentMap = txStorage.getStore();
+  const existingState = currentMap?.get(rootKey);
+
+  if (existingState) {
+    return runInSavepoint(
+      existingState,
+      fn as (tx: TransactionClient) => Promise<TResult> | TResult,
+    );
+  }
+
+  if (isTransactionClient(client)) {
+    const fallbackState: ActiveTxState = { txClient: client, savepointSeq: 0 };
+    return runInSavepoint(
+      fallbackState,
+      fn as (tx: TransactionClient) => Promise<TResult> | TResult,
+    );
+  }
+
+  const rootClient = client as DbClient;
+  const nextMap = new Map(currentMap);
+
+  if (rootClient.backend === 'postgres') {
+    const poolClient = await rootClient.pool.connect();
+    const beginSql = isolationSql ? `BEGIN ISOLATION LEVEL ${isolationSql}` : 'BEGIN';
+    try {
+      await poolClient.query(beginSql);
+      const txClient: PgTransactionClient = {
+        backend: 'postgres',
+        db: drizzlePg(poolClient, { schema: pgSchema }),
+        pool: rootClient.pool,
+        client: poolClient,
+      };
+      nextMap.set(rootKey, { txClient, savepointSeq: 0 });
+      const result = await txStorage.run(nextMap, () =>
+        fn(txClient as TransactionClientFor<TClient>),
+      );
+      await poolClient.query('COMMIT');
+      return result;
+    } catch (error) {
+      await poolClient.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      poolClient.release();
+    }
+  }
+
+  return withSqliteLock(rootClient.sqlite, async () => {
+    rootClient.sqlite.exec('BEGIN');
+    const txClient: SqliteTransactionClient = {
+      backend: 'sqlite',
+      db: rootClient.db,
+      sqlite: rootClient.sqlite,
+    };
+    nextMap.set(rootKey, { txClient, savepointSeq: 0 });
+    try {
+      const result = await txStorage.run(nextMap, () =>
+        fn(txClient as TransactionClientFor<TClient>),
+      );
+      rootClient.sqlite.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        rootClient.sqlite.exec('ROLLBACK');
+      } catch {
+        // Preserve the original callback error if rollback fails.
+      }
+      throw error;
+    }
+  });
+}
