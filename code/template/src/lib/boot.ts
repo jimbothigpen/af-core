@@ -7,17 +7,51 @@
 
 import { config, log, migrate } from './server';
 
-let bootPromise: Promise<void> | undefined;
+export type MigrationState = 'pending' | 'done' | 'failed';
 
-/** Runs migrations once per process; records (but does not throw) failures. */
+const RETRY_INTERVAL_MS = 30_000;
+
+let state: MigrationState = 'pending';
+let bootPromise: Promise<void> | undefined;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearRetryTimer(): void {
+  if (retryTimer !== undefined) {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
+}
+
+function scheduleRetry(): void {
+  clearRetryTimer();
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    if (state === 'done') return;
+    bootPromise = attemptBoot();
+  }, RETRY_INTERVAL_MS);
+  retryTimer.unref?.();
+}
+
+async function attemptBoot(): Promise<void> {
+  try {
+    await migrate();
+    state = 'done';
+    clearRetryTimer();
+    log.info('service ready', { service: config.service, version: config.version, backend: config.dbBackend });
+  } catch (error) {
+    state = 'failed';
+    log.error('boot migrations failed', { error: error instanceof Error ? error.message : String(error) });
+    scheduleRetry();
+  }
+}
+
+/** Returns the current boot migration state. */
+export function migrationState(): MigrationState {
+  return state;
+}
+
+/** Runs migrations once per process; records (but does not throw) failures and retries every 30 s until done. */
 export function runBoot(): Promise<void> {
-  bootPromise ??= (async () => {
-    try {
-      await migrate();
-      log.info('service ready', { service: config.service, version: config.version, backend: config.dbBackend });
-    } catch (error) {
-      log.error('boot migrations failed', { error: error instanceof Error ? error.message : String(error) });
-    }
-  })();
+  bootPromise ??= attemptBoot();
   return bootPromise;
 }

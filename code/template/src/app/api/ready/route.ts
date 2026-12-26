@@ -1,5 +1,6 @@
 import { createReadyHandler } from '@agent-fabric/core/ops';
 import { resolveSessionSecret } from '@/lib/auth';
+import { migrationState } from '@/lib/boot';
 import { config, getDb } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -7,6 +8,15 @@ export const dynamic = 'force-dynamic';
 const ready = createReadyHandler({
   service: config.service,
   checks: [
+    {
+      name: 'migrations',
+      check: () => {
+        const state = migrationState();
+        if (state !== 'done') {
+          throw new Error(`migrations ${state}`);
+        }
+      },
+    },
     {
       name: 'database',
       check: async () => {
