@@ -52,10 +52,11 @@ export {
   BodyTooLargeError,
   DEFAULT_MAX_JSON_BYTES,
   InvalidJsonError,
+  parseJsonBody,
   readBodyWithLimit,
   readJsonWithLimit,
 } from './bodyLimit.js';
-export type { ReadBodyOptions, ReadJsonOptions } from './bodyLimit.js';
+export type { JsonBodySchema, ReadBodyOptions, ReadJsonOptions } from './bodyLimit.js';
 
 export {
   buildCapabilitiesPayload,

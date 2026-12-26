@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { PublicError } from '../../src/ops/errors.js';
 import {
   BodyTooLargeError,
   DEFAULT_MAX_JSON_BYTES,
   InvalidJsonError,
+  parseJsonBody,
+  publicError,
   readBodyWithLimit,
   readJsonWithLimit,
 } from '../../src/ops/index.js';
@@ -231,5 +234,92 @@ describe('readJsonWithLimit', () => {
 
     const whitespaceReq = new Request('https://api.example.test/items', { method: 'POST', body: ' \n\t ' });
     await expect(readJsonWithLimit(whitespaceReq, { allowEmpty: true })).resolves.toBeUndefined();
+  });
+});
+
+describe('parseJsonBody', () => {
+  const Schema = z.object({
+    name: z.string(),
+    count: z.number(),
+  });
+
+  function jsonRequest(
+    body: unknown,
+    contentType: string | null = 'application/json',
+  ): Request {
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    return new Request('https://api.example.test/items', {
+      method: 'POST',
+      headers: contentType === null ? undefined : { 'content-type': contentType },
+      body: text,
+    });
+  }
+
+  it('parses and validates a JSON body with maxBytes and timeoutMs', async () => {
+    const req = jsonRequest({ name: 'alpha', count: 3 });
+    await expect(
+      parseJsonBody(req, Schema, { maxBytes: 128, timeoutMs: 1000 }),
+    ).resolves.toEqual({ name: 'alpha', count: 3 });
+  });
+
+  it('accepts a charset parameter and +json media types', async () => {
+    await expect(
+      parseJsonBody(jsonRequest({ name: 'alpha', count: 3 }, 'application/json; charset=utf-8'), Schema),
+    ).resolves.toEqual({ name: 'alpha', count: 3 });
+    await expect(
+      parseJsonBody(
+        jsonRequest({ name: 'alpha', count: 3 }, 'application/merge-patch+json; charset=utf-8'),
+        Schema,
+      ),
+    ).resolves.toEqual({ name: 'alpha', count: 3 });
+  });
+
+  it('rejects missing or non-JSON Content-Type with PublicError 415', async () => {
+    for (const contentType of [null, 'text/plain', 'application/x-www-form-urlencoded']) {
+      const error = await parseJsonBody(jsonRequest({ name: 'alpha', count: 3 }, contentType), Schema)
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PublicError);
+      expect(error).toMatchObject({ status: 415 });
+    }
+  });
+
+  it('rejects broken JSON with 400 invalid_json', async () => {
+    const error = await parseJsonBody(jsonRequest('{"name": '), Schema)
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 400, code: 'invalid_json' });
+  });
+
+  it('rejects schema failures with 400 invalid_request naming field paths and never values', async () => {
+    const secret = 'super-secret-input-value';
+    const NestedSchema = z.object({
+      name: z.string(),
+      nested: z.object({ email: z.string().email() }),
+    });
+    const error = await parseJsonBody(
+      jsonRequest({ name: 42, nested: { email: secret } }),
+      NestedSchema,
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PublicError);
+    expect(error).toMatchObject({ status: 400, code: 'invalid_request' });
+    const message = (error as PublicError).message;
+    expect(message).toContain('name');
+    expect(message).toContain('nested.email');
+    expect(message).not.toContain(secret);
+    expect(message).not.toContain('42');
+
+    const reply = publicError(error);
+    expect(reply.status).toBe(400);
+    const text = await reply.text();
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain('42');
+  });
+
+  it('rejects bodies larger than maxBytes with 413', async () => {
+    const req = jsonRequest({ name: 'x'.repeat(200), count: 1 });
+    await expect(parseJsonBody(req, Schema, { maxBytes: 20 })).rejects.toMatchObject({
+      status: 413,
+      code: 'payload_too_large',
+    });
   });
 });
