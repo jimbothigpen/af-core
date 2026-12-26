@@ -1,4 +1,5 @@
 import { jsonResponse } from './response.js';
+import { CORE_VERSION, resolveVersion } from './version.js';
 
 /**
  * Liveness and readiness handlers for `@agent-fabric/core/ops`.
@@ -12,13 +13,18 @@ export interface HealthPayload {
   status: 'ok';
   service: string;
   version: string;
+  build: string;
+  commit: string;
+  coreVersion: string;
   uptimeSeconds: number;
   timestamp: string;
 }
 
 export interface HealthHandlerOptions {
   service: string;
-  version: string;
+  version?: string;
+  build?: string;
+  commit?: string;
   /** Clock injection for deterministic timestamps. */
   now?: () => Date;
   /** Uptime source in seconds; defaults to `process.uptime()`. */
@@ -29,13 +35,18 @@ export interface ReadyCheck {
   /** Stable identifier reported in the response body. */
   name: string;
   /** Resolves (or returns) when the dependency is healthy; throws when not. */
-  check: () => unknown | Promise<unknown>;
+  check: (signal: AbortSignal) => unknown | Promise<unknown>;
+  /** Whether a failure marks the service `not_ready` (503). Defaults to `true`. */
+  critical?: boolean;
 }
 
 export type ReadyCheckStatus = 'ok' | 'error';
 
+export type ReadyStatus = 'ready' | 'degraded' | 'not_ready';
+
 export interface ReadyCheckResult {
   status: ReadyCheckStatus;
+  critical: boolean;
   durationMs: number;
   /** Only present when error detail is enabled for the caller. */
   error?: string;
@@ -52,7 +63,7 @@ export interface ReadyCheckResult {
 export type ReadyErrorDetail = 'redacted' | 'full' | ((request?: Request) => boolean);
 
 export interface ReadyPayload {
-  status: 'ready' | 'not_ready';
+  status: ReadyStatus;
   service: string;
   checks: Record<string, ReadyCheckResult>;
   timestamp: string;
@@ -61,7 +72,7 @@ export interface ReadyPayload {
 export interface ReadyHandlerOptions {
   service: string;
   /** Named dependency checks, either an array or a name→check record. */
-  checks: ReadyCheck[] | Record<string, () => unknown | Promise<unknown>>;
+  checks: ReadyCheck[] | Record<string, (signal: AbortSignal) => unknown | Promise<unknown>>;
   /** Per-check timeout in milliseconds; a timeout counts as a failure. */
   timeoutMs?: number;
   /** Clock injection for deterministic timestamps. */
@@ -71,7 +82,7 @@ export interface ReadyHandlerOptions {
 }
 
 function toChecks(
-  checks: ReadyCheck[] | Record<string, () => unknown | Promise<unknown>>,
+  checks: ReadyCheck[] | Record<string, (signal: AbortSignal) => unknown | Promise<unknown>>,
 ): ReadyCheck[] {
   if (Array.isArray(checks)) return checks;
   return Object.entries(checks).map(([name, check]) => ({ name, check }));
@@ -81,25 +92,62 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  if (timeoutMs <= 0) return promise;
+async function runCheckWithTimeout(
+  check: ReadyCheck,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<void> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(parentSignal?.reason);
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason);
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const checkPromise = Promise.resolve().then(() => check.check(controller.signal));
+  checkPromise.catch(() => {});
+
+  if (timeoutMs <= 0) {
+    try {
+      await checkPromise;
+    } finally {
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    }
+    return;
+  }
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      promise,
+    await Promise.race([
+      checkPromise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Readiness check timed out after ${timeoutMs}ms`)), timeoutMs);
+        timer = setTimeout(() => {
+          const timeoutError = new Error(`Readiness check timed out after ${timeoutMs}ms`);
+          controller.abort(timeoutError);
+          reject(timeoutError);
+        }, timeoutMs);
         timer.unref?.();
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
   }
 }
 
 /** Creates a `GET`-compatible liveness handler for `/api/health`. */
 export function createHealthHandler(options: HealthHandlerOptions): () => Response {
-  const { service, version } = options;
+  const { service } = options;
+  const resolved =
+    options.version === undefined || options.build === undefined || options.commit === undefined
+      ? resolveVersion()
+      : undefined;
+  const version = options.version ?? resolved!.version;
+  const build = options.build ?? resolved!.build;
+  const commit = options.commit ?? resolved!.commit;
   const now = options.now ?? (() => new Date());
   const uptime = options.uptimeSeconds ?? (() => process.uptime());
 
@@ -108,6 +156,9 @@ export function createHealthHandler(options: HealthHandlerOptions): () => Respon
       status: 'ok',
       service,
       version,
+      build,
+      commit,
+      coreVersion: CORE_VERSION,
       uptimeSeconds: Math.max(0, Math.floor(uptime())),
       timestamp: now().toISOString(),
     };
@@ -118,10 +169,12 @@ export function createHealthHandler(options: HealthHandlerOptions): () => Respon
 /**
  * Creates a `GET`-compatible readiness handler for `/api/ready`.
  *
- * Every check runs concurrently; the handler responds `200` only when all
- * checks succeed, otherwise `503`. A throwing or timing-out check is reported
- * as `error` rather than propagating. Error text is redacted by default (see
- * {@link ReadyErrorDetail}).
+ * Every check runs concurrently with an `AbortSignal`; the handler responds
+ * `200` with `status: 'ready'` when all checks succeed, `200` with
+ * `status: 'degraded'` when only optional (`critical: false`) checks fail, and
+ * `503` with `status: 'not_ready'` when any critical check fails. A throwing or
+ * timing-out check is reported as `error` rather than propagating. Error text
+ * is redacted by default (see {@link ReadyErrorDetail}).
  */
 export function createReadyHandler(options: ReadyHandlerOptions): (request?: Request) => Promise<Response> {
   const { service } = options;
@@ -144,15 +197,17 @@ export function createReadyHandler(options: ReadyHandlerOptions): (request?: Req
     const withError = includeError(request);
     const results = await Promise.all(
       checks.map(async (check): Promise<[string, ReadyCheckResult]> => {
+        const critical = check.critical !== false;
         const startedAt = Date.now();
         try {
-          await withTimeout(Promise.resolve().then(() => check.check()), timeoutMs);
-          return [check.name, { status: 'ok', durationMs: Date.now() - startedAt }];
+          await runCheckWithTimeout(check, timeoutMs, request?.signal);
+          return [check.name, { status: 'ok', critical, durationMs: Date.now() - startedAt }];
         } catch (error) {
           return [
             check.name,
             {
               status: 'error',
+              critical,
               durationMs: Date.now() - startedAt,
               ...(withError ? { error: errorMessage(error) } : {}),
             },
@@ -164,13 +219,23 @@ export function createReadyHandler(options: ReadyHandlerOptions): (request?: Req
     const checkResults: Record<string, ReadyCheckResult> = {};
     for (const [name, result] of results) checkResults[name] = result;
 
-    const ready = results.every(([, result]) => result.status === 'ok');
+    const hasCriticalFailure = results.some(
+      ([, result]) => result.status === 'error' && result.critical,
+    );
+    const hasOptionalFailure = results.some(
+      ([, result]) => result.status === 'error' && !result.critical,
+    );
+    const status: ReadyStatus = hasCriticalFailure
+      ? 'not_ready'
+      : hasOptionalFailure
+        ? 'degraded'
+        : 'ready';
     const payload: ReadyPayload = {
-      status: ready ? 'ready' : 'not_ready',
+      status,
       service,
       checks: checkResults,
       timestamp: now().toISOString(),
     };
-    return jsonResponse(payload, ready ? 200 : 503);
+    return jsonResponse(payload, hasCriticalFailure ? 503 : 200);
   };
 }
