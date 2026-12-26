@@ -356,7 +356,11 @@ describe('createAgentRunner.run', () => {
     expect(result.finishReason).toBe('aborted');
     const toolStep = result.steps.find((s) => s.type === 'tool')!;
     expect(toolStep.toolResults).toHaveLength(2);
-    expect(toolStep.toolResults?.[0]).toMatchObject({ toolCallId: 'c1', ok: true, output: 'first-done' });
+    expect(toolStep.toolResults?.[0]).toMatchObject({
+      toolCallId: 'c1',
+      ok: false,
+      error: 'outcome unknown: cancelled',
+    });
     expect(toolStep.toolResults?.[1]).toMatchObject({
       toolCallId: 'c2',
       ok: false,

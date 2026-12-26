@@ -180,7 +180,10 @@ async function executeTool(
   }
 
   try {
-    const output = await tool.execute(validation.data, { signal, step, toolCallId: call.id, tenantId });
+    const output = await raceAbort(
+      Promise.resolve(tool.execute(validation.data, { signal, step, toolCallId: call.id, tenantId })),
+      signal,
+    );
     const budget = applyOutputBudget(output, maxChars);
     return {
       toolCallId: call.id,
@@ -196,7 +199,7 @@ async function executeTool(
       ok: false,
       output: '',
       durationMs: now() - startedAt,
-      error: errorMessage(error),
+      error: signal.aborted ? 'outcome unknown: cancelled' : errorMessage(error),
     };
   }
 }
@@ -277,7 +280,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   emit({ type: 'status', status: 'started' });
 
   try {
-    model = await config.resolveModel(config.modelRole);
+    model = await raceAbort(Promise.resolve(config.resolveModel(config.modelRole)), signal);
 
     const performTurn = async (request: ChatRequest): Promise<ChatCompletionResult> => {
       let attempt = 0;
@@ -349,9 +352,21 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
       const toolStarted = now();
       const results: AgentToolResult[] = [];
       for (const call of completion.toolCalls) {
-        toolCallCount += 1;
-        emit({ type: 'tool_call', id: call.id, name: call.name, arguments: safeJsonParse(call.arguments) });
-        const result = await executeTool(call, tools, step, signal, maxToolResultChars, tenantId, now);
+        let result: AgentToolResult;
+        if (signal.aborted) {
+          result = {
+            toolCallId: call.id,
+            name: call.name,
+            ok: false,
+            output: '',
+            durationMs: 0,
+            error: 'not run: cancelled',
+          };
+        } else {
+          toolCallCount += 1;
+          emit({ type: 'tool_call', id: call.id, name: call.name, arguments: safeJsonParse(call.arguments) });
+          result = await executeTool(call, tools, step, signal, maxToolResultChars, tenantId, now);
+        }
         results.push(result);
         messages.push({
           role: 'tool',
@@ -369,6 +384,11 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
       }
       steps.push({ step, type: 'tool', durationMs: now() - toolStarted, toolResults: results });
       emit({ type: 'status', status: 'tool_result' });
+
+      if (signal.aborted) {
+        finishReason = timedOut ? 'timeout' : 'aborted';
+        break;
+      }
 
       if (config.maxTotalTokens !== undefined && totalUsage.totalTokens > config.maxTotalTokens) {
         finishReason = 'budget';
