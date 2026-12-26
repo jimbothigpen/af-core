@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import BetterSqlite from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,8 +12,10 @@ import {
   createLocalUserSession,
   createLogoutHandler,
   createSessionManager,
+  createSqlSessionStore,
   getSessionSecret,
   hashPassword,
+  hashSessionId,
   isSecureCookie,
   serializeSessionCookie,
   sessionCookieName,
@@ -20,6 +23,7 @@ import {
   signSessionToken,
   verifySessionToken,
 } from '../../src/auth/index.js';
+import { SecretValidationError } from '../../src/config/index.js';
 import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
 
 const SECRET = 'test-session-secret-please-rotate';
@@ -47,11 +51,12 @@ describe('cookie naming', () => {
 });
 
 describe('cookie flags', () => {
-  it('sets Secure only for https public URLs', () => {
+  it('defaults Secure to true unless publicUrl starts with http://', () => {
     expect(isSecureCookie('https://af-rsch.example.test')).toBe(true);
     expect(isSecureCookie('HTTP://localhost:3000')).toBe(false);
-    expect(isSecureCookie(undefined)).toBe(false);
-    expect(isSecureCookie('ftp://x')).toBe(false);
+    expect(isSecureCookie('http://localhost:3000')).toBe(false);
+    expect(isSecureCookie(undefined)).toBe(true);
+    expect(isSecureCookie('ftp://x')).toBe(true);
   });
 
   it('serializes httpOnly, sameSite=lax, path=/, secure for https', () => {
@@ -398,5 +403,172 @@ describe('getSessionSecret', () => {
     expect(getSessionSecret({ AUTH_SESSION_SECRET: 'abc' })).toBe('abc');
     expect(getSessionSecret({ AUTH_SESSION_SECRET: '' })).toBeUndefined();
     expect(getSessionSecret({})).toBeUndefined();
+  });
+});
+
+describe('core-309 session store, rotation, idle timeout, and secret validation', () => {
+  const PREVIOUS = 'previous-session-secret-rotate-now';
+  const CURRENT = 'current-session-secret-very-strong';
+
+  it('runs assertSecrets on creation and rejects weak secrets when enforced', () => {
+    expect(() =>
+      createSessionManager({
+        service: 'rsch',
+        secrets: ['too-short'],
+        env: { NODE_ENV: 'production' },
+      }),
+    ).toThrow(SecretValidationError);
+
+    expect(() =>
+      createSessionManager({
+        service: 'rsch',
+        secrets: ['changeme'],
+        env: { SECRET_CHECK_MODE: 'enforce' },
+      }),
+    ).toThrow(SecretValidationError);
+  });
+
+  it('supports custom cookieName and accepts previous secret during rotation', () => {
+    const oldManager = createSessionManager({
+      cookieName: 'custom_sess',
+      secrets: [PREVIOUS],
+      maxAgeSeconds: 3600,
+      now: fixedNow,
+    });
+    expect(oldManager.cookieName).toBe('custom_sess');
+    const { token, setCookie } = oldManager.create({ sub: 'oidc-user-1', authMethod: 'oidc' });
+    expect(setCookie).toContain('custom_sess=');
+    expect(setCookie).toContain('Secure');
+
+    const rotatedManager = createSessionManager({
+      cookieName: 'custom_sess',
+      secrets: [CURRENT, PREVIOUS],
+      maxAgeSeconds: 3600,
+      now: fixedNow,
+    });
+    const req = new Request('https://af-rsch.example.test/api/me', {
+      headers: { cookie: `custom_sess=${token}` },
+    });
+    expect(rotatedManager.get(req)?.sub).toBe('oidc-user-1');
+
+    // New sessions are signed with CURRENT and rejected by a manager holding only PREVIOUS
+    const { token: newToken } = rotatedManager.create({ sub: 'oidc-user-2' });
+    expect(
+      oldManager.get(new Request('https://af-rsch.example.test/api/me', { headers: { cookie: `custom_sess=${newToken}` } })),
+    ).toBeNull();
+  });
+
+  it('with a store: cookie holds random id, store holds hash, logout revokes OIDC session so reuse fails', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    openClients.push(client);
+    await runAdvisoryMigrations(client);
+
+    const userId = randomUUID();
+    const now = Date.now();
+    sqlite
+      .prepare('INSERT INTO users (id, email, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(userId, 'oidc@example.test', 'default', now, now);
+
+    let nowMs = new Date('2026-01-02T03:04:05.000Z').getTime();
+    const store = createSqlSessionStore(client, { now: () => new Date(nowMs) });
+    const sm = createSessionManager({
+      service: 'rsch',
+      store,
+      secrets: [CURRENT],
+      maxAgeSeconds: 3600,
+      idleTimeoutSeconds: 300,
+      publicUrl: 'https://af-rsch.example.test',
+      now: () => new Date(nowMs),
+    });
+
+    const { token, setCookie } = await sm.create({ sub: userId, authMethod: 'oidc' });
+    expect(token.startsWith('v2.')).toBe(false);
+    expect(setCookie).toContain(`af_rsch_session=${token}`);
+
+    // Store holds the hash, not the raw cookie id
+    expect(await store.get(token)).toBeNull();
+    expect(await store.get(hashSessionId(token))).not.toBeNull();
+
+    const copiedCookie = setCookie.split(';')[0]!;
+    const authedReq = () => new Request('https://af-rsch.example.test/api/me', { headers: { cookie: copiedCookie } });
+    expect((await sm.get(authedReq()))?.sub).toBe(userId);
+
+    // Logout via createLogoutHandler ends the OIDC session for good
+    const logout = createLogoutHandler({
+      service: 'rsch',
+      publicUrl: 'https://af-rsch.example.test',
+      sessionManager: sm,
+    });
+    const logoutRes = await logout(
+      new Request('https://af-rsch.example.test/api/auth/logout', {
+        method: 'POST',
+        headers: { cookie: copiedCookie },
+      }),
+    );
+    expect(logoutRes.status).toBe(204);
+    expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    // Reusing the copied cookie after logout fails
+    expect(await sm.get(authedReq())).toBeNull();
+  });
+
+  it('enforces idleTimeoutSeconds and refreshes activity on get', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    openClients.push(client);
+    await runAdvisoryMigrations(client);
+
+    const userId = randomUUID();
+    const now = Date.now();
+    sqlite
+      .prepare('INSERT INTO users (id, email, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(userId, 'idle@example.test', 'default', now, now);
+
+    let nowMs = new Date('2026-01-02T03:04:05.000Z').getTime();
+    const store = createSqlSessionStore(client, { now: () => new Date(nowMs) });
+    const sm = createSessionManager({
+      service: 'rsch',
+      store,
+      secrets: [CURRENT],
+      maxAgeSeconds: 3600,
+      idleTimeoutSeconds: 120,
+      now: () => new Date(nowMs),
+    });
+
+    const { token } = await sm.create({ sub: userId, authMethod: 'oidc' });
+    const req = () =>
+      new Request('https://af-rsch.example.test/api/me', { headers: { cookie: `af_rsch_session=${token}` } });
+
+    // Activity at +90s keeps session alive and resets idle timer
+    nowMs += 90_000;
+    expect((await sm.get(req()))?.sub).toBe(userId);
+
+    // +90s more (180s total, 90s since last access) is still alive
+    nowMs += 90_000;
+    expect((await sm.get(req()))?.sub).toBe(userId);
+
+    // +120s without activity exceeds idleTimeoutSeconds -> rejected and revoked
+    nowMs += 120_000;
+    expect(await sm.get(req())).toBeNull();
+    expect(await store.get(hashSessionId(token))).toBeNull();
   });
 });

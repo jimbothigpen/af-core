@@ -243,6 +243,7 @@ export {
   verifySessionToken,
 } from './session.js';
 export type {
+  AsyncSessionManager,
   LogoutHandlerOptions,
   LogoutHandlerSyncOptions,
   LogoutSessionRevocationOptions,
@@ -254,7 +255,22 @@ export type {
   SessionTokenPayload,
   SessionTokenPurpose,
   SessionVerifierOptions,
+  StatefulSessionOptions,
 } from './session.js';
+
+export {
+  createRedisSessionStore,
+  createSqlSessionStore,
+  generateSessionId,
+  hashSessionId,
+} from './sessionStore.js';
+export type {
+  CreateSessionInput,
+  RedisSessionStoreOptions,
+  SessionRecord,
+  SessionStore,
+  SqlSessionStoreOptions,
+} from './sessionStore.js';
 
 export {
   CsrfError,
