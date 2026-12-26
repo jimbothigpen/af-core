@@ -34,7 +34,8 @@ describe('published testing helpers', () => {
     expect((await unauthorized.introspect(key)).status).toBe('unavailable');
   });
 
-  it.each(['sqlite', 'postgres'] as const)('isolates and cleans migrated %s databases', async (backend) => {
+  it.for(['sqlite', 'postgres'] as const)('isolates and cleans migrated %s databases', async (backend, context) => {
+    if (backend === 'postgres' && !process.env.TEST_DATABASE_URL?.trim()) context.skip();
     const first = await temporaryDb(backend);
     const second = await temporaryDb(backend);
     try {
