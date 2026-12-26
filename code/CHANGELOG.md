@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: migrated MCP server (`@agent-fabric/core/mcp`) to `@modelcontextprotocol/server` 2.6 with unchanged public API, tool/OpenAPI schemas, permissions, and wire replies (`core-334`).
 - **Non-breaking**: composed `SettingsPage` (`AuthenticationSection`, `ApiKeysPanel`, `AuditPanel`, `ConfigAssistantPanel`) behind `AuthGate` on `/settings` and `/assistant` with `?section=` deep links and a single Settings nav entry (`core-602`).
 - **BREAKING (template sessions)**: enabled shared OIDC sign-in (`createOidcHandlers`), persisted opaque revocable SQL sessions (`createSqlSessionStore`), wired the core DB API key adapter (`createDbApiKeyStore`) and shared OpenAPI descriptors (`includeCoreRoutes: true`) in `code/template/`; existing signed template session cookies require sign-in again. (`core-601`)
 - **Non-breaking**: added `createEventLog`, `toCheck`, `EventCursorError`, and `EventDataTooLargeError` in `@agent-fabric/core/db` backed by `0007_events` (`af_events`, `af_event_marks`) for transactional, multi-process event streaming. (`core-338`)
