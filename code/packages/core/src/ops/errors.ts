@@ -1,20 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { CsrfError } from '../auth/csrf.js';
-import {
-  LocalUserConflictError,
-  LocalUserNotFoundError,
-  LocalUserReadOnlyError,
-} from '../auth/local.js';
-import { BodyTooLargeError, InvalidJsonError } from './bodyLimit.js';
+import { PUBLIC_ERROR_SYMBOL } from './publicErrorMark.js';
 import { createLogger, redactSensitiveFields, type Logger } from './logger.js';
 import { json } from './response.js';
-import { UiDisabledError } from './uiGate.js';
 
 /**
  * Standard API error helpers for `@agent-fabric/core/ops`.
  *
  * `PublicError` represents safe, caller-facing HTTP errors. `publicError()`
- * passes `PublicError` through as-is and converts every other thrown value into
+ * passes marked errors through and converts every other thrown value into
  * a `500` `{ error: 'internal_error', message: 'Internal error', requestId }`
  * response while logging the redacted detail with the same `requestId`.
  */
@@ -26,6 +19,7 @@ export interface PublicErrorOptions extends ErrorOptions {
 
 /** An error whose status, code, and message are safe to return to HTTP callers. */
 export class PublicError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status: number;
   readonly code: string;
   readonly retryAfter?: number;
@@ -118,23 +112,19 @@ interface CallerFacingError extends Error {
 
 function isCallerFacingError(err: unknown): err is CallerFacingError {
   return (
-    err instanceof PublicError ||
-    err instanceof BodyTooLargeError ||
-    err instanceof InvalidJsonError ||
-    err instanceof UiDisabledError ||
-    err instanceof CsrfError ||
-    err instanceof LocalUserConflictError ||
-    err instanceof LocalUserNotFoundError ||
-    err instanceof LocalUserReadOnlyError
+    err instanceof Error &&
+    PUBLIC_ERROR_SYMBOL in err &&
+    err[PUBLIC_ERROR_SYMBOL] === true &&
+    'status' in err && typeof err.status === 'number' &&
+    Number.isInteger(err.status) && err.status >= 400 && err.status <= 599 &&
+    'code' in err && typeof err.code === 'string'
   );
 }
 
 /**
  * Converts an unknown thrown value into a safe HTTP `Response`.
  *
- * `PublicError` and caller-facing core error instances (`BodyTooLargeError`,
- * `InvalidJsonError`, `UiDisabledError`, `CsrfError`, `LocalUserConflictError`,
- * `LocalUserNotFoundError`, `LocalUserReadOnlyError`) are returned with their
+ * Errors carrying `PUBLIC_ERROR_SYMBOL = true` are returned with their
  * `status`, `code`, `message`, and optional `retryAfter`; all other errors
  * produce a `500` `internal_error` response with a `requestId` while logging
  * the redacted detail.

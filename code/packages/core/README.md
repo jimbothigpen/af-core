@@ -66,6 +66,14 @@ before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
 
 ## Ops Errors and Body Limits
 
+`@agent-fabric/core/ops` exports `PUBLIC_ERROR_SYMBOL` (`Symbol.for('@agent-fabric/core/public-error')`).
+Service errors can opt into safe caller-facing responses with
+`readonly [PUBLIC_ERROR_SYMBOL] = true as const`, an integer `status` (400–599),
+a string `code`, and a safe error message. Only mark errors whose details may
+be exposed to callers. Unmarked errors remain `500 internal_error`, even with
+`status` and `code`. `InvalidCursorError` maps to `400 invalid_cursor`;
+`ConfigLockedError` maps to `409 config_locked`.
+
 `@agent-fabric/core/ops` exports `PublicError`, `apiError`, `publicError`, and
 the public `json()` response helper. `readBodyWithLimit` / `readJsonWithLimit`
 accept `timeoutMs` (default `30000`) and `signal`, in addition to byte limits;

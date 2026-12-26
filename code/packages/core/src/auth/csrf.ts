@@ -15,6 +15,7 @@
  * cookie-authenticated mutation.
  */
 
+import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { getCookie } from './util.js';
 
 export interface CsrfConfig {
@@ -35,6 +36,7 @@ export interface CsrfConfig {
 }
 
 export class CsrfError extends Error {
+readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 403 as const;
   readonly code: string;
   constructor(code: string, message: string) {

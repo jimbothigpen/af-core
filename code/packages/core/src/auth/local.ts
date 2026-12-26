@@ -8,6 +8,7 @@
  */
 
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
 import { isLocalLoginEnabled } from './login.js';
@@ -296,6 +297,7 @@ export interface LocalUserUpdateInput {
 
 /** Thrown when creating a local user violates the `(tenant_id, username)` uniqueness constraint. */
 export class LocalUserConflictError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 409 as const;
   readonly code = 'conflict' as const;
 
@@ -307,6 +309,7 @@ export class LocalUserConflictError extends Error {
 
 /** Thrown when a referenced local user does not exist. */
 export class LocalUserNotFoundError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 404 as const;
   readonly code = 'not_found' as const;
 
@@ -318,6 +321,7 @@ export class LocalUserNotFoundError extends Error {
 
 /** Thrown when attempting to mutate a read-only environment break-glass account. */
 export class LocalUserReadOnlyError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 403 as const;
   readonly code = 'read_only_user' as const;
 

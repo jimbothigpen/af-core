@@ -9,6 +9,7 @@ import {
   BodyTooLargeError,
   InvalidJsonError,
   PublicError,
+PUBLIC_ERROR_SYMBOL,
   UiDisabledError,
   apiError,
   createLogger,
@@ -50,7 +51,7 @@ await expect(res.json()).resolves.toEqual({ error: code, message: err.message })
 
 it('publicError accepts a marked custom service error', async () => {
 class ServiceError extends Error {
-readonly [Symbol.for('@agent-fabric/core/public-error')] = true;
+readonly [PUBLIC_ERROR_SYMBOL] = true as const;
 readonly status = 429;
 readonly code = 'service_busy';
 readonly retryAfter = 3;
