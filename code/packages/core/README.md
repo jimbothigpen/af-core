@@ -460,7 +460,12 @@ patterns and returned keys also require explicit handling.
 
 ## Reverse Proxy & Login Throttling
 
-When deploying behind a reverse proxy (such as Traefik or Nginx), set `TRUST_PROXY=1` (or the exact trusted proxy hop count) so `clientIp()`, `throttleLocalLogin()`, and `throttleLocalLoginAsync()` resolve the real client IP from `X-Forwarded-For` and enforce per-IP limits across usernames. Without a trusted IP, only per-username limits apply; there is no shared unknown-IP ceiling. Leave `TRUST_PROXY=0` (default) when directly exposed so client-supplied `X-Forwarded-For` headers are ignored.
+When deploying behind a reverse proxy (such as Traefik or Nginx), set `TRUST_PROXY=1` (or the exact trusted proxy hop count) or a comma-separated list of trusted proxy IPv4/IPv6 addresses and CIDR networks (for example `TRUST_PROXY=127.0.0.1,10.0.0.0/8,fd00::/8`) so `resolveClientAddress()`, `clientIp()`, `throttleLocalLogin()`, and `throttleLocalLoginAsync()` resolve the real client IP from `X-Forwarded-For` and enforce per-IP limits across usernames. In list mode, the client address is the first entry from the right (starting with `peerAddress`, if provided) that is not in the trusted list; any invalid entry throws naming the entry. Without a trusted IP, only per-username limits apply; there is no shared unknown-IP ceiling. Leave `TRUST_PROXY=0` (default) when directly exposed so client-supplied `X-Forwarded-For` headers are ignored.
+
+### Account-wide login throttling and failed-attempt limiting
+
+- `throttleLocalLoginAsync(req, { accountRpm })`: optional per-username limit across all client addresses (`accountRpm` unset or `<= 0` disables it).
+- `createFailedAttemptLimiter({ limiter, perCredential, perAddress, windowMs, onStoreError })`: tracks failed authentication attempts via `recordFailure(request, credential)` (storing only the SHA-256 hex digest of `credential`, never the plaintext secret) and checks blocks via `isBlocked(request, credential)` without counting successful sign-ins. Setting `perCredential` or `perAddress` to `0` disables that limit.
 
 ## License
 

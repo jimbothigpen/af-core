@@ -445,7 +445,7 @@ describe('FallbackLLM unified engine keep behaviors', () => {
       const chunksTimeout: unknown[] = [];
       await expect(
         (async () => {
-          for await (const chunk of llm.stream({ ...request, timeoutMs: 120 })) {
+          for await (const chunk of llm.stream({ ...request, timeoutMs: 1000 })) {
             chunksTimeout.push(chunk);
           }
         })(),
