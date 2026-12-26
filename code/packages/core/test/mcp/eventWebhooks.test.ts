@@ -1,0 +1,820 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import {
+  Client as ClientV2,
+  StreamableHTTPClientTransport as StreamableHTTPClientTransportV2,
+} from '@modelcontextprotocol/client';
+import {
+  EventsClientExtension,
+  EventsError,
+  generateWebhookSecret,
+  verifyWebhookRequest,
+  type WebhookSecrets,
+} from '@modelcontextprotocol/client/ext/events';
+import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
+import {
+  createMcpHandler,
+  createSqlWebhookSubscriptionStore,
+  defineMcpEvent,
+  type McpAuthContext,
+  type McpEventContext,
+  type McpEventOptions,
+  type SqlWebhookSubscriptionStore,
+} from '../../src/mcp/index.js';
+import { createSqlSecretStore } from '../../src/secrets/index.js';
+
+const ENDPOINT = 'http://localhost/api/mcp';
+
+type Handler = (request: Request) => Promise<Response>;
+
+function handlerFetch(handler: Handler, token: string): typeof fetch {
+  return (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const headers = new Headers(request.headers);
+    headers.set('authorization', `Bearer ${token}`);
+    return handler(new Request(request, { headers }));
+  };
+}
+
+async function connectV2(handler: Handler, token: string) {
+  const events = new EventsClientExtension({ pollIntervalFloorMs: 10 });
+  const client = new ClientV2(
+    { name: 'webhook-test-client', version: '1.0.0' },
+    { versionNegotiation: { mode: 'auto' }, extensions: [events] },
+  );
+  const transport = new StreamableHTTPClientTransportV2(new URL(ENDPOINT), {
+    fetch: handlerFetch(handler, token),
+  });
+  await client.connect(transport);
+  return {
+    client,
+    events,
+    close: async () => {
+      await transport.terminateSession?.().catch(() => {});
+      await client.close();
+    },
+  };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await sleep(20);
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+}
+
+function makeAuth(subject: string, tenantId: string, scopes = ['events:read']): McpAuthContext {
+  return { subject, tenantId, scopes, authMethod: 'api_key' };
+}
+
+function makeOrderEvent(store: Array<{ id: string; tenantId: string; orderId: string }>) {
+  return defineMcpEvent({
+    name: 'order.created',
+    description: 'Order created',
+    inputSchema: z.object({}).strict(),
+    payloadSchema: z.object({ orderId: z.string(), tenantId: z.string() }).strict(),
+    scopes: ['events:read'],
+    check: (ctx: McpEventContext, _args, cursor) => {
+      const tenantEvents = store.filter((e) => e.tenantId === ctx.tenantId);
+      const start = cursor === null ? tenantEvents.length : Number(cursor);
+      const slice = tenantEvents.slice(start);
+      return {
+        events: slice.map((item) => ({
+          eventId: item.id,
+          data: { orderId: item.orderId, tenantId: item.tenantId },
+        })),
+        cursor: String(start + slice.length),
+      };
+    },
+  });
+}
+
+async function readNodeRequestBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function sendFetchResponse(res: ServerResponse, response: Response): Promise<void> {
+  res.statusCode = response.status;
+  response.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+  const buf = Buffer.from(await response.arrayBuffer());
+  res.end(buf);
+}
+
+interface LocalReceiver {
+  origin: string;
+  url: string;
+  close: () => Promise<void>;
+}
+
+async function startLocalReceiver(
+  handler: (req: Request, rawHeaders: IncomingMessage['headers']) => Promise<Response> | Response,
+): Promise<LocalReceiver> {
+  const server = createServer(async (req, res) => {
+    try {
+      const body = await readNodeRequestBody(req);
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        res.statusCode = 500;
+        res.end();
+        return;
+      }
+      const origin = `http://127.0.0.1:${address.port}`;
+      const url = `${origin}${req.url ?? '/'}`;
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (Array.isArray(value)) {
+          for (const v of value) headers.append(key, v);
+        } else if (value !== undefined) {
+          headers.set(key, value);
+        }
+      }
+      const request = new Request(url, {
+        method: req.method ?? 'POST',
+        headers,
+        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : new Uint8Array(body),
+      });
+      const response = await handler(request, req.headers);
+      await sendFetchResponse(res, response);
+    } catch (err) {
+      res.statusCode = 500;
+      res.end(String(err));
+    }
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Failed to bind local receiver');
+  }
+  const origin = `http://127.0.0.1:${address.port}`;
+  return {
+    origin,
+    url: `${origin}/webhook`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+function makeSecretTracker(): {
+  secrets: WebhookSecrets;
+  addPending: (secret: string) => void;
+  bindSubscription: (id: string, secret: string) => void;
+} {
+  const pending = new Set<string>();
+  const byId = new Map<string, string[]>();
+  return {
+    addPending: (secret) => pending.add(secret),
+    bindSubscription: (id, secret) => {
+      pending.delete(secret);
+      byId.set(id, [secret]);
+    },
+    secrets: {
+      forSubscription: (id) => byId.get(id),
+      pending: () => [...pending],
+    },
+  };
+}
+
+describe('MCP Events webhooks (SEP-3415)', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop()!;
+      await Promise.resolve(fn()).catch(() => {});
+    }
+  });
+
+  async function createSharedStore(): Promise<{
+    db: DbClient;
+    store: SqlWebhookSubscriptionStore;
+    encryptionKey: string;
+  }> {
+    const db = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
+    cleanups.push(() => db.close());
+    await runAdvisoryMigrations(db, { migrations: coreMigrations });
+    const encryptionKey = randomBytes(32).toString('base64');
+    const secrets = createSqlSecretStore(db, { key: encryptionKey });
+    const store = createSqlWebhookSubscriptionStore({ client: db, secrets });
+    return { db, store, encryptionKey };
+  }
+
+  it('offers no webhook delivery while eventOptions.webhooks is off', async () => {
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const handler = createMcpHandler({
+      name: 'webhooks-off',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: { checkIntervalMs: 20 },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    await expect(
+      conn.client.request(
+        {
+          method: 'events/subscribe',
+          params: {
+            name: 'order.created',
+            arguments: {},
+            delivery: {
+              mode: 'webhook',
+              url: 'https://hooks.example.com/mcp',
+              secret: generateWebhookSecret(),
+            },
+          },
+        } as never,
+        z.any(),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('performs endpoint check, verifies Standard Webhooks signature, and delivers events to a local trusted receiver', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const seenKinds: string[] = [];
+    const deliveredEvents: Array<{ subscriptionId: string; payload: unknown }> = [];
+    let sawSignatureHeader = false;
+
+    const receiver = await startLocalReceiver(async (request) => {
+      if (request.headers.get('webhook-signature')) {
+        sawSignatureHeader = true;
+      }
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      seenKinds.push(verified.kind);
+      if (verified.kind === 'verification') {
+        return verified.response;
+      }
+      if (verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push({
+          subscriptionId: verified.subscriptionId,
+          payload: verified.event.data,
+        });
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const handler = createMcpHandler({
+      name: 'webhooks-basic',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const subResult = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: {
+            mode: 'webhook',
+            url: receiver.url,
+            secret,
+          },
+        },
+      } as never,
+      z.object({ id: z.string(), refreshBefore: z.string() }).passthrough(),
+    );
+
+    tracker.bindSubscription(subResult.id, secret);
+    expect(seenKinds).toContain('verification');
+    expect(sawSignatureHeader).toBe(true);
+
+    // Saved record has tenantId and subject taken from principal
+    const saved = await store.get(subResult.id);
+    expect(saved?.tenantId).toBe('tenant-a');
+    expect(saved?.subject).toBe('alice');
+
+    eventStore.push({ id: 'evt-1', tenantId: 'tenant-a', orderId: 'ord-101' });
+
+    await waitFor(() => deliveredEvents.length === 1);
+    expect(deliveredEvents[0]).toEqual({
+      subscriptionId: subResult.id,
+      payload: { orderId: 'ord-101', tenantId: 'tenant-a' },
+    });
+  });
+
+  it('retries webhook delivery after a 500 response from the receiver', { timeout: 15_000 }, async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    let eventAttempts = 0;
+    const webhookIds: string[] = [];
+    const deliveredEvents: Array<unknown> = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        eventAttempts += 1;
+        webhookIds.push(verified.webhookId);
+        if (eventAttempts === 1) {
+          return new Response('temporary error', { status: 500 });
+        }
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const handler = createMcpHandler({
+      name: 'webhooks-retry',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const subResult = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(subResult.id, secret);
+
+    eventStore.push({ id: 'evt-retry-1', tenantId: 'tenant-a', orderId: 'ord-retry' });
+
+    await waitFor(() => deliveredEvents.length === 1, 10_000);
+    expect(eventAttempts).toBe(2);
+    expect(webhookIds[0]).toBe(webhookIds[1]);
+    expect(deliveredEvents[0]).toEqual({ orderId: 'ord-retry', tenantId: 'tenant-a' });
+  });
+
+  it('stops delivering after subscription ttlMs expires', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: Array<unknown> = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const handler = createMcpHandler({
+      name: 'webhooks-expiry',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 120,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const subResult = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(subResult.id, secret);
+
+    expect(await store.get(subResult.id)).toBeDefined();
+    await sleep(200);
+
+    eventStore.push({ id: 'evt-after-expiry', tenantId: 'tenant-a', orderId: 'ord-expired' });
+    await sleep(120);
+
+    expect(deliveredEvents).toHaveLength(0);
+    expect(await store.get(subResult.id)).toBeUndefined();
+  });
+
+  it('stops delivering and removes subscription on events/unsubscribe', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: Array<unknown> = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const handler = createMcpHandler({
+      name: 'webhooks-unsub',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const subResult = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(subResult.id, secret);
+
+    eventStore.push({ id: 'evt-1', tenantId: 'tenant-a', orderId: 'ord-1' });
+    await waitFor(() => deliveredEvents.length === 1);
+
+    await conn.client.request(
+      {
+        method: 'events/unsubscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url },
+        },
+      } as never,
+      z.any(),
+    );
+
+    expect(await store.get(subResult.id)).toBeUndefined();
+
+    eventStore.push({ id: 'evt-2', tenantId: 'tenant-a', orderId: 'ord-2' });
+    await sleep(100);
+    expect(deliveredEvents).toHaveLength(1);
+  });
+
+  it('delivers from a second process sharing the subscription store', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: Array<{ subscriptionId: string; data: unknown }> = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push({
+          subscriptionId: verified.subscriptionId,
+          data: verified.event.data,
+        });
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const makeHandler = (checkIntervalMs: number) =>
+      createMcpHandler({
+        name: 'webhooks-second-proc',
+        version: '1.0.0',
+        authenticate: () => makeAuth('alice', 'tenant-a'),
+        tools: [],
+        eventOptions: {
+          checkIntervalMs,
+          webhooks: {
+            store,
+            trustedOrigins: [receiver.origin],
+          },
+        },
+        events: [makeOrderEvent(eventStore)],
+      });
+
+    // Process 1 creates the subscription (slow check interval so process 2 delivers)
+    const handler1 = makeHandler(60_000);
+    const conn1 = await connectV2(handler1, 'tok');
+    cleanups.push(conn1.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub1 = await conn1.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub1.id, secret);
+
+    // Process 2 shares the store and refreshes the subscription
+    const handler2 = makeHandler(25);
+    const conn2 = await connectV2(handler2, 'tok');
+    cleanups.push(conn2.close);
+
+    const sub2 = await conn2.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    expect(sub2.id).toBe(sub1.id);
+
+    eventStore.push({ id: 'evt-p2', tenantId: 'tenant-a', orderId: 'ord-p2' });
+    await waitFor(() => deliveredEvents.length === 1);
+    expect(deliveredEvents[0]).toEqual({
+      subscriptionId: sub1.id,
+      data: { orderId: 'ord-p2', tenantId: 'tenant-a' },
+    });
+  });
+
+  it('refuses private addresses when trustedOrigins is not configured', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const receiver = await startLocalReceiver(() => new Response(null, { status: 200 }));
+    cleanups.push(receiver.close);
+
+    const handler = createMcpHandler({
+      name: 'webhooks-no-trusted',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    // http://127.0.0.1 is refused without trustedOrigins
+    await expect(
+      conn.client.request(
+        {
+          method: 'events/subscribe',
+          params: {
+            name: 'order.created',
+            arguments: {},
+            delivery: {
+              mode: 'webhook',
+              url: receiver.url,
+              secret: generateWebhookSecret(),
+            },
+          },
+        } as never,
+        z.any(),
+      ),
+    ).rejects.toThrow();
+
+    // https://127.0.0.1 is also refused by nodeWebhookSender (private address)
+    await expect(
+      conn.client.request(
+        {
+          method: 'events/subscribe',
+          params: {
+            name: 'order.created',
+            arguments: {},
+            delivery: {
+              mode: 'webhook',
+              url: 'https://127.0.0.1:65432/webhook',
+              secret: generateWebhookSecret(),
+            },
+          },
+        } as never,
+        z.any(),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('prunes expired subscriptions at most once per hour on delivery, never at startup, and logs faults', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: Array<unknown> = [];
+    const loggedErrors: Array<{ message: string; context?: Record<string, unknown> }> = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    let failPrune = false;
+    const pruneCalls: number[] = [];
+    const origPrune = store.pruneExpired.bind(store);
+    store.pruneExpired = async (beforeMs?: number) => {
+      pruneCalls.push(beforeMs ?? -1);
+      if (failPrune) {
+        throw new Error('prune failed');
+      }
+      return origPrune(beforeMs);
+    };
+
+    const handler = createMcpHandler({
+      name: 'webhooks-prune',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      logger: {
+        error: (message, context) => {
+          loggedErrors.push({ message, context });
+        },
+      },
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    // Never called at process start
+    expect(pruneCalls).toHaveLength(0);
+
+    const conn = await connectV2(handler, 'tok');
+    cleanups.push(conn.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+
+    // Still not called before any delivery
+    expect(pruneCalls).toHaveLength(0);
+
+    // First delivery triggers pruneExpired(now - 1 hour)
+    const beforeDelivery = Date.now();
+    eventStore.push({ id: 'evt-p1', tenantId: 'tenant-a', orderId: 'ord-p1' });
+    await waitFor(() => deliveredEvents.length === 1 && pruneCalls.length === 1);
+
+    const oneHourMs = 3_600_000;
+    expect(pruneCalls[0]).toBeGreaterThanOrEqual(beforeDelivery - oneHourMs - 100);
+    expect(pruneCalls[0]).toBeLessThanOrEqual(Date.now() - oneHourMs + 100);
+
+    // Second delivery within 1 hour does not trigger pruneExpired again
+    eventStore.push({ id: 'evt-p2', tenantId: 'tenant-a', orderId: 'ord-p2' });
+    await waitFor(() => deliveredEvents.length === 2);
+    await sleep(50);
+    expect(pruneCalls).toHaveLength(1);
+
+    // Fault in pruneExpired is only logged and does not break delivery
+    const handlerFail = createMcpHandler({
+      name: 'webhooks-prune-fault',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      logger: {
+        error: (message, context) => {
+          loggedErrors.push({ message, context });
+        },
+      },
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+    const connFail = await connectV2(handlerFail, 'tok');
+    cleanups.push(connFail.close);
+
+    failPrune = true;
+    const secret2 = generateWebhookSecret();
+    tracker.addPending(secret2);
+    const sub2 = await connFail.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret: secret2 },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub2.id, secret2);
+
+    eventStore.push({ id: 'evt-p3', tenantId: 'tenant-a', orderId: 'ord-p3' });
+    await waitFor(() => loggedErrors.length > 0 && deliveredEvents.length >= 3);
+    expect(loggedErrors.some((e) => e.message.toLowerCase().includes('prune'))).toBe(true);
+  });
+});
