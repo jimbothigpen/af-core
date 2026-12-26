@@ -1,5 +1,6 @@
 import { Redis, type RedisOptions } from 'ioredis';
 
+import type { RedisInvalidationHook } from '../config/manager.js';
 import {
   buildRedisOptions,
   type RedisConnectionConfig,
@@ -110,6 +111,37 @@ export async function publishChannel(
 
 const channelSubscriptions = new WeakMap<Redis, Map<string, Set<(channel: string, message: string) => void>>>();
 
+function registerChannelListener(
+  client: Redis,
+  channel: string,
+  listener: (receivedChannel: string, message: string) => void,
+): { isFirst: boolean; remove: () => void } {
+  const subscriptions = channelSubscriptions.get(client) ?? new Map<string, Set<(channel: string, message: string) => void>>();
+  channelSubscriptions.set(client, subscriptions);
+  const handlers = subscriptions.get(channel) ?? new Set<(channel: string, message: string) => void>();
+  const isFirst = handlers.size === 0;
+
+  handlers.add(listener);
+  subscriptions.set(channel, handlers);
+  client.on('message', listener);
+
+  let stopped = false;
+  const remove = () => {
+    if (stopped) return;
+    stopped = true;
+
+    client.removeListener('message', listener);
+    handlers.delete(listener);
+    if (handlers.size > 0) return;
+
+    subscriptions.delete(channel);
+    if (subscriptions.size === 0) channelSubscriptions.delete(client);
+    void client.unsubscribe(channel).catch(() => undefined);
+  };
+
+  return { isFirst, remove };
+}
+
 export function subscribeChannel(
   client: Redis | null,
   channel: string,
@@ -124,9 +156,6 @@ export function subscribeChannel(
     ((error: unknown) => {
       log(`redis message handler failed channel=${channel}: ${errorMessage(error)}`);
     });
-  const subscriptions = channelSubscriptions.get(client) ?? new Map<string, Set<(channel: string, message: string) => void>>();
-  channelSubscriptions.set(client, subscriptions);
-  const handlers = subscriptions.get(channel) ?? new Set<(channel: string, message: string) => void>();
   const listener = (receivedChannel: string, message: string) => {
     if (receivedChannel !== channel) return;
     let payload: unknown;
@@ -142,27 +171,69 @@ export function subscribeChannel(
     }
   };
 
-  if (handlers.size === 0) {
+  const { isFirst, remove } = registerChannelListener(client, channel, listener);
+  if (isFirst) {
     void client.subscribe(channel).catch((error: unknown) => {
       log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
     });
   }
-  handlers.add(listener);
-  subscriptions.set(channel, handlers);
-  client.on('message', listener);
+  return remove;
+}
 
-  let stopped = false;
-  return () => {
-    if (stopped) return;
-    stopped = true;
+/**
+ * Adapts a publisher/subscriber `ioredis` pair into the `RedisInvalidationHook`
+ * contract expected by `ConfigManager`.
+ */
+export function createConfigInvalidation(
+  redis: Redis | null,
+  subscriber: Redis | null,
+  options: { log?: (message: string) => void; onHandlerError?: (error: unknown) => void } = {},
+): RedisInvalidationHook {
+  const log = options.log ?? console.warn;
 
-    client.removeListener('message', listener);
-    handlers.delete(listener);
-    if (handlers.size > 0) return;
+  return {
+    async publish(channel: string, message: string): Promise<boolean> {
+      if (!redis) return false;
+      try {
+        await redis.publish(channel, message);
+        return true;
+      } catch (error) {
+        log(
+          `redis publish dropped (transient=${isTransientRedisError(error)}) channel=${channel}: ${errorMessage(error)}`,
+        );
+        return false;
+      }
+    },
 
-    subscriptions.delete(channel);
-    if (subscriptions.size === 0) channelSubscriptions.delete(client);
-    void client.unsubscribe(channel).catch(() => undefined);
+    async subscribe(channel: string, handler: (message: string) => void): Promise<() => void> {
+      if (!subscriber) return () => undefined;
+
+      const onHandlerError =
+        options.onHandlerError ??
+        ((error: unknown) => {
+          log(`redis message handler failed channel=${channel}: ${errorMessage(error)}`);
+        });
+      const listener = (receivedChannel: string, message: string) => {
+        if (receivedChannel !== channel) return;
+        try {
+          void Promise.resolve(handler(message)).catch(onHandlerError);
+        } catch (error) {
+          onHandlerError(error);
+        }
+      };
+
+      const { isFirst, remove } = registerChannelListener(subscriber, channel, listener);
+      if (isFirst) {
+        try {
+          await subscriber.subscribe(channel);
+        } catch (error) {
+          remove();
+          log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
+          throw error;
+        }
+      }
+      return remove;
+    },
   };
 }
 
