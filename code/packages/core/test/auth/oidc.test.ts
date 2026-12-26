@@ -819,3 +819,109 @@ describe('OIDC token revocation', () => {
     await expect(withRevoke.revokeToken({ token: 'tok-1', tokenTypeHint: 'refresh_token' })).resolves.toBe(true);
   });
 });
+
+describe('createOidcClient partial options and Basic auth encoding', () => {
+  it('merges partial options when only scopes are given', () => {
+    const c = createOidcClient({
+      scopes: ['openid'],
+      env: {
+        OIDC_ISSUER: ISSUER,
+        OIDC_CLIENT_ID: CLIENT_ID,
+        OIDC_REDIRECT_URI: 'https://app.example.test/cb',
+        OIDC_SCOPES: 'openid profile email groups',
+      },
+    });
+    expect(c.config.scopes).toEqual(['openid']);
+    expect(c.config.issuer).toBe(ISSUER);
+    expect(c.config.clientId).toBe(CLIENT_ID);
+    expect(c.config.redirectUri).toBe('https://app.example.test/cb');
+  });
+
+  it('merges partial options when only issuer is given', () => {
+    const override = 'https://override.example.test';
+    const c = createOidcClient({
+      issuer: `${override}/`,
+      env: {
+        OIDC_ISSUER: ISSUER,
+        OIDC_CLIENT_ID: CLIENT_ID,
+        OIDC_REDIRECT_URI: 'https://app.example.test/cb',
+      },
+    });
+    expect(c.config.issuer).toBe(override);
+    expect(c.config.clientId).toBe(CLIENT_ID);
+
+    const withoutEnvIssuer = createOidcClient({
+      issuer: override,
+      env: {
+        OIDC_CLIENT_ID: CLIENT_ID,
+        OIDC_REDIRECT_URI: 'https://app.example.test/cb',
+      },
+    });
+    expect(withoutEnvIssuer.config.issuer).toBe(override);
+  });
+
+  it('fills missing options from env even when issuer, clientId, and redirectUri are given', () => {
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri: 'https://app.example.test/cb',
+      env: {
+        OIDC_CLIENT_SECRET: 'env-secret',
+        OIDC_SCOPES: 'openid email',
+        OIDC_GROUPS_CLAIM: 'roles',
+        OIDC_ROLE_MAPPING: 'admins=admin',
+        OIDC_ALLOWED_GROUPS: 'admins',
+        OIDC_DEFAULT_ROLE: 'member',
+      },
+    });
+    expect(c.config.clientSecret).toBe('env-secret');
+    expect(c.config.scopes).toEqual(['openid', 'email']);
+    expect(c.config.groupsClaim).toBe('roles');
+    expect(c.config.roleMapping).toEqual({ admins: 'admin' });
+    expect(c.config.allowedGroups).toEqual(['admins']);
+    expect(c.config.defaultRole).toBe('member');
+  });
+
+  it('produces the same form-encoded Basic auth header in token and revocation calls for id and secret with : and %', async () => {
+    const clientId = "client:id%1 !'()~";
+    const clientSecret = "sec:ret%2 !'()~";
+    const expectedAuth = `Basic ${Buffer.from('client%3Aid%251+%21%27%28%29%7E:sec%3Aret%252+%21%27%28%29%7E').toString('base64')}`;
+
+    let tokenAuth: string | undefined;
+    let revokeAuth: string | undefined;
+    const c = createOidcClient({
+      issuer: ISSUER,
+      clientId,
+      clientSecret,
+      redirectUri: 'https://app.example.test/cb',
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) {
+          return json({ ...discovery, revocation_endpoint: `${ISSUER}/revoke` });
+        }
+        if (url.endsWith('/token')) {
+          tokenAuth = new Headers(init?.headers).get('authorization') ?? undefined;
+          return json({ access_token: 'at', token_type: 'Bearer' });
+        }
+        if (url.endsWith('/revoke')) {
+          revokeAuth = new Headers(init?.headers).get('authorization') ?? undefined;
+          return new Response(null, { status: 200 });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+
+    await c.exchangeCode({ code: 'abc', codeVerifier: 'v'.repeat(43) });
+    await c.revokeToken({ token: 'at' });
+    const req = buildOidcRevocationRequest({
+      endpoint: `${ISSUER}/revoke`,
+      token: 'at',
+      clientId,
+      clientSecret,
+    });
+
+    expect(tokenAuth).toBe(expectedAuth);
+    expect(revokeAuth).toBe(expectedAuth);
+    expect(req.headers.authorization).toBe(expectedAuth);
+  });
+});

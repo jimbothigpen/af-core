@@ -130,27 +130,31 @@ function splitList(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
-/** Reads the OIDC configuration from the normalized env contract. */
-export function resolveOidcConfig(env: NodeJS.ProcessEnv = process.env): OidcConfig {
-  const issuer = getEnvOrFile('OIDC_ISSUER', env)?.trim();
-  const clientId = getEnvOrFile('OIDC_CLIENT_ID', env)?.trim();
-  const redirectUri = getEnvOrFile('OIDC_REDIRECT_URI', env)?.trim();
+function mergeOidcConfig(env: NodeJS.ProcessEnv, overrides: Partial<OidcConfig> = {}): OidcConfig {
+  const issuer = (overrides.issuer ?? getEnvOrFile('OIDC_ISSUER', env))?.trim();
+  const clientId = (overrides.clientId ?? getEnvOrFile('OIDC_CLIENT_ID', env))?.trim();
+  const redirectUri = (overrides.redirectUri ?? getEnvOrFile('OIDC_REDIRECT_URI', env))?.trim();
   if (!issuer) throw new OidcError('missing_issuer', 'OIDC_ISSUER is required');
   if (!clientId) throw new OidcError('missing_client_id', 'OIDC_CLIENT_ID is required');
   if (!redirectUri) throw new OidcError('missing_redirect_uri', 'OIDC_REDIRECT_URI is required');
+  const envScopes = splitList(getEnvOrFile('OIDC_SCOPES', env));
   return {
     issuer: issuer.replace(/\/+$/, ''),
     clientId,
-    clientSecret: getEnvOrFile('OIDC_CLIENT_SECRET', env),
+    clientSecret:
+      overrides.clientSecret !== undefined ? overrides.clientSecret : getEnvOrFile('OIDC_CLIENT_SECRET', env),
     redirectUri,
-    scopes: splitList(getEnvOrFile('OIDC_SCOPES', env)).length
-      ? splitList(getEnvOrFile('OIDC_SCOPES', env))
-      : ['openid', 'profile', 'email'],
-    groupsClaim: getEnvOrFile('OIDC_GROUPS_CLAIM', env)?.trim() || 'groups',
-    roleMapping: parseRoleMapping(getEnvOrFile('OIDC_ROLE_MAPPING', env)),
-    allowedGroups: splitList(getEnvOrFile('OIDC_ALLOWED_GROUPS', env)),
-    defaultRole: getEnvOrFile('OIDC_DEFAULT_ROLE', env)?.trim() || 'user',
+    scopes: overrides.scopes ?? (envScopes.length ? envScopes : ['openid', 'profile', 'email']),
+    groupsClaim: overrides.groupsClaim ?? (getEnvOrFile('OIDC_GROUPS_CLAIM', env)?.trim() || 'groups'),
+    roleMapping: overrides.roleMapping ?? parseRoleMapping(getEnvOrFile('OIDC_ROLE_MAPPING', env)),
+    allowedGroups: overrides.allowedGroups ?? splitList(getEnvOrFile('OIDC_ALLOWED_GROUPS', env)),
+    defaultRole: overrides.defaultRole ?? (getEnvOrFile('OIDC_DEFAULT_ROLE', env)?.trim() || 'user'),
   };
+}
+
+/** Reads the OIDC configuration from the normalized env contract. */
+export function resolveOidcConfig(env: NodeJS.ProcessEnv = process.env): OidcConfig {
+  return mergeOidcConfig(env);
 }
 
 export interface PkcePair {
@@ -500,6 +504,13 @@ export interface RevokeOidcTokenInput extends BuildOidcRevocationRequestInput {
   timeoutMs?: number;
 }
 
+/** Encodes client credentials for HTTP Basic auth per RFC 6749 §2.3.1. */
+function encodeBasicClient(id: string, secret: string): string {
+  const encodedId = new URLSearchParams({ value: id }).toString().slice('value='.length);
+  const encodedSecret = new URLSearchParams({ value: secret }).toString().slice('value='.length);
+  return `Basic ${Buffer.from(`${encodedId}:${encodedSecret}`).toString('base64')}`;
+}
+
 /**
  * Builds an RFC 7009 OAuth 2.0 Token Revocation POST request.
  *
@@ -521,9 +532,7 @@ export function buildOidcRevocationRequest(input: BuildOidcRevocationRequestInpu
     accept: 'application/json',
   };
   if (input.clientSecret) {
-    const encodedId = encodeURIComponent(input.clientId);
-    const encodedSecret = encodeURIComponent(input.clientSecret);
-    headers.authorization = `Basic ${Buffer.from(`${encodedId}:${encodedSecret}`).toString('base64')}`;
+    headers.authorization = encodeBasicClient(input.clientId, input.clientSecret);
   } else {
     body.set('client_id', input.clientId);
   }
@@ -583,26 +592,7 @@ function validateDiscoveryEndpoints(document: OidcDiscoveryDocument): void {
 /** Creates an OIDC client from an explicit config or the environment. */
 export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
   const env = options.env ?? process.env;
-  const explicit =
-    options.issuer !== undefined && options.clientId !== undefined && options.redirectUri !== undefined;
-  const base: OidcConfig = explicit
-    ? {
-        issuer: options.issuer as string,
-        clientId: options.clientId as string,
-        redirectUri: options.redirectUri as string,
-        clientSecret: options.clientSecret,
-        scopes: options.scopes ?? ['openid', 'profile', 'email'],
-        groupsClaim: options.groupsClaim ?? 'groups',
-        roleMapping: options.roleMapping ?? {},
-        allowedGroups: options.allowedGroups ?? [],
-        defaultRole: options.defaultRole ?? 'user',
-      }
-    : resolveOidcConfig(env);
-  const config: OidcConfig = {
-    ...base,
-    ...(options.clientSecret !== undefined ? { clientSecret: options.clientSecret } : {}),
-  };
-  config.issuer = config.issuer.replace(/\/+$/, '');
+  const config = mergeOidcConfig(env, options);
   requireHttpsOrLoopback(config.issuer, 'OIDC_ISSUER');
 
   const fetchImpl = options.fetch ?? fetch;
@@ -717,7 +707,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         accept: 'application/json',
       };
       if (config.clientSecret) {
-        headers.authorization = `Basic ${Buffer.from(`${config.clientId}:${config.clientSecret}`).toString('base64')}`;
+        headers.authorization = encodeBasicClient(config.clientId, config.clientSecret);
       }
       const response = await fetchImpl(discovery.token_endpoint, {
         method: 'POST',
