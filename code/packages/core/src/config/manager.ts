@@ -146,7 +146,11 @@ export class ConfigManager {
   /** Sets a value, preserving secret state unless explicitly changed. */
   async set(key: string, value: string, options: SetConfigOptions = {}): Promise<void> {
     this.assertUnlocked();
-    const existing = this.cache.get(key);
+    // Read the authoritative row from the store when backed by one so that
+    // empty/invalidated caches or concurrent secret promotions are respected.
+    const existing = this.store
+      ? (await this.store.loadAll()).find((r) => r.key === key)
+      : this.cache.get(key);
     const wasSecret = existing?.isSecret === true;
 
     if (wasSecret && options.secret === false && options.declassify !== true) {
