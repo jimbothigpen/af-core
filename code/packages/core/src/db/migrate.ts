@@ -293,6 +293,7 @@ export const usersMigrations: Migration[] = [
   {
     id: '0004_users_shared_columns',
     targetTable: 'users',
+    sqliteForeignKeysOff: true,
     pg: [
       `ALTER TABLE users ALTER COLUMN email DROP NOT NULL`,
       `DROP INDEX IF EXISTS users_email_key`,
