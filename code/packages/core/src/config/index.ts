@@ -1,3 +1,5 @@
+export { createDbConfigStore, type DbConfigStoreOptions } from './dbStore.js';
+
 export {
   getEnvBool,
   getEnvInt,

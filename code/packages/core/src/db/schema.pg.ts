@@ -1,4 +1,4 @@
-import { boolean, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { primaryKey, boolean, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * PostgreSQL flavour of the shared core tables. Kept intentionally close to the
@@ -6,12 +6,12 @@ import { boolean, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } 
  */
 
 export const appConfig = pgTable('app_config', {
-  key: text('key').primaryKey(),
+  key: text('key').notNull(),
   value: text('value').notNull(),
   isSecret: boolean('is_secret').notNull().default(false),
   tenantId: text('tenant_id').notNull().default('default'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [primaryKey({ columns: [table.tenantId, table.key] })]);
 
 export const users = pgTable(
   'users',

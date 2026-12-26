@@ -251,6 +251,38 @@ export const coreMigrations: Migration[] = [
       `ALTER TABLE local_users ADD COLUMN session_version integer NOT NULL DEFAULT 1`,
     ],
   },
+{
+id: '0004_tenant_app_config',
+pg: [
+`CREATE TABLE app_config_tenant (
+key text NOT NULL,
+value text NOT NULL,
+is_secret boolean NOT NULL DEFAULT false,
+tenant_id text NOT NULL DEFAULT 'default',
+updated_at timestamptz NOT NULL DEFAULT now(),
+PRIMARY KEY (tenant_id, key)
+)`,
+`LOCK TABLE app_config IN ACCESS EXCLUSIVE MODE`,
+`INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
+SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`,
+`DROP TABLE app_config`,
+`ALTER TABLE app_config_tenant RENAME TO app_config`,
+],
+sqlite: [
+`CREATE TABLE app_config_tenant (
+key text NOT NULL,
+value text NOT NULL,
+is_secret integer NOT NULL DEFAULT 0,
+tenant_id text NOT NULL DEFAULT 'default',
+updated_at integer NOT NULL,
+PRIMARY KEY (tenant_id, key)
+)`,
+`INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
+SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`,
+`DROP TABLE app_config`,
+`ALTER TABLE app_config_tenant RENAME TO app_config`,
+],
+},
 ];
 
 /**

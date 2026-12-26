@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { primaryKey, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 /**
  * SQLite flavour of the shared core tables (standalone self-host fallback).
@@ -8,12 +8,12 @@ import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqli
 const nowMs = () => new Date();
 
 export const appConfig = sqliteTable('app_config', {
-  key: text('key').primaryKey(),
+  key: text('key').notNull(),
   value: text('value').notNull(),
   isSecret: integer('is_secret', { mode: 'boolean' }).notNull().default(false),
   tenantId: text('tenant_id').notNull().default('default'),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
-});
+}, (table) => [primaryKey({ columns: [table.tenantId, table.key] })]);
 
 export const users = sqliteTable(
   'users',
