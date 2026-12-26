@@ -158,6 +158,7 @@
 
 ### `af-template`
 
+- **Non-breaking**: make copied template tests self-contained (removing repo-source Vitest aliases, adding `jsdom` devDependency, enforcing local relative-import boundaries, and relocating real-handler MCP verification cases to `@agent-fabric/verify`) (`core-625`).
 - **Non-breaking**: aligned the `@agent-fabric/verify` devDependency with workspace version `0.3.3`. (`core-606`)
 - Fixed: `/api/ready` reports `503` until boot migrations succeed, `boot.ts` exports `migrationState()` (shared via `globalThis`) and retries failed migrations every 30 s, and `server.ts` resets `dbPromise`/`migrationsPromise` on failure. (`core-125`)
 - **Breaking**: `config` rejects unknown `DB_BACKEND` values and accepts PostgreSQL aliases (`pg`, `postgresql`). (`core-127`)
