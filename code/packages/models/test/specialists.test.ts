@@ -58,29 +58,21 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       fetchMock as unknown as typeof fetch,
     );
 
-    expect(
-      await extractTextWithOcr(Buffer.from('img'), 'image/png', runner),
-    ).toBeNull();
-    expect(
-      await transcribeAudioWithStt(
-        Buffer.from('audio'),
-        'clip.wav',
-        'audio/wav',
-        runner,
-      ),
-    ).toBeNull();
+    expect(await extractTextWithOcr(Buffer.from('img'), 'image/png', runner)).toBeNull();
+    expect(await transcribeAudioWithStt(Buffer.from('audio'), 'clip.wav', 'audio/wav', runner)).toBeNull();
     expect(await synthesizeSpeech('Hello world', 'alloy', runner)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('extracts text via OCR and fails open on upstream error', async () => {
-    const okFetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          choices: [{ message: { content: '  # Extracted Heading  ' } }],
-        }),
-        { status: 200 },
-      ),
+    const okFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '  # Extracted Heading  ' } }],
+          }),
+          { status: 200 },
+        ),
     );
     const runner = createRunner(
       {
@@ -89,11 +81,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       okFetch as unknown as typeof fetch,
     );
 
-    const text = await extractTextWithOcr(
-      Buffer.from('abc'),
-      'image/png',
-      runner,
-    );
+    const text = await extractTextWithOcr(Buffer.from('abc'), 'image/png', runner);
     expect(text).toBe('# Extracted Heading');
     expect(okFetch).toHaveBeenCalledTimes(1);
 
@@ -104,9 +92,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       },
       errFetch as unknown as typeof fetch,
     );
-    expect(
-      await extractTextWithOcr(Buffer.from('abc'), 'image/png', failRunner),
-    ).toBeNull();
+    expect(await extractTextWithOcr(Buffer.from('abc'), 'image/png', failRunner)).toBeNull();
   });
 
   it('transcribes audio via STT and falls back to audioUnderstanding', async () => {
@@ -139,12 +125,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       fetchMock as unknown as typeof fetch,
     );
 
-    const result = await transcribeAudioWithStt(
-      Buffer.from('bytes'),
-      'voice.webm',
-      'audio/webm',
-      runner,
-    );
+    const result = await transcribeAudioWithStt(Buffer.from('bytes'), 'voice.webm', 'audio/webm', runner);
     expect(calls).toBe(2);
     expect(result).toEqual({
       text: 'hello from fallback',
@@ -153,11 +134,9 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
   });
 
   it('synthesizes speech, strips markdown/think tags, and falls back from wav to mp3', async () => {
-    expect(
-      sanitizeSpeechText(
-        '<think>internal</think>Hello [world](https://example.com) [1] ```ts\ncode\n```',
-      ),
-    ).toBe('Hello world');
+    expect(sanitizeSpeechText('<think>internal</think>Hello [world](https://example.com) [1] ```ts\ncode\n```')).toBe(
+      'Hello world',
+    );
 
     const formats: string[] = [];
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -191,10 +170,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
   });
 
   it('tracks saturation vs hard cooldowns via RoleCircuitBreaker and parses targets', () => {
-    expect(parseRoleTargetsEnv('gw1::m1, m2')).toEqual([
-      { providerId: 'gw1', modelKey: 'm1' },
-      { modelKey: 'm2' },
-    ]);
+    expect(parseRoleTargetsEnv('gw1::m1, m2')).toEqual([{ providerId: 'gw1', modelKey: 'm1' }, { modelKey: 'm2' }]);
     expect(parseRetryAfterMs('2')).toBe(2000);
     expect(parseRetryAfterMs('0')).toBe(500);
 
@@ -262,10 +238,12 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     let now = 10_000;
     const breaker = new RoleCircuitBreaker({ now: () => now });
     const key = circuitKey('ocr', { modelKey: 'm1' });
-    const error = createHttpStatusError(new Response('busy', {
-      status: 429,
-      headers: { 'Retry-After': '7' },
-    }));
+    const error = createHttpStatusError(
+      new Response('busy', {
+        status: 429,
+        headers: { 'Retry-After': '7' },
+      }),
+    );
 
     expect(breaker.recordFailure(key, error)).toBe(7000);
     now += 6999;
@@ -278,11 +256,13 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     const breaker = new RoleCircuitBreaker();
     const key = circuitKey('ocr', { modelKey: 'm1' });
 
-    expect(breaker.recordFailure(key, {
-      status: 429,
-      retryAfterMs,
-      response: { headers: { 'Retry-After': '7' } },
-    })).toBe(7000);
+    expect(
+      breaker.recordFailure(key, {
+        status: 429,
+        retryAfterMs,
+        response: { headers: { 'Retry-After': '7' } },
+      }),
+    ).toBe(7000);
   });
 
   it('rejects unknown provider id without falling back to env and continues to next target', async () => {
@@ -314,14 +294,12 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       },
     });
 
-    expect(() =>
-      resolveEndpoint({ providerId: 'missing-provider', modelKey: 'm1' }, 15_000),
-    ).toThrow(/unknown provider missing-provider/);
+    expect(() => resolveEndpoint({ providerId: 'missing-provider', modelKey: 'm1' }, 15_000)).toThrow(
+      /unknown provider missing-provider/,
+    );
 
     // Known provider without baseURL must not fall back to env
-    expect(
-      resolveEndpoint({ providerId: 'empty-gw', modelKey: 'm1' }, 15_000),
-    ).toBeNull();
+    expect(resolveEndpoint({ providerId: 'empty-gw', modelKey: 'm1' }, 15_000)).toBeNull();
 
     const fetchMock = vi.fn(async (url: string | URL | Request) => {
       expect(String(url)).toMatch(/^https:\/\/gateway\.example\.com\/v1/);
@@ -468,11 +446,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       circuitBreaker: breaker,
       enableSlotProbing: false,
     });
-    const ordered = await runner.orderedCandidates(
-      'ocr',
-      [primary, secondary],
-      15_000,
-    );
+    const ordered = await runner.orderedCandidates('ocr', [primary, secondary], 15_000);
     expect(ordered).toEqual([secondary]);
     expect(breakerKeys).toContain(primaryKey);
     expect(breakerKeys).toContain(secondaryKey);
@@ -526,16 +500,12 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       throw callbackError;
     });
 
-    await expect(
-      runner.runEntries([primary, secondary], 15_000, executor, onError),
-    ).rejects.toBe(callbackError);
+    await expect(runner.runEntries([primary, secondary], 15_000, executor, onError)).rejects.toBe(callbackError);
     expect(executor).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledExactlyOnceWith(primary, upstreamError);
 
     const reportError = vi.fn();
-    expect(
-      await runner.runEntries([primary, secondary], 15_000, executor, reportError),
-    ).toBeNull();
+    expect(await runner.runEntries([primary, secondary], 15_000, executor, reportError)).toBeNull();
     expect(reportError).toHaveBeenCalledTimes(2);
     expect(await runner.runEntries([], 15_000, executor, reportError)).toBeNull();
 
@@ -546,9 +516,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     });
     executor.mockClear();
     reportError.mockClear();
-    expect(
-      await skippedRunner.runEntries([primary, secondary], 15_000, executor, reportError),
-    ).toBeNull();
+    expect(await skippedRunner.runEntries([primary, secondary], 15_000, executor, reportError)).toBeNull();
     expect(executor).not.toHaveBeenCalled();
     expect(reportError).not.toHaveBeenCalled();
   });
@@ -590,48 +558,39 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     expect(roleBreaker.recordFailure(key, error)).toBe(5000);
   });
 
-  it.each([401, 403, 404, 405])('/slots idle-first probing is flag-gated and caches %s for 10 minutes', async (status) => {
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    try {
-      const slots = vi.fn(async (url: string | URL | Request) => {
-        if (String(url).startsWith('https://busy.example.com/slots')) {
-          return new Response(
-            JSON.stringify([
-              { is_processing: true },
-              { is_processing: false },
-            ]),
-            { status: 200 },
-          );
-        }
-        if (String(url).startsWith('https://idle.example.com/slots')) {
-          return new Response(JSON.stringify([{ is_processing: false }]), {
-            status: 200,
-          });
-        }
-        return new Response('not found', { status: 404 });
-      });
-      const baseContext = {
-        getRoleSlot: () => undefined,
-        resolveEndpoint: (target: { modelKey: string }) => ({
-          baseURL:
-            target.modelKey === 'busy'
-              ? 'https://busy.example.com/v1'
-              : 'https://idle.example.com/v1',
-          apiKey: 'not-needed',
-          headers: {},
-          modelKey: target.modelKey,
-          timeoutMs: 15_000,
-        }),
-        fetchImpl: slots as unknown as typeof fetch,
-      };
-      const disabled = new ModelSlotRunner({
-        ...baseContext,
-        enableSlotProbing: false,
-      });
-      expect(
-        await disabled.prioritizeByLlamaSlotAvailability(
-          [{ modelKey: 'busy' }, { modelKey: 'idle' }],
-          (target) => {
+  it.each([401, 403, 404, 405])(
+    '/slots idle-first probing is flag-gated and caches %s for 10 minutes',
+    async (status) => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      try {
+        const slots = vi.fn(async (url: string | URL | Request) => {
+          if (String(url).startsWith('https://busy.example.com/slots')) {
+            return new Response(JSON.stringify([{ is_processing: true }, { is_processing: false }]), { status: 200 });
+          }
+          if (String(url).startsWith('https://idle.example.com/slots')) {
+            return new Response(JSON.stringify([{ is_processing: false }]), {
+              status: 200,
+            });
+          }
+          return new Response('not found', { status: 404 });
+        });
+        const baseContext = {
+          getRoleSlot: () => undefined,
+          resolveEndpoint: (target: { modelKey: string }) => ({
+            baseURL: target.modelKey === 'busy' ? 'https://busy.example.com/v1' : 'https://idle.example.com/v1',
+            apiKey: 'not-needed',
+            headers: {},
+            modelKey: target.modelKey,
+            timeoutMs: 15_000,
+          }),
+          fetchImpl: slots as unknown as typeof fetch,
+        };
+        const disabled = new ModelSlotRunner({
+          ...baseContext,
+          enableSlotProbing: false,
+        });
+        expect(
+          await disabled.prioritizeByLlamaSlotAvailability([{ modelKey: 'busy' }, { modelKey: 'idle' }], (target) => {
             const endpoint = disabled.resolveEndpoint(target, 15_000);
             return endpoint
               ? {
@@ -640,50 +599,44 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
                   headers: endpoint.headers,
                 }
               : null;
+          }),
+        ).toEqual([{ modelKey: 'busy' }, { modelKey: 'idle' }]);
+        expect(slots).not.toHaveBeenCalled();
+
+        const enabled = new ModelSlotRunner({
+          ...baseContext,
+          enableSlotProbing: true,
+        });
+        const ordered = await enabled.prioritizeByLlamaSlotAvailability(
+          [{ modelKey: 'busy' }, { modelKey: 'idle' }],
+          (target) => {
+            const endpoint = enabled.resolveEndpoint(target, 15_000);
+            return endpoint
+              ? {
+                  baseURL: endpoint.baseURL,
+                  modelKey: endpoint.modelKey,
+                  headers: endpoint.headers,
+                }
+              : null;
           },
-        ),
-      ).toEqual([{ modelKey: 'busy' }, { modelKey: 'idle' }]);
-      expect(slots).not.toHaveBeenCalled();
+        );
+        expect(ordered).toEqual([{ modelKey: 'idle' }, { modelKey: 'busy' }]);
 
-      const enabled = new ModelSlotRunner({
-        ...baseContext,
-        enableSlotProbing: true,
-      });
-      const ordered = await enabled.prioritizeByLlamaSlotAvailability(
-        [{ modelKey: 'busy' }, { modelKey: 'idle' }],
-        (target) => {
-          const endpoint = enabled.resolveEndpoint(target, 15_000);
-          return endpoint
-            ? {
-                baseURL: endpoint.baseURL,
-                modelKey: endpoint.modelKey,
-                headers: endpoint.headers,
-              }
-            : null;
-        },
-      );
-      expect(ordered).toEqual([{ modelKey: 'idle' }, { modelKey: 'busy' }]);
+        slots.mockClear();
+        slots.mockImplementation(async () => new Response('not found', { status }));
+        expect(await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1')).toBeNull();
+        expect(slots).toHaveBeenCalledTimes(1);
 
-      slots.mockClear();
-      slots.mockImplementation(async () => new Response('not found', { status }));
-      expect(
-        await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1'),
-      ).toBeNull();
-      expect(slots).toHaveBeenCalledTimes(1);
+        nowSpy.mockReturnValue(1_000_000 + 10 * 60_000 - 1);
+        expect(await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1')).toBeNull();
+        expect(slots).toHaveBeenCalledTimes(1);
 
-      nowSpy.mockReturnValue(1_000_000 + 10 * 60_000 - 1);
-      expect(
-        await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1'),
-      ).toBeNull();
-      expect(slots).toHaveBeenCalledTimes(1);
-
-      nowSpy.mockReturnValue(1_000_000 + 10 * 60_000);
-      expect(
-        await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1'),
-      ).toBeNull();
-      expect(slots).toHaveBeenCalledTimes(2);
-    } finally {
-      nowSpy.mockRestore();
-    }
-  });
+        nowSpy.mockReturnValue(1_000_000 + 10 * 60_000);
+        expect(await enabled.probeLlamaSlotLoad('https://missing.example.com/v1', 'm1')).toBeNull();
+        expect(slots).toHaveBeenCalledTimes(2);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
 });

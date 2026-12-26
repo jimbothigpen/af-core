@@ -54,17 +54,27 @@ export {
 } from './retryAfter.js';
 export type { CooldownDecision, CooldownKind, CooldownTrackerOptions, ComputeCooldownInput } from './retryAfter.js';
 
-export {
-  RoleNotConfiguredError,
-  defineServiceRoles,
-  roleEnvSuffix,
-  roleEnvVar,
-  serviceEnvPrefix,
-} from './roles.js';
-export type { DefineServiceRolesOptions, RoleConfigSource, ServiceRoles } from './roles.js';
+export { RoleNotConfiguredError, defineServiceRoles, roleEnvSuffix, roleEnvVar, serviceEnvPrefix } from './roles.js';
+export type { DefineServiceRolesOptions, RoleConfigSource, RoleTarget, ServiceRoles } from './roles.js';
 
-export { AllTargetsFailedError, FallbackLLM, createFallbackLLM } from './fallback.js';
-export type { FallbackFailureEvent, FallbackLlmOptions, FallbackTarget } from './fallback.js';
+export {
+  AllTargetsFailedError,
+  FallbackCandidateSkippedError,
+  FallbackLLM,
+  TargetCircuitBreaker,
+  createFallbackLLM,
+  extractTargetCooldownMs,
+  filterAvailableTargets,
+  isTimeoutError,
+  runFallbackCandidates,
+} from './fallback.js';
+export type {
+  FallbackCandidateFailureHandler,
+  FallbackFailureEvent,
+  FallbackLlmOptions,
+  FallbackTarget,
+  TargetCircuitBreakerOptions,
+} from './fallback.js';
 
 export {
   MAX_RERANK_DOCS,

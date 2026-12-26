@@ -7,7 +7,12 @@ describe('FallbackLLM.complete', () => {
   it('returns the first successful target', async () => {
     const primary = new FakeChatModel('primary', [completion({ content: 'from primary' })]);
     const secondary = new FakeChatModel('secondary', [completion({ content: 'from secondary' })]);
-    const llm = new FallbackLLM({ targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }] });
+    const llm = new FallbackLLM({
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
+    });
     const result = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
     expect(result.content).toBe('from primary');
     expect(secondary.requests).toHaveLength(0);
@@ -17,7 +22,10 @@ describe('FallbackLLM.complete', () => {
     const primary = new FakeChatModel('primary', [new Error('boom')]);
     const secondary = new FakeChatModel('secondary', [completion({ content: 'ok' })]);
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       now: () => 0,
     });
     const result = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
@@ -30,7 +38,10 @@ describe('FallbackLLM.complete', () => {
     const secondary = new FakeChatModel('secondary', [completion({ content: 'ok' })]);
     let now = 0;
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       now: () => now,
     });
 
@@ -58,7 +69,10 @@ describe('FallbackLLM.complete', () => {
     const primary = new FakeChatModel('primary', [apiError(503), apiError(503), apiError(503)]);
     const secondary = new FakeChatModel('secondary', []);
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       now: () => now,
     });
 
@@ -80,7 +94,10 @@ describe('FallbackLLM.complete', () => {
     const primary = new FakeChatModel('primary', [apiError(400)]);
     const secondary = new FakeChatModel('secondary', [apiError(500)]);
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       now: () => 0,
     });
     await expect(llm.complete({ messages: [{ role: 'user', content: 'hi' }] })).rejects.toBeInstanceOf(
@@ -113,7 +130,10 @@ describe('FallbackLLM.complete', () => {
     const primary = new FakeChatModel('primary', [apiError(429, { 'retry-after': '10' })]);
     const secondary = new FakeChatModel('secondary', [completion({ content: 'ok' })]);
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       now: () => 0,
       onFallback: (event) => events.push(event),
     });
@@ -128,13 +148,13 @@ describe('FallbackLLM.complete', () => {
 
   it('cools down when a configured custom saturation status (502) is returned', async () => {
     const primary = new FakeChatModel('primary', [apiError(502, { 'retry-after': '15' })]);
-    const secondary = new FakeChatModel('secondary', [
-      completion({ content: 'ok1' }),
-      completion({ content: 'ok2' }),
-    ]);
+    const secondary = new FakeChatModel('secondary', [completion({ content: 'ok1' }), completion({ content: 'ok2' })]);
     let now = 0;
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       saturationStatuses: [502],
       now: () => now,
     });
@@ -156,7 +176,10 @@ describe('FallbackLLM.complete', () => {
     ]);
     const secondary = new FakeChatModel('secondary', [completion({ content: 'ok' })]);
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       saturationStatuses: [502],
       now: () => 0,
     });
@@ -175,7 +198,10 @@ describe('FallbackLLM.complete', () => {
     const primary = new FakeChatModel('primary', [apiError(500)]);
     const secondary = new FakeChatModel('secondary', [completion({ content: 'should not run' })]);
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       onFallback: () => controller.abort(new Error('cancelled')),
     });
 
@@ -194,7 +220,11 @@ describe('FallbackLLM.stream', () => {
     const llm = new FallbackLLM({ targets: [{ name: 'p', model: primary }], now: () => 0 });
     const chunks: ChatStreamChunk[] = [];
     for await (const chunk of llm.stream({ messages: [{ role: 'user', content: 'hi' }] })) chunks.push(chunk);
-    expect(chunks).toEqual([{ contentDelta: 'a' }, { contentDelta: 'b' }, { servedBy: { target: 'p', model: 'primary' } }]);
+    expect(chunks).toEqual([
+      { contentDelta: 'a' },
+      { contentDelta: 'b' },
+      { servedBy: { target: 'p', model: 'primary' } },
+    ]);
     expect(llm.status()[0]).toMatchObject({ coolingDown: false, failures: 0 });
   });
 
@@ -203,7 +233,10 @@ describe('FallbackLLM.stream', () => {
     const secondary = new FakeChatModel('secondary');
     secondary.streamChunks = [{ contentDelta: 'fallback' }];
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       now: () => 0,
     });
     const chunks: ChatStreamChunk[] = [];
@@ -218,12 +251,18 @@ describe('FallbackLLM.stream', () => {
     const secondary = new FakeChatModel('secondary');
     secondary.streamChunks = [{ contentDelta: 'should not run' }];
     const llm = new FallbackLLM({
-      targets: [{ name: 'p', model: primary }, { name: 's', model: secondary }],
+      targets: [
+        { name: 'p', model: primary },
+        { name: 's', model: secondary },
+      ],
       onFallback: () => controller.abort(new Error('stream cancelled')),
     });
 
     const consume = async (): Promise<void> => {
-      for await (const _chunk of llm.stream({ messages: [{ role: 'user', content: 'hi' }], signal: controller.signal })) {
+      for await (const _chunk of llm.stream({
+        messages: [{ role: 'user', content: 'hi' }],
+        signal: controller.signal,
+      })) {
         // no-op
       }
     };
@@ -268,16 +307,22 @@ describe('FallbackLLM unified engine keep behaviors', () => {
   it('pre-chunk streaming failover never splices outputs after any chunk', async () => {
     const error = apiError(503);
     const primary: ChatModel = {
-      model: 'p', complete: async () => completion(),
-      async *stream() { yield { contentDelta: 'first' }; throw error; },
+      model: 'p',
+      complete: async () => completion(),
+      async *stream() {
+        yield { contentDelta: 'first' };
+        throw error;
+      },
     };
     const secondary = new FakeChatModel('s');
     secondary.streamChunks = [{ contentDelta: 'second' }];
     const chunks: ChatStreamChunk[] = [];
     const llm = new FallbackLLM({ targets: [{ model: primary }, { model: secondary }] });
-    await expect((async () => {
-      for await (const chunk of llm.stream(request)) chunks.push(chunk);
-    })()).rejects.toBe(error);
+    await expect(
+      (async () => {
+        for await (const chunk of llm.stream(request)) chunks.push(chunk);
+      })(),
+    ).rejects.toBe(error);
     expect(chunks).toEqual([{ contentDelta: 'first' }]);
     expect(secondary.requests).toHaveLength(0);
   });
@@ -316,13 +361,21 @@ describe('FallbackLLM unified engine keep behaviors', () => {
       const events: unknown[] = [];
       const model: ChatModel = {
         model: 'p',
-        complete: async () => { controller.abort(reason); throw reason; },
-        async *stream() { controller.abort(reason); throw reason; },
+        complete: async () => {
+          controller.abort(reason);
+          throw reason;
+        },
+        async *stream() {
+          controller.abort(reason);
+          throw reason;
+        },
       };
       const llm = new FallbackLLM({ targets: [{ model }], onFallback: (e) => events.push(e) });
-      const call = streaming ? (async () => {
-        for await (const chunk of llm.stream({ ...request, signal: controller.signal })) void chunk;
-      })() : llm.complete({ ...request, signal: controller.signal });
+      const call = streaming
+        ? (async () => {
+            for await (const chunk of llm.stream({ ...request, signal: controller.signal })) void chunk;
+          })()
+        : llm.complete({ ...request, signal: controller.signal });
       await expect(call).rejects.toBe(reason);
       expect(events).toEqual([]);
       expect(llm.status()[0]).toMatchObject({ coolingDown: false, failures: 0 });
