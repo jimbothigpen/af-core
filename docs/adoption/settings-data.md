@@ -347,7 +347,7 @@ const customMigration: Migration = {
   sqlite: [],
   sqliteForeignKeysOff: true,
   run: (tx) => {
-    convertTable(tx, {
+    return convertTable(tx, {
       table: 'users',
       extended: true,
       backupName: 'users_before_core',
@@ -398,13 +398,15 @@ export async function rollbackUsersTable(client: DbClient) {
         sqlite: [],
         sqliteForeignKeysOff: true,
         run: (tx) => {
-          revertTable(tx, 'users');
+          return revertTable(tx, 'users');
         },
       },
     ],
   });
 }
 ```
+
+Always return the result: on PostgreSQL it is a Promise that the runner waits for.
 
 ### Settings and options with defaults
 
