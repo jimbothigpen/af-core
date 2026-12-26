@@ -167,6 +167,16 @@ export type {
 export { SplitWorkspace } from './split-workspace.js';
 export type { SplitWorkspaceProps } from './split-workspace.js';
 
+export { ModelRolesPanel } from './model-roles-panel.js';
+export type {
+  ModelRoleDefinition,
+  ModelRoleSlotState,
+  ModelRoleTestResult,
+  ModelRolesApi,
+  ModelRolesLoadResult,
+  ModelRolesPanelProps,
+} from './model-roles-panel.js';
+
 export {
   DEFAULT_GLYPH,
   SERVICE_GLYPHS,
