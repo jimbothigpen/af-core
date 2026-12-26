@@ -78,6 +78,18 @@ export class ConfigLockedError extends Error {
   }
 }
 
+export class ConfigConflictError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
+  readonly status = 409 as const;
+  readonly code = 'config_conflict' as const;
+  readonly key: string;
+  constructor(key: string) {
+    super(`Configuration key "${key}" has changed since it was read`);
+    this.name = 'ConfigConflictError';
+    this.key = key;
+  }
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -427,6 +439,28 @@ export class ConfigManager {
     this.cache.set(key, row);
     await this.publishInvalidation();
     this.emit();
+  }
+
+  /**
+   * Sets `key` only if its current authoritative value matches `expectedBefore`;
+   * otherwise throws {@link ConfigConflictError} (HTTP 409).
+   */
+  async setIfUnchanged(
+    key: string,
+    expectedBefore: string | undefined,
+    nextValue: string,
+    options: SetConfigOptions = {},
+  ): Promise<void> {
+    this.assertUnlocked();
+    this.assertKnownKey(key);
+    const existing = this.store
+      ? (await this.store.loadAll()).find((r) => r.key === key)
+      : this.cache.get(key);
+    const current = existing ? this.decryptRow(existing) : undefined;
+    if (current !== expectedBefore) {
+      throw new ConfigConflictError(key);
+    }
+    await this.set(key, nextValue, options);
   }
 
   /**

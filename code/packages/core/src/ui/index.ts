@@ -115,6 +115,7 @@ export {
   buildConfigAssistantSystemPrompt,
   extractConfigProposal,
   extractFeatureEscalation,
+  validateConfigProposal,
 } from './config-assistant-panel.js';
 export type {
   ConfigAssistantConfig,
@@ -125,6 +126,8 @@ export type {
   ConfigDiff,
   ConfigProposal,
   FeatureEscalationRequest,
+  RefusedConfigDiff,
+  ValidatedConfigProposal,
 } from './config-assistant-panel.js';
 
 export { AssistantChat, initialAssistantChatState, readAgentSse, reduceAssistantChat } from './assistant-chat.js';
