@@ -180,6 +180,16 @@ export type {
   ModelRolesPanelProps,
 } from './model-roles-panel.js';
 
+export { ApiKeysApiError, ApiKeysPanel, apiKeysApi } from './api-keys-panel.js';
+export type {
+  ApiKeyItem,
+  ApiKeyScopeOption,
+  ApiKeysApi,
+  ApiKeysPanelProps,
+  CreateApiKeyInput,
+  CreateApiKeyResult,
+} from './api-keys-panel.js';
+
 export {
   DEFAULT_GLYPH,
   SERVICE_GLYPHS,
