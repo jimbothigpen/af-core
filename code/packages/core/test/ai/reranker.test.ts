@@ -61,6 +61,56 @@ describe('createReranker', () => {
     expect(result.results.map((r) => r.score)).toEqual([0.9, 0.7, 0.5, 0.1]);
   });
 
+  it('reranks normally within the time budget', async () => {
+    const model = new FakeChatModel('rerank', [
+      completion({
+        content: JSON.stringify({
+          scores: [
+            { index: 0, score: 0.2 },
+            { index: 1, score: 0.9 },
+            { index: 2, score: 0.4 },
+            { index: 3, score: 0.7 },
+          ],
+        }),
+      }),
+    ]);
+    const reranker = createReranker(model);
+    const result = await reranker.rerank({
+      query: QUERY,
+      documents: docs(4),
+      budgetMs: 1_000,
+    });
+    expect(result.reranked).toBe(true);
+    expect(result.reason).toBeUndefined();
+    expect(result.results.map((r) => r.index)).toEqual([1, 3, 2, 0]);
+  });
+
+  it('returns the original order with reranked false and reason busy when the budget is spent', async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const hanging = {
+      model: 'hang',
+      complete: ({ signal }: { signal?: AbortSignal }) => {
+        receivedSignal = signal;
+        return new Promise<never>(() => undefined);
+      },
+    };
+    const reranker = createReranker(hanging as never);
+    const started = Date.now();
+    const result = await reranker.rerank({
+      query: QUERY,
+      documents: docs(5),
+      budgetMs: 10,
+      timeoutMs: 100,
+    });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(result.reranked).toBe(false);
+    expect(result.reason).toBe('busy');
+    expect(result).not.toHaveProperty('degraded');
+    expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3, 4]);
+    expect(result.results.map((r) => r.score)).toEqual([0, 0, 0, 0, 0]);
+    expect(receivedSignal?.aborted).toBe(true);
+  });
+
   it('truncates documents and caps the number considered', async () => {
     const model = new FakeChatModel('rerank', [completion({ content: '{"scores":[]}' })]);
     const reranker = createReranker(model);
