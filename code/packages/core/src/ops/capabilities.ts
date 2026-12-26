@@ -51,6 +51,18 @@ export interface CapabilityMcpToolInput {
   inputSchema?: z.ZodTypeAny | Record<string, unknown>;
 }
 
+export interface CapabilityEvent {
+  name: string;
+  description?: string;
+  scopes?: string[];
+}
+
+export interface CapabilityEventInput {
+  name: string;
+  description?: string;
+  scopes?: readonly string[];
+}
+
 export interface RuntimeFlags {
   uiEnabled: boolean;
   oidcEnabled: boolean;
@@ -76,6 +88,8 @@ export interface CapabilitiesHandlerOptions {
   runtimeFlags?: Partial<RuntimeFlags> & Record<string, boolean | string | number | undefined>;
   scopes?: readonly CapabilitiesScope[];
   mcpTools?: readonly CapabilityMcpToolInput[];
+  events?: readonly CapabilityEventInput[];
+  mcpProtocolVersions?: readonly string[];
   config?: CapabilitiesConfigInput;
 }
 
@@ -85,6 +99,8 @@ export interface CapabilitiesPayload {
   runtimeFlags: RuntimeFlags;
   scopes: CapabilitiesScope[];
   mcpTools: CapabilityMcpTool[];
+  events?: CapabilityEvent[];
+  mcpProtocolVersions?: string[];
   config: CapabilitiesConfigSection;
 }
 
@@ -101,6 +117,15 @@ function normalizeMcpTools(tools: readonly CapabilityMcpToolInput[] | undefined)
     ...(tool.scopes !== undefined ? { scopes: [...tool.scopes] } : {}),
     ...(tool.annotations !== undefined ? { annotations: { ...tool.annotations } } : {}),
     ...(tool.inputSchema !== undefined ? { inputSchema: toOpenApiSchema(tool.inputSchema) } : {}),
+  }));
+}
+
+function normalizeEvents(events: readonly CapabilityEventInput[] | undefined): CapabilityEvent[] | undefined {
+  if (events === undefined) return undefined;
+  return events.map((event) => ({
+    name: event.name,
+    ...(event.description !== undefined ? { description: event.description } : {}),
+    ...(event.scopes !== undefined ? { scopes: [...event.scopes] } : {}),
   }));
 }
 
@@ -128,12 +153,19 @@ function buildRuntimeFlags(options: CapabilitiesHandlerOptions): RuntimeFlags {
  * Schema automatically.
  */
 export function buildCapabilitiesPayload(options: CapabilitiesHandlerOptions): CapabilitiesPayload {
+  const events = normalizeEvents(options.events);
+  const mcpProtocolVersions = options.mcpProtocolVersions !== undefined
+    ? [...options.mcpProtocolVersions]
+    : undefined;
+
   return {
     service: options.service,
     version: options.version,
     runtimeFlags: buildRuntimeFlags(options),
     scopes: [...(options.scopes ?? [])],
     mcpTools: normalizeMcpTools(options.mcpTools),
+    ...(events !== undefined ? { events } : {}),
+    ...(mcpProtocolVersions !== undefined ? { mcpProtocolVersions } : {}),
     config: normalizeConfigSection(options.config),
   };
 }
@@ -145,6 +177,10 @@ export function buildCapabilitiesPayload(options: CapabilitiesHandlerOptions): C
 export function createCapabilitiesHandler(options: CapabilitiesHandlerOptions): () => Response {
   const scopes = [...(options.scopes ?? [])];
   const mcpTools = normalizeMcpTools(options.mcpTools);
+  const events = normalizeEvents(options.events);
+  const mcpProtocolVersions = options.mcpProtocolVersions !== undefined
+    ? [...options.mcpProtocolVersions]
+    : undefined;
   const config = normalizeConfigSection(options.config);
 
   return function capabilitiesHandler(): Response {
@@ -154,6 +190,8 @@ export function createCapabilitiesHandler(options: CapabilitiesHandlerOptions): 
       runtimeFlags: buildRuntimeFlags(options),
       scopes,
       mcpTools,
+      ...(events !== undefined ? { events } : {}),
+      ...(mcpProtocolVersions !== undefined ? { mcpProtocolVersions } : {}),
       config,
     };
     return jsonResponse(payload, 200);
