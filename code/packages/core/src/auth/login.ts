@@ -227,6 +227,8 @@ export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOpti
 export interface AsyncLocalLoginThrottleOptions extends Omit<LocalLoginThrottleOptions, 'limiter'> {
   limiter?: AsyncRateLimiter;
   onStoreError?: OnStoreError;
+  /** Optional per-username limit across all client addresses; unset or `<= 0` disables it. */
+  accountRpm?: number;
 }
 
 const defaultAsyncLimiter = createRateLimiter();
@@ -268,6 +270,11 @@ export async function throttleLocalLoginAsync(
   if (decision.allowed && ip && globalRpm > 0) {
     const globalDecision = await check(`g:${ip}`, globalRpm);
     if (!globalDecision.allowed) decision = globalDecision;
+  }
+  const accountRpm = options.accountRpm;
+  if (decision.allowed && accountRpm !== undefined && accountRpm > 0) {
+    const accountDecision = await check(`a:${username}`, accountRpm);
+    if (!accountDecision.allowed) decision = accountDecision;
   }
   return {
     allowed: decision.allowed,
