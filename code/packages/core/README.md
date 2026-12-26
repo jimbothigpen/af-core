@@ -247,8 +247,23 @@ and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core
 
 ### MCP Client
 
-`createMcpClient` (`@agent-fabric/core/mcp`) is a stateless Streamable HTTP MCP
-client backed by `safeFetch`.
+`createMcpClient` (`@agent-fabric/core/mcp`) uses `@modelcontextprotocol/client`
+with automatic protocol negotiation and `safeFetch` outbound safeguards. Each
+client lazily discovers its server's supported protocol and reuses the
+negotiated connection; an unsupported-version error triggers fresh negotiation
+and one retry. A session `404` after a server restart or a protocol-rollback
+refusal (`400`, JSON-RPC `-32000`) also triggers fresh negotiation and one retry.
+Legacy `1.x` and modern `2.x` (`2026-07-28`) servers are
+supported.
+
+- `timeoutMs`, `maxResultBytes`, egress checks, authentication headers,
+  pagination bounds, and method-specific retry rules remain in force for both
+  protocol versions. Caller cancellation closes its outstanding HTTP connection
+  without canceling unrelated calls.
+- A modern `resultType: 'input_required'` response throws `McpProtocolError`:
+  this noninteractive client cannot request user input. Public tool results
+  retain their existing shape and do not expose the protocol's added
+  `resultType` field.
 
 - `listTools` pagination is bounded by `maxPages` (default `100`) and `maxTools`
   (default `1000`). Exceeding either limit, a duplicate cursor, or a non-array
