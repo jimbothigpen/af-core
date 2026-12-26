@@ -100,7 +100,7 @@ function clampScore(value: unknown): number {
   return value;
 }
 
-function parseScores(text: string, count: number): number[] {
+function parseScores(text: string, count: number): { scores: number[]; scored: boolean } {
   const scores = new Array<number>(count).fill(0);
   let jsonText = text.trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(jsonText);
@@ -114,18 +114,27 @@ function parseScores(text: string, count: number): number[] {
   try {
     parsed = JSON.parse(jsonText);
   } catch {
-    return scores;
+    return { scores, scored: false };
   }
   const entries = (parsed as { scores?: unknown }).scores;
-  if (!Array.isArray(entries)) return scores;
+  if (!Array.isArray(entries)) return { scores, scored: false };
+  let scored = false;
   for (const entry of entries) {
     if (typeof entry !== 'object' || entry === null) continue;
     const { index, score } = entry as { index?: unknown; score?: unknown };
-    if (typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < count) {
+    if (
+      typeof index === 'number' &&
+      Number.isInteger(index) &&
+      index >= 0 &&
+      index < count &&
+      typeof score === 'number' &&
+      Number.isFinite(score)
+    ) {
       scores[index] = clampScore(score);
+      scored = true;
     }
   }
-  return scores;
+  return { scores, scored };
 }
 
 class RerankBudgetExceededError extends Error {
@@ -283,7 +292,16 @@ export function createReranker(defaultModel?: ChatModel): Reranker {
           options.signal,
           budgetMs,
         );
-        const scores = parseScores(result.content ?? '', maxDocs);
+        const { scores, scored } = parseScores(result.content ?? '', maxDocs);
+        if (!scored) {
+          return {
+            results: original,
+            reranked: false,
+            skipped: false,
+            failOpen: true,
+            reason: 'failed',
+          };
+        }
         // Preserve original relative order via a stable score sort.
         const merged = original.map((item) => ({
           ...item,

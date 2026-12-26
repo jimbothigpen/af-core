@@ -155,4 +155,63 @@ describe('createFailedAttemptLimiter', () => {
     await openLimiter.recordFailure(req('203.0.113.90'), 'sk-test');
     expect(await openLimiter.isBlocked(req('203.0.113.90'), 'sk-test')).toBe(false);
   });
+
+  it.skipIf(!process.env.TEST_REDIS_URL)(
+    'shares blocks across processes/restarts on Redis and isBlocked never increments counters',
+    async () => {
+      const { Redis } = await import('ioredis');
+      const { createRateLimiter } = await import('../../src/cache/rateLimit.js');
+      const url = process.env.TEST_REDIS_URL!;
+      const prefix = `af:fa-test:${Date.now()}:`;
+      const r1 = new Redis(url);
+      const r2 = new Redis(url);
+      try {
+        const l1 = createRateLimiter({ client: r1, keyPrefix: prefix });
+        const l2 = createRateLimiter({ client: r2, keyPrefix: prefix });
+        const fa1 = createFailedAttemptLimiter({ limiter: l1, perAddress: 3, windowMs: 60_000, trustProxy: 1 });
+        const fa2 = createFailedAttemptLimiter({ limiter: l2, perAddress: 3, windowMs: 60_000, trustProxy: 1 });
+
+        await fa1.recordFailure(req('203.0.113.77'), 'k1');
+        await fa1.recordFailure(req('203.0.113.77'), 'k2');
+        expect(await fa2.isBlocked(req('203.0.113.77'), 'k3')).toBe(false);
+
+        // 100 isBlocked calls must not consume the 3rd attempt
+        for (let i = 0; i < 100; i += 1) {
+          expect(await fa2.isBlocked(req('203.0.113.77'), 'k3')).toBe(false);
+        }
+
+        await fa1.recordFailure(req('203.0.113.77'), 'k3');
+        expect(await fa2.isBlocked(req('203.0.113.77'), 'k4')).toBe(true);
+
+        // Simulated restart with fresh limiter instance
+        const lRestart = createRateLimiter({ client: r2, keyPrefix: prefix });
+        const faRestart = createFailedAttemptLimiter({
+          limiter: lRestart,
+          perAddress: 3,
+          windowMs: 60_000,
+          trustProxy: 1,
+        });
+        expect(await faRestart.isBlocked(req('203.0.113.77'), 'k4')).toBe(true);
+
+        // 10 sequential instances with perAddress: 3 let exactly 3 tries through
+        let allowedCount = 0;
+        for (let i = 0; i < 10; i += 1) {
+          const inst = createFailedAttemptLimiter({
+            limiter: createRateLimiter({ client: r1, keyPrefix: prefix }),
+            perAddress: 3,
+            windowMs: 60_000,
+            trustProxy: 1,
+          });
+          if (!(await inst.isBlocked(req('203.0.113.88'), 'cred'))) {
+            allowedCount += 1;
+            await inst.recordFailure(req('203.0.113.88'), 'cred');
+          }
+        }
+        expect(allowedCount).toBe(3);
+      } finally {
+        await r1.quit();
+        await r2.quit();
+      }
+    },
+  );
 });

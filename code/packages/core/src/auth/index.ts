@@ -132,6 +132,7 @@ export {
   DEFAULT_LOCAL_LOGIN_WINDOW_MS,
   MAX_BUCKET_USERNAME_CHARS,
   NO_IP_GLOBAL_BUCKET_KEY,
+  assertTrustProxy,
   clientIp,
   clientIpHash,
   createLocalLoginThrottler,

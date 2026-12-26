@@ -6,6 +6,7 @@ import {
   DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
   MAX_BUCKET_USERNAME_CHARS,
   NO_IP_GLOBAL_BUCKET_KEY,
+  assertTrustProxy,
   clientIp,
   clientIpHash,
   createLocalLoginThrottler,
@@ -229,6 +230,56 @@ describe('resolveClientAddress', () => {
     expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: 'fd00::/129' })).toThrow(/fd00::\/129/);
     expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '-1' })).toThrow(/-1/);
     expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '192.0.2.1, ' })).toThrow(/TRUST_PROXY/);
+  });
+
+  it('assertTrustProxy validates at startup without needing a request', () => {
+    expect(() => assertTrustProxy({})).not.toThrow();
+    expect(() => assertTrustProxy({ TRUST_PROXY: '1' })).not.toThrow();
+    expect(() => assertTrustProxy({ TRUST_PROXY: '127.0.0.1, 192.0.2.0/24' })).not.toThrow();
+    expect(() => assertTrustProxy({ TRUST_PROXY: 'bad-proxy-entry' })).toThrow(/bad-proxy-entry/);
+  });
+
+  it('strips ports and brackets in both list and hop modes and rejects non-IP garbage entries', () => {
+    const listEnv = { TRUST_PROXY: '192.0.2.1, 2001:db8::1' };
+    expect(
+      resolveClientAddress(
+        request({ 'x-forwarded-for': '198.51.100.5:443, 192.0.2.1:8443' }),
+        '192.0.2.1',
+        listEnv,
+      ),
+    ).toBe('198.51.100.5');
+    expect(
+      resolveClientAddress(
+        request({ 'x-forwarded-for': '[2001:db8::5]:443, [2001:db8::1]:443' }),
+        '192.0.2.1',
+        listEnv,
+      ),
+    ).toBe('2001:db8::5');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': '[2001:db8::5]' }), '192.0.2.1', listEnv),
+    ).toBe('2001:db8::5');
+    // Garbage entry stops resolution and falls back to peerAddress / null
+    expect(
+      resolveClientAddress(
+        request({ 'x-forwarded-for': '198.51.100.5, not-an-ip, 192.0.2.1' }),
+        '192.0.2.9',
+        listEnv,
+      ),
+    ).toBe('192.0.2.9');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': 'not-an-ip' }), undefined, listEnv),
+    ).toBeNull();
+
+    // Hop-count mode also strips ports/brackets and rejects garbage
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': '198.51.100.5:443' }), '192.0.2.1', { TRUST_PROXY: '1' }),
+    ).toBe('198.51.100.5');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': '[2001:db8::5]:443' }), '192.0.2.1', { TRUST_PROXY: '1' }),
+    ).toBe('2001:db8::5');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': 'garbage' }), '192.0.2.1', { TRUST_PROXY: '1' }),
+    ).toBe('192.0.2.1');
   });
 });
 

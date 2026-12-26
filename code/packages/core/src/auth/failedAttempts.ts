@@ -115,7 +115,25 @@ export function createFailedAttemptLimiter(options: CreateFailedAttemptLimiterOp
     async isBlocked(request, credential, callOptions) {
       const nowMs = callOptions?.now ?? clock();
       const buckets = resolveBuckets(request, credential, callOptions);
-      return buckets.some(({ bucket }) => isBucketBlocked(bucket, nowMs));
+      if (buckets.some(({ bucket }) => isBucketBlocked(bucket, nowMs))) {
+        return true;
+      }
+      if (typeof limiter.peek === 'function') {
+        for (const { bucket, limit } of buckets) {
+          try {
+            const decision = await limiter.peek(bucket, {
+              limit,
+              windowMs,
+              now: nowMs,
+              onStoreError,
+            });
+            if (!decision.allowed) return true;
+          } catch {
+            if (onStoreError !== 'open') return true;
+          }
+        }
+      }
+      return false;
     },
 
     async recordFailure(request, credential, callOptions) {

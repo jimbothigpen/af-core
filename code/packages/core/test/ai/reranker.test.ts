@@ -246,4 +246,16 @@ describe('createReranker', () => {
     expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3, 4]);
     expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   });
+
+  it('returns reranked false with reason failed when model output has no usable scores', async () => {
+    for (const content of ['sorry, no idea', '{"scores": [broken', '{"scores": []}']) {
+      const model = new FakeChatModel('rerank', [completion({ content })]);
+      const reranker = createReranker(model);
+      const res = await reranker.rerank({ query: QUERY, documents: docs(4) });
+      expect(res.reranked).toBe(false);
+      expect(res.failOpen).toBe(true);
+      expect(res.reason).toBe('failed');
+      expect(res.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+    }
+  });
 });

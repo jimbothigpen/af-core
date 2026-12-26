@@ -145,4 +145,28 @@ describe('template/entrypoint.sh', () => {
     expect(result.status).toBe(0);
     expect(readProbe(out).value).toBe('inline');
   });
+
+  it('instrumentation register() rejects in production outside build phase when TRUST_PROXY is invalid', async () => {
+    const prevRuntime = process.env.NEXT_RUNTIME;
+    const prevEnv = process.env.NODE_ENV;
+    const prevPhase = process.env.NEXT_PHASE;
+    const prevTrust = process.env.TRUST_PROXY;
+    try {
+      process.env.NEXT_RUNTIME = 'nodejs';
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      delete process.env.NEXT_PHASE;
+      process.env.TRUST_PROXY = 'invalid-proxy-host';
+      const { register } = await import('../src/instrumentation');
+      await expect(register()).rejects.toThrow(/invalid-proxy-host/);
+    } finally {
+      if (prevRuntime === undefined) delete process.env.NEXT_RUNTIME;
+      else process.env.NEXT_RUNTIME = prevRuntime;
+      if (prevEnv === undefined) delete (process.env as Record<string, string | undefined>).NODE_ENV;
+      else (process.env as Record<string, string | undefined>).NODE_ENV = prevEnv;
+      if (prevPhase === undefined) delete process.env.NEXT_PHASE;
+      else process.env.NEXT_PHASE = prevPhase;
+      if (prevTrust === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrust;
+    }
+  });
 });

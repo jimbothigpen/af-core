@@ -134,6 +134,30 @@ function resolveTrustProxy(value: number | boolean | string | undefined, env: No
   return parseTrustProxyString(raw);
 }
 
+export function assertTrustProxy(env: NodeJS.ProcessEnv = process.env): void {
+  resolveTrustProxy(undefined, env);
+}
+
+function normalizeIpEntry(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx === -1) return null;
+    const host = trimmed.slice(1, closeIdx);
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest !== '' && !/^:\d+$/.test(rest)) return null;
+    return isIP(host) !== 0 ? host : null;
+  }
+  if (isIP(trimmed) !== 0) return trimmed;
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx > 0 && /^\d+$/.test(trimmed.slice(colonIdx + 1))) {
+    const host = trimmed.slice(0, colonIdx);
+    if (isIP(host) === 4) return host;
+  }
+  return null;
+}
+
 function isTrustedAddress(blockList: BlockList, candidate: string): boolean {
   const family = isIP(candidate);
   if (family === 0) return false;
@@ -159,7 +183,7 @@ function isTrustedAddress(blockList: BlockList, candidate: string): boolean {
 export function clientIp(input: ClientIpInput, options: ClientIpOptions = {}): string | null {
   const env = options.env ?? process.env;
   const trustProxy = resolveTrustProxy(options.trustProxy, env);
-  const socket = options.socketAddress?.trim() || null;
+  const socket = options.socketAddress ? normalizeIpEntry(options.socketAddress) : null;
 
   if (trustProxy.kind === 'hops') {
     if (trustProxy.hops >= 1) {
@@ -170,7 +194,10 @@ export function clientIp(input: ClientIpInput, options: ClientIpOptions = {}): s
           .map((entry) => entry.trim())
           .filter(Boolean);
         const selected = entries[entries.length - trustProxy.hops];
-        if (selected) return selected;
+        if (selected) {
+          const normalized = normalizeIpEntry(selected);
+          if (normalized) return normalized;
+        }
       }
     }
     return socket;
@@ -186,9 +213,10 @@ export function clientIp(input: ClientIpInput, options: ClientIpOptions = {}): s
       .map((entry) => entry.trim())
       .filter(Boolean);
     for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const entry = entries[i]!;
-      if (!isTrustedAddress(trustProxy.blockList, entry)) {
-        return entry;
+      const normalized = normalizeIpEntry(entries[i]!);
+      if (!normalized) return socket;
+      if (!isTrustedAddress(trustProxy.blockList, normalized)) {
+        return normalized;
       }
     }
   }
