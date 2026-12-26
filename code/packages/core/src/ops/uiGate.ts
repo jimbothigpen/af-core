@@ -1,3 +1,4 @@
+import { PUBLIC_ERROR_SYMBOL } from './publicErrorMark.js';
 import { getEnvBool } from '../config/env.js';
 import { jsonResponse } from './response.js';
 
@@ -28,6 +29,7 @@ export interface UiGateOptions {
 
 /** Thrown by {@link assertUiEnabled} when the web UI is disabled. */
 export class UiDisabledError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 404 as const;
   readonly code = 'ui_disabled' as const;
 

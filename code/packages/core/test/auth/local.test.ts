@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import BetterSqlite from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
@@ -25,7 +27,15 @@ import {
   type LocalUserRecord,
   type LocalUserStore,
 } from '../../src/auth/local.js';
+import {
+  msgsScrypt,
+  taskSaltHash,
+  type LegacyPasswordVerifier,
+  type VerifyPasswordOptions,
+} from '../../src/auth/index.js';
+import { createDbLocalUserStore } from '../../src/auth/localDb.js';
 import { createSessionManager } from '../../src/auth/session.js';
+import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'af-core-local-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -437,10 +447,11 @@ describe('createEnvLocalAdminStore', () => {
     expect(await authenticateLocalUser(s!, { username: 'admin', password: 'nope' })).toBeNull();
   });
 
-  it('matches the username case-sensitively and in constant time', () => {
+  it('matches the username case-insensitively and in constant time', () => {
     const s = createEnvLocalAdminStore({ LOCAL_ADMIN_USERNAME: 'Admin', LOCAL_ADMIN_PASSWORD_HASH: 'scrypt$1$1$1$AA==$AA==' });
     expect(s?.findByUsername('Admin')).not.toBeNull();
-    expect(s?.findByUsername('admin')).toBeNull();
+    expect(s?.findByUsername('admin')).not.toBeNull();
+    expect(s?.findByUsername('ADMIN')).not.toBeNull();
   });
 
   it('refuses mutations: the break-glass admin is rotated through env only', async () => {
@@ -731,5 +742,320 @@ describe('CORE-001/004/005/017 unit coverage', () => {
     const actor = await authn(new Request('http://localhost/api/me', { headers: { cookie: localCookie } }));
     expect(actor?.authMethod).toBe('local');
     expect(actor?.roles).toEqual(['admin']);
+  });
+});
+
+describe('legacy password verifiers and case-insensitive usernames (core-306)', () => {
+  const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
+
+  // Fixed sample hashes generated once for af-task (<salt base64>:<hash base64>)
+  // and af-msgs (scrypt$<salt>$<hash base64url>).
+  const TASK_LEGACY_HASH =
+    'YWYtdGFzay1zYWx0LTAwMQ==:WSpjf++ubkCy/V2yczG3ebIrOx8/s95aLY+GyTwt+76GvilDXziDO4RvV4fbSW08KVTejfOswlzktTPU3tR5KA==';
+  const MSGS_LEGACY_HASH =
+    'scrypt$af-msgs-salt-001$FzoB2p07kqzHLpn6Sqq1cHRtXyv3oUUZPqLgMFy6HKbx9ssdIgTYpLz-a2wgn1ScuzWy1hiS7EOFM9KxNG4-nQ';
+
+  it('verifies fixed taskSaltHash and msgsScrypt sample hashes when legacy verifiers are provided', async () => {
+    await expect(verifyPassword('task-secret-pw', TASK_LEGACY_HASH)).resolves.toBe(false);
+    await expect(verifyPassword('msgs-secret-pw', MSGS_LEGACY_HASH)).resolves.toBe(false);
+
+    const legacy: readonly LegacyPasswordVerifier[] = [taskSaltHash, msgsScrypt];
+    const opts: VerifyPasswordOptions = { legacy };
+    await expect(verifyPassword('task-secret-pw', TASK_LEGACY_HASH, opts)).resolves.toBe(true);
+    await expect(verifyPassword('wrong-password', TASK_LEGACY_HASH, opts)).resolves.toBe(false);
+
+    await expect(verifyPassword('msgs-secret-pw', MSGS_LEGACY_HASH, opts)).resolves.toBe(true);
+    await expect(verifyPassword('wrong-password', MSGS_LEGACY_HASH, opts)).resolves.toBe(false);
+
+    await expect(verifyPassword('anything', 'not:a:valid:hash', opts)).resolves.toBe(false);
+    await expect(verifyPassword('anything', 'scrypt$onlysalt$', opts)).resolves.toBe(false);
+    await expect(verifyPassword('anything', '!!!:!!!', opts)).resolves.toBe(false);
+  });
+
+  it('rehashes taskSaltHash and msgsScrypt passwords once on sign-in and rejects wrong passwords', async () => {
+    const cases = [
+      { id: 'u-task', username: 'taskuser', hash: TASK_LEGACY_HASH, password: 'task-secret-pw' },
+      { id: 'u-msgs', username: 'msgsuser', hash: MSGS_LEGACY_HASH, password: 'msgs-secret-pw' },
+    ];
+
+    for (const entry of cases) {
+      const record: LocalUserRecord = {
+        id: entry.id,
+        username: entry.username,
+        passwordHash: entry.hash,
+        role: 'user',
+        isActive: true,
+        tenantId: 'default',
+      };
+      const setPassword = vi.fn((id: string, passwordHash: string) => {
+        if (id === record.id) record.passwordHash = passwordHash;
+      });
+      const store: LocalUserStore = {
+        findByUsername: (username) =>
+          username.trim().toLowerCase() === record.username.toLowerCase() ? { ...record } : null,
+        createUser: () => record,
+        setPassword,
+      };
+
+      // Wrong password must fail and must not rehash.
+      const bad = await authenticateLocalUser(
+        store,
+        { username: entry.username, password: 'wrong-password' },
+        { rehashParams: FAST, dummyParams: FAST },
+      );
+      expect(bad).toBeNull();
+      expect(setPassword).not.toHaveBeenCalled();
+
+      // First correct sign-in upgrades hash to current scrypt format.
+      const first = await authenticateLocalUser(
+        store,
+        { username: entry.username, password: entry.password },
+        { rehashParams: FAST, dummyParams: FAST },
+      );
+      expect(first?.id).toBe(entry.id);
+      expect(setPassword).toHaveBeenCalledTimes(1);
+      expect(parsePasswordHash(record.passwordHash)?.params.N).toBe(FAST.N);
+
+      // Second sign-in uses upgraded hash without rehashing again.
+      const second = await authenticateLocalUser(
+        store,
+        { username: entry.username, password: entry.password },
+        { rehashParams: FAST, dummyParams: FAST },
+      );
+      expect(second?.id).toBe(entry.id);
+      expect(setPassword).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('compares usernames case-insensitively in authenticateLocalUser and composite listUsers', async () => {
+    const hash = await hashPassword('pw-case', FAST);
+    const record: LocalUserRecord = {
+      id: 'u-case',
+      username: 'Alice',
+      passwordHash: hash,
+      role: 'user',
+      isActive: true,
+      tenantId: 'default',
+    };
+    const dbStore: LocalUserStore = {
+      findByUsername: (username) =>
+        username.trim().toLowerCase() === record.username.toLowerCase() ? { ...record } : null,
+      listUsers: () => [{ ...record }],
+      createUser: () => record,
+    };
+
+    const authed = await authenticateLocalUser(
+      dbStore,
+      { username: 'aLiCe', password: 'pw-case' },
+      { rehashOnLogin: false, dummyParams: FAST },
+    );
+    expect(authed?.id).toBe('u-case');
+
+    const composite = createCompositeLocalUserStore({
+      dbStore,
+      env: { LOCAL_ADMIN_USERNAME: 'alice', LOCAL_ADMIN_PASSWORD_HASH: hash },
+    });
+    const listed = await composite.listUsers?.();
+    expect(listed?.map((u) => u.username)).toEqual(['Alice']);
+  });
+
+  it('compares usernames case-insensitively in DbLocalUserStore and reports existing case collisions without merging', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    try {
+      await runAdvisoryMigrations(client);
+      const store = createDbLocalUserStore(client);
+      const hash = await hashPassword('pw-db', FAST);
+
+      const created = await store.createUser({ username: 'Alice', passwordHash: hash });
+      expect((await store.findByUsername('alice'))?.id).toBe(created.id);
+      expect((await store.findByUsername('ALICE'))?.id).toBe(created.id);
+
+      await expect(store.createUser({ username: 'alice', passwordHash: hash })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+
+      // Simulate two pre-existing rows differing only in case.
+      const now = Date.now();
+      sqlite
+        .prepare(
+          `INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, session_version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run('u-collision', 'default', 'alice', hash, 'user', 1, 1, now, now);
+
+      // They are not merged in listUsers, and lookup reports the case collision.
+      const all = await store.listUsers?.();
+      expect(all?.map((u) => u.username).sort()).toEqual(['Alice', 'alice']);
+      await expect(store.findByUsername('alice')).rejects.toBeInstanceOf(LocalUserConflictError);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('masks case collisions on sign-in as wrong password, logs the clash, and preserves exact-case login', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await runAdvisoryMigrations(client);
+      const store = createDbLocalUserStore(client);
+      const bobUpperHash = await hashPassword('pw-Bob', FAST);
+      const bobLowerHash = await hashPassword('pw-bob', FAST);
+
+      const now = Date.now();
+      const insert = sqlite.prepare(
+        `INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, session_version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insert.run('u-bob-upper', 'default', 'Bob', bobUpperHash, 'user', 1, 1, now, now);
+      insert.run('u-bob-lower', 'default', 'bob', bobLowerHash, 'user', 1, 1, now, now);
+
+      // Ambiguous case-variant sign-in must return null (not 409) and log the clash.
+      await expect(
+        authenticateLocalUser(store, { username: 'BOB', password: 'wrong-password' }, { dummyParams: FAST }),
+      ).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalled();
+      expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('Bob') && String(call[0]).includes('bob'))).toBe(
+        true,
+      );
+
+      // Even with a matching password for one of the colliding accounts, non-exact 'BOB' must return null.
+      await expect(
+        authenticateLocalUser(store, { username: 'BOB', password: 'pw-Bob' }, { dummyParams: FAST }),
+      ).resolves.toBeNull();
+
+      // Exact letter-for-letter match succeeds for both Bob and bob.
+      const authedUpper = await authenticateLocalUser(
+        store,
+        { username: 'Bob', password: 'pw-Bob' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      );
+      expect(authedUpper?.id).toBe('u-bob-upper');
+
+      const authedLower = await authenticateLocalUser(
+        store,
+        { username: 'bob', password: 'pw-bob' },
+        { rehashOnLogin: false, dummyParams: FAST },
+      );
+      expect(authedLower?.id).toBe('u-bob-lower');
+
+      // Exact match with wrong password returns null.
+      await expect(
+        authenticateLocalUser(store, { username: 'Bob', password: 'wrong-password' }, { dummyParams: FAST }),
+      ).resolves.toBeNull();
+
+      // Admin creation of another case variant still throws 409 LocalUserConflictError.
+      await expect(store.createUser({ username: 'BOB', passwordHash: bobUpperHash })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+    } finally {
+      warnSpy.mockRestore();
+      client.close();
+    }
+  });
+
+  it('folds ASCII A-Z only for non-English capitals in SQLite and composite stores', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    try {
+      await runAdvisoryMigrations(client);
+      const store = createDbLocalUserStore(client);
+      const hashUpper = await hashPassword('pw-aerzte-1', FAST);
+      const hashLower = await hashPassword('pw-aerzte-2', FAST);
+
+      const createdUpper = await store.createUser({ username: 'Ärzte', passwordHash: hashUpper });
+      // Sign-in with exact 'Ärzte' and ASCII-folded 'ÄRZTE' both succeed.
+      expect(
+        (
+          await authenticateLocalUser(
+            store,
+            { username: 'Ärzte', password: 'pw-aerzte-1' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe(createdUpper.id);
+      expect(
+        (
+          await authenticateLocalUser(
+            store,
+            { username: 'ÄRZTE', password: 'pw-aerzte-1' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe(createdUpper.id);
+
+      // ASCII-only variant 'ÄRZTE' collides with 'Ärzte'.
+      await expect(store.createUser({ username: 'ÄRZTE', passwordHash: hashUpper })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+
+      // Non-ASCII 'ärzte' does not fold to 'Ärzte' under the single ASCII-only rule.
+      const createdLower = await store.createUser({ username: 'ärzte', passwordHash: hashLower });
+      expect(createdLower.id).not.toBe(createdUpper.id);
+      expect(
+        (
+          await authenticateLocalUser(
+            store,
+            { username: 'ärzte', password: 'pw-aerzte-2' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe(createdLower.id);
+      expect(
+        await authenticateLocalUser(
+          store,
+          { username: 'ärzte', password: 'pw-aerzte-1' },
+          { rehashOnLogin: false, dummyParams: FAST },
+        ),
+      ).toBeNull();
+
+      // Env/composite store follows the same ASCII-only rule.
+      const composite = createCompositeLocalUserStore({
+        dbStore: store,
+        env: { LOCAL_ADMIN_USERNAME: 'Öffentlich', LOCAL_ADMIN_PASSWORD_HASH: hashUpper },
+      });
+      await expect(composite.createUser({ username: 'ÖFFENTLICH', passwordHash: hashUpper })).rejects.toBeInstanceOf(
+        LocalUserConflictError,
+      );
+      expect(
+        (
+          await authenticateLocalUser(
+            composite,
+            { username: 'ÖFFENTLICH', password: 'pw-aerzte-1' },
+            { rehashOnLogin: false, dummyParams: FAST },
+          )
+        )?.id,
+      ).toBe('env:Öffentlich');
+    } finally {
+      client.close();
+    }
   });
 });

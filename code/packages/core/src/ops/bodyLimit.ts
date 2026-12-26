@@ -1,4 +1,5 @@
 import { PublicError } from './errors.js';
+import { PUBLIC_ERROR_SYMBOL } from './publicErrorMark.js';
 
 /**
  * Bounded request body and JSON reader for `@agent-fabric/core/ops`.
@@ -25,6 +26,7 @@ export interface ReadJsonOptions extends ReadBodyOptions {
 
 /** Thrown when a request body exceeds `maxBytes` (`413 Payload Too Large`). */
 export class BodyTooLargeError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 413 as const;
   readonly code = 'payload_too_large' as const;
   readonly maxBytes: number;
@@ -40,6 +42,7 @@ export class BodyTooLargeError extends Error {
 
 /** Thrown when a request body cannot be decoded as valid UTF-8 JSON (`400 Bad Request`). */
 export class InvalidJsonError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 400 as const;
   readonly code = 'invalid_json' as const;
 

@@ -8,6 +8,7 @@
  */
 
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
 import { isLocalLoginEnabled } from './login.js';
@@ -138,22 +139,85 @@ export function needsPasswordRehash(
   );
 }
 
+export type LegacyPasswordVerifier = (
+  password: string,
+  stored: string,
+) => Promise<boolean> | boolean;
+
+export interface VerifyPasswordOptions {
+  /**
+   * Optional ordered list of legacy password verifiers tried when `stored`
+   * does not match the current `scrypt$N$r$p$salt$hash` format.
+   */
+  legacy?: readonly LegacyPasswordVerifier[];
+}
+
+function scryptDefault(password: string, salt: string | Buffer, keylen: number): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    scryptCallback(password, salt, keylen, (error, key) => {
+      if (error) reject(error);
+      else resolve(key as Buffer);
+    });
+  });
+}
+
+/** Legacy `af-task` password verifier (`<salt base64>:<hash base64>`). */
+export async function taskSaltHash(password: string, encoded: string): Promise<boolean> {
+  const [saltValue, hashValue, ...extra] = encoded.split(':');
+  if (!saltValue || !hashValue || extra.length) return false;
+  const expected = Buffer.from(hashValue, 'base64');
+  const salt = Buffer.from(saltValue, 'base64');
+  if (expected.length === 0 || salt.length === 0) return false;
+  const actual = await scryptDefault(password, salt, expected.length);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+/** Legacy `af-msgs` password verifier (`scrypt$<salt>$<hash base64url>`). */
+export async function msgsScrypt(password: string, encoded: string): Promise<boolean> {
+  const parts = encoded.split('$');
+  if (parts.length !== 3) return false;
+  const [algorithm, salt, expected] = parts as [string, string, string];
+  if (algorithm !== 'scrypt' || !salt || !expected) return false;
+  const target = Buffer.from(expected, 'base64url');
+  if (target.length === 0) return false;
+  const hash = await scryptDefault(password, salt, 64);
+  return target.length === hash.length && timingSafeEqual(target, hash);
+}
+
 /**
- * Verifies a password against a stored `scrypt$…` hash in constant time.
+ * Verifies a password against a stored `scrypt$…` hash in constant time,
+ * optionally falling back to `options.legacy` verifiers for older formats.
  * Malformed hashes return `false` rather than throwing.
  */
-export async function verifyPassword(password: string, stored: string | null | undefined): Promise<boolean> {
+export async function verifyPassword(
+  password: string,
+  stored: string | null | undefined,
+  options?: VerifyPasswordOptions,
+): Promise<boolean> {
   if (!stored) return false;
   const parsed = parsePasswordHash(stored);
-  if (!parsed) return false;
-  let derived: Buffer;
-  try {
-    derived = await scryptWithParams(password, parsed.salt, parsed.params);
-  } catch {
-    return false;
+  if (parsed) {
+    let derived: Buffer;
+    try {
+      derived = await scryptWithParams(password, parsed.salt, parsed.params);
+    } catch {
+      return false;
+    }
+    if (derived.length !== parsed.hash.length) return false;
+    return timingSafeEqual(derived, parsed.hash);
   }
-  if (derived.length !== parsed.hash.length) return false;
-  return timingSafeEqual(derived, parsed.hash);
+  if (options?.legacy) {
+    for (const verifyLegacy of options.legacy) {
+      try {
+        if (await verifyLegacy(password, stored)) {
+          return true;
+        }
+      } catch {
+        // Malformed hashes for one legacy verifier must not block subsequent verifiers.
+      }
+    }
+  }
+  return false;
 }
 
 /** Runtime `LOCAL_ADMIN_ENABLED` flag (default `true`); `false` disables break-glass. */
@@ -296,6 +360,7 @@ export interface LocalUserUpdateInput {
 
 /** Thrown when creating a local user violates the `(tenant_id, username)` uniqueness constraint. */
 export class LocalUserConflictError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 409 as const;
   readonly code = 'conflict' as const;
 
@@ -307,6 +372,7 @@ export class LocalUserConflictError extends Error {
 
 /** Thrown when a referenced local user does not exist. */
 export class LocalUserNotFoundError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 404 as const;
   readonly code = 'not_found' as const;
 
@@ -318,6 +384,7 @@ export class LocalUserNotFoundError extends Error {
 
 /** Thrown when attempting to mutate a read-only environment break-glass account. */
 export class LocalUserReadOnlyError extends Error {
+  readonly [PUBLIC_ERROR_SYMBOL] = true as const;
   readonly status = 403 as const;
   readonly code = 'read_only_user' as const;
 
@@ -420,6 +487,21 @@ export interface AuthenticateLocalOptions {
   rehashOnLogin?: boolean;
   /** Target scrypt params for transparent login rehash (default `DEFAULT_SCRYPT_PARAMS`). */
   rehashParams?: ScryptParams;
+  /**
+   * Legacy password verifiers tried when a stored hash is not in the current
+   * `scrypt$N$r$p$salt$hash` format. Defaults to `[taskSaltHash, msgsScrypt]`.
+   */
+  legacy?: readonly LegacyPasswordVerifier[];
+  /** Warning sink for operator-visible auth anomalies (such as case collisions); defaults to `console.warn`. */
+  warn?: (message: string) => void;
+}
+
+/**
+ * Folds ASCII `A-Z` to `a-z` only, matching SQLite `lower()` and Postgres
+ * `translate()` regardless of database locale.
+ */
+export function foldAsciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 }
 
 function isConcurrentCredentialChange(previous: LocalUserRecord, latest: LocalUserRecord): boolean {
@@ -462,12 +544,22 @@ export async function authenticateLocalUser(
     return null;
   }
 
+  const warn = options.warn ?? ((message: string) => console.warn(message));
   let candidates: LocalUserRecord[];
-  if (store.findCandidatesByUsername) {
-    candidates = await store.findCandidatesByUsername(username, tenantId);
-  } else {
-    const user = await store.findByUsername(username, tenantId);
-    candidates = user ? [user] : [];
+  try {
+    if (store.findCandidatesByUsername) {
+      candidates = await store.findCandidatesByUsername(username, tenantId);
+    } else {
+      const user = await store.findByUsername(username, tenantId);
+      candidates = user ? [user] : [];
+    }
+  } catch (error) {
+    if (error instanceof LocalUserConflictError) {
+      warn(`[auth] Local username case collision on sign-in for "${username}": ${error.message}`);
+      await dummyVerify(password, options.dummyParams);
+      return null;
+    }
+    throw error;
   }
 
   // Always run the dummy path when no candidate exists so timing is flat.
@@ -476,10 +568,37 @@ export async function authenticateLocalUser(
     return null;
   }
 
+  const normalizedUsername = foldAsciiLower(username);
+  const matchingDbCandidates = candidates.filter(
+    (candidate) =>
+      !candidate.readOnly &&
+      timingSafeEqualString(foldAsciiLower(candidate.username.trim()), normalizedUsername),
+  );
+  let effectiveCandidates = candidates;
+  if (matchingDbCandidates.length > 1) {
+    const exactDbMatches = matchingDbCandidates.filter((candidate) =>
+      timingSafeEqualString(candidate.username.trim(), username),
+    );
+    if (exactDbMatches.length === 1) {
+      const exactMatch = exactDbMatches[0]!;
+      effectiveCandidates = candidates.filter((candidate) => candidate.readOnly || candidate === exactMatch);
+    } else {
+      warn(
+        `[auth] Local username case collision on sign-in for "${username}": ${matchingDbCandidates.map((c) => c.username).join(', ')}`,
+      );
+      effectiveCandidates = candidates.filter((candidate) => candidate.readOnly);
+      if (effectiveCandidates.length === 0) {
+        await dummyVerify(password, options.dummyParams);
+        return null;
+      }
+    }
+  }
+
+  const legacy = options.legacy ?? [taskSaltHash, msgsScrypt];
   let authenticated: LocalUserRecord | null = null;
-  for (const candidate of candidates) {
-    const usernameMatches = timingSafeEqualString(candidate.username, username);
-    const verified = await verifyPassword(password, candidate.passwordHash);
+  for (const candidate of effectiveCandidates) {
+    const usernameMatches = timingSafeEqualString(foldAsciiLower(candidate.username.trim()), normalizedUsername);
+    const verified = await verifyPassword(password, candidate.passwordHash, { legacy });
     if (!authenticated && usernameMatches && candidate.isActive && verified) {
       authenticated = candidate;
       break;
@@ -493,7 +612,8 @@ export async function authenticateLocalUser(
     options.rehashOnLogin !== false &&
     !authenticated.readOnly &&
     authenticated.passwordHash &&
-    needsPasswordRehash(authenticated.passwordHash, targetParams)
+    (needsPasswordRehash(authenticated.passwordHash, targetParams) ||
+      !parsePasswordHash(authenticated.passwordHash))
   ) {
     const writeTenantId = tenantId ?? (authenticated.tenantId ? normalizeTenantId(authenticated.tenantId) : undefined);
     const resolveAfterCas = async (swapped: boolean | void): Promise<LocalUserRecord | null> => {
@@ -640,7 +760,10 @@ export function createEnvLocalAdminStore(
 
   return {
     findByUsername: (username, tenantId) =>
-      inDefaultTenant(tenantId) && timingSafeEqualString(username, admin.username) ? record : null,
+      inDefaultTenant(tenantId) &&
+      timingSafeEqualString(foldAsciiLower(username.trim()), foldAsciiLower(admin.username.trim()))
+        ? record
+        : null,
     findById: (id, tenantId) => (inDefaultTenant(tenantId) && id === record.id ? record : null),
     listUsers: (tenantId) => (inDefaultTenant(tenantId) ? [record] : []),
     countUsers: (tenantId) => (inDefaultTenant(tenantId) ? 1 : 0),
@@ -663,8 +786,8 @@ export interface CompositeLocalUserStoreOptions {
 export function isBreakGlassUsername(username: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const admin = getEnvLocalAdmin(env);
   if (!admin) return false;
-  const candidate = username.trim().toLowerCase();
-  const target = admin.username.trim().toLowerCase();
+  const candidate = foldAsciiLower(username.trim());
+  const target = foldAsciiLower(admin.username.trim());
   return candidate.length > 0 && timingSafeEqualString(candidate, target);
 }
 
@@ -758,8 +881,8 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       const envStore = activeEnvStore();
       if (!envStore) return dbUsers;
       const envUsers = (await envStore.listUsers?.(tenantId)) ?? [];
-      const dbUsernames = new Set(dbUsers.map((user) => user.username));
-      return [...dbUsers, ...envUsers.filter((user) => !dbUsernames.has(user.username))];
+      const dbUsernames = new Set(dbUsers.map((user) => foldAsciiLower(user.username.trim())));
+      return [...dbUsers, ...envUsers.filter((user) => !dbUsernames.has(foldAsciiLower(user.username.trim())))];
     },
 
     async countUsers(tenantId) {

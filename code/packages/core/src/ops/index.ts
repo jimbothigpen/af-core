@@ -1,4 +1,5 @@
 export { json } from './response.js';
+export { PUBLIC_ERROR_SYMBOL } from './publicErrorMark.js';
 
 export { PublicError, apiError, publicError } from './errors.js';
 export type {

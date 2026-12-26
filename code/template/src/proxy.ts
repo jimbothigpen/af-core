@@ -13,7 +13,8 @@ export function proxy(request: NextRequest | Request): Response {
   const blocked = uiGate(request);
   const response = blocked ?? NextResponse.next();
   return applySecurityHeaders(response, {
-    hsts: process.env.NODE_ENV === 'production',
+    publicUrl: process.env.PUBLIC_URL,
+    hsts: process.env.NODE_ENV === 'production' ? true : undefined,
   });
 }
 

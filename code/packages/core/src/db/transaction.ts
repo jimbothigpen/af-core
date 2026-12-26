@@ -159,6 +159,7 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
   if (rootClient.backend === 'postgres') {
     const poolClient = await rootClient.pool.connect();
     const beginSql = isolationSql ? `BEGIN ISOLATION LEVEL ${isolationSql}` : 'BEGIN';
+    let releaseError: Error | undefined;
     try {
       await poolClient.query(beginSql);
       const txClient: PgTransactionClient = {
@@ -174,10 +175,18 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
       await poolClient.query('COMMIT');
       return result;
     } catch (error) {
-      await poolClient.query('ROLLBACK').catch(() => {});
+      try {
+        await poolClient.query('ROLLBACK');
+      } catch (rollbackErr) {
+        releaseError = rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
+      }
       throw error;
     } finally {
-      poolClient.release();
+      if (releaseError) {
+        poolClient.release(releaseError);
+      } else {
+        poolClient.release();
+      }
     }
   }
 

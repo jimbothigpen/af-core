@@ -66,12 +66,14 @@ export {
   hashPassword,
   isBreakGlassUsername,
   isLocalAdminEnabled,
+  msgsScrypt,
   needsFirstRunBootstrap,
   needsPasswordRehash,
   parsePasswordHash,
   resolveLocalUserBySubject,
   revokeLocalUserSession,
   scryptMaxmem,
+  taskSaltHash,
   toPublicLocalUser,
   verifyPassword,
 } from './local.js';
@@ -81,6 +83,7 @@ export type {
   FirstRunBootstrapOptions,
   FirstRunStore,
   HasLocalUserSourceOptions,
+  LegacyPasswordVerifier,
   LocalAdminCredentials,
   LocalSessionActor,
   LocalSessionAuthenticatorOptions,
@@ -94,6 +97,7 @@ export type {
   ScryptParams,
   SetPasswordCasMarker,
   SetPasswordOptions,
+  VerifyPasswordOptions,
 } from './local.js';
 
 export { createDbLocalUserStore, resolveLocalUserStore } from './localDb.js';

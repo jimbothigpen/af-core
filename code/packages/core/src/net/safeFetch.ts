@@ -13,9 +13,9 @@
  * - re-validates every redirect hop, refuses `https → http` downgrades;
  * - caps the response body (default 512 KiB) and the total time (default 15 s).
  *
- * `SCRAPER_ALLOWED_INTERNAL_HOSTS` (host allow-list) and
- * `SCRAPER_ALLOW_INTERNAL_URLS` (disable the guard) exist for deliberate
- * internal integrations and must not be used in production.
+ * `OUTBOUND_ALLOW_PRIVATE=true` permits LAN destinations. The deprecated
+ * `SCRAPER_ALLOW_INTERNAL_URLS` alias warns once. Metadata and link-local
+ * destinations remain forbidden in every egress mode and host allow-list.
  */
 
 import { createHash } from 'node:crypto';
@@ -59,6 +59,34 @@ const BLOCKED_V4: ReadonlyArray<readonly [string, number]> = [
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
 ];
+
+export const blockedAddressRanges: readonly string[] = Object.freeze([
+  ...BLOCKED_V4.map(([base, prefix]) => `${base}/${prefix}`),
+  '::/128', '::1/128', 'fc00::/7', 'fe80::/10', 'fec0::/10', 'ff00::/8',
+  '2001:db8::/32', '100::/64', '64:ff9b:1::/48',
+]);
+
+export const metadataHosts: readonly string[] = Object.freeze([
+  'metadata.google.internal', 'metadata.goog', 'instance-data', 'instance-data.ec2.internal', // af-verify-scrub-ignore: deliberate SSRF security blocklist
+  '169.254.169.254', '169.254.170.2', '100.100.100.200', 'fd00:ec2::254', // af-verify-scrub-ignore: deliberate SSRF security blocklist
+]);
+
+export function parseIpLiteral(text: string): { family: 4 | 6; bytes: Uint8Array; canonical: string } | null {
+  if (text.includes('%')) return null;
+  const family = isIP(text);
+  if (family === 4) {
+    const value = v4ToInt(text);
+    if (value === null) return null;
+    const bytes = new Uint8Array([value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255]);
+    return { family, bytes, canonical: [...bytes].join('.') };
+  }
+  if (family !== 6) return null;
+  const groups = v6ToGroups(text);
+  if (!groups) return null;
+  const bytes = new Uint8Array(groups.flatMap((group) => [group >>> 8, group & 255]));
+  const canonical = new URL(`http://[${text}]/`).hostname.slice(1, -1);
+  return { family, bytes, canonical };
+}
 
 function v4ToInt(address: string): number | null {
   const parts = address.split('.');
@@ -136,43 +164,61 @@ function allZero(groups: number[], from: number, to: number): boolean {
 
 /** True when an address must not be fetched. Unparseable input is blocked. */
 export function isBlockedAddress(address: string): boolean {
-  const family = isIP(address);
-  if (family === 4) return isBlockedV4(address);
-  if (family !== 6) return true;
+  return addressBlocked(address, 'public');
+}
+
+function addressBlocked(address: string, egress: 'public' | 'private' | 'any'): boolean {
+  const parsed = parseIpLiteral(address);
+  if (!parsed) return true;
+  if (metadataHosts.includes(parsed.canonical)) return true;
+  const checkV4 = (text: string): boolean => {
+    if (metadataHosts.includes(text) || text.startsWith('169.254.')) return true;
+    if (egress === 'any') return false;
+    const value = v4ToInt(text)!;
+    if (egress === 'private' && BLOCKED_V4.some(([base, prefix]) => {
+      if (!['10.0.0.0', '100.64.0.0', '127.0.0.0', '172.16.0.0', '192.168.0.0'].includes(base)) return false; // af-verify-scrub-ignore: deliberate SSRF security blocklist
+      const mask = (0xffffffff << (32 - prefix)) >>> 0;
+      return (value & mask) === (v4ToInt(base)! & mask);
+    })) return false;
+    return isBlockedV4(text);
+  };
+  const family = parsed.family;
+  if (family === 4) return checkV4(parsed.canonical);
 
   const groups = v6ToGroups(address);
   if (!groups) return true;
   const g0 = groups[0]!;
 
-  if (allZero(groups, 0, 8)) return true; // ::
-  if (allZero(groups, 0, 7) && groups[7] === 1) return true; // ::1
-  if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
-  if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((g0 & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
-  if ((g0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-  if (g0 === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 documentation
-  if (g0 === 0x0100 && allZero(groups, 1, 4)) return true; // 100::/64 discard
+  if ((g0 & 0xffc0) === 0xfe80) return true;
+  if (egress !== 'public' && (allZero(groups, 0, 7) && groups[7] === 1 || (g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfec0)) return false;
+  if (allZero(groups, 0, 8)) return egress !== 'any';
+  if (allZero(groups, 0, 7) && groups[7] === 1) return true;
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  if ((g0 & 0xffc0) === 0xfec0) return true;
+  if ((g0 & 0xff00) === 0xff00) return egress !== 'any';
+  if (g0 === 0x2001 && groups[1] === 0x0db8) return egress !== 'any';
+  if (g0 === 0x0100 && allZero(groups, 1, 4)) return egress !== 'any';
 
   // IPv4-mapped ::ffff:0:0/96, IPv4-translated ::ffff:0:0:0/96, and deprecated IPv4-compatible ::/96.
   if (allZero(groups, 0, 5) && (groups[5] === 0xffff || groups[5] === 0)) {
     if (groups[5] === 0 && allZero(groups, 6, 8)) return true;
-    return isBlockedV4(groupsV4(groups, 6));
+    return checkV4(groupsV4(groups, 6));
   }
   if (allZero(groups, 0, 4) && groups[4] === 0xffff && groups[5] === 0) {
-    return isBlockedV4(groupsV4(groups, 6));
+    return checkV4(groupsV4(groups, 6));
   }
   // NAT64 64:ff9b::/96 and 64:ff9b:1::/48.
   if (g0 === 0x0064 && groups[1] === 0xff9b) {
     if (groups[2] === 0x0001) return true;
-    if (allZero(groups, 2, 6)) return isBlockedV4(groupsV4(groups, 6));
+    if (allZero(groups, 2, 6)) return checkV4(groupsV4(groups, 6));
   }
   // 6to4 2002::/16 embeds the IPv4 address in groups 1–2.
-  if (g0 === 0x2002) return isBlockedV4(groupsV4(groups, 1));
+  if (g0 === 0x2002) return checkV4(groupsV4(groups, 1));
   // Teredo 2001::/32 embeds the server IPv4 in groups 2–3 and XOR-obfuscated client IPv4 in groups 6–7.
   if (g0 === 0x2001 && groups[1] === 0x0000) {
     const server = groupsV4(groups, 2);
     const client = groupsV4([groups[6]! ^ 0xffff, groups[7]! ^ 0xffff], 0);
-    return isBlockedV4(server) || isBlockedV4(client);
+    return checkV4(server) || checkV4(client);
   }
   return false;
 }
@@ -201,11 +247,10 @@ export function assertPublicUrl(raw: string, options: { allowedPorts?: Iterable<
   if (url.username || url.password) {
     throw new SafeFetchError('invalid_url', 'URL must not contain credentials');
   }
-  const allowedPorts = new Set([...(options.allowedPorts ?? [])].map((port) => String(port)));
-  const port = url.port;
-  const standard = port === '' || port === '80' || port === '443';
-  if (!standard && !allowedPorts.has(port)) {
-    throw new SafeFetchError('invalid_port', `Port ${port} is not allowed (standard 80/443 only)`);
+  const allowedPorts = new Set([...(options.allowedPorts ?? [80, 443])].map((port) => String(port)));
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  if (!allowedPorts.has(port)) {
+    throw new SafeFetchError('invalid_port', `Port ${port} is not allowed`);
   }
   url.hash = '';
   return url;
@@ -218,7 +263,7 @@ export interface SafeFetchOptions {
   maxRedirects?: number;
   maxBytes?: number;
   timeoutMs?: number;
-  /** Allow private/reserved destinations (`SCRAPER_ALLOW_INTERNAL_URLS`). */
+  egress?: 'public' | 'private' | 'any';
   allowPrivate?: boolean;
   /** Explicit host allow-list; defaults to `SCRAPER_ALLOWED_INTERNAL_HOSTS`. */
   allowedHosts?: Iterable<string>;
@@ -314,24 +359,36 @@ async function defaultResolve(hostname: string): Promise<{ address: string; fami
   return records.map((record) => ({ address: record.address, family: record.family }));
 }
 
+let warnedLegacyAlias = false;
+
 /** Resolves a URL and validates every address; returns the pinned target. */
 export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget> {
   const env = options.env ?? process.env;
-  const allowPrivate = options.allowPrivate ?? getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', false, env);
+  const legacy = getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', false, env);
+  if (legacy && !warnedLegacyAlias) {
+    warnedLegacyAlias = true;
+    console.warn('SCRAPER_ALLOW_INTERNAL_URLS is deprecated; use OUTBOUND_ALLOW_PRIVATE=true');
+  }
+  const egress = options.egress ?? (options.allowPrivate !== undefined
+    ? (options.allowPrivate ? 'private' : 'public')
+    : (getEnvBool('OUTBOUND_ALLOW_PRIVATE', legacy, env) ? 'private' : 'public'));
   const allowList = new Set(
     [...(options.allowedHosts ?? allowedHosts(env))].map((host) => host.toLowerCase()),
   );
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
   const trustedHost = allowList.has(host);
+  if (metadataHosts.includes(host) || (isIP(host) !== 0 && addressBlocked(host, 'any'))) {
+    throw new SafeFetchError('blocked_address', `Refusing to fetch ${host}: resolves to a private or reserved address`);
+  }
 
   let records: { address: string; family: number }[];
   try {
-    records = await (options.resolve ?? defaultResolve)(url.hostname);
+    records = await (options.resolve ?? defaultResolve)(host);
   } catch {
     throw new SafeFetchError('dns_failed', `Could not resolve ${host}`);
   }
   if (records.length === 0) throw new SafeFetchError('dns_failed', `Could not resolve ${host}`);
-  if (!allowPrivate && !trustedHost && records.some((record) => isBlockedAddress(record.address))) {
+  if (records.some((record) => addressBlocked(record.address, trustedHost ? 'any' : egress))) {
     throw new SafeFetchError('blocked_address', `Refusing to fetch ${host}: resolves to a private or reserved address`);
   }
   const chosen = records[0]!;

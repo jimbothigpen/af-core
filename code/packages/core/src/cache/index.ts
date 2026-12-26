@@ -2,6 +2,8 @@ import type { Redis } from 'ioredis';
 
 export * from './config.js';
 export * from './client.js';
+export * from './rateLimit.js';
+export * from './lock.js';
 
 export interface CacheOptions {
   client: Redis | null;
