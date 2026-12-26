@@ -219,7 +219,6 @@ class PostgresAdvisoryLock implements Lock {
   private readonly onStoreError: OnStoreError;
   private readonly fallback: MemoryLock;
   private readonly log: (message: string) => void;
-  private readonly tokens = new Map<string, number>();
 
   constructor(options: CreateLockOptions & { pg: Pool | { pool: Pool } }) {
     this.pool = resolvePgPool(options.pg);
@@ -243,19 +242,42 @@ class PostgresAdvisoryLock implements Lock {
         return null;
       }
 
-      const token = (this.tokens.get(key) ?? 0) + 1;
-      this.tokens.set(key, token);
+      const tokenRes = await client.query<{ token: string }>(
+        'SELECT pg_current_xact_id()::text AS token',
+      );
+      const token = Number(tokenRes.rows[0]?.token);
+      if (!Number.isSafeInteger(token) || token <= 0) {
+        throw new Error(`Invalid Postgres fencing token: ${String(tokenRes.rows[0]?.token)}`);
+      }
 
       const heldClient = client;
       let active = true;
+      let clientReleased = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
 
-      const onClientError = () => {
-        if (!active) return;
-        active = false;
-        if (timer) clearTimeout(timer);
+      const releaseClient = (destroy: boolean) => {
+        if (clientReleased) return;
+        clientReleased = true;
+        try {
+          heldClient.release(destroy);
+        } catch {
+          // ignore double-release
+        }
       };
-      heldClient.once('error', onClientError);
+
+      const onClientError = (error: unknown) => {
+        if (active) {
+          active = false;
+          if (timer) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          this.log(`postgres advisory lock connection lost key=${key}: ${message}`);
+        }
+        releaseClient(true);
+      };
+      heldClient.on('error', onClientError);
 
       const unlockAndRelease = async () => {
         if (!active) return false;
@@ -264,19 +286,15 @@ class PostgresAdvisoryLock implements Lock {
           clearTimeout(timer);
           timer = undefined;
         }
-        heldClient.removeListener('error', onClientError);
         try {
           await heldClient.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
-          heldClient.release();
+          heldClient.removeListener('error', onClientError);
+          releaseClient(false);
           return true;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.log(`postgres advisory lock unlock failed key=${key}: ${message}`);
-          try {
-            heldClient.release(true);
-          } catch {
-            // ignore double-release
-          }
+          releaseClient(true);
           return false;
         }
       };

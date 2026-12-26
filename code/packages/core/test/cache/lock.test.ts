@@ -185,6 +185,67 @@ describe.skipIf(!testDbUrl)('Lock (postgres advisory lock integration)', () => {
     expect(hB).not.toBeNull();
     expect(await hB!.release()).toBe(true);
   });
+
+  it('issues monotonically growing fencing tokens across two separate pools', async () => {
+    const lockA = createLock({ pg: poolA, onStoreError: 'closed' });
+    const lockB = createLock({ pg: poolB, onStoreError: 'closed' });
+    const key = `pg-mono-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+    const h1 = await lockA.acquire(key, 5_000);
+    expect(h1).not.toBeNull();
+    expect(await h1!.release()).toBe(true);
+
+    const h2 = await lockB.acquire(key, 5_000);
+    expect(h2).not.toBeNull();
+    expect(h2!.token).toBeGreaterThan(h1!.token);
+    expect(await h2!.release()).toBe(true);
+
+    const h3 = await lockA.acquire(key, 5_000);
+    expect(h3).not.toBeNull();
+    expect(h3!.token).toBeGreaterThan(h2!.token);
+    expect(await h3!.release()).toBe(true);
+  });
+
+  it('handles pg_terminate_backend while lock is held without uncaught error, calls release(true) once, and returns false from renew/release', async () => {
+    const termPool = new pg.Pool({ connectionString: testDbUrl!, max: 2 });
+    let capturedClient: pg.PoolClient | undefined;
+    let releaseSpy: ReturnType<typeof vi.spyOn> | undefined;
+    const origConnect = termPool.connect.bind(termPool);
+    vi.spyOn(termPool, 'connect').mockImplementation(async () => {
+      const client = await origConnect();
+      capturedClient = client;
+      releaseSpy = vi.spyOn(client, 'release');
+      return client;
+    });
+
+    try {
+      const lock = createLock({ pg: termPool, onStoreError: 'closed', log: () => {} });
+      const key = `pg-term-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+      const handle = await lock.acquire(key, 5_000);
+      expect(handle).not.toBeNull();
+      expect(capturedClient).toBeDefined();
+
+      const backendPid = (capturedClient as unknown as { processID?: number }).processID;
+      expect(typeof backendPid).toBe('number');
+
+      await poolB.query('SELECT pg_terminate_backend($1)', [backendPid]);
+      await sleep(100);
+
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+      expect(releaseSpy).toHaveBeenCalledWith(true);
+      expect(await handle!.renew(5_000)).toBe(false);
+      expect(await handle!.release()).toBe(false);
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+
+      const lockB = createLock({ pg: poolB, onStoreError: 'closed' });
+      const hB = await lockB.acquire(key, 5_000);
+      expect(hB).not.toBeNull();
+      expect(await hB!.release()).toBe(true);
+    } finally {
+      await termPool.end();
+    }
+  });
 });
 
 describe('Lock store error handling', () => {
