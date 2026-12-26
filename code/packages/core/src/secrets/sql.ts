@@ -163,6 +163,14 @@ export class SqlSecretStore implements SecretStore {
     return prepared;
   }
 
+  private async lockSecret(tx: TransactionClient, key: string): Promise<void> {
+    if (tx.backend === 'postgres') {
+      await tx.client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        JSON.stringify(['af_core_app_secrets', this.tenantId, key]),
+      ]);
+    }
+  }
+
   private async insertNextVersion(
     tx: TransactionClient,
     key: string,
@@ -200,6 +208,9 @@ export class SqlSecretStore implements SecretStore {
     if (prepared.length === 0) return;
 
     await withTransaction(this.client, async (tx) => {
+      for (const [key] of [...prepared].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+        await this.lockSecret(tx, key);
+      }
       for (const [key, stored] of prepared) {
         if (tx.backend === 'postgres') {
           const existing = await tx.client.query<{ version: number }>(
@@ -266,6 +277,7 @@ export class SqlSecretStore implements SecretStore {
     await this.ensureSchema();
 
     await withTransaction(this.client, async (tx) => {
+      await this.lockSecret(tx, key);
       await this.insertNextVersion(tx, key, stored);
     });
   }

@@ -266,7 +266,15 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
   const connection = await client.pool.connect();
   try {
     await connection.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
-    await connection.query(LEDGER_PG);
+    await connection.query('BEGIN');
+    try {
+      await connection.query("SELECT pg_advisory_xact_lock(0, hashtext('af_core_ran_migrations'))");
+      await connection.query(LEDGER_PG);
+      await connection.query('COMMIT');
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    }
     const { rows } = await connection.query<{ id: string }>('SELECT id FROM ran_migrations');
     const done = new Set(rows.map((row) => row.id));
 
