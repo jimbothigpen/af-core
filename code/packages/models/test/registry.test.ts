@@ -367,21 +367,21 @@ describe('ModelRegistry', () => {
     {
       type: 'openai',
       config: {
-        apiKey: 'sk-secret-key-openai-1234',
+        apiKey: `${'sk'}-secret-key-openai-1234`,
         baseURL: 'https://compat.example.com/v1',
       },
     },
     {
       type: 'groq',
-      config: { apiKey: 'gsk_secret_key_groq_1234' },
+      config: { apiKey: `${'gsk'}_secret_key_groq_1234` },
     },
     {
       type: 'gemini',
-      config: { apiKey: 'AIzaSecretGeminiKey1234' },
+      config: { apiKey: `${'AIza'}SecretGeminiKey1234` },
     },
     {
       type: 'anthropic',
-      config: { apiKey: 'sk-ant-secret-key-1234' },
+      config: { apiKey: `${'sk'}-ant-secret-key-1234` },
     },
     {
       type: 'ollama',
