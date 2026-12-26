@@ -16,6 +16,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import type { AsyncRateLimiter, OnStoreError } from '../cache/rateLimit.js';
 import { getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 import { timingSafeEqualString } from './util.js';
@@ -1047,7 +1048,9 @@ export interface ApiKeyAuthOptions {
   /** Central introspector for `af_live_*` keys. */
   afKeys?: AfKeysClient | null;
   /** Rate limiter instance; defaults to a fresh per-authenticator limiter. */
-  rateLimiter?: RateLimiter;
+  rateLimiter?: RateLimiter | AsyncRateLimiter;
+  onStoreError?: OnStoreError;
+  rateLimitWindowMs?: number;
   /**
    * How local-store grants combine with central af-keys grants for `af_live_*`
    * keys. `additive` (default) lets a local row widen a centrally attenuated
@@ -1118,6 +1121,27 @@ function resolveRateLimiter(limiter: RateLimiter | undefined): RateLimiter {
   return defaultRateLimiter;
 }
 
+async function checkApiKeyLimit(
+  options: ApiKeyAuthOptions,
+  key: string,
+  rpm: number | null | undefined,
+): Promise<RateLimitDecision> {
+  if (!rpm || rpm <= 0) return { allowed: true };
+  const limiter = options.rateLimiter ?? resolveRateLimiter(undefined);
+  try {
+    return limiter instanceof RateLimiter
+      ? limiter.check(key, rpm, options.now?.() ?? Date.now())
+      : await limiter.check(key, {
+        limit: rpm,
+        windowMs: options.rateLimitWindowMs ?? 60_000,
+        now: options.now?.(),
+        onStoreError: options.onStoreError ?? 'open',
+      });
+  } catch {
+    return { allowed: options.onStoreError !== 'closed' };
+  }
+}
+
 /** Validates a bearer token against local keys and/or `af-keys` introspection. */
 export async function authenticateApiKey(
   request: Request,
@@ -1152,8 +1176,7 @@ export async function authenticateApiKey(
     }
     const grants = combineGrants(central.grants, localRecord?.grants, options.grantMode ?? 'additive');
     const scopes = [...new Set(central.scopes ?? [])];
-    const limiter = resolveRateLimiter(options.rateLimiter);
-    const rate = limiter.check(localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm, options.now?.() ?? Date.now());
+    const rate = await checkApiKeyLimit(options, localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm);
     if (!rate.allowed) {
       return {
         ok: false,
@@ -1192,8 +1215,7 @@ export async function authenticateApiKey(
     return { ok: false, status: 401, code: 'revoked', message: 'API key has been revoked' };
   }
 
-  const limiter = resolveRateLimiter(options.rateLimiter);
-  const rate = limiter.check(record.id, record.rateLimitRpm, options.now?.() ?? Date.now());
+  const rate = await checkApiKeyLimit(options, record.id, record.rateLimitRpm);
   if (!rate.allowed) {
     return {
       ok: false,

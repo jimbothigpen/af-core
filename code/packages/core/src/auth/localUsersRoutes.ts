@@ -8,6 +8,7 @@
  * mutations, `Cache-Control: no-store`, and `passwordHash` stripping.
  */
 
+import type { AsyncRateLimiter, OnStoreError } from '../cache/rateLimit.js';
 import { BodyTooLargeError, InvalidJsonError, readJsonWithLimit } from '../ops/bodyLimit.js';
 import { jsonResponse } from '../ops/response.js';
 import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
@@ -91,7 +92,8 @@ export interface LocalUsersRouteOptions {
   /** scrypt cost parameters used when hashing passwords; defaults to `DEFAULT_SCRYPT_PARAMS`. */
   scryptParams?: ScryptParams;
   /** Rate limiter instance for self-password-change and admin endpoints. */
-  rateLimiter?: RateLimiter;
+  rateLimiter?: RateLimiter | AsyncRateLimiter;
+  onStoreError?: OnStoreError;
   /** Max self-service password change attempts per window (default `10`; `<= 0` disables). */
   selfPasswordRpm?: number;
   /** Max admin endpoint requests per window (default `60`; `<= 0` disables). */
@@ -251,7 +253,7 @@ function mapErrorResponse(error: unknown): Response {
 
 const defaultRateLimiters = new Map<number, RateLimiter>();
 
-function resolveRouteRateLimiter(options: LocalUsersRouteOptions): RateLimiter {
+function resolveRouteRateLimiter(options: LocalUsersRouteOptions): RateLimiter | AsyncRateLimiter {
   if (options.rateLimiter) return options.rateLimiter;
   const windowMs = options.rateLimitWindowMs ?? DEFAULT_LOCAL_USERS_RATE_LIMIT_WINDOW_MS;
   let limiter = defaultRateLimiters.get(windowMs);
@@ -269,7 +271,7 @@ export function resetLocalUsersRateLimit(key?: string): void {
   }
 }
 
-function enforceRateLimit(
+async function enforceRateLimit(
   request: Request,
   options: LocalUsersRouteOptions,
   bucketPrefix: string,
@@ -277,7 +279,7 @@ function enforceRateLimit(
   subject: string,
   tenantId: string,
   env: NodeJS.ProcessEnv,
-): Response | null {
+): Promise<Response | null> {
   if (!rpm || rpm <= 0) return null;
   const windowMs = options.rateLimitWindowMs ?? DEFAULT_LOCAL_USERS_RATE_LIMIT_WINDOW_MS;
   const ip = clientIp(request, {
@@ -288,7 +290,15 @@ function enforceRateLimit(
   const ipPart = clientIpHash(ip) ?? 'noip';
   const key = `${bucketPrefix}:${tenantId}:${subject}:${ipPart}`;
   const nowMs = (options.now?.() ?? new Date()).getTime();
-  const decision = resolveRouteRateLimiter(options).check(key, rpm, nowMs);
+  const limiter = resolveRouteRateLimiter(options);
+  let decision;
+  try {
+    decision = limiter instanceof RateLimiter
+      ? limiter.check(key, rpm, nowMs)
+      : await limiter.check(key, { limit: rpm, windowMs, now: nowMs });
+  } catch {
+    decision = { allowed: options.onStoreError === 'open' };
+  }
   if (decision.allowed) return null;
 
   const retryAfter = Math.max(1, decision.info?.retryAfter ?? Math.ceil(windowMs / 1000));
@@ -416,7 +426,7 @@ async function guardRequest(
     return jsonResponse({ error: 'forbidden' }, 403);
   }
   if (opts.requireAdmin) {
-    const limited = enforceRateLimit(
+    const limited = await enforceRateLimit(
       request,
       options,
       'admin',
@@ -658,7 +668,7 @@ export async function handleSelfPasswordChange(
     if (!actor.subject || actor.subject.trim() === '') {
       return jsonResponse({ error: 'unauthorized' }, 401);
     }
-    const limited = enforceRateLimit(
+    const limited = await enforceRateLimit(
       request,
       options,
       'pwchg',

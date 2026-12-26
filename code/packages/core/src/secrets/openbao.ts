@@ -9,6 +9,13 @@ import {
   type SecretStoreHealth,
 } from './types.js';
 
+export class SecretStoreProtocolError extends SecretStoreError {
+  constructor(operation: string, status: number) {
+    super('request_failed', `Malformed OpenBao ${operation} response`, { status });
+    this.name = 'SecretStoreProtocolError';
+  }
+}
+
 export const DEFAULT_OPENBAO_MOUNT = 'secret';
 export const DEFAULT_OPENBAO_APPROLE_MOUNT = 'approle';
 export const DEFAULT_OPENBAO_TIMEOUT_MS = 10_000;
@@ -220,6 +227,7 @@ interface OpenBaoResponseEnvelope {
       version?: unknown;
     };
     keys?: unknown[];
+    version?: unknown;
   };
   errors?: unknown[];
 }
@@ -549,8 +557,8 @@ export class OpenBaoSecretStore implements SecretStore {
     }
 
     const json = this.parseJsonEnvelope(response.bodyText);
-    if (!json?.auth) {
-      throw new SecretStoreError('auth_failed', 'OpenBao AppRole login response missing auth payload');
+    if (!isPlainRecord(json?.auth) || typeof json.auth.client_token !== 'string' || !json.auth.client_token) {
+      throw new SecretStoreProtocolError('login', response.status);
     }
     return this.applyAuthPayload(json.auth);
   }
@@ -563,8 +571,8 @@ export class OpenBaoSecretStore implements SecretStore {
       return null;
     }
     const json = this.parseJsonEnvelope(response.bodyText);
-    if (!json?.auth) {
-      return null;
+    if (!isPlainRecord(json?.auth)) {
+      throw new SecretStoreProtocolError('renew', response.status);
     }
     return this.applyAuthPayload(json.auth, token);
   }
@@ -606,7 +614,8 @@ export class OpenBaoSecretStore implements SecretStore {
         try {
           const renewed = await this.renewSelf(this.currentToken);
           if (renewed) return renewed;
-        } catch {
+        } catch (error) {
+          if (error instanceof SecretStoreProtocolError) throw error;
           // Fall back to AppRole login if renewal errors out.
         }
       }
@@ -703,29 +712,35 @@ export class OpenBaoSecretStore implements SecretStore {
     return pathSegments.length > 0 ? `${base}/${encodePathSegments(pathSegments)}` : base;
   }
 
-  /** Reads a full KV v2 record object at `path` (or `bao:<mount>/<path>`), returning `null` on 404. */
-  async getRecord(path: string): Promise<Record<string, unknown> | null> {
-    const target = this.resolveTarget(path, { allowField: false });
-    const apiPath = this.kvDataPath(target.mount, target.pathSegments);
-    const response = await this.requestWithAuth('GET', apiPath);
-
-    if (response.status === 404) {
-      return null;
-    }
-    if (!response.ok) {
-      throw new SecretStoreError(
-        'request_failed',
-        `OpenBao KV v2 read failed with status ${response.status}`,
-        { status: response.status },
-      );
-    }
-
+  private readRecord(response: RawOpenBaoResponse): { data: Record<string, unknown>; version: number } {
     const json = this.parseJsonEnvelope(response.bodyText);
-    const record = json?.data?.data;
-    if (!isPlainRecord(record)) {
-      return null;
+    const data = json?.data?.data;
+    const version = json?.data?.metadata?.version;
+    if (!isPlainRecord(data) || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
+      throw new SecretStoreProtocolError('read', response.status);
     }
-    return record;
+    return { data, version };
+  }
+
+  private checkWrite(response: RawOpenBaoResponse): void {
+    const version = this.parseJsonEnvelope(response.bodyText)?.data?.version;
+    if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
+      throw new SecretStoreProtocolError('write', response.status);
+    }
+  }
+
+  async getRecordWithVersion(path: string): Promise<{ data: Record<string, unknown>; version: number } | null> {
+    const target = this.resolveTarget(path, { allowField: false });
+    const response = await this.requestWithAuth('GET', this.kvDataPath(target.mount, target.pathSegments));
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new SecretStoreError('request_failed', `OpenBao KV v2 read failed with status ${response.status}`, { status: response.status });
+    }
+    return this.readRecord(response);
+  }
+
+  async getRecord(path: string): Promise<Record<string, unknown> | null> {
+    return (await this.getRecordWithVersion(path))?.data ?? null;
   }
 
   async getJson(path: string): Promise<Record<string, unknown> | null> {
@@ -733,7 +748,10 @@ export class OpenBaoSecretStore implements SecretStore {
   }
 
   /** Writes a full KV v2 record object `{ data }` at `path` (or `bao:<mount>/<path>`). */
-  async setRecord(path: string, data: Record<string, unknown>): Promise<void> {
+  async setRecord(path: string, data: Record<string, unknown>, options: { replace?: boolean } = {}): Promise<void> {
+    if (options.replace !== true) {
+      throw new SecretStoreError('invalid_config', 'Whole-record writes require replace: true');
+    }
     const target = this.resolveTarget(path, { allowField: false });
     const apiPath = this.kvDataPath(target.mount, target.pathSegments);
     const response = await this.requestWithAuth('POST', apiPath, { data });
@@ -745,6 +763,7 @@ export class OpenBaoSecretStore implements SecretStore {
         { status: response.status },
       );
     }
+    this.checkWrite(response);
   }
 
   async get(key: string): Promise<string | null> {
@@ -763,11 +782,7 @@ export class OpenBaoSecretStore implements SecretStore {
       );
     }
 
-    const json = this.parseJsonEnvelope(response.bodyText);
-    const record = json?.data?.data;
-    if (!isPlainRecord(record)) {
-      return null;
-    }
+    const record = this.readRecord(response).data;
 
     if (target.field !== undefined) {
       return stringifyFieldValue(record[target.field]);
@@ -791,21 +806,6 @@ export class OpenBaoSecretStore implements SecretStore {
     const target = this.resolveTarget(key, { allowField: true });
     const apiPath = this.kvDataPath(target.mount, target.pathSegments);
 
-    if (target.field === undefined) {
-      const response = await this.requestWithAuth('POST', apiPath, {
-        data: { [this.defaultField]: value },
-      });
-
-      if (!response.ok) {
-        throw new SecretStoreError(
-          'request_failed',
-          `OpenBao KV v2 write failed with status ${response.status}`,
-          { status: response.status },
-        );
-      }
-      return;
-    }
-
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
       const readResponse = await this.requestWithAuth('GET', apiPath);
       let existingData: Record<string, unknown> = {};
@@ -827,24 +827,19 @@ export class OpenBaoSecretStore implements SecretStore {
           { status: readResponse.status },
         );
       } else {
-        const json = this.parseJsonEnvelope(readResponse.bodyText);
-        const record = json?.data?.data;
-        if (isPlainRecord(record)) {
-          existingData = { ...record };
-        }
-        const version = json?.data?.metadata?.version;
-        if (typeof version === 'number' && Number.isInteger(version) && version >= 0) {
-          cas = version;
-        }
+        const record = this.readRecord(readResponse);
+        existingData = record.data;
+        cas = record.version;
       }
 
       const payload: Record<string, unknown> = {
-        data: { ...existingData, [target.field]: value },
+        data: { ...existingData, [target.field ?? this.defaultField]: value },
         ...(cas !== undefined ? { options: { cas } } : {}),
       };
 
       const writeResponse = await this.requestWithAuth('POST', apiPath, payload);
       if (writeResponse.ok) {
+        this.checkWrite(writeResponse);
         return;
       }
 
@@ -867,62 +862,75 @@ export class OpenBaoSecretStore implements SecretStore {
     }
   }
 
-  async delete(key: string): Promise<void> {
+  private async deleteAt(key: string, kind: 'data' | 'metadata' | 'delete', versions?: number[]): Promise<void> {
     const target = this.resolveTarget(key, { allowField: false });
-    const apiPath = this.kvMetadataPath(target.mount, target.pathSegments);
-    const response = await this.requestWithAuth('DELETE', apiPath);
-
-    if (response.status === 404) {
-      return;
-    }
+    const apiPath = `/v1/${encodePathSegments(target.mount.split('/'))}/${kind}/${encodePathSegments(target.pathSegments)}`;
+    const response = await this.requestWithAuth(versions ? 'POST' : 'DELETE', apiPath, versions ? { versions } : undefined);
+    if (response.status === 404) return;
     if (!response.ok) {
-      throw new SecretStoreError(
-        'request_failed',
-        `OpenBao KV v2 delete failed with status ${response.status}`,
-        { status: response.status },
-      );
+      throw new SecretStoreError('request_failed', `OpenBao KV v2 delete failed with status ${response.status}`, { status: response.status });
+    }
+    if (response.status !== 204 || response.bodyText !== '') {
+      throw new SecretStoreProtocolError('delete', response.status);
     }
   }
 
-  async list(prefix?: string): Promise<string[]> {
+  async delete(key: string): Promise<void> {
+    await this.deleteAt(key, 'data');
+  }
+
+  async destroyAll(key: string): Promise<void> {
+    await this.deleteAt(key, 'metadata');
+  }
+
+  async deleteVersions(path: string, versions: number[]): Promise<void> {
+    if (!Array.isArray(versions) || versions.length === 0 || versions.some(v => !Number.isSafeInteger(v) || v < 1)) {
+      throw new SecretStoreError('invalid_config', 'Versions must be a nonempty array of positive integers');
+    }
+    await this.deleteAt(path, 'delete', versions);
+  }
+
+  async list(prefix = ''): Promise<string[]> {
     let mount = this.config.mount;
-    let pathSegments: string[] = [];
-
-    if (prefix !== undefined && prefix !== '') {
-      if (isBaoRef(prefix)) {
-        const parsed = parseBaoRef(prefix);
-        if (parsed.field !== undefined) {
-          throw new SecretStoreError('invalid_ref', 'OpenBao list prefix must not contain #field');
-        }
-        mount = parsed.mount;
-        pathSegments = parsed.path.split('/');
-      } else {
-        pathSegments = parseRelativeSecretPath(prefix, {
-          allowEmpty: true,
-          allowTrailingSlash: true,
-          label: 'OpenBao list prefix',
-        });
+    let filter = prefix;
+    if (isBaoRef(prefix)) {
+      const parsed = parseBaoRef(prefix);
+      if (parsed.field !== undefined) throw new SecretStoreError('invalid_ref', 'OpenBao list prefix must not contain #field');
+      mount = parsed.mount;
+      filter = parsed.path;
+    }
+    parseRelativeSecretPath(filter.replace(/%/g, '%25'), { allowEmpty: true, allowTrailingSlash: true });
+    const result = new Set<string>();
+    const visit = async (segments: string[]): Promise<void> => {
+      const response = await this.requestWithAuth('GET', `${this.kvMetadataPath(mount, segments)}?list=true`);
+      if (response.status === 404) return;
+      if (!response.ok) {
+        throw new SecretStoreError('request_failed', `OpenBao KV v2 list failed with status ${response.status}`, { status: response.status });
       }
-    }
-
-    const apiPath = `${this.kvMetadataPath(mount, pathSegments)}?list=true`;
-    const response = await this.requestWithAuth('GET', apiPath);
-
-    if (response.status === 404) {
-      return [];
-    }
-    if (!response.ok) {
-      throw new SecretStoreError(
-        'request_failed',
-        `OpenBao KV v2 list failed with status ${response.status}`,
-        { status: response.status },
-      );
-    }
-
-    const json = this.parseJsonEnvelope(response.bodyText);
-    const keys = json?.data?.keys;
-    if (!Array.isArray(keys)) return [];
-    return keys.filter((item): item is string => typeof item === 'string');
+      const keys = this.parseJsonEnvelope(response.bodyText)?.data?.keys;
+      if (!Array.isArray(keys) || keys.some(k => typeof k !== 'string' || !k || k === '/' || k.startsWith('/') || k.replace(/\/$/, '').split('/').some(p => !p || p === '.' || p === '..' || /[\\?#&\u0000-\u001f\u007f]/.test(p)))) {
+        throw new SecretStoreProtocolError('list', response.status);
+      }
+      for (const key of keys as string[]) {
+        const directory = key.endsWith('/');
+        const parts = key.replace(/\/$/, '').split('/');
+        const child = [...segments, ...parts];
+        const full = child.join('/');
+        if (directory) {
+          if (filter.startsWith(`${full}/`) || `${full}/`.startsWith(filter)) await visit(child);
+        } else if (full.startsWith(filter)) {
+          const read = await this.requestWithAuth('GET', this.kvDataPath(mount, child));
+          if (read.status !== 404) {
+            if (!read.ok) throw new SecretStoreError('request_failed', `OpenBao KV v2 read failed with status ${read.status}`, { status: read.status });
+            this.readRecord(read);
+            result.add(full);
+          }
+        }
+      }
+    };
+    const folder = filter.slice(0, filter.lastIndexOf('/') + 1);
+    await visit(folder ? folder.slice(0, -1).split('/') : []);
+    return [...result].sort();
   }
 
   async resolveRef(value: string): Promise<string> {

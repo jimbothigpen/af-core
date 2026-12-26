@@ -1,4 +1,6 @@
+import type { Redis } from 'ioredis';
 import { describe, expect, it, vi } from 'vitest';
+import { createRateLimiter } from '../../src/cache/rateLimit.js';
 import {
   DEFAULT_LIMITER_MAX_KEYS,
   RateLimiter,
@@ -14,6 +16,56 @@ import {
   type AfKeysClient,
   type ApiKeyRecord,
 } from '../../src/auth/apiKeys.js';
+
+describe('authenticateApiKey async limits', () => {
+  it('awaits a shared limiter across callers', async () => {
+    const key = generateApiKey('rsch').key;
+    const store = createInMemoryApiKeyStore([recordFor(key, { rateLimitRpm: 1 })]);
+    const memory = new RateLimiter();
+    const rateLimiter = { check: async (bucket: string, options: { limit: number }) => memory.check(bucket, options.limit) };
+    const options = { service: 'rsch', store, rateLimiter };
+    expect((await authenticateApiKey(bearerRequest(key), { ...options })).ok).toBe(true);
+    expect(await authenticateApiKey(bearerRequest(key), { ...options })).toMatchObject({ ok: false, status: 429 });
+  });
+
+  it.each([undefined, 'open', 'closed'] as const)(
+    'uses the caller API key policy when the failing Redis factory policy is %s',
+    async (factoryPolicy) => {
+      const key = generateApiKey('rsch').key;
+      const store = createInMemoryApiKeyStore([recordFor(key, { rateLimitRpm: 1 })]);
+      const evalRedis = vi.fn().mockRejectedValue(new Error('Redis unavailable'));
+      const rateLimiter = createRateLimiter({
+        client: { eval: evalRedis } as unknown as Redis,
+        onStoreError: factoryPolicy,
+        log: vi.fn(),
+      });
+      const options = { service: 'rsch', store, rateLimiter };
+
+      expect((await authenticateApiKey(bearerRequest(key), options)).ok).toBe(true);
+      expect((await authenticateApiKey(bearerRequest(key), { ...options, onStoreError: 'open' })).ok).toBe(true);
+      expect(await authenticateApiKey(bearerRequest(key), { ...options, onStoreError: 'closed' })).toMatchObject({
+        ok: false,
+        status: 429,
+        code: 'rate_limited',
+      });
+      expect(evalRedis).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('fails open by default, supports closed, and skips the store without a limit', async () => {
+    const key = generateApiKey('rsch').key;
+    const check = vi.fn(async () => { throw new Error('store unavailable'); });
+    const rateLimiter = { check };
+    const store = createInMemoryApiKeyStore([recordFor(key, { rateLimitRpm: 1 })]);
+    const options = { service: 'rsch', store, rateLimiter };
+    expect((await authenticateApiKey(bearerRequest(key), options)).ok).toBe(true);
+    expect(await authenticateApiKey(bearerRequest(key), { ...options, onStoreError: 'closed' })).toMatchObject({ ok: false, status: 429 });
+    check.mockClear();
+    const unlimited = createInMemoryApiKeyStore([recordFor(key)]);
+    expect((await authenticateApiKey(bearerRequest(key), { ...options, store: unlimited })).ok).toBe(true);
+    expect(check).not.toHaveBeenCalled();
+  });
+});
 
 function bearerRequest(token: string | null, url = 'https://app.example.test/api/mcp'): Request {
   return new Request(url, {

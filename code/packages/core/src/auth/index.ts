@@ -143,8 +143,10 @@ export {
   resolveUnknownIpRpm,
   resetLocalLoginThrottle,
   throttleLocalLogin,
+  throttleLocalLoginAsync,
 } from './login.js';
 export type {
+  AsyncLocalLoginThrottleOptions,
   ClientIpInput,
   ClientIpOptions,
   LoginCapabilities,

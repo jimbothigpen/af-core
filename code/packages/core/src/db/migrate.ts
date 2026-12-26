@@ -1,4 +1,7 @@
-import type { DbClient, PgDbClient, SqliteDbClient } from './client.js';
+import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
+import type { DbBackend, DbClient, PgDbClient, SqliteDbClient } from './client.js';
+import type { TransactionClient } from './transaction.js';
+import * as pgSchema from './schema.pg.js';
 
 /**
  * Boot-time migrations guarded by a cross-process lock so that N replicas
@@ -14,12 +17,22 @@ export interface Migration {
   pg: string[];
   /** Statements executed on SQLite. */
   sqlite: string[];
+  /**
+   * When `true`, SQLite disables `PRAGMA foreign_keys` outside the migration
+   * transaction, verifies `PRAGMA foreign_key_check` before `COMMIT` (rolling
+   * back if any violation is found), and restores the previous
+   * `PRAGMA foreign_keys` setting in `finally`.
+   */
+  sqliteForeignKeysOff?: boolean;
+  run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => void | Promise<void>;
 }
 
 export interface RunMigrationsOptions {
   /** Advisory lock key; defaults to `af_core_migrations`. */
   lockKey?: string;
   migrations?: Migration[];
+  env?: NodeJS.ProcessEnv;
+  dryRun?: boolean;
 }
 
 const LEDGER_PG = `
@@ -234,6 +247,24 @@ export const coreMigrations: Migration[] = [
 export interface MigrationResult {
   applied: string[];
   skipped: string[];
+  pending?: string[];
+}
+
+export async function pendingMigrations(client: DbClient, migrations: Migration[]): Promise<string[]> {
+  let ids: string[];
+  if (client.backend === 'postgres') {
+    const exists = await client.pool.query<{ ledger: string | null }>("SELECT to_regclass('ran_migrations')::text AS ledger");
+    ids = exists.rows[0]?.ledger
+      ? (await client.pool.query<{ id: string }>('SELECT id FROM ran_migrations')).rows.map((row) => row.id)
+      : [];
+  } else {
+    const exists = client.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ran_migrations'").get();
+    ids = exists
+      ? client.sqlite.prepare<[], { id: string }>('SELECT id FROM ran_migrations').all().map((row) => row.id)
+      : [];
+  }
+  const done = new Set(ids);
+  return migrations.filter((migration) => !done.has(migration.id)).map((migration) => migration.id);
 }
 
 async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions): Promise<MigrationResult> {
@@ -242,7 +273,15 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
   const connection = await client.pool.connect();
   try {
     await connection.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
-    await connection.query(LEDGER_PG);
+    await connection.query('BEGIN');
+    try {
+      await connection.query("SELECT pg_advisory_xact_lock(0, hashtext('af_core_ran_migrations'))");
+      await connection.query(LEDGER_PG);
+      await connection.query('COMMIT');
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    }
     const { rows } = await connection.query<{ id: string }>('SELECT id FROM ran_migrations');
     const done = new Set(rows.map((row) => row.id));
 
@@ -256,6 +295,14 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       await connection.query('BEGIN');
       try {
         for (const statement of migration.pg) await connection.query(statement);
+        if (migration.run) {
+          await migration.run({
+            backend: 'postgres',
+            db: drizzlePg(connection, { schema: pgSchema }),
+            pool: client.pool,
+            client: connection,
+          }, { backend: 'postgres', env: options.env ?? process.env });
+        }
         await connection.query('INSERT INTO ran_migrations (id) VALUES ($1)', [migration.id]);
         await connection.query('COMMIT');
         applied.push(migration.id);
@@ -280,27 +327,84 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
   const applied: string[] = [];
   const skipped: string[] = [];
 
-  const apply = sqlite.transaction(() => {
-    sqlite.exec(LEDGER_SQLITE);
-    const done = new Set(
-      sqlite
-        .prepare<[], { id: string }>('SELECT id FROM ran_migrations')
-        .all()
-        .map((row) => row.id),
-    );
-    const insert = sqlite.prepare('INSERT INTO ran_migrations (id, applied_at) VALUES (?, ?)');
-    for (const migration of migrations) {
-      if (done.has(migration.id)) {
-        skipped.push(migration.id);
-        continue;
-      }
-      for (const statement of migration.sqlite) sqlite.exec(statement);
-      insert.run(migration.id, Date.now());
-      applied.push(migration.id);
-    }
-  });
+  const ledgerExists = Boolean(
+    sqlite
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ran_migrations'")
+      .get(),
+  );
+  const done = ledgerExists
+    ? new Set(
+        sqlite
+          .prepare<[], { id: string }>('SELECT id FROM ran_migrations')
+          .all()
+          .map((row) => row.id),
+      )
+    : new Set<string>();
 
-  apply.immediate();
+  for (const migration of migrations) {
+    if (done.has(migration.id)) {
+      skipped.push(migration.id);
+      continue;
+    }
+
+    const fkWasOn = Boolean(sqlite.pragma('foreign_keys', { simple: true }));
+    const disableFk = Boolean(migration.sqliteForeignKeysOff && fkWasOn);
+    if (disableFk) {
+      sqlite.pragma('foreign_keys = OFF');
+    }
+
+    try {
+      let wasApplied = false;
+      const applyOne = sqlite.transaction(() => {
+        sqlite.exec(LEDGER_SQLITE);
+        // Re-check inside the IMMEDIATE write lock so concurrent processes
+        // that read `ran_migrations` before committing do not re-apply.
+        if (sqlite.prepare('SELECT 1 FROM ran_migrations WHERE id = ?').get(migration.id)) {
+          return;
+        }
+        for (const statement of migration.sqlite) sqlite.exec(statement);
+        const result = migration.run?.(
+          { backend: 'sqlite', db: client.db, sqlite },
+          { backend: 'sqlite', env: options.env ?? process.env },
+        );
+        if (result && typeof result.then === 'function') {
+          void Promise.resolve(result).catch(() => {});
+          throw new Error(`SQLite migration ${migration.id} run must be synchronous`);
+        }
+        if (migration.sqliteForeignKeysOff) {
+          const fkViolations = sqlite.prepare('PRAGMA foreign_key_check').all() as Array<{
+            table: string;
+            rowid: number;
+            parent: string;
+            fkid: number;
+          }>;
+          if (fkViolations.length > 0) {
+            const details = fkViolations
+              .slice(0, 5)
+              .map((v) => `${v.table}(rowid=${v.rowid} -> ${v.parent})`)
+              .join(', ');
+            throw new Error(
+              `SQLite migration ${migration.id} failed PRAGMA foreign_key_check: ${details}`,
+            );
+          }
+        }
+        sqlite.prepare('INSERT INTO ran_migrations (id, applied_at) VALUES (?, ?)').run(migration.id, Date.now());
+        wasApplied = true;
+      });
+
+      applyOne.immediate();
+      if (wasApplied) {
+        applied.push(migration.id);
+      } else {
+        skipped.push(migration.id);
+      }
+    } finally {
+      if (disableFk) {
+        sqlite.pragma('foreign_keys = ON');
+      }
+    }
+  }
+
   return { applied, skipped };
 }
 
@@ -312,5 +416,11 @@ export async function runAdvisoryMigrations(
   client: DbClient,
   options: RunMigrationsOptions = {},
 ): Promise<MigrationResult> {
+  if (options.dryRun) {
+    const migrations = options.migrations ?? coreMigrations;
+    const pending = await pendingMigrations(client, migrations);
+    const pendingIds = new Set(pending);
+    return { applied: [], skipped: migrations.filter((migration) => !pendingIds.has(migration.id)).map((migration) => migration.id), pending };
+  }
   return client.backend === 'postgres' ? runPgMigrations(client, options) : runSqliteMigrations(client, options);
 }

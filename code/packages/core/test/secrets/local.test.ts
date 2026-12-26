@@ -136,9 +136,15 @@ describe('LocalSecretStore', () => {
     expect(backing.size).toBe(0);
   });
 
-  it('is selected by createSecretStore when OPENBAO_ADDR is unset', async () => {
-    const store = createSecretStore({ env: { LOCAL_ONLY: 'ok' } });
+  it('requires memory backend to be requested by name when OpenBao and SQL are not configured', async () => {
+    expect(() => createSecretStore({ env: { LOCAL_ONLY: 'ok' } })).toThrow(SecretStoreError);
+
+    const store = createSecretStore({ backend: 'memory', env: { LOCAL_ONLY: 'ok' } });
     expect(store.backend).toBe('local');
     expect(await store.get('LOCAL_ONLY')).toBe('ok');
+
+    const viaEnv = createSecretStore({ env: { SECRETS_BACKEND: 'memory', LOCAL_ONLY: 'ok' } });
+    expect(viaEnv.backend).toBe('local');
+    expect(await viaEnv.get('LOCAL_ONLY')).toBe('ok');
   });
 });

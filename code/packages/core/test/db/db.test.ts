@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import BetterSqlite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
-import { corePgTables, coreSqliteTables } from '../../src/db/index.js';
-import { coreMigrations, runAdvisoryMigrations } from '../../src/db/migrate.js';
+import { corePgTables, coreSqliteTables, pendingMigrations } from '../../src/db/index.js';
+import { coreMigrations, runAdvisoryMigrations, type Migration } from '../../src/db/migrate.js';
+import type { DbClient } from '../../src/db/client.js';
+import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
 let dir: string;
 let client: SqliteDbClient | undefined;
@@ -552,3 +554,100 @@ describe('createDbClient (postgres pool options & errors)', () => {
     if (defaultClient.backend === 'postgres') await defaultClient.close();
   });
 });
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(`migration callbacks (${backend})`, () => {
+    let db: DbClient;
+    let schema: PgTestSchema | undefined;
+
+    beforeEach(async () => {
+      if (backend === 'postgres') {
+        schema = await createPgTestSchema(getTestDatabaseUrl()!, 'migration_callbacks');
+        db = await schema.createClient({ env: {} });
+      } else {
+        db = await createDbClient({ env: {}, sqlitePath: ':memory:' });
+      }
+    });
+
+    afterEach(async () => {
+      await db?.close();
+      await schema?.drop();
+    });
+
+    async function rows(statement: string): Promise<Record<string, unknown>[]> {
+      return db.backend === 'postgres' ? (await db.pool.query(statement)).rows : db.sqlite.prepare(statement).all() as Record<string, unknown>[];
+    }
+
+    const setup: Migration = {
+      id: 'setup',
+      pg: ['CREATE TABLE values_to_convert (value text)', "INSERT INTO values_to_convert VALUES ('old')"],
+      sqlite: ['CREATE TABLE values_to_convert (value text)', "INSERT INTO values_to_convert VALUES ('old')"],
+    };
+
+    it('runs code after SQL on the transaction handle and records it only once', async () => {
+      const env = { MIGRATION_VALUE: 'converted' };
+      const run = vi.fn<NonNullable<Migration['run']>>((tx, context) => {
+        expect(context).toEqual({ backend, env });
+        if (tx.backend === 'postgres') {
+          return tx.client.query('UPDATE values_to_convert SET value = $1', [context.env.MIGRATION_VALUE]).then(() => undefined);
+        }
+        tx.sqlite.prepare('UPDATE values_to_convert SET value = ?').run(context.env.MIGRATION_VALUE);
+      });
+      const migrations = [{ ...setup, run }];
+      expect(await runAdvisoryMigrations(db, { migrations, env })).toEqual({ applied: ['setup'], skipped: [] });
+      expect(await rows('SELECT value FROM values_to_convert')).toEqual([{ value: 'converted' }]);
+      expect(await pendingMigrations(db, migrations)).toEqual([]);
+      await runAdvisoryMigrations(db, { migrations, env });
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it('rolls back SQL, callback writes and the migration record when code fails', async () => {
+      await runAdvisoryMigrations(db, { migrations: [setup] });
+      const failure: Migration = {
+        id: 'failure',
+        pg: ['CREATE TABLE rolled_back (id text)'],
+        sqlite: ['CREATE TABLE rolled_back (id text)'],
+        run(tx) {
+          if (tx.backend === 'postgres') {
+            return tx.client.query("UPDATE values_to_convert SET value = 'bad'").then(() => { throw new Error('conversion failed'); });
+          }
+          tx.sqlite.exec("UPDATE values_to_convert SET value = 'bad'");
+          throw new Error('conversion failed');
+        },
+      };
+      await expect(runAdvisoryMigrations(db, { migrations: [failure] })).rejects.toThrow('conversion failed');
+      expect(await rows('SELECT value FROM values_to_convert')).toEqual([{ value: 'old' }]);
+      expect(await rows('SELECT id FROM ran_migrations')).toEqual([{ id: 'setup' }]);
+      const tables = await rows(db.backend === 'postgres'
+        ? "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema()"
+        : "SELECT name FROM sqlite_master WHERE type = 'table'");
+      expect(tables.map((row) => row.name)).not.toContain('rolled_back');
+      expect(await pendingMigrations(db, [setup, failure])).toEqual(['failure']);
+    });
+
+    it('only reads pending ids and dry-runs without creating a ledger or calling code', async () => {
+      const run = vi.fn();
+      const migrations = [{ ...setup, run }];
+      expect(await pendingMigrations(db, migrations)).toEqual(['setup']);
+      expect(await runAdvisoryMigrations(db, { migrations, dryRun: true })).toEqual({ applied: [], skipped: [], pending: ['setup'] });
+      const tables = await rows(db.backend === 'postgres'
+        ? "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema()"
+        : "SELECT name FROM sqlite_master WHERE type = 'table'");
+      expect(tables).toEqual([]);
+      expect(run).not.toHaveBeenCalled();
+      await runAdvisoryMigrations(db, { migrations: [setup] });
+      expect(await runAdvisoryMigrations(db, { migrations, dryRun: true })).toEqual({ applied: [], skipped: ['setup'], pending: [] });
+      expect(await rows('SELECT value FROM values_to_convert')).toEqual([{ value: 'old' }]);
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    if (backend === 'sqlite') {
+      it('rejects a returned promise and rolls back SQL and the record', async () => {
+        await expect(runAdvisoryMigrations(db, {
+          migrations: [{ ...setup, run: () => Promise.resolve() }],
+        })).rejects.toThrow(/synchronous/i);
+        expect(await rows("SELECT name FROM sqlite_master WHERE type = 'table'")).toEqual([]);
+      });
+    }
+  });
+}

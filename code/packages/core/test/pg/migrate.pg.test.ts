@@ -117,6 +117,21 @@ describe.skipIf(!testDbUrl)('runAdvisoryMigrations (PostgreSQL)', () => {
     expect(rows[0]?.n).toBe(coreMigrations.length);
   });
 
+  it('creates the ledger safely for simultaneous runners with different lock keys', async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await schema.reset();
+      const [clientA, clientB] = await Promise.all([schema.createClient(), schema.createClient()]);
+      await Promise.all([clientA.pool.query('SELECT 1'), clientB.pool.query('SELECT 1')]);
+      const outcomes = await Promise.allSettled([
+        runAdvisoryMigrations(clientA, { lockKey: 'core-ledger-race', migrations: [{ id: 'core-test', pg: [], sqlite: [] }] }),
+        runAdvisoryMigrations(clientB, { lockKey: 'secrets-ledger-race', migrations: [{ id: 'secrets-test', pg: [], sqlite: [] }] }),
+      ]);
+      expect(outcomes.map(outcome => outcome.status)).toEqual(['fulfilled', 'fulfilled']);
+      const { rows } = await clientA.pool.query('SELECT id FROM ran_migrations ORDER BY id');
+      expect(rows).toEqual([{ id: 'core-test' }, { id: 'secrets-test' }]);
+    }
+  });
+
   it('upgrades incrementally from 0001_core_tables to latest and reruns idempotently', async () => {
     const client = await schema.createClient();
     const only0001 = coreMigrations.filter((m) => m.id === '0001_core_tables');

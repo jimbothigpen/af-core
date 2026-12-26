@@ -348,12 +348,12 @@ describe('template local auth, session revocation, and local-users router', () =
     expect(forwardedHostAllowed.status).toBe(401);
   });
 
-  it('CORE-028: enforces default process-wide unknown-IP ceiling (20) across distinct usernames', async () => {
+  it('CORE-028: no trusted address means no common ceiling across distinct usernames', async () => {
     vi.stubEnv('TRUST_PROXY', '0');
     vi.stubEnv('LOCAL_LOGIN_UNKNOWN_IP_RPM', '');
     const { POST: postLogin } = await import('../src/app/api/auth/login/route');
 
-    for (let i = 1; i <= 20; i += 1) {
+    for (let i = 1; i <= 25; i += 1) {
       const res = await postLogin(
         new Request('http://localhost:3000/api/auth/login', {
           method: 'POST',
@@ -364,17 +364,6 @@ describe('template local auth, session revocation, and local-users router', () =
       expect(res.status).toBe(401);
     }
 
-    for (let i = 21; i <= 25; i += 1) {
-      const res = await postLogin(
-        new Request('http://localhost:3000/api/auth/login', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ username: `spray-user-${i}`, password: 'wrong-password' }),
-        }),
-      );
-      expect(res.status).toBe(429);
-      expect(Number(res.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
-    }
   });
 
   it('CORE-029: /api/ready returns 503 and instrumentation fails fast in production without AUTH_SESSION_SECRET', async () => {

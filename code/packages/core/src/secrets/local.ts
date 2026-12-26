@@ -1,5 +1,6 @@
 import {
   ENCRYPTED_PREFIX,
+  ENCRYPTED_V2_PREFIX,
   decryptSecret,
   encryptSecret,
   getEncryptionKey,
@@ -73,36 +74,75 @@ export class LocalSecretStore implements SecretStore {
     this.encryptAtRest = options.encryptAtRest ?? true;
 
     if (options.initial) {
-      for (const [key, value] of Object.entries(options.initial)) {
-        if (key === '' || isBaoRef(key)) {
-          throw new SecretStoreError('invalid_ref', 'Invalid initial key for LocalSecretStore');
-        }
-        let stored: string;
-        try {
-          stored =
-            this.encryptAtRest && !isEncryptedSecret(value)
-              ? encryptSecret(value, this.encryptionOptions)
-              : value;
-        } catch (error) {
-          throw new SecretStoreError(
-            'invalid_config',
-            error instanceof Error ? error.message : 'Failed to encrypt initial secret value',
-            { cause: error },
-          );
-        }
+      const prepared = this.prepareSeedEntries(options.initial);
+      for (const [key, stored] of prepared) {
         const result = this.store.set(key, stored);
         if (result instanceof Promise) {
+          void result.catch(() => {});
           throw new SecretStoreError(
             'invalid_config',
-            'LocalSecretStore `initial` entries cannot be seeded synchronously into an async backing store',
+            'LocalSecretStore `initial` entries cannot be seeded synchronously into an async backing store; use `await store.init(seed)`',
           );
         }
       }
     }
   }
 
+  private prepareSeedEntries(seed: Record<string, string>): Array<[string, string]> {
+    const prepared: Array<[string, string]> = [];
+    for (const [key, value] of Object.entries(seed)) {
+      if (key === '' || isBaoRef(key)) {
+        throw new SecretStoreError('invalid_ref', 'Invalid seed key for LocalSecretStore');
+      }
+      let stored: string;
+      try {
+        stored =
+          this.encryptAtRest && !isEncryptedSecret(value)
+            ? encryptSecret(value, this.encryptionOptions)
+            : value;
+      } catch (error) {
+        throw new SecretStoreError(
+          'invalid_config',
+          error instanceof Error ? error.message : 'Failed to encrypt initial secret value',
+          { cause: error },
+        );
+      }
+      prepared.push([key, stored]);
+    }
+    return prepared;
+  }
+
+  async init(seed?: Record<string, string>): Promise<void> {
+    if (!seed) return;
+    const prepared = this.prepareSeedEntries(seed);
+    if (prepared.length === 0) return;
+
+    const written: Array<{ key: string; previous: string | undefined }> = [];
+    try {
+      for (const [key, stored] of prepared) {
+        const existing = await this.store.get(key);
+        if (existing !== undefined) continue;
+        written.push({ key, previous: existing });
+        await this.store.set(key, stored);
+      }
+    } catch (error) {
+      for (const entry of written.reverse()) {
+        try {
+          if (entry.previous === undefined) {
+            await this.store.delete(entry.key);
+          } else {
+            await this.store.set(entry.key, entry.previous);
+          }
+        } catch {
+          // Best-effort rollback on backing store failure.
+        }
+      }
+      throw error;
+    }
+  }
+
   private decryptValue(raw: string): string {
-    if (!raw.startsWith(ENCRYPTED_PREFIX)) return raw;
+    if (!raw.startsWith(ENCRYPTED_PREFIX) && !raw.startsWith(ENCRYPTED_V2_PREFIX)) return raw;
     try {
       return decryptSecret(raw, this.encryptionOptions);
     } catch (error) {
@@ -210,7 +250,7 @@ export class LocalSecretStore implements SecretStore {
         'Cannot resolve OpenBao secret reference: OpenBao backend is not configured',
       );
     }
-    if (value.startsWith(ENCRYPTED_PREFIX)) {
+    if (value.startsWith(ENCRYPTED_PREFIX) || value.startsWith(ENCRYPTED_V2_PREFIX)) {
       return this.decryptValue(value);
     }
     return value;

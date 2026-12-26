@@ -14,9 +14,9 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 ## Subpath Exports
 
-- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`), `assertHaTopology`, and tenant helpers.
+- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `pendingMigrations`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`), `assertHaTopology`, and tenant helpers.
 - `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), and `ConfigManager`.
-- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` session cookies (`createSessionManager`, `createLogoutHandler`), login rate limiting (`throttleLocalLogin`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
+- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` session cookies (`createSessionManager`, `createLogoutHandler`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
 - `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`) and per-tool `formerNames` (old names stay callable but unlisted).
 - `@agent-fabric/core/ops` — `/api/health` and `/api/ready`, redacting logger (`createLogger`), `UI_ENABLED` gate (`createUiGate`, `isUiEnabled`), baseline security headers (`buildSecurityHeaders`, `applySecurityHeaders`), bounded body readers (`readJsonWithLimit`), `/api/capabilities` (`createCapabilitiesHandler`), and OpenAPI 3.1 (`createOpenApiDocument`, `createOpenApiHandler`, `zodToOpenApi`).
 - `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities.
@@ -48,6 +48,57 @@ any other code that writes on the same connection while a transaction is open
 becomes part of that transaction. Use `encodeCursor` / `decodeCursor` for
 pagination cursors; invalid cursors throw `InvalidCursorError`.
 
+`pendingMigrations(client, migrations)` returns unapplied migration IDs without
+creating a ledger or applying migrations. `runAdvisoryMigrations(client, {
+dryRun: true, migrations })` returns `{ applied: [], skipped, pending }` without
+applying migrations; `migrations` defaults to `coreMigrations` in this runner.
+Use these results to report pending migrations before rollout.
+
+### Table Conversion
+
+`convertTable(tx, { table, columns, backupName, batchSize, rewireForeignKeys })`
+converts an existing table to its core schema inside a migration transaction on
+PostgreSQL or SQLite. `columns` maps core column names to old column names or
+row converter functions. The original table is kept as `<table>_before_core`
+unless `backupName` is supplied; copying defaults to batches of `500` and verifies
+row counts. Incoming foreign keys cause an error unless
+`rewireForeignKeys: true` is set. On SQLite, when referencing tables exist,
+set `sqliteForeignKeysOff: true` on the `Migration` so `runAdvisoryMigrations`
+disables `PRAGMA foreign_keys` outside the transaction, verifies
+`PRAGMA foreign_key_check` before `COMMIT`, and restores `PRAGMA foreign_keys`
+in `finally` (while `convertTable` / `revertTable` use `PRAGMA legacy_alter_table = ON`
+so `REFERENCES <table>` clauses remain intact). Supported tables are `app_config`, `users`,
+`user_sessions`, `api_keys`, `audit_logs`, and `local_users`.
+
+`revertTable(tx, table, { backupName, coreBackupName })` restores the original
+backup and retains the converted table as `<table>_core` by default. Ready-made
+value converters exported from `@agent-fabric/core/db` are `uuidToText`,
+`isoTextToTimestamp`, `toJsonText`, `toBoolean`, `booleanToInt`, and `intToBoolean`;
+call them from row converter functions for the source fields being mapped.
+
+### Audit Persistence and Queries
+
+`writeAudit(target, input, { onAuditError, ...options })` accepts an `AuditStore`,
+`DbClient`, or Drizzle handle. Input supports an actor string or actor object
+(`subject`, `tenantId`, `authMethod`), `ip`, `userAgent`, and `detail`. Audit detail
+is cleaned with `redactText`; sensitive structured fields are redacted too.
+The writer returns the audit row on success or `null` on failure, never throws,
+and calls `onAuditError(error, input)` on failure; errors from this callback are
+also contained.
+
+`listAudit(target, { tenantId, filter, cursor, limit }, { maxLimit, backend })`
+returns `{ items, nextCursor }` from a `DbClient` or Drizzle handle. Queries are
+scoped to one tenant (`default` when omitted), ordered by `createdAt DESC, id DESC`,
+and use keyset cursor pagination. Filters support `actor`, `authMethod`,
+`resourceType`, `resourceId`, `action`, and inclusive `from` / `to` dates.
+The default limit is `50`, capped at `200` unless `maxLimit` overrides it.
+Pass the authenticated tenant explicitly in multi-tenant services.
+
+`auditAppendOnly` is an optional migration, not part of `coreMigrations`. Include
+it after the core migrations in `runAdvisoryMigrations(client, {
+migrations: [...coreMigrations, auditAppendOnly] })` to install PostgreSQL or
+SQLite triggers that reject row updates and deletes on `audit_logs`.
+
 ## Config and Crypto
 
 `ConfigManager.set()` preserves existing `isSecret` when `secret` is omitted.
@@ -57,6 +108,48 @@ Declassification requires `{ secret: false, declassify: true }`; the masked valu
 `decryptSecret` supports legacy codecs `msgs-v1` and `task-columns` through its
 `codec` option. For `enc:v2:` key-id rotation, configure `keys: [{ id, key }]`;
 `writeFormat` defaults to `'enc:v1'`, so opt into `'enc:v2'` for new writes.
+
+## Secrets
+
+**Breaking (`core-212`):** `createSecretStore()` without configuration now throws
+instead of silently returning an in-memory store. Pass explicit
+`createSecretStore({ backend: 'memory' })` (or `SECRETS_BACKEND=memory`) for
+ephemeral storage, pass a `DbClient` (`createSecretStore({ client })`) for
+SQLite/PostgreSQL storage, or configure `OPENBAO_ADDR` (OpenBao, with its
+authentication settings) for a persistent backend; setting only `DATA_DIR` or
+`DATABASE_URL` in the environment without `client` still throws.
+
+`LocalSecretStore` and `SqlSecretStore` expose `list(prefix)` with literal prefix
+matching (not SQL wildcard matching) and sorted full keys, including nested
+paths. Local listing covers mutable backing-store keys, not environment fallback
+values. `destroyAll` is an `OpenBaoSecretStore` method, not a local/SQL method or
+part of the shared `SecretStore` interface.
+
+`OpenBaoSecretStore` validates KV v2 login, renewal, read, write, list, and delete
+responses. Malformed success envelopes throw the exported
+`SecretStoreProtocolError` rather than being treated as valid or missing data.
+`getRecordWithVersion(path)` returns `{ data, version }` or `null` for a `404`;
+`getRecord` / `getJson` return just the record data.
+
+Scalar `set(key, value)` reads the current record and merges the selected
+`#field` (or configured default field) using compare-and-set (CAS), preserving
+other fields and retrying CAS conflicts. Whole-record replacement is explicit:
+`setRecord(path, data, { replace: true })`; omitting `replace: true` throws.
+This replacement write is not a scalar CAS merge.
+
+**Deletion migration:** `delete(path)` now soft-deletes the latest version via
+the KV v2 data endpoint instead of permanently deleting metadata.
+`deleteVersions(path, versions)` soft-deletes a nonempty array of positive
+version numbers. `destroyAll(path)` permanently removes metadata and all
+versions of that record. Delete operations target records, not `#field` refs.
+
+`list(prefix)` recursively returns sorted full keys relative to the mount root,
+not names relative to the supplied prefix. Prefix matching is literal; `%` and
+`_` are not wildcards. A `bao:<mount>/<path>` prefix selects a mount, but returned
+keys do not include the `bao:` prefix or mount. Deleted/missing records are
+excluded; listing also requires read access to candidate records. Traversal starts
+at the deepest folder in the prefix (`svc/me/` for both `svc/me/` and `svc/me/a`),
+so service-scoped policies need no mount-root list permission.
 
 ## Agent Streaming
 
@@ -108,6 +201,25 @@ Use `verifyPassword(..., { legacy: [taskSaltHash, msgsScrypt] })` to accept
 legacy `af-task` and `af-msgs` password hashes with automatic `rehashOnLogin`.
 Local usernames match case-insensitively; collisions raise
 `LocalUserConflictError`.
+
+`throttleLocalLoginAsync(req, { username, limiter, onStoreError, ...options })`
+accepts an `AsyncRateLimiter` from `@agent-fabric/core/cache` (for example,
+`createRateLimiter` with Redis for shared replica counters). It returns a
+`Promise<LocalLoginThrottle>` and uses the same response helpers as synchronous
+`throttleLocalLogin`. Sign-in limiter errors fail closed by default; set
+`onStoreError: 'open'` explicitly to allow attempts on a thrown store error.
+`authenticateApiKey` accepts either `RateLimiter` or `AsyncRateLimiter` through
+`rateLimiter`; its thrown store errors fail open by default, with
+`onStoreError: 'closed'` available to deny instead. Configure the injected
+limiter's own `onStoreError` policy too: a limiter that returns a decision rather
+than throwing has already applied its policy.
+
+**Unknown-IP migration:** both login throttlers now use only `u:<username>` when
+no trusted client IP is available and warn once per process. The shared
+unknown-IP common bucket is removed; `unknownIpRpm` no longer imposes a shared
+ceiling. With a trusted IP, buckets remain `<ip>:<username>` plus the `g:<ip>`
+ceiling across usernames. Await the async helper before authenticating, and use
+`localLoginThrottleResponse` to reject missing usernames or denied attempts.
 
 ## Ops Errors and Body Limits
 
@@ -210,7 +322,7 @@ patterns and returned keys also require explicit handling.
 
 ## Reverse Proxy & Login Throttling
 
-When deploying behind a reverse proxy (such as Traefik or Nginx), set `TRUST_PROXY=1` (or the exact trusted proxy hop count) so `clientIp()` and `throttleLocalLogin()` resolve the real client IP from `X-Forwarded-For` and isolate login rate limits per client IP instead of falling back to the shared unknown-IP ceiling. Leave `TRUST_PROXY=0` (default) when directly exposed so client-supplied `X-Forwarded-For` headers are ignored.
+When deploying behind a reverse proxy (such as Traefik or Nginx), set `TRUST_PROXY=1` (or the exact trusted proxy hop count) so `clientIp()`, `throttleLocalLogin()`, and `throttleLocalLoginAsync()` resolve the real client IP from `X-Forwarded-For` and enforce per-IP limits across usernames. Without a trusted IP, only per-username limits apply; there is no shared unknown-IP ceiling. Leave `TRUST_PROXY=0` (default) when directly exposed so client-supplied `X-Forwarded-For` headers are ignored.
 
 ## License
 

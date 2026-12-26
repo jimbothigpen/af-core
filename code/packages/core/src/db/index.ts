@@ -13,6 +13,7 @@ export {
 
 export {
   coreMigrations,
+  pendingMigrations,
   runAdvisoryMigrations,
   type Migration,
   type MigrationResult,
@@ -42,24 +43,35 @@ export {
 } from './tenant.js';
 
 export {
+  DEFAULT_AUDIT_LIST_LIMIT,
+  MAX_AUDIT_LIST_LIMIT,
+  auditAppendOnly,
   buildAuditLogRow,
   createAuditWriter,
   createDbAuditStore,
   createInMemoryAuditStore,
   createMutationAuditor,
+  listAudit,
+  writeAudit,
   writeAuditLog,
   writeMutationAudit,
   type AuditEntryInput,
+  type AuditListFilter,
+  type AuditLogRecord,
   type AuditLogRow,
   type AuditStore,
   type DbAuditStoreOptions,
   type DbAuditTarget,
   type DrizzleAuditDb,
+  type ListAuditOptions,
+  type ListAuditParams,
+  type ListAuditResult,
   type MutationAuditActor,
   type MutationAuditInput,
   type MutationAuditOptions,
   type MutationAuditTarget,
   type WriteAuditLogOptions,
+  type WriteAuditOptions,
 } from './audit.js';
 
 export {
@@ -79,3 +91,20 @@ export {
   type CursorInput,
   type PageCursor,
 } from './cursor.js';
+
+export {
+  booleanToInt,
+  convertTable,
+  intToBoolean,
+  isoTextToTimestamp,
+  revertTable,
+  toBoolean,
+  toJsonText,
+  uuidToText,
+  type ColumnMapper,
+  type ConvertTableOptions,
+  type ConvertTableResult,
+  type CoreTableName,
+  type RevertTableOptions,
+  type RevertTableResult,
+} from './convertTable.js';

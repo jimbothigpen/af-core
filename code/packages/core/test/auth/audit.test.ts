@@ -100,6 +100,46 @@ describe('buildAuditLogRow', () => {
     const row = buildAuditLogRow({ action: 'x', detail: circular }, fixedNow);
     expect(row.detail).toBe('{"self":"[Circular]"}');
   });
+
+  it('includes redacted ip and userAgent in detail when provided', () => {
+    const row = buildAuditLogRow(
+      {
+        action: 'auth.login',
+        ip: '203.0.113.42',
+        userAgent: 'Mozilla/5.0 Bearer sk-' + 'secret-ua-token-1234',
+        detail: { method: 'password', note: 'password=mysecret' },
+      },
+      fixedNow,
+    );
+    expect(row.detail).not.toBeNull();
+    expect(row.detail).not.toContain('sk-' + 'secret-ua-token-1234');
+    expect(row.detail).not.toContain('mysecret');
+    const parsed = JSON.parse(row.detail!) as Record<string, unknown>;
+    expect(parsed.ip).toBe('203.0.113.42');
+    expect(parsed.userAgent).toContain('[REDACTED]');
+    expect(parsed.method).toBe('password');
+    expect(parsed.note).toBe('password=[REDACTED]');
+  });
+
+  it('stores ip and userAgent in detail even when detail is omitted or a string', () => {
+    const rowNoDetail = buildAuditLogRow(
+      { action: 'auth.logout', ip: '198.51.100.1', userAgent: 'curl/8.0' },
+      fixedNow,
+    );
+    expect(JSON.parse(rowNoDetail.detail!)).toEqual({
+      ip: '198.51.100.1',
+      userAgent: 'curl/8.0',
+    });
+
+    const rowStrDetail = buildAuditLogRow(
+      { action: 'auth.logout', ip: '198.51.100.2', detail: 'token=af_live_secretvalue123' },
+      fixedNow,
+    );
+    expect(rowStrDetail.detail).not.toContain('af_live_secretvalue123');
+    const parsed = JSON.parse(rowStrDetail.detail!) as Record<string, unknown>;
+    expect(parsed.ip).toBe('198.51.100.2');
+    expect(parsed.detail).toBe('token=[REDACTED]');
+  });
 });
 
 describe('writeAuditLog', () => {

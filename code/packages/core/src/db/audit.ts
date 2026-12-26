@@ -8,8 +8,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import {
   buildAuditLogRow,
   createAuditWriter,
@@ -21,6 +23,8 @@ import {
   type WriteAuditLogOptions,
 } from '../auth/audit.js';
 import type { DbBackend, DbClient } from './client.js';
+import { decodeCursor, encodeCursor, InvalidCursorError } from './cursor.js';
+import type { Migration } from './migrate.js';
 import * as pgSchema from './schema.pg.js';
 import * as sqliteSchema from './schema.sqlite.js';
 
@@ -72,6 +76,78 @@ export interface MutationAuditOptions extends DbAuditStoreOptions {
   now?: () => Date;
 }
 
+export interface WriteAuditOptions extends MutationAuditOptions {
+  /** Error reporter invoked when building or persisting an audit row fails. */
+  onAuditError?: (error: unknown, input: MutationAuditInput) => void | Promise<void>;
+}
+
+export interface AuditListFilter {
+  actor?: string;
+  authMethod?: string;
+  resourceType?: string;
+  resourceId?: string;
+  action?: string;
+  from?: Date | string;
+  to?: Date | string;
+}
+
+export interface ListAuditParams {
+  tenantId?: string | null;
+  filter?: AuditListFilter;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export interface ListAuditOptions extends DbAuditStoreOptions {
+  /** Upper bound for `limit`; defaults to {@link MAX_AUDIT_LIST_LIMIT}. */
+  maxLimit?: number;
+}
+
+export interface AuditLogRecord extends AuditLogRow {
+  id: string;
+}
+
+export interface ListAuditResult {
+  items: AuditLogRecord[];
+  nextCursor: string | null;
+}
+
+export const DEFAULT_AUDIT_LIST_LIMIT = 50;
+export const MAX_AUDIT_LIST_LIMIT = 200;
+
+/**
+ * Optional migration that installs `BEFORE UPDATE` and `BEFORE DELETE`
+ * triggers on `audit_logs` so entries are append-only on both PostgreSQL and SQLite.
+ */
+export const auditAppendOnly: Migration = {
+  id: 'audit_append_only',
+  pg: [
+    `CREATE OR REPLACE FUNCTION audit_logs_append_only()
+     RETURNS trigger AS $$
+     BEGIN
+       RAISE EXCEPTION 'audit_logs is append-only: % is not permitted', TG_OP;
+     END;
+     $$ LANGUAGE plpgsql`,
+    `DROP TRIGGER IF EXISTS audit_logs_append_only_trg ON audit_logs`,
+    `CREATE TRIGGER audit_logs_append_only_trg
+     BEFORE UPDATE OR DELETE ON audit_logs
+     FOR EACH ROW
+     EXECUTE FUNCTION audit_logs_append_only()`,
+  ],
+  sqlite: [
+    `CREATE TRIGGER IF NOT EXISTS audit_logs_no_update
+     BEFORE UPDATE ON audit_logs
+     BEGIN
+       SELECT RAISE(ABORT, 'audit_logs is append-only: UPDATE is not permitted');
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete
+     BEFORE DELETE ON audit_logs
+     BEGIN
+       SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE is not permitted');
+     END`,
+  ],
+};
+
 function isDbClient(target: unknown): target is DbClient {
   return (
     typeof target === 'object' &&
@@ -120,6 +196,8 @@ function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
     action: input.action,
     summary: input.summary,
     detail: input.detail,
+    ip: input.ip,
+    userAgent: input.userAgent,
     tenantId: input.tenantId !== undefined ? input.tenantId : actorObj?.tenantId,
   };
 }
@@ -172,4 +250,146 @@ export function createMutationAuditor(
 ): (input: MutationAuditInput) => Promise<AuditLogRow> {
   const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
   return (input) => writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
+}
+
+/**
+ * Best-effort audit writer that accepts `ip`, `userAgent`, and `detail`
+ * (redacted via `redactText`), never throws, and reports failures via
+ * `options.onAuditError`.
+ */
+export async function writeAudit(
+  target: MutationAuditTarget,
+  input: MutationAuditInput,
+  options: WriteAuditOptions = {},
+): Promise<AuditLogRow | null> {
+  try {
+    return await writeMutationAudit(target, input, options);
+  } catch (error) {
+    try {
+      await options.onAuditError?.(error, input);
+    } catch {
+      // Never allow error reporting to throw out of writeAudit.
+    }
+    return null;
+  }
+}
+
+function resolveAuditLimit(limit: number | undefined, maxLimit = MAX_AUDIT_LIST_LIMIT): number {
+  if (limit === undefined) return Math.min(DEFAULT_AUDIT_LIST_LIMIT, maxLimit);
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 1) {
+    throw new Error('listAudit limit must be a positive number');
+  }
+  return Math.min(Math.floor(limit), maxLimit);
+}
+
+function resolveFilterDate(value: Date | string, field: 'from' | 'to'): Date {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      throw new Error(`listAudit filter.${field} must be a valid Date`);
+    }
+    return value;
+  }
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) {
+    throw new Error(`listAudit filter.${field} must be a valid ISO date string`);
+  }
+  return new Date(ms);
+}
+
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+
+function isValidPgCursorTimestamp(value: string): boolean {
+  const m = ISO_DATETIME_RE.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (probe.getUTCFullYear() !== year || probe.getUTCMonth() + 1 !== month || probe.getUTCDate() !== day) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+/**
+ * Lists `audit_logs` rows for a single tenant with optional field filters and
+ * keyset cursor pagination (`createdAt DESC, id DESC`).
+ */
+export async function listAudit(
+  target: DbAuditTarget,
+  params: ListAuditParams = {},
+  options: ListAuditOptions = {},
+): Promise<ListAuditResult> {
+  const { db, table } = resolveInsertTarget(target, options.backend);
+  const backend = isDbClient(target) ? target.backend : detectBackend(target, options.backend);
+  const maxLimit = options.maxLimit ?? MAX_AUDIT_LIST_LIMIT;
+  const limit = resolveAuditLimit(params.limit, maxLimit);
+  const tenantId = normalizeTenantId(params.tenantId ?? DEFAULT_TENANT_ID);
+
+  const conditions: SQL[] = [eq(table.tenantId, tenantId)];
+  const filter = params.filter;
+  if (filter) {
+    if (filter.actor !== undefined) conditions.push(eq(table.actor, filter.actor));
+    if (filter.authMethod !== undefined) conditions.push(eq(table.authMethod, filter.authMethod));
+    if (filter.resourceType !== undefined) conditions.push(eq(table.resourceType, filter.resourceType));
+    if (filter.resourceId !== undefined) conditions.push(eq(table.resourceId, filter.resourceId));
+    if (filter.action !== undefined) conditions.push(eq(table.action, filter.action));
+    if (filter.from !== undefined) conditions.push(gte(table.createdAt, resolveFilterDate(filter.from, 'from')));
+    if (filter.to !== undefined) conditions.push(lte(table.createdAt, resolveFilterDate(filter.to, 'to')));
+  }
+
+  if (params.cursor) {
+    const { createdAt, id } = decodeCursor(params.cursor);
+    if (
+      backend === 'postgres' &&
+      (!isValidPgCursorTimestamp(createdAt) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+    ) {
+      throw new InvalidCursorError();
+    }
+    const cursorDate = backend === 'postgres' ? sql`${createdAt}::timestamptz` : new Date(createdAt);
+    const cursorCondition = or(
+      lt(table.createdAt, cursorDate),
+      and(eq(table.createdAt, cursorDate), lt(table.id, id)),
+    );
+    if (cursorCondition) conditions.push(cursorCondition);
+  }
+
+  const rows = await db
+    .select({
+      ...getTableColumns(table),
+      cursorCreatedAt: backend === 'postgres'
+        ? sql<string>`${table.createdAt}::text`
+        : sql<string | null>`null`,
+    })
+    .from(table)
+    .where(and(...conditions))
+    .orderBy(desc(table.createdAt), desc(table.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  const slice = hasMore ? rows.slice(0, limit) : rows;
+  const items: AuditLogRecord[] = slice.map((r) => ({
+    id: r.id,
+    actor: r.actor,
+    authMethod: r.authMethod,
+    resourceType: r.resourceType,
+    resourceId: r.resourceId,
+    action: r.action,
+    summary: r.summary,
+    detail: r.detail,
+    tenantId: r.tenantId,
+    createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
+  }));
+
+  const last = slice[slice.length - 1];
+  const nextCursor = hasMore && last ? encodeCursor({ createdAt: last.cursorCreatedAt ?? last.createdAt, id: last.id }) : null;
+  return { items, nextCursor };
 }

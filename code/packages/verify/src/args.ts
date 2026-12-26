@@ -4,6 +4,9 @@
  * Deliberately tiny (no dependency) so the CLI stays self-contained.
  */
 
+export type ServiceMode = 'auto' | 'next' | 'single-package' | 'non-next';
+export const SERVICE_MODES = ['auto', 'next', 'single-package', 'non-next'] as const;
+
 export interface CliOptions {
   /** Service directory to verify (defaults to `process.cwd()`). */
   dir: string;
@@ -15,6 +18,10 @@ export interface CliOptions {
   only?: Set<string>;
   /** Additional opt-in checks to enable (comma-separated), e.g. `adapters,ui`. */
   checks: Set<string>;
+  /** Fail `adapters` check on R01-R25 copy findings instead of warning. */
+  strictAdapters: boolean;
+  /** Service layout mode for adapter copy detection (`auto`, `next`, `single-package`, `non-next`). */
+  mode: ServiceMode;
   /** Fail `ui` check on raw Tailwind color or arbitrary-size classes. */
   strictUiTokens: boolean;
   /** Extra directory to scrub in addition to the service dir. */
@@ -60,6 +67,8 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     dir: process.cwd(),
     skip: new Set(),
     checks: new Set(),
+    strictAdapters: false,
+    mode: 'auto',
     strictUiTokens: false,
     scrubDirs: [],
     verbose: false,
@@ -117,6 +126,21 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         }
         break;
       }
+      case '--strict-adapters':
+        options.strictAdapters = true;
+        break;
+      case '--mode': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) {
+          if ((SERVICE_MODES as readonly string[]).includes(res.value)) {
+            options.mode = res.value as ServiceMode;
+          } else {
+            errors.push(`--mode must be one of ${SERVICE_MODES.join(', ')}, received "${res.value}"`);
+          }
+        }
+        break;
+      }
       case '--strict-ui-tokens':
         options.strictUiTokens = true;
         break;
@@ -170,6 +194,8 @@ export function usage(): string {
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,http).',
     '  --only <names>         Only run these checks (overrides --skip).',
     '  --checks <names>       Enable opt-in checks (adapters, ui).',
+    '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning.',
+    '  --mode <mode>          Service layout mode (auto, next, single-package, non-next).',
     '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes.',
     '  --scrub-dir <dir>      Extra directory to scrub (repeatable).',
     '  --timeout <seconds>    Per-check timeout (default 600).',

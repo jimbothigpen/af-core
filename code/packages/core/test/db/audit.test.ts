@@ -1,17 +1,24 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { encodeCursor, InvalidCursorError } from '../../src/db/cursor.js';
+import { paginate } from '../../src/mcp/paginate.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as auth from '../../src/auth/index.js';
 import {
+  auditAppendOnly,
   buildAuditLogRow,
+  coreMigrations,
   coreSqliteTables,
   createAuditWriter,
   createDbAuditStore,
   createDbClient,
   createInMemoryAuditStore,
   createMutationAuditor,
+  listAudit,
   runAdvisoryMigrations,
+  writeAudit,
   writeAuditLog,
   writeMutationAudit,
   type AuditEntryInput,
@@ -20,6 +27,7 @@ import {
   type SqliteDbClient,
   type WriteAuditLogOptions,
 } from '../../src/db/index.js';
+import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
 let dir: string;
 let client: SqliteDbClient | undefined;
@@ -208,5 +216,249 @@ describe('createDbAuditStore & writeMutationAudit', () => {
   it('rejects empty actions', async () => {
     const store = createInMemoryAuditStore();
     await expect(writeMutationAudit(store, { action: '   ' })).rejects.toThrow(/non-empty action/);
+  });
+});
+
+describe('writeAudit & onAuditError', () => {
+it('awaits and contains asynchronous reporter failures', async () => {
+let reported = false;
+const onAuditError = vi.fn(async () => {
+await new Promise((resolve) => setTimeout(resolve, 10));
+reported = true;
+throw new Error('async reporter failed');
+});
+await expect(writeAudit(createInMemoryAuditStore(), { action: '' }, { onAuditError })).resolves.toBeNull();
+expect(reported).toBe(true);
+expect(onAuditError).toHaveBeenCalledOnce();
+});
+  it('writes ip, userAgent, and detail cleaned with redactText', async () => {
+    const c = await setupSqlite();
+    const row = await writeAudit(
+      c,
+      {
+        actor: 'alice',
+        action: 'session.create',
+        ip: '192.0.2.10',
+        userAgent: 'TestAgent/1.0',
+        detail: 'logged in with Bearer sk-secret-value-12345 and password=topsecret',
+        tenantId: 'tenant-1',
+      },
+      { idFactory: () => 'wa-1' },
+    );
+
+    expect(row).not.toBeNull();
+    expect(row?.detail).not.toContain('sk-secret-value-12345');
+    expect(row?.detail).not.toContain('topsecret');
+
+    const persisted = await c.db.select().from(coreSqliteTables.auditLogs);
+    expect(persisted).toHaveLength(1);
+    const parsed = JSON.parse(persisted[0]?.detail ?? '{}') as Record<string, unknown>;
+    expect(parsed.ip).toBe('192.0.2.10');
+    expect(parsed.userAgent).toBe('TestAgent/1.0');
+    expect(String(parsed.detail)).toContain('[REDACTED]');
+    expect(String(parsed.detail)).not.toContain('sk-secret-value-12345');
+    expect(String(parsed.detail)).not.toContain('topsecret');
+  });
+
+  it('never throws on a failing write and reports via onAuditError', async () => {
+    const failingStore: AuditStore = {
+      async insert() {
+        throw new Error('disk full');
+      },
+    };
+    const onAuditError = vi.fn();
+
+    const result = await writeAudit(
+      failingStore,
+      { actor: 'alice', action: 'doc.delete' },
+      { onAuditError },
+    );
+
+    expect(result).toBeNull();
+    expect(onAuditError).toHaveBeenCalledTimes(1);
+    expect(onAuditError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    expect((onAuditError.mock.calls[0]?.[0] as Error).message).toBe('disk full');
+  });
+
+  it('never throws even when action is invalid or onAuditError throws', async () => {
+    const store = createInMemoryAuditStore();
+    const onAuditError = vi.fn(() => {
+      throw new Error('reporter failed');
+    });
+
+    const result = await writeAudit(store, { action: '   ' }, { onAuditError });
+    expect(result).toBeNull();
+    expect(onAuditError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('listAudit', () => {
+it('returns all SQLite timestamp ties exactly once', async () => {
+const c = await setupSqlite();
+for (let i = 0; i < 9; i += 1) {
+await writeMutationAudit(c, { action: 'tie' }, { idFactory: () => `tie-${i}`, now: () => new Date('2026-01-01T00:00:00.000Z') });
+}
+const ids: string[] = [];
+let cursor: string | null = null;
+do {
+const page = await listAudit(c, { cursor, limit: 2 });
+ids.push(...page.items.map((item) => item.id));
+cursor = page.nextCursor;
+expect(ids.length).toBeLessThanOrEqual(9);
+} while (cursor);
+expect(ids).toEqual(Array.from({ length: 9 }, (_, i) => `tie-${8 - i}`));
+});
+
+it('paginate preserves every item across budget-limited pages', () => {
+const items = Array.from({ length: 9 }, (_, id) => ({ id, text: 'x'.repeat(60) }));
+const seen: typeof items = [];
+let cursor: string | undefined;
+do {
+const page = paginate(items, { cursor, maxChars: 200 });
+seen.push(...page.items);
+cursor = page.nextCursor;
+expect(seen.length).toBeLessThanOrEqual(items.length);
+} while (cursor);
+expect(seen).toEqual(items);
+});
+  it('filters by tenantId and filter fields and paginates with cursor and limit', async () => {
+    const c = await setupSqlite();
+    const times = [
+      new Date('2026-01-01T00:00:01.000Z'),
+      new Date('2026-01-01T00:00:02.000Z'),
+      new Date('2026-01-01T00:00:03.000Z'),
+      new Date('2026-01-01T00:00:03.000Z'),
+    ];
+
+    await writeAudit(c, { actor: 'alice', action: 'key.create', tenantId: 't1', resourceType: 'api_key' }, { idFactory: () => 'id-1', now: () => times[0]! });
+    await writeAudit(c, { actor: 'bob', action: 'key.revoke', tenantId: 't1', resourceType: 'api_key' }, { idFactory: () => 'id-2', now: () => times[1]! });
+    await writeAudit(c, { actor: 'alice', action: 'key.create', tenantId: 't1', resourceType: 'api_key' }, { idFactory: () => 'id-3', now: () => times[2]! });
+    await writeAudit(c, { actor: 'alice', action: 'key.create', tenantId: 't1', resourceType: 'api_key' }, { idFactory: () => 'id-4', now: () => times[3]! });
+    await writeAudit(c, { actor: 'alice', action: 'key.create', tenantId: 't2', resourceType: 'api_key' }, { idFactory: () => 'id-other', now: () => times[3]! });
+
+    // Tenant isolation + filter by action
+    const page1 = await listAudit(c, {
+      tenantId: 't1',
+      filter: { action: 'key.create', actor: 'alice' },
+      limit: 2,
+    });
+    expect(page1.items.map((r) => r.id)).toEqual(['id-4', 'id-3']);
+    expect(page1.nextCursor).not.toBeNull();
+
+    const page2 = await listAudit(c, {
+      tenantId: 't1',
+      filter: { action: 'key.create', actor: 'alice' },
+      cursor: page1.nextCursor,
+      limit: 2,
+    });
+    expect(page2.items.map((r) => r.id)).toEqual(['id-1']);
+    expect(page2.nextCursor).toBeNull();
+
+    // Other tenant only sees its own row
+    const t2Page = await listAudit(c, { tenantId: 't2' });
+    expect(t2Page.items.map((r) => r.id)).toEqual(['id-other']);
+    expect(t2Page.nextCursor).toBeNull();
+  });
+});
+
+describe('auditAppendOnly migration', () => {
+  it('refuses update and delete on SQLite while allowing inserts', async () => {
+    const c = (await createDbClient({ env: { DATA_DIR: dir } })) as SqliteDbClient;
+    client = c;
+    await runAdvisoryMigrations(c, { migrations: [...coreMigrations, auditAppendOnly] });
+
+    await writeAudit(
+      c,
+      { actor: 'alice', action: 'user.login', tenantId: 't1' },
+      { idFactory: () => 'append-1' },
+    );
+
+    await expect(
+      c.db
+        .update(coreSqliteTables.auditLogs)
+        .set({ action: 'tampered' })
+        .where(eq(coreSqliteTables.auditLogs.id, 'append-1')),
+    ).rejects.toThrow(/append-only/i);
+
+    await expect(
+      c.db.delete(coreSqliteTables.auditLogs).where(eq(coreSqliteTables.auditLogs.id, 'append-1')),
+    ).rejects.toThrow(/append-only/i);
+  });
+});
+
+const testDbUrl = getTestDatabaseUrl();
+if (!testDbUrl) {
+  logPgSkip('audit.test.ts (PostgreSQL)');
+}
+
+describe.skipIf(!testDbUrl)('auditAppendOnly migration (PostgreSQL)', () => {
+  let schema: PgTestSchema;
+
+  beforeAll(async () => {
+    schema = await createPgTestSchema(testDbUrl!, 'af_audit');
+  });
+
+  beforeEach(async () => {
+    await schema.reset();
+  });
+
+  afterAll(async () => {
+    await schema?.drop();
+  });
+
+  it('returns every microsecond PostgreSQL row exactly once', async () => {
+const pgClient = await schema.createClient();
+await runAdvisoryMigrations(pgClient);
+await pgClient.pool.query(`INSERT INTO audit_logs (id, action, tenant_id, created_at)
+SELECT ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+'microsecond', 'default', '2026-01-01T00:00:00.123000Z'::timestamptz + ((i / 3) * interval '1 microsecond')
+FROM generate_series(1, 9) i`);
+const expected = await pgClient.pool.query('SELECT id FROM audit_logs ORDER BY created_at DESC, id DESC');
+const ids: string[] = [];
+let cursor: string | null = null;
+do {
+const page = await listAudit(pgClient, { cursor, limit: 2 });
+ids.push(...page.items.map((item) => item.id));
+cursor = page.nextCursor;
+expect(ids.length).toBeLessThanOrEqual(9);
+} while (cursor);
+expect(ids).toEqual(expected.rows.map((row: { id: string }) => row.id));
+});
+
+it('rejects a non-UUID PostgreSQL cursor with InvalidCursorError', async () => {
+const pgClient = await schema.createClient();
+await runAdvisoryMigrations(pgClient);
+const cursor = encodeCursor({ createdAt: new Date(), id: 'not-a-uuid' });
+await expect(listAudit(pgClient, { cursor })).rejects.toBeInstanceOf(InvalidCursorError);
+});
+
+it('rejects a PostgreSQL cursor whose createdAt is not a strict ISO-8601 timestamp with InvalidCursorError', async () => {
+  const pgClient = await schema.createClient();
+  await runAdvisoryMigrations(pgClient);
+  const cursor = encodeCursor({
+    createdAt: '1',
+    id: '00000000-0000-4000-8000-000000000001',
+  });
+  await expect(listAudit(pgClient, { cursor })).rejects.toBeInstanceOf(InvalidCursorError);
+});
+
+it('refuses update and delete on PostgreSQL while allowing inserts', async () => {
+    const pgClient = await schema.createClient();
+    await runAdvisoryMigrations(pgClient, { migrations: [...coreMigrations, auditAppendOnly] });
+
+    const id = '00000000-0000-4000-8000-000000000001';
+    await writeAudit(
+      pgClient,
+      { actor: 'alice', action: 'user.login', tenantId: 't1' },
+      { idFactory: () => id },
+    );
+
+    await expect(
+      pgClient.pool.query(`UPDATE audit_logs SET action = 'tampered' WHERE id = $1`, [id]),
+    ).rejects.toThrow(/append-only/i);
+
+    await expect(
+      pgClient.pool.query(`DELETE FROM audit_logs WHERE id = $1`, [id]),
+    ).rejects.toThrow(/append-only/i);
   });
 });
