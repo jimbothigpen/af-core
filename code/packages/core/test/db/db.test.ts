@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,8 +36,28 @@ describe('resolveBackend', () => {
     expect(resolveBackend({ DATABASE_URL_FILE: path })).toBe('postgres');
   });
 
-  it('selects postgres when DB_BACKEND=postgres', () => {
+  it('selects postgres when DB_BACKEND=postgres, pg, or postgresql', () => {
     expect(resolveBackend({ DB_BACKEND: 'postgres' })).toBe('postgres');
+    expect(resolveBackend({ DB_BACKEND: 'pg' })).toBe('postgres');
+    expect(resolveBackend({ DB_BACKEND: 'postgresql' })).toBe('postgres');
+    expect(resolveBackend({ DB_BACKEND: 'PostgreSQL' })).toBe('postgres');
+  });
+
+  it('honours DB_BACKEND_FILE', () => {
+    const path = join(dir, 'backend');
+    writeFileSync(path, 'postgresql\n');
+    expect(resolveBackend({ DB_BACKEND_FILE: path })).toBe('postgres');
+  });
+
+  it('accepts pg and postgresql in options.backend', () => {
+    expect(resolveBackend({}, { backend: 'pg' })).toBe('postgres');
+    expect(resolveBackend({}, { backend: 'postgresql' })).toBe('postgres');
+  });
+
+  it('selects postgres when connection parts are set and rejects sqlite with parts', () => {
+    expect(resolveBackend({ DB_HOST: 'localhost', DB_NAME: 'app' })).toBe('postgres');
+    expect(resolveBackend({}, { host: 'localhost', database: 'app' })).toBe('postgres');
+    expect(() => resolveBackend({ DB_HOST: 'localhost', DB_BACKEND: 'sqlite' })).toThrow(/sqlite/i);
   });
 
   it('falls back to sqlite by default', () => {
@@ -314,5 +335,220 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     const again = await runAdvisoryMigrations(client);
     expect(again.applied).toEqual([]);
     expect(again.skipped).toEqual(coreMigrations.map((m) => m.id));
+  });
+});
+
+describe('createDbClient (postgres pool options & errors)', () => {
+  afterEach(() => {
+    vi.doUnmock('pg');
+    vi.resetModules();
+    vi.restoreAllMocks();
+  });
+
+  async function setupPgMock() {
+    const poolConfigs: Record<string, unknown>[] = [];
+    const pools: Array<EventEmitter & { end: ReturnType<typeof vi.fn> }> = [];
+
+    class MockPool extends EventEmitter {
+      end = vi.fn().mockResolvedValue(undefined);
+      constructor(config: Record<string, unknown>) {
+        super();
+        poolConfigs.push(config);
+        pools.push(this);
+      }
+    }
+
+    vi.resetModules();
+    vi.doMock('pg', () => ({ default: { Pool: MockPool }, Pool: MockPool }));
+    const mod = await import('../../src/db/client.js');
+    return { createPgClientMod: mod.createDbClient, poolConfigs, pools };
+  }
+
+  it('passes default pool limits to pg.Pool', async () => {
+    const { createPgClientMod, poolConfigs } = await setupPgMock();
+    const pgClient = await createPgClientMod({
+      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app' },
+    });
+    expect(pgClient.backend).toBe('postgres');
+    expect(poolConfigs).toHaveLength(1);
+    expect(poolConfigs[0]).toMatchObject({
+      connectionString: 'postgres://u:p@localhost:5432/app',
+      max: 10,
+      connectionTimeoutMillis: 10000,
+      idleTimeoutMillis: 30000,
+    });
+    expect(poolConfigs[0]).not.toHaveProperty('statement_timeout');
+    expect(poolConfigs[0]).not.toHaveProperty('ssl');
+    if (pgClient.backend === 'postgres') await pgClient.close();
+  });
+
+  it('passes options.pool and keeps poolMax working', async () => {
+    const { createPgClientMod, poolConfigs } = await setupPgMock();
+    const clientWithPoolMax = await createPgClientMod({
+      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app', DB_POOL_MAX: '5' },
+      poolMax: 12,
+    });
+    expect(poolConfigs[0]).toMatchObject({ max: 12 });
+    if (clientWithPoolMax.backend === 'postgres') await clientWithPoolMax.close();
+
+    const clientWithPoolOpts = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+        DB_POOL_MAX: '5',
+        DB_CONNECT_TIMEOUT_MS: '2000',
+        DB_IDLE_TIMEOUT_MS: '4000',
+        DB_STATEMENT_TIMEOUT_MS: '1500',
+        DB_SSL: 'disable',
+      },
+      poolMax: 12,
+      pool: {
+        max: 25,
+        connectTimeoutMs: 3000,
+        idleTimeoutMs: 6000,
+        statementTimeoutMs: 5000,
+        ssl: 'require',
+      },
+    } as never);
+    expect(poolConfigs[1]).toMatchObject({
+      max: 25,
+      connectionTimeoutMillis: 3000,
+      idleTimeoutMillis: 6000,
+      statement_timeout: 5000,
+      ssl: { rejectUnauthorized: false },
+    });
+    if (clientWithPoolOpts.backend === 'postgres') await clientWithPoolOpts.close();
+  });
+
+  it('reads pool limits and SSL settings from environment including DB_SSL_CA_FILE', async () => {
+    const { createPgClientMod, poolConfigs } = await setupPgMock();
+    const caPath = join(dir, 'ca.pem');
+    writeFileSync(caPath, '---BEGIN CERTIFICATE---\nFAKE\n---END CERTIFICATE---\n');
+
+    const pgClient = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+        DB_POOL_MAX: '15',
+        DB_CONNECT_TIMEOUT_MS: '2500',
+        DB_IDLE_TIMEOUT_MS: '45000',
+        DB_STATEMENT_TIMEOUT_MS: '8000',
+        DB_SSL: 'verify-full',
+        DB_SSL_CA_FILE: caPath,
+      },
+    });
+    expect(poolConfigs[0]).toMatchObject({
+      max: 15,
+      connectionTimeoutMillis: 2500,
+      idleTimeoutMillis: 45000,
+      statement_timeout: 8000,
+      ssl: {
+        rejectUnauthorized: true,
+        ca: '---BEGIN CERTIFICATE---\nFAKE\n---END CERTIFICATE---\n',
+      },
+    });
+    if (pgClient.backend === 'postgres') await pgClient.close();
+
+    const disabledClient = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+        DB_SSL: 'disable',
+      },
+    });
+    expect(poolConfigs[1]).toMatchObject({ ssl: false });
+    if (disabledClient.backend === 'postgres') await disabledClient.close();
+
+    await expect(
+      createPgClientMod({
+        env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app', DB_SSL: 'bogus' },
+      }),
+    ).rejects.toThrow(/DB_SSL/);
+  });
+
+  it('supports connection parts from options and env/_FILE and rejects mixing parts with address', async () => {
+    const { createPgClientMod, poolConfigs } = await setupPgMock();
+    const passFile = join(dir, 'db-pass');
+    writeFileSync(passFile, 's3cr3t\n');
+
+    const envPartsClient = await createPgClientMod({
+      env: {
+        DB_HOST: 'pg.example.test',
+        DB_PORT: '5433',
+        DB_NAME: 'appdb',
+        DB_USER: 'appuser',
+        DB_PASSWORD_FILE: passFile,
+      },
+    });
+    expect(poolConfigs[0]).toMatchObject({
+      host: 'pg.example.test',
+      port: 5433,
+      database: 'appdb',
+      user: 'appuser',
+      password: 's3cr3t',
+    });
+    expect(poolConfigs[0]).not.toHaveProperty('connectionString');
+    if (envPartsClient.backend === 'postgres') await envPartsClient.close();
+
+    const optsPartsClient = await createPgClientMod({
+      env: { DB_HOST: 'ignored.example.test' },
+      host: 'opt.example.test',
+      port: 5434,
+      database: 'optdb',
+      user: 'optuser',
+      password: 'optpassword',
+    } as never);
+    expect(poolConfigs[1]).toMatchObject({
+      host: 'opt.example.test',
+      port: 5434,
+      database: 'optdb',
+      user: 'optuser',
+      password: 'optpassword',
+    });
+    if (optsPartsClient.backend === 'postgres') await optsPartsClient.close();
+
+    await expect(
+      createPgClientMod({
+        env: {
+          DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+          DB_HOST: 'pg.example.test',
+        },
+      }),
+    ).rejects.toThrow(/DATABASE_URL|address|parts/i);
+
+    await expect(
+      createPgClientMod({
+        databaseUrl: 'postgres://u:p@localhost:5432/app',
+        host: 'pg.example.test',
+      } as never),
+    ).rejects.toThrow(/DATABASE_URL|address|parts/i);
+  });
+
+  it('attaches error listeners to both pools so emitted errors do not throw and call onPoolError', async () => {
+    const { createPgClientMod, pools } = await setupPgMock();
+    const onPoolError = vi.fn();
+
+    const pgClient = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/primary',
+        DATABASE_READ_URL: 'postgres://u:p@localhost:5432/replica',
+      },
+      onPoolError,
+    } as never);
+
+    expect(pools).toHaveLength(2);
+    const primaryErr = new Error('idle primary lost');
+    const readErr = new Error('idle replica lost');
+    expect(() => pools[0]!.emit('error', primaryErr)).not.toThrow();
+    expect(() => pools[1]!.emit('error', readErr)).not.toThrow();
+    expect(onPoolError).toHaveBeenCalledTimes(2);
+    expect(onPoolError).toHaveBeenNthCalledWith(1, primaryErr, 'primary');
+    expect(onPoolError).toHaveBeenNthCalledWith(2, readErr, 'read');
+    if (pgClient.backend === 'postgres') await pgClient.close();
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultClient = await createPgClientMod({
+      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/primary' },
+    });
+    expect(() => pools[2]!.emit('error', new Error('idle lost without handler'))).not.toThrow();
+    expect(warnSpy).toHaveBeenCalled();
+    if (defaultClient.backend === 'postgres') await defaultClient.close();
   });
 });

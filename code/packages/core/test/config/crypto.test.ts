@@ -191,3 +191,99 @@ describe('requireEncryptionKey (X11)', () => {
     expect(requireEncryptionKey({ APP_ENCRYPTION_KEY_FILE: file }).length).toBe(32);
   });
 });
+
+describe('legacy codecs (core-211)', () => {
+  // Fixed sample values generated once with the af-msgs v1 appendix code.
+  const MSGS_HEX_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const MSGS_HEX_CIPHER = 'v1.6lFVPUcRBXbalxgx.LX7joNYbp8udcYy5thc1fg.i_PwYw6nSqYIfU5ldwlS';
+
+  const MSGS_B64_KEY = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
+  const MSGS_B64_CIPHER = 'v1.RXEvLMnABGc-oQg6.xbfXWQSCKVj1MAZnw8Et3Q.Q8MWD41LT_i78vLe7wS7';
+
+  const MSGS_PASS_KEY = 'af-msgs-passphrase-16plus';
+  const MSGS_PASS_CIPHER = 'v1.9_rGq46tFP_b8t6_.KwKP0A9WyGhc37dYGAZ2Bw.o-E3dzG5N0Zm4OBz3m3T3w';
+
+  // Fixed sample value generated once with the af-task task-columns appendix code.
+  const TASK_B64_KEY = 'CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=';
+  const TASK_COLUMNS_SECRET = {
+    encryptedValue: 'cZEVX22hX/8NsuyVL8Egyx+pCQ==',
+    iv: '7qZXqSE3WJmzgIg2',
+    authTag: '5+6VDUJcSRjAa47mwTAyIA==',
+  };
+
+  it('decrypts fixed msgs-v1 samples with hex, base64, and passphrase keys', () => {
+    expect(decryptSecret(MSGS_HEX_CIPHER, { codec: 'msgs-v1', key: MSGS_HEX_KEY })).toBe('msgs-hex-secret');
+    expect(decryptSecret(MSGS_B64_CIPHER, { codec: 'msgs-v1', key: MSGS_B64_KEY })).toBe('msgs-b64-secret');
+    expect(decryptSecret(MSGS_PASS_CIPHER, { codec: 'msgs-v1', key: MSGS_PASS_KEY })).toBe('msgs-pass-secret');
+  });
+
+  it('gives a clear error when msgs-v1 uses the wrong key or malformed payload', () => {
+    expect(() => decryptSecret(MSGS_HEX_CIPHER, { codec: 'msgs-v1', key: OTHER_HEX_KEY })).toThrow(/wrong key/i);
+    expect(() => decryptSecret('v1.bad', { codec: 'msgs-v1', key: MSGS_HEX_KEY })).toThrow(/Invalid/i);
+    expect(() => decryptSecret(MSGS_HEX_CIPHER, { codec: 'msgs-v1', key: 'too-short' })).toThrow(/Encryption key/);
+  });
+
+  it('decrypts fixed task-columns sample with explicit key or TASK_ENCRYPTION_KEY env', () => {
+    expect(decryptSecret(TASK_COLUMNS_SECRET, { codec: 'task-columns', key: TASK_B64_KEY })).toBe(
+      'task-columns-secret',
+    );
+    expect(
+      decryptSecret(TASK_COLUMNS_SECRET, { codec: 'task-columns', env: { TASK_ENCRYPTION_KEY: TASK_B64_KEY } }),
+    ).toBe('task-columns-secret');
+  });
+
+  it('gives a clear error when task-columns uses the wrong key or invalid key', () => {
+    const wrongTaskKey = Buffer.alloc(32, 1).toString('base64');
+    expect(() => decryptSecret(TASK_COLUMNS_SECRET, { codec: 'task-columns', key: wrongTaskKey })).toThrow(/wrong key/i);
+    expect(() => decryptSecret(TASK_COLUMNS_SECRET, { codec: 'task-columns', key: 'not-32-bytes' })).toThrow(
+      /32-byte/,
+    );
+  });
+});
+
+describe('enc:v2 and key rotation (core-211)', () => {
+  it('keeps writeFormat default as enc:v1', () => {
+    const encrypted = encryptSecret('default-format', { keys: [{ id: 'k1', key: HEX_KEY }] });
+    expect(encrypted.startsWith('enc:v1:')).toBe(true);
+    expect(decryptSecret(encrypted, { keys: [{ id: 'k1', key: HEX_KEY }] })).toBe('default-format');
+  });
+
+  it('round-trips enc:v2 carrying the first key id', () => {
+    const keys = [{ id: 'k1', key: HEX_KEY }];
+    const encrypted = encryptSecret('v2-secret', { writeFormat: 'enc:v2', keys });
+    expect(encrypted.startsWith('enc:v2:k1:')).toBe(true);
+    expect(isEncryptedSecret(encrypted)).toBe(true);
+    expect(decryptSecret(encrypted, { keys })).toBe('v2-secret');
+    expect(decryptSecret(encrypted, { codec: 'enc:v2', keys })).toBe('v2-secret');
+  });
+
+  it('writes with the first key and reads older secrets with the second key', () => {
+    const oldEncrypted = encryptSecret('old-secret', {
+      writeFormat: 'enc:v2',
+      keys: [{ id: 'k1', key: HEX_KEY }],
+    });
+    const rotatedKeys = [
+      { id: 'k2', key: OTHER_HEX_KEY },
+      { id: 'k1', key: HEX_KEY },
+    ];
+    const newEncrypted = encryptSecret('new-secret', { writeFormat: 'enc:v2', keys: rotatedKeys });
+    expect(newEncrypted.startsWith('enc:v2:k2:')).toBe(true);
+    expect(decryptSecret(newEncrypted, { keys: rotatedKeys })).toBe('new-secret');
+    expect(decryptSecret(oldEncrypted, { keys: rotatedKeys })).toBe('old-secret');
+
+    const obj = encryptSecretsInObject({ a: 'val' }, { writeFormat: 'enc:v2', keys: rotatedKeys });
+    expect(obj.a.startsWith('enc:v2:k2:')).toBe(true);
+    expect(decryptSecretsInObject(obj, { keys: rotatedKeys })).toEqual({ a: 'val' });
+  });
+
+  it('gives a clear error for unknown key id or wrong key in enc:v2', () => {
+    const encrypted = encryptSecret('v2-secret', {
+      writeFormat: 'enc:v2',
+      keys: [{ id: 'k1', key: HEX_KEY }],
+    });
+    expect(() => decryptSecret(encrypted, { keys: [{ id: 'k2', key: OTHER_HEX_KEY }] })).toThrow(
+      /Unknown encryption key id "k1"/,
+    );
+    expect(() => decryptSecret(encrypted, { keys: [{ id: 'k1', key: OTHER_HEX_KEY }] })).toThrow(/wrong key/i);
+  });
+});

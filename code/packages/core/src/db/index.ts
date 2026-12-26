@@ -61,3 +61,21 @@ export {
   type MutationAuditTarget,
   type WriteAuditLogOptions,
 } from './audit.js';
+
+export {
+  withTransaction,
+  type IsolationLevel,
+  type PgTransactionClient,
+  type SqliteTransactionClient,
+  type TransactionClient,
+  type TransactionClientFor,
+  type WithTransactionOptions,
+} from './transaction.js';
+
+export {
+  InvalidCursorError,
+  decodeCursor,
+  encodeCursor,
+  type CursorInput,
+  type PageCursor,
+} from './cursor.js';

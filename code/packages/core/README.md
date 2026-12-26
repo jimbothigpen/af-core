@@ -30,6 +30,60 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 
+## Database
+
+`@agent-fabric/core/db` exposes `createDbClient({ pool, onPoolError })`.
+`pool` accepts `max`, `connectTimeoutMs`, `idleTimeoutMs`, `statementTimeoutMs`,
+and `ssl`; environment equivalents are `DB_POOL_MAX`, `DB_CONNECT_TIMEOUT_MS`,
+`DB_IDLE_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, and `DB_SSL`
+(`disable | require | verify-full`). Use `DB_SSL_CA_FILE` for a custom CA.
+Configure connection parts with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and
+`DB_PASSWORD` (also supported through their `*_FILE` variants).
+`resolveBackend` accepts `pg` / `postgresql` aliases and `DB_BACKEND_FILE`.
+`onPoolError(error, role)` handles pool errors for the `primary` or `read` pool.
+
+`withTransaction` supports PostgreSQL and SQLite, isolation levels, and nested
+savepoints. Use `encodeCursor` / `decodeCursor` for pagination cursors;
+invalid cursors throw `InvalidCursorError`.
+
+## Config and Crypto
+
+`ConfigManager.set()` preserves existing `isSecret` when `secret` is omitted.
+Declassification requires `{ secret: false, declassify: true }`; the masked value
+`'********'` is ignored. Injected `env` is also used by encryption helpers.
+
+`decryptSecret` supports legacy codecs `msgs-v1` and `task-columns` through its
+`codec` option. For `enc:v2:` key-id rotation, configure `keys: [{ id, key }]`;
+`writeFormat` defaults to `'enc:v1'`, so opt into `'enc:v2'` for new writes.
+
+## Agent Streaming
+
+Use `runner.stream(input, { signal, detached, maxQueuedEvents })` to control
+cancellation and buffering. Closing/cancelling the reader aborts active model
+and tool execution unless `detached: true` is set. `maxQueuedEvents` defaults to
+`1000`. `createAgentRunner` checks `maxTotalTokens` after each model reply,
+before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
+
+## Ops Errors and Body Limits
+
+`@agent-fabric/core/ops` exports `PublicError`, `apiError`, `publicError`, and
+the public `json()` response helper. `readBodyWithLimit` / `readJsonWithLimit`
+accept `timeoutMs` (default `30000`) and `signal`, in addition to byte limits;
+stalled body streams are cancelled with `PublicError` status `408`.
+
+## Redis Configuration and Pub/Sub
+
+`resolveRedisConfig` supports `REDIS_BACKEND` (`memory | standalone | sentinel`)
+and `REDIS_CA_FILE` for a custom TLS CA. Standalone connections accept `host` /
+`port`; combining `url` + `host` is rejected by `buildRedisOptions`.
+`parseSentinelHosts` and the config helpers reject empty sentinel lists, empty
+hosts, and non-numeric, empty, or out-of-range ports. IPv6 brackets are stripped:
+`[::1]:26379` becomes host `::1`.
+
+Use `subscribeChannel(..., { onHandlerError })` to handle synchronous or
+asynchronous `onMessage` failures; otherwise a warning is logged. `onMessage`
+runs once, outside the JSON parsing `try/catch`.
+
 ## Redis Cache Prefix Ownership
 
 Client key prefix wiring defaults **off**, compatible with 0.2.3. `keyPrefix`

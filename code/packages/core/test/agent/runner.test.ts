@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { ChatRequest } from '../../src/ai/client.js';
+import type { AgentRunOptions } from '../../src/agent/runner.js';
 import { z } from 'zod';
 import { buildSystemPrompt, createAgentRunner, toToolDefinition } from '../../src/agent/runner.js';
 import type { AgentEvent, AgentTool } from '../../src/agent/types.js';
@@ -551,7 +553,144 @@ describe('createAgentRunner.run', () => {
   });
 });
 
+describe('bounded event channel', () => {
+  it('bounds queued events and preserves all text through runner.stream()', async () => {
+    let calls = 0;
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      maxSteps: 20,
+      tools: [searchTool()],
+      resolveModel: () => ({
+        model: 'many',
+        stream: async function* () {},
+        complete: async () => {
+          const index = calls++;
+          return completion({
+            content: `${index},`,
+            toolCalls: index < 19 ? [{ id: `${index}`, name: 'search', arguments: '{"query":"q"}' }] : [],
+          });
+        },
+      }),
+    });
+    const stream = runner.stream('go', { maxQueuedEvents: 3 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(calls).toBeLessThanOrEqual(1);
+    const events: AgentEvent[] = [];
+    for await (const event of stream) {
+      events.push(event);
+    }
+    const text = events.filter((e) => e.type === 'text_delta').map((e) => e.text).join('');
+    expect(text).toBe(Array.from({ length: 20 }, (_, i) => `${i},`).join(''));
+    expect(events.at(-1)?.type).toBe('done');
+  });
+});
+
 describe('createAgentRunner.stream', () => {
+  it.each([false, true])('return() handles detached=%s', async (detached) => {
+    let started!: (signal: AbortSignal) => void;
+    const ready = new Promise<AbortSignal>((resolve) => { started = resolve; });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => ({
+        model: 'pending',
+        stream: async function* () {},
+        complete: async (request: ChatRequest) => {
+          started(request.signal!);
+          await pending;
+          return completion({ content: 'finished' });
+        },
+      }),
+      onAudit: () => audited(),
+    });
+    const iterator = runner.stream('go', { detached } as AgentRunOptions)[Symbol.asyncIterator]();
+    const signal = await ready;
+    await iterator.return!();
+    try {
+      expect(signal.aborted).toBe(!detached);
+    } finally {
+      finish();
+      await done;
+    }
+  });
+
+  it('return() aborts an active tool and settles a pending next()', async () => {
+    const model = baseModel();
+    model.push(completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }));
+    let started!: (signal: AbortSignal) => void;
+    const ready = new Promise<AbortSignal>((resolve) => { started = resolve; });
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool((_, { signal }) => {
+        started(signal);
+        return new Promise<never>(() => undefined);
+      })],
+      onAudit: () => audited(),
+    });
+    const iterator = runner.stream('go')[Symbol.asyncIterator]();
+    const signal = await ready;
+    for (let i = 0; i < 4; i += 1) await iterator.next();
+    const next = iterator.next();
+    await iterator.return!();
+    expect(signal.aborted).toBe(true);
+    expect(await next).toMatchObject({ done: true });
+    await done;
+  });
+
+  it.each(['return', 'external', 'timeout'])('unblocks a full queue on %s', async (kind) => {
+    const model = baseModel();
+    model.push(completion());
+    const controller = new AbortController();
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      timeoutMs: kind === 'timeout' ? 20 : 1000,
+      onAudit: () => audited(),
+    });
+    const iterator = runner.stream('go', { signal: controller.signal, maxQueuedEvents: 1 })[Symbol.asyncIterator]();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (kind === 'return') await iterator.return!();
+    if (kind === 'external') controller.abort();
+    await done;
+    expect(model.requests).toHaveLength(0);
+  }, 1500);
+
+  it('bounds slow-reader production and preserves 5000 text events', async () => {
+    let calls = 0;
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      maxSteps: 5000,
+      tools: [searchTool()],
+      resolveModel: () => ({
+        model: 'many',
+        stream: async function* () {},
+        complete: async () => {
+          const index = calls++;
+          return completion({ content: `${index},`, toolCalls: index < 4999
+            ? [{ id: `${index}`, name: 'search', arguments: '{"query":"q"}' }] : [] });
+        },
+      }),
+    });
+    const stream = runner.stream('go', { maxQueuedEvents: 4 } as AgentRunOptions);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const ahead = calls;
+    let text = '';
+    let count = 0;
+    for await (const event of stream) {
+      if (event.type === 'text_delta') text += event.text;
+      if (++count % 500 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(ahead).toBeLessThanOrEqual(1);
+    expect(text).toBe(Array.from({ length: 5000 }, (_, i) => `${i},`).join(''));
+  }, 30000);
   async function collect(stream: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
     const events: AgentEvent[] = [];
     for await (const event of stream) events.push(event);
@@ -650,4 +789,98 @@ describe('createAgentRunner.stream', () => {
     expect(done.type).toBe('done');
     expect(done.result.finishReason).toBe('timeout');
   }, 1000);
+
+  it('delivers final done event to slow reader after timeout on full queue', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: 'partial',
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }],
+      }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool()],
+      timeoutMs: 150,
+    });
+    const stream = runner.stream('go', { maxQueuedEvents: 4 });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const events = await collect(stream);
+    expect(events.slice(0, 4)).toEqual([
+      { type: 'status', status: 'started' },
+      { type: 'status', status: 'thinking' },
+      { type: 'text_delta', text: 'partial' },
+      { type: 'status', status: 'tool_call' },
+    ]);
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('timeout');
+  }, 2000);
+
+  it('delivers final error and done events to slow reader when model times out on full queue', async () => {
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => ({
+        model: 'hang',
+        stream: async function* () {},
+        complete: () => new Promise<never>(() => undefined),
+      }),
+      timeoutMs: 150,
+    });
+    const stream = runner.stream('go', { maxQueuedEvents: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const events = await collect(stream);
+    expect(events.slice(0, 2)).toEqual([
+      { type: 'status', status: 'started' },
+      { type: 'status', status: 'thinking' },
+    ]);
+    const error = events.find((e) => e.type === 'error');
+    expect(error).toMatchObject({ type: 'error', finishReason: 'timeout' });
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('timeout');
+  }, 2000);
+
+  it('delivers final error and done events to slow reader on external abort with full queue', async () => {
+    const controller = new AbortController();
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => ({
+        model: 'hang',
+        stream: async function* () {},
+        complete: () => new Promise<never>(() => undefined),
+      }),
+      timeoutMs: 5000,
+    });
+    const stream = runner.stream('go', { signal: controller.signal, maxQueuedEvents: 2 });
+    setTimeout(() => controller.abort(new Error('client aborted')), 50);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const events = await collect(stream);
+    const error = events.find((e) => e.type === 'error');
+    expect(error).toMatchObject({ type: 'error', finishReason: 'aborted' });
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('aborted');
+  }, 2000);
+
+  it('delivers no final event after SSE body cancel()', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'hello' }));
+    let audited!: () => void;
+    const done = new Promise<void>((resolve) => { audited = resolve; });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      onAudit: () => audited(),
+    });
+    const response = runner.stream('go', { maxQueuedEvents: 1 }).toSseResponse();
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    await reader.cancel();
+    await done;
+    const after = await reader.read();
+    expect(after.done).toBe(true);
+  }, 1500);
 });

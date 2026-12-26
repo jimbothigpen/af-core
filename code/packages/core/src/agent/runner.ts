@@ -45,6 +45,8 @@ import type {
 export interface AgentRunOptions {
   /** Aborts the run (client disconnect, parent cancellation, …). */
   signal?: AbortSignal;
+  detached?: boolean;
+  maxQueuedEvents?: number;
 }
 
 /** The runner surface returned by {@link createAgentRunner}. */
@@ -238,7 +240,8 @@ interface ExecuteContext {
   config: AgentRunnerConfig;
   input: AgentInput;
   options: AgentRunOptions;
-  emit: (event: AgentEvent) => void;
+  emit: (event: AgentEvent) => Promise<void>;
+  onAbort?: () => void;
   tools: ToolContext;
 }
 
@@ -272,6 +275,9 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
     else external.addEventListener('abort', onExternalAbort, { once: true });
   }
   const signal = controller.signal;
+  const onAbort = (): void => context.onAbort?.();
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
 
   const messages = buildInitialMessages(config, input);
   const steps: AgentStepTrace[] = [];
@@ -283,7 +289,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   let finished = false;
   let model: ChatModel | undefined;
 
-  emit({ type: 'status', status: 'started' });
+  await emit({ type: 'status', status: 'started' });
 
   try {
     if (signal.aborted) {
@@ -304,7 +310,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
           }
           const retryAfter = getRetryAfterMs(turnError, now());
           const delay = Math.min(retryAfter ?? retry.baseDelayMs, retry.maxDelayMs);
-          emit({ type: 'status', status: 'thinking', detail: `retry_after:${delay}ms` });
+          await emit({ type: 'status', status: 'thinking', detail: `retry_after:${delay}ms` });
           await raceAbort(sleep(delay), signal);
           if (signal.aborted) throw turnError;
           attempt += 1;
@@ -318,7 +324,8 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         break;
       }
 
-      emit({ type: 'status', status: 'thinking' });
+      await emit({ type: 'status', status: 'thinking' });
+      if (signal.aborted) throw signal.reason ?? new Error('aborted');
       const request: ChatRequest = {
         messages: [...messages],
         ...(tools.toolDefs.length > 0 ? { tools: tools.toolDefs, toolChoice: 'auto' as const } : {}),
@@ -333,7 +340,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
 
       if (completion.content) {
         lastContent = completion.content;
-        emit({ type: 'text_delta', text: completion.content });
+        await emit({ type: 'text_delta', text: completion.content });
       }
 
       if (completion.toolCalls.length > 0) {
@@ -363,7 +370,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         break;
       }
 
-      emit({ type: 'status', status: 'tool_call' });
+      await emit({ type: 'status', status: 'tool_call' });
       const toolStarted = now();
       const results: AgentToolResult[] = [];
       for (const call of completion.toolCalls) {
@@ -379,7 +386,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
           };
         } else {
           toolCallCount += 1;
-          emit({ type: 'tool_call', id: call.id, name: call.name, arguments: safeJsonParse(call.arguments) });
+          await emit({ type: 'tool_call', id: call.id, name: call.name, arguments: safeJsonParse(call.arguments) });
           result = await executeTool(call, tools, step, signal, maxToolResultChars, tenantId, now);
         }
         results.push(result);
@@ -389,7 +396,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
           toolCallId: call.id,
           name: call.name,
         });
-        emit({
+        await emit({
           type: 'tool_result',
           id: call.id,
           name: call.name,
@@ -398,7 +405,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         });
       }
       steps.push({ step, type: 'tool', durationMs: now() - toolStarted, toolResults: results });
-      emit({ type: 'status', status: 'tool_result' });
+      await emit({ type: 'status', status: 'tool_result' });
 
       if (signal.aborted) {
         finishReason = timedOut ? 'timeout' : 'aborted';
@@ -409,17 +416,17 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
     if (!finished && finishReason === 'stop') {
       finishReason = signal.aborted ? (timedOut ? 'timeout' : 'aborted') : 'max_steps';
     }
+    if (finishReason !== 'aborted' && finishReason !== 'timeout') {
+      await emit({ type: 'status', status: 'finalizing' });
+    }
   } catch (runError) {
     error = errorMessage(runError);
     finishReason = signal.aborted ? (timedOut ? 'timeout' : 'aborted') : 'error';
-    emit({ type: 'error', error, finishReason });
+    await emit({ type: 'error', error, finishReason });
   } finally {
     clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
     external?.removeEventListener('abort', onExternalAbort);
-  }
-
-  if (finishReason !== 'error' && finishReason !== 'aborted' && finishReason !== 'timeout') {
-    emit({ type: 'status', status: 'finalizing' });
   }
 
   const audit: AgentAuditSummary = {
@@ -440,48 +447,77 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   return { text: lastContent, messages, steps, audit, finishReason };
 }
 
-interface Channel<T> {
-  push(value: T): void;
+interface Channel {
+  push(value: AgentEvent): Promise<void>;
   close(): void;
-  stream: AsyncIterable<T>;
+  abort(): void;
+  stream: AsyncIterable<AgentEvent>;
 }
 
-function createChannel<T>(): Channel<T> {
-  const buffer: T[] = [];
-  let waiting: ((result: IteratorResult<T>) => void) | undefined;
+function createChannel(maxQueuedEvents: number, onReturn: () => void): Channel {
+  const buffer: AgentEvent[] = [];
+  let waiting: ((result: IteratorResult<AgentEvent>) => void) | undefined;
+  let space: (() => void) | undefined;
   let closed = false;
+  let aborted = false;
+  const close = (): void => {
+    closed = true;
+    space?.();
+    space = undefined;
+    waiting?.({ value: undefined as never, done: true });
+    waiting = undefined;
+  };
 
   return {
-    push(value: T): void {
-      if (closed) return;
-      if (waiting) {
-        const resolve = waiting;
-        waiting = undefined;
-        resolve({ value, done: false });
-      } else {
-        buffer.push(value);
+    async push(value): Promise<void> {
+      const isFinal = value.type === 'error' || value.type === 'done';
+      while (!closed) {
+        if (waiting) {
+          const resolve = waiting;
+          waiting = undefined;
+          resolve({ value, done: false });
+          return;
+        }
+        if (buffer.length < maxQueuedEvents) {
+          buffer.push(value);
+          return;
+        }
+        const last = buffer.at(-1);
+        if (last?.type === 'text_delta' && value.type === 'text_delta') {
+          last.text += value.text;
+          return;
+        }
+        if (aborted) {
+          // Deliver terminal events even when aborted on a full queue, unless the reader closed.
+          if (isFinal) buffer.push(value);
+          return;
+        }
+        await new Promise<void>((resolve) => { space = resolve; });
       }
     },
-    close(): void {
-      closed = true;
-      if (waiting) {
-        const resolve = waiting;
-        waiting = undefined;
-        resolve({ value: undefined as never, done: true });
-      }
+    close,
+    abort(): void {
+      aborted = true;
+      space?.();
+      space = undefined;
     },
     stream: {
-      [Symbol.asyncIterator](): AsyncIterator<T> {
+      [Symbol.asyncIterator](): AsyncIterator<AgentEvent> {
         return {
-          next(): Promise<IteratorResult<T>> {
-            if (buffer.length > 0) return Promise.resolve({ value: buffer.shift()!, done: false });
+          next(): Promise<IteratorResult<AgentEvent>> {
+            if (buffer.length > 0) {
+              const value = buffer.shift()!;
+              space?.();
+              space = undefined;
+              return Promise.resolve({ value, done: false });
+            }
             if (closed) return Promise.resolve({ value: undefined as never, done: true });
-            return new Promise((resolve) => {
-              waiting = resolve;
-            });
+            return new Promise((resolve) => { waiting = resolve; });
           },
-          return(): Promise<IteratorResult<T>> {
-            closed = true;
+          return(): Promise<IteratorResult<AgentEvent>> {
+            buffer.length = 0;
+            close();
+            onReturn();
             return Promise.resolve({ value: undefined as never, done: true });
           },
         };
@@ -524,22 +560,36 @@ export function createAgentRunner(config: AgentRunnerConfig): AgentRunner {
 
   return {
     run: (input, options = {}) =>
-      execute({ config, input, options, emit: () => undefined, tools }),
+      execute({ config, input, options, emit: async () => undefined, tools }),
     stream(input, options = {}) {
-      const channel = createChannel<AgentEvent>();
+      const maxQueuedEvents = options.maxQueuedEvents ?? 1000;
+      if (!Number.isSafeInteger(maxQueuedEvents) || maxQueuedEvents < 1) {
+        throw new RangeError('maxQueuedEvents must be a positive safe integer');
+      }
+      const controller = new AbortController();
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+      const channel = createChannel(maxQueuedEvents, () => {
+        if (!options.detached) controller.abort(new Error('stream reader closed'));
+      });
+      const onAbort = (): void => channel.abort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) channel.abort();
       void (async () => {
         try {
           const result = await execute({
             config,
             input,
-            options,
+            options: { ...options, signal },
             emit: (event) => channel.push(event),
+            onAbort: () => channel.abort(),
             tools,
           });
-          channel.push({ type: 'done', result });
+          await channel.push({ type: 'done', result });
         } catch (streamError) {
-          channel.push({ type: 'error', error: errorMessage(streamError), finishReason: 'error' });
+          await channel.push({ type: 'error', error: errorMessage(streamError), finishReason: 'error' });
         } finally {
+          signal.removeEventListener('abort', onAbort);
           channel.close();
         }
       })();
