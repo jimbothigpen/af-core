@@ -178,3 +178,16 @@ Audited at commits: `af-mmry` `abf369fb`, `af-wiki` `8eb6b0c4`, `af-rsch` `87bcd
 - **`af-rsch` (3 files)**: `tests/mcp-refinements.test.ts`, `tests/mcp-rename.test.ts`, `tests/phase9-agui.test.ts`.
 - **`af-wiki` (37 files)**:
   `tests/slice-2-local-users-tenancy.test.cjs`, `tests/task-10.1-optimistic-concurrency.test.cjs`, `tests/task-11-forgejo-move-version.test.cjs`, `tests/task-1b3386ea-skills-space.test.cjs`, `tests/task-1ef5431a-code-index-runner.test.cjs`, `tests/task-2.4.test.cjs`, `tests/task-2.5.test.cjs`, `tests/task-3.5-acl.test.cjs`, `tests/task-4445733d-background-embeddings.test.cjs`, `tests/task-593c6dc2-code-bind-pg.test.cjs`, `tests/task-593c6dc2-code-bind.test.cjs`, `tests/task-6.1.test.cjs`, `tests/task-6.2.test.cjs`, `tests/task-8.3-core-auth.test.cjs`, `tests/task-8.4-mcp.test.cjs`, `tests/task-8edb79bd-index-stage.test.cjs`, `tests/task-8fcc84cf-stale-dep-scope.test.cjs`, `tests/task-9.1-afkeys-scopes.test.cjs`, `tests/task-a1-diff.test.cjs`, `tests/task-a1-extract-rust.test.cjs`, `tests/task-a1-extract-ts.test.cjs`, `tests/task-a1-fts.test.cjs`, `tests/task-a1-gate1.test.cjs`, `tests/task-a1-impact.test.cjs`, `tests/task-a1-ingest.test.cjs`, `tests/task-a1-lint.test.cjs`, `tests/task-a1-publish.test.cjs`, `tests/task-a1-readers.test.cjs`, `tests/task-adbd1b4c-noop-save.test.cjs`, `tests/task-adbd1b4c-rest-auth-parity.test.cjs`, `tests/task-audit-fixes.test.cjs`, `tests/task-audit-remediation.test.cjs`, `tests/task-c3-token-host-change.test.cjs`, `tests/task-de93e97a-paging-guard.test.cjs`, `tests/task-ed3efe5f-expected-version-zero.test.cjs`, `tests/task-h1-admin-space-create.test.cjs`, `tests/task-self-doc-import.test.cjs`, `tests/task-wiki1-fail-closed-auth.test.cjs`.
+
+
+---
+
+## 6. Unified Fallback Engine (`core-405`)
+
+### 6.1 Stream Events & `servedBy`
+
+`FallbackLLM` accepts ordered targets plus optional `fallbackLlm`; nested fallback chains are flattened. Healthy targets retain configured order; when every circuit is open, all targets are tried. `complete()` returns `servedBy: { target, model }`; `stream()` emits a final metadata-only chunk containing `servedBy` after successful completion, including empty streams. Any chunk already emitted prevents streaming failover. Timeout failures back off from 5 seconds, doubling to 180 seconds; success resets the streak. Caller cancellation stops immediately without recording failure or cooldown. `status()` returns detached per-target cooldown snapshots and `onFallback` receives `FallbackFailureEvent`.
+
+### 6.2 Roles with Ordered Fallback
+
+`defineServiceRoles().resolveTargets(role)` parses comma-separated `providerId::modelKey` or `modelKey` chains in order; `resolve()`, `tryResolve()`, `resolveAll()`, `has()`, and environment-over-config precedence remain unchanged. Missing non-strict chains resolve to `[]`. `ModelSlotRunner` retains its public functions and flag-gated `/slots` probing with a 10-minute unsupported-endpoint cache while delegating failover and cooldowns to `@agent-fabric/core/ai`.
