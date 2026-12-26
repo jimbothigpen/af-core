@@ -281,8 +281,8 @@ describe('coreAdapter', () => {
 
     expect(chunks).toEqual([
       { contentDelta: 'Hel' },
+      { contentDelta: 'lo' },
       {
-        contentDelta: 'lo',
         toolCallDeltas: [
           {
             index: 0,
@@ -385,17 +385,21 @@ describe('coreAdapter', () => {
       stream: async function* () {
         yield {
           contentChunk: '',
-          toolCallChunk: [{ id: 'tc-1', name: 'search', arguments: '{"q":' as any }],
-        };
-        yield {
-          contentChunk: '',
-          toolCallChunk: [{ id: 'tc-2', name: 'fetch', arguments: '{"url":' as any }],
+          toolCallChunk: [
+            { index: 0, id: 'tc-1', name: 'search', arguments: {}, argumentsDelta: '{"q":' },
+          ],
         };
         yield {
           contentChunk: '',
           toolCallChunk: [
-            { id: 'tc-1', name: 'search', arguments: '{"q":"hello"}' as any },
-            { id: 'tc-2', name: 'fetch', arguments: '{"url":"https://a"}' as any },
+            { index: 1, id: 'tc-2', name: 'fetch', arguments: {}, argumentsDelta: '{"url":' },
+          ],
+        };
+        yield {
+          contentChunk: '',
+          toolCallChunk: [
+            { index: 0, id: 'tc-1', name: 'search', arguments: { q: 'hello' }, argumentsDelta: '"hello"}' },
+            { index: 1, id: 'tc-2', name: 'fetch', arguments: { url: 'https://a' }, argumentsDelta: '"https://a"}' },
           ],
           done: true,
           additionalInfo: { finishReason: 'tool_calls' },

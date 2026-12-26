@@ -496,6 +496,10 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
         const mappedToolCalls =
           toolCalls?.map((tc: any) => {
             const existingCall = recievedToolCalls[tc.index];
+            const argumentsDelta =
+              typeof tc.function?.arguments === 'string'
+                ? tc.function.arguments
+                : undefined;
             if (!existingCall) {
               const call = {
                 name: tc.function?.name || '',
@@ -505,6 +509,8 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
               recievedToolCalls[tc.index] = call;
               return {
                 ...call,
+                index: tc.index,
+                ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
                 arguments: isDone
                   ? parseToolArguments(call.arguments, call.name || undefined)
                   : parsePartialToolArgs(call.arguments),
@@ -515,6 +521,8 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
               existingCall.arguments += tc.function?.arguments || '';
               return {
                 ...existingCall,
+                index: tc.index,
+                ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
                 arguments: isDone
                   ? parseToolArguments(
                       existingCall.arguments,
