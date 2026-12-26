@@ -235,9 +235,13 @@ export async function captureSuiteGallery(
           try {
             await page.setViewportSize({ width: viewport, height });
             await page.emulateMedia({ colorScheme: theme });
-            const response = await page.goto(targetUrl, { waitUntil });
-            if (response && response.status() >= 400) {
-              throw new Error(`gallery: ${route} returned HTTP ${response.status()}`);
+            const response = (await page.goto(targetUrl, { waitUntil })) as
+              | { status?: () => number }
+              | null
+              | undefined;
+            const status = typeof response?.status === 'function' ? response.status() : undefined;
+            if (status !== undefined && status >= 400) {
+              throw new Error(`gallery: ${route} returned HTTP ${status}`);
             }
             await page.evaluate((nextTheme: GalleryTheme) => {
               const doc = (
