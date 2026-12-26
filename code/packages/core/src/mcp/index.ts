@@ -72,6 +72,9 @@ export type {
   SubscribeMcpEventsOptions,
 } from './eventClient.js';
 
+export { createFileCursorStore, createSqlCursorStore } from './eventCursorStore.js';
+export type { FileCursorStoreOptions, SqlCursorStoreOptions } from './eventCursorStore.js';
+
 export { DEFAULT_EVENT_WEBHOOK_TTL_MS, defineMcpEvent } from './events.js';
 export type {
   McpEventContext,

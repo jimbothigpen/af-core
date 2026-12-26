@@ -211,6 +211,17 @@ export const afEventWebhooks = pgTable(
   ],
 );
 
+export const afEventCursors = pgTable(
+  'af_event_cursors',
+  {
+    tenantId: text('tenant_id').notNull().default('default'),
+    name: text('name').notNull(),
+    cursor: text('cursor'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
+);
+
 export const corePgTables = {
   appConfig,
   users,
@@ -224,6 +235,7 @@ export const corePgTables = {
   afEvents,
   afEventMarks,
   afEventWebhooks,
+  afEventCursors,
 } as const;
 
 export type CorePgTables = typeof corePgTables;

@@ -283,6 +283,8 @@ supported.
 
 Use `subscribeMcpEvents({ url, headers, event, args, cursorStore, onEvent, onGap, onError, signal })` from `@agent-fabric/core/mcp` to subscribe to another service's SEP-3415 MCP events with one call. It prefers push delivery and falls back to poll, awaits `onEvent` before saving the cursor via `cursorStore` (defaulting to `createInMemoryCursorStore()`), skips the last 1000 seen `eventId`s across reconnects, invokes `headers()` per request so renewed keys take effect, reconnects with exponential backoff up to 60 s, and stops cleanly when `signal` aborts.
 
+- Persistent cursor stores for `subscribeMcpEvents`: `createFileCursorStore({ path, onError? })` writes atomically with mode `0600` (damaged/unparseable files report to `onError` and return `null`, while unreadable files other than `ENOENT` reject), and `createSqlCursorStore({ client, name, tenantId? })` stores cursors in `af_event_cursors` (`coreMigrations` `0009_event_cursors`) keyed by `(tenantId, name)`.
+
 ## MCP Handlers and Output Budgets
 
 `createMcpHandler` and `createLazyMcpGatewayHandler` in `@agent-fabric/core/mcp`

@@ -440,6 +440,27 @@ export const coreMigrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
     ],
   },
+  {
+    id: '0009_event_cursors',
+    pg: [
+      `CREATE TABLE IF NOT EXISTS af_event_cursors (
+        tenant_id text NOT NULL DEFAULT 'default',
+        name text NOT NULL,
+        cursor text,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id, name)
+      )`,
+    ],
+    sqlite: [
+      `CREATE TABLE IF NOT EXISTS af_event_cursors (
+        tenant_id text NOT NULL DEFAULT 'default',
+        name text NOT NULL,
+        cursor text,
+        updated_at integer NOT NULL,
+        PRIMARY KEY (tenant_id, name)
+      )`,
+    ],
+  },
 ];
 
 const USERS_MANAGED_INDEXES = new Set(['users_email_key', 'users_tenant_email_key']);

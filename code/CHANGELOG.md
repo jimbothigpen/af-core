@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `createFileCursorStore` and `createSqlCursorStore` (`af_event_cursors` via `0009_event_cursors` migration) in `@agent-fabric/core/mcp` for persistent `subscribeMcpEvents` cursors (`core-346`).
 - **Non-breaking**: added optional SEP-3415 MCP webhook event delivery via `eventOptions.webhooks` (`store`, `ttlMs`, `trustedOrigins`) using `nodeWebhookSender` and periodic expired-subscription pruning (`core-344`).
 - **Non-breaking**: added `subscribeMcpEvents` and `createInMemoryCursorStore` in `@agent-fabric/core/mcp` for resilient single-call SEP-3415 event subscriptions (`core-340`).
 - **Non-breaking**: migrated `createMcpClient` (`@agent-fabric/core/mcp`) to `@modelcontextprotocol/client` (`^2.6.0`) with automatic `1.x`/`2026-07-28` protocol negotiation, `-32022` reconnect-and-retry, `safeFetch` outbound safeguards, and explicit `McpProtocolError` on `input_required` (`core-336`, `core-352`).
