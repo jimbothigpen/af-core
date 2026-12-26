@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { act } from 'react';
+import type { ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { AgentEvent } from '../../src/agent/types.js';
+import type { AgentEvent, ChatMessage } from '../../src/agent/types.js';
 import {
   AssistantChat,
   initialAssistantChatState,
@@ -246,5 +250,140 @@ describe('SplitWorkspace (static render)', () => {
     expect(html).toContain('aria-label="Chat"');
     expect(html).toContain('aria-label="Canvas"');
     expect(html).toContain('420px');
+  });
+});
+
+describe('AssistantChat (interactive)', () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+  });
+
+  function mount(node: ReactNode): HTMLDivElement {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root!.render(node));
+    return container;
+  }
+
+  async function submitMessage(host: HTMLDivElement, text: string): Promise<void> {
+    const textarea = host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement;
+    const form = host.querySelector('form')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(textarea, text);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+  }
+
+  it('sends the last historyLimit messages in the request and defaults to 20', async () => {
+    const seenTransportMessages: Array<ChatMessage[] | undefined> = [];
+    const host1 = mount(
+      <AssistantChat
+        historyLimit={4}
+        transport={async (prompt, init) => {
+          seenTransportMessages.push(init?.messages);
+          return sseResponse([{ type: 'text_delta', text: `reply:${prompt}` }, doneEvent]);
+        }}
+      />,
+    );
+
+    await submitMessage(host1, 'u1');
+    await submitMessage(host1, 'u2');
+    await submitMessage(host1, 'u3');
+
+    expect(seenTransportMessages).toEqual([
+      [{ role: 'user', content: 'u1' }],
+      [
+        { role: 'user', content: 'u1' },
+        { role: 'assistant', content: 'reply:u1' },
+        { role: 'user', content: 'u2' },
+      ],
+      [
+        { role: 'assistant', content: 'reply:u1' },
+        { role: 'user', content: 'u2' },
+        { role: 'assistant', content: 'reply:u2' },
+        { role: 'user', content: 'u3' },
+      ],
+    ]);
+
+    act(() => root!.unmount());
+    root = null;
+
+    const seenStreamMessages: Array<ChatMessage[] | undefined> = [];
+    const host2 = mount(
+      <AssistantChat
+        stream={async function* (prompt, options) {
+          seenStreamMessages.push(options?.messages);
+          yield { type: 'text_delta', text: `a:${prompt}` };
+          yield doneEvent;
+        }}
+      />,
+    );
+
+    for (let i = 1; i <= 11; i++) {
+      await submitMessage(host2, `m${i}`);
+    }
+    expect(seenStreamMessages[10]).toHaveLength(20);
+    expect(seenStreamMessages[10]?.[0]).toEqual({ role: 'assistant', content: 'a:m1' });
+    expect(seenStreamMessages[10]?.[19]).toEqual({ role: 'user', content: 'm11' });
+  });
+
+  it('aborts an in-flight request when unmounted', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const host = mount(
+      <AssistantChat
+        stream={async function* (_prompt, options) {
+          capturedSignal = options?.signal;
+          await pending;
+        }}
+      />,
+    );
+
+    await submitMessage(host, 'hello');
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    act(() => root!.unmount());
+    root = null;
+    release();
+
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('joins three text_delta parts without replacing earlier text', async () => {
+    const host = mount(
+      <AssistantChat
+        stream={async function* () {
+          yield { type: 'text_delta', text: 'one ' };
+          yield { type: 'text_delta', text: 'two ' };
+          yield { type: 'text_delta', text: 'three' };
+          yield doneEvent;
+        }}
+      />,
+    );
+
+    await submitMessage(host, 'go');
+    const assistantTurns = host.querySelectorAll('p[data-role="assistant"]');
+    expect(assistantTurns).toHaveLength(1);
+    expect(assistantTurns[0]?.textContent).toBe('one two three');
   });
 });

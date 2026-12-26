@@ -2,7 +2,7 @@ import { createAgentRunner } from '../../src/agent/runner.js';
 import type { ChatRequest } from '../../src/ai/client.js';
 import { completion } from '../ai/fakes.js';
 import { describe, expect, it } from 'vitest';
-import { SSE_HEADERS, encodeSseEvent, parseSse, toSseResponse } from '../../src/agent/sse.js';
+import { SSE_HEADERS, encodeSseEvent, parseSse, readAgentSse, toSseResponse } from '../../src/agent/sse.js';
 import type { AgentEvent } from '../../src/agent/types.js';
 
 const events: AgentEvent[] = [
@@ -36,6 +36,18 @@ describe('SSE encoding', () => {
     const parsed: AgentEvent[] = [];
     for await (const event of parseSse(body)) parsed.push(event);
     expect(parsed).toEqual([{ type: 'status', status: 'started' }]);
+  });
+
+  it('exports readAgentSse from agent/sse and shares it with parseSse', async () => {
+    const body = events.map(encodeSseEvent).join('');
+    const response = new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    const viaRead: AgentEvent[] = [];
+    for await (const event of readAgentSse(response.body!)) viaRead.push(event);
+    expect(viaRead).toEqual(events);
+
+    const viaParse: AgentEvent[] = [];
+    for await (const event of parseSse(new Response(body).body!)) viaParse.push(event);
+    expect(viaParse).toEqual(viaRead);
   });
 });
 
