@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { Client as ClientV2, StreamableHTTPClientTransport as StreamableHTTPClientTransportV2 } from '@modelcontextprotocol/client';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
@@ -33,12 +34,6 @@ interface ParsedResponse {
   contentType: string;
   messages: RpcMessage[];
   text: string;
-}
-
-interface AutoClientOptions {
-  versionNegotiation?: { mode: 'auto' };
-  token?: string | null;
-  url?: string;
 }
 
 function authFromHeader(request: Request): McpAuthContext | null {
@@ -318,135 +313,6 @@ function toolText(message: RpcMessage): string {
   return content?.[0]?.text ?? '';
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label = 'operation'): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
-}
-
-interface SseState {
-  buffer: string;
-}
-
-async function readSseMessage(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  decoder: TextDecoder,
-  state: SseState,
-): Promise<RpcMessage | null> {
-  for (;;) {
-    const separator = state.buffer.indexOf('\n\n');
-    if (separator >= 0) {
-      const frame = state.buffer.slice(0, separator);
-      state.buffer = state.buffer.slice(separator + 2);
-      const messages = frameMessages(frame);
-      if (messages.length > 0) return messages[0]!;
-      continue;
-    }
-    const { value, done } = await reader.read();
-    if (done) return null;
-    state.buffer += decoder.decode(value, { stream: true });
-  }
-}
-
-class MinimalFetchMcpClient {
-  mode: 'uninitialized' | 'modern' | 'legacy' = 'uninitialized';
-  negotiated: Record<string, unknown> | undefined;
-  private nextId = 1;
-
-  constructor(
-    private readonly handler: Handler,
-    private readonly options: AutoClientOptions = {},
-  ) {}
-
-  private token(): string | null {
-    return this.options.token === undefined ? 'read-token' : this.options.token;
-  }
-
-  async discover(): Promise<{ mode: 'modern' | 'legacy'; result: Record<string, unknown>; probe: ParsedResponse }> {
-    const probeId = this.nextId++;
-    const probeResponse = await modernPost(this.handler, 'server/discover', {}, {
-      id: probeId,
-      token: this.token(),
-      url: this.options.url,
-    });
-    const probe = await parseResponse(probeResponse);
-    const probeMessage = probe.messages.find((entry) => entry.id === probeId);
-    const versions = (probeMessage?.result as { supportedVersions?: unknown } | undefined)?.supportedVersions;
-    if (probeMessage?.result && Array.isArray(versions) && versions.includes(MODERN_VERSION)) {
-      this.mode = 'modern';
-      this.negotiated = probeMessage.result;
-      return { mode: 'modern', result: probeMessage.result, probe };
-    }
-
-    const legacySignal = probeMessage?.error && [-32600, -32601].includes(probeMessage.error.code);
-    if (!legacySignal) throw new Error(`Modern discovery failed without legacy signal: ${probe.text}`);
-    const initId = this.nextId++;
-    const initResponse = await post(this.handler, {
-      token: this.token(),
-      url: this.options.url,
-      body: {
-        jsonrpc: '2.0',
-        id: initId,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-06-18',
-          capabilities: {},
-          clientInfo: { name: 'protocol-test', version: '1.0.0' },
-        },
-      },
-    });
-    const init = await parseResponse(initResponse);
-    const initMessage = init.messages.find((entry) => entry.id === initId);
-    if (!initMessage?.result) {
-      throw new Error(`server/discover and initialize both failed: ${probe.text} / ${init.text}`);
-    }
-    this.mode = 'legacy';
-    this.negotiated = initMessage.result;
-    return { mode: 'legacy', result: initMessage.result, probe };
-  }
-
-  async request(
-    method: string,
-    params: Record<string, unknown> = {},
-  ): Promise<{ message: RpcMessage; parsed: ParsedResponse }> {
-    if (this.mode === 'uninitialized') await this.discover();
-    const id = this.nextId++;
-    const response = this.mode === 'modern'
-      ? await modernPost(this.handler, method, params, { id, token: this.token(), url: this.options.url })
-      : await post(this.handler, {
-        token: this.token(),
-        url: this.options.url,
-        body: { jsonrpc: '2.0', id, method, params },
-      });
-    const parsed = await parseResponse(response);
-    const message = parsed.messages.find((entry) => entry.id === id);
-    if (!message) throw new Error(`Missing response ${id} for ${method}: ${parsed.text}`);
-    return { message, parsed };
-  }
-
-  async listTools(params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-    const { message } = await this.request('tools/list', params);
-    if (message.error) throw new Error(message.error.message);
-    return message.result!;
-  }
-
-  async callTool(name: string, args: Record<string, unknown> = {}): Promise<RpcMessage> {
-    const { message } = await this.request('tools/call', { name, arguments: args });
-    if (message.error) throw new Error(message.error.message);
-    return message;
-  }
-}
-
 function legacyOnlyWrapper(handler: Handler): Handler {
   return async (request: Request): Promise<Response> => {
     const body = await request.clone().json().catch(() => undefined) as
@@ -462,6 +328,23 @@ function legacyOnlyWrapper(handler: Handler): Handler {
   };
 }
 
+function endpointFor(kind: Kind): string {
+  return kind === 'lazy' ? `${ENDPOINT}?mode=lazy` : ENDPOINT;
+}
+
+async function connectV2(handler: Handler, url = ENDPOINT, token = 'read-token') {
+  const client = new ClientV2(
+    { name: 'sdk-v2-test', version: '1.0.0' },
+    { versionNegotiation: { mode: 'auto' } },
+  );
+  const transport = new StreamableHTTPClientTransportV2(new URL(url), {
+    requestInit: { headers: { authorization: `Bearer ${token}` } },
+    fetch: async (input, init) => handler(new Request(input, init)),
+  });
+  await client.connect(transport);
+  return client;
+}
+
 async function connectLegacy(handler: Handler, url = ENDPOINT, token = 'read-token') {
   const client = new Client({ name: 'sdk-v1-test', version: '1.0.0' });
   const transport = new StreamableHTTPClientTransport(new URL(url), {
@@ -475,45 +358,60 @@ async function connectLegacy(handler: Handler, url = ENDPOINT, token = 'read-tok
 describe('minimal auto-negotiating fetch client', () => {
   it.each<Kind>(['eager', 'lazy'])('falls back from server/discover probe to legacy initialize on a legacy signal (%s)', async (kind) => {
     const handler = legacyOnlyWrapper(makeHandler(kind));
-    const client = new MinimalFetchMcpClient(handler, { versionNegotiation: { mode: 'auto' } });
-    const discovery = await client.discover();
-    expect(discovery.mode).toBe('legacy');
-    expect(discovery.result.serverInfo).toEqual({ name: 'af-test', version: '9.9.9' });
-    expect(discovery.result.capabilities).toHaveProperty('tools');
+    const client = await connectV2(handler, endpointFor(kind));
+    try {
+      expect(client.getProtocolEra()).toBe('legacy');
+      expect(client.getServerVersion()).toEqual({ name: 'af-test', version: '9.9.9' });
+      expect(client.getServerCapabilities()).toHaveProperty('tools');
 
-    const listed = await client.listTools();
-    const names = (listed.tools as Array<{ name: string }>).map((tool) => tool.name);
-    if (kind === 'eager') expect(names.slice(0, 2)).toEqual(['zebra', 'alpha']);
-    else expect(names).toEqual(['mcp_describe_tool', 'mcp_call_tool']);
+      const listed = await client.listTools();
+      const names = listed.tools.map((tool) => tool.name);
+      if (kind === 'eager') expect(names.slice(0, 2)).toEqual(['zebra', 'alpha']);
+      else expect(names).toEqual(['mcp_describe_tool', 'mcp_call_tool']);
 
-    const called = kind === 'eager'
-      ? await client.callTool('lookup', { query: 'alpha' })
-      : await client.callTool('mcp_call_tool', { name: 'lookup', arguments: { query: 'alpha' } });
-    expect(toolText(called)).toBe('{"query":"alpha","score":1}');
+      const called = kind === 'eager'
+        ? await client.callTool({ name: 'lookup', arguments: { query: 'alpha' } })
+        : await client.callTool({ name: 'mcp_call_tool', arguments: { name: 'lookup', arguments: { query: 'alpha' } } });
+      expect(called.content).toEqual([{ type: 'text', text: '{"query":"alpha","score":1}' }]);
+    } finally {
+      await client.close();
+    }
   });
 
   it.each<Kind>(['eager', 'lazy'])('negotiates modern via server/discover probe and serves ordinary calls (%s)', async (kind) => {
     const handler = makeHandler(kind);
-    const client = new MinimalFetchMcpClient(handler, { versionNegotiation: { mode: 'auto' } });
-    const discovery = await client.discover();
-    expect(discovery.mode).toBe('modern');
-    expect(discovery.result.supportedVersions).toContain(MODERN_VERSION);
-    expect(discovery.result.capabilities).toHaveProperty('tools');
+    const client = await connectV2(handler, endpointFor(kind));
+    try {
+      expect(client.getProtocolEra()).toBe('modern');
+      const discover = client.getDiscoverResult();
+      expect(discover?.supportedVersions).toContain(MODERN_VERSION);
+      expect(discover?.capabilities).toHaveProperty('tools');
 
-    const listed = await client.listTools();
-    expect(listed.resultType).toBe('complete');
-    expect(listed.ttlMs).toBe(60_000);
-    expect(listed.cacheScope).toBe('private');
+      const listed = await client.listTools();
+      const names = listed.tools.map((tool) => tool.name);
+      if (kind === 'eager') expect(names.slice(0, 2)).toEqual(['zebra', 'alpha']);
+      else expect(names).toEqual(['mcp_describe_tool', 'mcp_call_tool']);
+      expect(listed.ttlMs).toBe(60_000);
+      expect(listed.cacheScope).toBe('private');
 
-    const called = kind === 'eager'
-      ? await client.callTool('lookup', { query: 'alpha' })
-      : await client.callTool('mcp_call_tool', { name: 'lookup', arguments: { query: 'alpha' } });
-    expect(toolText(called)).toBe('{"query":"alpha","score":1}');
+      const allowed = kind === 'eager'
+        ? await client.callTool({ name: 'lookup', arguments: { query: 'alpha' } })
+        : await client.callTool({ name: 'mcp_call_tool', arguments: { name: 'lookup', arguments: { query: 'alpha' } } });
+      expect(allowed.content).toEqual([{ type: 'text', text: '{"query":"alpha","score":1}' }]);
+
+      const denied = kind === 'eager'
+        ? await client.callTool({ name: 'delete_all', arguments: { confirm: true } })
+        : await client.callTool({ name: 'mcp_call_tool', arguments: { name: 'delete_all', arguments: { confirm: true } } });
+      expect(denied.isError).toBe(true);
+      expect((denied.content as Array<{ text: string }>)[0]!.text).toContain('Missing required scope(s): write');
+    } finally {
+      await client.close();
+    }
   });
 
   it.each<Kind>(['eager', 'lazy'])('sdk v1 client keeps working for legacy initialize, list, call, and denied scopes (%s)', async (kind) => {
     const handler = makeHandler(kind);
-    const client = await connectLegacy(handler);
+    const client = await connectLegacy(handler, endpointFor(kind));
     try {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
@@ -557,7 +455,7 @@ describe('legacy batch and mapped gateway failures', () => {
   });
 
   it('maps catalog failures through a custom errorMapper in both eras', async () => {
-    const errorMapper = vi.fn(() => new Response(JSON.stringify({ message: 'catalog unavailable' }), {
+    const errorMapper = vi.fn((_error: unknown) => new Response(JSON.stringify({ message: 'catalog unavailable' }), {
       status: 503,
       headers: { 'content-type': 'application/json' },
     }));
