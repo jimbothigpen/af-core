@@ -191,3 +191,13 @@ Audited at commits: `af-mmry` `abf369fb`, `af-wiki` `8eb6b0c4`, `af-rsch` `87bcd
 ### 6.2 Roles with Ordered Fallback
 
 `defineServiceRoles().resolveTargets(role)` parses comma-separated `providerId::modelKey` or `modelKey` chains in order; `resolve()`, `tryResolve()`, `resolveAll()`, `has()`, and environment-over-config precedence remain unchanged. Missing non-strict chains resolve to `[]`. `ModelSlotRunner` retains its public functions and flag-gated `/slots` probing with a 10-minute unsupported-endpoint cache while delegating failover and cooldowns to `@agent-fabric/core/ai`.
+
+---
+
+## 7. Rerank Time Budget (`core-406`)
+
+- `@agent-fabric/core/ai` (`Reranker`, `RerankOptions`, `RerankItem`, `RerankResult`):
+  - `MAX_RERANK_DOCS = 16`, `MAX_RERANK_DOC_CHARS = 450`, `RERANK_SKIP_THRESHOLD = 3`, `RERANK_TIMEOUT_MS = 35_000`.
+  - `RerankOptions.budgetMs?: number` bounds the total call. When the budget is spent, the reranker returns the input documents in original order with `reranked: false`, `reason: 'busy'`, and `failOpen: true` (no `degraded` field), and aborts the in-flight model signal.
+  - `RerankResult.reranked?: boolean` is `true` when the model reordered the documents and `false` when skipped, failed open, or out of budget. The field stays optional on the shared type so `@agent-fabric/models` client results remain compatible.
+  - Fail-open on model errors, timeouts, and budget expiry: returns the original order with `reranked: false` and `reason` (`'busy'`, `'timeout'`, `'circuit_open'`, `'failed'`, `'no_targets'`). **No `degraded` field** on `RerankResult`. Caller `AbortSignal` cancellation still rejects.

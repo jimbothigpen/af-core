@@ -28,6 +28,7 @@ export interface AsyncRateLimitDecision {
 
 export interface AsyncRateLimiter {
   check(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision>;
+  peek?(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision>;
 }
 
 export interface CreateRateLimiterOptions {
@@ -64,6 +65,22 @@ current = redis.call('INCR', KEYS[1])
 if current == 1 or pttl < 0 then
   redis.call('PEXPIRE', KEYS[1], windowMs)
   pttl = windowMs
+end
+return {current, pttl, 1}
+`;
+
+const REDIS_RATE_LIMIT_PEEK_LUA = `
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+if current == 0 then
+  return {0, -2, 1}
+end
+local limit = tonumber(ARGV[1])
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl == -2 then
+  return {0, -2, 1}
+end
+if current >= limit then
+  return {current, pttl, 0}
 end
 return {current, pttl, 1}
 `;
@@ -169,6 +186,39 @@ class MemoryAsyncRateLimiter implements AsyncRateLimiter {
       },
     };
   }
+
+  async peek(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision> {
+    const { limit, windowMs } = options;
+    if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(windowMs) || windowMs <= 0) {
+      return { allowed: true };
+    }
+
+    const now = options.now ?? this.clock();
+    const existing = this.windows.get(key);
+    if (!existing || now - existing.start >= windowMs) {
+      return {
+        allowed: true,
+        info: {
+          limit,
+          remaining: limit,
+          resetAt: now + windowMs,
+          retryAfter: Math.max(1, Math.ceil(windowMs / 1000)),
+        },
+      };
+    }
+
+    const resetAt = existing.start + windowMs;
+    const allowed = existing.count < limit;
+    return {
+      allowed,
+      info: {
+        limit,
+        remaining: allowed ? Math.max(0, limit - existing.count) : 0,
+        resetAt,
+        retryAfter: Math.max(1, Math.ceil(Math.max(1, resetAt - now) / 1000)),
+      },
+    };
+  }
 }
 
 class RedisAsyncRateLimiter implements AsyncRateLimiter {
@@ -225,6 +275,67 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.log(`redis rate limit check failed key=${redisKey}: ${message}`);
+      if ((options.onStoreError ?? this.onStoreError) === 'open') {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        info: {
+          limit,
+          remaining: 0,
+          resetAt: now + windowMsInt,
+          retryAfter: Math.max(1, Math.ceil(windowMsInt / 1000)),
+        },
+      };
+    }
+  }
+
+  async peek(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision> {
+    const { limit, windowMs } = options;
+    if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(windowMs) || windowMs <= 0) {
+      return { allowed: true };
+    }
+
+    const now = options.now ?? this.clock();
+    const redisKey = this.fullKey(key);
+    const windowMsInt = Math.max(1, Math.ceil(windowMs));
+
+    try {
+      const raw = (await this.client.eval(
+        REDIS_RATE_LIMIT_PEEK_LUA,
+        1,
+        redisKey,
+        String(limit),
+      )) as [number | string, number | string, number | string];
+
+      const count = Number(raw[0]);
+      const rawPttl = Number(raw[1]);
+      if (rawPttl === -2) {
+        return {
+          allowed: true,
+          info: {
+            limit,
+            remaining: limit,
+            resetAt: now + windowMsInt,
+            retryAfter: Math.max(1, Math.ceil(windowMsInt / 1000)),
+          },
+        };
+      }
+      const pttl = Math.max(0, rawPttl);
+      const allowed = Number(raw[2]) === 1;
+
+      return {
+        allowed,
+        info: {
+          limit,
+          remaining: allowed ? Math.max(0, limit - count) : 0,
+          resetAt: now + pttl,
+          retryAfter: Math.max(1, Math.ceil(Math.max(1, pttl) / 1000)),
+        },
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(`redis rate limit peek failed key=${redisKey}: ${message}`);
       if ((options.onStoreError ?? this.onStoreError) === 'open') {
         return { allowed: true };
       }

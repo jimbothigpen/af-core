@@ -6,6 +6,7 @@ import {
   DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
   MAX_BUCKET_USERNAME_CHARS,
   NO_IP_GLOBAL_BUCKET_KEY,
+  assertTrustProxy,
   clientIp,
   clientIpHash,
   createLocalLoginThrottler,
@@ -13,6 +14,7 @@ import {
   isLocalLoginEnabled,
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
+  resolveClientAddress,
   resolveClientIp,
   resolveUnknownIpRpm,
   resetLocalLoginThrottle,
@@ -67,6 +69,57 @@ expect(result).toEqual(throttleLocalLogin(request(), { ...options, limiter: new 
     expect((await throttleLocalLoginAsync(request(), options)).allowed).toBe(false);
     expect((await throttleLocalLoginAsync(request(), { ...options, onStoreError: 'open' })).allowed).toBe(true);
   });
+
+  it('limits many addresses targeting one username when accountRpm is set', async () => {
+    const limiter = createRateLimiter();
+    const base = { env: {}, limiter, rpm: 10, globalRpm: 100, accountRpm: 3, username: 'alice', now: 1000 };
+    expect((await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.1' })).allowed).toBe(true);
+    expect((await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.2' })).allowed).toBe(true);
+    expect((await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.3' })).allowed).toBe(true);
+
+    const fourth = await throttleLocalLoginAsync(request(), { ...base, socketAddress: '203.0.113.4' });
+    expect(fourth.allowed).toBe(false);
+    expect(fourth.retryAfter).toBeGreaterThanOrEqual(1);
+
+    // Another username from the same address is not affected.
+    const bob = await throttleLocalLoginAsync(request(), {
+      ...base,
+      username: 'bob',
+      socketAddress: '203.0.113.4',
+    });
+    expect(bob.allowed).toBe(true);
+  });
+
+  it('leaves behaviour unchanged when accountRpm is unset or 0', async () => {
+    const limiter = createRateLimiter();
+    for (let i = 0; i < 5; i += 1) {
+      const res = await throttleLocalLoginAsync(request(), {
+        env: {},
+        limiter,
+        rpm: 2,
+        globalRpm: 10,
+        socketAddress: `203.0.113.${i + 1}`,
+        username: 'alice',
+        now: 1000,
+      });
+      expect(res.allowed).toBe(true);
+    }
+
+    const zeroLimiter = createRateLimiter();
+    for (let i = 0; i < 5; i += 1) {
+      const res = await throttleLocalLoginAsync(request(), {
+        env: {},
+        limiter: zeroLimiter,
+        rpm: 2,
+        globalRpm: 10,
+        accountRpm: 0,
+        socketAddress: `203.0.113.${i + 1}`,
+        username: 'alice',
+        now: 1000,
+      });
+      expect(res.allowed).toBe(true);
+    }
+  });
 });
 
 function request(headers: Record<string, string> = {}, url = 'https://app.example.test/api/auth/local'): Request {
@@ -97,8 +150,8 @@ describe('clientIp', () => {
     expect(clientIp(req.headers, { env: {} })).toBeNull();
     expect(resolveClientIp(req.headers, { env: {} })).toBeNull();
     expect(clientIp(req, { env: { TRUST_PROXY: '0' } })).toBeNull();
-    expect(clientIp(req, { env: { TRUST_PROXY: 'invalid' } })).toBeNull();
-    expect(clientIp(req, { env: { TRUST_PROXY: 'true' } })).toBeNull();
+    expect(() => clientIp(req, { env: { TRUST_PROXY: 'invalid' } })).toThrow(/invalid/);
+    expect(() => clientIp(req, { env: { TRUST_PROXY: 'true' } })).toThrow(/true/);
   });
 
   it('uses the rightmost X-Forwarded-For entry for TRUST_PROXY=1', () => {
@@ -129,6 +182,104 @@ describe('clientIp', () => {
     expect(clientIp(req, { trustProxy: 1 })).toBe('198.51.100.1');
     expect(clientIp(req, { trustProxy: 2 })).toBe('203.0.113.9');
     expect(clientIp(req, { trustProxy: 0, env: { TRUST_PROXY: '1' } })).toBeNull();
+  });
+});
+
+describe('resolveClientAddress', () => {
+  it('supports whole-number hop counts as today', () => {
+    const req = request({ 'x-forwarded-for': '198.51.100.1, 203.0.113.5, 192.0.2.2' });
+    expect(resolveClientAddress(req, '192.0.2.1', {})).toBe('192.0.2.1');
+    expect(resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '0' })).toBe('192.0.2.1');
+    expect(resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '1' })).toBe('192.0.2.2');
+    expect(resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '2' })).toBe('203.0.113.5');
+    expect(resolveClientAddress(req, undefined, {})).toBeNull();
+  });
+
+  it('resolves the rightmost non-trusted address from a comma list of IPs and IPv4 CIDRs', () => {
+    const env = { TRUST_PROXY: '127.0.0.1, 192.0.2.0/24, 198.51.100.0/24' };
+    const req = request({ 'x-forwarded-for': '203.0.113.5, 192.0.2.3, 198.51.100.9' });
+    expect(resolveClientAddress(req, '127.0.0.1', env)).toBe('203.0.113.5');
+    expect(resolveClientAddress(req, undefined, env)).toBe('203.0.113.5');
+    // Untrusted direct peer ignores X-Forwarded-For completely.
+    expect(resolveClientAddress(req, '203.0.113.44', env)).toBe('203.0.113.44');
+    // When every hop is trusted, falls back to peerAddress or null.
+    const allTrusted = request({ 'x-forwarded-for': '192.0.2.2, 198.51.100.1' });
+    expect(resolveClientAddress(allTrusted, '127.0.0.1', env)).toBe('127.0.0.1');
+    expect(resolveClientAddress(allTrusted, undefined, env)).toBeNull();
+  });
+
+  it('supports IPv6 networks and IPv4-mapped IPv6 peers', () => {
+    const env = { TRUST_PROXY: 'fd00::/8, ::1, 192.0.2.0/24' };
+    const req = request({ 'x-forwarded-for': '2001:db8::42, fd12:3456::1' });
+    expect(resolveClientAddress(req, '::1', env)).toBe('2001:db8::42');
+    const v4MappedReq = request({ 'x-forwarded-for': '203.0.113.7' });
+    expect(resolveClientAddress(v4MappedReq, '::ffff:192.0.2.1', env)).toBe('203.0.113.7');
+  });
+
+  it('ignores forged left entries in X-Forwarded-For', () => {
+    const env = { TRUST_PROXY: '192.0.2.0/24' };
+    const req = request({ 'x-forwarded-for': '1.1.1.1, 198.51.100.2, 192.0.2.5' });
+    expect(resolveClientAddress(req, '192.0.2.1', env)).toBe('198.51.100.2');
+  });
+
+  it('throws on a wrong TRUST_PROXY entry and names it', () => {
+    const req = request({ 'x-forwarded-for': '203.0.113.5' });
+    expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: 'not-an-ip' })).toThrow(/not-an-ip/);
+    expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '192.0.2.1, bad-cidr' })).toThrow(/bad-cidr/);
+    expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '192.0.2.0/33' })).toThrow(/192\.0\.2\.0\/33/);
+    expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: 'fd00::/129' })).toThrow(/fd00::\/129/);
+    expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '-1' })).toThrow(/-1/);
+    expect(() => resolveClientAddress(req, '192.0.2.1', { TRUST_PROXY: '192.0.2.1, ' })).toThrow(/TRUST_PROXY/);
+  });
+
+  it('assertTrustProxy validates at startup without needing a request', () => {
+    expect(() => assertTrustProxy({})).not.toThrow();
+    expect(() => assertTrustProxy({ TRUST_PROXY: '1' })).not.toThrow();
+    expect(() => assertTrustProxy({ TRUST_PROXY: '127.0.0.1, 192.0.2.0/24' })).not.toThrow();
+    expect(() => assertTrustProxy({ TRUST_PROXY: 'bad-proxy-entry' })).toThrow(/bad-proxy-entry/);
+  });
+
+  it('strips ports and brackets in both list and hop modes and rejects non-IP garbage entries', () => {
+    const listEnv = { TRUST_PROXY: '192.0.2.1, 2001:db8::1' };
+    expect(
+      resolveClientAddress(
+        request({ 'x-forwarded-for': '198.51.100.5:443, 192.0.2.1:8443' }),
+        '192.0.2.1',
+        listEnv,
+      ),
+    ).toBe('198.51.100.5');
+    expect(
+      resolveClientAddress(
+        request({ 'x-forwarded-for': '[2001:db8::5]:443, [2001:db8::1]:443' }),
+        '192.0.2.1',
+        listEnv,
+      ),
+    ).toBe('2001:db8::5');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': '[2001:db8::5]' }), '192.0.2.1', listEnv),
+    ).toBe('2001:db8::5');
+    // Garbage entry stops resolution and falls back to peerAddress / null
+    expect(
+      resolveClientAddress(
+        request({ 'x-forwarded-for': '198.51.100.5, not-an-ip, 192.0.2.1' }),
+        '192.0.2.9',
+        listEnv,
+      ),
+    ).toBe('192.0.2.9');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': 'not-an-ip' }), undefined, listEnv),
+    ).toBeNull();
+
+    // Hop-count mode also strips ports/brackets and rejects garbage
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': '198.51.100.5:443' }), '192.0.2.1', { TRUST_PROXY: '1' }),
+    ).toBe('198.51.100.5');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': '[2001:db8::5]:443' }), '192.0.2.1', { TRUST_PROXY: '1' }),
+    ).toBe('2001:db8::5');
+    expect(
+      resolveClientAddress(request({ 'x-forwarded-for': 'garbage' }), '192.0.2.1', { TRUST_PROXY: '1' }),
+    ).toBe('192.0.2.1');
   });
 });
 

@@ -41,4 +41,12 @@ describe('getTokenCount and splitText', () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join('').length).toBeGreaterThanOrEqual(hugeWord.length);
   });
+
+  it('handles oversized segments without infinite looping', () => {
+    const giantTokenRun = 'supercalifragilisticexpialidocious'.repeat(120);
+    const chunks = splitText(giantTokenRun, 64, 8);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((chunk) => chunk.length > 0)).toBe(true);
+  });
 });

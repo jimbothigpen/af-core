@@ -132,6 +132,7 @@ export {
   DEFAULT_LOCAL_LOGIN_WINDOW_MS,
   MAX_BUCKET_USERNAME_CHARS,
   NO_IP_GLOBAL_BUCKET_KEY,
+  assertTrustProxy,
   clientIp,
   clientIpHash,
   createLocalLoginThrottler,
@@ -139,6 +140,7 @@ export {
   isLocalLoginEnabled,
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
+  resolveClientAddress,
   resolveClientIp,
   resolveUnknownIpRpm,
   resetLocalLoginThrottle,
@@ -155,6 +157,16 @@ export type {
   LocalLoginThrottler,
   LocalLoginThrottlerOptions,
 } from './login.js';
+
+export {
+  DEFAULT_FAILED_ATTEMPT_WINDOW_MS,
+  createFailedAttemptLimiter,
+} from './failedAttempts.js';
+export type {
+  CreateFailedAttemptLimiterOptions,
+  FailedAttemptCallOptions,
+  FailedAttemptLimiter,
+} from './failedAttempts.js';
 
 export {
   DEFAULT_INTROSPECTION_STALE_IF_ERROR_MS,
