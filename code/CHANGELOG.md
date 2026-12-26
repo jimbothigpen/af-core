@@ -4,6 +4,20 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking**: `createAgentRunner` checks `maxTotalTokens` after each model reply before executing tool calls, ending the run with `finishReason: 'budget'`. (`core-106`)
+- **Breaking**: `createAgentRunner.stream()` closing/cancelling the stream reader now aborts active model/tool execution unless `detached: true` is set; queued events are bounded by `maxQueuedEvents` (default `1000`). (`core-107`)
+- **Breaking**: `resolveRedisConfig`, `parseSentinelHosts`, and `buildRedisOptions` add `REDIS_BACKEND` (`memory | standalone | sentinel`), `REDIS_CA_FILE`, and standalone `host`/`port` (rejecting `url` + `host`); strict sentinel validation rejects empty lists, empty hosts, and non-numeric/empty/out-of-range ports, and strips IPv6 brackets (`[::1]:26379` -> `::1`). (`core-110`)
+- Fixed: `subscribeChannel` runs `onMessage` once outside the `JSON.parse` `try/catch` and routes sync/async errors to `onHandlerError` or a logged warning. (`core-111`)
+- Fixed: `LocalStorageProvider.putObject` uses fixed-length `.tmp-${crypto.randomUUID()}` temp files (supporting up to 255-char names) and `apiKeyAuthToMcp` falls back `subject` to `keyId`. (`core-113b`)
+- Fixed: `getRetryAfterMs` prefers finite non-negative `error.retryAfterMs` before `Retry-After` headers. (`core-119`)
+- Added: `test:pg` PostgreSQL integration suite (`migrate.pg.test.ts`, `localDb.pg.test.ts`) and CI `postgres:18` service when `TEST_DATABASE_URL` is set. (`core-201`)
+- Added: `createDbClient` pool settings (`pool.{max,connectTimeoutMs,idleTimeoutMs,statementTimeoutMs,ssl}`, `DB_POOL_MAX`, `DB_CONNECT_TIMEOUT_MS`, `DB_IDLE_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, `DB_SSL`, `DB_SSL_CA_FILE`), connection parts (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` + `*_FILE`), `onPoolError` listeners, and `resolveBackend` accepting `pg`/`postgresql` and `DB_BACKEND_FILE`. (`core-203`)
+- Added: `withTransaction` (PostgreSQL/SQLite, isolation level, nested savepoints) and `encodeCursor`/`decodeCursor`/`InvalidCursorError`. (`core-204`)
+- Fixed: `ConfigManager.set()` preserves existing `isSecret` when `secret` is omitted, requires `{ secret: false, declassify: true }` to declassify, ignores `'********'`, and propagates injected `env` to encryption helpers. (`core-208`)
+- Added: `decryptSecret` codecs `'msgs-v1'` and `'task-columns'`, plus `enc:v2:` key-id rotation (`keys: [{ id, key }]`, `writeFormat` default `'enc:v1'`). (`core-211`)
+- Added: `PublicError`, `apiError`, `publicError`, and public `json()` helper in `@agent-fabric/core/ops`. (`core-301`)
+- **Breaking**: `readBodyWithLimit` and `readJsonWithLimit` bound body reads to `timeoutMs` (default `30000`) and accept `signal`, cancelling stalled streams with `PublicError` `408`. (`core-302`)
+
 - **Breaking**: A skill file (`SKILL.md`) with invalid YAML or non-mapping frontmatter now throws at load time (`createSkillProvider`, `loadSkillsFromDirectory`); YAML block-list `scopes` / `requiredScopes` are enforced and combined with code scopes. (`core-103`)
 - **Breaking**: `createBlobStorage` throws an error naming missing `S3_ENDPOINT` / `S3_BUCKET` when `S3_ENABLED=true` unless `onIncompleteS3: 'local'` is passed. (`core-112`)
 - Changed: `redactSensitiveFields` marks cyclic objects and cyclic arrays as `'[Circular]'` (was `'[REDACTED]'` for objects) and serializes `BigInt` values as strings. (`core-114`)
@@ -32,6 +46,7 @@
 
 ### `@agent-fabric/verify`
 
+- Fixed: `httpCheck` rejects authenticated MCP `initialize`/`tools/list` JSON-RPC error envelopes even on HTTP 200, requires a `tools` array, and verifies advertised `skill://index.json` is readable. (`core-132`)
 - Fixed: CLI rejects missing check/flag values and enforces a per-check deadline. (`core-130`)
 - Fixed: `scrub` scans `Dockerfile`, `Containerfile`, `.npmrc`, and entrypoint scripts. (`core-131`)
 - Fixed: `ui` check resolves `SuiteShell` identity via the TypeScript parser/checker to accept aliases and project wrappers while rejecting unrelated same-name components. (`core-133`)
