@@ -107,6 +107,8 @@
   - Registers `skill://index.json` + `skill://<name>/SKILL.md` (and optional `scripts/`/`references/`) via `registerResource` for progressive disclosure.
 - **`SEP-3415` Webhook Subscription Store (`createSqlWebhookSubscriptionStore`):**
   - SQL-backed `WebhookSubscriptionStore` (`af_event_webhooks` via `coreMigrations` `0008_event_webhooks`) for PostgreSQL and SQLite. Stores `tenant_id`, `subject`, and `key_id` per subscription and encrypts signing secrets via `SecretStore`. One store serves all tenants of a service, deriving each subscription's tenant and subject from `record.principal` and returning them on reads.
+- **`SEP-3415` Open Stream Auth Recheck (`eventOptions.recheckAuthMs`):**
+  - Open MCP event streams re-authenticate at `eventOptions.recheckAuthMs` (default `60000` ms) using the original request headers. If authentication is refused, the subject or tenant changes, or required event scopes are missing, the subscription terminates with `EventsError('forbidden')` and an audit record is emitted; if `authenticate` throws or returns a `429`/`5xx` rejection, the error is logged and the stream remains open until the next interval.
 
 ### 2.6 `@agent-fabric/core/ai`
 - **Provider-Agnostic OpenAI-Compatible Client:**

@@ -21,10 +21,17 @@ import {
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import type { ErrorLogger } from '../ops/errors.js';
 import { redactSensitiveFields } from '../ops/logger.js';
-import type { McpAuthContext, McpScopeMatcher, McpToolAuditEvent } from './server.js';
+import type {
+  McpAuthContext,
+  McpAuthRejection,
+  McpAuthenticate,
+  McpScopeMatcher,
+  McpToolAuditEvent,
+} from './server.js';
 
 export const DEFAULT_EVENT_CHECK_INTERVAL_MS = 2_000;
 export const DEFAULT_EVENT_HEARTBEAT_MS = 30_000;
+export const DEFAULT_EVENT_RECHECK_AUTH_MS = 60_000;
 
 /** Stream and subscription options forwarded to `EventsExtension`. */
 export interface McpEventOptions {
@@ -36,6 +43,8 @@ export interface McpEventOptions {
   pollSubscriptionTtlMs?: number;
   /** Maximum number of open subscriptions/listen streams in one process. */
   maxSubscriptions?: number;
+  /** Interval between re-authentication checks on open streams in milliseconds. Defaults to `60000`. */
+  recheckAuthMs?: number;
 }
 
 const EVENT_NAME_PATTERN = /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/;
@@ -119,7 +128,7 @@ export function defineMcpEvent<
 
 export interface McpEventsController {
   readonly extension: EventsExtension;
-  runWithAuth<T>(auth: McpAuthContext, fn: () => Promise<T>): Promise<T>;
+  runWithAuth<T>(auth: McpAuthContext, fn: () => Promise<T>, request?: Request): Promise<T>;
   installEventsAuthMiddleware(server: McpServer, auth: McpAuthContext): void;
 }
 
@@ -140,54 +149,68 @@ function missingScopes(
   return (event.scopes ?? []).filter((scope) => !scopeMatcher(auth.scopes, scope, auth));
 }
 
+interface StoredAuthRequest {
+  auth: McpAuthContext;
+  /** Headers of the request that opened the stream, without those of its body. */
+  headers: Headers;
+  requestUrl: string;
+}
+
+interface StoredSubscription extends StoredAuthRequest {
+  lastAuthCheckAt: number;
+}
+
+function isAuthRejectionResult(value: McpAuthContext | McpAuthRejection): value is McpAuthRejection {
+  return typeof (value as McpAuthRejection).reject === 'object' && (value as McpAuthRejection).reject !== null;
+}
+
 export function createMcpEventsController(options: {
   events: readonly McpEventDefinition<unknown, unknown>[];
   maxSubscriptions?: number;
   eventOptions?: McpEventOptions;
+  authenticate?: McpAuthenticate;
   logger?: ErrorLogger;
   scopeMatcher: McpScopeMatcher;
   onAudit: (event: McpToolAuditEvent) => Promise<void>;
 }): McpEventsController {
-  const authStorage = new AsyncLocalStorage<McpAuthContext>();
-  const subscriptions = new Map<string, McpAuthContext>();
+  const authStorage = new AsyncLocalStorage<StoredAuthRequest>();
+  const subscriptions = new Map<string, StoredSubscription>();
   const eventsByName = new Map<string, McpEventDefinition<unknown, unknown>>();
+
+  async function auditForbidden(
+    event: McpEventDefinition<unknown, unknown>,
+    auth: McpAuthContext | undefined,
+    tenantId: string,
+    message: string,
+  ): Promise<void> {
+    await options.onAudit({
+      tool: event.name,
+      subject: auth?.subject,
+      authMethod: auth?.authMethod,
+      tenantId,
+      scopes: auth?.scopes ?? [],
+      ok: false,
+      durationMs: 0,
+      outputChars: 0,
+      truncated: false,
+      error: message,
+    });
+  }
 
   async function authorize(
     event: McpEventDefinition<unknown, unknown>,
     auth: McpAuthContext | undefined,
-  ): Promise<McpAuthContext & { subject: string }> {
+  ): Promise<McpAuthContext & { subject: string; tenantId: string }> {
     const tenantId = normalizeTenantId(auth?.tenantId ?? DEFAULT_TENANT_ID);
     if (!hasSubject(auth)) {
       const message = 'Event subscriptions require an authenticated subject';
-      await options.onAudit({
-        tool: event.name,
-        subject: auth?.subject,
-        authMethod: auth?.authMethod,
-        tenantId,
-        scopes: auth?.scopes ?? [],
-        ok: false,
-        durationMs: 0,
-        outputChars: 0,
-        truncated: false,
-        error: message,
-      });
+      await auditForbidden(event, auth, tenantId, message);
       throw new EventsError('forbidden', message);
     }
     const missing = missingScopes(event, auth, options.scopeMatcher);
     if (missing.length > 0) {
       const message = `Missing required scope(s): ${missing.join(', ')}`;
-      await options.onAudit({
-        tool: event.name,
-        subject: auth.subject,
-        authMethod: auth.authMethod,
-        tenantId,
-        scopes: auth.scopes,
-        ok: false,
-        durationMs: 0,
-        outputChars: 0,
-        truncated: false,
-        error: message,
-      });
+      await auditForbidden(event, auth, tenantId, message);
       throw new EventsError('forbidden', message);
     }
     return { ...auth, tenantId };
@@ -197,6 +220,60 @@ export function createMcpEventsController(options: {
   const heartbeatMs = options.eventOptions?.heartbeatMs ?? DEFAULT_EVENT_HEARTBEAT_MS;
   const pollSubscriptionTtlMs = options.eventOptions?.pollSubscriptionTtlMs;
   const maxSubscriptions = options.eventOptions?.maxSubscriptions ?? options.maxSubscriptions;
+  const recheckAuthMs = options.eventOptions?.recheckAuthMs ?? DEFAULT_EVENT_RECHECK_AUTH_MS;
+
+  async function recheckSubscriptionAuth(
+    event: McpEventDefinition<unknown, unknown>,
+    subscriptionId: string,
+    entry: StoredSubscription,
+  ): Promise<McpAuthContext> {
+    if (!options.authenticate) return entry.auth;
+    const now = Date.now();
+    if (now - entry.lastAuthCheckAt < recheckAuthMs) return entry.auth;
+
+    const recheckRequest = new Request(entry.requestUrl, { method: 'POST', headers: entry.headers });
+    const previousTenantId = normalizeTenantId(entry.auth.tenantId ?? DEFAULT_TENANT_ID);
+
+    let authResult: McpAuthContext | McpAuthRejection | null;
+    try {
+      authResult = await options.authenticate(recheckRequest);
+      if (authResult && isAuthRejectionResult(authResult)
+        && (authResult.reject.status === 429 || authResult.reject.status >= 500)) {
+        // The credential could not be checked; that is not a refusal.
+        throw new Error(`Authentication unavailable (${authResult.reject.status})`);
+      }
+    } catch (err) {
+      try {
+        options.logger?.error('MCP event auth recheck failed', {
+          event: event.name,
+          subscriptionId,
+          tenantId: previousTenantId,
+          error: redactSensitiveFields(err),
+        });
+      } catch {
+        // Never let logger failures break the open stream during transient auth outages.
+      }
+      entry.lastAuthCheckAt = now;
+      return entry.auth;
+    }
+
+    if (!authResult || isAuthRejectionResult(authResult)) {
+      const message = 'Subscription authentication is no longer valid';
+      await auditForbidden(event, entry.auth, previousTenantId, message);
+      throw new EventsError('forbidden', message);
+    }
+
+    const authorized = await authorize(event, authResult);
+    if (authorized.tenantId !== previousTenantId || authorized.subject !== entry.auth.subject) {
+      const message = 'Subscription owner changed';
+      await auditForbidden(event, entry.auth, previousTenantId, message);
+      throw new EventsError('forbidden', message);
+    }
+
+    entry.lastAuthCheckAt = now;
+    entry.auth = authorized;
+    return authorized;
+  }
 
   const extension = new EventsExtension({
     checkIntervalMs,
@@ -213,7 +290,7 @@ export function createMcpEventsController(options: {
       }
       : {}),
     getPrincipal: () => {
-      const auth = authStorage.getStore();
+      const auth = authStorage.getStore()?.auth;
       return hasSubject(auth) ? formatPrincipal(auth) : null;
     },
   });
@@ -231,7 +308,10 @@ export function createMcpEventsController(options: {
       inputSchema: event.inputSchema as StandardSchema | undefined,
       payloadSchema: event.payloadSchema as StandardSchema,
       onSubscribe: async (ctx) => {
-        const auth = authStorage.getStore();
+        const stored = authStorage.getStore();
+        const auth = stored?.auth;
+        const headers = stored?.headers ?? new Headers();
+        const requestUrl = stored?.requestUrl ?? 'http://localhost/mcp';
         if (maxSubscriptions === 0) {
           throw new EventsError('resourceExhausted', 'Subscription limit reached', {
             limit: 'subscriptions',
@@ -240,21 +320,37 @@ export function createMcpEventsController(options: {
         }
         if (ctx.mode !== 'poll') {
           const authorized = await authorize(event, auth);
-          subscriptions.set(ctx.subscriptionId, authorized);
+          subscriptions.set(ctx.subscriptionId, {
+            auth: authorized,
+            headers,
+            requestUrl,
+            lastAuthCheckAt: Date.now(),
+          });
           return;
         }
         const tenantId = normalizeTenantId(auth?.tenantId ?? DEFAULT_TENANT_ID);
         if (hasSubject(auth)) {
-          subscriptions.set(ctx.subscriptionId, { ...auth, tenantId });
+          subscriptions.set(ctx.subscriptionId, {
+            auth: { ...auth, tenantId },
+            headers,
+            requestUrl,
+            lastAuthCheckAt: Date.now(),
+          });
         }
       },
       onUnsubscribe: (ctx) => {
         subscriptions.delete(ctx.subscriptionId);
       },
       check: async (ctx: CheckContext, args: Record<string, unknown>, cursor: string | null) => {
-        const auth = ctx.mode === 'poll'
-          ? authStorage.getStore()
-          : subscriptions.get(ctx.subscriptionId);
+        let auth: McpAuthContext | undefined;
+        if (ctx.mode === 'poll') {
+          auth = authStorage.getStore()?.auth;
+        } else {
+          const entry = subscriptions.get(ctx.subscriptionId);
+          if (entry) {
+            auth = await recheckSubscriptionAuth(event, ctx.subscriptionId, entry);
+          }
+        }
         if (!auth) {
           throw new EventsError('forbidden', 'Missing subscription authentication context');
         }
@@ -292,7 +388,11 @@ export function createMcpEventsController(options: {
 
   return {
     extension,
-    runWithAuth: (auth, fn) => authStorage.run(auth, fn),
+    runWithAuth: (auth, fn, request) => {
+      const headers = new Headers(request?.headers);
+      for (const name of ['content-length', 'content-type', 'content-encoding', 'transfer-encoding']) headers.delete(name);
+      return authStorage.run({ auth, headers, requestUrl: request?.url ?? 'http://localhost/mcp' }, fn);
+    },
     installEventsAuthMiddleware: (server, auth) => {
       server.server.use('events/list', async (request, ctx, next) => {
         const result = await next(request, ctx) as {
