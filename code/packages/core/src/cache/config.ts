@@ -23,27 +23,53 @@ export interface RedisConnectionConfig {
   enableClientKeyPrefix?: boolean;
 }
 
+function parseSentinelHostEntry(value: string): { host: string; port: number } {
+  let host: string;
+  let portValue: string | undefined;
+
+  if (value.startsWith('[')) {
+    const closeBracket = value.indexOf(']');
+    if (closeBracket === -1) {
+      throw new Error(`Invalid sentinel host entry "${value}": unclosed IPv6 bracket`);
+    }
+    // Node's net.createConnection (used by ioredis) requires bare IPv6 addresses without brackets.
+    host = value.slice(1, closeBracket).trim();
+    const rest = value.slice(closeBracket + 1);
+    if (rest) {
+      if (!rest.startsWith(':')) {
+        throw new Error(`Invalid sentinel host entry "${value}": unexpected characters after "]"`);
+      }
+      portValue = rest.slice(1);
+    }
+  } else {
+    const colon = value.lastIndexOf(':');
+    host = (colon === -1 ? value : value.slice(0, colon)).trim();
+    portValue = colon === -1 ? undefined : value.slice(colon + 1);
+  }
+
+  if (!host) {
+    throw new Error(`Invalid sentinel host entry "${value}": host cannot be empty`);
+  }
+
+  let port = 26379;
+  if (portValue !== undefined) {
+    if (!/^\d+$/.test(portValue)) {
+      throw new Error(`Invalid sentinel host entry "${value}": port must be a number between 1 and 65535`);
+    }
+    port = Number(portValue);
+    if (port < 1 || port > 65535) {
+      throw new Error(`Invalid sentinel host entry "${value}": port must be between 1 and 65535`);
+    }
+  }
+
+  return { host, port };
+}
+
 export function parseSentinelHosts(raw: string): { host: string; port: number }[] {
   const hosts = raw.split(',').reduce<{ host: string; port: number }[]>((acc, entry) => {
     const value = entry.trim();
     if (!value) return acc;
-
-    const colon = value.lastIndexOf(':');
-    const host = (colon === -1 ? value : value.slice(0, colon)).trim();
-    if (!host) {
-      throw new Error(`Invalid sentinel host entry "${value}": host cannot be empty`);
-    }
-
-    const portValue = colon === -1 ? undefined : value.slice(colon + 1);
-    let port = 26379;
-    if (portValue && /^\d+$/.test(portValue)) {
-      port = Number(portValue);
-      if (port < 1 || port > 65535) {
-        throw new Error(`Invalid sentinel host entry "${value}": port must be between 1 and 65535`);
-      }
-    }
-
-    acc.push({ host, port });
+    acc.push(parseSentinelHostEntry(value));
     return acc;
   }, []);
 
