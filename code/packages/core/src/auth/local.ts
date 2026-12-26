@@ -138,22 +138,85 @@ export function needsPasswordRehash(
   );
 }
 
+export type LegacyPasswordVerifier = (
+  password: string,
+  stored: string,
+) => Promise<boolean> | boolean;
+
+export interface VerifyPasswordOptions {
+  /**
+   * Optional ordered list of legacy password verifiers tried when `stored`
+   * does not match the current `scrypt$N$r$p$salt$hash` format.
+   */
+  legacy?: readonly LegacyPasswordVerifier[];
+}
+
+function scryptDefault(password: string, salt: string | Buffer, keylen: number): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    scryptCallback(password, salt, keylen, (error, key) => {
+      if (error) reject(error);
+      else resolve(key as Buffer);
+    });
+  });
+}
+
+/** Legacy `af-task` password verifier (`<salt base64>:<hash base64>`). */
+export async function taskSaltHash(password: string, encoded: string): Promise<boolean> {
+  const [saltValue, hashValue, ...extra] = encoded.split(':');
+  if (!saltValue || !hashValue || extra.length) return false;
+  const expected = Buffer.from(hashValue, 'base64');
+  const salt = Buffer.from(saltValue, 'base64');
+  if (expected.length === 0 || salt.length === 0) return false;
+  const actual = await scryptDefault(password, salt, expected.length);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+/** Legacy `af-msgs` password verifier (`scrypt$<salt>$<hash base64url>`). */
+export async function msgsScrypt(password: string, encoded: string): Promise<boolean> {
+  const parts = encoded.split('$');
+  if (parts.length !== 3) return false;
+  const [algorithm, salt, expected] = parts as [string, string, string];
+  if (algorithm !== 'scrypt' || !salt || !expected) return false;
+  const target = Buffer.from(expected, 'base64url');
+  if (target.length === 0) return false;
+  const hash = await scryptDefault(password, salt, 64);
+  return target.length === hash.length && timingSafeEqual(target, hash);
+}
+
 /**
- * Verifies a password against a stored `scrypt$…` hash in constant time.
+ * Verifies a password against a stored `scrypt$…` hash in constant time,
+ * optionally falling back to `options.legacy` verifiers for older formats.
  * Malformed hashes return `false` rather than throwing.
  */
-export async function verifyPassword(password: string, stored: string | null | undefined): Promise<boolean> {
+export async function verifyPassword(
+  password: string,
+  stored: string | null | undefined,
+  options?: VerifyPasswordOptions,
+): Promise<boolean> {
   if (!stored) return false;
   const parsed = parsePasswordHash(stored);
-  if (!parsed) return false;
-  let derived: Buffer;
-  try {
-    derived = await scryptWithParams(password, parsed.salt, parsed.params);
-  } catch {
-    return false;
+  if (parsed) {
+    let derived: Buffer;
+    try {
+      derived = await scryptWithParams(password, parsed.salt, parsed.params);
+    } catch {
+      return false;
+    }
+    if (derived.length !== parsed.hash.length) return false;
+    return timingSafeEqual(derived, parsed.hash);
   }
-  if (derived.length !== parsed.hash.length) return false;
-  return timingSafeEqual(derived, parsed.hash);
+  if (options?.legacy) {
+    for (const verifyLegacy of options.legacy) {
+      try {
+        if (await verifyLegacy(password, stored)) {
+          return true;
+        }
+      } catch {
+        // Malformed hashes for one legacy verifier must not block subsequent verifiers.
+      }
+    }
+  }
+  return false;
 }
 
 /** Runtime `LOCAL_ADMIN_ENABLED` flag (default `true`); `false` disables break-glass. */
@@ -420,6 +483,11 @@ export interface AuthenticateLocalOptions {
   rehashOnLogin?: boolean;
   /** Target scrypt params for transparent login rehash (default `DEFAULT_SCRYPT_PARAMS`). */
   rehashParams?: ScryptParams;
+  /**
+   * Legacy password verifiers tried when a stored hash is not in the current
+   * `scrypt$N$r$p$salt$hash` format. Defaults to `[taskSaltHash, msgsScrypt]`.
+   */
+  legacy?: readonly LegacyPasswordVerifier[];
 }
 
 function isConcurrentCredentialChange(previous: LocalUserRecord, latest: LocalUserRecord): boolean {
@@ -476,10 +544,23 @@ export async function authenticateLocalUser(
     return null;
   }
 
+  const normalizedUsername = username.toLowerCase();
+  const matchingDbCandidates = candidates.filter(
+    (candidate) =>
+      !candidate.readOnly &&
+      timingSafeEqualString(candidate.username.trim().toLowerCase(), normalizedUsername),
+  );
+  if (matchingDbCandidates.length > 1) {
+    throw new LocalUserConflictError(
+      `Multiple local users match "${username}" differing only in case: ${matchingDbCandidates.map((c) => c.username).join(', ')}`,
+    );
+  }
+
+  const legacy = options.legacy ?? [taskSaltHash, msgsScrypt];
   let authenticated: LocalUserRecord | null = null;
   for (const candidate of candidates) {
-    const usernameMatches = timingSafeEqualString(candidate.username, username);
-    const verified = await verifyPassword(password, candidate.passwordHash);
+    const usernameMatches = timingSafeEqualString(candidate.username.trim().toLowerCase(), normalizedUsername);
+    const verified = await verifyPassword(password, candidate.passwordHash, { legacy });
     if (!authenticated && usernameMatches && candidate.isActive && verified) {
       authenticated = candidate;
       break;
@@ -493,7 +574,8 @@ export async function authenticateLocalUser(
     options.rehashOnLogin !== false &&
     !authenticated.readOnly &&
     authenticated.passwordHash &&
-    needsPasswordRehash(authenticated.passwordHash, targetParams)
+    (needsPasswordRehash(authenticated.passwordHash, targetParams) ||
+      !parsePasswordHash(authenticated.passwordHash))
   ) {
     const writeTenantId = tenantId ?? (authenticated.tenantId ? normalizeTenantId(authenticated.tenantId) : undefined);
     const resolveAfterCas = async (swapped: boolean | void): Promise<LocalUserRecord | null> => {
@@ -640,7 +722,10 @@ export function createEnvLocalAdminStore(
 
   return {
     findByUsername: (username, tenantId) =>
-      inDefaultTenant(tenantId) && timingSafeEqualString(username, admin.username) ? record : null,
+      inDefaultTenant(tenantId) &&
+      timingSafeEqualString(username.trim().toLowerCase(), admin.username.trim().toLowerCase())
+        ? record
+        : null,
     findById: (id, tenantId) => (inDefaultTenant(tenantId) && id === record.id ? record : null),
     listUsers: (tenantId) => (inDefaultTenant(tenantId) ? [record] : []),
     countUsers: (tenantId) => (inDefaultTenant(tenantId) ? 1 : 0),
@@ -758,8 +843,8 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       const envStore = activeEnvStore();
       if (!envStore) return dbUsers;
       const envUsers = (await envStore.listUsers?.(tenantId)) ?? [];
-      const dbUsernames = new Set(dbUsers.map((user) => user.username));
-      return [...dbUsers, ...envUsers.filter((user) => !dbUsernames.has(user.username))];
+      const dbUsernames = new Set(dbUsers.map((user) => user.username.trim().toLowerCase()));
+      return [...dbUsers, ...envUsers.filter((user) => !dbUsernames.has(user.username.trim().toLowerCase()))];
     },
 
     async countUsers(tenantId) {
