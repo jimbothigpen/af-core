@@ -316,6 +316,8 @@ export interface AfKeysIntrospection {
   grants?: string[];
   scopes?: string[];
   subject?: string;
+  role?: string;
+  groups?: string[];
   /** Tenant scope returned by `af-keys`; defaults to `'default'`. */
   tenantId?: string;
   expiresAt?: string;
@@ -327,6 +329,8 @@ interface AfKeysAnswerFields {
   grants?: string[];
   scopes?: string[];
   subject?: string;
+  role?: string;
+  groups?: string[];
   tenantId?: string;
   expiresAt?: string;
 }
@@ -374,6 +378,8 @@ export interface AfKeysUnavailableIntrospection {
   grants?: undefined;
   scopes?: undefined;
   subject?: undefined;
+  role?: undefined;
+  groups?: undefined;
   tenantId?: undefined;
   expiresAt?: undefined;
 }
@@ -663,6 +669,8 @@ function normalizeIntrospection(
     grants,
     scopes: scoped ? grants : Array.isArray(data.scopes) ? data.scopes.filter((item): item is string => typeof item === 'string') : undefined,
     subject: typeof data.subject === 'string' ? data.subject : undefined,
+    role: typeof data.role === 'string' ? data.role : undefined,
+    groups: Array.isArray(data.groups) ? data.groups.filter((item): item is string => typeof item === 'string') : undefined,
     tenantId: normalizeTenantId(
       typeof data.tenant_id === 'string' ? data.tenant_id : typeof data.tenantId === 'string' ? data.tenantId : undefined,
     ),
@@ -1104,12 +1112,24 @@ export function getEnvAfKeysClient(
   return client;
 }
 
+/** Normalized refusal reason returned on a failed {@link ApiKeyAuthResult}. */
+export type ApiKeyRejectionReason =
+  | 'introspection_throttled'
+  | 'key_limit'
+  | 'expired'
+  | 'revoked'
+  | 'owner_inactive'
+  | 'unknown'
+  | 'unavailable';
+
 export type ApiKeyAuthResult =
   | {
       ok: true;
       authMethod: 'api_key' | 'af_keys';
       keyId?: string;
       subject?: string;
+      role?: string;
+      groups?: string[];
       /** Tenant scope resolved from the key; defaults to `'default'`. */
       tenantId: string;
       grants: string[];
@@ -1120,6 +1140,7 @@ export type ApiKeyAuthResult =
       ok: false;
       status: 401 | 403 | 429 | 503;
       code: string;
+      reason: ApiKeyRejectionReason;
       message: string;
       retryAfter?: number;
     };
@@ -1281,6 +1302,21 @@ async function checkApiKeyLimit(
   }
 }
 
+function introspectionFailureReason(failure: AfKeysIntrospectionFailure): ApiKeyRejectionReason {
+  switch (failure.code) {
+    case 'rate_limited':
+      return 'introspection_throttled';
+    case 'introspection_unavailable':
+      return 'unavailable';
+    case 'expired':
+    case 'invalid_expiry':
+      return 'expired';
+    case 'revoked':
+    case 'kill_switch':
+      return 'revoked';
+  }
+}
+
 /** Validates a bearer token against local keys and/or `af-keys` introspection. */
 export async function authenticateApiKey(
   request: Request,
@@ -1291,7 +1327,7 @@ export async function authenticateApiKey(
     const accepted = (options.headers ?? DEFAULT_API_KEY_HEADERS).includes('x-api-key')
       ? 'Authorization: Bearer or X-API-Key'
       : 'Authorization: Bearer';
-    return { ok: false, status: 401, code: 'missing_token', message: `Missing or malformed credential (send ${accepted})` };
+    return { ok: false, status: 401, code: 'missing_token', reason: 'unknown', message: `Missing or malformed credential (send ${accepted})` };
   }
 
   const nowMs = options.now?.() ?? Date.now();
@@ -1299,26 +1335,27 @@ export async function authenticateApiKey(
 
   if (isAfKey(token)) {
     if (!options.afKeys) {
-      return { ok: false, status: 401, code: 'central_keys_disabled', message: 'af_live_* keys are not accepted by this service' };
+      return { ok: false, status: 401, code: 'central_keys_disabled', reason: 'unknown', message: 'af_live_* keys are not accepted by this service' };
     }
     const central = await options.afKeys.introspect(token, { service: options.service });
     const failure = afKeysIntrospectionFailure(central);
     if (failure) {
+      const reason = introspectionFailureReason(failure);
       return failure.retryAfter === undefined
-        ? { ok: false, status: failure.status, code: failure.code, message: failure.message }
-        : { ok: false, status: failure.status, code: failure.code, message: failure.message, retryAfter: failure.retryAfter };
+        ? { ok: false, status: failure.status, code: failure.code, reason, message: failure.message }
+        : { ok: false, status: failure.status, code: failure.code, reason, message: failure.message, retryAfter: failure.retryAfter };
     }
     let localRecord: ApiKeyRecord | undefined;
     if (options.store) {
       localRecord = await findLocalRecord(options.store, token, hashers);
       if (localRecord && isRevoked(localRecord)) {
-        return { ok: false, status: 401, code: 'revoked', message: 'API key is invalid or revoked' };
+        return { ok: false, status: 401, code: 'revoked', reason: 'revoked', message: 'API key is invalid or revoked' };
       }
       if (localRecord && isExpired(localRecord, nowMs)) {
-        return { ok: false, status: 401, code: 'expired', message: 'API key has expired' };
+        return { ok: false, status: 401, code: 'expired', reason: 'expired', message: 'API key has expired' };
       }
       if (localRecord && isOwnerInactive(localRecord)) {
-        return { ok: false, status: 401, code: 'owner_inactive', message: 'API key owner is inactive' };
+        return { ok: false, status: 401, code: 'owner_inactive', reason: 'owner_inactive', message: 'API key owner is inactive' };
       }
     }
     const grants = combineGrants(central.grants, localRecord?.grants, options.grantMode ?? 'intersect');
@@ -1329,11 +1366,12 @@ export async function authenticateApiKey(
         ok: false,
         status: 429,
         code: 'rate_limited',
+        reason: 'key_limit',
         message: 'API key rate limit exceeded',
         retryAfter: rate.info?.retryAfter,
       };
     }
-    return {
+    const result: ApiKeyAuthResult = {
       ok: true,
       authMethod: 'af_keys',
       keyId: localRecord?.id,
@@ -1343,27 +1381,30 @@ export async function authenticateApiKey(
       scopes,
       rateLimit: rate.info,
     };
+    if (central.role !== undefined) result.role = central.role;
+    if (central.groups !== undefined) result.groups = [...central.groups];
+    return result;
   }
 
   if (!options.store) {
-    return { ok: false, status: 401, code: 'no_store', message: 'Service-local API keys are not configured' };
+    return { ok: false, status: 401, code: 'no_store', reason: 'unknown', message: 'Service-local API keys are not configured' };
   }
   if (!isServiceKey(token, options.service, options.localKeyPrefixes)) {
-    return { ok: false, status: 401, code: 'invalid_token', message: 'API key is malformed or belongs to another service' };
+    return { ok: false, status: 401, code: 'invalid_token', reason: 'unknown', message: 'API key is malformed or belongs to another service' };
   }
 
   const record = await findLocalRecord(options.store, token, hashers);
   if (!record) {
-    return { ok: false, status: 401, code: 'invalid_token', message: 'API key is invalid' };
+    return { ok: false, status: 401, code: 'invalid_token', reason: 'unknown', message: 'API key is invalid' };
   }
   if (isRevoked(record)) {
-    return { ok: false, status: 401, code: 'revoked', message: 'API key has been revoked' };
+    return { ok: false, status: 401, code: 'revoked', reason: 'revoked', message: 'API key has been revoked' };
   }
   if (isExpired(record, nowMs)) {
-    return { ok: false, status: 401, code: 'expired', message: 'API key has expired' };
+    return { ok: false, status: 401, code: 'expired', reason: 'expired', message: 'API key has expired' };
   }
   if (isOwnerInactive(record)) {
-    return { ok: false, status: 401, code: 'owner_inactive', message: 'API key owner is inactive' };
+    return { ok: false, status: 401, code: 'owner_inactive', reason: 'owner_inactive', message: 'API key owner is inactive' };
   }
 
   const rate = await checkApiKeyLimit(options, record.id, record.rateLimitRpm);
@@ -1372,6 +1413,7 @@ export async function authenticateApiKey(
       ok: false,
       status: 429,
       code: 'rate_limited',
+      reason: 'key_limit',
       message: 'API key rate limit exceeded',
       retryAfter: rate.info?.retryAfter,
     };
@@ -1436,7 +1478,9 @@ export interface ApiKeyMcpRejection {
  * instead of a forced 401. Success maps `scopes` (not local additive grants).
  */
 export function apiKeyAuthToMcp(
-  result: ApiKeyAuthResult,
+  result:
+    | Extract<ApiKeyAuthResult, { ok: true }>
+    | (Omit<Extract<ApiKeyAuthResult, { ok: false }>, 'reason'> & { reason?: ApiKeyRejectionReason }),
 ): { subject?: string; scopes: string[]; authMethod: string; tenantId: string } | ApiKeyMcpRejection {
   if (result.ok) {
     return { subject: result.subject ?? result.keyId, scopes: [...result.scopes], authMethod: result.authMethod, tenantId: result.tenantId };
