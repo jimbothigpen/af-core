@@ -16,7 +16,7 @@ export function LoginView({ service, localEnabled, oidcEnabled, initialError }: 
   const [error, setError] = useState<string | undefined>(initialError);
   const [busy, setBusy] = useState<boolean>(false);
 
-  const handleLocalLogin = async (credentials: { username: string; password: string }): Promise<void> => {
+  const handleLocalLogin = async (credentials: { username: string; password: string; returnTo?: string }): Promise<void> => {
     setError(undefined);
     setBusy(true);
     try {
@@ -27,14 +27,14 @@ export function LoginView({ service, localEnabled, oidcEnabled, initialError }: 
           'content-type': 'application/json',
           accept: 'application/json',
         },
-        body: JSON.stringify(credentials),
+        body: JSON.stringify({ username: credentials.username, password: credentials.password }),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as { message?: string; error?: string } | null;
         setError(body?.message || body?.error || `Sign-in failed (${response.status})`);
         return;
       }
-      router.push('/settings');
+      router.push(credentials.returnTo || '/settings');
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed');

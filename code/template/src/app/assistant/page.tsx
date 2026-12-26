@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { AgentEvent } from '@agent-fabric/core/agent';
 import {
   AssistantChat,
+  AuthGate,
   GenerativeWidgetView,
   SplitWorkspace,
   createGenerativeWidgetRegistry,
@@ -111,40 +112,42 @@ export default function AssistantPage() {
   const registry = createGenerativeWidgetRegistry();
 
   return (
-    <SplitWorkspace
-      chatLabel="Assistant"
-      canvasLabel="Generated workspace"
-      chat={
-        <AssistantChat
-          title="Assistant"
-          greeting="Ask me to build a workspace. I emit structured widgets for the canvas."
-          stream={(input) => demoAssistant(input)}
-          onEvent={(event) => {
-            if (event.type === 'tool_call' && event.name === 'render_widgets') {
-              const args = event.arguments as { widgets?: unknown } | null;
-              const next = parseGenerativeWidgets(args?.widgets);
-              if (next.length > 0) setWidgets(next);
-            }
-          }}
-        />
-      }
-      canvas={
-        <div className="space-y-3">
-          <h1 className="text-xl font-semibold">Assistant preset</h1>
-          <p className="text-sm opacity-80">
-            Generated widgets are validated and rendered by a typed registry. No widget can inject raw HTML.
-          </p>
-          <div className="grid gap-3">
-            {widgets.map((widget, index) => (
-              <GenerativeWidgetView
-                key={widget.id ?? `${widget.kind}-${index}`}
-                widget={widget}
-                registry={registry}
-              />
-            ))}
+    <AuthGate>
+      <SplitWorkspace
+        chatLabel="Assistant"
+        canvasLabel="Generated workspace"
+        chat={
+          <AssistantChat
+            title="Assistant"
+            greeting="Ask me to build a workspace. I emit structured widgets for the canvas."
+            stream={(input) => demoAssistant(input)}
+            onEvent={(event) => {
+              if (event.type === 'tool_call' && event.name === 'render_widgets') {
+                const args = event.arguments as { widgets?: unknown } | null;
+                const next = parseGenerativeWidgets(args?.widgets);
+                if (next.length > 0) setWidgets(next);
+              }
+            }}
+          />
+        }
+        canvas={
+          <div className="space-y-3">
+            <h1 className="text-xl font-semibold">Assistant preset</h1>
+            <p className="text-sm opacity-80">
+              Generated widgets are validated and rendered by a typed registry. No widget can inject raw HTML.
+            </p>
+            <div className="grid gap-3">
+              {widgets.map((widget, index) => (
+                <GenerativeWidgetView
+                  key={widget.id ?? `${widget.kind}-${index}`}
+                  widget={widget}
+                  registry={registry}
+                />
+              ))}
+            </div>
           </div>
-        </div>
-      }
-    />
+        }
+      />
+    </AuthGate>
   );
 }

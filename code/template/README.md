@@ -12,3 +12,7 @@ The template supports local username/password sign-in (`LOCAL_LOGIN_ENABLED`, `L
 - Configure `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, and `OIDC_DEFAULT_ROLE` (e.g. `OIDC_DEFAULT_ROLE=user`) for your provider.
 - Sessions are persisted in the configured SQL database (`af-template` uses opaque session IDs in the signed session cookie). `POST /api/auth/logout` and `POST /api/auth/oidc/logout` enforce same-origin CSRF checks and revoke the active session. `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required in production.
 - `/api/mcp` uses the shared tenant-scoped database API key adapter (`createDbApiKeyStore`) by default; `setApiKeyStore` remains available for test overrides. `apiKeysMigrations` runs once per process during `migrate()`.
+
+## Pages & Navigation
+
+`/settings` and `/assistant` are wrapped in `AuthGate`. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `api-keys` (API Keys), `audit` (Audit Log, admin-only), and `assistant` (Assistant), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.

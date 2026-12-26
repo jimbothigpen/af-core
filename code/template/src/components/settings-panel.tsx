@@ -1,7 +1,18 @@
 'use client';
 
+import { useMemo } from 'react';
 import type { PublicLocalUser } from '@agent-fabric/core/auth';
-import { Card, LocalUsersPanel, PageHeader, PageLayout, Section, StatusPill } from '@agent-fabric/core/ui';
+import {
+  ApiKeysPanel,
+  AuditPanel,
+  AuthenticationSection,
+  ConfigAssistantPanel,
+  SettingsPage,
+  auditApi,
+  type ApiKeyScopeOption,
+  type ConfigAssistantConfig,
+  type SettingsSection,
+} from '@agent-fabric/core/ui';
 
 export interface SettingsPanelProps {
   service: string;
@@ -9,67 +20,87 @@ export interface SettingsPanelProps {
   localEnabled: boolean;
   oidcEnabled: boolean;
   user: PublicLocalUser | null;
+  authMethod?: string | null;
+  scopes?: readonly ApiKeyScopeOption[];
 }
 
+/**
+ * Composes core settings sections (sign-in, API keys, admin-only audit log, assistant)
+ * inside the shared `SettingsPage` with direct `?section=<id>` links.
+ */
 export function SettingsPanel({
   service,
   version,
   localEnabled,
   oidcEnabled,
   user,
+  authMethod,
+  scopes = [],
 }: SettingsPanelProps) {
+  const audit = useMemo(() => auditApi(), []);
+  const assistantConfig = useMemo<ConfigAssistantConfig>(
+    () => ({
+      toPublicEntries: () => [
+        { key: 'service', value: service, isSecret: false },
+        { key: 'version', value: version, isSecret: false },
+        { key: 'localLoginEnabled', value: String(localEnabled), isSecret: false },
+        { key: 'oidcEnabled', value: String(oidcEnabled), isSecret: false },
+      ],
+      isLocked: true,
+    }),
+    [service, version, localEnabled, oidcEnabled],
+  );
+
+  const isAdmin = user?.role === 'admin';
+  const isOidcUser = authMethod === 'oidc' || Boolean(user?.readOnly);
+  const currentUserLabel = user
+    ? `Signed in as ${user.username} (${user.role})`
+    : undefined;
+
+  const sections = useMemo<SettingsSection[]>(
+    () => [
+      {
+        id: 'auth',
+        title: 'Sign-in',
+        render: () => (
+          <AuthenticationSection
+            localEnabled={localEnabled}
+            oidcEnabled={oidcEnabled}
+            isAdmin={isAdmin}
+            authMethod={isOidcUser ? 'oidc' : authMethod}
+            currentUserId={user?.id}
+            currentUserLabel={currentUserLabel}
+          />
+        ),
+      },
+      {
+        id: 'api-keys',
+        title: 'API Keys',
+        render: () => <ApiKeysPanel canManageAll={isAdmin} scopes={scopes} />,
+      },
+      ...(isAdmin
+        ? [
+            {
+              id: 'audit',
+              title: 'Audit Log',
+              render: () => <AuditPanel api={audit} />,
+            },
+          ]
+        : []),
+      {
+        id: 'assistant',
+        title: 'Assistant',
+        render: () => <ConfigAssistantPanel config={assistantConfig} service={service} />,
+      },
+    ],
+    [localEnabled, oidcEnabled, isAdmin, isOidcUser, user?.id, currentUserLabel, scopes, audit, assistantConfig, service],
+  );
+
   return (
-    <PageLayout>
-      <PageHeader
-        title="Settings"
-        description={`Runtime configuration and local account management for ${service} (v${version}).`}
-      />
-
-      <Section title="Authentication" description="Active sign-in methods for this service.">
-        <Card>
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            <StatusPill status={localEnabled ? 'success' : 'warning'}>
-              {localEnabled ? 'Local login enabled' : 'Local login disabled'}
-            </StatusPill>
-            <StatusPill status={oidcEnabled ? 'success' : 'info'}>
-              {oidcEnabled ? 'OIDC enabled' : 'OIDC disabled'}
-            </StatusPill>
-            {user ? (
-              <span className="text-af-dark-300 dark:text-af-light-300">
-                Signed in as <span className="font-medium text-af-dark-primary dark:text-af-light-primary">{user.username}</span> ({user.role})
-              </span>
-            ) : localEnabled ? (
-              <a
-                href="/login"
-                className="rounded-af bg-af-accent-500 px-3 py-1.5 text-xs font-medium text-af-light-primary hover:bg-af-accent-600"
-              >
-                Sign in
-              </a>
-            ) : null}
-          </div>
-        </Card>
-      </Section>
-
-      {localEnabled && !user ? (
-        <Card
-          title="Local Users"
-          description="Sign in with a local administrator account to manage users or update your password."
-        >
-          <a
-            href="/login"
-            className="inline-block rounded-af border border-af-light-300 px-3 py-1.5 text-xs font-medium text-af-dark-primary hover:border-af-accent-500 dark:border-af-dark-300 dark:text-af-light-primary"
-          >
-            Go to sign in
-          </a>
-        </Card>
-      ) : (
-        <LocalUsersPanel
-          localEnabled={localEnabled}
-          isAdmin={user?.role === 'admin'}
-          currentUserId={user?.id}
-          canChangeOwnPassword={Boolean(user)}
-        />
-      )}
-    </PageLayout>
+    <SettingsPage
+      title="Settings"
+      description={`Runtime configuration and account management for ${service} (v${version}).`}
+      sections={sections}
+    />
   );
 }

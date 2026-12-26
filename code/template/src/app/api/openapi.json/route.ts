@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 
 const routes = buildCoreRoutes({
   service: config.service,
-  include: { apiKeys: false, audit: false },
+  include: { apiKeys: true, audit: true },
 });
 
 const handler = createOpenApiHandler({

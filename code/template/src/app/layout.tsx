@@ -26,7 +26,6 @@ export const viewport: Viewport = { themeColor: '#0a0a0a' };
 const NAV = [
   { id: 'home', label: 'Home', href: '/' },
   { id: 'assistant', label: 'Assistant', href: '/assistant' },
-  { id: 'settings', label: 'Settings', href: '/settings' },
 ];
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
