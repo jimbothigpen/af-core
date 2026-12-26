@@ -38,6 +38,7 @@ export {
   DEFAULT_OPENBAO_MAX_RESPONSE_BYTES,
   DEFAULT_OPENBAO_MOUNT,
   DEFAULT_OPENBAO_TIMEOUT_MS,
+  SecretStoreProtocolError,
   OpenBaoSecretStore,
   isOpenBaoConfigured,
   resolveOpenBaoConfig,

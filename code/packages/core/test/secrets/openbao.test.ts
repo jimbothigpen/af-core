@@ -104,7 +104,7 @@ describe('OpenBao checked envelopes and shared list contract', () => {
     const store = testStore(async (input) => {
       const url = new URL(String(input));
       if (url.searchParams.has('list')) {
-        const prefix = url.pathname.split('/metadata')[1]?.replace(/^\//, '') ?? '';
+        const prefix = decodeURIComponent(url.pathname.split('/metadata')[1]?.replace(/^\//, '') ?? '');
         const relative = keys.filter(k => k.startsWith(prefix ? `${prefix}/` : ''))
           .map(k => k.slice(prefix ? prefix.length + 1 : 0));
         const children = [...new Set(relative.map(k => k.includes('/') ? `${k.split('/')[0]}/` : k))];
