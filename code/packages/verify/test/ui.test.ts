@@ -499,7 +499,7 @@ describe('Suite Chrome gallery', () => {
 
     const findings = findUiViolations(dir);
     const colorFindings = findings.filter((f) => f.kind === 'css-own-color');
-    const tokenFindings = findings.filter((f) => f.kind === 'css-af-token-override');
+    const tokenFindings = findings.filter((f) => f.kind === 'css-global-override');
     expect(colorFindings.some((f) => f.message.includes('red'))).toBe(true);
     expect(colorFindings.some((f) => f.message.includes('blue'))).toBe(true);
     expect(tokenFindings.some((f) => f.message.includes('--af-x'))).toBe(true);
