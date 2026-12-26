@@ -533,6 +533,115 @@ function buildRenamedIndexName(backupName: string, indexName: string): string {
   return candidate.length <= 63 ? candidate : candidate.slice(0, 63);
 }
 
+const CONVERT_META_TABLE = '_af_convert_meta';
+
+interface PgSavedFk {
+  tableName: string;
+  constraintName: string;
+  localColumns: string[];
+  foreignColumns: string[];
+  onUpdate: string;
+  onDelete: string;
+  columnTypes: Array<{ column: string; type: string }>;
+}
+
+interface SqliteSavedFkTable {
+  tableName: string;
+  origSql: string;
+  origIndexes: Array<{ name: string; sql: string }>;
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as PromiseLike<unknown>).then === 'function'
+  );
+}
+
+function assertSyncConvertersForSqlite(
+  coreColumns: string[],
+  columns: Record<string, ColumnMapper>,
+): void {
+  for (const coreCol of coreColumns) {
+    const mapper = columns[coreCol];
+    if (typeof mapper === 'function' && mapper.constructor?.name === 'AsyncFunction') {
+      throw new Error(
+        `Async column converter for "${coreCol}" is not supported on SQLite`,
+      );
+    }
+  }
+}
+
+function mapRowSqlite(
+  row: Record<string, unknown>,
+  coreColumns: string[],
+  columns: Record<string, ColumnMapper>,
+): unknown[] {
+  const values: unknown[] = [];
+  for (const coreCol of coreColumns) {
+    const mapper = columns[coreCol]!;
+    let raw: unknown;
+    if (typeof mapper === 'string') {
+      raw = row[mapper];
+    } else {
+      raw = mapper(row);
+      if (isThenable(raw)) {
+        Promise.resolve(raw).catch(() => {});
+        throw new Error(
+          `Async column converter for "${coreCol}" is not supported on SQLite`,
+        );
+      }
+    }
+    if (raw === undefined) raw = null;
+    if (raw instanceof Date) {
+      raw = raw.getTime();
+    } else if (typeof raw === 'boolean') {
+      raw = raw ? 1 : 0;
+    }
+    values.push(raw);
+  }
+  return values;
+}
+
+function rewriteSqliteCreateTableName(sql: string, newTableName: string): string {
+  const match = /^(\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[^\s(]+)(.*)$/is.exec(
+    sql,
+  );
+  if (!match) {
+    throw new Error(`Unable to rewrite SQLite table DDL: ${sql}`);
+  }
+  return `${match[1]}${quoteIdent(newTableName)}${match[2]}`;
+}
+
+function rebuildSqliteTableFromSql(
+  sqlite: SqliteTransactionClient['sqlite'],
+  tableName: string,
+  createSql: string,
+  indexes: Array<{ name: string; sql: string }>,
+): void {
+  const tmpName = `__af_rewire_${tableName}`;
+  const qTable = quoteIdent(tableName);
+  const qTmp = quoteIdent(tmpName);
+
+  sqlite.exec(`DROP TABLE IF EXISTS ${qTmp}`);
+  sqlite.exec(rewriteSqliteCreateTableName(createSql, tmpName));
+  sqlite.exec(`INSERT INTO ${qTmp} SELECT * FROM ${qTable}`);
+  sqlite.exec(`DROP TABLE ${qTable}`);
+  sqlite.exec(`ALTER TABLE ${qTmp} RENAME TO ${qTable}`);
+
+  for (const idx of indexes) {
+    sqlite.exec(idx.sql);
+  }
+
+  const fkErrors = sqlite.prepare(`PRAGMA foreign_key_check(${qTable})`).all();
+  if (fkErrors.length > 0) {
+    throw new Error(
+      `Foreign key check failed on SQLite table "${tableName}" after rewiring`,
+    );
+  }
+}
+
 async function convertTablePg(
   tx: PgTransactionClient,
   options: ConvertTableOptions,
@@ -592,8 +701,34 @@ async function convertTablePg(
     );
   }
 
+  const savedFks: PgSavedFk[] = [];
   const rewiredForeignKeys: Array<{ table: string; constraint: string }> = [];
   for (const fk of fkRows) {
+    const columnTypes: Array<{ column: string; type: string }> = [];
+    for (const localCol of fk.local_columns) {
+      const { rows: typeRows } = await tx.client.query<{ formatted_type: string }>(
+        `SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) AS formatted_type
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         WHERE c.oid = to_regclass($1)
+           AND a.attname = $2
+           AND NOT a.attisdropped`,
+        [quoteIdent(fk.table_name), localCol],
+      );
+      if (typeRows[0]?.formatted_type) {
+        columnTypes.push({ column: localCol, type: typeRows[0].formatted_type });
+      }
+    }
+    savedFks.push({
+      tableName: fk.table_name,
+      constraintName: fk.constraint_name,
+      localColumns: fk.local_columns,
+      foreignColumns: fk.foreign_columns,
+      onUpdate: PG_FK_ACTION[fk.confupdtype] ?? 'NO ACTION',
+      onDelete: PG_FK_ACTION[fk.confdeltype] ?? 'NO ACTION',
+      columnTypes,
+    });
+
     await tx.client.query(
       `ALTER TABLE ${quoteIdent(fk.table_name)} DROP CONSTRAINT ${quoteIdent(fk.constraint_name)}`,
     );
@@ -635,9 +770,62 @@ async function convertTablePg(
     renamedIndexes.push({ from: idx.index_name, to: newName });
   }
 
+  // Rename any remaining clashing indexes on other tables (e.g. <table>_core from an earlier revert)
+  if (spec.indexNames.length > 0) {
+    const { rows: otherIdxRows } = await tx.client.query<{
+      table_name: string;
+      index_name: string;
+      constraint_name: string | null;
+    }>(
+      `SELECT
+         tbl.relname AS table_name,
+         idx.relname AS index_name,
+         con.conname AS constraint_name
+       FROM pg_index i
+       JOIN pg_class tbl ON tbl.oid = i.indrelid
+       JOIN pg_class idx ON idx.oid = i.indexrelid
+       JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+       LEFT JOIN pg_constraint con ON con.conindid = i.indexrelid
+       WHERE ns.nspname = current_schema()
+         AND idx.relname = ANY($1)
+         AND tbl.relname <> $2`,
+      [spec.indexNames, backupName],
+    );
+    for (const idx of otherIdxRows) {
+      const newName = buildRenamedIndexName(idx.table_name, idx.index_name);
+      if (idx.constraint_name) {
+        await tx.client.query(
+          `ALTER TABLE ${quoteIdent(idx.table_name)} RENAME CONSTRAINT ${quoteIdent(idx.constraint_name)} TO ${quoteIdent(newName)}`,
+        );
+      } else {
+        await tx.client.query(`ALTER INDEX ${quoteIdent(idx.index_name)} RENAME TO ${quoteIdent(newName)}`);
+      }
+    }
+  }
+
   // Create core table and its indexes
   for (const stmt of spec.pg) {
     await tx.client.query(stmt);
+  }
+
+  // Verify all core indexes exist on the newly created table
+  if (spec.indexNames.length > 0) {
+    const { rows: verifiedIdxRows } = await tx.client.query<{ index_name: string }>(
+      `SELECT idx.relname AS index_name
+       FROM pg_index i
+       JOIN pg_class tbl ON tbl.oid = i.indrelid
+       JOIN pg_class idx ON idx.oid = i.indexrelid
+       WHERE tbl.oid = to_regclass($1)
+         AND idx.relname = ANY($2)`,
+      [qTable, spec.indexNames],
+    );
+    const verifiedSet = new Set(verifiedIdxRows.map((r) => r.index_name));
+    const missing = spec.indexNames.filter((name) => !verifiedSet.has(name));
+    if (missing.length > 0) {
+      throw new Error(
+        `Missing core indexes on "${table}" after conversion: ${missing.join(', ')}`,
+      );
+    }
   }
 
   // Copy rows in batches
@@ -721,6 +909,23 @@ async function convertTablePg(
     );
   }
 
+  if (savedFks.length > 0) {
+    await tx.client.query(
+      `CREATE TABLE IF NOT EXISTS ${quoteIdent(CONVERT_META_TABLE)} (
+         table_name text NOT NULL,
+         backup_name text NOT NULL,
+         meta_json text NOT NULL,
+         PRIMARY KEY (table_name, backup_name)
+       )`,
+    );
+    await tx.client.query(
+      `INSERT INTO ${quoteIdent(CONVERT_META_TABLE)} (table_name, backup_name, meta_json)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (table_name, backup_name) DO UPDATE SET meta_json = EXCLUDED.meta_json`,
+      [table, backupName, JSON.stringify({ fks: savedFks })],
+    );
+  }
+
   return {
     table,
     backupName,
@@ -740,12 +945,14 @@ function rewriteSqliteCreateIndex(sql: string, newIndexName: string, tableName: 
   return `${match[1]}${quoteIdent(newIndexName)}${match[2]}${quoteIdent(tableName)}${match[3]}`;
 }
 
-async function convertTableSqlite(
+function convertTableSqlite(
   tx: SqliteTransactionClient,
   options: ConvertTableOptions,
   validated: ReturnType<typeof validateConvertOptions>,
-): Promise<ConvertTableResult> {
+): ConvertTableResult {
   const { spec, table, backupName, batchSize, coreColumns } = validated;
+  assertSyncConvertersForSqlite(coreColumns, options.columns);
+
   const qTable = quoteIdent(table);
   const qBackup = quoteIdent(backupName);
   const sqlite = tx.sqlite;
@@ -764,12 +971,15 @@ async function convertTableSqlite(
     throw new Error(`Backup table "${backupName}" already exists`);
   }
 
-  // Check incoming foreign keys from other tables
+  // Check incoming foreign keys from other tables (capture original DDL before any rename)
   const otherTables = sqlite
-    .prepare<[string], { name: string }>(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != ?`,
+    .prepare<[string, string], { name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != ? AND name != ? AND sql IS NOT NULL`,
     )
-    .all(table);
+    .all(table, CONVERT_META_TABLE);
+
+  const tablesToRewire: SqliteSavedFkTable[] = [];
+  const rewiredForeignKeys: Array<{ table: string; constraint: string }> = [];
 
   for (const other of otherTables) {
     const fks = sqlite.prepare(`PRAGMA foreign_key_list(${quoteIdent(other.name)})`).all() as Array<{
@@ -777,163 +987,457 @@ async function convertTableSqlite(
       from: string;
       to: string;
     }>;
-    const match = fks.find((fk) => fk.table === table);
-    if (match) {
+    const matches = fks.filter((fk) => fk.table === table);
+    if (matches.length > 0) {
       if (!options.rewireForeignKeys) {
+        const first = matches[0]!;
         throw new Error(
-          `Cannot convert table "${table}": foreign key on table "${other.name}" (${match.from} -> ${table}.${match.to}) references it`,
+          `Cannot convert table "${table}": foreign key on table "${other.name}" (${first.from} -> ${table}.${first.to}) references it`,
         );
       }
+      const origIndexes = sqlite
+        .prepare<[string], { name: string; sql: string }>(
+          `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+        )
+        .all(other.name);
+      tablesToRewire.push({
+        tableName: other.name,
+        origSql: other.sql,
+        origIndexes,
+      });
+      for (const m of matches) {
+        rewiredForeignKeys.push({ table: other.name, constraint: `${other.name}_${m.from}_fkey` });
+      }
+    }
+  }
+
+  sqlite.exec('SAVEPOINT af_convert_table');
+  try {
+    // Rename old table to backupName
+    sqlite.exec(`ALTER TABLE ${qTable} RENAME TO ${qBackup}`);
+
+    // Rename clashing indexes on backupName
+    const idxRows = sqlite
+      .prepare<[string], { name: string; sql: string }>(
+        `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+      )
+      .all(backupName);
+
+    const clashingNames = new Set(spec.indexNames);
+    const renamedIndexes: Array<{ from: string; to: string }> = [];
+    for (const idx of idxRows) {
+      if (!clashingNames.has(idx.name)) continue;
+      const newName = buildRenamedIndexName(backupName, idx.name);
+      sqlite.exec(`DROP INDEX ${quoteIdent(idx.name)}`);
+      sqlite.exec(rewriteSqliteCreateIndex(idx.sql, newName, backupName));
+      renamedIndexes.push({ from: idx.name, to: newName });
+    }
+
+    // Rename any remaining clashing indexes on other tables (e.g. <table>_core from an earlier revert)
+    for (const idxName of spec.indexNames) {
+      const clash = sqlite
+        .prepare<[string, string], { name: string; tbl_name: string; sql: string | null }>(
+          `SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name = ? AND tbl_name != ?`,
+        )
+        .get(idxName, backupName);
+      if (clash && clash.sql) {
+        const newName = buildRenamedIndexName(clash.tbl_name, clash.name);
+        sqlite.exec(`DROP INDEX ${quoteIdent(clash.name)}`);
+        sqlite.exec(rewriteSqliteCreateIndex(clash.sql, newName, clash.tbl_name));
+      }
+    }
+
+    // Create core table and its indexes
+    for (const stmt of spec.sqlite) {
+      sqlite.exec(stmt);
+    }
+
+    // Verify all core indexes exist on the new table
+    if (spec.indexNames.length > 0) {
+      const createdIdxRows = sqlite
+        .prepare<[string], { name: string }>(
+          `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?`,
+        )
+        .all(table);
+      const createdSet = new Set(createdIdxRows.map((r) => r.name));
+      const missing = spec.indexNames.filter((name) => !createdSet.has(name));
+      if (missing.length > 0) {
+        throw new Error(
+          `Missing core indexes on "${table}" after conversion: ${missing.join(', ')}`,
+        );
+      }
+    }
+
+    // Copy rows in batches
+    const expectedRow = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${qBackup}`).get() as { count: number };
+    const expectedCount = expectedRow.count;
+
+    const quotedCols = coreColumns.map(quoteIdent).join(', ');
+    const singlePlaceholders = `(${coreColumns.map(() => '?').join(', ')})`;
+    const maxRowsPerInsert = Math.max(1, Math.floor(900 / coreColumns.length));
+    const selectBatch = sqlite.prepare(`SELECT * FROM ${qBackup} ORDER BY rowid LIMIT ? OFFSET ?`);
+
+    let offset = 0;
+    while (true) {
+      const batch = selectBatch.all(batchSize, offset) as Array<Record<string, unknown>>;
+      if (batch.length === 0) break;
+
+      for (let i = 0; i < batch.length; i += maxRowsPerInsert) {
+        const chunk = batch.slice(i, i + maxRowsPerInsert);
+        const params: unknown[] = [];
+        const tuples: string[] = [];
+        for (const row of chunk) {
+          const mapped = mapRowSqlite(row, coreColumns, options.columns);
+          params.push(...mapped);
+          tuples.push(singlePlaceholders);
+        }
+        sqlite.prepare(`INSERT INTO ${qTable} (${quotedCols}) VALUES ${tuples.join(', ')}`).run(...params);
+      }
+
+      offset += batch.length;
+    }
+
+    const actualRow = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${qTable}`).get() as { count: number };
+    if (actualRow.count !== expectedCount) {
       throw new Error(
-        `SQLite foreign key rewiring for table "${other.name}" is not supported automatically`,
+        `Row count mismatch converting "${table}": expected ${expectedCount}, got ${actualRow.count}`,
       );
     }
-  }
 
-  // Rename old table to backupName
-  sqlite.exec(`ALTER TABLE ${qTable} RENAME TO ${qBackup}`);
-
-  // Rename clashing indexes on backupName
-  const idxRows = sqlite
-    .prepare<[string], { name: string; sql: string }>(
-      `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
-    )
-    .all(backupName);
-
-  const clashingNames = new Set(spec.indexNames);
-  const renamedIndexes: Array<{ from: string; to: string }> = [];
-  for (const idx of idxRows) {
-    if (!clashingNames.has(idx.name)) continue;
-    const newName = buildRenamedIndexName(backupName, idx.name);
-    sqlite.exec(`DROP INDEX ${quoteIdent(idx.name)}`);
-    sqlite.exec(rewriteSqliteCreateIndex(idx.sql, newName, backupName));
-    renamedIndexes.push({ from: idx.name, to: newName });
-  }
-
-  // Create core table and its indexes
-  for (const stmt of spec.sqlite) {
-    sqlite.exec(stmt);
-  }
-
-  // Copy rows in batches
-  const expectedRow = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${qBackup}`).get() as { count: number };
-  const expectedCount = expectedRow.count;
-
-  const quotedCols = coreColumns.map(quoteIdent).join(', ');
-  const singlePlaceholders = `(${coreColumns.map(() => '?').join(', ')})`;
-  const maxRowsPerInsert = Math.max(1, Math.floor(900 / coreColumns.length));
-  const selectBatch = sqlite.prepare(`SELECT * FROM ${qBackup} ORDER BY rowid LIMIT ? OFFSET ?`);
-
-  let offset = 0;
-  while (true) {
-    const batch = selectBatch.all(batchSize, offset) as Array<Record<string, unknown>>;
-    if (batch.length === 0) break;
-
-    for (let i = 0; i < batch.length; i += maxRowsPerInsert) {
-      const chunk = batch.slice(i, i + maxRowsPerInsert);
-      const params: unknown[] = [];
-      const tuples: string[] = [];
-      for (const row of chunk) {
-        const mapped = await mapRow(row, coreColumns, options.columns, 'sqlite');
-        params.push(...mapped);
-        tuples.push(singlePlaceholders);
-      }
-      sqlite.prepare(`INSERT INTO ${qTable} (${quotedCols}) VALUES ${tuples.join(', ')}`).run(...params);
+    // Rebuild referencing tables so their FKs point to the new core table
+    for (const ref of tablesToRewire) {
+      rebuildSqliteTableFromSql(sqlite, ref.tableName, ref.origSql, ref.origIndexes);
     }
 
-    offset += batch.length;
-  }
+    if (tablesToRewire.length > 0) {
+      sqlite.exec(
+        `CREATE TABLE IF NOT EXISTS ${quoteIdent(CONVERT_META_TABLE)} (
+           table_name TEXT NOT NULL,
+           backup_name TEXT NOT NULL,
+           meta_json TEXT NOT NULL,
+           PRIMARY KEY (table_name, backup_name)
+         )`,
+      );
+      sqlite
+        .prepare(
+          `INSERT INTO ${quoteIdent(CONVERT_META_TABLE)} (table_name, backup_name, meta_json)
+           VALUES (?, ?, ?)
+           ON CONFLICT (table_name, backup_name) DO UPDATE SET meta_json = excluded.meta_json`,
+        )
+        .run(table, backupName, JSON.stringify({ tables: tablesToRewire }));
+    }
 
-  const actualRow = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${qTable}`).get() as { count: number };
-  if (actualRow.count !== expectedCount) {
-    throw new Error(
-      `Row count mismatch converting "${table}": expected ${expectedCount}, got ${actualRow.count}`,
-    );
+    sqlite.exec('RELEASE SAVEPOINT af_convert_table');
+    return {
+      table,
+      backupName,
+      copiedRows: actualRow.count,
+      renamedIndexes,
+      rewiredForeignKeys,
+    };
+  } catch (err) {
+    sqlite.exec('ROLLBACK TO SAVEPOINT af_convert_table');
+    sqlite.exec('RELEASE SAVEPOINT af_convert_table');
+    throw err;
   }
-
-  return {
-    table,
-    backupName,
-    copiedRows: actualRow.count,
-    renamedIndexes,
-    rewiredForeignKeys: [],
-  };
 }
 
 /**
  * Moves a service's existing table to core's schema inside a migration transaction.
  * Renames the old table to `backupName`, creates core's table, copies rows in batches,
  * and verifies identical row counts.
+ *
+ * Returns `ConvertTableResult` synchronously on SQLite and `Promise<ConvertTableResult>` on PostgreSQL.
  */
-export async function convertTable(
+export function convertTable(
+  tx: SqliteTransactionClient,
+  options: ConvertTableOptions,
+): ConvertTableResult;
+export function convertTable(
+  tx: PgTransactionClient,
+  options: ConvertTableOptions,
+): Promise<ConvertTableResult>;
+export function convertTable(
   tx: TransactionClient,
   options: ConvertTableOptions,
-): Promise<ConvertTableResult> {
+): ConvertTableResult | Promise<ConvertTableResult>;
+export function convertTable(
+  tx: TransactionClient,
+  options: ConvertTableOptions,
+): ConvertTableResult | Promise<ConvertTableResult> {
   const validated = validateConvertOptions(options);
   return tx.backend === 'postgres'
     ? convertTablePg(tx, options, validated)
     : convertTableSqlite(tx, options, validated);
 }
 
-/**
- * Reverts a `convertTable` migration by moving the current core table to
- * `<table>_core` and restoring `<table>_before_core` back to `<table>`.
- */
-export async function revertTable(
-  tx: TransactionClient,
-  table: CoreTableName | (string & {}),
-  options: RevertTableOptions = {},
+async function revertTablePg(
+  tx: PgTransactionClient,
+  table: string,
+  spec: CoreTableSpec,
+  backupName: string,
+  coreBackupName: string,
 ): Promise<RevertTableResult> {
-  getCoreTableSpec(table);
-  const backupName = options.backupName ?? `${table}_before_core`;
-  const coreBackupName = options.coreBackupName ?? `${table}_core`;
-
   const qTable = quoteIdent(table);
   const qBackup = quoteIdent(backupName);
   const qCoreBackup = quoteIdent(coreBackupName);
 
-  if (tx.backend === 'postgres') {
-    const { rows } = await tx.client.query<{
-      has_table: boolean;
-      has_backup: boolean;
-      has_core_backup: boolean;
-    }>(
-      `SELECT
-         to_regclass($1) IS NOT NULL AS has_table,
-         to_regclass($2) IS NOT NULL AS has_backup,
-         to_regclass($3) IS NOT NULL AS has_core_backup`,
-      [qTable, qBackup, qCoreBackup],
+  const { rows } = await tx.client.query<{
+    has_table: boolean;
+    has_backup: boolean;
+    has_core_backup: boolean;
+    has_meta: boolean;
+  }>(
+    `SELECT
+       to_regclass($1) IS NOT NULL AS has_table,
+       to_regclass($2) IS NOT NULL AS has_backup,
+       to_regclass($3) IS NOT NULL AS has_core_backup,
+       to_regclass($4) IS NOT NULL AS has_meta`,
+    [qTable, qBackup, qCoreBackup, quoteIdent(CONVERT_META_TABLE)],
+  );
+  const state = rows[0]!;
+  if (!state.has_table) throw new Error(`Table "${table}" does not exist`);
+  if (!state.has_backup) throw new Error(`Backup table "${backupName}" does not exist`);
+  if (state.has_core_backup) throw new Error(`Core backup table "${coreBackupName}" already exists`);
+
+  let savedFks: PgSavedFk[] = [];
+  if (state.has_meta) {
+    const { rows: metaRows } = await tx.client.query<{ meta_json: string }>(
+      `SELECT meta_json FROM ${quoteIdent(CONVERT_META_TABLE)} WHERE table_name = $1 AND backup_name = $2`,
+      [table, backupName],
     );
-    const state = rows[0]!;
-    if (!state.has_table) throw new Error(`Table "${table}" does not exist`);
-    if (!state.has_backup) throw new Error(`Backup table "${backupName}" does not exist`);
-    if (state.has_core_backup) throw new Error(`Core backup table "${coreBackupName}" already exists`);
-
-    await tx.client.query(`ALTER TABLE ${qTable} RENAME TO ${qCoreBackup}`);
-    await tx.client.query(`ALTER TABLE ${qBackup} RENAME TO ${qTable}`);
-  } else {
-    const sqlite = tx.sqlite;
-    const hasTable = sqlite
-      .prepare<[string], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
-      .get(table);
-    const hasBackup = sqlite
-      .prepare<[string], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
-      .get(backupName);
-    const hasCoreBackup = sqlite
-      .prepare<[string], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
-      .get(coreBackupName);
-
-    if (!hasTable) throw new Error(`Table "${table}" does not exist`);
-    if (!hasBackup) throw new Error(`Backup table "${backupName}" does not exist`);
-    if (hasCoreBackup) throw new Error(`Core backup table "${coreBackupName}" already exists`);
-
-    sqlite.exec(`ALTER TABLE ${qTable} RENAME TO ${qCoreBackup}`);
-    sqlite.exec(`ALTER TABLE ${qBackup} RENAME TO ${qTable}`);
+    if (metaRows[0]?.meta_json) {
+      const parsed = JSON.parse(metaRows[0].meta_json) as { fks?: PgSavedFk[] };
+      savedFks = parsed.fks ?? [];
+    }
   }
 
-  return {
-    table,
-    restoredFrom: backupName,
-    coreBackupName,
-  };
+  for (const fk of savedFks) {
+    await tx.client.query(
+      `ALTER TABLE ${quoteIdent(fk.tableName)} DROP CONSTRAINT IF EXISTS ${quoteIdent(fk.constraintName)}`,
+    );
+  }
+
+  await tx.client.query(`ALTER TABLE ${qTable} RENAME TO ${qCoreBackup}`);
+
+  // Rename clashing indexes on <table>_core so original index names are free for the restored table
+  if (spec.indexNames.length > 0) {
+    const { rows: coreIdxRows } = await tx.client.query<{
+      index_name: string;
+      constraint_name: string | null;
+    }>(
+      `SELECT idx.relname AS index_name, con.conname AS constraint_name
+       FROM pg_index i
+       JOIN pg_class tbl ON tbl.oid = i.indrelid
+       JOIN pg_class idx ON idx.oid = i.indexrelid
+       LEFT JOIN pg_constraint con ON con.conindid = i.indexrelid
+       WHERE tbl.oid = to_regclass($1)
+         AND NOT i.indisprimary
+         AND idx.relname = ANY($2)`,
+      [qCoreBackup, spec.indexNames],
+    );
+    for (const idx of coreIdxRows) {
+      const newName = buildRenamedIndexName(coreBackupName, idx.index_name);
+      if (idx.constraint_name) {
+        await tx.client.query(
+          `ALTER TABLE ${qCoreBackup} RENAME CONSTRAINT ${quoteIdent(idx.constraint_name)} TO ${quoteIdent(newName)}`,
+        );
+      } else {
+        await tx.client.query(`ALTER INDEX ${quoteIdent(idx.index_name)} RENAME TO ${quoteIdent(newName)}`);
+      }
+    }
+  }
+
+  await tx.client.query(`ALTER TABLE ${qBackup} RENAME TO ${qTable}`);
+
+  // Restore original index names on the restored table
+  if (spec.indexNames.length > 0) {
+    const renamedMap = new Map<string, string>();
+    for (const origName of spec.indexNames) {
+      renamedMap.set(buildRenamedIndexName(backupName, origName), origName);
+    }
+    const { rows: restoredIdxRows } = await tx.client.query<{
+      index_name: string;
+      constraint_name: string | null;
+    }>(
+      `SELECT idx.relname AS index_name, con.conname AS constraint_name
+       FROM pg_index i
+       JOIN pg_class tbl ON tbl.oid = i.indrelid
+       JOIN pg_class idx ON idx.oid = i.indexrelid
+       LEFT JOIN pg_constraint con ON con.conindid = i.indexrelid
+       WHERE tbl.oid = to_regclass($1)
+         AND NOT i.indisprimary
+         AND idx.relname = ANY($2)`,
+      [qTable, Array.from(renamedMap.keys())],
+    );
+    for (const idx of restoredIdxRows) {
+      const origName = renamedMap.get(idx.index_name);
+      if (!origName) continue;
+      if (idx.constraint_name) {
+        await tx.client.query(
+          `ALTER TABLE ${qTable} RENAME CONSTRAINT ${quoteIdent(idx.constraint_name)} TO ${quoteIdent(origName)}`,
+        );
+      } else {
+        await tx.client.query(`ALTER INDEX ${quoteIdent(idx.index_name)} RENAME TO ${quoteIdent(origName)}`);
+      }
+    }
+  }
+
+  // Restore original column types and foreign keys pointing back to the restored table
+  for (const fk of savedFks) {
+    const qRefTable = quoteIdent(fk.tableName);
+    for (const colType of fk.columnTypes) {
+      const { rows: curRows } = await tx.client.query<{ formatted_type: string }>(
+        `SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) AS formatted_type
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         WHERE c.oid = to_regclass($1)
+           AND a.attname = $2
+           AND NOT a.attisdropped`,
+        [qRefTable, colType.column],
+      );
+      if (curRows[0]?.formatted_type && curRows[0].formatted_type !== colType.type) {
+        const qCol = quoteIdent(colType.column);
+        await tx.client.query(
+          `ALTER TABLE ${qRefTable} ALTER COLUMN ${qCol} TYPE ${colType.type} USING ${qCol}::${colType.type}`,
+        );
+      }
+    }
+    const localList = fk.localColumns.map(quoteIdent).join(', ');
+    const foreignList = fk.foreignColumns.map(quoteIdent).join(', ');
+    await tx.client.query(
+      `ALTER TABLE ${qRefTable} ADD CONSTRAINT ${quoteIdent(fk.constraintName)}
+       FOREIGN KEY (${localList}) REFERENCES ${qTable} (${foreignList})
+       ON UPDATE ${fk.onUpdate} ON DELETE ${fk.onDelete}`,
+    );
+  }
+
+  if (state.has_meta && savedFks.length > 0) {
+    await tx.client.query(
+      `DELETE FROM ${quoteIdent(CONVERT_META_TABLE)} WHERE table_name = $1 AND backup_name = $2`,
+      [table, backupName],
+    );
+  }
+
+  return { table, restoredFrom: backupName, coreBackupName };
+}
+
+function revertTableSqlite(
+  tx: SqliteTransactionClient,
+  table: string,
+  spec: CoreTableSpec,
+  backupName: string,
+  coreBackupName: string,
+): RevertTableResult {
+  const sqlite = tx.sqlite;
+  const qTable = quoteIdent(table);
+  const qBackup = quoteIdent(backupName);
+  const qCoreBackup = quoteIdent(coreBackupName);
+
+  const hasTable = sqlite
+    .prepare<[string], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(table);
+  const hasBackup = sqlite
+    .prepare<[string], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(backupName);
+  const hasCoreBackup = sqlite
+    .prepare<[string], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(coreBackupName);
+
+  if (!hasTable) throw new Error(`Table "${table}" does not exist`);
+  if (!hasBackup) throw new Error(`Backup table "${backupName}" does not exist`);
+  if (hasCoreBackup) throw new Error(`Core backup table "${coreBackupName}" already exists`);
+
+  sqlite.exec(`ALTER TABLE ${qTable} RENAME TO ${qCoreBackup}`);
+
+  // Rename clashing indexes on <table>_core so original index names are free
+  const clashingNames = new Set(spec.indexNames);
+  const coreIdxRows = sqlite
+    .prepare<[string], { name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+    )
+    .all(coreBackupName);
+  for (const idx of coreIdxRows) {
+    if (!clashingNames.has(idx.name)) continue;
+    const newName = buildRenamedIndexName(coreBackupName, idx.name);
+    sqlite.exec(`DROP INDEX ${quoteIdent(idx.name)}`);
+    sqlite.exec(rewriteSqliteCreateIndex(idx.sql, newName, coreBackupName));
+  }
+
+  sqlite.exec(`ALTER TABLE ${qBackup} RENAME TO ${qTable}`);
+
+  // Restore original index names on the restored table
+  const renamedMap = new Map<string, string>();
+  for (const origName of spec.indexNames) {
+    renamedMap.set(buildRenamedIndexName(backupName, origName), origName);
+  }
+  const restoredIdxRows = sqlite
+    .prepare<[string], { name: string; sql: string }>(
+      `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+    )
+    .all(table);
+  for (const idx of restoredIdxRows) {
+    const origName = renamedMap.get(idx.name);
+    if (!origName) continue;
+    sqlite.exec(`DROP INDEX ${quoteIdent(idx.name)}`);
+    sqlite.exec(rewriteSqliteCreateIndex(idx.sql, origName, table));
+  }
+
+  // Restore rewired foreign keys pointing back to the restored table
+  const hasMeta = sqlite
+    .prepare<[string], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(CONVERT_META_TABLE);
+  if (hasMeta) {
+    const metaRow = sqlite
+      .prepare<[string, string], { meta_json: string }>(
+        `SELECT meta_json FROM ${quoteIdent(CONVERT_META_TABLE)} WHERE table_name = ? AND backup_name = ?`,
+      )
+      .get(table, backupName);
+    if (metaRow?.meta_json) {
+      const parsed = JSON.parse(metaRow.meta_json) as { tables?: SqliteSavedFkTable[] };
+      for (const ref of parsed.tables ?? []) {
+        rebuildSqliteTableFromSql(sqlite, ref.tableName, ref.origSql, ref.origIndexes);
+      }
+      sqlite
+        .prepare(`DELETE FROM ${quoteIdent(CONVERT_META_TABLE)} WHERE table_name = ? AND backup_name = ?`)
+        .run(table, backupName);
+    }
+  }
+
+  return { table, restoredFrom: backupName, coreBackupName };
+}
+
+/**
+ * Reverts a `convertTable` migration by moving the current core table to
+ * `<table>_core` and restoring `<table>_before_core` back to `<table>`.
+ *
+ * Returns `RevertTableResult` synchronously on SQLite and `Promise<RevertTableResult>` on PostgreSQL.
+ */
+export function revertTable(
+  tx: SqliteTransactionClient,
+  table: CoreTableName | (string & {}),
+  options?: RevertTableOptions,
+): RevertTableResult;
+export function revertTable(
+  tx: PgTransactionClient,
+  table: CoreTableName | (string & {}),
+  options?: RevertTableOptions,
+): Promise<RevertTableResult>;
+export function revertTable(
+  tx: TransactionClient,
+  table: CoreTableName | (string & {}),
+  options?: RevertTableOptions,
+): RevertTableResult | Promise<RevertTableResult>;
+export function revertTable(
+  tx: TransactionClient,
+  table: CoreTableName | (string & {}),
+  options: RevertTableOptions = {},
+): RevertTableResult | Promise<RevertTableResult> {
+  const spec = getCoreTableSpec(table);
+  const backupName = options.backupName ?? `${table}_before_core`;
+  const coreBackupName = options.coreBackupName ?? `${table}_core`;
+
+  return tx.backend === 'postgres'
+    ? revertTablePg(tx, table, spec, backupName, coreBackupName)
+    : revertTableSqlite(tx, table, spec, backupName, coreBackupName);
 }

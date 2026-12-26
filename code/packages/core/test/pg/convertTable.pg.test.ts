@@ -3,6 +3,7 @@ import {
   convertTable,
   isoTextToTimestamp,
   revertTable,
+  runAdvisoryMigrations,
   toJsonText,
   uuidToText,
   withTransaction,
@@ -365,5 +366,177 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
     expect(tables.map((r) => r.table_name)).not.toContain('users_before_core');
     const { rows } = await client.pool.query('SELECT id, oidc_sub FROM users');
     expect(rows).toEqual([{ id: 'u1', oidc_sub: 's1' }]);
+  });
+
+  it('works inside runAdvisoryMigrations on PostgreSQL', async () => {
+    const client = await schema.createClient();
+    await createAfWikiPgTables(client);
+    const u1 = '11111111-1111-4111-8111-111111111111';
+    await client.pool.query(
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ($1, 'idp', 's1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
+      [u1],
+    );
+
+    const res = await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: '0001_convert_users_pg',
+          pg: [],
+          sqlite: [],
+          async run(tx) {
+            await convertTable(tx, {
+              table: 'users',
+              columns: {
+                id: 'id',
+                email: 'email',
+                created_at: (r) => isoTextToTimestamp(r.created_at),
+                updated_at: (r) => isoTextToTimestamp(r.last_login_at),
+              },
+            });
+          },
+        },
+      ],
+    });
+
+    expect(res.applied).toEqual(['0001_convert_users_pg']);
+    const { rows } = await client.pool.query('SELECT id, email FROM users');
+    expect(rows).toEqual([{ id: u1, email: 'a@example.com' }]);
+  });
+
+  it('restores original index names on revertTable for local_users', async () => {
+    const client = await schema.createClient();
+    await client.pool.query(`
+      CREATE TABLE local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        password_hash text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX local_users_tenant_username_key ON local_users (tenant_id, username);
+      CREATE INDEX local_users_tenant_idx ON local_users (tenant_id);
+      INSERT INTO local_users (id, tenant_id, username, password_hash) VALUES ('lu1', 'default', 'alice', 'hash');
+    `);
+
+    await withTransaction(client, async (tx) => {
+      await convertTable(tx, {
+        table: 'local_users',
+        columns: {
+          id: 'id',
+          tenant_id: 'tenant_id',
+          username: 'username',
+          password_hash: 'password_hash',
+          created_at: 'created_at',
+          updated_at: 'updated_at',
+        },
+      });
+    });
+
+    await withTransaction(client, async (tx) => {
+      await revertTable(tx, 'local_users');
+    });
+
+    const { rows: idxRows } = await client.pool.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'local_users' ORDER BY indexname`,
+      [schema.schemaName],
+    );
+    expect(idxRows.map((r) => r.indexname)).toEqual([
+      'local_users_pkey',
+      'local_users_tenant_idx',
+      'local_users_tenant_username_key',
+    ]);
+  });
+
+  it('restores FK definitions and column types on revertTable so post-revert inserts succeed', async () => {
+    const client = await schema.createClient();
+    await createAfWikiPgTables(client);
+    await client.pool.query(`
+      CREATE TABLE wiki_notes (
+        id text PRIMARY KEY,
+        author_id text REFERENCES users(id) ON DELETE CASCADE
+      )
+    `);
+
+    const u1 = '11111111-1111-4111-8111-111111111111';
+    await client.pool.query(
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ($1, 'idp', 's1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
+      [u1],
+    );
+    await client.pool.query(`INSERT INTO wiki_notes (id, author_id) VALUES ('n1', $1)`, [u1]);
+
+    await withTransaction(client, async (tx) => {
+      await convertTable(tx, {
+        table: 'users',
+        rewireForeignKeys: true,
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.created_at),
+          updated_at: (r) => isoTextToTimestamp(r.last_login_at),
+        },
+      });
+    });
+
+    await withTransaction(client, async (tx) => {
+      await revertTable(tx, 'users');
+    });
+
+    const { rows: colRows } = await client.pool.query<{ data_type: string }>(
+      `SELECT data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'wiki_notes' AND column_name = 'author_id'`,
+      [schema.schemaName],
+    );
+    expect(colRows[0]?.data_type).toBe('text');
+
+    // Insert a non-UUID user into restored users and reference it from wiki_notes
+    await client.pool.query(
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ('user-after-revert', 'idp', 's2', 'b@example.com', '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z')`,
+    );
+    await client.pool.query(`INSERT INTO wiki_notes (id, author_id) VALUES ('n2', 'user-after-revert')`);
+  });
+
+  it('re-converts after a revert and ensures all core indexes exist on the new table', async () => {
+    const client = await schema.createClient();
+    await createAfWikiPgTables(client);
+    const u1 = '11111111-1111-4111-8111-111111111111';
+    await client.pool.query(
+      `INSERT INTO users (id, issuer, oidc_sub, email, created_at, last_login_at) VALUES ($1, 'idp', 's1', 'a@example.com', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
+      [u1],
+    );
+
+    await withTransaction(client, async (tx) => {
+      await convertTable(tx, {
+        table: 'users',
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.created_at),
+          updated_at: (r) => isoTextToTimestamp(r.last_login_at),
+        },
+      });
+    });
+
+    await withTransaction(client, async (tx) => {
+      await revertTable(tx, 'users');
+    });
+
+    await withTransaction(client, async (tx) => {
+      await convertTable(tx, {
+        table: 'users',
+        backupName: 'users_before_core_2',
+        columns: {
+          id: 'id',
+          email: 'email',
+          created_at: (r) => isoTextToTimestamp(r.created_at),
+          updated_at: (r) => isoTextToTimestamp(r.last_login_at),
+        },
+      });
+    });
+
+    const { rows: idxRows } = await client.pool.query<{ tablename: string; indexname: string }>(
+      `SELECT tablename, indexname FROM pg_indexes WHERE schemaname = $1 AND indexname = 'users_email_key'`,
+      [schema.schemaName],
+    );
+    expect(idxRows).toEqual([{ tablename: 'users', indexname: 'users_email_key' }]);
   });
 });
