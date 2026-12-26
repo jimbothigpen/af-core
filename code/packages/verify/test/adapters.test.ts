@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   ADAPTER_MARKER,
   ADAPTER_PACKAGE,
+  COPY_RULES,
   MAX_ADAPTER_LINES,
   adapterCheck,
   findAdapterViolations,
@@ -12,6 +13,8 @@ import {
   isCoreSpecifier,
   __private,
 } from '../src/adapters.js';
+import { parseArgs } from '../src/args.js';
+import { main } from '../src/cli.js';
 
 const roots: string[] = [];
 function scratch(): string {
@@ -270,5 +273,108 @@ describe('adapterCheck', () => {
 
   it('treats the spec fixture (marker + real import) as an adapter', () => {
     expect(__private.maskSource(`import { x } from '${ADAPTER_PACKAGE}'`).strings).toEqual([ADAPTER_PACKAGE]);
+  });
+});
+
+describe('R01-R25 copy detection, exceptions, and service modes', () => {
+  const RUN_OPTIONS = { cwd: '.', timeoutMs: 60_000, verbose: false };
+
+  it('defines copy rules covering every topic from R01 to R25', () => {
+    const topics = new Set(COPY_RULES.map((rule) => rule.topic));
+    for (let i = 1; i <= 25; i += 1) {
+      const topic = `R${String(i).padStart(2, '0')}`;
+      expect(topics.has(topic), `missing rule for ${topic}`).toBe(true);
+    }
+    for (const rule of COPY_RULES) {
+      expect(rule.filePatterns.length).toBeGreaterThan(0);
+      expect(rule.exportedNames.length).toBeGreaterThan(0);
+      expect(rule.coreReplacement.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('finds a copy as a warning by default and as an error with --strict-adapters', async () => {
+    const dir = scratch();
+    write(dir, 'package.json', JSON.stringify({ name: 'svc', version: '1.0.0', dependencies: { next: '16.0.0' } }));
+    write(dir, 'src/lib/auth/csrf.ts', 'export function assertCsrf() { return true; }\n');
+
+    const findings = findAdapterViolations(dir);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      file: 'src/lib/auth/csrf.ts',
+      topic: 'R01',
+      severity: 'warning',
+    });
+    expect(findings[0]?.reason).toContain('@agent-fabric/core/auth');
+
+    const warnResult = await adapterCheck(dir)(RUN_OPTIONS);
+    expect(warnResult.ok).toBe(true);
+    expect(warnResult.output).toContain('[warning]');
+    expect(warnResult.output).toContain('src/lib/auth/csrf.ts');
+
+    const strictResult = await adapterCheck(dir, { strictAdapters: true })(RUN_OPTIONS);
+    expect(strictResult.ok).toBe(false);
+    expect(strictResult.output).toContain('[error]');
+    expect(strictResult.output).toContain('src/lib/auth/csrf.ts');
+
+    expect(parseArgs(['--strict-adapters']).options.strictAdapters).toBe(true);
+    const exitStrict = await main(['--checks', 'adapters', '--strict-adapters', dir]);
+    expect(exitStrict).toBe(1);
+  });
+
+  it('accepts an allowed exception with a reason in af-verify.json and rejects one without a reason', () => {
+    const dir = scratch();
+    write(dir, 'package.json', JSON.stringify({ name: 'svc', version: '1.0.0' }));
+    write(dir, 'src/lib/auth/csrf.ts', 'export function assertCsrf() { return true; }\n');
+    write(dir, 'src/lib/ops/logger.ts', 'export function createLogger() { return console; }\n');
+    write(
+      dir,
+      'af-verify.json',
+      JSON.stringify({
+        adapters: {
+          exceptions: [
+            { file: 'src/lib/auth/csrf.ts', reason: 'Webhook route requires custom header bypass' },
+            { file: 'src/lib/ops/logger.ts', reason: '   ' },
+          ],
+        },
+      }),
+    );
+
+    const findings = findAdapterViolations(dir);
+    expect(findings.map((f) => f.file)).toEqual(['src/lib/ops/logger.ts']);
+  });
+
+  it('does not report a thin adapter that matches a copy rule pattern and export', () => {
+    const dir = scratch();
+    write(dir, 'package.json', JSON.stringify({ name: 'svc', version: '1.0.0' }));
+    write(
+      dir,
+      'src/lib/auth/csrf.ts',
+      [
+        `// ${ADAPTER_MARKER}: thin re-export`,
+        `export { assertCsrf } from '${ADAPTER_PACKAGE}/auth';`,
+      ].join('\n') + '\n',
+    );
+
+    expect(findAdapterViolations(dir)).toEqual([]);
+  });
+
+  it('finds copies in single-package and non-Next services outside src/lib', async () => {
+    const dir = scratch();
+    write(dir, 'package.json', JSON.stringify({ name: 'worker-svc', version: '1.0.0' }));
+    write(dir, 'src/csrf.ts', 'export const assertCsrf = () => true;\n');
+
+    const autoFindings = findAdapterViolations(dir);
+    expect(autoFindings.map((f) => f.file)).toEqual(['src/csrf.ts']);
+
+    const explicitFindings = findAdapterViolations(dir, { mode: 'non-next', strictAdapters: true });
+    expect(explicitFindings).toHaveLength(1);
+    expect(explicitFindings[0]?.severity).toBe('error');
+
+    expect(parseArgs(['--mode', 'single-package']).options.mode).toBe('single-package');
+    expect(parseArgs(['--mode', 'non-next']).options.mode).toBe('non-next');
+    expect(parseArgs(['--mode', 'bogus']).errors[0]).toContain('--mode');
+
+    const exitSingle = await main(['--only', 'adapters', '--mode', 'single-package', '--strict-adapters', dir]);
+    expect(exitSingle).toBe(1);
   });
 });
