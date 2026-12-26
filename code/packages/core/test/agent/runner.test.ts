@@ -209,6 +209,88 @@ describe('createAgentRunner.run', () => {
     expect(result.audit.totalTokens).toBe(200);
   });
 
+  it('starts no tools when over the total token limit with tool calls', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }],
+        usage: { promptTokens: 30, completionTokens: 30, totalTokens: 60 },
+      }),
+      completion({ content: 'never reached' }),
+    );
+    let toolCalled = false;
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [
+        searchTool(() => {
+          toolCalled = true;
+          return { results: [] };
+        }),
+      ],
+      maxTotalTokens: 50,
+    });
+    const result = await runner.run('x');
+    expect(toolCalled).toBe(false);
+    expect(result.finishReason).toBe('budget');
+    expect(result.audit.toolCalls).toBe(0);
+    expect(result.audit.totalTokens).toBe(60);
+    expect(model.requests).toHaveLength(1);
+  });
+
+  it('keeps content and reports budget when over the total token limit without tool calls', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: 'final answer',
+        usage: { promptTokens: 30, completionTokens: 30, totalTokens: 60 },
+      }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      maxTotalTokens: 50,
+    });
+    const result = await runner.run('x');
+    expect(result.text).toBe('final answer');
+    expect(result.finishReason).toBe('budget');
+    expect(result.audit.totalTokens).toBe(60);
+  });
+
+  it('allows execution when total tokens are exactly at the limit', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }],
+        usage: { promptTokens: 25, completionTokens: 25, totalTokens: 50 },
+      }),
+      completion({
+        content: 'done',
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      }),
+    );
+    let toolCalled = false;
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [
+        searchTool(() => {
+          toolCalled = true;
+          return { results: ['ok'] };
+        }),
+      ],
+      maxTotalTokens: 50,
+    });
+    const result = await runner.run('x');
+    expect(toolCalled).toBe(true);
+    expect(result.text).toBe('done');
+    expect(result.finishReason).toBe('stop');
+    expect(result.audit.toolCalls).toBe(1);
+    expect(result.audit.totalTokens).toBe(50);
+  });
+
   it('bounds tool output with maxToolResultChars', async () => {
     const model = baseModel();
     model.push(
