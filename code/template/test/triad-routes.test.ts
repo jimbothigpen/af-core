@@ -6,7 +6,10 @@ import { GET as getCapabilities } from '../src/app/api/capabilities/route';
 import { GET as getOpenApi } from '../src/app/api/openapi.json/route';
 import { GET as getPrm } from '../src/app/.well-known/oauth-protected-resource/route';
 
+const MIGRATION_STATE_KEY = Symbol.for('af-template.migrationState');
+
 afterEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[MIGRATION_STATE_KEY];
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.resetModules();
@@ -193,6 +196,32 @@ describe('template readiness and migration state', () => {
       };
       expect(recoveredBody.status).toBe('ready');
       expect(recoveredBody.checks.migrations?.status).toBe('ok');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /api/ready still returns 200 after vi.resetModules() simulates a separate bundle', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'af-template-ready-shared-'));
+    try {
+      vi.resetModules();
+      vi.stubEnv('DATA_DIR', tempDir);
+      vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
+
+      const boot = await import('../src/lib/boot');
+      await boot.runBoot();
+      expect(boot.migrationState()).toBe('done');
+
+      vi.resetModules();
+      const { GET: getReady } = await import('../src/app/api/ready/route');
+      const res = await getReady();
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        status: string;
+        checks: Record<string, { status: string }>;
+      };
+      expect(body.status).toBe('ready');
+      expect(body.checks.migrations?.status).toBe('ok');
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
