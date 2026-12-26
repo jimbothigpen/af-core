@@ -93,7 +93,10 @@ async function startHttpServer(handler: Handler): Promise<{
   };
 }
 
-function makeEventHandler(store: Array<{ id: string; message: string }>) {
+function makeEventHandler(
+  store: Array<{ id: string; message: string }>,
+  onCheck?: (cursor: string | null) => void,
+) {
   return createMcpHandler({
     name: 'cursor-store-test-svc',
     version: '1.0.0',
@@ -111,7 +114,8 @@ function makeEventHandler(store: Array<{ id: string; message: string }>) {
         payloadSchema: z.object({ message: z.string() }).strict(),
         scopes: ['events:ops'],
         check: (_ctx, _args, cursor) => {
-          const start = cursor === null ? 0 : Number(cursor);
+          onCheck?.(cursor);
+          const start = cursor === null ? store.length : Number(cursor);
           const slice = store.slice(start);
           return {
             events: slice.map((item) => ({ eventId: item.id, data: { message: item.message } })),
@@ -214,14 +218,15 @@ describe('createFileCursorStore', () => {
   it('resumes subscribeMcpEvents across stop and start without losing or duplicating events', async () => {
     const dir = makeTempDir();
     const filePath = join(dir, 'sub.cursor.json');
-    const eventStore: Array<{ id: string; message: string }> = [
-      { id: 'e-1', message: 'first' },
-      { id: 'e-2', message: 'second' },
-    ];
-    const srv = await startHttpServer(makeEventHandler(eventStore));
+    const eventStore: Array<{ id: string; message: string }> = [];
+    let subscribed = false;
+    const srv = await startHttpServer(makeEventHandler(eventStore, () => {
+      subscribed = true;
+    }));
     servers.push(srv);
 
     const seen1: string[] = [];
+    const errors1: unknown[] = [];
     const ac1 = new AbortController();
     const run1 = subscribeMcpEvents<{ message: string }>({
       url: srv.url,
@@ -232,10 +237,17 @@ describe('createFileCursorStore', () => {
       onEvent: (ev) => {
         seen1.push(ev.data.message);
       },
+      onError: (err) => {
+        errors1.push(err);
+      },
       signal: ac1.signal,
     });
 
+    await waitFor(() => subscribed);
+    eventStore.push({ id: 'e-1', message: 'first' });
+    eventStore.push({ id: 'e-2', message: 'second' });
     await waitFor(() => seen1.length === 2);
+    expect(errors1).toEqual([]);
     ac1.abort();
     await run1;
     expect(seen1).toEqual(['first', 'second']);
@@ -321,14 +333,15 @@ function runSqlCursorStoreTests(
     });
 
     it('resumes subscribeMcpEvents across stop and start without losing or duplicating events', async () => {
-      const eventStore: Array<{ id: string; message: string }> = [
-        { id: 'e-1', message: 'alpha' },
-        { id: 'e-2', message: 'beta' },
-      ];
-      const srv = await startHttpServer(makeEventHandler(eventStore));
+      const eventStore: Array<{ id: string; message: string }> = [];
+      let subscribed = false;
+      const srv = await startHttpServer(makeEventHandler(eventStore, () => {
+        subscribed = true;
+      }));
       servers.push(srv);
 
       const seen1: string[] = [];
+      const errors1: unknown[] = [];
       const ac1 = new AbortController();
       const run1 = subscribeMcpEvents<{ message: string }>({
         url: srv.url,
@@ -339,10 +352,17 @@ function runSqlCursorStoreTests(
         onEvent: (ev) => {
           seen1.push(ev.data.message);
         },
+        onError: (err) => {
+          errors1.push(err);
+        },
         signal: ac1.signal,
       });
 
+      await waitFor(() => subscribed);
+      eventStore.push({ id: 'e-1', message: 'alpha' });
+      eventStore.push({ id: 'e-2', message: 'beta' });
       await waitFor(() => seen1.length === 2);
+      expect(errors1).toEqual([]);
       ac1.abort();
       await run1;
       expect(seen1).toEqual(['alpha', 'beta']);

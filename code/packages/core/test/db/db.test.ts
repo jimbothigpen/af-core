@@ -299,6 +299,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       '0006_idempotency',
       '0007_events',
       '0008_event_webhooks',
+      '0009_event_cursors',
     ]);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
@@ -336,6 +337,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       '0006_idempotency',
       '0007_events',
       '0008_event_webhooks',
+      '0009_event_cursors',
     ]);
 
     const row = client.sqlite

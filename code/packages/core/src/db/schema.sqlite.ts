@@ -213,6 +213,17 @@ export const afEventWebhooks = sqliteTable(
   ],
 );
 
+export const afEventCursors = sqliteTable(
+  'af_event_cursors',
+  {
+    tenantId: text('tenant_id').notNull().default('default'),
+    name: text('name').notNull(),
+    cursor: text('cursor'),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
+);
+
 export const coreSqliteTables = {
   appConfig,
   users,
@@ -226,6 +237,7 @@ export const coreSqliteTables = {
   afEvents,
   afEventMarks,
   afEventWebhooks,
+  afEventCursors,
 } as const;
 
 export type CoreSqliteTables = typeof coreSqliteTables;
