@@ -15,4 +15,4 @@ The template supports local username/password sign-in (`LOCAL_LOGIN_ENABLED`, `L
 
 ## Pages & Navigation
 
-`/settings` and `/assistant` are wrapped in `AuthGate`. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `api-keys` (API Keys), `audit` (Audit Log), and `assistant` (Assistant), and `TemplateShell` provides the single Settings entry in the sidebar footer.
+`/settings` and `/assistant` are wrapped in `AuthGate`. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `api-keys` (API Keys), `audit` (Audit Log, admin-only), and `assistant` (Assistant), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.

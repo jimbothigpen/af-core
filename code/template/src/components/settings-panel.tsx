@@ -9,9 +9,11 @@ import {
   ConfigAssistantPanel,
   SettingsPage,
   auditApi,
+  type ApiKeyScopeOption,
   type ConfigAssistantConfig,
   type SettingsSection,
 } from '@agent-fabric/core/ui';
+import { TEMPLATE_SCOPES } from '@/lib/capabilities';
 
 export interface SettingsPanelProps {
   service: string;
@@ -19,10 +21,17 @@ export interface SettingsPanelProps {
   localEnabled: boolean;
   oidcEnabled: boolean;
   user: PublicLocalUser | null;
+  authMethod?: string | null;
 }
 
+const API_KEY_SCOPE_OPTIONS: ApiKeyScopeOption[] = TEMPLATE_SCOPES.map((scope) =>
+  typeof scope === 'string'
+    ? { id: scope, label: scope }
+    : { id: scope.name, label: scope.name, description: scope.description },
+);
+
 /**
- * Composes core settings sections (sign-in, API keys, audit log, assistant)
+ * Composes core settings sections (sign-in, API keys, admin-only audit log, assistant)
  * inside the shared `SettingsPage` with direct `?section=<id>` links.
  */
 export function SettingsPanel({
@@ -31,6 +40,7 @@ export function SettingsPanel({
   localEnabled,
   oidcEnabled,
   user,
+  authMethod,
 }: SettingsPanelProps) {
   const audit = useMemo(() => auditApi(), []);
   const assistantConfig = useMemo<ConfigAssistantConfig>(
@@ -47,6 +57,7 @@ export function SettingsPanel({
   );
 
   const isAdmin = user?.role === 'admin';
+  const isOidcUser = authMethod === 'oidc' || Boolean(user?.readOnly);
   const currentUserLabel = user
     ? `Signed in as ${user.username} (${user.role})`
     : undefined;
@@ -61,6 +72,7 @@ export function SettingsPanel({
             localEnabled={localEnabled}
             oidcEnabled={oidcEnabled}
             isAdmin={isAdmin}
+            authMethod={isOidcUser ? 'oidc' : authMethod}
             currentUserId={user?.id}
             currentUserLabel={currentUserLabel}
           />
@@ -69,20 +81,24 @@ export function SettingsPanel({
       {
         id: 'api-keys',
         title: 'API Keys',
-        render: () => <ApiKeysPanel canManageAll={isAdmin} />,
+        render: () => <ApiKeysPanel canManageAll={isAdmin} scopes={API_KEY_SCOPE_OPTIONS} />,
       },
-      {
-        id: 'audit',
-        title: 'Audit Log',
-        render: () => <AuditPanel api={audit} />,
-      },
+      ...(isAdmin
+        ? [
+            {
+              id: 'audit',
+              title: 'Audit Log',
+              render: () => <AuditPanel api={audit} />,
+            },
+          ]
+        : []),
       {
         id: 'assistant',
         title: 'Assistant',
         render: () => <ConfigAssistantPanel config={assistantConfig} service={service} />,
       },
     ],
-    [localEnabled, oidcEnabled, isAdmin, user?.id, currentUserLabel, audit, assistantConfig, service],
+    [localEnabled, oidcEnabled, isAdmin, isOidcUser, user?.id, currentUserLabel, audit, assistantConfig, service],
   );
 
   return (

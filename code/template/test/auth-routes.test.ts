@@ -813,4 +813,105 @@ describe('template local auth, session revocation, and local-users router', () =
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('serves /api/keys and /api/audit with real SQLite routes, RBAC, scope validation, 401, and CSRF 403', async () => {
+    const adminPassword = 'admin-keys-password-123';
+    const userPassword = 'user-keys-password-123';
+    const adminHash = await hashPassword(adminPassword, { ...DEFAULT_SCRYPT_PARAMS, N: 1024 });
+    vi.stubEnv('LOCAL_ADMIN_USERNAME', 'keys-admin');
+    vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', adminHash);
+
+    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+    const { POST: createUser } = await import('../src/app/api/auth/local-users/route');
+    const { GET: getKeys, POST: postKeys } = await import('../src/app/api/keys/route');
+    const { DELETE: deleteKey } = await import('../src/app/api/keys/[id]/route');
+    const { GET: getAudit } = await import('../src/app/api/audit/route');
+
+    // Signed out -> 401 on /api/keys and /api/audit
+    expect((await getKeys(new Request('http://localhost:3000/api/keys'))).status).toBe(401);
+    expect((await getAudit(new Request('http://localhost:3000/api/audit'))).status).toBe(401);
+
+    // Admin signs in
+    const adminLogin = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'keys-admin', password: adminPassword }),
+      }),
+    );
+    const adminCookie = extractCookiePair(adminLogin.headers.get('set-cookie'));
+
+    // Foreign origin on POST /api/keys -> 403
+    const foreignRes = await postKeys(
+      new Request('http://localhost:3000/api/keys', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin: 'https://evil.example', 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'bad', scopes: [] }),
+      }),
+    );
+    expect(foreignRes.status).toBe(403);
+
+    // Admin creates a key, lists it, revokes it
+    const createKeyRes = await postKeys(
+      new Request('http://localhost:3000/api/keys', {
+        method: 'POST',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Admin Key', scopes: ['template:mcp:invoke'] }),
+      }),
+    );
+    expect(createKeyRes.status).toBe(201);
+    const createdKey = (await createKeyRes.json()) as { id: string; key: string };
+
+    const listAdminKeys = await getKeys(new Request('http://localhost:3000/api/keys', { headers: { cookie: adminCookie } }));
+    expect(listAdminKeys.status).toBe(200);
+    expect(((await listAdminKeys.json()) as { items: { id: string }[] }).items.some((k) => k.id === createdKey.id)).toBe(true);
+
+    const revokeRes = await deleteKey(
+      new Request(`http://localhost:3000/api/keys/${createdKey.id}`, {
+        method: 'DELETE',
+        headers: { cookie: adminCookie },
+      }),
+    );
+    expect(revokeRes.status).toBe(200);
+
+    // Both create and revoke appear in /api/audit
+    const auditRes = await getAudit(new Request('http://localhost:3000/api/audit', { headers: { cookie: adminCookie } }));
+    expect(auditRes.status).toBe(200);
+    const auditBody = (await auditRes.json()) as { items: { action: string }[] };
+    const actions = auditBody.items.map((i) => i.action);
+    expect(actions).toContain('api_key.create');
+    expect(actions).toContain('api_key.revoke');
+
+    // Normal user: 403 on /api/audit, sees only own keys, cannot grant disallowed scope
+    const userRes = await createUser(
+      new Request('http://localhost:3000/api/auth/local-users', {
+        method: 'POST',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'bob-keys', password: userPassword, role: 'user' }),
+      }),
+    );
+    expect(userRes.status).toBe(201);
+    const userLogin = await postLogin(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'bob-keys', password: userPassword }),
+      }),
+    );
+    const userCookie = extractCookiePair(userLogin.headers.get('set-cookie'));
+
+    expect((await getAudit(new Request('http://localhost:3000/api/audit', { headers: { cookie: userCookie } }))).status).toBe(403);
+
+    const bobKeys = (await (await getKeys(new Request('http://localhost:3000/api/keys', { headers: { cookie: userCookie } }))).json()) as { items: { id: string }[] };
+    expect(bobKeys.items.some((k) => k.id === createdKey.id)).toBe(false);
+
+    const badScopeRes = await postKeys(
+      new Request('http://localhost:3000/api/keys', {
+        method: 'POST',
+        headers: { cookie: userCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad Scope', scopes: ['not:a:template:scope'] }),
+      }),
+    );
+    expect([400, 403]).toContain(badScopeRes.status);
+  });
 });

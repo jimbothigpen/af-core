@@ -4,9 +4,12 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { createDbAuditStore } from '@agent-fabric/core/db';
 import { getEnvBool, getEnvOrFile } from '@agent-fabric/core/config';
 import {
   authenticateLocalUser,
+  createApiKeyRoutes,
+  createAuditRoutes,
   createLocalSessionAuthenticator,
   createLocalUserSession,
   createLocalUsersRouter,
@@ -36,6 +39,7 @@ import {
   type PublicLocalUser,
 } from '@agent-fabric/core/auth';
 import type { SuiteUser } from '@agent-fabric/core/ui';
+import { TEMPLATE_SCOPES } from './capabilities';
 import { config, getDb, log, migrate } from './server';
 
 const DEV_SESSION_SECRET_KEY = Symbol.for('af-template/dev-session-secret');
@@ -213,6 +217,24 @@ export async function getCurrentPublicUser(
   }
 }
 
+export async function getCurrentSessionAuthMethod(
+  cookieStore: { get(name: string): { value: string } | undefined } | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
+  try {
+    const cookieName = sessionCookieName(config.service);
+    const token = cookieStore?.get(cookieName)?.value;
+    if (!token) return null;
+    const req = new Request('http://localhost/', {
+      headers: { cookie: `${cookieName}=${token}` },
+    });
+    const actor = await authenticateRequest(req, env);
+    return actor?.authMethod ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Maps a {@link PublicLocalUser} (or `null`) to the `SuiteShell` user badge shape. */
 export function toSuiteUser(user: Pick<LocalUserRecord, 'username' | 'displayName' | 'role'> | null): SuiteUser | null {
   if (!user) return null;
@@ -321,6 +343,77 @@ export async function handleLocalUsersRequest(
     },
   });
   return router(request);
+}
+
+export async function handleApiKeysRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Response> {
+  let db;
+  try {
+    await migrate();
+    db = await getDb();
+  } catch (error) {
+    log.warn('api keys service unavailable', {
+      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+    });
+    return Response.json(
+      { error: 'service_unavailable', message: 'API key service unavailable' },
+      { status: 503, headers: { 'cache-control': 'no-store' } },
+    );
+  }
+
+  const handler = createApiKeyRoutes({
+    store: (tenantId) => createDbApiKeyStore(db, { service: config.service, tenantId }),
+    authenticate: (req) => authenticateRequest(req, env),
+    userId: () => null,
+    canManageAll: (actor) => actor.roles?.includes('admin') ?? false,
+    allowedScopes: TEMPLATE_SCOPES.map((s) => (typeof s === 'string' ? s : s.name)),
+    audit: createDbAuditStore(db),
+    csrf: {
+      publicUrl: env.PUBLIC_URL ?? config.publicUrl,
+      sessionCookieName: sessionCookieName(config.service),
+      prefersBearer: false,
+    },
+    onError: (error, context) => {
+      log.warn('api keys route error', {
+        step: context.step,
+        errorClass: error instanceof Error ? error.constructor.name : typeof error,
+      });
+    },
+  });
+  return handler(request);
+}
+
+export async function handleAuditRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Response> {
+  let db;
+  try {
+    await migrate();
+    db = await getDb();
+  } catch (error) {
+    log.warn('audit service unavailable', {
+      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+    });
+    return Response.json(
+      { error: 'service_unavailable', message: 'Audit service unavailable' },
+      { status: 503, headers: { 'cache-control': 'no-store' } },
+    );
+  }
+
+  const handler = createAuditRoutes({
+    client: db,
+    authenticate: (req) => authenticateRequest(req, env),
+    onError: (error, context) => {
+      log.warn('audit route error', {
+        step: context.step,
+        errorClass: error instanceof Error ? error.constructor.name : typeof error,
+      });
+    },
+  });
+  return handler(request);
 }
 
 export {

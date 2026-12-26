@@ -23,6 +23,7 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/auth', () => ({
   getCurrentPublicUser: vi.fn(async () => null),
+  getCurrentSessionAuthMethod: vi.fn(async () => null),
   toSuiteUser: vi.fn(() => null),
   isLocalLoginEnabled: vi.fn(() => true),
   isTemplateOidcEnabled: vi.fn(() => false),
@@ -208,5 +209,32 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
     const html = renderToStaticMarkup(element);
     const settingsMatches = html.match(/href="\/settings"/g) ?? [];
     expect(settingsMatches.length).toBe(1);
+  });
+
+  it('hides Audit Log from non-admins and hides password change for OIDC users', async () => {
+    const regularUser = {
+      id: 'u-regular',
+      username: 'regular',
+      role: 'user' as const,
+      isActive: true,
+      tenantId: 'default',
+      email: 'regular@example.com',
+      displayName: 'Regular User',
+    };
+    window.history.replaceState(null, '', '/settings?section=auth');
+    const container = mount(
+      createElement(SettingsPanel, {
+        service: 'af-template',
+        version: '0.2.1',
+        localEnabled: true,
+        oidcEnabled: true,
+        user: regularUser,
+        authMethod: 'oidc',
+      }),
+    );
+    await flushMicrotasks();
+    const navButtons = Array.from(container.querySelectorAll('aside nav button, [role="tablist"] button'));
+    expect(navButtons.map((b) => b.textContent?.trim())).not.toContain('Audit Log');
+    expect(container.textContent).not.toContain('Change my password');
   });
 });
