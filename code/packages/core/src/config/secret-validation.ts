@@ -18,6 +18,81 @@ export type SecretValidationResult =
   | { valid: true }
   | { valid: false; reason: SecretValidationReason; message: string };
 
+export interface SecretRequirement {
+  name: string;
+  value: string | undefined;
+  minLength?: number;
+  optional?: boolean;
+}
+
+export interface AssertSecretsOptions {
+  env?: NodeJS.ProcessEnv;
+  mode?: 'enforce' | 'warn';
+  extraPlaceholders?: {
+    prefixes?: readonly string[];
+    contains?: readonly string[];
+  };
+}
+
+export function assertSecrets(
+  secrets: readonly SecretRequirement[],
+  options: AssertSecretsOptions = {},
+): void {
+  const env = options.env ?? process.env;
+  const rawOverride = env.SECRET_CHECK_MODE;
+  let override: 'enforce' | 'warn' | undefined;
+  if (rawOverride !== undefined && rawOverride.trim() !== '') {
+    const normalizedOverride = rawOverride.trim().toLowerCase();
+    if (normalizedOverride === 'enforce' || normalizedOverride === 'warn') {
+      override = normalizedOverride;
+    } else {
+      throw new Error(
+        `Invalid SECRET_CHECK_MODE ${JSON.stringify(rawOverride)}; expected "enforce" or "warn"`,
+      );
+    }
+  }
+  const mode = override ?? options.mode ?? (env.NODE_ENV === 'production' ? 'enforce' : 'warn');
+  const extraPrefixes = (options.extraPlaceholders?.prefixes ?? [])
+    .map((prefix) => prefix.trim().toLowerCase())
+    .filter((prefix) => prefix.length > 0);
+  const extraContains = (options.extraPlaceholders?.contains ?? [])
+    .map((word) => word.trim().toLowerCase())
+    .filter((word) => word.length > 0);
+
+  const failures: Array<{ reason: SecretValidationReason; message: string }> = [];
+
+  for (const { name, value, minLength = 32, optional } of secrets) {
+    if (optional && (value === undefined || value.trim() === '')) continue;
+
+    let result = validateSecret(value, { name, minLength });
+    if (value !== undefined && value.trim() !== '') {
+      const normalized = value.trim().toLowerCase();
+      if (
+        extraPrefixes.some((prefix) => normalized.startsWith(prefix)) ||
+        extraContains.some((word) => normalized.includes(word))
+      ) {
+        result = {
+          valid: false,
+          reason: 'placeholder',
+          message: `${name} is set to a placeholder or development value; use a unique secret`,
+        };
+      }
+    }
+
+    if (!result.valid) {
+      if (mode === 'enforce') {
+        failures.push({ reason: result.reason, message: result.message });
+      } else {
+        console.warn(result.message);
+      }
+    }
+  }
+
+  if (mode === 'enforce' && failures.length > 0) {
+    throw new SecretValidationError(failures.map((f) => f.message).join('; '), failures[0]!.reason);
+  }
+}
+
 export interface RequireValidSecretEnvOptions extends Omit<ValidateSecretOptions, 'name'> {
   /** Override the environment (useful for tests). */
   env?: NodeJS.ProcessEnv;

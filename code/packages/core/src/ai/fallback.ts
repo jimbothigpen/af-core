@@ -2,18 +2,22 @@
  * `FallbackLLM` for `@agent-fabric/core/ai`.
  *
  * Tries an ordered list of {@link ChatModel} targets until one succeeds. Each
- * target carries its own {@link CooldownTracker} so a saturated shared-GPU
- * provider is skipped while it cools down:
+ * target carries its own circuit breaker so a saturated shared-GPU provider is
+ * skipped while it cools down:
  *
  * - `429`/`503` (optionally `500`/`502`/`504`) trigger a cooldown derived from
  *   `Retry-After` (see {@link computeCooldown}).
+ * - Timeouts back off from `5s`, doubling to `180s`, and reset on success.
  * - Other errors fail over immediately without a cooldown.
  * - When every target is cooling down, the call waits for the earliest
- *   cooldown to expire (bounded by `maxWaitMs`) and retries.
+ *   cooldown to expire (bounded by `maxWaitMs`) or falls back to trying all
+ *   candidates.
  */
 
 import {
   CooldownTracker,
+  HARD_COOLDOWN_MS,
+  TRANSIENT_COOLDOWN_MS,
   getErrorStatus,
   getRetryAfterMs,
   isSaturationStatus,
@@ -31,6 +35,7 @@ export interface FallbackTarget {
 
 export interface FallbackLlmOptions {
   targets: readonly FallbackTarget[];
+  fallbackLlm?: ChatModel;
   /** Statuses treated as saturation (default `[429, 503]`). */
   saturationStatuses?: readonly number[];
   /** Maximum time to wait for a cooldown to clear before giving up. */
@@ -38,7 +43,7 @@ export interface FallbackLlmOptions {
   /** Clock injection for deterministic tests. */
   now?: () => number;
   /** Sleep injection for deterministic tests. */
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Called whenever a target fails over. */
   onFallback?: (event: FallbackFailureEvent) => void;
 }
@@ -62,17 +67,235 @@ export class AllTargetsFailedError extends Error {
   }
 }
 
-interface TargetState {
-  target: FallbackTarget;
-  tracker: CooldownTracker;
-  saturation: ReadonlySet<number>;
+export class FallbackCandidateSkippedError extends Error {
+  constructor() {
+    super('Fallback candidate skipped');
+    this.name = 'FallbackCandidateSkippedError';
+  }
 }
-
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export function isTimeoutError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const status = getErrorStatus(error);
+  if (status !== undefined) {
+    return status === 408 || status === 504;
+  }
+  const candidate = error as { name?: unknown; code?: unknown; message?: unknown };
+  if (candidate.name === 'TimeoutError' || candidate.name === 'APIConnectionTimeoutError') return true;
+  if (
+    typeof candidate.code === 'string' &&
+    [
+      'ETIMEDOUT',
+      'ESOCKETTIMEDOUT',
+      'UND_ERR_CONNECT_TIMEOUT',
+      'UND_ERR_HEADERS_TIMEOUT',
+      'UND_ERR_BODY_TIMEOUT',
+    ].includes(candidate.code)
+  ) {
+    return true;
+  }
+  return typeof candidate.message === 'string' && /\b(?:timed?\s*out|timeout|ETIMEDOUT)\b/i.test(candidate.message);
+}
+
+export function extractTargetCooldownMs(error: unknown): number {
+  if (typeof error === 'number' && Number.isFinite(error) && error >= 0) {
+    return Math.min(HARD_COOLDOWN_MS, error);
+  }
+  if (error && typeof error === 'object') {
+    const status = getErrorStatus(error);
+    if (status === 400 || status === 404) return 0;
+    const retryAfterMs = getRetryAfterMs(error);
+    if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)) {
+      return Math.min(HARD_COOLDOWN_MS, Math.max(500, retryAfterMs));
+    }
+    if (isSaturationStatus(status)) return TRANSIENT_COOLDOWN_MS;
+    const message =
+      typeof (error as { message?: unknown }).message === 'string'
+        ? String((error as { message?: unknown }).message)
+        : '';
+    if (/\bHTTP (?:400|404)\b/.test(message)) return 0;
+    if (/\b(?:503|429)\b/.test(message)) return TRANSIENT_COOLDOWN_MS;
+  }
+  return HARD_COOLDOWN_MS;
+}
+
+export interface TargetCircuitBreakerOptions {
+  now?: () => number;
+  saturationStatuses?: readonly number[];
+  hardFailures?: boolean;
+}
+
+interface CircuitState {
+  until: number;
+  timeoutStreak: number;
+  tracker: CooldownTracker;
+}
+
+export class TargetCircuitBreaker {
+  private readonly now: () => number;
+  private readonly saturationStatuses: readonly number[] | undefined;
+  private readonly hardFailures: boolean;
+  private readonly states = new Map<string, CircuitState>();
+
+  constructor(options: TargetCircuitBreakerOptions = {}) {
+    this.now = options.now ?? (() => Date.now());
+    this.saturationStatuses = options.saturationStatuses;
+    this.hardFailures = options.hardFailures !== false;
+  }
+
+  private stateFor(key: string): CircuitState {
+    let state = this.states.get(key);
+    if (!state) {
+      state = {
+        until: 0,
+        timeoutStreak: 0,
+        tracker: new CooldownTracker({ now: this.now, saturationStatuses: this.saturationStatuses }),
+      };
+      this.states.set(key, state);
+    }
+    return state;
+  }
+
+  isOpen(key: string): boolean {
+    const now = this.now();
+    const state = this.stateFor(key);
+    return now < state.until || state.tracker.isCoolingDown(now);
+  }
+
+  remainingMs(key: string): number {
+    const now = this.now();
+    const state = this.stateFor(key);
+    return Math.max(0, state.until - now, state.tracker.remainingMs(now));
+  }
+
+  failures(key: string): number {
+    const state = this.stateFor(key);
+    return state.tracker.consecutiveFailures + state.timeoutStreak;
+  }
+
+  recordFailureDecision(key: string, errOrCooldownMs?: unknown): CooldownDecision | undefined {
+    const now = this.now();
+    const state = this.stateFor(key);
+    const status =
+      typeof errOrCooldownMs === 'object' && errOrCooldownMs !== null ? getErrorStatus(errOrCooldownMs) : undefined;
+
+    if (typeof errOrCooldownMs !== 'number' && isSaturationStatus(status, this.saturationStatuses)) {
+      const decision = state.tracker.recordFailure(status as number, getRetryAfterMs(errOrCooldownMs, now));
+      if (decision) state.until = Math.max(state.until, decision.until);
+      return decision ?? undefined;
+    }
+
+    if (isTimeoutError(errOrCooldownMs)) {
+      state.timeoutStreak += 1;
+      const cooldownMs = Math.min(HARD_COOLDOWN_MS, TRANSIENT_COOLDOWN_MS * 2 ** (state.timeoutStreak - 1));
+      state.until = Math.max(state.until, now + cooldownMs);
+      return {
+        kind: cooldownMs >= HARD_COOLDOWN_MS ? 'hard' : 'transient',
+        status: status ?? 408,
+        until: now + cooldownMs,
+        cooldownMs,
+        failures: state.timeoutStreak,
+      };
+    }
+
+    if (!this.hardFailures) return undefined;
+    const cooldownMs = errOrCooldownMs !== undefined ? extractTargetCooldownMs(errOrCooldownMs) : HARD_COOLDOWN_MS;
+    if (cooldownMs <= 0) return undefined;
+    state.until = Math.max(state.until, now + cooldownMs);
+    return {
+      kind: cooldownMs >= HARD_COOLDOWN_MS ? 'hard' : 'transient',
+      status: status ?? 0,
+      until: now + cooldownMs,
+      cooldownMs,
+      failures: state.tracker.consecutiveFailures + 1,
+    };
+  }
+
+  recordFailure(key: string, errOrCooldownMs?: unknown): number {
+    return this.recordFailureDecision(key, errOrCooldownMs)?.cooldownMs ?? 0;
+  }
+
+  recordSuccess(key: string): void {
+    const state = this.stateFor(key);
+    state.tracker.recordSuccess();
+    state.until = 0;
+    state.timeoutStreak = 0;
+  }
+
+  reset(): void {
+    this.states.clear();
+  }
+}
+
+export function filterAvailableTargets<T>(targets: readonly T[], isOpen: (target: T) => boolean): T[] {
+  const healthy = targets.filter((target) => !isOpen(target));
+  return healthy.length > 0 ? healthy : [...targets];
+}
+
+export type FallbackCandidateFailureHandler<T> = (
+  candidate: T,
+  error: unknown,
+  attempt: number,
+) => FallbackFailureEvent | void;
+
+export async function runFallbackCandidates<T, R>(
+  candidates: readonly T[],
+  execute: (candidate: T) => Promise<R>,
+  onFailure: FallbackCandidateFailureHandler<T>,
+  signal?: AbortSignal,
+): Promise<R> {
+  const failures: FallbackFailureEvent[] = [];
+  for (const candidate of candidates) {
+    signal?.throwIfAborted();
+    try {
+      return await execute(candidate);
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
+      if (error instanceof FallbackCandidateSkippedError) continue;
+      const event = onFailure(candidate, error, failures.length + 1);
+      failures.push(
+        event ?? {
+          target:
+            typeof candidate === 'string'
+              ? candidate
+              : ((candidate as { name?: string } | null)?.name ?? String(candidate)),
+          attempt: failures.length + 1,
+          error: errorMessage(error),
+        },
+      );
+      if (signal?.aborted) throw signal.reason ?? error;
+    }
+  }
+  throw new AllTargetsFailedError(failures);
+}
+
+interface TargetState {
+  target: FallbackTarget;
+  breaker: TargetCircuitBreaker;
+}
+
+const TARGET_KEY = 'target';
+
+const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+};
 
 /**
  * An ordered, cooldown-aware set of chat models.
@@ -84,47 +307,57 @@ export class FallbackLLM implements ChatModel {
   readonly model: string;
   private readonly states: TargetState[];
   private readonly maxWaitMs: number;
-  private readonly now: () => number;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly onFallback: ((event: FallbackFailureEvent) => void) | undefined;
   private readonly defaultSaturation: readonly number[];
 
   constructor(options: FallbackLlmOptions) {
-    if (options.targets.length === 0) throw new Error('FallbackLLM requires at least one target');
     this.defaultSaturation = options.saturationStatuses ?? [429, 503];
-    this.states = options.targets.map((target) => {
-      const saturation = new Set(target.saturationStatuses ?? this.defaultSaturation);
-      return {
-        target,
-        tracker: new CooldownTracker({ now: options.now, saturationStatuses: saturation }),
-        saturation,
-      };
-    });
+    const expanded: FallbackTarget[] = [...options.targets];
+    if (options.fallbackLlm !== undefined) {
+      if (options.fallbackLlm instanceof FallbackLLM) {
+        for (const state of options.fallbackLlm.states) {
+          expanded.push({
+            ...state.target,
+            saturationStatuses: state.target.saturationStatuses ?? options.fallbackLlm.defaultSaturation,
+          });
+        }
+      } else {
+        expanded.push({ name: options.fallbackLlm.model, model: options.fallbackLlm });
+      }
+    }
+    if (expanded.length === 0) throw new Error('FallbackLLM requires at least one target');
+    this.states = expanded.map((target) => ({
+      target,
+      breaker: new TargetCircuitBreaker({
+        now: options.now,
+        saturationStatuses: target.saturationStatuses ?? this.defaultSaturation,
+        hardFailures: false,
+      }),
+    }));
     this.model = this.states.map((state) => state.target.model.model).join(' | ');
     this.maxWaitMs = options.maxWaitMs ?? 0;
-    this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
     this.onFallback = options.onFallback;
   }
 
   /** The ordered target labels. */
   get targetNames(): string[] {
-    return this.states.map((state) => state.target.name ?? state.target.model.model);
+    return this.states.map((state) => this.labelFor(state));
   }
 
   /** True when every target is currently cooling down. */
   allCoolingDown(): boolean {
-    return this.states.every((state) => state.tracker.isCoolingDown(this.now()));
+    return this.states.every((state) => state.breaker.isOpen(TARGET_KEY));
   }
 
   /** Snapshot of each target's cooldown state (useful for health checks). */
   status(): Array<{ target: string; coolingDown: boolean; remainingMs: number; failures: number }> {
-    const now = this.now();
     return this.states.map((state) => ({
-      target: state.target.name ?? state.target.model.model,
-      coolingDown: state.tracker.isCoolingDown(now),
-      remainingMs: state.tracker.remainingMs(now),
-      failures: state.tracker.consecutiveFailures,
+      target: this.labelFor(state),
+      coolingDown: state.breaker.isOpen(TARGET_KEY),
+      remainingMs: state.breaker.remainingMs(TARGET_KEY),
+      failures: state.breaker.failures(TARGET_KEY),
     }));
   }
 
@@ -134,84 +367,96 @@ export class FallbackLLM implements ChatModel {
 
     for (;;) {
       request.signal?.throwIfAborted();
-      const available = this.states.filter((state) => !state.tracker.isCoolingDown(this.now()));
-
+      const available = this.states.filter((state) => !state.breaker.isOpen(TARGET_KEY));
+      let selected = available;
       if (available.length === 0) {
         const waitMs = this.earliestRemaining();
-        if (this.maxWaitMs > 0 && waited + waitMs <= this.maxWaitMs) {
-          await this.sleep(waitMs);
+        if (this.maxWaitMs > 0 && waitMs > 0 && waited + waitMs <= this.maxWaitMs) {
+          await this.sleep(waitMs, request.signal);
+          request.signal?.throwIfAborted();
+          waited += waitMs;
+          continue;
+        }
+        selected = this.states;
+      }
+
+      let cooledThisPass = false;
+      try {
+        return await runFallbackCandidates(
+          selected,
+          async (state) => {
+            const result = await state.target.model.complete(request);
+            state.breaker.recordSuccess(TARGET_KEY);
+            return { ...result, servedBy: this.servedByFor(state, result.model) };
+          },
+          (state, error) => {
+            const event = this.recordFailure(state, error, failures.length + 1);
+            failures.push(event);
+            if (event.cooldown) cooledThisPass = true;
+            return event;
+          },
+          request.signal,
+        );
+      } catch (error) {
+        if (!(error instanceof AllTargetsFailedError)) throw error;
+        request.signal?.throwIfAborted();
+        const waitMs = this.earliestRemaining();
+        if (cooledThisPass && waitMs > 0 && this.maxWaitMs > 0 && waited + waitMs <= this.maxWaitMs) {
+          await this.sleep(waitMs, request.signal);
+          request.signal?.throwIfAborted();
           waited += waitMs;
           continue;
         }
         throw new AllTargetsFailedError(failures);
       }
-
-      let cooledThisPass = false;
-      for (const state of available) {
-        request.signal?.throwIfAborted();
-        try {
-          const result = await state.target.model.complete(request);
-          state.tracker.recordSuccess();
-          return result;
-        } catch (error) {
-          const event = this.recordFailure(state, error, failures.length + 1);
-          failures.push(event);
-          if (event.cooldown) cooledThisPass = true;
-        }
-      }
-
-      request.signal?.throwIfAborted();
-      // Retry only if waiting on a cooldown can plausibly help.
-      const waitMs = this.earliestRemaining();
-      if (cooledThisPass && waitMs > 0 && this.maxWaitMs > 0 && waited + waitMs <= this.maxWaitMs) {
-        await this.sleep(waitMs);
-        waited += waitMs;
-        continue;
-      }
-      throw new AllTargetsFailedError(failures);
     }
   }
 
   async *stream(request: ChatRequest): AsyncIterable<ChatStreamChunk> {
     const failures: FallbackFailureEvent[] = [];
-    for (const state of this.states) {
+    request.signal?.throwIfAborted();
+    const selected = filterAvailableTargets(this.states, (state) => state.breaker.isOpen(TARGET_KEY));
+    for (const state of selected) {
       request.signal?.throwIfAborted();
-      if (state.tracker.isCoolingDown(this.now())) continue;
-      let emitted = false;
+      let emittedAny = false;
       try {
-        for await (const chunk of state.target.model.stream!(request)) {
-          emitted = true;
+        const stream = state.target.model.stream;
+        if (!stream) throw new Error(`Target ${this.labelFor(state)} does not support streaming`);
+        for await (const chunk of stream.call(state.target.model, request)) {
+          emittedAny = true;
           yield chunk;
         }
-        state.tracker.recordSuccess();
+        request.signal?.throwIfAborted();
+        state.breaker.recordSuccess(TARGET_KEY);
+        yield { servedBy: this.servedByFor(state) };
         return;
       } catch (error) {
+        if (request.signal?.aborted) throw request.signal.reason ?? error;
         failures.push(this.recordFailure(state, error, failures.length + 1));
-        // Only fail over if nothing was emitted yet; otherwise surface the error.
-        if (emitted) throw error;
+        if (request.signal?.aborted) throw request.signal.reason ?? error;
+        if (emittedAny) throw error;
       }
     }
     request.signal?.throwIfAborted();
-    if (failures.length === 0) {
-      throw new AllTargetsFailedError([]);
-    }
     throw new AllTargetsFailedError(failures);
+  }
+
+  private labelFor(state: TargetState): string {
+    return state.target.name ?? state.target.model.model;
+  }
+
+  private servedByFor(state: TargetState, model?: string): { target: string; model?: string } {
+    return {
+      target: this.labelFor(state),
+      model: model ?? state.target.model.model,
+    };
   }
 
   private recordFailure(state: TargetState, error: unknown, attempt: number): FallbackFailureEvent {
     const status = getErrorStatus(error);
-    const retryAfterMs = getRetryAfterMs(error, this.now());
-    const saturation = isSaturationStatus(status, state.saturation);
-
-    let cooldown: CooldownDecision | undefined;
-    if (saturation && status !== undefined) {
-      cooldown =
-        state.tracker.recordFailure(status, retryAfterMs) ??
-        undefined;
-    }
-
+    const cooldown = state.breaker.recordFailureDecision(TARGET_KEY, error);
     const event: FallbackFailureEvent = {
-      target: state.target.name ?? state.target.model.model,
+      target: this.labelFor(state),
       attempt,
       ...(status !== undefined ? { status } : {}),
       error: errorMessage(error),
@@ -222,10 +467,9 @@ export class FallbackLLM implements ChatModel {
   }
 
   private earliestRemaining(): number {
-    const now = this.now();
     let min = Number.POSITIVE_INFINITY;
     for (const state of this.states) {
-      min = Math.min(min, state.tracker.remainingMs(now));
+      min = Math.min(min, state.breaker.remainingMs(TARGET_KEY));
     }
     return Number.isFinite(min) ? min : 0;
   }

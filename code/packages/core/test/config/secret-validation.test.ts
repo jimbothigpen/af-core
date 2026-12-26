@@ -1,11 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   MIN_ENCRYPTION_KEY_CHARS,
   MIN_SECRET_CHARS,
   SecretValidationError,
+  assertSecrets,
   isPlaceholderSecret,
   requireValidSecretEnv,
   validateSecret,
@@ -13,6 +14,100 @@ import {
 
 const dir = mkdtempSync(join(tmpdir(), 'af-core-secret-validation-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('assertSecrets', () => {
+  const production = { NODE_ENV: 'production' };
+  const valid = 'a'.repeat(32);
+
+  it.each([undefined, '', '  \t\n'])('rejects missing or blank required values: %j', (value) => {
+    expect(() => assertSecrets([{ name: 'SESSION_KEY', value }], { env: production }))
+      .toThrow(/SESSION_KEY.*required/);
+  });
+
+  it('defaults to 32 characters without changing legacy validation', () => {
+    expect(() => assertSecrets([{ name: 'SESSION_KEY', value: 'a'.repeat(31) }], { env: production }))
+      .toThrow(/SESSION_KEY.*32/);
+    expect(assertSecrets([{ name: 'SESSION_KEY', value: valid }], { env: production })).toBeUndefined();
+    expect(validateSecret('a'.repeat(16))).toEqual({ valid: true });
+    expect(assertSecrets([{ name: 'SESSION_KEY', value: 'a'.repeat(16), minLength: 16 }], { env: production }))
+      .toBeUndefined();
+  });
+
+  it.each(['changeme', 'placeholder-long-development-secret', 'af-core-development-key-do-not-use-in-production'])
+    ('rejects core placeholders without exposing values: %j', (value) => {
+      try {
+        assertSecrets([{ name: 'SESSION_KEY', value }], { env: production });
+        expect.unreachable('should have thrown');
+      } catch (error) {
+        expect(error).toBeInstanceOf(SecretValidationError);
+        expect((error as Error).message).toContain('SESSION_KEY');
+        expect((error as Error).message).not.toContain(value);
+      }
+    });
+
+  it('skips only missing or blank optional values', () => {
+    for (const value of [undefined, '', ' \t']) {
+      expect(assertSecrets([{ name: 'OPTIONAL_KEY', value, optional: true }], { env: production }))
+        .toBeUndefined();
+    }
+    for (const value of ['short', 'changeme']) {
+      expect(() => assertSecrets([{ name: 'OPTIONAL_KEY', value, optional: true }], { env: production }))
+        .toThrow(/OPTIONAL_KEY/);
+    }
+  });
+
+  it('adds case-insensitive prefixes and substrings to core placeholders', () => {
+    const extraPlaceholders = { prefixes: [' Service-Dev-'], contains: [' DEMO-ONLY '] } as const;
+    for (const value of ['service-dev-' + valid, valid + '-demo-only-' + valid, 'changeme']) {
+      expect(() => assertSecrets([{ name: 'SESSION_KEY', value }], { env: production, extraPlaceholders }))
+        .toThrow(/SESSION_KEY.*placeholder/);
+    }
+    expect(assertSecrets([{ name: 'SESSION_KEY', value: valid + '-service-dev-' }], { env: production, extraPlaceholders }))
+      .toBeUndefined();
+  });
+
+  it.each([{}, { NODE_ENV: 'development' }, { NODE_ENV: 'test' }])('warns outside production: %j', (env) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const value = 'private-short-value';
+      expect(assertSecrets([
+        { name: 'SESSION_KEY', value },
+        { name: 'OTHER_KEY', value: undefined },
+      ], { env })).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls.flat().join(' ')).toContain('SESSION_KEY');
+      expect(warn.mock.calls.flat().join(' ')).toContain('OTHER_KEY');
+      expect(warn.mock.calls.flat().join(' ')).not.toContain(value);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('supports explicit mode and SECRET_CHECK_MODE takes precedence', () => {
+    const secrets = [{ name: 'SESSION_KEY', value: 'short' }];
+    expect(() => assertSecrets(secrets, { env: {}, mode: 'enforce' })).toThrow(/SESSION_KEY/);
+    expect(() => assertSecrets(secrets, { env: { SECRET_CHECK_MODE: 'enforce' }, mode: 'warn' }))
+      .toThrow(/SESSION_KEY/);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      assertSecrets(secrets, { env: production, mode: 'warn' });
+      assertSecrets(secrets, { env: { ...production, SECRET_CHECK_MODE: 'warn' }, mode: 'enforce' });
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('defaults env to process.env', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('SECRET_CHECK_MODE', 'enforce');
+    try {
+      expect(() => assertSecrets([{ name: 'SESSION_KEY', value: undefined }])).toThrow(/SESSION_KEY/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe('MIN_SECRET_CHARS', () => {
   it('matches MIN_ENCRYPTION_KEY_CHARS', () => {
@@ -185,5 +280,45 @@ describe('requireValidSecretEnv', () => {
       expect((error as SecretValidationError).reason).toBe('too_short');
       expect((error as SecretValidationError).message).toContain('Custom Secret');
     }
+  });
+
+  it('assertSecrets ignores blank extraPlaceholders, validates SECRET_CHECK_MODE case-insensitively, and reports all invalid secrets', () => {
+    const validSecret = 'x'.repeat(40);
+    expect(() =>
+      assertSecrets([{ name: 'GOOD_KEY', value: validSecret }], {
+        mode: 'enforce',
+        extraPlaceholders: { prefixes: [''], contains: ['   '] },
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertSecrets([{ name: 'SHORT_KEY', value: 'abc' }], {
+        env: { NODE_ENV: 'development', SECRET_CHECK_MODE: 'Enforce' },
+      }),
+    ).toThrow(SecretValidationError);
+
+    expect(() =>
+      assertSecrets([{ name: 'GOOD_KEY', value: validSecret }], {
+        env: { SECRET_CHECK_MODE: 'enforced' },
+      }),
+    ).toThrow(/SECRET_CHECK_MODE.*enforce.*warn/i);
+
+    let multiError: unknown;
+    try {
+      assertSecrets(
+        [
+          { name: 'FIRST_SECRET', value: 'secret-val-1' },
+          { name: 'SECOND_SECRET', value: '   ' },
+        ],
+        { mode: 'enforce' },
+      );
+    } catch (error) {
+      multiError = error;
+    }
+    expect(multiError).toBeInstanceOf(SecretValidationError);
+    expect((multiError as SecretValidationError).reason).toBe('too_short');
+    expect((multiError as SecretValidationError).message).toContain('FIRST_SECRET');
+    expect((multiError as SecretValidationError).message).toContain('SECOND_SECRET');
+    expect((multiError as SecretValidationError).message).not.toContain('secret-val-1');
   });
 });

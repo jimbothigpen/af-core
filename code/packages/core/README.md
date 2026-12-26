@@ -154,6 +154,23 @@ Use `createConfigInvalidation(redis, subscriber)` from `@agent-fabric/core/cache
 to wire `ConfigManager` pub/sub invalidation over real `ioredis` clients, and
 `ConfigManager.unsubscribe()` to detach the listener.
 
+### Startup secret checks
+
+Call `assertSecrets` from `@agent-fabric/core/config` before starting your service:
+
+```ts
+import { assertSecrets } from '@agent-fabric/core/config';
+
+assertSecrets([
+  { name: 'SESSION_SECRET', value: process.env.SESSION_SECRET },
+  { name: 'WEBHOOK_SECRET', value: process.env.WEBHOOK_SECRET, optional: true, minLength: 48 },
+], {
+  extraPlaceholders: { prefixes: ['service-dev-'], contains: ['demo-only'] },
+});
+```
+
+Each entry supplies a setting name and its resolved value. Required values must be non-blank, must not match core placeholders, and must meet `minLength` (default `32`). `optional: true` skips only missing or blank values; provided values still undergo all checks. Additional placeholder prefixes and substrings are additive and compared case-insensitively after trimming. Options accept `env` (default `process.env`) and `mode` (`'enforce'` or `'warn'`); `env.SECRET_CHECK_MODE` (`enforce` or `warn`) overrides explicit mode, and `NODE_ENV === 'production'` defaults to `'enforce'`. Enforcement throws `SecretValidationError` on the first invalid entry; warning mode logs via `console.warn` without secret values. Existing `validateSecret`, `requireValidSecretEnv`, and `MIN_SECRET_CHARS` retain their existing behavior and 16-character default.
+
 ## Secrets
 
 **Breaking (`core-212`):** `createSecretStore()` without configuration now throws

@@ -67,12 +67,19 @@ export class RoleNotConfiguredError extends Error {
 
   constructor(service: string, role: string) {
     const envVar = roleEnvVar(service, role);
-    super(`Model role ${JSON.stringify(role)} for service ${JSON.stringify(service)} is not configured (set ${envVar})`);
+    super(
+      `Model role ${JSON.stringify(role)} for service ${JSON.stringify(service)} is not configured (set ${envVar})`,
+    );
     this.name = 'RoleNotConfiguredError';
     this.service = service;
     this.role = role;
     this.envVar = envVar;
   }
+}
+
+export interface RoleTarget {
+  providerId?: string;
+  modelKey: string;
 }
 
 export interface ServiceRoles<Role extends string> {
@@ -81,6 +88,7 @@ export interface ServiceRoles<Role extends string> {
   readonly roles: readonly Role[];
   /** Resolves a role to its bound model id. */
   resolve(role: Role): string;
+  resolveTargets(role: Role): RoleTarget[];
   /** Resolves a role, returning `undefined` when unbound (never throws). */
   tryResolve(role: Role): string | undefined;
   /** Resolves every declared role to a `{ role: model }` map. */
@@ -89,6 +97,24 @@ export interface ServiceRoles<Role extends string> {
   has(role: Role): boolean;
   /** The env var name for a role. */
   envVar(role: Role): string;
+}
+
+export function parseRoleTargets(raw?: string): RoleTarget[] {
+  if (!raw || raw.trim() === '') return [];
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry): RoleTarget => {
+      const separator = entry.indexOf('::');
+      if (separator !== -1) {
+        const providerId = entry.slice(0, separator).trim();
+        const modelKey = entry.slice(separator + 2).trim();
+        return providerId ? { providerId, modelKey } : { modelKey };
+      }
+      return { modelKey: entry };
+    })
+    .filter((target) => target.modelKey.length > 0);
 }
 
 /**
@@ -115,7 +141,8 @@ export function defineServiceRoles<Role extends string>(
   const seen = new Set<string>();
   for (const role of roleNames) {
     if (!ROLE_NAME_PATTERN.test(role)) throw new Error(`Invalid role name ${JSON.stringify(role)}`);
-    if (seen.has(role)) throw new Error(`Duplicate role ${JSON.stringify(role)} for service ${JSON.stringify(service)}`);
+    if (seen.has(role))
+      throw new Error(`Duplicate role ${JSON.stringify(role)} for service ${JSON.stringify(service)}`);
     seen.add(role);
   }
 
@@ -137,6 +164,15 @@ export function defineServiceRoles<Role extends string>(
         return undefined as unknown as string;
       }
       return value;
+    },
+    resolveTargets(role: Role): RoleTarget[] {
+      const value = lookup(role);
+      const parsed = parseRoleTargets(value);
+      if (parsed.length === 0) {
+        if (strict) throw new RoleNotConfiguredError(service, role);
+        return [];
+      }
+      return parsed;
     },
     tryResolve: (role: Role) => lookup(role),
     resolveAll(): Record<Role, string> {
