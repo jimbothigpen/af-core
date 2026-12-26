@@ -12,7 +12,8 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import ts from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
 
 export type UiFindingSeverity = 'error' | 'warning';
@@ -259,6 +260,110 @@ function findCustomChromeDefinitions(cleaned: string): Array<{ line: number; nam
   return results;
 }
 
+function layoutRendersSuiteShell(dir: string, layoutRel: string): boolean {
+  const root = resolve(dir);
+  const configPath = ts.findConfigFile(root, ts.sys.fileExists);
+  let options: ts.CompilerOptions = {};
+  if (configPath && relative(root, configPath).split(/[\\/]/)[0] !== '..') {
+    const config = ts.readConfigFile(configPath, ts.sys.readFile);
+    options = ts.parseJsonConfigFileContent(config.config, ts.sys, root).options;
+  }
+  options = { ...options, allowJs: true, noLib: true, types: [], jsx: ts.JsxEmit.Preserve };
+  const host = ts.createCompilerHost(options);
+  host.resolveModuleNames = (names, containingFile) => names.map((name) => {
+    const resolved = ts.resolveModuleName(name, containingFile, options, ts.sys).resolvedModule;
+    if (!resolved) return undefined;
+    const local = relative(root, resolved.resolvedFileName);
+    return !isAbsolute(local) && local.split(/[\\/]/)[0] !== '..'
+      && !local.split(/[\\/]/).includes('node_modules') ? resolved : undefined;
+  });
+  const filename = resolve(root, layoutRel);
+  const program = ts.createProgram([filename], options, host);
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(filename);
+  if (!source) return false;
+  const active = new Set<ts.Node>();
+
+  const coreImport = (node: ts.Node): boolean => {
+    let declaration: ts.Node | undefined = node;
+    while (declaration && !ts.isImportDeclaration(declaration)) declaration = declaration.parent;
+    return !!declaration && ts.isImportDeclaration(declaration)
+      && !declaration.importClause?.isTypeOnly
+      && ts.isStringLiteral(declaration.moduleSpecifier)
+      && declaration.moduleSpecifier.text === '@agent-fabric/core/ui';
+  };
+
+  const followsSymbol = (symbol: ts.Symbol | undefined): boolean => {
+    if (!symbol) return false;
+    for (const declaration of symbol.declarations ?? []) {
+      if (ts.isImportSpecifier(declaration) && !declaration.isTypeOnly
+        && (declaration.propertyName ?? declaration.name).text === 'SuiteShell'
+        && coreImport(declaration)) return true;
+      if (ts.isExportSpecifier(declaration)) {
+        const exportedFrom = declaration.parent.parent;
+        if (!declaration.isTypeOnly && !exportedFrom.isTypeOnly
+          && exportedFrom.moduleSpecifier && ts.isStringLiteral(exportedFrom.moduleSpecifier)
+          && exportedFrom.moduleSpecifier.text === '@agent-fabric/core/ui'
+          && (declaration.propertyName ?? declaration.name).text === 'SuiteShell') return true;
+      }
+    }
+    if (symbol.flags & ts.SymbolFlags.Alias) {
+      const target = checker.getAliasedSymbol(symbol);
+      if (target !== symbol) return followsSymbol(target);
+    }
+    return (symbol.declarations ?? []).some((declaration) => visit(declaration));
+  };
+
+  const expressionRenders = (expression: ts.Expression | ts.JsxNamespacedName): boolean => {
+    if (ts.isPropertyAccessExpression(expression)) {
+      const namespace = checker.getSymbolAtLocation(expression.expression);
+      if (expression.name.text === 'SuiteShell' && namespace?.declarations?.some(
+        (declaration) => ts.isNamespaceImport(declaration) && coreImport(declaration),
+      )) return true;
+    }
+    return followsSymbol(checker.getSymbolAtLocation(expression));
+  };
+
+  const visit = (node: ts.Node): boolean => {
+    if (active.has(node)) return false;
+    active.add(node);
+    let result = false;
+    if (ts.isJsxElement(node)) {
+      result = expressionRenders(node.openingElement.tagName)
+        || node.children.some((child) => visit(child));
+    } else if (ts.isJsxSelfClosingElement(node)) {
+      result = expressionRenders(node.tagName);
+    } else if (ts.isReturnStatement(node)) {
+      result = !!node.expression && visit(node.expression);
+    } else if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)
+      || ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) {
+      if (node.body) {
+        if (ts.isBlock(node.body)) {
+          const returnsShell = (child: ts.Node): boolean => {
+            if (ts.isFunctionLike(child)) return false;
+            return ts.isReturnStatement(child) ? visit(child)
+              : !!ts.forEachChild(child, returnsShell);
+          };
+          result = !!ts.forEachChild(node.body, returnsShell);
+        } else result = visit(node.body);
+      }
+    } else if (ts.isVariableDeclaration(node)) {
+      result = !!node.initializer && visit(node.initializer);
+    } else if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+      result = expressionRenders(node);
+    } else if (ts.isExportAssignment(node)) {
+      result = visit(node.expression);
+    } else {
+      result = !!ts.forEachChild(node, visit);
+    }
+    active.delete(node);
+    return result;
+  };
+
+  const module = checker.getSymbolAtLocation(source);
+  return followsSymbol(module && checker.getExportsOfModule(module).find((symbol) => symbol.name === 'default'));
+}
+
 /** Scans a service directory for Suite Chrome contract violations and token drift. */
 export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiFinding[] {
   const findings: UiFinding[] = [];
@@ -274,9 +379,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     });
   } else {
     try {
-      const layoutSource = readFileSync(join(dir, layoutRel), 'utf8');
-      const cleanedLayout = stripCommentsKeepLines(layoutSource);
-      if (!/<SuiteShell\b/.test(cleanedLayout)) {
+      if (!layoutRendersSuiteShell(dir, layoutRel)) {
         findings.push({
           file: layoutRel,
           kind: 'missing-suite-shell',
