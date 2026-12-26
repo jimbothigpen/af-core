@@ -4,7 +4,8 @@
 
 ### `@agent-fabric/core`
 
-- **Non-breaking**: added `createOidcHandlers` (`login`, `callback`, `logout` with PKCE `S256`, `nonce`, browser-bound state cookie, and `resolveOidcAccess` enforcement), `safeReturnPath`, `tokenAuthMethod` (`'client_secret_basic' | 'client_secret_post'`), per-configuration `createOidcClient` caching, and 1 h `DISCOVERY_CACHE_MS` in `@agent-fabric/core/auth`. (`core-310`)
+- **Non-breaking**: added `createOidcHandlers` (`login`, `callback`, `logout` with PKCE `S256`, `nonce`, browser-bound state cookie, `resolveOidcAccess` enforcement, `onError`, and `303` POST logout redirect), `safeReturnPath` (ASCII-encoded, `<= 1024` chars), `tokenAuthMethod` (`'client_secret_basic' | 'client_secret_post'`), and per-configuration `createOidcClient` caching in `@agent-fabric/core/auth`. (`core-310`)
+- **Behavior change** (`@agent-fabric/core/auth`): `DISCOVERY_CACHE_MS` increased from 5 min to 1 hour (`3_600_000` ms). (`core-310`)
 
 - **Non-breaking**: added `resolveOidcAccess` (reading `process.env` when `settings.env` is omitted) and `deriveKeyRole` in `@agent-fabric/core/auth` for unified OIDC group/role/first-user evaluation and `<service>:admin` API-key role derivation. (`core-311`)
 - **Behavior change** (`@agent-fabric/core/auth`): `parseAllowedGroups`, `parseRoleMapping`, and `parseDefaultRole` (used by `resolveOidcConfig`, `identityFromClaims`, and `resolveOidcAccess`) now accept JSON array syntax (`["group a","group b"]`) for `OIDC_ALLOWED_GROUPS`, treat `OIDC_DEFAULT_ROLE=none` (any case) or `defaultRole: null` as no default role (while unset/empty remains `'user'`), and throw `OidcError` naming the setting without leaking values on mistyped or empty-result `OIDC_ALLOWED_GROUPS` / `OIDC_ROLE_MAPPING` values. (`core-311`)

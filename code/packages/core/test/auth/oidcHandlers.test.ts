@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PublicError } from '../../src/ops/errors.js';
 import {
   DISCOVERY_CACHE_MS,
   createOidcClient,
@@ -180,9 +181,190 @@ describe('createOidcHandlers', () => {
     expect(sessionPayload?.data?.role).toBe('member');
 
     const logoutRes = await handlers.logout(new Request('https://app.example.test/api/auth/logout', { method: 'POST' }));
-    expect(logoutRes.status).toBe(302);
+    expect(logoutRes.status).toBe(303);
     expect(logoutRes.headers.get('location')).toBe('/goodbye');
     expect(logoutRes.headers.getSetCookie().some((c) => c.includes('Max-Age=0'))).toBe(true);
+  });
+
+  it('shares transaction cookie across replicas via txSecret or AUTH_SESSION_SECRET and throws in production when unset', async () => {
+    const provider = createFakeProvider();
+    const client = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: REDIRECT_URI,
+      fetch: provider.fetchImpl,
+    });
+    const sessions = createSessionManager({ service: 'test-app', secret: SESSION_SECRET });
+
+    expect(() =>
+      createOidcHandlers({ client, sessions, env: { NODE_ENV: 'production' } }),
+    ).toThrow(/txSecret|AUTH_SESSION_SECRET/);
+
+    const env = { AUTH_SESSION_SECRET: 'shared-replica-secret-value-at-least-32-chars' };
+    const handlerA = createOidcHandlers({ client, sessions, env });
+    const handlerB = createOidcHandlers({ client, sessions, env });
+
+    const loginRes = await handlerA.login(new Request('https://app.example.test/api/auth/login?returnTo=/日本'));
+    const txCookie = extractCookiePair(loginRes.headers.getSetCookie()[0]!);
+    const { code, state } = provider.authorize(loginRes.headers.get('location')!);
+
+    const cbRes = await handlerB.callback(
+      new Request(
+        `https://app.example.test/api/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+        { headers: { cookie: txCookie } },
+      ),
+    );
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.get('location')).toBe('/%E6%97%A5%E6%9C%AC');
+  });
+
+  it('validates state before provider errors and never reflects untrusted error text', async () => {
+    const { provider, handlers } = setup();
+    const loginRes = await handlers.login(new Request('https://app.example.test/api/auth/login'));
+    const txCookie = extractCookiePair(loginRes.headers.getSetCookie()[0]!);
+    const { state } = provider.authorize(loginRes.headers.get('location')!);
+
+    const badStateRes = await handlers.callback(
+      new Request(
+        `https://app.example.test/api/auth/callback?error=access_denied&state=wrong`,
+        { headers: { cookie: txCookie } },
+      ),
+    );
+    expect(badStateRes.status).toBe(400);
+    expect(await badStateRes.json()).toMatchObject({ error: 'invalid_state' });
+
+    const reflectedRes = await handlers.callback(
+      new Request(
+        `https://app.example.test/api/auth/callback?error=${encodeURIComponent('<b>hi')}&error_description=${encodeURIComponent('Call 0900')}&state=${encodeURIComponent(state)}`,
+        { headers: { cookie: txCookie } },
+      ),
+    );
+    expect(reflectedRes.status).toBe(400);
+    const reflectedBody = await reflectedRes.text();
+    expect(reflectedBody).not.toContain('<b>hi');
+    expect(reflectedBody).not.toContain('Call 0900');
+    expect(JSON.parse(reflectedBody)).toEqual({
+      error: 'provider_error',
+      message: 'OIDC provider returned an error',
+    });
+
+    const l2 = await handlers.login(new Request('https://app.example.test/api/auth/login'));
+    const tc2 = extractCookiePair(l2.headers.getSetCookie()[0]!);
+    const a2 = provider.authorize(l2.headers.get('location')!);
+    const knownRes = await handlers.callback(
+      new Request(
+        `https://app.example.test/api/auth/callback?error=access_denied&error_description=secret&state=${encodeURIComponent(a2.state)}`,
+        { headers: { cookie: tc2 } },
+      ),
+    );
+    expect(knownRes.status).toBe(400);
+    expect(await knownRes.json()).toEqual({
+      error: 'access_denied',
+      message: 'OIDC provider returned an error',
+    });
+  });
+
+  it('catches provider/store/hook errors with 502/503, preserves PublicError, and invokes onError safely', async () => {
+    const provider = createFakeProvider();
+    const sessions = createSessionManager({ service: 'test-app', secret: SESSION_SECRET });
+    const events: string[] = [];
+
+    const downClient = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: REDIRECT_URI,
+      fetch: async () => {
+        throw new Error('connect ECONNREFUSED 10.1.2.3:443');
+      },
+    });
+    const downHandlers = createOidcHandlers({
+      client: downClient,
+      sessions,
+      txSecret: 'test-tx-secret',
+      onError: (_err, ctx) => {
+        events.push(ctx.step);
+        throw new Error('onError boom');
+      },
+    });
+    const loginErrRes = await downHandlers.login(new Request('https://app.example.test/api/auth/login'));
+    expect(loginErrRes.status).toBe(502);
+    const loginErrText = await loginErrRes.text();
+    expect(loginErrText).not.toContain('ECONNREFUSED');
+    expect(JSON.parse(loginErrText)).toMatchObject({ error: 'provider_unavailable' });
+    expect(events).toEqual(['login']);
+
+    const okClient = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: REDIRECT_URI,
+      fetch: provider.fetchImpl,
+    });
+    const dbFailHandlers = createOidcHandlers({
+      client: okClient,
+      sessions: {
+        cookieName: 'af_test_app_session',
+        create: async () => {
+          throw new Error('pg: password authentication failed');
+        },
+        get: async () => null,
+        destroy: async () => {
+          throw new Error('redis: connection reset');
+        },
+      },
+      txSecret: 'test-tx-secret',
+      onError: (_err, ctx) => events.push(ctx.step),
+    });
+    const l1 = await dbFailHandlers.login(new Request('https://app.example.test/api/auth/login'));
+    const tc1 = extractCookiePair(l1.headers.getSetCookie()[0]!);
+    const a1 = provider.authorize(l1.headers.get('location')!);
+    const cb503 = await dbFailHandlers.callback(
+      new Request(
+        `https://app.example.test/api/auth/callback?code=${encodeURIComponent(a1.code)}&state=${encodeURIComponent(a1.state)}`,
+        { headers: { cookie: tc1 } },
+      ),
+    );
+    expect(cb503.status).toBe(503);
+    const cb503Text = await cb503.text();
+    expect(cb503Text).not.toContain('pg:');
+    expect(JSON.parse(cb503Text)).toMatchObject({ error: 'service_unavailable' });
+
+    const logout503 = await dbFailHandlers.logout(
+      new Request('https://app.example.test/api/auth/logout', { method: 'POST' }),
+    );
+    expect(logout503.status).toBe(503);
+    const logout503Text = await logout503.text();
+    expect(logout503Text).not.toContain('redis:');
+    expect(logout503.headers.getSetCookie().some((c) => c.includes('Max-Age=0'))).toBe(true);
+    expect(events).toEqual(['login', 'callback', 'logout']);
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const publicErrHandlers = createOidcHandlers({
+        client: okClient,
+        sessions,
+        txSecret: 'test-tx-secret',
+        onUser: () => {
+          throw new PublicError(409, 'account_conflict', 'Account already linked');
+        },
+      });
+      const l2 = await publicErrHandlers.login(new Request('https://app.example.test/api/auth/login'));
+      const tc2 = extractCookiePair(l2.headers.getSetCookie()[0]!);
+      const a2 = provider.authorize(l2.headers.get('location')!);
+      const publicRes = await publicErrHandlers.callback(
+        new Request(
+          `https://app.example.test/api/auth/callback?code=${encodeURIComponent(a2.code)}&state=${encodeURIComponent(a2.state)}`,
+          { headers: { cookie: tc2 } },
+        ),
+      );
+      expect(publicRes.status).toBe(409);
+      expect(await publicRes.json()).toEqual({ error: 'account_conflict', message: 'Account already linked' });
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('step=callback'));
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('enforces resolveOidcAccess (no_role -> 403, firstUserAdmin -> admin)', async () => {

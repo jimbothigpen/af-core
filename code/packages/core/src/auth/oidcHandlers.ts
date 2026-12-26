@@ -8,15 +8,50 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
+import { PublicError } from '../ops/errors.js';
 import { jsonResponse } from '../ops/response.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
 import { safeReturnPath } from './returnPath.js';
-import { isSecureCookie, type AsyncSessionManager, type SessionData, type SessionManager } from './session.js';
+import {
+  clearSessionCookie,
+  getSessionSecret,
+  isSecureCookie,
+  type AsyncSessionManager,
+  type SessionData,
+  type SessionManager,
+} from './session.js';
 import { base64UrlDecode, base64UrlEncode, getCookie, isPlainObject, timingSafeEqualString } from './util.js';
 
 export const DEFAULT_OIDC_TX_TTL_SECONDS = 10 * 60;
 export const DEFAULT_OIDC_TX_COOKIE_SUFFIX = '_oidc_tx';
+
+const ALLOWED_PROVIDER_ERROR_CODES = new Set([
+  // RFC 6749 §4.1.2.1
+  'invalid_request',
+  'unauthorized_client',
+  'access_denied',
+  'unsupported_response_type',
+  'invalid_scope',
+  'server_error',
+  'temporarily_unavailable',
+  // OIDC Core 1.0 §3.1.2.6
+  'interaction_required',
+  'login_required',
+  'account_selection_required',
+  'consent_required',
+  'invalid_request_uri',
+  'invalid_request_object',
+  'request_not_supported',
+  'request_uri_not_supported',
+  'registration_not_supported',
+]);
+
+export type OidcHandlerStep = 'login' | 'callback' | 'logout';
+
+export interface OidcErrorContext {
+  step: OidcHandlerStep;
+}
 
 export interface OidcHandlerPaths {
   /** Default redirect target after sign-in when no `returnTo` query param is given (default `'/'`). */
@@ -57,8 +92,12 @@ export interface OidcHandlersOptions {
   txCookieName?: string;
   /** Lifetime of the short-lived OIDC transaction cookie in seconds; defaults to 600 (10 min). */
   txTtlSeconds?: number;
-  /** Optional HMAC key for signing the transaction cookie (defaults to an ephemeral per-instance key). */
+  /** Optional HMAC key for signing the transaction cookie (defaults to `AUTH_SESSION_SECRET`). */
   txSecret?: string;
+  /** Environment variables (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
+  /** Error hook called for every caught error across `login`, `callback`, and `logout`. */
+  onError?: (error: unknown, context: OidcErrorContext) => void;
   /** Public base URL used to determine the `Secure` cookie attribute. */
   publicUrl?: string;
   /** Explicit `Secure` flag override for the transaction cookie. */
@@ -161,7 +200,7 @@ function methodNotAllowed(allow: string): Response {
   });
 }
 
-function redirectResponse(location: string, cookies: string[] = []): Response {
+function redirectResponse(location: string, cookies: string[] = [], status = 302): Response {
   const headers = new Headers({
     location,
     'cache-control': 'no-store',
@@ -169,7 +208,42 @@ function redirectResponse(location: string, cookies: string[] = []): Response {
   for (const cookie of cookies) {
     headers.append('set-cookie', cookie);
   }
-  return new Response(null, { status: 302, headers });
+  return new Response(null, { status, headers });
+}
+
+function defaultOnError(error: unknown, context: OidcErrorContext): void {
+  const name = error instanceof Error ? error.name : typeof error;
+  const code =
+    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : undefined;
+  console.warn(`[oidcHandlers] step=${context.step} error=${name}${code ? ` code=${code}` : ''}`);
+}
+
+function notifyError(
+  onError: ((error: unknown, context: OidcErrorContext) => void) | undefined,
+  error: unknown,
+  step: OidcHandlerStep,
+): void {
+  try {
+    (onError ?? defaultOnError)(error, { step });
+  } catch {
+    // A failing onError hook must not alter the HTTP response.
+  }
+}
+
+function resolveTxKey(txSecret: string | undefined, env: NodeJS.ProcessEnv): Buffer {
+  const raw = txSecret?.trim() || getSessionSecret(env);
+  if (raw) {
+    return createHmac('sha256', raw).update('af-core/oidc-tx').digest();
+  }
+  if (env.NODE_ENV === 'production') {
+    throw new Error('OIDC transaction cookie requires txSecret or AUTH_SESSION_SECRET in production');
+  }
+  console.warn(
+    '[oidcHandlers] txSecret and AUTH_SESSION_SECRET are unset; using an ephemeral random transaction cookie key',
+  );
+  return randomBytes(32);
 }
 
 /**
@@ -177,13 +251,12 @@ function redirectResponse(location: string, cookies: string[] = []): Response {
  * Authorization Code + PKCE (`S256`) + `nonce` sign-in.
  */
 export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
+  const env = options.env ?? process.env;
   const client = isOidcClient(options.client) ? options.client : createOidcClient(options.client);
-  const { sessions, paths, tokenAuthMethod, onUser } = options;
+  const { sessions, paths, tokenAuthMethod, onUser, onError } = options;
   const txCookieName = options.txCookieName?.trim() || `${sessions.cookieName}${DEFAULT_OIDC_TX_COOKIE_SUFFIX}`;
   const txTtlSeconds = options.txTtlSeconds ?? DEFAULT_OIDC_TX_TTL_SECONDS;
-  const txKey = options.txSecret
-    ? createHmac('sha256', options.txSecret).update('af-core/oidc-tx').digest()
-    : randomBytes(32);
+  const txKey = resolveTxKey(options.txSecret, env);
   const secure = options.secure ?? isSecureCookie(options.publicUrl);
   const cookiePath = options.cookiePath && options.cookiePath !== '/' ? options.cookiePath : '/';
   const clock = options.now ?? (() => new Date());
@@ -211,25 +284,32 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return methodNotAllowed('GET, HEAD');
       }
-      const url = new URL(request.url);
-      const requestedReturn =
-        url.searchParams.get('returnTo') ?? url.searchParams.get('returnPath') ?? url.searchParams.get('next');
-      const returnPath = requestedReturn !== null ? safeReturnPath(requestedReturn) : defaultAfterLogin;
+      try {
+        const url = new URL(request.url);
+        const requestedReturn =
+          url.searchParams.get('returnTo') ?? url.searchParams.get('returnPath') ?? url.searchParams.get('next');
+        const returnPath = requestedReturn !== null ? safeReturnPath(requestedReturn) : defaultAfterLogin;
 
-      const auth = await client.createAuthorizationUrl();
-      const nowSeconds = Math.floor(clock().getTime() / 1000);
-      const txValue = signTx(
-        {
-          state: auth.state,
-          nonce: auth.nonce,
-          codeVerifier: auth.codeVerifier,
-          returnPath,
-          exp: nowSeconds + txTtlSeconds,
-        },
-        txKey,
-      );
-      const txCookie = serializeTxCookie(txCookieName, txValue, txTtlSeconds, { secure, path: cookiePath });
-      return redirectResponse(auth.url, [txCookie]);
+        const auth = await client.createAuthorizationUrl();
+        const nowSeconds = Math.floor(clock().getTime() / 1000);
+        const txValue = signTx(
+          {
+            state: auth.state,
+            nonce: auth.nonce,
+            codeVerifier: auth.codeVerifier,
+            returnPath,
+            exp: nowSeconds + txTtlSeconds,
+          },
+          txKey,
+        );
+        const txCookie = serializeTxCookie(txCookieName, txValue, txTtlSeconds, { secure, path: cookiePath });
+        return redirectResponse(auth.url, [txCookie]);
+      } catch (err) {
+        notifyError(onError, err, 'login');
+        const res = jsonResponse({ error: 'provider_unavailable', message: 'OIDC provider unavailable' }, 502);
+        res.headers.set('cache-control', 'no-store');
+        return res;
+      }
     },
 
     async callback(request: Request): Promise<Response> {
@@ -237,21 +317,22 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         return methodNotAllowed('GET');
       }
       const url = new URL(request.url);
+      const state = url.searchParams.get('state');
+      const nowSeconds = Math.floor(clock().getTime() / 1000);
+      const tx = verifyTx(getCookie(request, txCookieName), txKey, nowSeconds);
+      if (!state || !tx || !timingSafeEqualString(tx.state, state)) {
+        return callbackError('invalid_state', 'Invalid or expired OIDC state', 400);
+      }
+
       const providerError = url.searchParams.get('error');
       if (providerError) {
-        return callbackError(providerError, url.searchParams.get('error_description') ?? 'OIDC provider error', 400);
+        const safeCode = ALLOWED_PROVIDER_ERROR_CODES.has(providerError) ? providerError : 'provider_error';
+        return callbackError(safeCode, 'OIDC provider returned an error', 400);
       }
 
       const code = url.searchParams.get('code');
-      const state = url.searchParams.get('state');
-      if (!code || !state) {
-        return callbackError('invalid_request', 'Missing authorization code or state', 400);
-      }
-
-      const nowSeconds = Math.floor(clock().getTime() / 1000);
-      const tx = verifyTx(getCookie(request, txCookieName), txKey, nowSeconds);
-      if (!tx || !timingSafeEqualString(tx.state, state)) {
-        return callbackError('invalid_state', 'Invalid or expired OIDC state', 400);
+      if (!code) {
+        return callbackError('invalid_request', 'Missing authorization code', 400);
       }
 
       let identity: ExchangeAndVerifyResult;
@@ -263,6 +344,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
           ...(tokenAuthMethod !== undefined ? { tokenAuthMethod } : {}),
         });
       } catch (err) {
+        notifyError(onError, err, 'callback');
         if (err instanceof OidcError) {
           const status = err.code === 'group_not_allowed' ? 403 : 401;
           return callbackError(err.code, err.message, status);
@@ -270,45 +352,69 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         return callbackError('oidc_error', 'OIDC authentication failed', 502);
       }
 
-      const access = resolveOidcAccess(identity.claims, {
-        groupsClaim: client.config.groupsClaim,
-        allowedGroups: client.config.allowedGroups,
-        roleMapping: client.config.roleMapping,
-        defaultRole: client.config.defaultRole ?? null,
-        ...(options.access ?? {}),
-        isFirstUser: options.isFirstUser ? await options.isFirstUser(identity, request) : false,
-      });
-      if (!access.allowed || !access.role) {
-        return callbackError(access.reason, 'User sign-in rejected', 403);
-      }
-      const resolvedIdentity: ExchangeAndVerifyResult = {
-        ...identity,
-        roles: [access.role],
-      };
-
-      let sessionData: SessionData;
-      if (onUser) {
-        const userResult = await onUser(resolvedIdentity, request);
-        if (userResult === null || userResult === false) {
-          return callbackError('access_denied', 'User sign-in rejected', 403);
+      try {
+        const access = resolveOidcAccess(identity.claims, {
+          groupsClaim: client.config.groupsClaim,
+          allowedGroups: client.config.allowedGroups,
+          roleMapping: client.config.roleMapping,
+          defaultRole: client.config.defaultRole ?? null,
+          ...(options.access ?? {}),
+          isFirstUser: options.isFirstUser ? await options.isFirstUser(identity, request) : false,
+        });
+        if (!access.allowed || !access.role) {
+          return callbackError(access.reason, 'User sign-in rejected', 403);
         }
-        sessionData = userResult ?? defaultSessionData(resolvedIdentity);
-      } else {
-        sessionData = defaultSessionData(resolvedIdentity);
-      }
+        const resolvedIdentity: ExchangeAndVerifyResult = {
+          ...identity,
+          roles: [access.role],
+        };
 
-      const { setCookie } = await sessions.create(sessionData);
-      return redirectResponse(safeReturnPath(tx.returnPath), [setCookie, clearTxCookie()]);
+        let sessionData: SessionData;
+        if (onUser) {
+          const userResult = await onUser(resolvedIdentity, request);
+          if (userResult === null || userResult === false) {
+            return callbackError('access_denied', 'User sign-in rejected', 403);
+          }
+          sessionData = userResult ?? defaultSessionData(resolvedIdentity);
+        } else {
+          sessionData = defaultSessionData(resolvedIdentity);
+        }
+
+        const { setCookie } = await sessions.create(sessionData);
+        return redirectResponse(safeReturnPath(tx.returnPath), [setCookie, clearTxCookie()]);
+      } catch (err) {
+        notifyError(onError, err, 'callback');
+        if (err instanceof PublicError) {
+          return callbackError(err.code, err.message, err.status);
+        }
+        return callbackError('service_unavailable', 'Authentication service unavailable', 503);
+      }
     },
 
     async logout(request: Request): Promise<Response> {
       if (request.method !== 'POST') {
         return methodNotAllowed('POST');
       }
-      const clearedSession = await sessions.destroy(request);
       const clearedTx = clearTxCookie();
+      let clearedSession: string;
+      try {
+        clearedSession = await sessions.destroy(request);
+      } catch (err) {
+        notifyError(onError, err, 'logout');
+        const fallbackSessionClear = clearSessionCookie(undefined, {
+          cookieName: sessions.cookieName,
+          publicUrl: options.publicUrl,
+          secure,
+          path: cookiePath,
+        });
+        const res = jsonResponse({ error: 'service_unavailable', message: 'Authentication service unavailable' }, 503);
+        res.headers.set('cache-control', 'no-store');
+        res.headers.append('set-cookie', fallbackSessionClear);
+        res.headers.append('set-cookie', clearedTx);
+        return res;
+      }
       if (paths?.afterLogout !== undefined) {
-        return redirectResponse(safeReturnPath(paths.afterLogout), [clearedSession, clearedTx]);
+        return redirectResponse(safeReturnPath(paths.afterLogout), [clearedSession, clearedTx], 303);
       }
       const headers = new Headers({ 'cache-control': 'no-store' });
       headers.append('set-cookie', clearedSession);

@@ -61,4 +61,23 @@ describe('safeReturnPath', () => {
     expect(safeReturnPath('/%255cevil.com')).toBe('/');
     expect(safeReturnPath('/%ZZ')).toBe('/');
   });
+
+  it('returns ASCII-encoded paths for non-ASCII and space characters', () => {
+    expect(safeReturnPath('/日本')).toBe('/%E6%97%A5%E6%9C%AC');
+    expect(safeReturnPath('/a b')).toBe('/a%20b');
+    expect(safeReturnPath('/straße?x=ü')).toBe('/stra%C3%9Fe?x=%C3%BC');
+  });
+
+  it('allows // and encoded // in query parameters while still refusing control chars', () => {
+    expect(safeReturnPath('/x?u=https%3A%2F%2Fy.z')).toBe('/x?u=https%3A%2F%2Fy.z');
+    expect(safeReturnPath('/x?u=https://y.z')).toBe('/x?u=https://y.z');
+    expect(safeReturnPath('/x?a=%0a')).toBe('/');
+  });
+
+  it('falls back to / when encoded length exceeds 1024 characters', () => {
+    expect(safeReturnPath(`/${'a'.repeat(1023)}`)).toBe(`/${'a'.repeat(1023)}`);
+    expect(safeReturnPath(`/${'a'.repeat(1024)}`)).toBe('/');
+    expect(safeReturnPath(`/${'a'.repeat(6000)}`)).toBe('/');
+    expect(safeReturnPath(`/${'日'.repeat(200)}`)).toBe('/');
+  });
 });
