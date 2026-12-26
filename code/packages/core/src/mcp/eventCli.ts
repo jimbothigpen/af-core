@@ -17,6 +17,7 @@ import {
   SdkHttpError,
   UnauthorizedError,
 } from '@modelcontextprotocol/client';
+import { EventsError } from '@modelcontextprotocol/client/ext/events';
 import { subscribeMcpEvents, type McpEventHeaders } from './eventClient.js';
 import { createFileCursorStore } from './eventCursorStore.js';
 
@@ -146,11 +147,14 @@ export function isSubscriptionRefusedError(error: unknown): boolean {
   for (let depth = 0; depth < 5 && current !== undefined && current !== null && !seen.has(current); depth++) {
     seen.add(current);
     if (SdkHttpError.isInstance(current)) {
-      const { status } = current;
-      return status >= 400 && status < 500 && status !== 408 && status !== 429;
+      // Any other status can be temporary: a reverse proxy answers 404 while a service restarts.
+      return current.status === 401 || current.status === 403;
     }
     if (UnauthorizedError.isInstance(current)) {
       return true;
+    }
+    if (current instanceof EventsError && current.kind === 'resourceExhausted') {
+      return false;
     }
     if (ProtocolError.isInstance(current)) {
       return current.code !== ProtocolErrorCode.InternalError;
