@@ -421,6 +421,187 @@ describe('MCP Events (SEP-3415)', () => {
     });
   });
 
+  it('refuses a weak key after a full key for the same subject/tenant and audits once', async () => {
+    const audit: McpToolAuditEvent[] = [];
+    const store: StoredEvent[] = [];
+    const handler = createMcpHandler({
+      name: 'events-svc',
+      version: '1.0.0',
+      authenticate: (request) => {
+        switch (request.headers.get('authorization')) {
+          case 'Bearer alice-full':
+            return { subject: 'alice', scopes: ['events:ops'], authMethod: 'api_key', tenantId: 'tenant-a' };
+          case 'Bearer alice-weak':
+            return { subject: 'alice', scopes: [], authMethod: 'api_key', tenantId: 'tenant-a' };
+          default:
+            return null;
+        }
+      },
+      tools: [],
+      onAudit: (event) => {
+        audit.push(event);
+      },
+      events: [
+        defineMcpEvent({
+          name: 'ops.incident',
+          description: 'Operational incident',
+          inputSchema: z.object({ channel: z.string() }).strict(),
+          payloadSchema: z.object({ message: z.string(), tenantId: z.string() }).strict(),
+          scopes: ['events:ops'],
+          check: makeCursorCheck(store),
+        }),
+      ],
+    });
+
+    const fullClient = await connectV2(handler, 'alice-full');
+    const weakClient = await connectV2(handler, 'alice-weak');
+    try {
+      const firstPoll = await fullClient.client.request(
+        {
+          method: EVENTS_POLL_METHOD,
+          params: { name: 'ops.incident', arguments: { channel: 'alerts' } },
+        },
+        PollEventsResultSchema,
+      );
+
+      await expect(
+        weakClient.client.request(
+          {
+            method: EVENTS_POLL_METHOD,
+            params: {
+              name: 'ops.incident',
+              arguments: { channel: 'alerts' },
+              cursor: firstPoll.cursor,
+            },
+          },
+          PollEventsResultSchema,
+        ),
+      ).rejects.toSatisfy((err: unknown) => EventsError.fromProtocolError(err as never)?.kind === 'forbidden');
+    } finally {
+      await fullClient.close();
+      await weakClient.close();
+    }
+
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({
+      tool: 'ops.incident',
+      subject: 'alice',
+      tenantId: 'tenant-a',
+      ok: false,
+    });
+  });
+
+  it('ends a poll subscription with forbidden when scope is lost between two polls', async () => {
+    const store: StoredEvent[] = [];
+    let currentScopes: string[] = ['events:ops'];
+    const handler = createMcpHandler({
+      name: 'events-svc',
+      version: '1.0.0',
+      authenticate: () => ({
+        subject: 'alice',
+        scopes: currentScopes,
+        authMethod: 'api_key',
+        tenantId: 'tenant-a',
+      }),
+      tools: [],
+      events: [
+        defineMcpEvent({
+          name: 'ops.incident',
+          description: 'Operational incident',
+          inputSchema: z.object({ channel: z.string() }).strict(),
+          payloadSchema: z.object({ message: z.string(), tenantId: z.string() }).strict(),
+          scopes: ['events:ops'],
+          check: makeCursorCheck(store),
+        }),
+      ],
+    });
+
+    const client = await connectV2(handler, 'dynamic');
+    try {
+      const sub = await client.events.subscribe<{ message: string; tenantId: string }>({
+        name: 'ops.incident',
+        arguments: { channel: 'alerts' },
+        delivery: 'poll',
+      });
+      store.push({ id: 'evt-1', tenantId: 'tenant-a', channel: 'alerts', message: 'first' });
+
+      const iter = sub[Symbol.asyncIterator]();
+      const firstEv = await iter.next();
+      expect(firstEv.done).toBe(false);
+
+      // Revoke scope before the next poll.
+      currentScopes = [];
+      await expect(iter.next()).rejects.toSatisfy(
+        (err: unknown) =>
+          (err instanceof EventsError && err.kind === 'forbidden')
+          || EventsError.fromProtocolError(err as never)?.kind === 'forbidden',
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('passes the present request scopes to check during poll', async () => {
+    const store: StoredEvent[] = [];
+    const seenScopes: string[][] = [];
+    let currentScopes: string[] = ['events:ops', 'events:extra'];
+    const handler = createMcpHandler({
+      name: 'events-svc',
+      version: '1.0.0',
+      authenticate: () => ({
+        subject: 'alice',
+        scopes: currentScopes,
+        authMethod: 'api_key',
+        tenantId: 'tenant-a',
+      }),
+      tools: [],
+      events: [
+        defineMcpEvent({
+          name: 'ops.incident',
+          description: 'Operational incident',
+          inputSchema: z.object({ channel: z.string() }).strict(),
+          payloadSchema: z.object({ message: z.string(), tenantId: z.string() }).strict(),
+          scopes: ['events:ops'],
+          check: (ctx, args, cursor) => {
+            seenScopes.push([...ctx.auth.scopes]);
+            return makeCursorCheck(store)(ctx, args as { channel: string }, cursor);
+          },
+        }),
+      ],
+    });
+
+    const client = await connectV2(handler, 'dynamic');
+    try {
+      const firstPoll = await client.client.request(
+        {
+          method: EVENTS_POLL_METHOD,
+          params: { name: 'ops.incident', arguments: { channel: 'alerts' } },
+        },
+        PollEventsResultSchema,
+      );
+
+      currentScopes = ['events:ops'];
+      await client.client.request(
+        {
+          method: EVENTS_POLL_METHOD,
+          params: {
+            name: 'ops.incident',
+            arguments: { channel: 'alerts' },
+            cursor: firstPoll.cursor,
+          },
+        },
+        PollEventsResultSchema,
+      );
+    } finally {
+      await client.close();
+    }
+
+    expect(seenScopes).toEqual([
+      ['events:ops', 'events:extra'],
+      ['events:ops'],
+    ]);
+  });
+
   it('keeps 1.x clients working as before and exposes no events', async () => {
     const store: StoredEvent[] = [];
     const handler = createMcpHandler({
