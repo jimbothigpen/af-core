@@ -17,15 +17,22 @@
 - Fixed: `bootstrapFirstRunAdmin` uses optional `FirstRunStore.createFirstUser` (implemented in `localDb.ts` with PostgreSQL `pg_advisory_xact_lock` and SQLite `immediate` transaction) so concurrent first starts create at most one admin. (`core-124`)
 - Fixed: `handleUpdateLocalUser` returns `501 { error: 'unsupported' }` before any write when the store lacks `updateUser` and the request includes fields beyond `isActive`. (`core-123`)
 - Fixed: `createOidcClient` merges partial options field-by-field with environment config before validating, and shares form-encoded `encodeBasicClient` between token and revocation requests. (`core-122`)
+- **Breaking**: `resolveBackend` throws on conflicting `DATABASE_URL` and `DB_BACKEND=sqlite` or unknown backends and lets `options.backend` override env; `resolveSqlitePath` preserves `':memory:'`; `assertHaTopology` requires HA whenever `haMode` or `replicas > 1` after options are applied. (`core-202`)
 
 ### `@agent-fabric/models`
 
 - Fixed: `OllamaLLM` unifies `generateText` and `streamText` tool schemas via `toOllamaTools` (full `z.toJSONSchema`) and makes context size configurable via `numCtx` (default `32000`). (`core-117`)
-- Fixed: `createGatewayEndpointResolver` and `ModelSlotRunner` throw `unknown provider <id>` without falling back to `OPENAI_*` env vars when `providerId` is unknown, and `RoleCircuitBreaker` skips cooldown on HTTP 400. (`core-118`)
+- Fixed: `createGatewayEndpointResolver` throws `unknown provider <id>` without falling back to `OPENAI_*` env vars when `providerId` is unknown (and `ModelSlotRunner` skips those targets with error recording), and `RoleCircuitBreaker` skips cooldown on HTTP 400. (`core-118`)
+
+### `@agent-fabric/verify`
+
+- Fixed: CLI rejects missing check/flag values and enforces a per-check deadline. (`core-130`)
 
 ### `af-template`
 
-- Fixed: `/api/ready` reports `503` until boot migrations succeed, `boot.ts` exports `migrationState()` and retries failed migrations every 30 s, and `server.ts` resets `dbPromise`/`migrationsPromise` on failure. (`core-125`)
+- Fixed: `/api/ready` reports `503` until boot migrations succeed, `boot.ts` exports `migrationState()` (shared via `globalThis`) and retries failed migrations every 30 s, and `server.ts` resets `dbPromise`/`migrationsPromise` on failure. (`core-125`)
+- **Breaking**: `config` rejects unknown `DB_BACKEND` values and accepts PostgreSQL aliases (`pg`, `postgresql`). (`core-127`)
+- Fixed: `entrypoint.sh` preserves multi-line `*_FILE` secrets (such as PEM keys), trimming only trailing line breaks. (`core-126`)
 
 ## 0.3.3 — 2026-12-24 — whole-token redaction
 
