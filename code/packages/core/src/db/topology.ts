@@ -50,10 +50,12 @@ export interface AssertHaTopologyInput {
  */
 export function assertHaTopology(input: AssertHaTopologyInput): HaTopology {
   const resolved = resolveHaTopology(input.env ?? process.env);
+  const haMode = input.haMode ?? resolved.haMode;
+  const replicas = Math.max(1, input.replicas ?? resolved.replicas);
   const topology: HaTopology = {
-    required: input.haMode ?? resolved.required,
-    replicas: input.replicas ?? resolved.replicas,
-    haMode: input.haMode ?? resolved.haMode,
+    required: haMode || replicas > 1,
+    replicas,
+    haMode,
   };
   if (!topology.required) return topology;
 
