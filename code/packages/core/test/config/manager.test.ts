@@ -192,3 +192,95 @@ describe('ConfigManager invalidation', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('ConfigManager secret preservation, redaction guard & env propagation', () => {
+  it('keeps an existing secret encrypted on a value-only update', async () => {
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.set('apiKey', 'sk-first', { secret: true });
+
+    await manager.set('apiKey', 'sk-second');
+
+    expect(manager.isSecret('apiKey')).toBe(true);
+    expect(manager.get('apiKey')).toBe('sk-second');
+    expect(store.rows.get('apiKey')!.isSecret).toBe(true);
+    expect(store.rows.get('apiKey')!.value.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(manager.toPublicObject().apiKey).toBe(REDACTED);
+  });
+
+  it('treats REDACTED ("********") as unchanged and never stores it as a value', async () => {
+    const store = memoryStore();
+    const publish = vi.fn().mockResolvedValue(1);
+    const redis = { publish, subscribe: vi.fn() };
+    const manager = new ConfigManager({ store, redis, env, encryption: { env } });
+
+    await manager.set('apiKey', 'sk-original', { secret: true });
+    const storedBefore = store.rows.get('apiKey')!.value;
+
+    const upsertSpy = vi.spyOn(store, 'upsert');
+    const listener = vi.fn();
+    manager.onChange(listener);
+    publish.mockClear();
+
+    await manager.set('apiKey', REDACTED);
+    await manager.set('apiKey', REDACTED, { secret: true });
+    await manager.set('newKey', REDACTED);
+
+    expect(manager.get('apiKey')).toBe('sk-original');
+    expect(store.rows.get('apiKey')!.value).toBe(storedBefore);
+    expect(manager.get('newKey')).toBeUndefined();
+    expect(store.rows.has('newKey')).toBe(false);
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('requires declassify: true to clear secret on a secret row', async () => {
+    const store = memoryStore();
+    const manager = new ConfigManager({ store, env, encryption: { env } });
+    await manager.set('apiKey', 'sk-secret', { secret: true });
+
+    await expect(manager.set('apiKey', 'plain-value', { secret: false })).rejects.toThrow(/declassify/i);
+    expect(manager.isSecret('apiKey')).toBe(true);
+    expect(manager.get('apiKey')).toBe('sk-secret');
+
+    await manager.set('apiKey', 'plain-value', { secret: false, declassify: true });
+    expect(manager.isSecret('apiKey')).toBe(false);
+    expect(manager.get('apiKey')).toBe('plain-value');
+    expect(store.rows.get('apiKey')!.value).toBe('plain-value');
+    expect(manager.toPublicObject().apiKey).toBe('plain-value');
+  });
+
+  it('passes the injected env to encryption helpers unless encryption.env is given', async () => {
+    const previousKey = process.env.APP_ENCRYPTION_KEY;
+    const previousKeyFile = process.env.APP_ENCRYPTION_KEY_FILE;
+    delete process.env.APP_ENCRYPTION_KEY;
+    delete process.env.APP_ENCRYPTION_KEY_FILE;
+
+    try {
+      const store = memoryStore();
+      const manager = new ConfigManager({ store, env });
+      await manager.set('token', 'secret-val', { secret: true });
+
+      expect(store.rows.get('token')!.value.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+      expect(manager.get('token')).toBe('secret-val');
+
+      const explicitEncEnv = { APP_ENCRYPTION_KEY: 'd'.repeat(64) } as NodeJS.ProcessEnv;
+      const overrideStore = memoryStore();
+      const overrideManager = new ConfigManager({
+        store: overrideStore,
+        env,
+        encryption: { env: explicitEncEnv },
+      });
+      await overrideManager.set('token', 'override-val', { secret: true });
+      expect(overrideManager.get('token')).toBe('override-val');
+      // Cannot decrypt with `env` key because `encryption.env` was used.
+      const wrongEnvManager = new ConfigManager({ store: overrideStore, env });
+      await wrongEnvManager.load();
+      expect(() => wrongEnvManager.get('token')).toThrow();
+    } finally {
+      if (previousKey !== undefined) process.env.APP_ENCRYPTION_KEY = previousKey;
+      if (previousKeyFile !== undefined) process.env.APP_ENCRYPTION_KEY_FILE = previousKeyFile;
+    }
+  });
+});
