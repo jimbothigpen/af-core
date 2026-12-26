@@ -344,7 +344,7 @@ describe('createLoginCapabilitiesHandler', () => {
     const h4 = createLoginCapabilitiesHandler({
       env: {
         LOCAL_ADMIN_USERNAME: 'admin',
-        LOCAL_ADMIN_PASSWORD: 'secret',
+        LOCAL_ADMIN_PASSWORD_HASH: 'scrypt$16384$8$1$salt$hash',
       },
       store: emptyStore,
     });

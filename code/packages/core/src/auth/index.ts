@@ -341,3 +341,21 @@ export type {
   OidcHandlersOptions,
   OidcOnUserResult,
 } from './oidcHandlers.js';
+
+export {
+  createLocalLoginHandler,
+  createLoginCapabilitiesHandler,
+  createSessionInfoHandler,
+} from './routes.js';
+export type {
+  AuthUserLike,
+  LocalLoginCredentials,
+  LocalLoginHandlerOptions,
+  LocalLoginSignedInContext,
+  LocalLoginThrottleOption,
+  LoginCapabilitiesHandlerOptions,
+  RouteLoginCapabilities,
+  SessionInfoHandlerOptions,
+  SessionInfoResponse,
+  SessionInfoUser,
+} from './routes.js';
