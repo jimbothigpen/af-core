@@ -1,4 +1,5 @@
 import { cookies } from 'next/headers';
+import { AuthGate } from '@agent-fabric/core/ui';
 import { SettingsPanel } from '@/components/settings-panel';
 import { getCurrentPublicUser, isLocalLoginEnabled, isTemplateOidcEnabled } from '@/lib/auth';
 import { config } from '@/lib/server';
@@ -16,12 +17,14 @@ export default async function SettingsPage() {
   }
 
   return (
-    <SettingsPanel
-      service={config.service}
-      version={config.version}
-      localEnabled={localEnabled}
-      oidcEnabled={isTemplateOidcEnabled()}
-      user={user}
-    />
+    <AuthGate>
+      <SettingsPanel
+        service={config.service}
+        version={config.version}
+        localEnabled={localEnabled}
+        oidcEnabled={isTemplateOidcEnabled()}
+        user={user}
+      />
+    </AuthGate>
   );
 }
