@@ -14,7 +14,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { extname, join, relative } from 'node:path';
+import { extname, join, relative, sep } from 'node:path';
 import type tsNamespace from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
 
@@ -55,10 +55,189 @@ export const ADAPTER_FILES: readonly string[] = [
  */
 export const ADAPTER_DIRS: readonly string[] = [];
 
+export type AdapterSeverity = 'error' | 'warning';
+export type ServiceMode = 'auto' | 'next' | 'single-package' | 'non-next';
+
+export interface AdapterCheckOptions {
+  /** When `true`, R01-R25 copy findings fail the check instead of emitting warnings. */
+  strictAdapters?: boolean;
+  /** Service layout mode (`auto` detects Next.js vs single-package/non-Next). */
+  mode?: ServiceMode;
+}
+
+export interface CopyRule {
+  /** Topic ID (`R01`..`R25`). */
+  topic: string;
+  /** Relative file name glob patterns. */
+  filePatterns: readonly string[];
+  /** Exported symbol names that indicate a private copy. */
+  exportedNames: readonly string[];
+  /** Core package/subpath replacement. */
+  coreReplacement: string;
+}
+
 export interface AdapterFinding {
   file: string;
   reason: string;
+  severity?: AdapterSeverity;
+  topic?: string;
+  coreReplacement?: string;
+  matchedExports?: string[];
 }
+
+/** R01-R25 copy-detection rules mapping file name patterns and exports to `@agent-fabric/core` replacements. */
+export const COPY_RULES: readonly CopyRule[] = [
+  {
+    topic: 'R01',
+    filePatterns: ['**/csrf.{ts,tsx,js,jsx,mjs,cjs}', '**/*csrf*.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['assertCsrf', 'checkCsrf', 'verifyCsrf', 'validateCsrf', 'csrfCheck', 'withCsrf'],
+    coreReplacement: '@agent-fabric/core/auth (assertCsrf)',
+  },
+  {
+    topic: 'R02',
+    filePatterns: ['**/session.{ts,tsx,js,jsx,mjs,cjs}', '**/*session*.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createSession', 'getSession', 'verifySession', 'destroySession', 'clearSession', 'parseSessionCookie', 'signSessionToken'],
+    coreReplacement: '@agent-fabric/core/auth (createSessionManager, createSessionCookie, clearSessionCookie)',
+  },
+  {
+    topic: 'R03',
+    filePatterns: ['**/oidc.{ts,tsx,js,jsx,mjs,cjs}', '**/*oidc*.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createOidcClient', 'verifyIdToken', 'verifyJwtSignature', 'exchangeCode', 'buildAuthorizationUrl', 'createPkcePair', 'resolveOidcConfig'],
+    coreReplacement: '@agent-fabric/core/auth (createOidcClient, resolveOidcConfig, verifyIdToken)',
+  },
+  {
+    topic: 'R04',
+    filePatterns: ['**/roles.{ts,tsx,js,jsx,mjs,cjs}', '**/rbac.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/claims.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/groups.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['mapRoles', 'parseRoleMapping', 'extractGroups', 'identityFromClaims', 'resolveUserRole', 'isGroupAllowed'],
+    coreReplacement: '@agent-fabric/core/auth (mapRoles, parseRoleMapping, extractGroups, identityFromClaims)',
+  },
+  {
+    topic: 'R05',
+    filePatterns: ['**/localUsers.{ts,tsx,js,jsx,mjs,cjs}', '**/local-users.{ts,tsx,js,jsx,mjs,cjs}', '**/localAuth.{ts,tsx,js,jsx,mjs,cjs}', '**/passwords.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/local.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['hashPassword', 'verifyPassword', 'authenticateLocalUser', 'bootstrapFirstRunAdmin', 'createLocalUserStore', 'getEnvLocalAdmin'],
+    coreReplacement: '@agent-fabric/core/auth (hashPassword, verifyPassword, authenticateLocalUser, bootstrapFirstRunAdmin)',
+  },
+  {
+    topic: 'R06',
+    filePatterns: ['**/apiKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/api-keys.{ts,tsx,js,jsx,mjs,cjs}', '**/afKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/af-keys.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['verifyApiKey', 'authenticateApiKey', 'hashApiKey', 'generateApiKey', 'introspectApiKey', 'createAfKeysClient', 'getEnvAfKeysClient'],
+    coreReplacement: '@agent-fabric/core/auth (createAfKeysClient, getEnvAfKeysClient, authenticateApiKey)',
+  },
+  {
+    topic: 'R07',
+    filePatterns: ['**/rateLimit.{ts,tsx,js,jsx,mjs,cjs}', '**/rate-limit.{ts,tsx,js,jsx,mjs,cjs}', '**/rateLimiter.{ts,tsx,js,jsx,mjs,cjs}', '**/locks.{ts,tsx,js,jsx,mjs,cjs}', '**/distributedLock.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['RateLimiter', 'createRateLimiter', 'checkRateLimit', 'acquireLock', 'releaseLock', 'withLock'],
+    coreReplacement: '@agent-fabric/core/auth (RateLimiter) or @agent-fabric/core/cache',
+  },
+  {
+    topic: 'R08',
+    filePatterns: ['**/secretStrength.{ts,tsx,js,jsx,mjs,cjs}', '**/validateSecret.{ts,tsx,js,jsx,mjs,cjs}', '**/config/validation.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['validateSecret', 'isPlaceholderSecret', 'requireValidSecretEnv', 'checkSecretStrength'],
+    coreReplacement: '@agent-fabric/core/config (validateSecret, isPlaceholderSecret, requireValidSecretEnv)',
+  },
+  {
+    topic: 'R09',
+    filePatterns: ['**/env.{ts,tsx,js,jsx,mjs,cjs}', '**/envSecrets.{ts,tsx,js,jsx,mjs,cjs}', '**/config/env.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['getEnvOrFile', 'requireEnvOrFile', 'getEnvBool', 'getEnvInt', 'readSecretFile'],
+    coreReplacement: '@agent-fabric/core/config (getEnvOrFile, requireEnvOrFile, getEnvBool, getEnvInt)',
+  },
+  {
+    topic: 'R10',
+    filePatterns: ['**/db/client.{ts,tsx,js,jsx,mjs,cjs}', '**/db/migrate.{ts,tsx,js,jsx,mjs,cjs}', '**/db/migrations.{ts,tsx,js,jsx,mjs,cjs}', '**/db/tenant.{ts,tsx,js,jsx,mjs,cjs}', '**/db/pagination.{ts,tsx,js,jsx,mjs,cjs}', '**/db/topology.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createDbClient', 'resolveBackend', 'runAdvisoryMigrations', 'withTransaction', 'withTenant', 'encodeCursor', 'decodeCursor', 'resolveHaTopology'],
+    coreReplacement: '@agent-fabric/core/db (createDbClient, runAdvisoryMigrations, withTransaction, withTenant)',
+  },
+  {
+    topic: 'R11',
+    filePatterns: ['**/config/secrets.{ts,tsx,js,jsx,mjs,cjs}', '**/config/manager.{ts,tsx,js,jsx,mjs,cjs}', '**/config/crypto.{ts,tsx,js,jsx,mjs,cjs}', '**/secrets/openbao.{ts,tsx,js,jsx,mjs,cjs}', '**/secrets/local.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['ConfigManager', 'encryptSecret', 'decryptSecret', 'redactSecrets', 'createSecretStore', 'createOpenBaoClient'],
+    coreReplacement: '@agent-fabric/core/config (ConfigManager, encryptSecret, decryptSecret) and @agent-fabric/core/secrets',
+  },
+  {
+    topic: 'R12',
+    filePatterns: ['**/httpErrors.{ts,tsx,js,jsx,mjs,cjs}', '**/apiError.{ts,tsx,js,jsx,mjs,cjs}', '**/securityHeaders.{ts,tsx,js,jsx,mjs,cjs}', '**/bodyLimit.{ts,tsx,js,jsx,mjs,cjs}', '**/publicError.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['publicError', 'applySecurityHeaders', 'buildSecurityHeaders', 'readJsonWithLimit', 'readBodyWithLimit', 'BodyTooLargeError'],
+    coreReplacement: '@agent-fabric/core/ops (publicError, applySecurityHeaders, readJsonWithLimit)',
+  },
+  {
+    topic: 'R13',
+    filePatterns: ['**/mcp/server.{ts,tsx,js,jsx,mjs,cjs}', '**/mcp/skills.{ts,tsx,js,jsx,mjs,cjs}', '**/mcp/budget.{ts,tsx,js,jsx,mjs,cjs}', '**/mcp/oauth.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createMcpHandler', 'createLazyMcpGatewayHandler', 'createSkillProvider', 'applyOutputBudget', 'buildProtectedResourceMetadata'],
+    coreReplacement: '@agent-fabric/core/mcp (createMcpHandler, createSkillProvider, applyOutputBudget)',
+  },
+  {
+    topic: 'R14',
+    filePatterns: ['**/mcp/client.{ts,tsx,js,jsx,mjs,cjs}', '**/mcpClient.{ts,tsx,js,jsx,mjs,cjs}', '**/mcp-client.{ts,tsx,js,jsx,mjs,cjs}', '**/mcp/tools.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['loadMcpTools', 'callMcpTool', 'createMcpClient', 'connectMcpServer'],
+    coreReplacement: '@agent-fabric/core/agent (loadMcpTools) and @agent-fabric/core/mcp',
+  },
+  {
+    topic: 'R15',
+    filePatterns: ['**/capabilities.{ts,tsx,js,jsx,mjs,cjs}', '**/openapi.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['buildCapabilitiesPayload', 'createCapabilitiesHandler', 'buildOpenApiSpec', 'createOpenApiHandler'],
+    coreReplacement: '@agent-fabric/core/ops (buildCapabilitiesPayload, createCapabilitiesHandler)',
+  },
+  {
+    topic: 'R16',
+    filePatterns: ['**/health.{ts,tsx,js,jsx,mjs,cjs}', '**/ready.{ts,tsx,js,jsx,mjs,cjs}', '**/readiness.{ts,tsx,js,jsx,mjs,cjs}', '**/api/health/route.{ts,tsx,js,jsx,mjs,cjs}', '**/api/ready/route.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createHealthHandler', 'createReadyHandler', 'buildHealthPayload', 'buildReadyPayload'],
+    coreReplacement: '@agent-fabric/core/ops (createHealthHandler, createReadyHandler)',
+  },
+  {
+    topic: 'R17',
+    filePatterns: ['**/ai/fallback.{ts,tsx,js,jsx,mjs,cjs}', '**/ai/embeddings.{ts,tsx,js,jsx,mjs,cjs}', '**/ai/reranker.{ts,tsx,js,jsx,mjs,cjs}', '**/ai/text.{ts,tsx,js,jsx,mjs,cjs}', '**/agent/runner.{ts,tsx,js,jsx,mjs,cjs}', '**/agent/sse.{ts,tsx,js,jsx,mjs,cjs}', '**/models/slotRunner.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createFallbackLLM', 'createEmbedder', 'createReranker', 'createAgentRunner', 'parseSse', 'encodeSseEvent', 'splitText', 'getTokenCount'],
+    coreReplacement: '@agent-fabric/core/ai, @agent-fabric/core/agent, and @agent-fabric/models',
+  },
+  {
+    topic: 'R18',
+    filePatterns: ['**/urlSecurity.{ts,tsx,js,jsx,mjs,cjs}', '**/safeFetch.{ts,tsx,js,jsx,mjs,cjs}', '**/ssrf.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['safeFetch', 'assertPublicUrl', 'isBlockedAddress', 'resolveTarget', 'assertRedirectAllowed'],
+    coreReplacement: '@agent-fabric/core/net (safeFetch, assertPublicUrl, isBlockedAddress)',
+  },
+  {
+    topic: 'R19',
+    filePatterns: ['**/cache/client.{ts,tsx,js,jsx,mjs,cjs}', '**/cache/config.{ts,tsx,js,jsx,mjs,cjs}', '**/redis.{ts,tsx,js,jsx,mjs,cjs}', '**/idempotency.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createCache', 'createCacheClient', 'buildRedisOptions', 'parseSentinelHosts', 'checkIdempotency'],
+    coreReplacement: '@agent-fabric/core/cache (createCache, buildRedisOptions, parseSentinelHosts)',
+  },
+  {
+    topic: 'R20',
+    filePatterns: ['**/storage/s3.{ts,tsx,js,jsx,mjs,cjs}', '**/storage/local.{ts,tsx,js,jsx,mjs,cjs}', '**/blobStorage.{ts,tsx,js,jsx,mjs,cjs}', '**/objectStorage.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createBlobStorage', 'resolveS3StorageConfig', 'testS3Config', 'S3StorageProvider', 'LocalStorageProvider'],
+    coreReplacement: '@agent-fabric/core/storage (createBlobStorage, resolveS3StorageConfig, testS3Config)',
+  },
+  {
+    topic: 'R21',
+    filePatterns: ['**/logger.{ts,tsx,js,jsx,mjs,cjs}', '**/redact.{ts,tsx,js,jsx,mjs,cjs}', '**/audit.{ts,tsx,js,jsx,mjs,cjs}', '**/auditLog.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createLogger', 'redactText', 'redactSensitiveText', 'redactSensitiveFields', 'writeAuditLog', 'createAuditWriter', 'createDbAuditStore'],
+    coreReplacement: '@agent-fabric/core/ops (createLogger, redactText) and @agent-fabric/core/db (writeAuditLog, createAuditWriter)',
+  },
+  {
+    topic: 'R22',
+    filePatterns: ['**/local-users-panel.{ts,tsx,js,jsx}', '**/config-assistant-panel.{ts,tsx,js,jsx}', '**/assistant-chat.{ts,tsx,js,jsx}', '**/auth-gate.{ts,tsx,js,jsx}'],
+    exportedNames: ['LocalUsersPanel', 'ConfigAssistantPanel', 'AssistantChat', 'AuthGate', 'readAgentSse'],
+    coreReplacement: '@agent-fabric/core/ui (LocalUsersPanel, ConfigAssistantPanel, AssistantChat, AuthGate)',
+  },
+  {
+    topic: 'R23',
+    filePatterns: ['**/suite-shell.{ts,tsx,js,jsx}', '**/app-shell.{ts,tsx,js,jsx}', '**/theme-provider.{ts,tsx,js,jsx}', '**/confirm-dialog.{ts,tsx,js,jsx}', '**/settings-dialogue.{ts,tsx,js,jsx}', '**/api-keys-panel.{ts,tsx,js,jsx}', '**/audit-panel.{ts,tsx,js,jsx}'],
+    exportedNames: ['SuiteShell', 'AppShell', 'ThemeProvider', 'ConfirmDialog', 'SettingsDialogue', 'ApiKeysPanel', 'AuditPanel', 'StatusPill'],
+    coreReplacement: '@agent-fabric/core/ui (SuiteShell, ThemeProvider, ConfirmDialog, ApiKeysPanel, AuditPanel)',
+  },
+  {
+    topic: 'R24',
+    filePatterns: ['**/testing/oidc.{ts,tsx,js,jsx,mjs,cjs}', '**/testing/afKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/testing/db.{ts,tsx,js,jsx,mjs,cjs}', '**/test-helpers.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['fakeOidcProvider', 'fakeAfKeys', 'temporaryDb'],
+    coreReplacement: '@agent-fabric/core/testing (fakeOidcProvider, fakeAfKeys, temporaryDb)',
+  },
+  {
+    topic: 'R25',
+    filePatterns: ['**/utils/cx.{ts,tsx,js,jsx,mjs,cjs}', '**/utils/safeEqual.{ts,tsx,js,jsx,mjs,cjs}', '**/utils/userLabel.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['cx', 'safeEqual', 'userLabel'],
+    coreReplacement: '@agent-fabric/core/ui (cx, userLabel) and @agent-fabric/core/config (safeEqual)',
+  },
+];
 
 /** Masked form of a source file: comments, regexes, template text, and JSX text neutralized. */
 interface MaskedSource {
@@ -249,6 +428,14 @@ export function isAdapter(content: string, filePath?: string): boolean {
   return lines <= MAX_ADAPTER_LINES;
 }
 
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
+const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', '.git', 'test', 'tests', '__tests__']);
+const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+
+function normalizeRelPath(relPath: string): string {
+  return relPath.split(sep).join('/').replace(/^\.\//, '');
+}
+
 function collectDirFiles(dir: string, root: string, files: string[]): void {
   let entries: string[];
   try {
@@ -259,8 +446,246 @@ function collectDirFiles(dir: string, root: string, files: string[]): void {
   for (const name of entries) {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) collectDirFiles(full, root, files);
-    else files.push(relative(root, full));
+    else files.push(normalizeRelPath(relative(root, full)));
   }
+}
+
+function collectSourceFiles(dir: string, root: string, files: string[]): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (SKIP_DIRS.has(name)) continue;
+    const full = join(dir, name);
+    let stat;
+    try {
+      stat = statSync(full);
+    } catch {
+      continue;
+    }
+    if (stat.isDirectory()) {
+      collectSourceFiles(full, root, files);
+      continue;
+    }
+    const ext = extname(name).toLowerCase();
+    if (!SOURCE_EXTENSIONS.has(ext) || name.endsWith('.d.ts') || TEST_FILE_RE.test(name)) continue;
+    files.push(normalizeRelPath(relative(root, full)));
+  }
+}
+
+/** Detects whether `dir` is a Next.js service or a single-package / non-Next service. */
+export function resolveServiceMode(dir: string, mode: ServiceMode = 'auto'): 'next' | 'non-next' {
+  if (mode === 'next') return 'next';
+  if (mode === 'single-package' || mode === 'non-next') return 'non-next';
+  if (
+    ['next.config.js', 'next.config.mjs', 'next.config.cjs', 'next.config.ts'].some((f) => existsSync(join(dir, f))) ||
+    existsSync(join(dir, 'src/app')) ||
+    existsSync(join(dir, 'app'))
+  ) {
+    return 'next';
+  }
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    if (pkg.dependencies?.next !== undefined || pkg.devDependencies?.next !== undefined) return 'next';
+  } catch {
+    // Ignore missing or unreadable package.json; default to non-next.
+  }
+  return 'non-next';
+}
+
+function collectCandidateFiles(dir: string, resolvedMode: 'next' | 'non-next'): string[] {
+  const all: string[] = [];
+  if (resolvedMode === 'next') {
+    for (const rootDir of ['src', 'app', 'components', 'lib']) {
+      const abs = join(dir, rootDir);
+      if (existsSync(abs) && statSync(abs).isDirectory()) {
+        collectSourceFiles(abs, dir, all);
+      }
+    }
+  } else {
+    collectSourceFiles(dir, dir, all);
+  }
+  return [...new Set(all)].sort();
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let regex = '^';
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i]!;
+    if (ch === '*' && pattern[i + 1] === '*') {
+      if (pattern[i + 2] === '/') {
+        regex += '(?:.*/)?';
+        i += 3;
+      } else {
+        regex += '.*';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '*') {
+      regex += '[^/]*';
+      i += 1;
+      continue;
+    }
+    if (ch === '?') {
+      regex += '[^/]';
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      const end = pattern.indexOf('}', i + 1);
+      if (end !== -1) {
+        const parts = pattern
+          .slice(i + 1, end)
+          .split(',')
+          .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        regex += `(?:${parts.join('|')})`;
+        i = end + 1;
+        continue;
+      }
+    }
+    regex += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    i += 1;
+  }
+  regex += '$';
+  return new RegExp(regex);
+}
+
+const patternCache = new Map<string, RegExp>();
+
+function matchesFilePattern(relPath: string, pattern: string): boolean {
+  let re = patternCache.get(pattern);
+  if (!re) {
+    re = globToRegExp(pattern);
+    patternCache.set(pattern, re);
+  }
+  return re.test(relPath);
+}
+
+/** Extracts top-level exported symbol names from a TypeScript/JavaScript source file. */
+export function extractExportedNames(source: string, filePath?: string): Set<string> {
+  const ts = getTs();
+  const sf = parseSource(ts, source, filePath);
+  const exported = new Set<string>();
+
+  function hasExportModifier(node: tsNamespace.Node): boolean {
+    const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
+    return modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+  }
+
+  function hasDefaultModifier(node: tsNamespace.Node): boolean {
+    const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
+    return modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword) ?? false;
+  }
+
+  function collectBindingNames(name: tsNamespace.BindingName): void {
+    if (ts.isIdentifier(name)) {
+      exported.add(name.text);
+      return;
+    }
+    for (const el of name.elements) {
+      if (ts.isBindingElement(el)) collectBindingNames(el.name);
+    }
+  }
+
+  for (const stmt of sf.statements) {
+    if (
+      (ts.isFunctionDeclaration(stmt) ||
+        ts.isClassDeclaration(stmt) ||
+        ts.isInterfaceDeclaration(stmt) ||
+        ts.isTypeAliasDeclaration(stmt) ||
+        ts.isEnumDeclaration(stmt)) &&
+      hasExportModifier(stmt)
+    ) {
+      if (stmt.name) exported.add(stmt.name.text);
+      if (hasDefaultModifier(stmt)) exported.add('default');
+    } else if (ts.isVariableStatement(stmt) && hasExportModifier(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        collectBindingNames(decl.name);
+      }
+    } else if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const spec of stmt.exportClause.elements) {
+        exported.add(spec.name.text);
+      }
+    } else if (ts.isExportAssignment(stmt)) {
+      exported.add('default');
+      if (ts.isObjectLiteralExpression(stmt.expression)) {
+        for (const prop of stmt.expression.properties) {
+          if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+            if (ts.isIdentifier(prop.name)) exported.add(prop.name.text);
+          }
+        }
+      }
+    } else if (ts.isExpressionStatement(stmt) && ts.isBinaryExpression(stmt.expression)) {
+      const { left, right, operatorToken } = stmt.expression;
+      if (operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(left)) {
+        if (ts.isIdentifier(left.expression) && left.expression.text === 'exports') {
+          exported.add(left.name.text);
+        } else if (
+          ts.isIdentifier(left.expression) &&
+          left.expression.text === 'module' &&
+          left.name.text === 'exports' &&
+          ts.isObjectLiteralExpression(right)
+        ) {
+          for (const prop of right.properties) {
+            if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+              if (ts.isIdentifier(prop.name)) exported.add(prop.name.text);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return exported;
+}
+
+interface AdapterExceptionEntry {
+  file?: unknown;
+  reason?: unknown;
+}
+
+function loadAdapterExceptions(dir: string): { exceptions: Map<string, string>; error?: string } {
+  const exceptions = new Map<string, string>();
+  const configPath = join(dir, 'af-verify.json');
+  if (!existsSync(configPath)) return { exceptions };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+  } catch (error) {
+    return {
+      exceptions,
+      error: `invalid af-verify.json: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object') return { exceptions };
+  const record = parsed as Record<string, unknown>;
+  const adaptersCfg = record.adapters;
+  const rawList =
+    adaptersCfg && typeof adaptersCfg === 'object' && Array.isArray((adaptersCfg as Record<string, unknown>).exceptions)
+      ? ((adaptersCfg as Record<string, unknown>).exceptions as unknown[])
+      : Array.isArray(record.adapterExceptions)
+        ? (record.adapterExceptions as unknown[])
+        : [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as AdapterExceptionEntry;
+    if (typeof entry.file === 'string' && typeof entry.reason === 'string' && entry.reason.trim().length > 0) {
+      exceptions.set(normalizeRelPath(entry.file), entry.reason.trim());
+    }
+  }
+
+  return { exceptions };
 }
 
 function adapterReason(content: string, filePath?: string): string {
@@ -275,17 +700,19 @@ function adapterReason(content: string, filePath?: string): string {
 }
 
 /**
- * Returns every adapter-path file in `dir` that is not a valid core adapter.
- *
- * Only the TypeScript source paths in the spec are considered; the check is a
- * no-op for repos that never had the module.
+ * Returns every adapter-path file or R01-R25 copy in `dir` that is not a valid
+ * core adapter and not exempted in `af-verify.json`.
  */
-export function findAdapterViolations(dir: string): AdapterFinding[] {
+export function findAdapterViolations(dir: string, options: AdapterCheckOptions = {}): AdapterFinding[] {
   const findings: AdapterFinding[] = [];
-  const candidates: string[] = [];
+  const { exceptions, error: configError } = loadAdapterExceptions(dir);
+  if (configError) {
+    findings.push({ file: 'af-verify.json', reason: configError, severity: 'error' });
+  }
 
+  const candidates: string[] = [];
   for (const rel of ADAPTER_FILES) {
-    if (existsSync(join(dir, rel))) candidates.push(rel);
+    if (existsSync(join(dir, rel))) candidates.push(normalizeRelPath(rel));
   }
   for (const rel of ADAPTER_DIRS) {
     const abs = join(dir, rel);
@@ -295,7 +722,9 @@ export function findAdapterViolations(dir: string): AdapterFinding[] {
     candidates.push(...files);
   }
 
+  const reportedFiles = new Set<string>();
   for (const rel of candidates) {
+    if (exceptions.has(rel)) continue;
     let content: string;
     try {
       content = readFileSync(join(dir, rel), 'utf8');
@@ -303,24 +732,74 @@ export function findAdapterViolations(dir: string): AdapterFinding[] {
       continue;
     }
     if (isAdapter(content, rel)) continue;
+    reportedFiles.add(rel);
     findings.push({
       file: rel,
       reason: `not a core adapter (${adapterReason(content, rel)}); make it a ≤${MAX_ADAPTER_LINES}-line adapter that imports ${ADAPTER_PACKAGE}, or delete the duplicated module`,
     });
   }
+
+  const resolvedMode = resolveServiceMode(dir, options.mode);
+  const copySeverity: AdapterSeverity = options.strictAdapters ? 'error' : 'warning';
+  for (const rel of collectCandidateFiles(dir, resolvedMode)) {
+    if (reportedFiles.has(rel) || exceptions.has(rel)) continue;
+    const matchingRules = COPY_RULES.filter((rule) =>
+      rule.filePatterns.some((pattern) => matchesFilePattern(rel, pattern)),
+    );
+    if (matchingRules.length === 0) continue;
+
+    let content: string;
+    try {
+      content = readFileSync(join(dir, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    if (isAdapter(content, rel)) continue;
+
+    const exported = extractExportedNames(content, rel);
+    for (const rule of matchingRules) {
+      const matched = rule.exportedNames.filter((name) => exported.has(name));
+      if (matched.length === 0) continue;
+      reportedFiles.add(rel);
+      findings.push({
+        file: rel,
+        topic: rule.topic,
+        coreReplacement: rule.coreReplacement,
+        matchedExports: matched,
+        severity: copySeverity,
+        reason: `[${rule.topic}] exports ${matched.join(', ')} which copies ${rule.coreReplacement}; replace with a ≤${MAX_ADAPTER_LINES}-line ${ADAPTER_MARKER} adapter or add an exception with a reason in af-verify.json`,
+      });
+      break;
+    }
+  }
+
   return findings;
 }
 
 /** `af-verify --checks adapters` check. */
-export function adapterCheck(dir: string): CheckFn {
+export function adapterCheck(dir: string, options: AdapterCheckOptions = {}): CheckFn {
   return () => {
     const started = Date.now();
-    const findings = findAdapterViolations(dir);
-    const output = findings.map((finding) => `${finding.file}: ${finding.reason}`).join('\n');
+    const findings = findAdapterViolations(dir, options);
+    const errors = findings.filter((finding) => (finding.severity ?? 'error') === 'error');
+    const warnings = findings.filter((finding) => finding.severity === 'warning');
+    const output = findings
+      .map((finding) => `${finding.file}: [${finding.severity ?? 'error'}] ${finding.reason}`)
+      .join('\n');
+
+    let detail: string | undefined;
+    if (errors.length > 0) {
+      detail =
+        `${errors.length} non-adapter file(s)` +
+        (warnings.length > 0 ? `, ${warnings.length} warning(s)` : '');
+    } else if (warnings.length > 0) {
+      detail = `${warnings.length} copy warning(s)`;
+    }
+
     const result: CheckResult = {
       name: 'adapters',
-      ok: findings.length === 0,
-      detail: findings.length === 0 ? undefined : `${findings.length} non-adapter file(s)`,
+      ok: errors.length === 0,
+      detail,
       output,
       durationMs: Date.now() - started,
     };
@@ -329,4 +808,4 @@ export function adapterCheck(dir: string): CheckFn {
 }
 
 /** Exported for tests. */
-export const __private = { maskSource, collectDirFiles };
+export const __private = { maskSource, collectDirFiles, extractExportedNames, matchesFilePattern };

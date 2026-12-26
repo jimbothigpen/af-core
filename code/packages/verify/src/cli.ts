@@ -61,7 +61,10 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   checks.push({ name: 'tool-prefix', check: toolPrefixCheck(dir) });
   // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
-    checks.push({ name: 'adapters', check: adapterCheck(dir) });
+    checks.push({
+      name: 'adapters',
+      check: adapterCheck(dir, { strictAdapters: options.strictAdapters, mode: options.mode }),
+    });
   }
   // Opt-in: `ui` is enabled with `--checks ui` (and `--only ui`).
   if (options.checks.has('ui') || options.only?.has('ui')) {
