@@ -4,6 +4,8 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `parseCookies`, `getCookie`, and `parseBearer` to `@agent-fabric/core/auth` and `parseJsonBody` to `@agent-fabric/core/ops`, enforcing `application/json`/`+json` Content-Type (`415`), bounded reads (`413`), valid JSON (`400 invalid_json`), and schema validation (`400 invalid_request` naming field paths without input values). (`core-327`)
+
 - **Non-breaking**: added optional `accountRpm` to `throttleLocalLoginAsync`, added `peek()` on `AsyncRateLimiter` (in-memory & Redis), and added `createFailedAttemptLimiter` in `@agent-fabric/core/auth` for shared per-credential (SHA-256) and per-address failed-attempt limiting without counting successful sign-ins. (`core-326`)
 - **Breaking** (`@agent-fabric/core/auth`): `TRUST_PROXY` now accepts either a non-negative integer hop count or a comma-separated list of trusted IPv4/IPv6 addresses and CIDR networks (invalid entries throw naming the offending entry instead of falling back to `0`), strips ports/brackets (`[v6]:port`, `[v6]`, `v4:port`), rejects non-IP entries, and exports `resolveClientAddress(request, peerAddress?, env)` and startup `assertTrustProxy(env)` (called in `af-template` `instrumentation.ts`). (`core-333`)
 - **Non-breaking**: `@agent-fabric/core/ai` reranker accepts `RerankOptions.budgetMs`, returns original order with `reranked: false` and `reason: 'busy'` (or `'failed'` when no usable scores are parsed, no `degraded` field), reports `reranked` on `RerankResult`, and keeps ported `splitText` oversized-segment test coverage. (`core-406`)
