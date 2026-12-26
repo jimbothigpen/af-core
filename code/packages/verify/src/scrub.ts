@@ -22,6 +22,17 @@ const SCAN_EXTENSIONS = new Set([
   '.sh', '.py', '.go', '.rs', '.java', '.env', '.html', '.css', '.toml',
 ]);
 
+/** Lowercase filename prefixes scanned regardless of extension (supports any suffix, e.g. `Dockerfile.dev`). */
+const SCAN_NAME_PREFIXES = ['.env', 'dockerfile', 'containerfile', '.npmrc', 'entrypoint'];
+
+function isScannableFile(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  if (SCAN_NAME_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+  const dot = lower.lastIndexOf('.');
+  const ext = dot === -1 ? '' : lower.slice(dot);
+  return SCAN_EXTENSIONS.has(ext);
+}
+
 interface MatchContext {
   /** Full source line the match was found on. */
   line: string;
@@ -174,9 +185,7 @@ function walk(dir: string, root: string, files: string[]): void {
     }
     if (!entry.isFile()) continue;
     if (SKIP_FILES.has(entry.name)) continue;
-    const dot = entry.name.lastIndexOf('.');
-    const ext = dot === -1 ? '' : entry.name.slice(dot).toLowerCase();
-    if (!SCAN_EXTENSIONS.has(ext) && !entry.name.startsWith('.env')) continue;
+    if (!isScannableFile(entry.name)) continue;
     files.push(relative(root, full));
   }
 }
@@ -245,5 +254,5 @@ export const __private = {
   SKIP_FILES,
   hasIgnoredDir: (name: string) => SKIP_DIRS.has(name),
   hasIgnoredFile: (name: string) => SKIP_FILES.has(name),
-  isScannable: (name: string) => SCAN_EXTENSIONS.has(name) || name.startsWith('.env'),
+  isScannable: (name: string) => SCAN_EXTENSIONS.has(name.toLowerCase()) || isScannableFile(name),
 };

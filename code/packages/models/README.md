@@ -16,7 +16,7 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 - `@agent-fabric/models/providers` — Provider adapters (`OpenAIProvider`, `AnthropicProvider`, `GeminiProvider`, `GroqProvider`, `OllamaProvider`, `LMStudioProvider`, `LemonadeProvider`, `TransformersProvider`), `createProviderInstance`, and `getModelProvidersUIConfigSection`.
 - `@agent-fabric/models/registry` — `ModelRegistry` and `createInMemoryRegistryCache` for model discovery and role routing.
 - `@agent-fabric/models/specialists` — `extractTextWithOcr`, `synthesizeSpeech`, `transcribeAudio`, `transcribeAudioWithStt`, and `sanitizeSpeechText`.
-- `@agent-fabric/models/pii-guard` — `scrubPii` outbound query redaction with strict response validation (`hadPii` boolean; when `hadPii` is true, a non-empty `redactedText` that differs from the input). It fails open by default: if every target fails, it returns the input unredacted with `degraded: true`. Set `failOpen: false` on the `piiGuard` role slot to throw instead. A disabled or empty slot returns the input unchanged.
+- `@agent-fabric/models/pii-guard` — `scrubPii` outbound query redaction with strict response validation (`hadPii` boolean; when `hadPii` is true, a non-empty `redactedText` that differs from the input). It fails closed by default: an enabled `piiGuard` role slot with no usable target or with every target failed throws `PiiUnavailableError`. Set `failOpen: true` on the slot to return the input unredacted with `degraded: true` instead. A disabled slot returns the input unchanged.
 
 ## License
 

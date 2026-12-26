@@ -12,13 +12,18 @@ export interface PiiScrubResult {
   degraded: boolean;
 }
 
+export class PiiUnavailableError extends Error {
+  constructor() {
+    super('PII guard unavailable and fail-closed mode is enabled.');
+    this.name = 'PiiUnavailableError';
+  }
+}
+
 const PII_SYSTEM_PROMPT =
   'Detect and redact personally identifiable information (emails, phone numbers, SSNs, street addresses, credit cards, API keys/passwords, personal full names tied to private records) from the user text. Preserve search intent. Return ONLY valid JSON: {"redactedText":"...","hadPii":boolean,"entityTypes":["..."]}.';
 
 /**
  * Masks PII from outbound queries using the configured `piiGuard` role.
- * Fails open by default (`slot.failOpen !== false`) so an unavailable PII model
- * never blocks callers unless fail-closed mode is explicitly requested.
  */
 export async function scrubPii(
   text: string,
@@ -30,7 +35,7 @@ export async function scrubPii(
 
   const runner = resolveSlotRunner(runnerOrContext);
   const slot = runner.getRoleSlot('piiGuard');
-  if (!slot?.enabled || slot.targets.length === 0) {
+  if (!slot?.enabled) {
     return { text, redacted: false, entityTypes: [], degraded: false };
   }
 
@@ -131,8 +136,8 @@ export async function scrubPii(
     return result;
   }
 
-  if (slot.failOpen === false) {
-    throw new Error('PII guard unavailable and fail-closed mode is enabled.');
+  if (slot.failOpen !== true) {
+    throw new PiiUnavailableError();
   }
 
   return { text, redacted: false, entityTypes: [], degraded: true };

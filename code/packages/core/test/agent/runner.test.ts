@@ -280,6 +280,94 @@ describe('createAgentRunner.run', () => {
     expect(result.finishReason).toBe('timeout');
   });
 
+  it('times out a hanging resolveModel', async () => {
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => new Promise<never>(() => undefined),
+      timeoutMs: 20,
+    });
+    const started = Date.now();
+    const result = await runner.run('x');
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(result.finishReason).toBe('timeout');
+  }, 1000);
+
+  it('times out a hanging tool', async () => {
+    const model = baseModel();
+    model.push(
+      completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool(() => new Promise<never>(() => undefined))],
+      timeoutMs: 20,
+    });
+    const started = Date.now();
+    const result = await runner.run('x');
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(result.finishReason).toBe('timeout');
+    const toolStep = result.steps.find((s) => s.type === 'tool')!;
+    expect(toolStep.toolResults?.[0]).toMatchObject({
+      toolCallId: 'c1',
+      ok: false,
+      error: 'outcome unknown: cancelled',
+    });
+  }, 1000);
+
+  it('does not call a second tool after an abort', async () => {
+    const controller = new AbortController();
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        toolCalls: [
+          { id: 'c1', name: 'first', arguments: '{}' },
+          { id: 'c2', name: 'second', arguments: '{}' },
+        ],
+      }),
+    );
+    let secondCalled = false;
+    const firstTool: AgentTool = {
+      name: 'first',
+      description: 'First tool',
+      inputSchema: z.object({}).strict(),
+      execute: () => {
+        controller.abort(new Error('cancelled'));
+        return 'first-done';
+      },
+    };
+    const secondTool: AgentTool = {
+      name: 'second',
+      description: 'Second tool',
+      inputSchema: z.object({}).strict(),
+      execute: () => {
+        secondCalled = true;
+        return 'second-done';
+      },
+    };
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [firstTool, secondTool],
+    });
+    const result = await runner.run('x', { signal: controller.signal });
+    expect(secondCalled).toBe(false);
+    expect(result.finishReason).toBe('aborted');
+    const toolStep = result.steps.find((s) => s.type === 'tool')!;
+    expect(toolStep.toolResults).toHaveLength(2);
+    expect(toolStep.toolResults?.[0]).toMatchObject({
+      toolCallId: 'c1',
+      ok: false,
+      error: 'outcome unknown: cancelled',
+    });
+    expect(toolStep.toolResults?.[1]).toMatchObject({
+      toolCallId: 'c2',
+      ok: false,
+      error: 'not run: cancelled',
+    });
+  });
+
   it('rejects duplicate tool names at construction', () => {
     expect(() =>
       createAgentRunner({
@@ -356,4 +444,46 @@ describe('createAgentRunner.stream', () => {
     expect(body).toContain('event: done');
     expect(body).toContain('streamed');
   });
+
+  it('ends stream() at timeoutMs when resolveModel hangs', async () => {
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => new Promise<never>(() => undefined),
+      timeoutMs: 20,
+    });
+    const started = Date.now();
+    const events = await collect(runner.stream('go'));
+    expect(Date.now() - started).toBeLessThan(500);
+    const error = events.find((e) => e.type === 'error');
+    expect(error).toMatchObject({ type: 'error', finishReason: 'timeout' });
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('timeout');
+  }, 1000);
+
+  it('ends stream() at timeoutMs when a tool hangs', async () => {
+    const model = baseModel();
+    model.push(
+      completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [searchTool(() => new Promise<never>(() => undefined))],
+      timeoutMs: 20,
+    });
+    const started = Date.now();
+    const events = await collect(runner.stream('go'));
+    expect(Date.now() - started).toBeLessThan(500);
+    const toolResult = events.find((e) => e.type === 'tool_result');
+    expect(toolResult).toMatchObject({
+      type: 'tool_result',
+      id: 'c1',
+      ok: false,
+      error: 'outcome unknown: cancelled',
+    });
+    const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
+    expect(done.type).toBe('done');
+    expect(done.result.finishReason).toBe('timeout');
+  }, 1000);
 });

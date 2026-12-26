@@ -66,6 +66,55 @@ describe('af-verify uiCheck', () => {
     expect(result.output).toBe('');
   });
 
+  it.each([
+    ['direct', `import { SuiteShell } from '@agent-fabric/core/ui';` , 'SuiteShell'],
+    ['alias', `import { SuiteShell as Frame } from '@agent-fabric/core/ui';`, 'Frame'],
+    ['namespace', `import * as Core from '@agent-fabric/core/ui';`, 'Core.SuiteShell'],
+  ])('accepts a %s core shell import', (_name, imports, tag) => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', `${imports}
+      export default function Layout() { return <${tag}>content</${tag}>; }`);
+    expect(findUiViolations(dir)).toEqual([]);
+  });
+
+  it('follows an imported wrapper through a project path alias and re-export', () => {
+    const dir = scratch();
+    write(dir, 'tsconfig.json', JSON.stringify({ compilerOptions: {
+      baseUrl: '.', paths: { '@/*': ['./src/*'] },
+    } }));
+    write(dir, 'src/app/layout.tsx', `import Frame from '@/components';
+      export default function Layout() { return <Frame />; }`);
+    write(dir, 'src/components/index.ts', `export { Frame as default } from './frame';`);
+    write(dir, 'src/components/frame.tsx', `import { SuiteShell as Shell } from '@agent-fabric/core/ui';
+      export const Frame = () => <Shell>content</Shell>;`);
+    expect(findUiViolations(dir)).toEqual([]);
+  });
+
+  it('rejects an unrelated imported component named SuiteShell', () => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', `import { SuiteShell } from '../components/frame';
+      export default function Layout() { return <SuiteShell />; }`);
+    write(dir, 'src/components/frame.tsx', `export const SuiteShell = () => <main />;`);
+    expect(findUiViolations(dir).map((finding) => finding.kind)).toContain('missing-suite-shell');
+  });
+
+  it('rejects shell text and unused shell-rendering components', () => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', `import { SuiteShell } from '@agent-fabric/core/ui';
+      const Unused = () => <SuiteShell />;
+      export default function Layout() { return <main>{'<SuiteShell />'}</main>; }`);
+    expect(findUiViolations(dir).map((finding) => finding.kind)).toContain('missing-suite-shell');
+  });
+
+  it('terminates on cyclic wrapper imports without a core shell', () => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', `import { Frame } from '../components/frame';
+      export default function Layout() { return <Frame />; }`);
+    write(dir, 'src/components/frame.tsx', `import Layout from '../app/layout';
+      export const Frame = () => <Layout />;`);
+    expect(findUiViolations(dir).map((finding) => finding.kind)).toContain('missing-suite-shell');
+  });
+
   it('fails when root layout is missing or does not render <SuiteShell', async () => {
     const emptyDir = scratch();
     const missing = await uiCheck(emptyDir)(RUN_OPTIONS);

@@ -356,6 +356,35 @@ interface RawResponse {
   body: Buffer;
 }
 
+function abortReason(signal: AbortSignal | undefined): Error {
+  return signal?.reason instanceof Error
+    ? signal.reason
+    : new SafeFetchError('aborted', 'Request was aborted');
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(abortReason(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 function requestOnce(
   target: ResolvedTarget,
   method: string,
@@ -367,11 +396,7 @@ function requestOnce(
 ): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      const reason =
-        signal.reason instanceof Error
-          ? signal.reason
-          : new SafeFetchError('aborted', 'Request was aborted');
-      reject(reason);
+      reject(abortReason(signal));
       return;
     }
 
@@ -432,10 +457,7 @@ function requestOnce(
     );
 
     const onAbort = () => {
-      const reason =
-        signal?.reason instanceof Error
-          ? signal.reason
-          : new SafeFetchError('aborted', 'Request was aborted');
+      const reason = abortReason(signal);
       request.destroy(reason);
       finish(() => reject(reason));
     };
@@ -477,11 +499,12 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
     let stripCredentials = false;
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
       if (signal.aborted) {
-        throw signal.reason instanceof Error
-          ? signal.reason
-          : new SafeFetchError('aborted', 'Request was aborted');
+        throw abortReason(signal);
       }
-      const target = await resolveTarget(url, options);
+      const target = await raceWithSignal(resolveTarget(url, options), signal);
+      if (signal.aborted) {
+        throw abortReason(signal);
+      }
       const sourceHeaders = options.headers ?? {};
       const hopHeaders = stripCredentials ? stripCredentialHeaders(sourceHeaders) : { ...sourceHeaders };
       const response = await requestOnce(target, method, hopHeaders, body, maxBytes, timeoutMs, signal);
