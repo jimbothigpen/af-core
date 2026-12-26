@@ -1,4 +1,4 @@
-import { primaryKey, boolean, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * PostgreSQL flavour of the shared core tables. Kept intentionally close to the
@@ -163,6 +163,33 @@ export const localUsers = pgTable(
   ],
 );
 
+export const afEvents = pgTable(
+  'af_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    eventId: uuid('event_id').notNull(),
+    tenantId: text('tenant_id').notNull(),
+    name: text('name').notNull(),
+    subject: text('subject'),
+    data: jsonb('data').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('af_events_event_id_key').on(table.eventId),
+    index('af_events_tenant_name_id_idx').on(table.tenantId, table.name, table.id),
+  ],
+);
+
+export const afEventMarks = pgTable(
+  'af_event_marks',
+  {
+    tenantId: text('tenant_id').notNull(),
+    name: text('name').notNull(),
+    prunedThroughId: bigint('pruned_through_id', { mode: 'number' }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
+);
+
 export const corePgTables = {
   appConfig,
   users,
@@ -173,6 +200,8 @@ export const corePgTables = {
   apiKeysExtended,
   auditLogs,
   auditLogsExtended,
+  afEvents,
+  afEventMarks,
 } as const;
 
 export type CorePgTables = typeof corePgTables;

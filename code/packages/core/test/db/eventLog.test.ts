@@ -9,12 +9,11 @@ import {
   coreMigrations,
   createDbClient,
   createEventLog,
-  InvalidCursorError,
+  EventCursorError,
   runAdvisoryMigrations,
   toCheck,
   withTransaction,
   type DbClient,
-  type PgDbClient,
   type SqliteDbClient,
 } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
@@ -25,7 +24,7 @@ const coreRoot = resolve(testDir, '../..');
 const HOUR_MS = 3_600_000;
 let virtualNowMs = Date.now() + HOUR_MS * 2;
 function nextHourNow(): () => Date {
-  virtualNowMs += HOUR_MS + 1_000;
+  virtualNowMs += HOUR_MS * 10;
   const fixed = virtualNowMs;
   return () => new Date(fixed);
 }
@@ -181,13 +180,13 @@ function runEventLogSharedTests(
       expect(readB.events.map((e) => e.data)).toEqual([{ t: 'b' }]);
 
       await expect(log.read({ tenantId: 'tenant-b', name: 'ev.one', cursor: curA })).rejects.toThrow(
-        InvalidCursorError,
+        EventCursorError,
       );
       await expect(log.read({ tenantId: 'tenant-a', name: 'ev.two', cursor: curA })).rejects.toThrow(
-        InvalidCursorError,
+        EventCursorError,
       );
       await expect(log.read({ tenantId: 'tenant-a', name: 'ev.one', cursor: 'not-a-valid-cursor!' })).rejects.toThrow(
-        InvalidCursorError,
+        EventCursorError,
       );
     });
 
@@ -284,7 +283,14 @@ function runEventLogSharedTests(
         subjectOf: (_ctx, args: { subject: string }) => args.subject,
       });
       const res = await check({ tenantId: 't1', maxEvents: 10 }, { subject: 'alice' }, cur);
-      expect(res.events.map((e) => e.data)).toEqual([{ who: 'alice' }]);
+      expect(res.events).toHaveLength(1);
+      expect(res.events[0]!.data).toEqual({ who: 'alice' });
+      expect(typeof res.events[0]!.eventId).toBe('string');
+      expect(Number.isNaN(Date.parse(res.events[0]!.timestamp))).toBe(false);
+
+      await expect(
+        check({ tenantId: 't1', maxEvents: 10 }, { subject: '' }, cur),
+      ).rejects.toThrow(/empty subject/);
     });
   });
 }
