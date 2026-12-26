@@ -20,3 +20,10 @@ The template supports local username/password sign-in (`LOCAL_LOGIN_ENABLED`, `L
 ## Development / Tests
 
 Run `npm run build` before `npm test` so `@agent-fabric/core` resolves through its built package exports. The template test suite is self-contained: `src/` and `test/` relative imports must stay inside the template directory. Real-handler MCP events verification tests live in `@agent-fabric/verify`, not in the copied service template.
+
+## MCP Example Event
+
+Copy `src/lib/examples.ts` to add a transactional MCP tool and event to your service.
+Rename the table, tool, event, scopes, and payload; register the tool/event in `src/app/api/mcp/route.ts` and tool metadata in `src/lib/capabilities.ts`.
+Include your migrations in `src/lib/server.ts`; keep the row write and event-log append in the same transaction.
+Delete the template example table/migration, tool/event registrations, capability metadata, and example-specific tests when replacing the example.
