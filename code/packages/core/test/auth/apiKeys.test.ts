@@ -467,6 +467,36 @@ describe('createInMemoryApiKeyStore', () => {
     expect((await authenticateApiKey(bearerRequest(key1), { service: 'rsch', store })).ok).toBe(true);
     expect((await authenticateApiKey(bearerRequest(key2), { service: 'rsch', store })).ok).toBe(true);
   });
+
+  it('intersects wildcard and admin grants symmetrically via defaultScopeMatcher', async () => {
+    const token = 'af_live_intersect_wildcard';
+    const makeCentral = (grants: string[]) => ({
+      async introspect() {
+        return { active: true as const, subject: 'u1', grants, scopes: grants };
+      },
+    });
+
+    const starCentral = await authenticateApiKey(bearerRequest(token), {
+      service: 'rsch',
+      afKeys: makeCentral(['*']),
+      store: createInMemoryApiKeyStore([recordFor(token, { grants: ['read'] })]),
+    });
+    expect(starCentral).toMatchObject({ ok: true, grants: ['read'] });
+
+    const starLocal = await authenticateApiKey(bearerRequest(token), {
+      service: 'rsch',
+      afKeys: makeCentral(['read']),
+      store: createInMemoryApiKeyStore([recordFor(token, { grants: ['*'] })]),
+    });
+    expect(starLocal).toMatchObject({ ok: true, grants: ['read'] });
+
+    const adminCentral = await authenticateApiKey(bearerRequest(token), {
+      service: 'rsch',
+      afKeys: makeCentral(['admin']),
+      store: createInMemoryApiKeyStore([recordFor(token, { grants: ['read'] })]),
+    });
+    expect(adminCentral).toMatchObject({ ok: true, grants: ['read'] });
+  });
 });
 
 describe('authenticateApiKey — af_live_* introspection', () => {

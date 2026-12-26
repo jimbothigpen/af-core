@@ -51,7 +51,7 @@ class GeminiProvider extends BaseModelProvider<GeminiConfig> {
     );
 
     if (!res.ok) {
-      throw new Error(`Failed to fetch Gemini models: ${res.statusText}`);
+      throw new Error(`Gemini API returned HTTP ${res.status}`);
     }
 
     const data = (await res.json()) as { models?: any[] };

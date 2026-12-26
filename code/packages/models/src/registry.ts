@@ -1,3 +1,4 @@
+import { redactText } from '@agent-fabric/core/ops';
 import BaseModelProvider, {
   createProviderInstance,
   type ProviderConstructor,
@@ -208,7 +209,10 @@ export class ModelRegistry {
         status: 'ok',
       };
     } catch (err: any) {
-      const message = err instanceof Error ? err.message : String(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const redacted = redactText(rawMessage).replace(/\s+/g, ' ').trim();
+      const message =
+        redacted.length > 200 ? `${redacted.slice(0, 197)}...` : redacted;
       this.logError(
         `Failed to get model list${contextLabel}. Type: ${type}, ID: ${id}, Error: ${message}`,
         err,

@@ -159,59 +159,48 @@ class OpenAIProvider extends BaseModelProvider<OpenAIConfig> {
     }
 
     // Auto-discover models from OpenAI-compatible endpoints (e.g. vLLM, LiteLLM, custom gateways)
-    try {
-      const headers: Record<string, string> = {
-        ...(this.getDefaultHeaders() || {}),
-      };
-      if (this.config.apiKey && this.config.apiKey !== 'not-needed') {
-        headers['Authorization'] = `Bearer ${this.config.apiKey}`;
-      }
-
-      const res = await this.fetchFn(`${baseURL}/models`, {
-        headers,
-        signal: AbortSignal.timeout(8000),
-      });
-
-      if (!res.ok) {
-        console.warn(
-          `OpenAI-compatible /models discovery at ${baseURL} returned HTTP ${res.status}`,
-        );
-        return { embedding: [], chat: [] };
-      }
-
-      const payload = (await res.json()) as { data?: unknown[] } | unknown[];
-      const rawModels: any[] = Array.isArray((payload as any)?.data)
-        ? (payload as any).data
-        : Array.isArray(payload)
-          ? payload
-          : [];
-
-      const chat: Model[] = [];
-      const embedding: Model[] = [];
-
-      for (const item of rawModels) {
-        const id = typeof item === 'string' ? item : item?.id;
-        if (!id || typeof id !== 'string') continue;
-        const modelEntry: Model = { name: item?.name || id, key: id };
-
-        if (isLikelyEmbeddingModel(id)) {
-          embedding.push(modelEntry);
-        } else {
-          chat.push(modelEntry);
-        }
-      }
-
-      return {
-        chat: dedupeModels(chat),
-        embedding: dedupeModels(embedding),
-      };
-    } catch (err) {
-      console.warn(
-        `OpenAI-compatible /models discovery failed for ${baseURL}:`,
-        err instanceof Error ? err.message : err,
-      );
-      return { embedding: [], chat: [] };
+    const headers: Record<string, string> = {
+      ...(this.getDefaultHeaders() || {}),
+    };
+    if (this.config.apiKey && this.config.apiKey !== 'not-needed') {
+      headers['Authorization'] = `Bearer ${this.config.apiKey}`;
     }
+
+    const res = await this.fetchFn(`${baseURL}/models`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!res.ok) {
+      throw new Error(`OpenAI-compatible API returned HTTP ${res.status}`);
+    }
+
+    const payload = (await res.json()) as { data?: unknown[] } | unknown[];
+    const rawModels: any[] = Array.isArray((payload as any)?.data)
+      ? (payload as any).data
+      : Array.isArray(payload)
+        ? payload
+        : [];
+
+    const chat: Model[] = [];
+    const embedding: Model[] = [];
+
+    for (const item of rawModels) {
+      const id = typeof item === 'string' ? item : item?.id;
+      if (!id || typeof id !== 'string') continue;
+      const modelEntry: Model = { name: item?.name || id, key: id };
+
+      if (isLikelyEmbeddingModel(id)) {
+        embedding.push(modelEntry);
+      } else {
+        chat.push(modelEntry);
+      }
+    }
+
+    return {
+      chat: dedupeModels(chat),
+      embedding: dedupeModels(embedding),
+    };
   }
 
   async getModelList(): Promise<ModelList> {

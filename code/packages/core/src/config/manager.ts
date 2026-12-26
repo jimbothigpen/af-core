@@ -1,5 +1,5 @@
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
-import { getEnvBool } from './env.js';
+import { getEnvBool, getEnvOrFile } from './env.js';
 import {
   ENCRYPTED_PREFIX,
   ENCRYPTED_V2_PREFIX,
@@ -82,20 +82,25 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function getAtPath(obj: Record<string, unknown> | undefined, path: string): unknown {
-  if (!obj) return undefined;
-  const parts = path.split('.');
-  let current: unknown = obj;
-  for (const part of parts) {
-    if (!isPlainObject(current)) return undefined;
-    current = current[part];
+function findMatchingArrayItem(
+  existingArr: unknown[] | undefined,
+  item: Record<string, unknown>,
+): unknown {
+  if (!existingArr) return undefined;
+  for (const keyName of ['id', 'key', 'name'] as const) {
+    const marker = item[keyName];
+    if (marker !== undefined && marker !== null && marker !== '') {
+      return existingArr.find(
+        (candidate) => isPlainObject(candidate) && candidate[keyName] === marker,
+      );
+    }
   }
-  return current;
+  return undefined;
 }
 
 function encryptDocumentLeaves(
   value: unknown,
-  existingDoc: Record<string, unknown> | undefined,
+  existingValue: unknown,
   secretPaths: ReadonlySet<string>,
   encryptAll: boolean,
   encryption: EncryptionOptions,
@@ -105,26 +110,41 @@ function encryptDocumentLeaves(
     const isSecretField = encryptAll || (path !== '' && secretPaths.has(path));
     if (!isSecretField) return value;
     if (value === REDACTED) {
-      const prior = path ? getAtPath(existingDoc, path) : undefined;
-      if (typeof prior === 'string') {
-        return prior !== '' && !isEncryptedSecret(prior) ? encryptSecret(prior, encryption) : prior;
+      if (typeof existingValue === 'string' && existingValue !== '') {
+        return !isEncryptedSecret(existingValue)
+          ? encryptSecret(existingValue, encryption)
+          : existingValue;
       }
-      return undefined;
+      throw new Error(
+        `Cannot preserve redacted secret for "${path || 'document'}" without an existing value`,
+      );
     }
     return value !== '' && !isEncryptedSecret(value) ? encryptSecret(value, encryption) : value;
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) =>
-      encryptDocumentLeaves(item, existingDoc, secretPaths, encryptAll, encryption, path),
-    );
+    const existingArr = Array.isArray(existingValue) ? existingValue : undefined;
+    return value.map((item) => {
+      const priorItem = isPlainObject(item)
+        ? findMatchingArrayItem(existingArr, item)
+        : undefined;
+      return encryptDocumentLeaves(item, priorItem, secretPaths, encryptAll, encryption, path);
+    });
   }
 
   if (isPlainObject(value)) {
+    const existingObj = isPlainObject(existingValue) ? existingValue : undefined;
     const out: Record<string, unknown> = {};
     for (const [k, item] of Object.entries(value)) {
       const childPath = path ? `${path}.${k}` : k;
-      const encrypted = encryptDocumentLeaves(item, existingDoc, secretPaths, encryptAll, encryption, childPath);
+      const encrypted = encryptDocumentLeaves(
+        item,
+        existingObj?.[k],
+        secretPaths,
+        encryptAll,
+        encryption,
+        childPath,
+      );
       if (encrypted !== undefined) {
         out[k] = encrypted;
       }
@@ -135,21 +155,61 @@ function encryptDocumentLeaves(
   return value;
 }
 
-function redactEncryptedLeaves(value: unknown): unknown {
+function redactDocumentLeaves(
+  value: unknown,
+  secretPaths: ReadonlySet<string> = new Set(),
+  path = '',
+): unknown {
   if (typeof value === 'string') {
-    return isEncryptedSecret(value) ? REDACTED : value;
+    if ((path !== '' && secretPaths.has(path)) || isEncryptedSecret(value)) {
+      return REDACTED;
+    }
+    return value;
   }
   if (Array.isArray(value)) {
-    return value.map(redactEncryptedLeaves);
+    return value.map((item) => redactDocumentLeaves(item, secretPaths, path));
   }
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const [k, item] of Object.entries(value)) {
-      out[k] = redactEncryptedLeaves(item);
+      const childPath = path ? `${path}.${k}` : k;
+      out[k] = redactDocumentLeaves(item, secretPaths, childPath);
     }
     return out;
   }
   return value;
+}
+
+function validateValueForSchemaType(key: string, value: string, type: string): void {
+  const trimmed = value.trim();
+  switch (type) {
+    case 'string':
+      return;
+    case 'int':
+      if (!/^-?\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
+        throw new Error(`Invalid value for setting "${key}" of type "int"`);
+      }
+      return;
+    case 'number':
+      if (trimmed === '' || !Number.isFinite(Number(trimmed))) {
+        throw new Error(`Invalid value for setting "${key}" of type "number"`);
+      }
+      return;
+    case 'boolean':
+      if (!['1', '0', 'true', 'false', 'yes', 'no', 'on', 'off'].includes(trimmed.toLowerCase())) {
+        throw new Error(`Invalid value for setting "${key}" of type "boolean"`);
+      }
+      return;
+    case 'json':
+      try {
+        JSON.parse(value);
+      } catch {
+        throw new Error(`Invalid value for setting "${key}" of type "json"`);
+      }
+      return;
+    default:
+      return;
+  }
 }
 
 export class ConfigManager {
@@ -164,6 +224,7 @@ export class ConfigManager {
   private loaded = false;
   private reloadPromise: Promise<void> | null = null;
   private reloadPending = false;
+  private writeVersion = 0;
   private unsubscribeRedis: (() => void) | undefined;
 
   constructor(options: ConfigManagerOptions = {}) {
@@ -242,8 +303,9 @@ export class ConfigManager {
     if (!row) {
       if (!this.schema) return undefined;
       const envName = this.schema.getEnvName(key);
-      if (envName && this.env[envName] !== undefined) {
-        const parsed = JSON.parse(this.env[envName]!) as unknown;
+      const envVal = envName ? getEnvOrFile(envName, this.env) : undefined;
+      if (envName && envVal !== undefined) {
+        const parsed = JSON.parse(envVal) as unknown;
         if (!isPlainObject(parsed)) {
           throw new Error(`Setting "${key}" from env "${envName}" is not a JSON object document`);
         }
@@ -292,7 +354,7 @@ export class ConfigManager {
     return [...this.cache.values()].map((row) => ({
       key: row.key,
       value: this.toPublicValue(row),
-      isSecret: row.isSecret === true,
+      isSecret: row.isSecret === true || this.schema?.isSecret(row.key) === true,
       updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
     }));
   }
@@ -301,6 +363,21 @@ export class ConfigManager {
   async set(key: string, value: string, options: SetConfigOptions = {}): Promise<void> {
     this.assertUnlocked();
     this.assertKnownKey(key);
+
+    const fieldDef = this.schema?.get(key);
+    if (fieldDef?.type === 'document') {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(value);
+      } catch {
+        throw new Error(`Setting "${key}" is a document setting; use setDocument()`);
+      }
+      if (!isPlainObject(parsed)) {
+        throw new Error(`Setting "${key}" is a document setting; use setDocument()`);
+      }
+      return this.setDocument(key, parsed, options);
+    }
+
     // Read the authoritative row from the store when backed by one so that
     // empty/invalidated caches or concurrent secret promotions are respected.
     const existing = this.store
@@ -322,13 +399,18 @@ export class ConfigManager {
     // When REDACTED is passed alongside a secret-state change, preserve the
     // existing value instead of storing the redaction sentinel.
     const resolvedValue = value === REDACTED ? this.decryptRow(existing!) : value;
+    if (fieldDef) {
+      validateValueForSchemaType(key, resolvedValue, fieldDef.type);
+    }
     const stored = isSecret && !isEncryptedSecret(resolvedValue)
       ? encryptSecret(resolvedValue, this.encryption)
       : resolvedValue;
     const row: ConfigRow = { key, value: stored, isSecret, updatedAt: new Date() };
     // Only publish the new value once it is durable: a failed write must not
     // leave the in-process cache ahead of the store.
+    this.writeVersion += 1;
     if (this.store) await this.store.upsert(row);
+    this.writeVersion += 1;
     this.cache.set(key, row);
     await this.publishInvalidation();
     this.emit();
@@ -352,7 +434,8 @@ export class ConfigManager {
     const existing = this.store
       ? (await this.store.loadAll()).find((r) => r.key === key)
       : this.cache.get(key);
-    const wasSecret = existing?.isSecret === true;
+    const schemaSecret = this.schema?.isSecret(key) === true;
+    const wasSecret = existing?.isSecret === true || schemaSecret;
 
     if (wasSecret && options.secret === false && options.declassify !== true) {
       throw new Error(`Cannot clear secret flag on "${key}" without { declassify: true }`);
@@ -360,28 +443,37 @@ export class ConfigManager {
 
     let existingDoc: Record<string, unknown> | undefined;
     if (existing) {
-      try {
-        const parsed = JSON.parse(this.decryptRow(existing)) as unknown;
-        if (isPlainObject(parsed)) {
-          existingDoc = decryptSecretsInObject(parsed, this.encryption);
-        }
-      } catch {
-        existingDoc = undefined;
+      const parsed = JSON.parse(this.decryptRow(existing)) as unknown;
+      if (isPlainObject(parsed)) {
+        existingDoc = decryptSecretsInObject(parsed, this.encryption);
       }
     }
 
     const secretPaths = new Set<string>(options.secretPaths ?? this.schema?.getSecretPaths(key) ?? []);
-    const encryptAll = options.secret === true || (this.schema?.isSecret(key) === true && secretPaths.size === 0);
-    const encryptedDoc = encryptDocumentLeaves(doc, existingDoc, secretPaths, encryptAll, this.encryption);
+    const rowIsSecret =
+      options.declassify === true && options.secret === false
+        ? false
+        : (options.secret ?? (existing?.isSecret === true || (schemaSecret && secretPaths.size === 0)));
+    const encryptedDoc = encryptDocumentLeaves(
+      doc,
+      existingDoc,
+      secretPaths,
+      rowIsSecret ? false : (schemaSecret && secretPaths.size === 0),
+      this.encryption,
+    );
+    const serialized = JSON.stringify(encryptedDoc);
+    const storedValue = rowIsSecret ? encryptSecret(serialized, this.encryption) : serialized;
 
     const row: ConfigRow = {
       key,
-      value: JSON.stringify(encryptedDoc),
-      isSecret: false,
+      value: storedValue,
+      isSecret: rowIsSecret,
       updatedAt: new Date(),
     };
 
+    this.writeVersion += 1;
     if (this.store) await this.store.upsert(row);
+    this.writeVersion += 1;
     this.cache.set(key, row);
     await this.publishInvalidation();
     this.emit();
@@ -390,7 +482,9 @@ export class ConfigManager {
   async delete(key: string): Promise<void> {
     this.assertUnlocked();
     this.assertKnownKey(key);
+    this.writeVersion += 1;
     if (this.store) await this.store.remove(key);
+    this.writeVersion += 1;
     this.cache.delete(key);
     await this.publishInvalidation();
     this.emit();
@@ -442,8 +536,13 @@ export class ConfigManager {
   private performLoad(): Promise<void> {
     const run = (async () => {
       do {
+        const startVersion = this.writeVersion;
         this.reloadPending = false;
         const rows = await this.store!.loadAll();
+        if (this.writeVersion !== startVersion) {
+          this.reloadPending = true;
+          continue;
+        }
         this.cache.clear();
         for (const row of rows) {
           if (!this.schema || this.schema.has(row.key)) {
@@ -474,8 +573,9 @@ export class ConfigManager {
   private getSchemaFallbackString(key: string): string | undefined {
     if (!this.schema) return undefined;
     const envName = this.schema.getEnvName(key);
-    if (envName && this.env[envName] !== undefined) {
-      return this.env[envName];
+    const envVal = envName ? getEnvOrFile(envName, this.env) : undefined;
+    if (envName && envVal !== undefined) {
+      return envVal;
     }
     const def = this.schema.getDefault(key);
     if (def === undefined) return undefined;
@@ -497,11 +597,16 @@ export class ConfigManager {
   }
 
   private toPublicValue(row: ConfigRow): string {
-    if (row.isSecret) return REDACTED;
-    if (row.value.includes(ENCRYPTED_PREFIX) || row.value.includes(ENCRYPTED_V2_PREFIX)) {
+    if (row.isSecret || this.schema?.isSecret(row.key)) return REDACTED;
+    const secretPaths = new Set<string>(this.schema?.getSecretPaths(row.key) ?? []);
+    if (
+      secretPaths.size > 0 ||
+      row.value.includes(ENCRYPTED_PREFIX) ||
+      row.value.includes(ENCRYPTED_V2_PREFIX)
+    ) {
       try {
         const parsed = JSON.parse(row.value) as unknown;
-        return JSON.stringify(redactEncryptedLeaves(parsed));
+        return JSON.stringify(redactDocumentLeaves(parsed, secretPaths));
       } catch {
         return REDACTED;
       }

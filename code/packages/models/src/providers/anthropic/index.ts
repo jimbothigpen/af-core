@@ -51,7 +51,7 @@ class AnthropicProvider extends BaseModelProvider<AnthropicConfig> {
     );
 
     if (!res.ok) {
-      throw new Error(`Failed to fetch Anthropic models: ${res.statusText}`);
+      throw new Error(`Anthropic API returned HTTP ${res.status}`);
     }
 
     const payload = (await res.json()) as { data?: any[] };

@@ -293,9 +293,9 @@ in the past or `ownerActive: false` are rejected (`401`). For `af_live_*` keys,
 `grantMode` defaults to `'intersect'` so a local row never widens central grants.
 `createAfKeysClient` drops wildcard (`'*'`) `serviceGrants` entries with a warning
 unless `acceptWildcardGrants: true` is set, and `getEnvAfKeysClient` caches one
-client instance per configuration. Use `createDbApiKeyStore(client, { tenantId })`
+client instance per configuration. Use `createDbApiKeyStore(client, { tenantId, service })`
 for Drizzle-backed `api_keys` persistence (`create`, `list`, `revoke`, `findByHash`,
-`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations`.
+`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; `findByHash` enforces `users.is_active`).
 
 ## Ops Errors and Body Limits
 

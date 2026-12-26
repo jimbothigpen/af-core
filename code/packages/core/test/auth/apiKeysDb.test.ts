@@ -205,6 +205,52 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         );
         expect(authExpired.ok).toBe(false);
       });
+
+      it('requires a non-af service prefix and enforces users.is_active in findByHash', async () => {
+        expect(() =>
+          createDbApiKeyStore(client, { tenantId: 'default', service: '' }),
+        ).toThrow(/service/);
+        expect(() =>
+          createDbApiKeyStore(client, { tenantId: 'default', service: 'af' }),
+        ).toThrow(/reserved/);
+
+        const store = createDbApiKeyStore(client, { tenantId: 'default', service: 'svc' });
+        await expect(
+          store.create({ name: 'bad-service', service: 'af' }),
+        ).rejects.toThrow(/reserved/);
+
+        const activeLit = backend === 'postgres' ? 'true' : '1';
+        const inactiveLit = backend === 'postgres' ? 'false' : '0';
+        const insertUsersSql = `INSERT INTO users (id, username, email, role, password_hash, is_active, tenant_id, created_at, updated_at)
+           VALUES ('u-active', 'alice', 'alice@example.com', 'user', 'hash', ${activeLit}, 'default', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                  ('u-disabled', 'bob', 'bob@example.com', 'user', 'hash', ${inactiveLit}, 'default', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`;
+        if (client.backend === 'postgres') {
+          await client.pool.query(insertUsersSql);
+        } else {
+          client.sqlite.exec(insertUsersSql);
+        }
+
+        const activeKey = await store.create({ name: 'alice-key', userId: 'u-active' });
+        const disabledKey = await store.create({ name: 'bob-key', userId: 'u-disabled' });
+        const serviceKey = await store.create({ name: 'svc-key' });
+
+        const foundActive = await store.findByHash(hashApiKey(activeKey.key));
+        expect(foundActive?.ownerActive).toBe(true);
+
+        const foundDisabled = await store.findByHash(hashApiKey(disabledKey.key));
+        expect(foundDisabled?.ownerActive).toBe(false);
+
+        const foundService = await store.findByHash(hashApiKey(serviceKey.key));
+        expect(foundService).not.toBeNull();
+
+        const authDisabled = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${disabledKey.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'] },
+        );
+        expect(authDisabled).toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
+      });
     },
   );
 }

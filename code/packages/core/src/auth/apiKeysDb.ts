@@ -27,8 +27,8 @@ export interface DbApiKeyStoreOptions {
   tenantId?: string;
   /** Generator for new key ids; defaults to `crypto.randomUUID()`. */
   idFactory?: () => string;
-  /** Service prefix used by `generateApiKey` when creating keys; defaults to `'af'`. */
-  service?: string;
+  /** Required service prefix used by `generateApiKey` when creating keys (never `'af'`). */
+  service: string;
   /** Custom hasher for plaintext keys; defaults to `hashApiKey` (SHA-256). */
   hasher?: ApiKeyHasher;
   /** Hash kind stored in `hash_kind`; defaults to `'sha256'` when using the default hasher. */
@@ -191,16 +191,33 @@ function toDbApiKeyRecord(row: ApiKeyRow): DbApiKeyRecord {
 function resolveQueryTarget(client: DbClient): {
   db: NodePgDatabase<typeof pgSchema>;
   table: typeof pgSchema.apiKeysExtended;
+  usersTable: typeof pgSchema.usersExtended;
 } {
   if (client.backend === 'postgres') {
-    return { db: client.db, table: pgSchema.apiKeysExtended };
+    return {
+      db: client.db,
+      table: pgSchema.apiKeysExtended,
+      usersTable: pgSchema.usersExtended,
+    };
   }
   // BetterSQLite3Database and NodePgDatabase share identical Drizzle query-builder
-  // methods and column shapes for `api_keys`, and SQLite builders are thenable.
+  // methods and column shapes for `api_keys` and `users`, and SQLite builders are thenable.
   return {
     db: client.db as unknown as NodePgDatabase<typeof pgSchema>,
     table: sqliteSchema.apiKeysExtended as unknown as typeof pgSchema.apiKeysExtended,
+    usersTable: sqliteSchema.usersExtended as unknown as typeof pgSchema.usersExtended,
   };
+}
+
+function assertValidKeyService(service: string | undefined): string {
+  const trimmed = typeof service === 'string' ? service.trim() : '';
+  if (!trimmed) {
+    throw new Error('createDbApiKeyStore requires a non-empty service prefix');
+  }
+  if (trimmed.toLowerCase() === 'af') {
+    throw new Error("createDbApiKeyStore service prefix 'af' is reserved for central keys");
+  }
+  return trimmed;
 }
 
 /**
@@ -209,15 +226,15 @@ function resolveQueryTarget(client: DbClient): {
  */
 export function createDbApiKeyStore(
   client: DbClient,
-  options: DbApiKeyStoreOptions = {},
+  options: DbApiKeyStoreOptions,
 ): DbApiKeyStore {
   const tenant = normalizeTenantId(options.tenantId);
   const idFactory = options.idFactory ?? (() => randomUUID());
-  const defaultService = options.service ?? 'af';
+  const defaultService = assertValidKeyService(options.service);
   const hasher = options.hasher ?? hashApiKey;
   const defaultHashKind = options.hashKind ?? (options.hasher ? null : 'sha256');
   const defaultPrefixLength = options.prefixLength ?? DEFAULT_KEY_PREFIX_LENGTH;
-  const { db, table } = resolveQueryTarget(client);
+  const { db, table, usersTable } = resolveQueryTarget(client);
 
   return {
     async create(input: CreateDbApiKeyInput): Promise<CreatedApiKey> {
@@ -225,11 +242,13 @@ export function createDbApiKeyStore(
       if (!name) {
         throw new Error('API key name must not be empty');
       }
+      const keyService =
+        input.service !== undefined ? assertValidKeyService(input.service) : defaultService;
       const expiresAt = parseOptionalTimestamp(input.expiresAt);
       const scopes = Array.isArray(input.scopes)
         ? input.scopes.filter((s): s is string => typeof s === 'string')
         : [];
-      const generated = generateApiKey(input.service ?? defaultService, {
+      const generated = generateApiKey(keyService, {
         bytes: input.bytes,
         prefixLength: input.prefixLength ?? defaultPrefixLength,
       });
@@ -289,11 +308,25 @@ export function createDbApiKeyStore(
     async findByHash(hash: string): Promise<DbApiKeyRecord | null> {
       if (!hash) return null;
       const rows = await db
-        .select()
+        .select({
+          key: table,
+          matchedUserId: usersTable.id,
+          userActive: usersTable.isActive,
+        })
         .from(table)
+        .leftJoin(usersTable, eq(table.userId, usersTable.id))
         .where(and(eq(table.tenantId, tenant), eq(table.keyHash, hash)))
         .limit(1);
-      return rows[0] ? toDbApiKeyRecord(rows[0] as ApiKeyRow) : null;
+      const hit = rows[0];
+      if (!hit) return null;
+      if (hit.key.userId !== null && hit.matchedUserId === null) {
+        return null;
+      }
+      const record = toDbApiKeyRecord(hit.key as ApiKeyRow);
+      if (hit.matchedUserId !== null) {
+        record.ownerActive = Boolean(hit.userActive);
+      }
+      return record;
     },
 
     async touchLastUsed(id: string, at: Date = new Date()): Promise<void> {

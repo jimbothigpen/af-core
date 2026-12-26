@@ -47,7 +47,7 @@ class GroqProvider extends BaseModelProvider<GroqConfig> {
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to fetch Groq models: ${res.statusText}`);
+      throw new Error(`Groq API returned HTTP ${res.status}`);
     }
 
     const data = (await res.json()) as { data?: any[] };

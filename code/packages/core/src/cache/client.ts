@@ -213,26 +213,46 @@ export function createConfigInvalidation(
         ((error: unknown) => {
           log(`redis message handler failed channel=${channel}: ${errorMessage(error)}`);
         });
-      const listener = (receivedChannel: string, message: string) => {
-        if (receivedChannel !== channel) return;
+      const invokeHandler = (message: string) => {
         try {
           void Promise.resolve(handler(message)).catch(onHandlerError);
         } catch (error) {
           onHandlerError(error);
         }
       };
+      const listener = (receivedChannel: string, message: string) => {
+        if (receivedChannel !== channel) return;
+        invokeHandler(message);
+      };
+
+      let hasBeenReady = subscriber.status === 'ready';
+      const onReady = () => {
+        if (!hasBeenReady) {
+          hasBeenReady = true;
+          return;
+        }
+        invokeHandler(JSON.stringify({ reconnect: true }));
+      };
 
       const { isFirst, remove } = registerChannelListener(subscriber, channel, listener);
+      subscriber.on('ready', onReady);
+      const cleanup = () => {
+        subscriber.removeListener('ready', onReady);
+        remove();
+      };
       if (isFirst) {
         try {
           await subscriber.subscribe(channel);
+          if (subscriber.status === 'ready') {
+            hasBeenReady = true;
+          }
         } catch (error) {
-          remove();
+          cleanup();
           log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
           throw error;
         }
       }
-      return remove;
+      return cleanup;
     },
   };
 }

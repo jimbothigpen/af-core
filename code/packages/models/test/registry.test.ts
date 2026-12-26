@@ -362,4 +362,98 @@ describe('ModelRegistry', () => {
     expect(added.status).toBe('error');
     expect(added.error).toBeTruthy();
   });
+
+  it.each([
+    {
+      type: 'openai',
+      config: {
+        apiKey: 'sk-secret-key-openai-1234',
+        baseURL: 'https://compat.example.com/v1',
+      },
+    },
+    {
+      type: 'groq',
+      config: { apiKey: 'gsk_secret_key_groq_1234' },
+    },
+    {
+      type: 'gemini',
+      config: { apiKey: 'AIzaSecretGeminiKey1234' },
+    },
+    {
+      type: 'anthropic',
+      config: { apiKey: 'sk-ant-secret-key-1234' },
+    },
+    {
+      type: 'ollama',
+      config: { baseURL: 'http://127.0.0.1:11434' },
+    },
+    {
+      type: 'lmstudio',
+      config: { baseURL: 'http://127.0.0.1:1234/v1' },
+    },
+    {
+      type: 'lemonade',
+      config: { baseURL: 'http://127.0.0.1:8000/api/v1', apiKey: 'lem-secret-key-1234' },
+    },
+  ])(
+    'reports status error without leaking keys or body on 401, connection refused, and hang for $type',
+    async ({ type, config }) => {
+      const secretMarker =
+        typeof (config as { apiKey?: unknown }).apiKey === 'string'
+          ? (config as { apiKey: string }).apiKey
+          : '';
+      const bodyMarker = 'UPSTREAM_SENSITIVE_BODY_MARKER';
+
+      const modes: Array<'401' | 'refused' | 'hang'> = ['401', 'refused', 'hang'];
+      for (const mode of modes) {
+        const fetchImpl: FetchLike = (_input, init) => {
+          if (mode === '401') {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: bodyMarker, key: secretMarker }), {
+                status: 401,
+                statusText: `Unauthorized ${bodyMarker} ${secretMarker}`,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            );
+          }
+          if (mode === 'refused') {
+            return Promise.reject(new TypeError('fetch failed: ECONNREFUSED'));
+          }
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(init.signal?.reason ?? new Error('aborted'));
+            });
+          });
+        };
+
+        const registry = new ModelRegistry({
+          loadProviders: () => [
+            {
+              id: `p-${type}-${mode}`,
+              name: `${type}-${mode}`,
+              type,
+              chatModels: [],
+              embeddingModels: [],
+              config,
+            },
+          ],
+          fetchImpl,
+          discoveryTimeoutMs: 30,
+          onError: () => {},
+        });
+
+        const active = await registry.getActiveProviders();
+        expect(active).toHaveLength(1);
+        expect(active[0]?.status).toBe('error');
+        expect(active[0]?.chatModels).toEqual([]);
+        expect(active[0]?.embeddingModels).toEqual([]);
+        expect(active[0]?.error).toBeTruthy();
+        expect(active[0]!.error!.length).toBeLessThanOrEqual(200);
+        expect(active[0]?.error).not.toContain(bodyMarker);
+        if (secretMarker) {
+          expect(active[0]?.error).not.toContain(secretMarker);
+        }
+      }
+    },
+  );
 });

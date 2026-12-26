@@ -18,6 +18,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { AsyncRateLimiter, OnStoreError } from '../cache/rateLimit.js';
 import { getEnvOrFile } from '../config/env.js';
+import { defaultScopeMatcher } from '../mcp/server.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 import { timingSafeEqualString } from './util.js';
 
@@ -1241,8 +1242,12 @@ function combineGrants(
   const centralGrants = central ?? [];
   if (mode === 'intersect') {
     if (!local || local.length === 0) return [...new Set(centralGrants)];
-    const localSet = new Set(local);
-    return [...new Set(centralGrants.filter((grant) => localSet.has(grant)))];
+    return [
+      ...new Set([
+        ...centralGrants.filter((grant) => defaultScopeMatcher(local, grant)),
+        ...local.filter((grant) => defaultScopeMatcher(centralGrants, grant)),
+      ]),
+    ];
   }
   return [...new Set([...centralGrants, ...(local ?? [])])];
 }
