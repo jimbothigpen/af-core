@@ -16,7 +16,15 @@
 export { buildSystemPrompt, createAgentRunner, toToolDefinition } from './runner.js';
 export type { AgentRunOptions, AgentRunner } from './runner.js';
 
-export { SSE_HEADERS, encodeSseEvent, parseSse, toSseResponse } from './sse.js';
+export {
+  SSE_HEADERS,
+  createSseResponse,
+  encodeSseEvent,
+  formatSseEvent,
+  parseSse,
+  toSseResponse,
+} from './sse.js';
+export type { CreateSseResponseOptions, SseEvent } from './sse.js';
 
 export { MCP_TOOL_INPUT_SCHEMA, loadMcpTools } from './mcpTools.js';
 export type { LoadMcpToolsOptions } from './mcpTools.js';

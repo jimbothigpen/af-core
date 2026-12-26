@@ -6,12 +6,66 @@
  * or per-type (`addEventListener('text_delta', …)`).
  */
 
+import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import type { AgentEvent } from './types.js';
+
+/** A single Server-Sent Event frame payload. */
+export interface SseEvent {
+  event?: string;
+  data: string;
+  id?: string;
+  retry?: number;
+}
+
+/** Options for {@link createSseResponse}. */
+export interface CreateSseResponseOptions {
+  /** Heartbeat comment interval in milliseconds; `0` disables heartbeats. Defaults to `15000`. */
+  heartbeatMs?: number;
+  /** Optional abort signal that closes the stream and calls `source.return()`. */
+  signal?: AbortSignal;
+  /** Additional or overriding response headers. */
+  headers?: HeadersInit;
+}
+
+const DEFAULT_HEARTBEAT_MS = 15_000;
+const HEARTBEAT_FRAME = new TextEncoder().encode(': heartbeat\n\n');
+
+function stripFieldLineBreaks(value: string): string {
+  return value.replace(/[\r\n]+/g, '');
+}
+
+function getPublicErrorText(err: unknown): string {
+  if (
+    err instanceof Error &&
+    PUBLIC_ERROR_SYMBOL in err &&
+    (err as { [PUBLIC_ERROR_SYMBOL]?: unknown })[PUBLIC_ERROR_SYMBOL] === true
+  ) {
+    return err.message;
+  }
+  return 'Internal error';
+}
+
+/** Formats a single SSE frame, splitting multiline `data` into multiple `data:` lines. */
+export function formatSseEvent({ event, data, id, retry }: SseEvent): string {
+  let frame = '';
+  if (event !== undefined) {
+    frame += `event: ${stripFieldLineBreaks(event)}\n`;
+  }
+  if (id !== undefined) {
+    frame += `id: ${stripFieldLineBreaks(id)}\n`;
+  }
+  if (retry !== undefined && Number.isFinite(retry) && retry >= 0) {
+    frame += `retry: ${Math.floor(retry)}\n`;
+  }
+  for (const line of data.split(/\r\n|\r|\n/)) {
+    frame += `data: ${line}\n`;
+  }
+  return `${frame}\n`;
+}
 
 /** Encodes a single agent event as an SSE frame. */
 export function encodeSseEvent(event: AgentEvent): string {
-  const data = JSON.stringify(event);
-  return `event: ${event.type}\ndata: ${data}\n\n`;
+  return formatSseEvent({ event: event.type, data: JSON.stringify(event) });
 }
 
 /** SSE response headers (no buffering, no caching). */
@@ -23,6 +77,115 @@ export const SSE_HEADERS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Converts an async iterable of SSE frames into a Web Standard streaming
+ * `Response` with `text/event-stream`, optional comment heartbeats, abort
+ * handling, and safe public error framing.
+ */
+export function createSseResponse(
+  source: AsyncIterable<SseEvent | string>,
+  options?: CreateSseResponseOptions,
+): Response {
+  const encoder = new TextEncoder();
+  const iterator = source[Symbol.asyncIterator]();
+  const heartbeatMs = options?.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const signal = options?.signal;
+
+  const headers = new Headers(SSE_HEADERS);
+  if (options?.headers) {
+    new Headers(options.headers).forEach((value, key) => {
+      headers.set(key, value);
+    });
+  }
+
+  let closed = false;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let onAbort: (() => void) | undefined;
+
+  const cleanup = (): void => {
+    closed = true;
+    if (heartbeatTimer !== undefined) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+      onAbort = undefined;
+    }
+  };
+
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (signal?.aborted) {
+        cleanup();
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed.
+        }
+        void iterator.return?.(signal.reason);
+        return;
+      }
+
+      if (signal) {
+        onAbort = () => {
+          if (closed) return;
+          cleanup();
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed.
+          }
+          void iterator.return?.(signal.reason);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      if (Number.isFinite(heartbeatMs) && heartbeatMs > 0) {
+        heartbeatTimer = setInterval(() => {
+          if (closed) return;
+          try {
+            controller.enqueue(HEARTBEAT_FRAME);
+          } catch {
+            cleanup();
+          }
+        }, heartbeatMs);
+      }
+    },
+    async pull(controller) {
+      if (closed) return;
+      try {
+        const { value, done } = await iterator.next();
+        if (closed) return;
+        if (done) {
+          cleanup();
+          controller.close();
+          return;
+        }
+        const frame =
+          typeof value === 'string'
+            ? formatSseEvent({ data: value })
+            : formatSseEvent(value);
+        controller.enqueue(encoder.encode(frame));
+      } catch (error) {
+        if (closed) return;
+        cleanup();
+        controller.enqueue(
+          encoder.encode(formatSseEvent({ event: 'error', data: getPublicErrorText(error) })),
+        );
+        controller.close();
+      }
+    },
+    async cancel(reason) {
+      if (closed) return;
+      cleanup();
+      await iterator.return?.(reason);
+    },
+  });
+
+  return new Response(body, { headers });
+}
+
+/**
  * Converts an async iterable of events into a Web Standard streaming
  * `Response` with `text/event-stream`.
  *
@@ -30,34 +193,46 @@ export const SSE_HEADERS: Readonly<Record<string, string>> = {
  * frame and closes when the source completes or errors.
  */
 export function toSseResponse(events: AsyncIterable<AgentEvent>): Response {
-  const encoder = new TextEncoder();
-  const iterator = events[Symbol.asyncIterator]();
-
-  let cancelled = false;
-  const body = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { value, done } = await iterator.next();
-        if (cancelled) return;
-        if (done) {
-          controller.close();
-          return;
-        }
-        controller.enqueue(encoder.encode(encodeSseEvent(value)));
-      } catch (error) {
-        if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
-        controller.enqueue(encoder.encode(encodeSseEvent({ type: 'error', error: message, finishReason: 'error' })));
-        controller.close();
-      }
+  const mapped: AsyncIterable<SseEvent> = {
+    [Symbol.asyncIterator]() {
+      const iterator = events[Symbol.asyncIterator]();
+      let failed = false;
+      return {
+        async next() {
+          if (failed) {
+            return { value: undefined, done: true };
+          }
+          try {
+            const { value, done } = await iterator.next();
+            if (done) {
+              return { value: undefined, done: true };
+            }
+            return {
+              value: { event: value.type, data: JSON.stringify(value) },
+              done: false,
+            };
+          } catch (error) {
+            failed = true;
+            const message = error instanceof Error ? error.message : String(error);
+            const errorEvent: AgentEvent = {
+              type: 'error',
+              error: message,
+              finishReason: 'error',
+            };
+            return {
+              value: { event: errorEvent.type, data: JSON.stringify(errorEvent) },
+              done: false,
+            };
+          }
+        },
+        async return(reason?: unknown) {
+          return (await iterator.return?.(reason)) ?? { value: undefined, done: true };
+        },
+      };
     },
-    async cancel(reason) {
-      cancelled = true;
-      await iterator.return?.(reason);
-    },
-  });
+  };
 
-  return new Response(body, { headers: SSE_HEADERS });
+  return createSseResponse(mapped, { heartbeatMs: 0 });
 }
 
 /**
