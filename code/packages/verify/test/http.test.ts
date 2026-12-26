@@ -5,18 +5,18 @@ import type { RunCommandOptions } from '../src/exec.js';
 const runOptions: RunCommandOptions = { cwd: process.cwd(), timeoutMs: 10_000, verbose: false };
 const servers: Array<() => void> = [];
 
-async function startServer(handler: (request: Request) => Response): Promise<string> {
+async function startServer(handler: (request: Request) => Response | Promise<Response>): Promise<string> {
   const { createServer } = await import('node:http');
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (chunk) => chunks.push(chunk as Buffer));
-    req.on('end', () => {
+    req.on('end', async () => {
       const request = new Request(`http://127.0.0.1${req.url ?? '/'}`, {
         method: req.method,
         headers: req.headers as Record<string, string>,
         body: chunks.length ? Buffer.concat(chunks) : undefined,
       });
-      const response = handler(request);
+      const response = await handler(request);
       res.statusCode = response.status;
       response.headers.forEach((value, key) => res.setHeader(key, value));
       void response.text().then((body) => res.end(body));
@@ -82,6 +82,73 @@ describe('af-verify http contract', () => {
     const result = await httpCheck({ baseUrl })(runOptions);
     expect(result.ok).toBe(false);
     expect(result.output).toContain('mcp.401');
+  });
+
+  const skillCapabilities = { extensions: { 'io.modelcontextprotocol/skills': {} } };
+
+  async function authenticatedService(replies: Record<string, unknown>): Promise<{ baseUrl: string; calls: string[] }> {
+    const calls: string[] = [];
+    const baseUrl = await startServer(async (request) => {
+      if (request.method !== 'POST' || !request.headers.has('authorization')) return healthyHandler()(request);
+      expect(request.headers.get('authorization')).toBe('Bearer test-token');
+      const rpc = await request.json() as { id: number; method: string; params: unknown };
+      calls.push(rpc.method);
+      if (rpc.method === 'resources/read') expect(rpc.params).toEqual({ uri: 'skill://index.json' });
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, ...replies[rpc.method] as object });
+    });
+    return { baseUrl, calls };
+  }
+
+  it.each([
+    ['initialize', { error: { code: -32603, message: 'failed' } }, { result: { tools: [] } }, 'mcp.auth.initialize'],
+    ['tools/list', { result: { capabilities: {} } }, { error: { code: -32603, message: 'failed' } }, 'mcp.auth.tools'],
+    ['initialize without result', {}, { result: { tools: [] } }, 'mcp.auth.initialize'],
+    ['missing tools', { result: { capabilities: {} } }, { result: {} }, 'mcp.auth.tools'],
+    ['non-list tools', { result: { capabilities: {} } }, { result: { tools: {} } }, 'mcp.auth.tools'],
+    ['error alongside result', { result: {}, error: { code: -32603, message: 'failed' } }, { result: { tools: [] } }, 'mcp.auth.initialize'],
+  ])('fails authenticated HTTP 200 with %s', async (_name, initialize, tools, check) => {
+    const { baseUrl } = await authenticatedService({ initialize, 'tools/list': tools });
+    const result = await httpCheck({ baseUrl, mcpToken: 'test-token' })(runOptions);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain(`FAIL ${check}`);
+  });
+
+  it('passes authenticated results without advertised skills', async () => {
+    const { baseUrl, calls } = await authenticatedService({
+      initialize: { result: { capabilities: {} } },
+      'tools/list': { result: { tools: [] } },
+    });
+    const result = await httpCheck({ baseUrl, mcpToken: 'test-token' })(runOptions);
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual(['initialize', 'tools/list']);
+  });
+
+  it.each([
+    { error: { code: -32602, message: 'not found' } },
+    { result: {} },
+    { result: { contents: [] } },
+    { result: { contents: [{ uri: 'skill://other', text: '[]' }] } },
+  ])('fails advertised but unreadable skill index: %j', async (read) => {
+    const { baseUrl, calls } = await authenticatedService({
+      initialize: { result: { capabilities: skillCapabilities } },
+      'tools/list': { result: { tools: [] } },
+      'resources/read': read,
+    });
+    const result = await httpCheck({ baseUrl, mcpToken: 'test-token' })(runOptions);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('FAIL mcp.auth.skills');
+    expect(calls).toContain('resources/read');
+  });
+
+  it('passes advertised readable skill index', async () => {
+    const { baseUrl, calls } = await authenticatedService({
+      initialize: { result: { capabilities: skillCapabilities } },
+      'tools/list': { result: { tools: [] } },
+      'resources/read': { result: { contents: [{ uri: 'skill://index.json', mimeType: 'application/json', text: '[]' }] } },
+    });
+    const result = await httpCheck({ baseUrl, mcpToken: 'test-token' })(runOptions);
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual(['initialize', 'tools/list', 'resources/read']);
   });
 
   it('reports a connection failure as a failed check', async () => {
