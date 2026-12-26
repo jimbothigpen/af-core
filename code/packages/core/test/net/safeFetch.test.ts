@@ -304,6 +304,112 @@ describe('safeFetch (X10)', () => {
       }),
     ).rejects.toThrow('caller cancelled');
   });
+
+  it('rejects after timeoutMs when name lookup never settles (CORE-102)', async () => {
+    const started = Date.now();
+    await expect(
+      safeFetch('http://hang-dns.example.test/', {
+        env: {},
+        timeoutMs: 80,
+        resolve: () => new Promise(() => {}),
+      }),
+    ).rejects.toMatchObject({
+      name: 'SafeFetchError',
+      code: 'timeout',
+    });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('rejects at once on caller abort when name lookup never settles (CORE-102)', async () => {
+    const callerController = new AbortController();
+    const started = Date.now();
+    setTimeout(() => callerController.abort(new Error('lookup cancelled')), 30);
+
+    await expect(
+      safeFetch('http://hang-dns.example.test/', {
+        env: {},
+        timeoutMs: 5_000,
+        signal: callerController.signal,
+        resolve: () => new Promise(() => {}),
+      }),
+    ).rejects.toThrow('lookup cancelled');
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('rejects after timeoutMs when a redirect hop name lookup never settles (CORE-102)', async () => {
+    const port = await listenPort((_req, res) => {
+      res.writeHead(302, { location: 'http://hang-hop.example.test/next' });
+      res.end();
+    });
+    const started = Date.now();
+    await expect(
+      safeFetch(`http://127.0.0.1:${port}/start`, {
+        env: {},
+        allowedHosts: ['127.0.0.1', 'hang-hop.example.test'],
+        allowedPorts: [port],
+        timeoutMs: 100,
+        resolve: (hostname) =>
+          hostname === '127.0.0.1'
+            ? Promise.resolve([{ address: '127.0.0.1', family: 4 }])
+            : new Promise(() => {}),
+      }),
+    ).rejects.toMatchObject({
+      name: 'SafeFetchError',
+      code: 'timeout',
+    });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('ignores late lookup rejection and late resolution without unhandled rejection (CORE-102)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    let hits = 0;
+    const port = await listenPort((_req, res) => {
+      hits += 1;
+      res.writeHead(200);
+      res.end('ok');
+    });
+
+    try {
+      await expect(
+        safeFetch('http://late-reject.example.test/', {
+          env: {},
+          timeoutMs: 40,
+          resolve: () =>
+            new Promise((_resolve, reject) => {
+              setTimeout(() => reject(new Error('late dns error')), 80);
+            }),
+        }),
+      ).rejects.toMatchObject({
+        name: 'SafeFetchError',
+        code: 'timeout',
+      });
+
+      const callerController = new AbortController();
+      setTimeout(() => callerController.abort(new Error('aborted early')), 30);
+      await expect(
+        safeFetch(`http://late-resolve.example.test:${port}/`, {
+          env: {},
+          allowedHosts: ['late-resolve.example.test'],
+          allowedPorts: [port],
+          timeoutMs: 5_000,
+          signal: callerController.signal,
+          resolve: () =>
+            new Promise((resolve) => {
+              setTimeout(() => resolve([{ address: '127.0.0.1', family: 4 }]), 80);
+            }),
+        }),
+      ).rejects.toThrow('aborted early');
+
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(hits).toBe(0);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
 
 describe('createPinnedLookup (X10)', () => {
