@@ -130,3 +130,6 @@ export type {
   RerankResult,
   RerankerClientOptions,
 } from './reranker.js';
+
+export { toChatModel, toEmbedder } from './coreAdapter.js';
+export type { CoreAdapterOptions } from './coreAdapter.js';

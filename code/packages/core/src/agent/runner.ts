@@ -62,15 +62,21 @@ const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_BASE_MS = 5_000;
 const DEFAULT_RETRY_MAX_MS = 180_000;
 
-const ZERO_USAGE: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+type RequiredTokenUsage = {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+};
+
+const ZERO_USAGE: RequiredTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+function addUsage(a: RequiredTokenUsage, b: TokenUsage): RequiredTokenUsage {
   return {
-    promptTokens: a.promptTokens + b.promptTokens,
-    completionTokens: a.completionTokens + b.completionTokens,
-    totalTokens: a.totalTokens + b.totalTokens,
+    promptTokens: a.promptTokens + (b.promptTokens ?? 0),
+    completionTokens: a.completionTokens + (b.completionTokens ?? 0),
+    totalTokens: a.totalTokens + (b.totalTokens ?? 0),
   };
 }
 
@@ -281,7 +287,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
 
   const messages = buildInitialMessages(config, input);
   const steps: AgentStepTrace[] = [];
-  let totalUsage: TokenUsage = { ...ZERO_USAGE };
+  let totalUsage: RequiredTokenUsage = { ...ZERO_USAGE };
   let toolCallCount = 0;
   let finishReason: AgentFinishReason = 'stop';
   let error: string | undefined;
@@ -336,7 +342,9 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
 
       const turnStarted = now();
       const completion = await performTurn(request);
-      totalUsage = addUsage(totalUsage, completion.usage);
+      if (completion.usage) {
+        totalUsage = addUsage(totalUsage, completion.usage);
+      }
 
       if (completion.content) {
         lastContent = completion.content;
@@ -355,7 +363,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         durationMs: now() - turnStarted,
         ...(completion.content ? { text: completion.content } : {}),
         ...(completion.toolCalls.length > 0 ? { toolCalls: completion.toolCalls } : {}),
-        usage: completion.usage,
+        ...(completion.usage !== undefined ? { usage: completion.usage } : {}),
       });
 
       if (config.maxTotalTokens !== undefined && totalUsage.totalTokens > config.maxTotalTokens) {
