@@ -111,9 +111,70 @@ export interface AgentAuditSummary {
   durationMs: number;
   finishReason: AgentFinishReason;
   error?: string;
+  /** Set when `control` paused or stopped the run; `finishReason` is then `'stop'`. */
+  status?: AgentControlStatus;
+  stopReason?: string;
 }
 
 export type AgentFinishReason = 'stop' | 'max_steps' | 'budget' | 'timeout' | 'aborted' | 'error';
+
+/** How {@link AgentControl} ended a run; absent for a run it did not end. */
+export type AgentControlStatus = 'paused' | 'stopped';
+
+/** What a control hook sees between two steps. */
+export interface AgentRunState {
+  /** Zero-based, counted across resumes: the step about to run (`beforeStep`) or just done (`afterStep`). */
+  step: number;
+  /** Copy of the conversation so far. */
+  messages: ChatMessage[];
+  usedTokens: number;
+  /** Run time so far, without the time spent paused. */
+  usedMs: number;
+  /** `true` only for the first `beforeStep` of a resumed run, so that a hook does not pause it again. */
+  resumed: boolean;
+  /** `true` in `afterStep` when the model answered without a tool call: the run ends unless a message is added. */
+  answered: boolean;
+}
+
+/** Answer of a control hook. `undefined` means continue. */
+export type AgentControlAnswer =
+  | 'continue'
+  | undefined
+  | void
+  | { pause: true }
+  | { addMessages: ChatMessage[] }
+  | { stop: true; reason: string };
+
+/**
+ * Hooks called between two steps. They are raced against the run signal, so the
+ * time a hook takes counts against `timeoutMs`; pause the run to wait for a person.
+ */
+export interface AgentControl {
+  beforeStep?(state: AgentRunState): AgentControlAnswer | Promise<AgentControlAnswer>;
+  afterStep?(state: AgentRunState): AgentControlAnswer | Promise<AgentControlAnswer>;
+}
+
+/**
+ * A paused run as plain JSON. It holds the conversation and the step trace, and
+ * nothing of the runner configuration (no keys, headers or tool context). Text
+ * that a message or tool result itself contains is kept, so protect it like a chat log.
+ */
+export interface AgentCheckpoint {
+  version: 1;
+  tenantId: string;
+  /** Next step to run. */
+  step: number;
+  messages: ChatMessage[];
+  usedTokens: number;
+  usage?: TokenUsage;
+  usedMs: number;
+  toolCalls: number;
+  trace: AgentStepTrace[];
+  /** Last model text. */
+  text: string;
+  /** The model had given its final answer; resume asks it again only with a new message. */
+  answered: boolean;
+}
 
 /** Structured result returned by `run()`. */
 export interface AgentRunResult {
@@ -123,6 +184,11 @@ export interface AgentRunResult {
   steps: AgentStepTrace[];
   audit: AgentAuditSummary;
   finishReason: AgentFinishReason;
+  /** Set when `control` paused or stopped the run; `finishReason` is then `'stop'`. */
+  status?: AgentControlStatus;
+  stopReason?: string;
+  /** Present with `status: 'paused'`; pass it to `resume()`. */
+  checkpoint?: AgentCheckpoint;
 }
 
 /** Consistent event envelope emitted by `stream()`. */
@@ -131,6 +197,8 @@ export type AgentEvent =
   | { type: 'text_delta'; text: string }
   | { type: 'tool_call'; id: string; name: string; arguments: unknown }
   | { type: 'tool_result'; id: string; name: string; ok: boolean; output?: string; error?: string }
+  | { type: 'run_paused'; step: number; usedTokens: number; usedMs: number }
+  | { type: 'run_resumed'; step: number; usedTokens: number; usedMs: number }
   | { type: 'done'; result: AgentRunResult }
   | { type: 'error'; error: string; finishReason: AgentFinishReason };
 
