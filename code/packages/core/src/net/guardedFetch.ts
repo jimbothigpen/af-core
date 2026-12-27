@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
-  assertPublicUrl, assertRedirectAllowed, createPinnedLookup, CROSS_ORIGIN_ALLOWED_HEADERS, resolveTarget, SafeFetchError,
+  assertPublicUrl, assertRedirectAllowed, createPinnedLookup, CROSS_ORIGIN_ALLOWED_HEADERS, requestAcrossTargets, resolveTargets, SafeFetchError,
   type ResolvedTarget,
 } from './safeFetch.js';
 
@@ -20,9 +20,8 @@ export interface GuardedFetchOptions {
   connectTimeoutMs?: number;
 }
 
-function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?: number): Promise<Response> {
+function requestOnce(target: ResolvedTarget, source: Request, signal: AbortSignal, connected: () => void): Promise<Response> {
   return new Promise((resolve, reject) => {
-    const signal = source.signal;
     signal.throwIfAborted();
     const transport = target.url.protocol === 'https:' ? https : http;
     const headers = new Headers(source.headers);
@@ -38,11 +37,9 @@ function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?:
       lookup: createPinnedLookup(target),
       agent: false,
     });
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let incoming: http.IncomingMessage | undefined;
     let settled = false;
     const cleanup = () => {
-      clearTimeout(timer);
       signal.removeEventListener('abort', abort);
     };
     const settleReject = (error: unknown) => {
@@ -57,16 +54,16 @@ function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?:
       settleReject(signal.reason);
     };
     signal.addEventListener('abort', abort, { once: true });
-    if (connectTimeoutMs !== undefined) {
-      timer = setTimeout(() => {
-        const error = new SafeFetchError('timeout', `Connection timed out after ${connectTimeoutMs}ms`);
-        request.destroy(error);
-        settleReject(error);
-      }, connectTimeoutMs);
-      timer.unref();
-    }
     request.on('socket', (socket) => {
-      socket.once(target.url.protocol === 'https:' ? 'secureConnect' : 'connect', () => clearTimeout(timer));
+      socket.once(target.url.protocol === 'https:' ? 'secureConnect' : 'connect', () => {
+        connected();
+        if (source.body) {
+          void pipeline(Readable.fromWeb(source.body as Parameters<typeof Readable.fromWeb>[0]), request).catch((error: unknown) => {
+            request.destroy(error instanceof Error ? error : new Error(String(error)));
+            settleReject(error);
+          });
+        }
+      });
     });
     request.on('error', (error) => {
       settleReject(error);
@@ -80,7 +77,6 @@ function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?:
     request.on('response', (response) => {
       try {
         incoming = response;
-        clearTimeout(timer);
         response.once('close', cleanup);
         const responseHeaders = new Headers();
         for (let index = 0; index < response.rawHeaders.length; index += 2) {
@@ -119,12 +115,7 @@ function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?:
         );
       }
     });
-    if (source.body) {
-      void pipeline(Readable.fromWeb(source.body as Parameters<typeof Readable.fromWeb>[0]), request).catch((error: unknown) => {
-        request.destroy(error instanceof Error ? error : new Error(String(error)));
-        settleReject(error);
-      });
-    } else request.end();
+    if (!source.body) request.end();
   });
 }
 
@@ -144,10 +135,10 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
       const url = assertPublicUrl(request.url, { allowedPorts });
       if (visited.has(`${request.method} ${url.href}`)) throw new SafeFetchError('redirect_loop', 'Redirect loop detected');
       visited.add(`${request.method} ${url.href}`);
-      const target = await new Promise<ResolvedTarget>((resolve, reject) => {
+      const targets = await new Promise<ResolvedTarget[]>((resolve, reject) => {
         const abort = () => reject(request.signal.reason);
         request.signal.addEventListener('abort', abort, { once: true });
-        void resolveTarget(url, {
+        void resolveTargets(url, {
           egress: options.egress,
           allowedHosts,
           env: options.env,
@@ -157,7 +148,13 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
       });
       request.signal.throwIfAborted();
       const replay = request.body ? request.clone() : request;
-      const response = await requestOnce(target, request, options.connectTimeoutMs);
+      const response = await requestAcrossTargets(
+        targets, request.signal, () => options.connectTimeoutMs,
+        (target, signal, connected) => requestOnce(target, request, signal, connected),
+      ).catch((error: unknown) => {
+        if (replay !== request) void replay.body?.cancel().catch(() => {});
+        throw error;
+      });
       const location = response.headers.get('location');
       if (![301, 302, 303, 307, 308].includes(response.status) || !location || request.redirect === 'manual') {
         if (replay !== request) void replay.body?.cancel().catch(() => {});
