@@ -31,7 +31,7 @@ describe('@agent-fabric/core/tailwind tokens', () => {
   });
 
   it('uses sky-500/sky-600 as the accent ramp', () => {
-    expect(accentColors).toEqual({ 500: '#0ea5e9', 600: '#0284c7' });
+    expect(accentColors).toEqual({ 500: '#0ea5e9', 600: '#0284c7', filled: '#0369a1' });
   });
 
   it('defines the semantic status palette', () => {
@@ -39,6 +39,7 @@ describe('@agent-fabric/core/tailwind tokens', () => {
       success: '#10b981',
       warning: '#f59e0b',
       error: '#ef4444',
+      danger: '#b91c1c',
       info: '#8b5cf6',
     });
   });

@@ -13,6 +13,67 @@ import { SettingsDialogue } from '../../src/ui/settings-dialogue.js';
 import { SplitWorkspace } from '../../src/ui/split-workspace.js';
 import { ThemeProvider } from '../../src/ui/theme-provider.js';
 
+import { afColors } from '../../src/tailwind/tokens.js';
+import { Button } from '../../src/ui/primitives.js';
+import { LoginScreen } from '../../src/ui/login-screen.js';
+
+function luminance(hex: string): number {
+  const channels = hex.slice(1).match(/../g)!.map((channel) => {
+    const value = parseInt(channel, 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722;
+}
+
+function buttonColors(tag: string, theme: 'light' | 'dark', hover: boolean): string[] {
+  const colors: Record<string, string> = { white: '#ffffff' };
+  for (const [group, entries] of Object.entries(afColors)) {
+    for (const [name, value] of Object.entries(entries)) colors[`af-${group}-${name}`] = value;
+  }
+  const resolved: Record<string, string> = {};
+  const classes = tag.match(/class="([^"]+)"/)![1]!.split(/\s+/);
+  for (const prefix of ['', 'hover:', 'dark:', 'dark:hover:']) {
+    if (prefix.includes('dark:') && theme !== 'dark') continue;
+    if (prefix.includes('hover:') && !hover) continue;
+    for (const className of classes) {
+      if (!className.startsWith(prefix)) continue;
+      const utility = className.slice(prefix.length);
+      const match = /^(bg|text)-(.+)$/.exec(utility);
+      if (match && colors[match[2]!]) resolved[match[1]!] = colors[match[2]!]!;
+    }
+  }
+  expect(resolved.bg).toBeDefined();
+  expect(resolved.text).toBeDefined();
+  return [resolved.bg!, resolved.text!];
+}
+
+const filledButtons = [
+  ...(['primary', 'secondary', 'danger'] as const).map((variant) => ({
+    name: variant,
+    html: renderToStaticMarkup(<Button variant={variant}>{variant}</Button>),
+  })),
+  { name: 'local login', html: renderToStaticMarkup(<LoginScreen service="Test" onLocalLogin={() => undefined} />) },
+  { name: 'SSO login and disclosure', html: renderToStaticMarkup(<LoginScreen service="Test" oidcEnabled onOidcLogin={() => undefined} onLocalLogin={() => undefined} />) },
+];
+
+describe('filled button WCAG AA contrast', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    for (const hover of [false, true]) {
+      for (const { name, html } of filledButtons) {
+        it(`${name}, ${theme}, ${hover ? 'hover' : 'rest'} has contrast >= 4.5`, () => {
+          const buttons = html.match(/<button\b[^>]*>/g)!;
+          expect(buttons.length).toBeGreaterThan(0);
+          for (const tag of buttons) {
+            const [background, foreground] = buttonColors(tag, theme, hover).map(luminance);
+            const ratio = (Math.max(background!, foreground!) + 0.05) / (Math.min(background!, foreground!) + 0.05);
+            expect(ratio).toBeGreaterThanOrEqual(4.5);
+          }
+        });
+      }
+    }
+  }
+});
+
 const CONTRAST = ['text-af-dark-primary', 'dark:text-af-light-primary'] as const;
 const MUTED = ['text-af-dark-300', 'dark:text-af-light-300'] as const;
 

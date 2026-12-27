@@ -25,6 +25,7 @@ export const darkColors = {
 export const accentColors = {
   500: '#0ea5e9',
   600: '#0284c7',
+  filled: '#0369a1',
 } as const;
 
 /** Semantic status colours. */
@@ -32,10 +33,11 @@ export const statusColors = {
   success: '#10b981',
   warning: '#f59e0b',
   error: '#ef4444',
+  danger: '#b91c1c',
   info: '#8b5cf6',
 } as const;
 
-export type StatusKind = keyof typeof statusColors;
+export type StatusKind = Exclude<keyof typeof statusColors, 'danger'>;
 
 /** Typography stacks. */
 export const fontFamily = {
