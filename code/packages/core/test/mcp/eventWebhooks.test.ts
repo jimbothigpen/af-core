@@ -1449,4 +1449,321 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     });
     expect(outcome).toMatchObject({ status: 200 });
   });
+
+  it('resumes stored subscriptions on a new handler without an outside request and keeps expiresAt unchanged', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: Array<{ orderId: string; tenantId: string }> = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data as { orderId: string; tenantId: string });
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    let stoppedA = false;
+    const handlerA = createMcpHandler({
+      name: 'webhooks-resume-a',
+      version: '1.0.0',
+      authenticate: () => ({ ...makeAuth('alice', 'tenant-a'), keyId: 'key-1' }),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          isStillAllowed: () => {
+            if (stoppedA) throw new Error('handler A stopped');
+            return true;
+          },
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const connA = await connectV2(handlerA, 'tok');
+    cleanups.push(connA.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub = await connA.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+
+    const storedBefore = await store.get(sub.id);
+    expect(storedBefore).toBeDefined();
+    const initialExpiresAt = storedBefore!.expiresAt;
+
+    // Stop handler A and write an event during the outage
+    stoppedA = true;
+    eventStore.push({ id: 'evt-outage-1', tenantId: 'tenant-a', orderId: 'ord-outage-1' });
+
+    // Create handler B on the same database; no external request is sent to handler B
+    createMcpHandler({
+      name: 'webhooks-resume-b',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          isStillAllowed: () => true,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    await waitFor(() => deliveredEvents.length === 1, 2_000);
+    expect(deliveredEvents[0]).toEqual({ orderId: 'ord-outage-1', tenantId: 'tenant-a' });
+
+    // A later event is also delivered once
+    eventStore.push({ id: 'evt-later-2', tenantId: 'tenant-a', orderId: 'ord-later-2' });
+    await waitFor(() => deliveredEvents.length === 2, 2_000);
+    await sleep(150);
+    expect(deliveredEvents).toEqual([
+      { orderId: 'ord-outage-1', tenantId: 'tenant-a' },
+      { orderId: 'ord-later-2', tenantId: 'tenant-a' },
+    ]);
+
+    const storedAfter = await store.get(sub.id);
+    expect(storedAfter?.expiresAt).toBe(initialExpiresAt);
+  });
+
+  it('deletes a revoked subscription during resume and sends nothing', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: unknown[] = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    let stoppedA = false;
+    const handlerA = createMcpHandler({
+      name: 'webhooks-revoked-a',
+      version: '1.0.0',
+      authenticate: () => ({ ...makeAuth('alice', 'tenant-a'), keyId: 'key-revoked' }),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          isStillAllowed: () => {
+            if (stoppedA) throw new Error('handler A stopped');
+            return true;
+          },
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const connA = await connectV2(handlerA, 'tok');
+    cleanups.push(connA.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub = await connA.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+
+    stoppedA = true;
+    eventStore.push({ id: 'evt-rev-1', tenantId: 'tenant-a', orderId: 'ord-rev-1' });
+
+    createMcpHandler({
+      name: 'webhooks-revoked-b',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          isStillAllowed: ({ keyId }) => keyId !== 'key-revoked',
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    await waitFor(async () => (await store.get(sub.id)) === undefined, 2_000);
+    await sleep(200);
+    expect(deliveredEvents).toHaveLength(0);
+  });
+
+  it('does not resume stored subscriptions when webhooks.resume is false', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: unknown[] = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    let stoppedA = false;
+    const handlerA = createMcpHandler({
+      name: 'webhooks-no-resume-a',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          isStillAllowed: () => {
+            if (stoppedA) throw new Error('handler A stopped');
+            return true;
+          },
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const connA = await connectV2(handlerA, 'tok');
+    cleanups.push(connA.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub = await connA.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+
+    stoppedA = true;
+    eventStore.push({ id: 'evt-nr-1', tenantId: 'tenant-a', orderId: 'ord-nr-1' });
+
+    createMcpHandler({
+      name: 'webhooks-no-resume-b',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          resume: false,
+          isStillAllowed: () => true,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    await sleep(300);
+    expect(deliveredEvents).toHaveLength(0);
+    expect(await store.get(sub.id)).toBeDefined();
+  });
+
+  it('prevents an outside request from claiming the internal identity', async () => {
+    const { store } = await createSharedStore();
+    const receiver = await startLocalReceiver(() => new Response(null, { status: 200 }));
+    cleanups.push(receiver.close);
+
+    const handler = createMcpHandler({
+      name: 'webhooks-outside-identity',
+      version: '1.0.0',
+      authenticate: () => null,
+      rateLimit: { limit: 1, windowMs: 60_000 },
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          isStillAllowed: () => true,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent([])],
+    });
+
+    const response = await handler(
+      new Request(ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2026-07-28',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'ext-1',
+          method: 'events/subscribe',
+          params: {
+            name: 'order.created',
+            arguments: {},
+            delivery: {
+              mode: 'webhook',
+              url: receiver.url,
+              secret: generateWebhookSecret(),
+            },
+          },
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(401);
+  });
 });

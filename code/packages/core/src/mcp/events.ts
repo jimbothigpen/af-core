@@ -65,6 +65,8 @@ export interface McpEventWebhookOptions {
   ttlMs?: number;
   /** Exact origins (`scheme://host:port`) exempt from https/private-address rules. Defaults to none. */
   trustedOrigins?: readonly string[];
+  /** Whether to take over stored subscriptions on startup and every quarter of `ttlMs`. Defaults to `true`. */
+  resume?: boolean;
 }
 
 /** Stream and subscription options forwarded to `EventsExtension`. */
@@ -164,8 +166,10 @@ export function defineMcpEvent<
 
 export interface McpEventsController {
   readonly extension: EventsExtension;
-  runWithAuth<T>(auth: McpAuthContext, fn: () => Promise<T>, request?: Request): Promise<T>;
+  runWithAuth<T>(auth: McpAuthContext, fn: () => Promise<T>, request?: Request, internal?: boolean): Promise<T>;
   installEventsAuthMiddleware(server: McpServer, auth: McpAuthContext): void;
+  getInternalAuth(request: Request): McpAuthContext | undefined;
+  startWebhookResume(handler: (request: Request) => Promise<Response>): void;
 }
 
 function hasSubject(auth: McpAuthContext | undefined): auth is McpAuthContext & { subject: string } {
@@ -211,6 +215,7 @@ interface StoredAuthRequest {
   /** Headers of the request that opened the stream, without those of its body. */
   headers: Headers;
   requestUrl: string;
+  internal?: boolean;
 }
 
 interface StoredSubscription extends StoredAuthRequest {
@@ -233,6 +238,8 @@ export function createMcpEventsController(options: {
   const authStorage = new AsyncLocalStorage<StoredAuthRequest>();
   const subscriptions = new Map<string, StoredSubscription>();
   const eventsByName = new Map<string, McpEventDefinition<unknown, unknown>>();
+  const internalRequests = new WeakSet<Request>();
+  const internalAuths = new WeakMap<Request, McpAuthContext>();
 
   async function auditForbidden(
     event: McpEventDefinition<unknown, unknown>,
@@ -300,7 +307,7 @@ export function createMcpEventsController(options: {
   }
 
   type DeliveryStore = WebhookSubscriptionStore & Partial<Pick<SqlWebhookSubscriptionStore,
-    'claimDelivery' | 'completeDelivery' | 'releaseDelivery' | 'setStartCursor'>>;
+    'claimDelivery' | 'completeDelivery' | 'releaseDelivery' | 'setStartCursor' | 'restartCursor'>>;
 
   function neutralStore(store: DeliveryStore): DeliveryStore {
     const guard = async <T>(operation: string, run: () => Promise<T> | T): Promise<T> => {
@@ -327,9 +334,14 @@ export function createMcpEventsController(options: {
         setStartCursor: (...args: Parameters<SqlWebhookSubscriptionStore['setStartCursor']>) =>
           guard('setStartCursor', () => store.setStartCursor!(...args)),
       } : {}),
+      ...(store.restartCursor ? {
+        restartCursor: (...args: Parameters<SqlWebhookSubscriptionStore['restartCursor']>) =>
+          guard('restartCursor', () => store.restartCursor!(...args)),
+      } : {}),
       get: (id) => guard('get', () => store.get(id)),
       put: (record) => guard('put', async () => {
-        const storedAuth = authStorage.getStore()?.auth;
+        const storedCtx = authStorage.getStore();
+        const storedAuth = storedCtx?.auth;
         const recordWithMeta = record as WebhookSubscriptionRecord & { keyId?: string };
         let keyId = recordWithMeta.keyId;
         if (storedAuth !== undefined) {
@@ -338,8 +350,15 @@ export function createMcpEventsController(options: {
           const existing = await store.get(record.id) as { keyId?: string } | undefined;
           keyId = existing?.keyId;
         }
+        let expiresAt = record.expiresAt;
+        if (storedCtx?.internal) {
+          const existing = await store.get(record.id);
+          if (existing) {
+            expiresAt = existing.expiresAt;
+          }
+        }
         // A renewal without a key id must not keep the id of the earlier key.
-        return store.put({ ...record, keyId } as WebhookSubscriptionRecord);
+        return store.put({ ...record, expiresAt, keyId } as WebhookSubscriptionRecord);
       }),
       delete: (id) => guard('delete', () => store.delete(id)),
       async *listByName(name) {
@@ -644,12 +663,174 @@ export function createMcpEventsController(options: {
     });
   }
 
+  function logResumeFault(message: string, context: Record<string, unknown>): void {
+    try {
+      options.logger?.error(message, context);
+    } catch {
+      // Never let logger failures abort the resume round.
+    }
+  }
+
+  let resumeStarted = false;
+  let resuming = false;
+
+  async function resumeSubscription(
+    handler: (request: Request) => Promise<Response>,
+    event: McpEventDefinition<unknown, unknown>,
+    rawRecord: WebhookSubscriptionRecord,
+  ): Promise<void> {
+    if (!webhooks || !guardedStore) return;
+    if (rawRecord.expiresAt <= Date.now()) return;
+    if (subscriptions.has(rawRecord.id)) return;
+
+    const record = rawRecord as WebhookSubscriptionRecord & {
+      tenantId?: string;
+      subject?: string;
+      keyId?: string;
+    };
+    const parsedPrincipal = parsePrincipalAuth(record.principal);
+    const tenantId = normalizeTenantId(record.tenantId ?? parsedPrincipal?.tenantId ?? DEFAULT_TENANT_ID);
+    const subject = record.subject ?? parsedPrincipal?.subject ?? '';
+    const keyId = record.keyId;
+
+    let allowed: boolean;
+    try {
+      allowed = await webhooks.isStillAllowed({ tenantId, subject, keyId, event: event.name });
+    } catch (err) {
+      logResumeFault('MCP webhook resume isStillAllowed failed', {
+        event: event.name,
+        subscriptionId: record.id,
+        tenantId,
+        error: redactSensitiveFields(err),
+      });
+      return;
+    }
+
+    if (!allowed) {
+      await guardedStore.delete(record.id);
+      subscriptions.delete(record.id);
+      await options.onAudit({
+        tool: event.name,
+        ...(subject ? { subject } : {}),
+        tenantId,
+        scopes: [],
+        ok: false,
+        durationMs: 0,
+        outputChars: 0,
+        truncated: false,
+        error: 'Webhook subscription key or scope is no longer allowed',
+      });
+      return;
+    }
+
+    const cursor = (await guardedStore.restartCursor?.(record.id)) ?? null;
+    const internalAuth: McpAuthContext = {
+      ...(subject ? { subject } : {}),
+      tenantId,
+      ...(keyId !== undefined ? { keyId } : {}),
+      scopes: [...(event.scopes ?? [])],
+    };
+
+    const request = new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'events/subscribe',
+        'mcp-name': record.name,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `resume-${randomUUID()}`,
+        method: 'events/subscribe',
+        params: {
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities': {},
+          },
+          name: record.name,
+          arguments: record.arguments ?? {},
+          cursor,
+          delivery: {
+            mode: 'webhook',
+            url: record.url,
+            secret: record.secret,
+          },
+        },
+      }),
+    });
+    internalRequests.add(request);
+    internalAuths.set(request, internalAuth);
+
+    const response = await handler(request);
+    const responseText = await response.text().catch(() => '');
+    if (!response.ok) {
+      throw new Error(`Webhook resume subscribe failed with status ${response.status}: ${responseText}`);
+    }
+    if (responseText) {
+      let parsed: { error?: { message?: string } } | undefined;
+      try {
+        parsed = JSON.parse(responseText) as { error?: { message?: string } };
+      } catch {
+        parsed = undefined;
+      }
+      if (parsed?.error) {
+        throw new Error(`Webhook resume subscribe failed: ${parsed.error.message ?? 'JSON-RPC error'}`);
+      }
+    }
+  }
+
+  async function runResumeRound(handler: (request: Request) => Promise<Response>): Promise<void> {
+    if (!webhooks || !guardedStore || resuming) return;
+    resuming = true;
+    try {
+      for (const event of options.events) {
+        try {
+          for await (const record of guardedStore.listByName(event.name)) {
+            try {
+              await resumeSubscription(handler, event, record);
+            } catch (err) {
+              logResumeFault('MCP webhook resume failed', {
+                event: event.name,
+                subscriptionId: record.id,
+                error: redactSensitiveFields(err),
+              });
+            }
+          }
+        } catch (err) {
+          logResumeFault('MCP webhook resume listByName failed', {
+            event: event.name,
+            error: redactSensitiveFields(err),
+          });
+        }
+      }
+    } finally {
+      resuming = false;
+    }
+  }
+
   return {
     extension,
-    runWithAuth: (auth, fn, request) => {
+    runWithAuth: (auth, fn, request, internal) => {
       const headers = new Headers(request?.headers);
       for (const name of ['content-length', 'content-type', 'content-encoding', 'transfer-encoding']) headers.delete(name);
-      return authStorage.run({ auth, headers, requestUrl: request?.url ?? 'http://localhost/mcp' }, fn);
+      return authStorage.run({ auth, headers, requestUrl: request?.url ?? 'http://localhost/mcp', internal }, fn);
+    },
+    getInternalAuth: (request) => (internalRequests.has(request) ? internalAuths.get(request) : undefined),
+    startWebhookResume: (handler) => {
+      if (resumeStarted || !webhooks || webhooks.resume === false || !guardedStore) return;
+      resumeStarted = true;
+      const ttlMs = webhooks.ttlMs ?? DEFAULT_EVENT_WEBHOOK_TTL_MS;
+      const intervalMs = Math.max(1, Math.floor(ttlMs / 4));
+      const initialTimer = setTimeout(() => {
+        void runResumeRound(handler);
+      }, 200);
+      initialTimer.unref?.();
+      const intervalTimer = setInterval(() => {
+        void runResumeRound(handler);
+      }, intervalMs);
+      intervalTimer.unref?.();
     },
     installEventsAuthMiddleware: (server, auth) => {
       server.server.use('events/list', async (request, ctx, next) => {
