@@ -23,7 +23,7 @@ import {
   type AuditStore,
   type WriteAuditLogOptions,
 } from '../auth/audit.js';
-import type { DbBackend, DbClient } from './client.js';
+import type { DbBackend, DbClient, SqliteDbClient } from './client.js';
 import { decodeCursor, encodeCursor, InvalidCursorError } from './cursor.js';
 import type { Migration } from './migrate.js';
 import { withWriteLock } from './transaction.js';
@@ -264,6 +264,29 @@ function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
   };
 }
 
+function resolveSqliteWriteLockClient(
+  target: DbAuditTarget,
+  backendOverride?: DbBackend,
+): SqliteDbClient | null {
+  if (isDbClient(target)) {
+    return target.backend === 'sqlite' ? target : null;
+  }
+  if (detectBackend(target, backendOverride) !== 'sqlite') {
+    return null;
+  }
+  const sqlite = (target as { $client?: SqliteDbClient['sqlite'] }).$client;
+  if (typeof sqlite !== 'object' || sqlite === null) {
+    return null;
+  }
+  return {
+    backend: 'sqlite',
+    db: target as unknown as SqliteDbClient['db'],
+    sqlite,
+    path: '',
+    close() {},
+  };
+}
+
 /**
  * Creates an {@link AuditStore} that persists redacted rows to `audit_logs`
  * on either PostgreSQL or SQLite via a {@link DbClient} or Drizzle handle.
@@ -289,7 +312,8 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
         ...(extended ? columns : {}),
       };
       const write = () => db.insert(table).values(values);
-      if (isDbClient(target) && target.backend === 'sqlite') await withWriteLock(target, write);
+      const lockClient = resolveSqliteWriteLockClient(target, options.backend);
+      if (lockClient) await withWriteLock(lockClient, write);
       else await write();
     },
   };
