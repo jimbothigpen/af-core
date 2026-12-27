@@ -127,7 +127,7 @@ a name-only warning.
 Use `runner.stream(input, { signal, detached, maxQueuedEvents })` to control
 cancellation and buffering. Closing/cancelling the reader aborts active model
 and tool signals unless `detached: true` is set; tools must honor the signal.
-`loadMcpTools` does not forward it to remote calls. `maxQueuedEvents` defaults to
+`loadMcpTools` forwards the run's `AbortSignal` to `client.callTool(..., { signal })`. `maxQueuedEvents` defaults to
 `1000`. `createAgentRunner` checks `maxTotalTokens` after each model reply,
 before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
 Model, tool, and stream errors apply the `publicError` rule (`PublicError` keeps

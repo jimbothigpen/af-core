@@ -158,7 +158,7 @@ describe('loadMcpTools', () => {
     controller.abort(abortError);
 
     const outcome = await Promise.race([
-      pending.then(
+      Promise.resolve(pending).then(
         () => new Error('expected rejection'),
         (error: unknown) => error,
       ),
