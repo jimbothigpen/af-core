@@ -71,7 +71,7 @@ describe('SearchField', () => {
     act(() => root.render(<Page />));
     expect(container.querySelector('input')!.value).toBe('ada');
     tick();
-    expect(search.mock.calls[0][0]).toBe('ada');
+    expect(search.mock.calls[0]![0]).toBe('ada');
     type('grace & co');
     tick();
     expect(new URL(window.location.href).searchParams.get('name')).toBe('grace & co');
@@ -103,12 +103,12 @@ describe('SearchField', () => {
     type('old');
     tick();
     type('new');
-    expect(pending[0].signal.aborted).toBe(true);
+    expect(pending[0]!.signal.aborted).toBe(true);
     tick();
-    await act(async () => { pending[1].resolve(); pending[0].resolve(); });
+    await act(async () => { pending[1]!.resolve(); pending[0]!.resolve(); });
     expect(container.querySelector('output')!.textContent).toBe('new');
     act(() => root.unmount());
-    expect(pending[1].signal.aborted).toBe(true);
+    expect(pending[1]!.signal.aborted).toBe(true);
     root = createRoot(container);
   });
 
