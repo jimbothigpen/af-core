@@ -1,6 +1,16 @@
 import { defineConfig, type Options } from 'tsup';
 
-const external = ['better-sqlite3', 'pg', 'react', 'react-dom', 'react/jsx-runtime', 'react-dom/server'];
+const external = [
+  'better-sqlite3',
+  'pg',
+  'react',
+  'react-dom',
+  'react/jsx-runtime',
+  'react-dom/server',
+  'next',
+  'next/navigation',
+  'next/navigation.js',
+];
 
 const shared: Options = {
   format: ['esm'],
@@ -45,11 +55,12 @@ export default defineConfig([
   },
   {
     ...shared,
-    // `@agent-fabric/core/ui` ships React components used by Next.js App Router. esbuild
-    // strips module-level directives, so `scripts/add-use-client.mjs` re-adds
-    // the client boundary to the built entry after tsup completes.
+    // `@agent-fabric/core/ui` and `@agent-fabric/core/next` ship React client components
+    // used by Next.js App Router. esbuild strips module-level directives, so
+    // `scripts/add-use-client.mjs` re-adds the client boundary after tsup completes.
     entry: {
       'ui/index': 'src/ui/index.ts',
+      'next/index': 'src/next/index.tsx',
     },
   },
   {
