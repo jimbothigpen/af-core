@@ -350,6 +350,8 @@ support:
 - `eventOptions` (`McpEventOptions`: `{ checkIntervalMs? (default 2000), heartbeatMs? (default 30000), pollSubscriptionTtlMs?, maxSubscriptions?, recheckAuthMs? (default 60000), webhooks?: { store, isStillAllowed, ttlMs? (default 3600000), trustedOrigins?, resume? (default true) } }`, forwarded to `EventsExtension`; unexpected `check()` errors are logged via `logger` and retried at the next interval — clients get a neutral error)
 - **MCP Events & Webhooks (`eventOptions.webhooks`)**: When `eventOptions.webhooks` is configured, `isStillAllowed({ tenantId, subject, keyId, event })` is required (`createMcpHandler` throws if omitted). Services using key-based authentication should populate `McpAuthContext.keyId` in `authenticate`, which is persisted on subscription writes and preserved across library-initiated refreshes. Before each webhook delivery, `isStillAllowed` is called with the saved `tenantId`, `subject`, `keyId`, and `event`: returning `false` deletes the subscription, audits the denial, and stops further deliveries; throwing aborts the attempt without sending so the SDK retries later.
 - `errorMapper` (defaults to `publicError` instead of leaking internal error details)
+- `protectedResourceMetadata` (optional RFC 9728 Protected Resource Metadata options for `401` `WWW-Authenticate` challenges; `false` emits plain `Bearer`)
+- `toolPrefix` (`createMcpHandler` only: requires every tool name to start with `<toolPrefix>_`)
 - resilient `onAudit` (audit hook failures are logged without failing the tool response)
 - `maxOutputChars` (default `24_000`, minimum `MIN_OUTPUT_BUDGET_CHARS = 200`) applied to tool results, error messages, and descriptions
 
@@ -361,7 +363,7 @@ empty, reserved (`mcp_describe_tool`, `mcp_call_tool`), or duplicate names, logg
 once per name per handler while keeping other tools working. Eager
 `createMcpHandler` tool-name validation remains strict.
 
-**Breaking (`0.4.0`)**: Both handler constructors throw a `TypeError` naming the
+Option validation: Both handler constructors throw a `TypeError` naming the
 invalid option when these supplied values fail validation:
 
 - `maxOutputChars`: integer >= `200`.
@@ -408,20 +410,12 @@ The template authenticates central keys with `afKeys: getEnvAfKeysClient()` on
 `throttleLocalLoginAsync` with `createRateLimiter` backed by configured Redis
 (shared replica counters), otherwise in-memory counters.
 
-Adoption samples use default `MCP_ENABLED` parsing and Redis-backed rate limiting;
-model samples use `defineRoleCatalogue` (saved settings before environment) and
-`createGuardedFetch` via `ProviderRuntimeContext.fetchImpl` for discovery and inference.
-Do not wrap routes returning new secrets with `withIdempotency`: replay storage
-retains response bodies even when the response has `Cache-Control: no-store`.
-Internal MCP, config, and ops object checks reuse `isPlainObject` from
-`auth/util.js`; no public exports change.
-
 
 ## UI Components
 
 `@agent-fabric/core/ui` exports:
 
-- Primitives: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` (alongside `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`). `PageLayout` no longer applies a double outer margin.
+- Primitives: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` (alongside `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`).
 - Form accessibility: `FormField` links its label to a single child element's `id` (generating one when absent), merges existing `aria-describedby` with the displayed hint or error ID, and sets `aria-invalid` when an error is present; when `htmlFor` is given and the single child has no `id`, `FormField` sets `id={htmlFor}` and the ARIA attributes when the child is a native `input`/`select`/`textarea` or core `Input`/`Select`/`Textarea`, and leaves other wrapper elements untouched so the matching `id` belongs to the nested input. Errors replace hints and retain `role="alert"`; custom child components must forward these props to their control. `ConfigAssistantPanel` announces errors with `role="alert"` and applied results with `role="status"`.
 - Dialogs: keyboard-accessible native `<dialog>` `Dialog` and `SecretOnceDialog`; `ConfirmDialog` is built on `Dialog`.
 - Settings: `SettingsPage` (`?section=id` query routing, responsive section nav, and read-only locked sections).
@@ -478,9 +472,11 @@ const oidc = createOidcHandlers({
 
 `createSessionManager` accepts an optional `store` (`createSqlSessionStore(db, { tenantId })` on `user_sessions` for PostgreSQL/SQLite, or `createRedisSessionStore(redis, { prefix, tenantId })`), `cookieName`, `idleTimeoutSeconds`, `touchIntervalMs` (default `60_000` ms; `0` writes `store.touch()` on every `get()`; inactivity expiry may occur up to `touchIntervalMs` earlier, never later), and `secrets: [current, previous?]` for key rotation (`assertSecrets` validates secrets on creation; cookies default `Secure: true` unless `publicUrl` starts with `'http://'`). `createSqlSessionStore` cleans expired rows on `create()` at most once per minute (best-effort), and `createRedisSessionStore` updates `lastAccessedAt` atomically with `SET ... PX ... XX`. `createLocalUserSession`, `createLocalSessionAuthenticator`, `createLocalUsersRouter`, and `createLogoutHandler` all accept `SessionManager | AsyncSessionManager` (`createLogoutHandler` returns `503` with a clearing cookie and invokes `onError` if the store fails).
 
-### Role catalogue (`defineRoleCatalogue`)
+### Role catalogue (`defineRoleCatalogue`, `@agent-fabric/core/ai`)
 
-`defineRoleCatalogue(service, definitions, { env, settings, createModel, defaultModel })` declares a service's model roles (`getSlot`, `getAllSlots`, `saveSlot`, `clearSlot`, `invalidate`, `resolveRole`). Saved slots in `settings` (e.g., `ConfigManager`) take precedence over `AF_<SERVICE>_ROLE_<ROLE>` in `env`; `resolveRole(key)` caches the `FallbackLLM` per role until the slot changes (or falls back to `defaultModel` when `failOpen` is enabled). If a saved role setting cannot be read (e.g., damaged JSON or a JSON value that is no object; an empty text means not set), `getSlot(key)` returns `enabled: false` with an `error` message and logs a warning without the raw content instead of falling back to `env` or defaults; plain bare target text (`'provider::model, model'`) continues to work. Call `invalidate(key?)` when providers, their keys/addresses, or the default model change.
+`defineRoleCatalogue(service, definitions, { env, settings, createModel, defaultModel })` declares a service's model roles (`getSlot`, `getAllSlots`, `saveSlot`, `clearSlot`, `invalidate`, `resolveRole`). Saved slots in `settings` (e.g., `ConfigManager`) take precedence over `AF_<SVC>_ROLE_<ROLE>` in `env` (`<SVC>` is the uppercased `service` name with any leading `af-`/`af_` stripped); `resolveRole(key)` caches the `FallbackLLM` per role until the slot changes (or falls back to `defaultModel` when `failOpen` is enabled). If a saved role setting cannot be read (e.g., damaged JSON or a JSON value that is no object; an empty text means not set), `getSlot(key)` returns `enabled: false` with an `error` message and logs a warning without the raw content instead of falling back to `env` or defaults; plain bare target text (`'provider::model, model'`) continues to work. Call `invalidate(key?)` when providers, their keys/addresses, or the default model change.
+
+### Local authentication and API keys
 
 `authenticateLocalUser` tries `[taskSaltHash, msgsScrypt]` by default; pass `legacy: []` to disable legacy formats or `rehashOnLogin: false` to disable automatic rehashing. `verifyPassword(..., { legacy: [taskSaltHash, msgsScrypt] })` accepts the same legacy `af-task` and `af-msgs` password formats explicitly.
 Local usernames match case-insensitively; collisions raise
