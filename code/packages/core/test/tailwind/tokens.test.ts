@@ -70,6 +70,8 @@ describe('@agent-fabric/core/tailwind tokens', () => {
     expect(afPreset.theme.extend).toBe(afTheme);
     expect(afTheme.colors['af-light']).toBe(lightColors);
     expect(afTheme.colors['af-accent']).toBe(accentColors);
+    expect(afTheme.colors.light).toBe(lightColors);
+    expect(afTheme.colors.dark).toBe(darkColors);
     expect(afTheme.fontFamily.sans?.[0]).toBe('var(--font-montserrat)');
     expect(afTheme.borderRadius.af).toBe('0.75rem');
   });

@@ -14,5 +14,9 @@ export {
 } from './tokens.js';
 export type { StatusKind } from './tokens.js';
 
-export { afPreset, afTheme } from './preset.js';
-export type { AfTailwindTheme } from './preset.js';
+export { afPreset, afTheme, serviceTailwindConfig } from './preset.js';
+export type {
+  AfTailwindTheme,
+  ServiceTailwindConfig,
+  ServiceTailwindConfigOptions,
+} from './preset.js';

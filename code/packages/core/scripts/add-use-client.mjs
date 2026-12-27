@@ -10,9 +10,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const DIRECTIVE = "'use client';";
-const target = fileURLToPath(new URL('../dist/ui/index.js', import.meta.url));
-const current = readFileSync(target, 'utf8');
-if (!current.startsWith(DIRECTIVE)) {
-  writeFileSync(target, `${DIRECTIVE}\n${current}`);
+const targets = ['../dist/ui/index.js', '../dist/next/index.js'];
+
+for (const rel of targets) {
+  const target = fileURLToPath(new URL(rel, import.meta.url));
+  const current = readFileSync(target, 'utf8');
+  if (!current.startsWith(DIRECTIVE)) {
+    writeFileSync(target, `${DIRECTIVE}\n${current}`);
+  }
+  process.stdout.write(`af: ${DIRECTIVE} ensured in ${rel.replace(/^\.\.\//, '')}\n`);
 }
-process.stdout.write(`af: ${DIRECTIVE} ensured in dist/ui/index.js\n`);

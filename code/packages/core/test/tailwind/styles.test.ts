@@ -50,4 +50,10 @@ describe('@agent-fabric/core/styles.css', () => {
     expect(css).toContain('background-color: var(--af-surface)');
     expect(css).toContain('color: var(--af-text)');
   });
+
+  it('sets 16px input font-size on mobile and omits global * transition rules', () => {
+    const css = readFileSync(distStyles, 'utf8');
+    expect(css).toMatch(/@media\s*\(max-width:\s*767px\)[\s\S]*input[\s\S]*font-size:\s*16px/);
+    expect(css).not.toMatch(/\*\s*\{[^}]*transition\s*:/);
+  });
 });
