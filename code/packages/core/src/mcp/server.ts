@@ -31,7 +31,7 @@ import { readBodyWithLimit } from '../ops/bodyLimit.js';
 import { apiError, publicError, type ErrorLogger } from '../ops/errors.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { createLogger, redactSensitiveFields, type Logger } from '../ops/logger.js';
-import { DEFAULT_MAX_OUTPUT_CHARS, applyOutputBudget } from './budget.js';
+import { DEFAULT_MAX_OUTPUT_CHARS, MIN_OUTPUT_BUDGET_CHARS, applyOutputBudget } from './budget.js';
 import {
   formatBearerWwwAuthenticate,
   validateProtectedResourceMetadataOptions,
@@ -148,9 +148,9 @@ export interface McpScopeMatcherOptions {
 export interface McpRateLimitOptions {
   /** Rate limiter instance; defaults to an in-memory limiter per handler. */
   limiter?: AsyncRateLimiter;
-  /** Maximum requests per window. Values `<= 0` disable rate limiting. */
+  /** Maximum requests per window (must be a positive integer). */
   limit: number;
-  /** Window duration in milliseconds. Values `<= 0` disable rate limiting. */
+  /** Window duration in milliseconds (must be a positive integer). */
   windowMs: number;
   /** Optional key builder; defaults to `mcp:<tenantId>:<subject>`. */
   key?: (request: Request, auth: McpAuthContext) => string;
@@ -643,16 +643,70 @@ function assertNonNegativeIntegerOption(
   }
 }
 
-/**
- * Shared request pipeline for eager handlers and lazy downstream gateways.
- * All authorization, budgeting, auditing, tenant, and cancellation behaviour
- * lives here so lazy mode cannot bypass it.
- */
-function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
+function assertPositiveIntegerOption(
+  name: 'maxBodyBytes' | 'rateLimit.limit' | 'rateLimit.windowMs',
+  value: unknown,
+): void {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new TypeError(`MCP option "${name}" must be a positive integer`);
+  }
+}
+
+function assertAllowedOriginsOption(allowedOrigins: unknown): void {
+  if (!Array.isArray(allowedOrigins)) {
+    throw new TypeError('MCP option "allowedOrigins" must be an array');
+  }
+  for (const entry of allowedOrigins) {
+    if (typeof entry !== 'string') {
+      throw new TypeError(`MCP option "allowedOrigins" contains an invalid origin: ${String(entry)}`);
+    }
+    if (entry === '*') continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(entry);
+    } catch {
+      throw new TypeError(`MCP option "allowedOrigins" contains an invalid origin: ${entry}`);
+    }
+    if (!parsed.host || parsed.origin === 'null') {
+      throw new TypeError(`MCP option "allowedOrigins" contains an invalid origin: ${entry}`);
+    }
+  }
+}
+
+function validateGatewayOptions(options: LazyMcpGatewayOptions): void {
   assertNonNegativeIntegerOption('listTtlMs', options.listTtlMs);
   assertNonNegativeIntegerOption('maxSubscriptions', options.maxSubscriptions);
   assertNonNegativeIntegerOption('maxSubscriptions', options.eventOptions?.maxSubscriptions);
   assertNonNegativeIntegerOption('recheckAuthMs', options.eventOptions?.recheckAuthMs);
+
+  if (options.maxOutputChars !== undefined) {
+    if (
+      typeof options.maxOutputChars !== 'number'
+      || !Number.isInteger(options.maxOutputChars)
+      || options.maxOutputChars < MIN_OUTPUT_BUDGET_CHARS
+    ) {
+      throw new TypeError(
+        `MCP option "maxOutputChars" must be an integer >= ${MIN_OUTPUT_BUDGET_CHARS}`,
+      );
+    }
+  }
+
+  if (options.maxBodyBytes !== undefined) {
+    assertPositiveIntegerOption('maxBodyBytes', options.maxBodyBytes);
+  }
+
+  if (options.rateLimit !== undefined) {
+    if (typeof options.rateLimit !== 'object' || options.rateLimit === null) {
+      throw new TypeError('MCP option "rateLimit" must be an object');
+    }
+    assertPositiveIntegerOption('rateLimit.limit', options.rateLimit.limit);
+    assertPositiveIntegerOption('rateLimit.windowMs', options.rateLimit.windowMs);
+  }
+
+  if (options.allowedOrigins !== undefined) {
+    assertAllowedOriginsOption(options.allowedOrigins);
+  }
+
   if (options.eventOptions?.webhooks !== undefined
     && typeof options.eventOptions.webhooks.isStillAllowed !== 'function') {
     throw new TypeError('eventOptions.webhooks.isStillAllowed is required when webhooks are enabled');
@@ -660,6 +714,15 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   if (options.protectedResourceMetadata && typeof options.protectedResourceMetadata === 'object') {
     validateProtectedResourceMetadataOptions(options.protectedResourceMetadata);
   }
+}
+
+/**
+ * Shared request pipeline for eager handlers and lazy downstream gateways.
+ * All authorization, budgeting, auditing, tenant, and cancellation behaviour
+ * lives here so lazy mode cannot bypass it.
+ */
+function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
+  validateGatewayOptions(options);
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const scopeMatcher = resolveScopeMatcher(options.scopeMatcher);
   const limiter = options.rateLimit ? (options.rateLimit.limiter ?? createRateLimiter()) : undefined;
