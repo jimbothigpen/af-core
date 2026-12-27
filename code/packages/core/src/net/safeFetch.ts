@@ -417,8 +417,7 @@ async function defaultResolve(hostname: string): Promise<{ address: string; fami
 
 let warnedLegacyAlias = false;
 
-/** Resolves a URL and validates every address; returns the pinned target. */
-export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget> {
+async function resolveTargets(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget[]> {
   const env = options.env ?? process.env;
   const legacy = getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', false, env);
   if (legacy && !warnedLegacyAlias) {
@@ -446,8 +445,13 @@ export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): P
   if (records.some((record) => addressBlocked(record.address, trustedHost ? 'any' : egress))) {
     throw new SafeFetchError('blocked_address', `Refusing to fetch ${host}: resolves to a private or reserved address`);
   }
-  const chosen = records[0]!;
-  return { url, address: chosen.address, family: chosen.family };
+  return records.map((record) => ({ url, address: record.address, family: record.family }));
+}
+
+/** Resolves a URL and validates every address; returns the pinned target. */
+export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget> {
+  const targets = await resolveTargets(url, options);
+  return targets[0]!;
 }
 
 export const CROSS_ORIGIN_ALLOWED_HEADERS: readonly string[] = Object.freeze([
@@ -511,6 +515,22 @@ function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
   });
 }
 
+const RETRYABLE_CONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'EHOSTDOWN',
+  'EADDRNOTAVAIL',
+  'ETIMEDOUT',
+]);
+
+function isRetryableConnectError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && RETRYABLE_CONNECT_ERROR_CODES.has(code);
+}
+
 function requestOnce(
   target: ResolvedTarget,
   method: string,
@@ -520,6 +540,7 @@ function requestOnce(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   onResponseChunk?: SafeFetchOptions['onResponseChunk'],
+  onRequestSent?: () => void,
 ): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -599,6 +620,19 @@ function requestOnce(
     };
 
     signal?.addEventListener('abort', onAbort, { once: true });
+    request.on('socket', (socket) => {
+      if (!socket.connecting) {
+        onRequestSent?.();
+        return;
+      }
+      const connectEvent = target.url.protocol === 'https:' ? 'secureConnect' : 'connect';
+      socket.once(connectEvent, () => {
+        onRequestSent?.();
+      });
+    });
+    request.once('finish', () => {
+      onRequestSent?.();
+    });
     request.on('error', (err) => finish(() => reject(err)));
     request.setTimeout(timeoutMs, () => {
       request.destroy(new SafeFetchError('timeout', `Request timed out after ${timeoutMs}ms`));
@@ -606,6 +640,50 @@ function requestOnce(
     if (body !== undefined) request.write(body);
     request.end();
   });
+}
+
+async function requestAcrossTargets(
+  targets: readonly ResolvedTarget[],
+  method: string,
+  headers: Record<string, string>,
+  body: string | Uint8Array | undefined,
+  maxBytes: number,
+  deadline: number,
+  signal: AbortSignal,
+  onResponseChunk?: SafeFetchOptions['onResponseChunk'],
+): Promise<RawResponse> {
+  for (let index = 0; index < targets.length; index += 1) {
+    if (signal.aborted) {
+      throw abortReason(signal);
+    }
+    let requestSent = false;
+    const remainingMs = Math.max(1, deadline - Date.now());
+    try {
+      return await requestOnce(
+        targets[index]!,
+        method,
+        headers,
+        body,
+        maxBytes,
+        remainingMs,
+        signal,
+        onResponseChunk,
+        () => {
+          requestSent = true;
+        },
+      );
+    } catch (error) {
+      const canRetry =
+        !requestSent &&
+        index + 1 < targets.length &&
+        !signal.aborted &&
+        isRetryableConnectError(error);
+      if (!canRetry) {
+        throw error;
+      }
+    }
+  }
+  throw new SafeFetchError('dns_failed', 'No resolved addresses available');
 }
 
 /**
@@ -618,6 +696,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   const deadlineController = new AbortController();
   const timer = setTimeout(
     () => deadlineController.abort(new SafeFetchError('timeout', `Request timed out after ${timeoutMs}ms`)),
@@ -637,13 +716,22 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       if (signal.aborted) {
         throw abortReason(signal);
       }
-      const target = await raceWithSignal(resolveTarget(url, options), signal);
+      const targets = await raceWithSignal(resolveTargets(url, options), signal);
       if (signal.aborted) {
         throw abortReason(signal);
       }
       const sourceHeaders = options.headers ?? {};
       const hopHeaders = crossOrigin ? filterCrossOriginHeaders(sourceHeaders) : { ...sourceHeaders };
-      const response = await requestOnce(target, method, hopHeaders, body, maxBytes, timeoutMs, signal, options.onResponseChunk);
+      const response = await requestAcrossTargets(
+        targets,
+        method,
+        hopHeaders,
+        body,
+        maxBytes,
+        deadline,
+        signal,
+        options.onResponseChunk,
+      );
       if (!REDIRECT_STATUSES.has(response.status)) {
         const nullBody = response.status === 204 || response.status === 205 || response.status === 304 || method === 'HEAD';
         return new Response(nullBody ? null : new Uint8Array(response.body), {
