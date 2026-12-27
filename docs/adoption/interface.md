@@ -260,11 +260,11 @@ export function ThemeStatus() {
 
 ### Old pattern
 
-Services rendered `<SettingsDialogue>` (a modal dialog) or hand-rolled `/settings` pages with custom tabs, user tables, API key forms, and provider forms.
+Services rendered modal settings dialogs or hand-rolled `/settings` pages with custom tabs, user tables, API key forms, and provider forms.
 
 ### Core replacement
 
-Replace `SettingsDialogue` with `<SettingsPage>` and compose the shared panels exported by `@agent-fabric/core/ui`:
+Use `<SettingsPage>` and compose the shared panels exported by `@agent-fabric/core/ui`:
 - `AuthenticationSection` and `LocalUsersPanel`
 - `ApiKeysPanel`
 - `AuditPanel`
@@ -407,9 +407,6 @@ export function FullSettingsExample({
   - `queryParam`: defaults to `'section'` (`?section=<id>` URL query parameter).
   - `emptyTitle`: defaults to `'No settings available'`.
   - `sections[i].canEdit`: defaults to `true`; when `false`, wraps the panel in a disabled `<fieldset>` and displays `lockedReason` (default `'This section is read-only.'`). `canEdit` is for read-only; leaving the section out (e.g. `...(isAdmin ? [...] : [])`) is for no access so the panel does not mount or call `/api/audit`.
-- `SettingsDialogue` (`@deprecated`):
-  - `defaultTabId`: defaults to first tab (`BUILT_IN_SETTINGS_TAB_IDS` = `['appearance', 'configAssistant']`).
-  - `title`: defaults to `'Settings'`.
 - `AuthenticationSection` (`AuthenticationSectionProps`):
   - `loginHref`: defaults to `'/login'`.
   - `canChangeOwnPassword`: suppressed automatically when `authMethod` is non-`'local'`; otherwise defaults to `Boolean(currentUserId)`.
@@ -442,7 +439,7 @@ export function FullSettingsExample({
 
 ### How to go back
 
-- `SettingsDialogue` and `defaultSettingsTabs` remain exported (marked `@deprecated`) if a service still mounts a modal trigger via `SuiteShell`'s `onOpenSettings`.
+- `SettingsPage` is the only supported settings surface in `0.4.0` (`SettingsDialogue` and `defaultSettingsTabs` were removed).
 
 ---
 

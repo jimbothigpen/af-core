@@ -43,7 +43,7 @@ npm test
 - `@agent-fabric/core/mcp` — Streamable HTTP MCP wrapper (strict Zod, output budgets, `SEP-2640` skills)
 - `@agent-fabric/core/ai` — provider-agnostic OpenAI-compatible client, `defineServiceRoles`, `FallbackLLM`, shared-GPU reranker/embedding guardrails
 - `@agent-fabric/core/agent` — single-agent loop (`run()` / `stream()` SSE envelope, tools, MCP tools)
-- `@agent-fabric/core/ui` — `SuiteShell` + `useSuiteSession`, content primitives, `LocalUsersPanel`, `SettingsDialogue`, `LoginScreen`, `AssistantChat`, `SplitWorkspace`
+- `@agent-fabric/core/ui` — `SuiteShell` + `useSuiteSession`, content primitives, `LocalUsersPanel`, `SettingsPage`, `LoginScreen`, `AssistantChat`, `SplitWorkspace`
 - `@agent-fabric/core/icons` — **server/build-time** SVG + PNG favicon/manifest generators (uses `node:zlib`; do not import into client bundles)
 - `@agent-fabric/core/tailwind` — design tokens + `afPreset`
 - `@agent-fabric/core/styles.css` — base surface, typography, and scrollbar CSS (theme-aware via `[data-theme]` / `.dark`).
