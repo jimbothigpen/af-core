@@ -42,6 +42,7 @@ See [Settings, Secrets, Database, Migrations, and Audit](./settings-data.md) for
 | `assertCsrf` checks every request carrying the session cookie, even with `Authorization: Bearer` or an API key header (`prefersBearer` defaults to `false`). Without the cookie, Bearer and `apiKeyHeaders` (default `['x-api-key']`) skip the check. | Other answer (`403`) on cookie-bearing API requests that also send Bearer/API key headers. | Drop the session cookie on API clients or pass `prefersBearer: true` in `CsrfConfig` only when Bearer auth takes precedence over cookies. |
 | `assertCsrf` rejects `Sec-Fetch-Site: same-site` without an `Origin` header by default. | Other answer (`403`) on cross-subdomain requests without `Origin`. | Send an allowed `Origin` header or pass `allowSameSite: true` in `CsrfConfig`. |
 | `af-template` enables shared OIDC sign-in (`createOidcHandlers`), opaque revocable SQL sessions (`createSqlSessionStore`), `createDbApiKeyStore`, and `includeCoreRoutes: true`. | Existing signed template session cookies are rejected after upgrade. | Users must sign in again; run database migrations before serving traffic. |
+| `createOidcClient({ defaultRole: '' })` now means role `'user'`; in 0.3.1 an empty string meant no role. | People without a mapped group are signed in instead of refused. | Pass `defaultRole: null` (or set `OIDC_DEFAULT_ROLE=none`) to give no role. |
 
 See [Sessions, Local Users, Single Sign-On, Roles, and Keys](./sign-in.md) for current wiring.
 

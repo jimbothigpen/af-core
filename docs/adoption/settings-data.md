@@ -97,6 +97,7 @@ export async function updateSettingsFromRoute(manager: ConfigManager, input: Set
 | `ConfigManager` | `invalidationChannel` | `'config:invalidate'` | Constant `CONFIG_INVALIDATE_CHANNEL` |
 | `ConfigManager.set` | `secret`, `declassify` | preserves existing `isSecret` | Passing `REDACTED` (`'********'`) leaves value unchanged; clearing `secret` on a secret row requires `declassify: true` |
 | `ConfigManager.setDocument` | `secret`, `secretPaths`, `declassify` | `secret: false` | Encrypts leaf strings at `secretPaths` (or all leaves if `secret: true`) |
+| `ConfigManager.getDocument(key)` | `key` | — | Reads a loaded `type: 'document'` setting synchronously from cache (use `getFreshDocument(key)` to reload across instances) |
 | `ConfigManager.setIfUnchanged` | `expectedBefore` | — | Uses `updatedAt` mark for secret rows; throws `ConfigConflictError` (`409`) on mismatch |
 | `INFRA_CONFIG_LOCKED` | Env boolean | `false` | When truthy, `set`, `setDocument`, and `setIfUnchanged` throw `ConfigLockedError` (`409`) |
 | `createConfigInvalidation` | `log`, `onHandlerError` | `console.warn` | Adapts `(redis, subscriber)` to `RedisInvalidationHook` |
