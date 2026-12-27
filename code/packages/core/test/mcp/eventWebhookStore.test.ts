@@ -11,13 +11,14 @@ import {
   coreMigrations,
   createDbClient,
   runAdvisoryMigrations,
+  withTransaction,
   type DbClient,
 } from '../../src/db/index.js';
 import {
   createSqlWebhookSubscriptionStore,
   type SqlWebhookSubscriptionRecord,
 } from '../../src/mcp/index.js';
-import { createSqlSecretStore } from '../../src/secrets/index.js';
+import { createSecretStore, createSqlSecretStore } from '../../src/secrets/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -104,7 +105,43 @@ function runSharedWebhookStoreTests(
       await cleanup();
     });
 
-    it('saves, reads, and lists subscriptions with tenant, subject, and key id', async () => {
+    it.skipIf(label !== 'sqlite')('keeps concurrent writes after another request rolls back', async () => {
+  const secrets = createSecretStore({ backend: 'memory', env: { APP_ENCRYPTION_KEY: encryptionKey } });
+  const store = createSqlWebhookSubscriptionStore({ client, secrets });
+  const removed = makeRecord({ id: 'removed' });
+  const expired = makeRecord({ id: 'expired', expiresAt: 1 });
+  const kept = makeRecord({ id: 'kept' });
+  await store.put(removed);
+  await store.put(expired);
+  let started!: () => void;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const transaction = withTransaction(client, async () => {
+    started();
+    await gate;
+    throw new Error('abort');
+  });
+  const failed = expect(transaction).rejects.toThrow('abort');
+  await ready;
+  let written = false;
+  const write = Promise.all([store.put(kept), store.delete(removed.id), store.pruneExpired(2)])
+    .then((result) => { written = true; return result; });
+  void write.catch(() => {});
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(written).toBe(false);
+  } finally {
+    release();
+    await failed;
+  }
+  expect(await write).toEqual([undefined, true, 1]);
+  expect(await store.get(kept.id)).toEqual(kept);
+  expect(await store.get(removed.id)).toBeUndefined();
+  expect(await store.get(expired.id)).toBeUndefined();
+});
+
+it('saves, reads, and lists subscriptions with tenant, subject, and key id', async () => {
       const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({
         client,
