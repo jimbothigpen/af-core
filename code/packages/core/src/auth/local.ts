@@ -13,6 +13,7 @@ import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
 import { isLocalLoginEnabled } from './login.js';
 import type { AsyncSessionManager, SessionManager, SessionTokenPayload } from './session.js';
+import { timingSafeEqualString } from './util.js';
 
 /** scrypt cost parameters. `N` must be a power of two. */
 export interface ScryptParams {
@@ -686,17 +687,6 @@ export async function authenticateLocalUser(
     }
   }
   return authenticated;
-}
-
-/** Constant-time string compare that never throws on length mismatch. */
-function timingSafeEqualString(a: string, b: string): boolean {
-  const left = Buffer.from(a, 'utf8');
-  const right = Buffer.from(b, 'utf8');
-  if (left.length !== right.length) {
-    timingSafeEqual(left, left);
-    return false;
-  }
-  return timingSafeEqual(left, right);
 }
 
 const DUMMY_HASH_CACHE = new Map<string, string>();
