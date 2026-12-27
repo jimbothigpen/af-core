@@ -245,6 +245,96 @@ describe('SuiteShell', () => {
     }
   });
 
+  it('shows role="alert" next to Sign out and keeps the page unchanged on 503, network fault, and clears on 204', async () => {
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      // 1. 503 Service Unavailable
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('Service Unavailable', { status: 503 })),
+      );
+      const onLogoutComplete503 = vi.fn();
+      const c503 = mount(
+        <ThemeProvider>
+          <SuiteShell
+            service={{ slug: 'af-mmry', name: 'af-mmry', version: '0.2.0' }}
+            nav={SAMPLE_NAV}
+            user={{ label: 'Ada' }}
+            onLogoutComplete={onLogoutComplete503}
+            health={null}
+          >
+            <div>content</div>
+          </SuiteShell>
+        </ThemeProvider>,
+      );
+      const btn503 = c503.querySelector('button[aria-label="Sign out"]') as HTMLButtonElement;
+      await act(async () => {
+        btn503.click();
+      });
+      expect(onLogoutComplete503).not.toHaveBeenCalled();
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(btn503.disabled).toBe(false);
+      const alert503 = btn503.parentElement?.querySelector('[role="alert"]');
+      expect(alert503).not.toBeNull();
+      expect(alert503?.textContent).toMatch(/sign-out failed/i);
+      expect(alert503?.textContent).toMatch(/still signed in/i);
+      expect(alert503?.textContent).toMatch(/try again/i);
+
+      // 2. Network fault
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new TypeError('Failed to fetch');
+        }),
+      );
+      const cNet = mount(
+        <ThemeProvider>
+          <SuiteShell
+            service={{ slug: 'af-mmry', name: 'af-mmry', version: '0.2.0' }}
+            nav={SAMPLE_NAV}
+            user={{ label: 'Ada' }}
+            health={null}
+          >
+            <div>content</div>
+          </SuiteShell>
+        </ThemeProvider>,
+      );
+      const btnNet = cNet.querySelector('button[aria-label="Sign out"]') as HTMLButtonElement;
+      await act(async () => {
+        btnNet.click();
+      });
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(btnNet.disabled).toBe(false);
+      const alertNet = btnNet.parentElement?.querySelector('[role="alert"]');
+      expect(alertNet).not.toBeNull();
+      expect(alertNet?.textContent).toMatch(/sign-out failed/i);
+      expect(alertNet?.textContent).toMatch(/still signed in/i);
+      expect(alertNet?.textContent).toMatch(/try again/i);
+
+      // 3. 204 clears the alert and completes sign-out
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 204 })),
+      );
+      await act(async () => {
+        btnNet.click();
+      });
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(btnNet.parentElement?.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
   it('uses /api/auth/logout by default and prefers custom onLogout when provided', async () => {
     const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchSpy);

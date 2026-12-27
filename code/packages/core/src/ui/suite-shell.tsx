@@ -371,6 +371,7 @@ export function SuiteShell({
 }: SuiteShellProps): ReactNode {
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(defaultCollapsed);
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [fetchedHealth, setFetchedHealth] = useState<SuiteHealthData | null>(null);
   const [clientPath, setClientPath] = useState<string | undefined>(undefined);
@@ -429,15 +430,18 @@ export function SuiteShell({
   const handleLogout = async (): Promise<void> => {
     if (loggingOut) return;
     setLoggingOut(true);
+    setLogoutError(null);
     try {
       if (onLogout) {
         await onLogout();
+        setMobileMenuOpen(false);
       } else {
         const res = await fetch(logoutUrl, {
           method: 'POST',
           credentials: 'same-origin',
         });
         if (res.ok) {
+          setMobileMenuOpen(false);
           if (onLogoutComplete) {
             await onLogoutComplete();
           } else if (typeof window !== 'undefined') {
@@ -447,8 +451,12 @@ export function SuiteShell({
               /* JSDOM navigation methods may be unimplemented */
             }
           }
+        } else {
+          setLogoutError('Sign-out failed, still signed in, try again.');
         }
       }
+    } catch {
+      setLogoutError('Sign-out failed, still signed in, try again.');
     } finally {
       setLoggingOut(false);
     }
@@ -574,21 +582,31 @@ export function SuiteShell({
           </div>
 
           {user !== null ? (
-            <button
-              type="button"
-              onClick={() => {
-                void handleLogout();
-              }}
-              disabled={loggingOut}
-              aria-label="Sign out"
-              title={isCollapsed ? 'Sign out' : undefined}
-              className={cx(footerControlClass, 'disabled:opacity-60')}
-            >
-              <span aria-hidden="true" className="w-5 shrink-0 text-center">
-                ⎋
-              </span>
-              {!isCollapsed ? <span className="truncate">Sign out</span> : null}
-            </button>
+            <div>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleLogout();
+                }}
+                disabled={loggingOut}
+                aria-label="Sign out"
+                title={isCollapsed ? 'Sign out' : undefined}
+                className={cx(footerControlClass, 'disabled:opacity-60')}
+              >
+                <span aria-hidden="true" className="w-5 shrink-0 text-center">
+                  ⎋
+                </span>
+                {!isCollapsed ? <span className="truncate">Sign out</span> : null}
+              </button>
+              {logoutError ? (
+                <p
+                  role="alert"
+                  className="mt-1 rounded-af bg-af-status-error/15 px-2.5 py-1.5 text-xs text-af-status-error"
+                >
+                  {logoutError}
+                </p>
+              ) : null}
+            </div>
           ) : null}
         </div>
       </aside>
@@ -625,21 +643,30 @@ export function SuiteShell({
               <ThemeToggleButton />
             </div>
             {user !== null ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  void handleLogout();
-                }}
-                disabled={loggingOut}
-                aria-label="Sign out"
-                className={cx(mobileControlClass, 'disabled:opacity-60')}
-              >
-                <span aria-hidden="true" className="w-5 shrink-0 text-center">
-                  ⎋
-                </span>
-                <span className="truncate">Sign out</span>
-              </button>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleLogout();
+                  }}
+                  disabled={loggingOut}
+                  aria-label="Sign out"
+                  className={cx(mobileControlClass, 'disabled:opacity-60')}
+                >
+                  <span aria-hidden="true" className="w-5 shrink-0 text-center">
+                    ⎋
+                  </span>
+                  <span className="truncate">Sign out</span>
+                </button>
+                {logoutError ? (
+                  <p
+                    role="alert"
+                    className="mt-1 rounded-af bg-af-status-error/15 px-2.5 py-1.5 text-xs text-af-status-error"
+                  >
+                    {logoutError}
+                  </p>
+                ) : null}
+              </div>
             ) : null}
           </div>
         ) : null}
