@@ -458,3 +458,57 @@ describe('command line', () => {
     expect(report.errors).toEqual([]);
   });
 });
+
+describe('texts that match only what they say', () => {
+  const found = (text: string, files: Record<string, string>): string[] =>
+    checkAlignment(service(files), [entry('x', { replaces: [text] })]).entries[0]!.own.map((item) => item.file);
+
+  it('takes a Map<string, number[]> as rate limiter only by its name', () => {
+    const map = 'new Map<string, number[]>()';
+    expect(found('Map<string, number[]> rate limiters', {
+      'src/embeddings.ts': `export const embeddings = ${map};\nexport class Store { vectors = ${map}; }`,
+      'src/hits.ts': `const hitsByIp = ${map};`,
+      'src/property.ts': `export class Guard { private readonly attempts = ${map}; }`,
+      'src/object.ts': `export const state = { buckets: ${map} };`,
+      'src/assigned.ts': `export class Guard { init() { this.requestLog = ${map}; } }`,
+      'src/global.ts': `const g = globalThis as any;\nexport const store = (g.rateStore ??= ${map});`,
+      'src/fallback.ts': `export const WINDOWS = (globalThis as any).saved ?? ${map};`,
+      'src/limit.ts': `export const limiter = ${map};`,
+    })).toEqual(['src/assigned.ts', 'src/fallback.ts', 'src/global.ts', 'src/hits.ts', 'src/limit.ts', 'src/object.ts', 'src/property.ts']);
+  });
+
+  it('takes skill:// as resource handler only where resources are registered or answered', () => {
+    const uri = `'skill://spec-authoring/SKILL.md'`;
+    expect(found('custom skill:// resource handlers', {
+      'src/prompt.ts': `export const ref = ${uri};\nload.resources(ref);`,
+      'src/register.ts': `server.registerResource('s', ${uri}, {}, read);`,
+      'src/short.ts': `this.server.resource('s', ${uri}, read);`,
+      'src/handler.ts': `server.setRequestHandler(schema, () => ({ uri: ${uri} }));`,
+    })).toEqual(['src/handler.ts', 'src/register.ts', 'src/short.ts']);
+  });
+
+  it('takes a password field as login form only with /login or a username input', () => {
+    const password = '<input type="password" />';
+    const form = (body: string): string => `export const F = () => <form>${body}</form>;`;
+    expect(found('custom login forms', {
+      'src/secret.tsx': form(`<input name="apiKeyName" autoComplete="off" />${password}`),
+      'src/label.tsx': form(`<label htmlFor="username">username</label>${password}`),
+      'src/action.tsx': `export const F = () => <form action="/api/auth/login">${password}</form>;`,
+      'src/template.tsx': `const send = (base: string) => fetch(\`\${base}/login\`);\n${form(password)}`,
+      'src/name.tsx': form(`<input name="username" />${password}`),
+      'src/complete.tsx': form(`<input autoComplete="username" />${password}`),
+    })).toEqual(['src/action.tsx', 'src/complete.tsx', 'src/name.tsx', 'src/template.tsx']);
+  });
+
+  it('takes localStorage.setItem as theme provider only with theme in the key or function', () => {
+    expect(found('custom localStorage theme providers', {
+      'src/settings.ts': `export function save(field: Field, value: string) { localStorage.setItem(field.key, value); }`,
+      'src/elsewhere.ts': `const theme = 'dark';\nexport function save(v: string) { localStorage.setItem('draft', v); }`,
+      'src/key.ts': `localStorage.setItem('af-Theme', 'dark');`,
+      'src/constant.ts': `export const save = (v: string) => window.localStorage.setItem(THEME_KEY, v);`,
+      'src/named.ts': `export const setTheme = (v: string) => localStorage.setItem('mode', v);`,
+      'src/body.ts': `export function apply(v: string) { document.body.dataset.theme = v; localStorage.setItem('mode', v); }`,
+      'src/effect.tsx': `export function ThemeProvider() { useEffect(() => { localStorage.setItem('mode', mode); }, [mode]); }`,
+    })).toEqual(['src/body.ts', 'src/constant.ts', 'src/effect.tsx', 'src/key.ts', 'src/named.ts']);
+  });
+});
