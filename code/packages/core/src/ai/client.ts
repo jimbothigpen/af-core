@@ -15,7 +15,7 @@
 import OpenAI from 'openai';
 import { Stream } from 'openai/core/streaming';
 import { decryptSecret, isEncryptedSecret } from '../config/crypto.js';
-import { getEnvOrFile } from '../config/env.js';
+import { getEnvInt, getEnvOrFile } from '../config/env.js';
 
 /** Default request timeout for non-streaming completions. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -178,7 +178,10 @@ export function resolveProviderConfig(
   const headerSource =
     overrides.headers !== undefined ? overrides.headers : parseCustomHeaders(getEnvOrFile('OPENAI_CUSTOM_HEADERS', env));
   const timeoutMs =
-    overrides.timeoutMs ?? readPositiveInt(getEnvOrFile('OPENAI_TIMEOUT_MS', env), DEFAULT_REQUEST_TIMEOUT_MS);
+    overrides.timeoutMs ?? getEnvInt('OPENAI_TIMEOUT_MS', DEFAULT_REQUEST_TIMEOUT_MS, env);
+  if (overrides.timeoutMs === undefined && timeoutMs < 1) {
+    throw new Error('Invalid integer for OPENAI_TIMEOUT_MS: expected at least 1');
+  }
 
   return {
     ...(overrides.name !== undefined ? { name: overrides.name } : {}),
@@ -191,12 +194,6 @@ export function resolveProviderConfig(
     ...(overrides.defaultModel !== undefined ? { defaultModel: overrides.defaultModel } : {}),
     ...(overrides.defaultEmbeddingModel !== undefined ? { defaultEmbeddingModel: overrides.defaultEmbeddingModel } : {}),
   };
-}
-
-function readPositiveInt(raw: string | undefined, fallback: number): number {
-  if (raw === undefined || raw.trim() === '') return fallback;
-  const parsed = Number.parseInt(raw.trim(), 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export interface CreateOpenAiClientOptions extends Partial<ProviderConfig> {
