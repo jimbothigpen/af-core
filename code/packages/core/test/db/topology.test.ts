@@ -11,7 +11,7 @@ describe('resolveHaTopology (X6)', () => {
     expect(resolveHaTopology({ REPLICAS: '3' }).required).toBe(true);
     expect(resolveHaTopology({ REPLICAS: '1' }).required).toBe(false);
     expect(resolveHaTopology({ REPLICAS: '0' }).replicas).toBe(1);
-    expect(resolveHaTopology({ REPLICAS: 'bogus' }).required).toBe(false);
+    expect(() => resolveHaTopology({ REPLICAS: 'bogus' })).toThrow(/Invalid integer for REPLICAS/);
   });
 });
 
