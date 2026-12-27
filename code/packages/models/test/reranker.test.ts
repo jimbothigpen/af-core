@@ -313,4 +313,97 @@ describe('RerankerClient', () => {
       () => new RerankerClient({ baseUrl: 'http://localhost:8000', timeoutMs: 0, fetch: fetchMock }),
     ).toThrow();
   });
+
+  it('fails open when results have no entry with a valid index and finite score', async () => {
+    const docs = ['d0', 'd1', 'd2', 'd3'];
+    const payloads = [
+      { results: [] },
+      { results: [{ relevance_score: 0.9 }, { index: '1', score: 0.8 }] },
+      {
+        results: [
+          { index: 0 },
+          { index: 1, relevance_score: null },
+          { index: 2, score: '0.5' },
+          { index: 99, relevance_score: 0.9 },
+        ],
+      },
+    ];
+
+    for (const payload of payloads) {
+      const fetchMock = vi.fn(
+        async () => new Response(JSON.stringify(payload), { status: 200 }),
+      );
+      const client = new RerankerClient({
+        baseUrl: 'http://localhost:8000',
+        fetch: fetchMock as unknown as typeof fetch,
+      });
+
+      const res = await client.rerank({ query: 'q', documents: docs });
+      expect(res.skipped).toBe(false);
+      expect(res.failOpen).toBe(true);
+      expect(res.reason).toBeTruthy();
+      expect(res.results).toEqual(
+        docs.map((document, index) => ({ index, document, score: 0 })),
+      );
+    }
+  });
+
+  it('places unscored documents last in input order even when scored documents have negative scores', async () => {
+    const docs = Array.from({ length: 18 }, (_, i) => `doc-${i}`);
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body));
+      expect(payload.documents).toHaveLength(16);
+      const results = Array.from({ length: 16 }, (_, i) => ({
+        index: i,
+        relevance_score: i === 5 ? -0.1 : -1 - i * 0.1,
+      }));
+      return new Response(JSON.stringify({ results }), { status: 200 });
+    });
+
+    const client = new RerankerClient({
+      baseUrl: 'http://localhost:8000',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const res = await client.rerank({ query: 'q', documents: docs });
+    expect(res.skipped).toBe(false);
+    expect(res.failOpen).toBe(false);
+    expect(res.results).toHaveLength(18);
+    expect(res.results[0]?.index).toBe(5);
+    expect(res.results[0]?.score).toBe(-0.1);
+    expect(res.results.slice(0, 16).every((item) => item.score < 0)).toBe(true);
+    expect(res.results.slice(16).map((item) => [item.index, item.score])).toEqual([
+      [16, 0],
+      [17, 0],
+    ]);
+  });
+
+  it('truncates HTTP error reason to 100 chars and omits HTML error pages', async () => {
+    const htmlPage = `<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><p>${'upstream error '.repeat(100)}</p></body></html>`;
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(htmlPage, {
+          status: 502,
+          statusText: 'Bad Gateway',
+          headers: { 'Content-Type': 'text/html' },
+        }),
+    );
+
+    const client = new RerankerClient({
+      baseUrl: 'http://localhost:8000',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const res = await client.rerank({
+      query: 'q',
+      documents: ['d0', 'd1', 'd2', 'd3'],
+    });
+
+    expect(res.skipped).toBe(false);
+    expect(res.failOpen).toBe(true);
+    expect(res.reason).toContain('HTTP 502');
+    expect(res.reason!.length).toBeLessThanOrEqual(100);
+    expect(res.reason).not.toContain('<html');
+    expect(res.reason).not.toContain('upstream error');
+  });
 });
