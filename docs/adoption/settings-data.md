@@ -204,7 +204,7 @@ export async function updateOpenBaoField(bao: OpenBaoSecretStore, sqlClient: DbC
 | Symbol / Env | Option / Setting | Default | Notes |
 | --- | --- | --- | --- |
 | `createSecretStore` | `backend` / `SECRETS_BACKEND` | `'auto'` | `'auto' \| 'openbao' \| 'sql' \| 'memory'`; `'memory'` is only used when requested explicitly |
-| `createSqlSecretStore` | `tenantId`, `lockKey` | `'default'`, `'af_core_secrets_migrations'` | Uses `app_secrets` (`secretStoreMigrations`) with versioning and soft delete (`deleted_at`) |
+| `createSqlSecretStore` | `tenantId`, `lockKey`, `keepVersions` | `'default'`, `'af_core_secrets_migrations'`, `10` | Uses `app_secrets` (`secretStoreMigrations`) with versioning (bounded by `keepVersions`, `0` keeps all), soft delete (`deleted_at`), and permanent `destroy(name)` |
 | `OpenBaoSecretStore` | `OPENBAO_ADDR`, `OPENBAO_TOKEN`, `OPENBAO_ROLE_ID`, `OPENBAO_SECRET_ID` | — | Non-loopback `http://` rejected unless `OPENBAO_ALLOW_INSECURE_HTTP=true` |
 | `OpenBaoSecretStore` | `OPENBAO_MOUNT`, `OPENBAO_APPROLE_MOUNT` | `'secret'`, `'approle'` | `timeoutMs` default `10_000`, `renewMarginSeconds` default `60`, `defaultField` default `'value'`, `maxResponseBytes` default `1_048_576` |
 | `OpenBaoSecretStore` | `setRecord(..., { replace })`, `delete`, `destroyAll` | `replace: false` | `set` merges fields via CAS; `setRecord` requires `replace: true`; `delete` soft-deletes; malformed 200 throws `SecretStoreProtocolError` |
