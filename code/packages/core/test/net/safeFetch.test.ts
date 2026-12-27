@@ -104,6 +104,12 @@ describe('egress policy', () => {
     expect(parseIpLiteral('::ffff:192.0.2.1')?.bytes).toHaveLength(16);
     for (const text of ['no-ip', '999.1.1.1', '1::2::3', '1:2:3:4:5:6:7:8::', 'fe80::1%eth0']) expect(parseIpLiteral(text)).toBeNull();
   });
+
+  it('lists IPv4-mapped and Teredo ranges in blockedAddressRanges without blocking ::ffff:8.8.8.8', () => {
+    expect(blockedAddressRanges).toContain('::ffff:0:0/96');
+    expect(blockedAddressRanges).toContain('2001::/32');
+    expect(isBlockedAddress('::ffff:8.8.8.8')).toBe(false);
+  });
 });
 
 describe('resolveTarget (X10)', () => {

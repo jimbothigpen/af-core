@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import http from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { loadMcpTools } from '../../src/agent/mcpTools.js';
 import { createAgentRunner } from '../../src/agent/runner.js';
 import type { AgentTool, McpToolClient } from '../../src/agent/types.js';
-import { McpToolError } from '../../src/mcp/client.js';
+import { McpToolError, createMcpClient } from '../../src/mcp/client.js';
 import { isPublicError } from '../../src/ops/publicErrorMark.js';
 import { FakeChatModel, completion } from '../ai/fakes.js';
 
@@ -131,6 +132,143 @@ describe('loadMcpTools', () => {
       tools[0]!.execute({}, { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' }),
     ).rejects.toThrow('network down');
     expect(errors).toEqual(['network down']);
+  });
+
+  it('aborts an in-flight tool call at once when the run signal aborts', async () => {
+    const controller = new AbortController();
+    const client = fakeClient({
+      callTool: (_params, options) =>
+        new Promise((_resolve, reject) => {
+          const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+          if (signal?.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    });
+
+    const [tool] = await loadMcpTools(client);
+    const pending = tool!.execute(
+      {},
+      { signal: controller.signal, step: 0, toolCallId: 'c1', tenantId: 'default' },
+    );
+
+    const abortError = new DOMException('Run stopped', 'AbortError');
+    controller.abort(abortError);
+
+    const outcome = await Promise.race([
+      Promise.resolve(pending).then(
+        () => new Error('expected rejection'),
+        (error: unknown) => error,
+      ),
+      new Promise<Error>((resolve) =>
+        setTimeout(() => resolve(new Error('timed out waiting for abort')), 100),
+      ),
+    ]);
+
+    expect(outcome).toBe(abortError);
+  });
+
+  const closers: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (closers.length > 0) {
+      await closers.pop()!();
+    }
+  });
+
+  it('aborts an in-flight createMcpClient.callTool call when the run signal aborts', async () => {
+    let markInFlight!: () => void;
+    const inFlight = new Promise<void>((resolve) => {
+      markInFlight = resolve;
+    });
+    const openResponses = new Set<http.ServerResponse>();
+
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const body = req.method === 'POST' && chunks.length > 0
+        ? JSON.parse(Buffer.concat(chunks).toString()) as { id?: unknown; method?: string }
+        : {};
+
+      if (body.method === 'server/discover') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } }));
+        return;
+      }
+      if (body.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            protocolVersion: '2025-03-26',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'fixture', version: '1' },
+          },
+        }));
+        return;
+      }
+      if (body.method === 'notifications/initialized' || body.method === undefined) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (body.method === 'tools/list') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [{ name: 'slow_tool', description: 'Slow tool', inputSchema: { type: 'object' } }],
+          },
+        }));
+        return;
+      }
+      if (body.method === 'tools/call') {
+        openResponses.add(res);
+        res.on('close', () => openResponses.delete(res));
+        markInFlight();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    closers.push(async () => {
+      for (const res of openResponses) res.destroy();
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    });
+
+    const client = createMcpClient({ url: `http://127.0.0.1:${port}/api/mcp`, egress: 'private' });
+    const [tool] = await loadMcpTools(client);
+
+    const controller = new AbortController();
+    const pending = tool!.execute(
+      {},
+      { signal: controller.signal, step: 0, toolCallId: 'c1', tenantId: 'default' },
+    );
+    await inFlight;
+
+    const abortError = new DOMException('Run stopped', 'AbortError');
+    controller.abort(abortError);
+
+    const outcome = await Promise.race([
+      Promise.resolve(pending).then(
+        () => new Error('expected rejection'),
+        (error: unknown) => error,
+      ),
+      new Promise<Error>((resolve) =>
+        setTimeout(() => resolve(new Error('timed out waiting for abort')), 200),
+      ),
+    ]);
+
+    expect(outcome).toBe(abortError);
   });
 
   it('preserves remote inputSchema on the model request while keeping local zod tools unchanged', async () => {

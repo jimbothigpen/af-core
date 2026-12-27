@@ -94,6 +94,21 @@ describe('cache Redis configuration', () => {
     }
   });
 
+  it('throws Cannot read REDIS_CA_FILE without path or cause when caFile is unreadable', () => {
+    const missingPath = join(tmpdir(), 'af-missing-redis-ca-path', 'ca.pem');
+    const config = resolveRedisConfig({ REDIS_URL: 'rediss://redis.example.test', REDIS_CA_FILE: missingPath });
+    let caught: unknown;
+    try {
+      buildRedisOptions(config);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe('Cannot read REDIS_CA_FILE');
+    expect((caught as Error).cause).toBeUndefined();
+    expect((caught as Error).message).not.toContain(missingPath);
+  });
+
   it('supports REDIS_BACKEND override and rejects unknown or incomplete backends', () => {
     expect(resolveRedisConfig({ REDIS_BACKEND: 'memory', REDIS_URL: 'redis://redis.example.test' }).backend).toBe(
       'memory',

@@ -63,7 +63,7 @@ const BLOCKED_V4: ReadonlyArray<readonly [string, number]> = [
 export const blockedAddressRanges: readonly string[] = Object.freeze([
   ...BLOCKED_V4.map(([base, prefix]) => `${base}/${prefix}`),
   '::/128', '::1/128', 'fc00::/7', 'fe80::/10', 'fec0::/10', 'ff00::/8',
-  '2001:db8::/32', '100::/64', '64:ff9b:1::/48',
+  '2001:db8::/32', '100::/64', '64:ff9b:1::/48', '::ffff:0:0/96', '2001::/32',
 ]);
 
 export const metadataHosts: readonly string[] = Object.freeze([

@@ -121,6 +121,10 @@ describe.skipIf(!testDbUrl)('withTransaction after transaction end (PostgreSQL)'
     await runAdvisoryMigrations(pgClient);
     let endedTx!: TransactionClient;
     let lateWork!: Promise<void>;
+    let markEnded!: () => void;
+    const ended = new Promise<void>((r) => {
+      markEnded = r;
+    });
 
     await withTransaction(pgClient, async (tx) => {
       endedTx = tx;
@@ -133,8 +137,9 @@ describe.skipIf(!testDbUrl)('withTransaction after transaction end (PostgreSQL)'
       expect(inside).not.toBeNull();
 
       lateWork = new Promise<void>((resolve, reject) => {
-        setTimeout(() => {
-          (async () => {
+        ended
+          .then(() => sleep(60))
+          .then(async () => {
             await expect(withWriteLock(endedTx, async () => 'nope')).rejects.toThrow(
               'The transaction has already ended',
             );
@@ -161,11 +166,12 @@ describe.skipIf(!testDbUrl)('withTransaction after transaction end (PostgreSQL)'
             expect(late).toBeNull();
             expect(errors).toHaveLength(1);
             expect((errors[0] as Error).message).toBe('The transaction has already ended');
-          })().then(resolve, reject);
-        }, 60);
+          })
+          .then(resolve, reject);
       });
       void lateWork.catch(() => {});
     });
+    markEnded();
 
     await expect(
       withTransaction(pgClient, async (tx) => {
