@@ -553,6 +553,72 @@ describe('safeFetch (X10)', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('tries the next checked address when the first refuses (F40)', async () => {
+    const port = await listenPort((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('from-ipv4');
+    });
+    const response = await safeFetch(`http://multi-addr.example.test:${port}/ok`, {
+      env: {},
+      allowedHosts: ['multi-addr.example.test'],
+      allowedPorts: [port],
+      resolve: async () => [
+        { address: '::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ],
+    });
+    expect(response.status).toBe(200);
+    await expect(response.text()).resolves.toBe('from-ipv4');
+  });
+
+  it('rejects with one error naming the last fault when all addresses refuse (F40)', async () => {
+    const server = createServer((_req, res) => res.end());
+    const port = await new Promise<number>((resolve) => {
+      server.listen(0, '127.0.0.1', () => {
+        resolve((server.address() as AddressInfo).port);
+      });
+    });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+
+    await expect(
+      safeFetch(`http://all-refuse.example.test:${port}/`, {
+        env: {},
+        allowedHosts: ['all-refuse.example.test'],
+        allowedPorts: [port],
+        resolve: async () => [
+          { address: '::1', family: 6 },
+          { address: '127.0.0.1', family: 4 },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      code: 'ECONNREFUSED',
+      message: expect.stringContaining('127.0.0.1'),
+    });
+  });
+
+  it('does not try a second address after the request was sent (F40)', async () => {
+    let hits = 0;
+    const port = await listenPort((req) => {
+      hits += 1;
+      req.socket.destroy();
+    });
+
+    await expect(
+      safeFetch(`http://sent-fault.example.test:${port}/`, {
+        env: {},
+        allowedHosts: ['sent-fault.example.test'],
+        allowedPorts: [port],
+        resolve: async () => [
+          { address: '127.0.0.1', family: 4 },
+          { address: '127.0.0.1', family: 4 },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      code: 'ECONNRESET',
+    });
+    expect(hits).toBe(1);
+  });
 });
 
 describe('createPinnedLookup (X10)', () => {
