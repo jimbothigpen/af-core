@@ -160,8 +160,7 @@ it('throws SafeFetchError with code dns_failed when name lookup fails', async ()
 });
 
 it('returns false when name lookup resolves to a private address', async () => {
-  // af-verify-scrub-ignore: synthetic RFC1918 test fixture
-  const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '10.0.0.1', family: 4 }] as never);
+  const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '10.0.0.1', family: 4 }] as never); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
   try {
     expect(await isDeliverableUrl('https://hooks.example.test/webhook')).toBe(false);
   } finally {
