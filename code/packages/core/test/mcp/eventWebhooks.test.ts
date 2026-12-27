@@ -13,6 +13,10 @@ import {
   verifyWebhookRequest,
   type WebhookSecrets,
 } from '@modelcontextprotocol/client/ext/events';
+import {
+  WEBHOOK_SUBSCRIPTION_ID_HEADER,
+  type WebhookSender,
+} from '@modelcontextprotocol/server/ext/events';
 import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
 import {
   createMcpHandler,
@@ -27,6 +31,22 @@ import {
 import { createSqlSecretStore } from '../../src/secrets/index.js';
 
 const ENDPOINT = 'http://localhost/api/mcp';
+
+const capturedWebhookSenders = vi.hoisted(() => [] as WebhookSender[]);
+vi.mock('@modelcontextprotocol/server/ext/events', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@modelcontextprotocol/server/ext/events')>();
+  return {
+    ...actual,
+    EventsExtension: class extends actual.EventsExtension {
+      constructor(options: ConstructorParameters<typeof actual.EventsExtension>[0]) {
+        super(options);
+        if (options.webhookSender) {
+          capturedWebhookSenders.push(options.webhookSender);
+        }
+      }
+    },
+  };
+});
 
 type Handler = (request: Request) => Promise<Response>;
 
@@ -1360,5 +1380,62 @@ describe('MCP Events webhooks (SEP-3415)', () => {
 
     expect(loggedErrors.length).toBeGreaterThan(0);
     expect(JSON.stringify(loggedErrors)).toContain('database connection refused at db.example.test:5432');
+  });
+
+  it('falls through to baseWebhookSender on empty, truncated, non-JSON, or null webhook bodies', async () => {
+    const { store } = await createSharedStore();
+    const claim = vi.spyOn(store, 'claimDelivery');
+    const receivedBodies: string[] = [];
+    const receiver = await startLocalReceiver(async (request) => {
+      receivedBodies.push(await request.text());
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const subscriptionId = 'sub-malformed-body-test';
+    await store.put({
+      id: subscriptionId,
+      principal: JSON.stringify(['tenant-a', 'alice']),
+      name: 'order.created',
+      arguments: {},
+      url: receiver.url,
+      secret: generateWebhookSecret(),
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const senderCountBefore = capturedWebhookSenders.length;
+    createMcpHandler({
+      name: 'webhooks-malformed-body',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          isStillAllowed: () => true,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent([])],
+    });
+    expect(capturedWebhookSenders.length).toBeGreaterThan(senderCountBefore);
+    const sender = capturedWebhookSenders.at(-1)!;
+
+    const malformedBodies = ['', '{"eventId":', 'not-json', 'null'];
+    for (const body of malformedBodies) {
+      const outcome = await sender({
+        url: receiver.url,
+        headers: { [WEBHOOK_SUBSCRIPTION_ID_HEADER]: subscriptionId },
+        body,
+        trusted: true,
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect(outcome).toMatchObject({ status: 200 });
+    }
+
+    expect(claim).not.toHaveBeenCalled();
+    expect(receivedBodies).toEqual(malformedBodies);
   });
 });
