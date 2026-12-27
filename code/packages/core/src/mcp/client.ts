@@ -18,6 +18,7 @@ import {
   parseJSONRPCMessage,
 } from '@modelcontextprotocol/client';
 import { SafeFetchError, safeFetch, type SafeFetchOptions } from '../net/safeFetch.js';
+import { isPlainObject } from '../auth/util.js';
 
 export const DEFAULT_MCP_CLIENT_TIMEOUT_MS = 30_000;
 export const DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES = 1024 * 1024; // 1 MiB
@@ -183,10 +184,6 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function extractToolErrorMessage(toolName: string, result: McpCallToolResult): string {
   const text = (result.content ?? [])
     .filter((item) => item.type === 'text' && typeof item.text === 'string')
@@ -244,7 +241,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
 
   function normalizeProtocolError(error: unknown): unknown {
     if (error instanceof SdkError) {
-      if (error.code === SdkErrorCode.UnsupportedResultType && isRecord(error.data) && error.data.resultType === 'input_required') {
+      if (error.code === SdkErrorCode.UnsupportedResultType && isPlainObject(error.data) && error.data.resultType === 'input_required') {
         return new McpProtocolError('MCP input_required cannot be fulfilled: this client cannot ask for interactive input');
       }
       if (error.code === SdkErrorCode.InvalidResult || error.code === SdkErrorCode.ClientHttpUnexpectedContent) {
@@ -359,7 +356,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
           try {
             // Read loosely: servers answer a refused request with id null.
             const body: unknown = await response.clone().json();
-            if (isRecord(body) && isRecord(body.error) && typeof body.error.code === 'number') rpcCode = body.error.code;
+            if (isPlainObject(body) && isPlainObject(body.error) && typeof body.error.code === 'number') rpcCode = body.error.code;
             if (rpcCode === -32022) {
               resolveResponse(new Response(await response.text(), { status: 200, headers: response.headers }));
               return;
@@ -466,7 +463,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
           get: () => receiveError,
           set: (handler: typeof transport.onerror) => {
             receiveError = handler === undefined ? undefined : (error) => {
-              if (!(isRecord(error) && typeof error.status === 'number')) {
+              if (!(isPlainObject(error) && typeof error.status === 'number')) {
                 const context = callSignals.getStore();
                 if (context && !context.done) {
                   context.fail(error);
@@ -539,13 +536,13 @@ export function createMcpClient(options: McpClientOptions): McpClient {
           const serverReplaced = error instanceof HttpStatusError
             && ((error.status === 404 && hadSession) || (error.status === 400 && error.rpcCode === -32000));
           if (!serverReplaced && !(error instanceof UnsupportedProtocolVersionError)
-            && !(isRecord(error) && error.code === -32022)) throw error;
+            && !(isPlainObject(error) && error.code === -32022)) throw error;
           const previous = connection;
           connection = undefined;
           await previous?.then(({ client }) => client.close()).catch(() => {});
           result = await invoke();
         }
-        if (isRecord(result) && result.resultType === 'input_required') {
+        if (isPlainObject(result) && result.resultType === 'input_required') {
           throw new McpProtocolError(`MCP ${method} requires input_required; interactive input cannot be requested by this client`);
         }
         return result;
@@ -610,7 +607,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
       );
 
       if (result.content !== undefined && (!Array.isArray(result.content)
-        || result.content.some((item) => !isRecord(item) || typeof item.type !== 'string'))) {
+        || result.content.some((item) => !isPlainObject(item) || typeof item.type !== 'string'))) {
         throw new McpProtocolError('MCP tools/call content must be an array of content objects');
       }
       if (result.isError) {

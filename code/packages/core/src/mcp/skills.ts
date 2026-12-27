@@ -24,6 +24,7 @@ import { JSON_SCHEMA, load as rawYamlLoad } from 'js-yaml';
 import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { ResourceTemplate, ProtocolErrorCode, ProtocolError, type ReadResourceResult, type Resource } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { isPlainObject } from '../auth/util.js';
 import {
   defaultScopeMatcher,
   type McpAuthContext,
@@ -215,10 +216,6 @@ const MAX_FRONTMATTER_NODES = 10_000;
 
 const yamlLoad = rawYamlLoad as (input: string, options: { schema: unknown }) => unknown;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** Rejects values that cannot round-trip through JSON without loss. */
 function assertJsonSafe(root: unknown): void {
   let nodes = 0;
@@ -240,7 +237,7 @@ function assertJsonSafe(root: unknown): void {
       stack.push(...value);
       continue;
     }
-    if (isPlainRecord(value)) {
+    if (isPlainObject(value)) {
       stack.push(...Object.values(value));
       continue;
     }
@@ -266,7 +263,7 @@ export function parseSkillFrontmatter(raw: string): Record<string, unknown> {
   } catch (error) {
     throw new Error(`invalid YAML frontmatter: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
   }
-  if (!isPlainRecord(parsed)) throw new Error('frontmatter must be a YAML mapping');
+  if (!isPlainObject(parsed)) throw new Error('frontmatter must be a YAML mapping');
   assertJsonSafe(parsed);
   return parsed;
 }
