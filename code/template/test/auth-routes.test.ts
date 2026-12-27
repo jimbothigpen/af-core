@@ -814,6 +814,28 @@ describe('template local auth, session revocation, and local-users router', () =
     }
   });
 
+  it('logs the error name, not the minified class name, of a TypeError', async () => {
+    vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', 'https://down-idp.example.test');
+    vi.stubEnv('OIDC_CLIENT_ID', 'template-client');
+    class E extends TypeError {}
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new E('ECONNREFUSED'));
+    const { log } = await import('../src/lib/server');
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    try {
+      const { GET: oidcLogin } = await import('../src/app/api/auth/oidc/login/route');
+      const res = await oidcLogin(new Request('http://localhost:3000/api/auth/oidc/login'));
+      expect(res.status).toBe(302);
+      expect(warn).toHaveBeenCalledWith(
+        'oidc handler error',
+        expect.objectContaining({ step: 'login', errorClass: 'TypeError' }),
+      );
+    } finally {
+      fetchMock.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('redirects OIDC provider errors to /login?error=provider_unavailable', async () => {
     vi.stubEnv('OIDC_ENABLED', 'true');
     vi.stubEnv('OIDC_ISSUER', 'https://down-idp.example.test');
