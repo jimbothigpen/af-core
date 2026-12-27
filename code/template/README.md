@@ -7,7 +7,7 @@ Reference Agent Fabric service built on `@agent-fabric/core`, `@agent-fabric/mod
 The template supports local username/password sign-in (`LOCAL_LOGIN_ENABLED`, `LOCAL_ADMIN_ENABLED`) and OIDC Authorization Code sign-in with PKCE and `nonce`:
 
 - Set `OIDC_ENABLED=true`, `OIDC_ISSUER`, and `OIDC_CLIENT_ID` (plus `OIDC_CLIENT_SECRET` for confidential clients). OIDC is only reported enabled when `OIDC_ENABLED=true` **and** both `OIDC_ISSUER` and `OIDC_CLIENT_ID` are configured; otherwise a startup warning is logged.
-- Register `<PUBLIC_URL>/api/auth/oidc/callback` as the redirect URI at your OIDC provider.
+- Register `<PUBLIC_URL>/api/auth/oidc/callback` as the redirect URI at your OIDC provider. In production (`NODE_ENV=production`), `PUBLIC_URL` has no `http://localhost` default: when `PUBLIC_URL` is unset, the template logs one startup warning, returns `503` on OIDC login/callback routes, and defaults session cookies to `Secure` unless `AUTH_COOKIE_SECURE=false` is set (for example, when serving plain HTTP behind a local proxy).
 - The SSO button opens `GET /api/auth/oidc/login`; `return_to` accepts a safe local return path. Failed or refused OIDC sign-ins redirect to `/login?error=<code>`, where `/login` renders a fixed message per error code.
 - Configure `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, and `OIDC_DEFAULT_ROLE` (e.g. `OIDC_DEFAULT_ROLE=user`) for your provider.
 - Sessions are persisted in the configured SQL database (`af-template` uses opaque session IDs in the signed session cookie). `POST /api/auth/logout` and `POST /api/auth/oidc/logout` enforce same-origin CSRF checks and revoke the active session. `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required in production.

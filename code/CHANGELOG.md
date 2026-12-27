@@ -4,6 +4,8 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking (test helper)**: `fakeAfKeys` now treats expired keys as inactive (accepting an optional `now` clock), and `fakeOidcProvider` now requires PKCE `S256` on `issueCode`/`/authorize`, verifies `code_verifier`, `redirect_uri`, and single-use codes on `/token`, and supports optional `clientSecret` authentication. (`core-755`)
+- **Non-breaking**: `createDbApiKeyStore.findByHash` now searches all tenants and `touchLastUsed` updates the matched row when `tenantId` is omitted, and populates `ownerActive` from `local_users.is_active` (matched by `created_by` in the same tenant) when `user_id` is `null`. (`core-712`)
 - **Non-breaking**: added `0010_event_webhook_deliveries` migration (`af_event_webhook_deliveries` table and `af_event_webhooks.start_cursor`) and the methods (`claimDelivery`, `completeDelivery`, `releaseDelivery`, `setStartCursor`, `restartCursor`) of `createSqlWebhookSubscriptionStore`. (`core-778`)
 - **Non-breaking**: `S3StorageProvider.getObject` now treats only `NoSuchKey` as missing (`null`) and rethrows `NoSuchBucket` and bare 404s; `LocalStorageProvider.getObject` and `deleteObject` treat only `ENOENT` as missing and rethrow `EACCES`/`ENOTDIR`. (`core-752`)
 - **Non-breaking**: `isSensitiveKey` and `redactText` in `@agent-fabric/core/ops` now redact separator-normalized secret field names (`privateKey`, `sessionId`, `passphrase`, `encryptionKey`, `clientSecret`, `accessToken`, `refreshToken`) and additional text secret forms (`api_key=...`, JSON-labelled secrets, `x-api-key:`, `whsec_...`, `af_live_...`, PEM private key blocks) while preserving non-secret IDs and prose. (`core-751`)
@@ -196,6 +198,7 @@
 
 ### `@agent-fabric/verify`
 
+- **Non-breaking**: `scrub` now detects `af_live_` keys, service `<name>_live_` keys, `whsec_` webhook secrets, PEM private key headers, and `user:password@` URL credentials (with placeholder and loopback exemptions), and fails with exit code 1 when a `--scrub-dir` directory is missing or unreadable. (`core-757`)
 - **Non-breaking**: added `mcp-events` check to validate `server/discover`, legacy `initialize`, event schemas/names (`thing.happened`), and `capabilities.events` vs `events/list` agreement (`core-348`).
 - **Non-breaking**: added the `af-verify gallery` subcommand (defaulting to `/settings`, `/users`, `/states` at `1440px`/`390px` in `light`/`dark`, failing on HTTP `>= 400` or invalid flags), updated `ui` to scan CSS per declaration (ignoring `url(#...)` and `rgb(var(--...))`, flagging multi-line and named colours), and required a non-empty `reason` on `af-verify.json` `ui.exceptions`. (`core-605`)
 - **Non-breaking**: added `af-verify --checks adapters` contract checks for `db`, `secrets`, `auth`, `mcp`, `ai`, `logger`, `audit`, `storage`, and `cache` adapters against core contracts. (`core-604`)
@@ -206,6 +209,7 @@
 
 ### `af-template`
 
+- **Non-breaking**: `af-template` now omits the `http://localhost` `PUBLIC_URL` default in production (`NODE_ENV=production`), logs one startup warning when `PUBLIC_URL` is unset, defaults session cookies to `Secure` unless `AUTH_COOKIE_SECURE=false` is set, and returns HTTP `503` on OIDC routes when `PUBLIC_URL` is unset. (`core-759`)
 - **Non-breaking**: advertise `example.created` in `/api/capabilities` and document real MCP event subscribers (`af-mcp-events`, `opencode`, Claude Code / `agy`) in `code/template/README.md` (`core-613`).
 - **Non-breaking**: added a copyable `template_example_create` MCP tool and tenant-scoped `example.created` event, committed atomically with the example row, with payload, isolation, and rollback tests (`core-612`).
 - **Non-breaking**: make copied template tests self-contained (removing repo-source Vitest aliases, adding `jsdom` devDependency, enforcing local relative-import boundaries, and relocating real-handler MCP verification cases to `@agent-fabric/verify`) (`core-625`).
