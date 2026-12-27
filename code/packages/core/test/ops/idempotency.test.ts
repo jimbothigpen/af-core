@@ -273,7 +273,7 @@ function transactionTests(db: () => DbClient) {
     await expect(withTransaction(db(), (tx) => idempotentInTransaction(tx, opts, async () => {
       await insertRow(tx, opts.key);
       return 1n;
-    }))).rejects.toThrow(TypeError);
+    }))).rejects.toThrow(/BigInt/);
     expect(await records(opts.key)).toBe(0);
     expect(await rows(opts.key)).toBe(0);
   });
