@@ -283,9 +283,119 @@ if (pgUrl) {
       };
     },
   });
+
+  runSqlVersioningAndDestroySuite({
+    name: 'postgres',
+    async create(options = {}) {
+      await schema.reset();
+      const client = await schema.createClient();
+      const store = createSqlSecretStore(client, { env: TEST_ENV, ...options });
+      return {
+        store,
+        async getVersions(key, tenantId = 'default') {
+          const { rows } = await client.pool.query<{ version: number }>(
+            'SELECT version FROM app_secrets WHERE tenant_id = $1 AND key = $2 ORDER BY version',
+            [tenantId, key],
+          );
+          return rows.map((r) => r.version);
+        },
+        cleanup: async () => {
+          // schema.reset() and schema.drop() close all open clients; avoid double-ending pool.
+        },
+      };
+    },
+  });
 } else {
   logPgSkip('SecretStore shared contract (postgres)');
 }
+
+interface SqlRetentionHarness {
+  name: 'sqlite' | 'postgres';
+  create: (options?: { keepVersions?: number; tenantId?: string }) => Promise<{
+    store: SqlSecretStore;
+    getVersions: (key: string, tenantId?: string) => Promise<number[]>;
+    cleanup: () => Promise<void>;
+  }>;
+}
+
+function runSqlVersioningAndDestroySuite(harness: SqlRetentionHarness): void {
+  describe(`SqlSecretStore keepVersions and destroy (${harness.name})`, () => {
+    it('keeps 10 versions by default after 15 writes and returns the newest', async () => {
+      const { store, getVersions, cleanup } = await harness.create();
+      try {
+        for (let i = 1; i <= 15; i += 1) {
+          await store.set('rotating/key', `val-${i}`);
+        }
+        expect(await store.get('rotating/key')).toBe('val-15');
+        expect(await getVersions('rotating/key')).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it('keeps all 15 versions when keepVersions is 0', async () => {
+      const { store, getVersions, cleanup } = await harness.create({ keepVersions: 0 });
+      try {
+        for (let i = 1; i <= 15; i += 1) {
+          await store.set('unbounded/key', `val-${i}`);
+        }
+        expect(await store.get('unbounded/key')).toBe('val-15');
+        expect(await getVersions('unbounded/key')).toEqual([
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        ]);
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it('destroy(name) removes all versions of a secret without affecting other tenants or keys', async () => {
+      const { store, getVersions, cleanup } = await harness.create({ tenantId: 'tenant-a' });
+      try {
+        await store.set('target', 'v1');
+        await store.set('target', 'v2');
+        await store.set('other', 'keep-me');
+        expect(await getVersions('target', 'tenant-a')).toEqual([1, 2]);
+
+        await store.destroy('target');
+
+        expect(await store.get('target')).toBeNull();
+        expect(await getVersions('target', 'tenant-a')).toEqual([]);
+        expect(await store.get('other')).toBe('keep-me');
+        expect(await getVersions('other', 'tenant-a')).toEqual([1]);
+      } finally {
+        await cleanup();
+      }
+    });
+  });
+}
+
+runSqlVersioningAndDestroySuite({
+  name: 'sqlite',
+  async create(options = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'af-core-secrets-sql-ret-'));
+    sqliteDirs.push(dir);
+    const client = (await createDbClient({
+      backend: 'sqlite',
+      dataDir: dir,
+      assertHa: false,
+    })) as SqliteDbClient;
+    const store = createSqlSecretStore(client, { env: TEST_ENV, ...options });
+    return {
+      store,
+      async getVersions(key, tenantId = 'default') {
+        return client.sqlite
+          .prepare<[string, string], { version: number }>(
+            'SELECT version FROM app_secrets WHERE tenant_id = ? AND key = ? ORDER BY version',
+          )
+          .all(tenantId, key)
+          .map((r) => r.version);
+      },
+      cleanup: async () => {
+        await client.close();
+      },
+    };
+  },
+});
 
 describe('SqlSecretStore persistence, versions, soft delete, and async seed atomicity', () => {
   let dir: string;
