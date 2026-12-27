@@ -432,7 +432,7 @@ export function setupApiKeys(
 | `authenticateApiKey` | `grantMode`, `onStoreError`, `onTouchError` | `'intersect'`, `'open'`, warning log | `'intersect'` prevents local rows from widening central `af_live_*` grants; `touchLastUsed` errors never reject |
 | `authenticateApiKey` | Refusal `reason`, accepted `role` / `groups` | — | `reason`: `'introspection_throttled' \| 'key_limit' \| 'expired' \| 'revoked' \| 'owner_inactive' \| 'unknown' \| 'unavailable'` |
 | `getEnvAfKeysClient` | `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN`, `acceptWildcardGrants` | `acceptWildcardGrants: false` | Returns one cached client per configuration; drops `'*'` grants unless `acceptWildcardGrants: true` |
-| `createDbApiKeyStore` | `service`, `tenantId`, `hasher`, `hashKind`, `prefixLength` | `'default'`, `hashApiKey`, `'sha256'`, `16` | Plaintext `key` is returned only by `create()` |
+| `createDbApiKeyStore` | `service`, `tenantId`, `hasher`, `hashKind`, `prefixLength` | `'default'`, `hashApiKey`, `'sha256'`, `16` | The default prefix grows for long service names, so that it always holds 6 random characters after `_live_`. Plaintext `key` is returned only by `create()` |
 | `createApiKeyRoutes` | `store`, `authenticate`, `allowedScopes`, `canManageAll`, `audit`, `basePath`, `csrf`, `mapResponse` | `canManageAll: false`, `basePath: '/api/keys'`, `csrf: {}` | Callers cannot grant scopes they do not hold (`403`); foreign tenant/key returns `404` |
 
 ### What changes for users

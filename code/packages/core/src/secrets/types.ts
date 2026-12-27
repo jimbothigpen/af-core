@@ -50,6 +50,8 @@ export interface SecretStore {
   getJson?(path: string): Promise<Record<string, unknown> | null>;
   set(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
+  /** Permanently removes a secret with all its versions, where the store supports it. */
+  destroy?(key: string): Promise<void>;
   list(prefix?: string): Promise<string[]>;
   resolveRef(value: string): Promise<string>;
   healthCheck(): Promise<SecretStoreHealth>;

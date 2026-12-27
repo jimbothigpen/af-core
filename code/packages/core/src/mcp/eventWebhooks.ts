@@ -218,9 +218,8 @@ export function createSqlWebhookSubscriptionStore(
   }
 
   async function removeSecret(key: string): Promise<void> {
-    const secretStore = secrets as SecretStore & { destroy?: (name: string) => Promise<void> };
-    if (typeof secretStore.destroy === 'function') {
-      await secretStore.destroy(key);
+    if (secrets.destroy) {
+      await secrets.destroy(key);
     } else {
       await secrets.delete(key);
     }

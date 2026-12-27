@@ -32,14 +32,6 @@ function hasEntries(rule: string | string[] | Record<string, string> | undefined
   return typeof rule === 'string' ? rule.trim() !== '' : Object.keys(rule).length > 0;
 }
 
-function isOidcProvider5xx(err: OidcError): boolean {
-  if (err.code !== 'http_error' && err.code !== 'token_exchange_failed') return false;
-  const match = /\b(\d{3})$/.exec(err.message);
-  if (!match) return false;
-  const status = Number(match[1]);
-  return status >= 500 && status <= 599;
-}
-
 const ALLOWED_PROVIDER_ERROR_CODES = new Set([
   // RFC 6749 §4.1.2.1
   'invalid_request',
@@ -341,7 +333,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
           return callbackError(err.code, err.message, err.status, err.retryAfter);
         }
         if (err instanceof OidcError) {
-          if (isOidcProvider5xx(err)) {
+          if ((err.providerStatus ?? 0) >= 500) {
             return callbackError('oidc_provider_error', 'OIDC provider unavailable', 502);
           }
           const status = err.code === 'group_not_allowed' ? 403 : 401;

@@ -100,10 +100,13 @@ export interface OidcClientOptions extends Partial<Omit<OidcConfig, 'defaultRole
 
 export class OidcError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** HTTP status the provider answered with, when the error comes from a provider response. */
+  readonly providerStatus?: number;
+  constructor(code: string, message: string, providerStatus?: number) {
     super(message);
     this.name = 'OidcError';
     this.code = code;
+    if (providerStatus !== undefined) this.providerStatus = providerStatus;
   }
 }
 
@@ -635,7 +638,7 @@ export async function revokeOidcToken(input: RevokeOidcTokenInput): Promise<bool
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
-    throw new OidcError('revocation_failed', `Token revocation endpoint returned ${response.status}`);
+    throw new OidcError('revocation_failed', `Token revocation endpoint returned ${response.status}`, response.status);
   }
   return true;
 }
@@ -735,7 +738,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
       signal: init?.signal ?? AbortSignal.timeout(requestTimeoutMs),
     });
     if (!response.ok) {
-      throw new OidcError('http_error', `OIDC request to ${url} failed with ${response.status}`);
+      throw new OidcError('http_error', `OIDC request to ${url} failed with ${response.status}`, response.status);
     }
     return (await response.json()) as T;
   }
@@ -842,7 +845,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         signal: AbortSignal.timeout(requestTimeoutMs),
       });
       if (!response.ok) {
-        throw new OidcError('token_exchange_failed', `Token endpoint returned ${response.status}`);
+        throw new OidcError('token_exchange_failed', `Token endpoint returned ${response.status}`, response.status);
       }
       const tokens = (await response.json()) as TokenResponse;
       if (!tokens.access_token) throw new OidcError('invalid_token_response', 'Token response is missing access_token');
@@ -859,7 +862,7 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
         signal: AbortSignal.timeout(userInfoTimeoutMs),
       });
       if (!response.ok) {
-        throw new OidcError('userinfo_failed', `UserInfo endpoint returned ${response.status}`);
+        throw new OidcError('userinfo_failed', `UserInfo endpoint returned ${response.status}`, response.status);
       }
       const body = (await response.json()) as unknown;
       if (!isPlainObject(body)) {
