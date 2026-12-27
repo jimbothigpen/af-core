@@ -94,7 +94,7 @@ describe('template local auth, session revocation, and local-users router', () =
     const { PATCH: patchUser } = await import('../src/app/api/auth/local-users/[id]/route');
     const { POST: resetUserPw } = await import('../src/app/api/auth/local-users/[id]/reset-password/route');
     const { POST: changeOwnPw } = await import('../src/app/api/auth/local-users/password/route');
-    const { getCurrentPublicUser, toSuiteUser } = await import('../src/lib/auth');
+    const { getCurrentPublicUser } = await import('../src/lib/auth');
 
     // Auth capabilities reflect LOCAL_LOGIN_ENABLED dynamically
     expect(await (await getAuthCaps(new Request('http://localhost:3000/api/auth/capabilities'))).json()).toMatchObject({
@@ -130,7 +130,7 @@ describe('template local auth, session revocation, and local-users router', () =
       get: (name) => (name === 'af_template_session' ? { value: adminCookieValue } : undefined),
     });
     expect(ssrUser?.username).toBe('breakglass-admin');
-    expect(toSuiteUser(ssrUser)).toEqual({ label: 'breakglass-admin', role: 'admin' });
+    expect(ssrUser?.role).toBe('admin');
     expect(await getCurrentPublicUser(undefined)).toBeNull();
 
     // Cross-origin CSRF mutation is rejected

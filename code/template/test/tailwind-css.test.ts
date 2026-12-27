@@ -6,6 +6,10 @@ import { describe, expect, it } from 'vitest';
 import tailwindConfig from '../tailwind.config.mjs';
 
 describe('template tailwind CSS build', () => {
+  it('includes core Next shell utilities', async () => {
+    expect(tailwindConfig.content.some((entry) => String(entry).includes('dist/next/'))).toBe(true);
+  });
+
   it('includes @agent-fabric/core/ui utility classes such as .md:hidden', async () => {
     const cssPath = resolve(import.meta.dirname, '..', 'src', 'app', 'globals.css');
     const inputCss = readFileSync(cssPath, 'utf8');
