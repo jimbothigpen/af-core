@@ -101,6 +101,8 @@ describe('rule env-read', () => {
       'src/a.test.ts': 'process.env.ONLY_IN_TEST;',
       'scripts/build.mjs': 'process.env.ONLY_IN_SCRIPT;',
       'vitest.config.ts': 'process.env.ONLY_IN_CONFIG;',
+      'docker/agent/image-test/run.mjs': 'process.env.ONLY_IN_TEST;',
+      'e2e-tests/run.mjs': 'process.env.ONLY_IN_TEST;',
     });
     expect((await run(dir)).ok).toBe(true);
   });
@@ -129,16 +131,19 @@ describe('rule env-docs', () => {
     expect(row(result.output, 'env-docs')[0]).toBeGreaterThan(5);
   });
 
-  it('finds unknown and old names in each of them', async () => {
+  it('finds unknown and old names in .env.example and compose, and only old names in README', async () => {
     const dir = service({
-      '.env.example': '# NEXTAUTH_URL=\n',
-      'README.md': 'The setting `LOG_LEVEL` is read. Formerly DATABASE_HOST.\n',
+      '.env.example': '# NEXTAUTH_URL=\nLOG_LEVEL=info\n',
+      'README.md': 'Set `HTTP_PROXY`, `ANTHROPIC_AUTH_TOKEN`, `DOCKER_HOST` or `LOG_LEVEL`. Formerly DATABASE_HOST.\n',
       'deploy/compose.prod.yaml': 'x-env: &env\n  SHARED_NAME: 1\nservices:\n  app:\n    image: af-xyz:latest\n    environment:\n      <<: *env\n      APP_SECRET: "${OTHER_SECRET}"\n',
     });
     const output = (await run(dir)).output!;
     expect(output).toContain('FAIL env-docs .env.example:1: NEXTAUTH_URL is an old name; use PUBLIC_URL');
-    expect(output).toContain('FAIL env-docs README.md:1: LOG_LEVEL is neither');
-    expect(output).toContain('DATABASE_HOST is an old name');
+    expect(output).toContain('FAIL env-docs .env.example:2: LOG_LEVEL is neither');
+    for (const name of ['HTTP_PROXY', 'ANTHROPIC_AUTH_TOKEN', 'DOCKER_HOST', 'LOG_LEVEL']) {
+      expect(output).not.toContain(`README.md:1: ${name}`);
+    }
+    expect(output).toContain('FAIL env-docs README.md:1: DATABASE_HOST is an old name');
     for (const name of ['SHARED_NAME', 'APP_SECRET', 'OTHER_SECRET']) expect(output).toContain(`${name} is neither`);
   });
 });
