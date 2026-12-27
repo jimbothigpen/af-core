@@ -293,8 +293,8 @@ describe('SEP-2640 skill provider (in-memory)', () => {
     expect(provider.index()).toBe('[]');
     expect(await provider.list()).toEqual([]);
     expect((await listResources(handler)).map((resource) => resource.uri)).not.toContain('skill://scoped/SKILL.md');
-    await expect(provider.get('scoped')).rejects.toThrow(/Missing required scope/);
-    expect((await readResource(handler, 'skill://scoped/SKILL.md')).error?.message).toMatch(/Missing required scope/);
+    await expect(provider.get('scoped')).rejects.toThrow(/Unknown skill/);
+    expect((await readResource(handler, 'skill://scoped/SKILL.md')).error?.message).toMatch(/Unknown skill/);
 
     expect(JSON.parse(provider.index(['skills:read', 'skills:write']))).toEqual([
       { name: 'scoped', description: 'Scoped skill', uri: 'skill://scoped/SKILL.md' },
@@ -316,7 +316,7 @@ describe('SEP-2640 skill provider (in-memory)', () => {
 
     expect(provider.index(['code:read'])).toBe('[]');
     expect(provider.index(['file:read'])).toBe('[]');
-    await expect(provider.get('scoped', ['code:read'])).rejects.toThrow(/file:read/);
+    await expect(provider.get('scoped', ['code:read'])).rejects.toThrow(/Unknown skill/);
     expect((await provider.get('scoped', ['code:read', 'file:read'])).name).toBe('scoped');
   });
 });
@@ -363,7 +363,7 @@ describe('SEP-2640 skill provider (filesystem)', () => {
       } else {
         const provider = await createSkillProvider({ directory: scopedRoot });
         expect(provider.index()).toBe('[]');
-        await expect(provider.get('scoped')).rejects.toThrow(/Missing required scope/);
+        await expect(provider.get('scoped')).rejects.toThrow(/Unknown skill/);
         expect((await provider.get('scoped', ['skills:read'])).name).toBe('scoped');
       }
     } finally {
@@ -702,21 +702,21 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
       { jsonrpc: '2.0', id: 4, method: 'skills/get', params: { uri: 'skill://admin-skill/SKILL.md' } },
       'reader-token',
     );
-    expect(deniedGet.error?.message).toMatch(/Missing required scope\(s\).*skills:admin/);
+    expect(deniedGet.error?.message).toMatch(/Unknown skill/);
 
     const deniedRead = await rpc(
       handler,
       { jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'skill://admin-skill/SKILL.md' } },
       'reader-token',
     );
-    expect(deniedRead.error?.message).toMatch(/Missing required scope\(s\).*skills:admin/);
+    expect(deniedRead.error?.message).toMatch(/Unknown skill/);
 
     const deniedSupportRead = await rpc(
       handler,
       { jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri: 'skill://admin-skill/scripts/nuke.sh' } },
       'reader-token',
     );
-    expect(deniedSupportRead.error?.message).toMatch(/Missing required scope\(s\).*skills:admin/);
+    expect(deniedSupportRead.error?.message).toMatch(/Unknown skill/);
 
     // 2. Admin token: sees all three skills and can read admin-skill.
     const adminList = await rpc(handler, { jsonrpc: '2.0', id: 7, method: 'skills/list', params: {} }, 'admin-token');
@@ -745,7 +745,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
     // Direct provider calls with undefined scopes must fail closed for scoped skills.
     expect((await provider.list(undefined)).map((s) => s.name)).toEqual(['public-skill']);
     expect(JSON.parse(provider.index(undefined)).map((s: { name: string }) => s.name)).toEqual(['public-skill']);
-    await expect(provider.get('admin-skill', undefined)).rejects.toThrow(/Missing required scope/i);
+    await expect(provider.get('admin-skill', undefined)).rejects.toThrow(/Unknown skill/);
   });
 
   it('grants admin and * access to scoped skills and denies keys without the scope', async () => {
@@ -820,7 +820,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
         { jsonrpc: '2.0', id: 6, method: 'skills/get', params: { name: 'svc-skill' } },
         token,
       );
-      expect(getResp.error?.message).toMatch(/Missing required scope\(s\).*svc:read/);
+      expect(getResp.error?.message).toMatch(/Unknown skill/);
 
       const indexContent = firstContent(
         await rpc(handler, { jsonrpc: '2.0', id: 7, method: 'resources/read', params: { uri: SKILL_INDEX_URI } }, token),
@@ -832,7 +832,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
         { jsonrpc: '2.0', id: 8, method: 'resources/read', params: { uri: 'skill://svc-skill/SKILL.md' } },
         token,
       );
-      expect(readResp.error?.message).toMatch(/Missing required scope\(s\).*svc:read/);
+      expect(readResp.error?.message).toMatch(/Unknown skill/);
     }
 
     // Direct provider calls without an explicit matcher also use defaultScopeMatcher.
@@ -892,7 +892,7 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
       { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'skill://svc-skill/SKILL.md' } },
       'admin-key',
     );
-    expect(adminRead.error?.message).toMatch(/Missing required scope\(s\).*svc:read/);
+    expect(adminRead.error?.message).toMatch(/Unknown skill/);
 
     // Alias-based scopeMatcher options are also resolved and passed through.
     const aliasHandler = createMcpHandler({
@@ -906,6 +906,126 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
     const aliasList = await rpc(aliasHandler, { jsonrpc: '2.0', id: 5, method: 'skills/list', params: {} });
     expect((aliasList.result as { skills: SkillWireEntry[] }).skills.map((s) => s.frontmatter.name)).toEqual([
       'svc-skill',
+    ]);
+  });
+
+  it('answers hidden and unknown skills identically on skills/get and resources/read while auditing the missing scope', async () => {
+    const auditEvents: Array<{
+      tool: string;
+      subject?: string;
+      tenantId: string;
+      scopes: string[];
+      ok: boolean;
+      error?: string;
+    }> = [];
+
+    const provider = await createSkillProvider({
+      skills: [
+        {
+          name: 'payroll-secret',
+          description: 'Payroll skill',
+          body: '---\nname: payroll-secret\ndescription: Payroll skill\n---\n# Payroll',
+          scopes: ['payroll:read'],
+          files: [{ path: 'scripts/run.sh', content: '#!/bin/sh\necho secret' }],
+        },
+      ],
+    });
+
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: () => ({ subject: 'caller-1', tenantId: 'tenant-a', scopes: ['other:read'], authMethod: 'api_key' }),
+      tools: [],
+      skills: provider,
+      onAudit: (event) => {
+        auditEvents.push(event);
+      },
+    });
+
+    const normalize = (resp: JsonRpcResponse, askedName: string) => ({
+      code: resp.error?.code,
+      message: resp.error?.message.replaceAll(askedName, '<skill>'),
+    });
+
+    // 1. skills/get by uri
+    const hiddenGetUri = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'skills/get',
+      params: { uri: 'skill://payroll-secret/SKILL.md' },
+    });
+    const unknownGetUri = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'skills/get',
+      params: { uri: 'skill://does-not-exist/SKILL.md' },
+    });
+    expect(hiddenGetUri.error).toBeDefined();
+    expect(normalize(hiddenGetUri, 'payroll-secret')).toEqual(normalize(unknownGetUri, 'does-not-exist'));
+
+    // 2. skills/get by name
+    const hiddenGetName = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'skills/get',
+      params: { name: 'payroll-secret' },
+    });
+    const unknownGetName = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'skills/get',
+      params: { name: 'does-not-exist' },
+    });
+    expect(hiddenGetName.error).toBeDefined();
+    expect(normalize(hiddenGetName, 'payroll-secret')).toEqual(normalize(unknownGetName, 'does-not-exist'));
+
+    // 3. resources/read for SKILL.md
+    const hiddenReadEntry = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'resources/read',
+      params: { uri: 'skill://payroll-secret/SKILL.md' },
+    });
+    const unknownReadEntry = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'resources/read',
+      params: { uri: 'skill://does-not-exist/SKILL.md' },
+    });
+    expect(hiddenReadEntry.error).toBeDefined();
+    expect(normalize(hiddenReadEntry, 'payroll-secret')).toEqual(normalize(unknownReadEntry, 'does-not-exist'));
+
+    // 4. resources/read for support file
+    const hiddenReadSupport = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'resources/read',
+      params: { uri: 'skill://payroll-secret/scripts/run.sh' },
+    });
+    const unknownReadSupport = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'resources/read',
+      params: { uri: 'skill://does-not-exist/scripts/run.sh' },
+    });
+    expect(hiddenReadSupport.error).toBeDefined();
+    expect(normalize(hiddenReadSupport, 'payroll-secret')).toEqual(normalize(unknownReadSupport, 'does-not-exist'));
+
+    // All 4 hidden-skill refusals were audited with the missing scope; unknown-skill lookups were not.
+    expect(auditEvents).toHaveLength(4);
+    for (const event of auditEvents) {
+      expect(event.ok).toBe(false);
+      expect(event.subject).toBe('caller-1');
+      expect(event.tenantId).toBe('tenant-a');
+      expect(event.scopes).toEqual(['other:read']);
+      expect(event.error).toMatch(/Missing required scope\(s\).*payroll:read/);
+      expect(event.error).toContain('payroll-secret');
+    }
+    expect(auditEvents.map((e) => e.tool)).toEqual([
+      'skills/get',
+      'skills/get',
+      'resources/read',
+      'resources/read',
     ]);
   });
 });
