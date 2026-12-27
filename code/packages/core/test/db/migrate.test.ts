@@ -14,6 +14,7 @@ import {
   uuidToText,
 } from '../../src/db/convertTable.js';
 import {
+  auditMigrations,
   coreMigrations,
   eventMigrations,
   eventWebhookMigrations,
@@ -838,3 +839,88 @@ describe.skipIf(!getTestDatabaseUrl())(
     });
   },
 );
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(
+    `auditMigrations index on audit_logs (${backend})`,
+    () => {
+      let client: DbClient | undefined;
+      let schema: PgTestSchema | undefined;
+
+      afterEach(async () => {
+        await client?.close();
+        client = undefined;
+        await schema?.drop();
+        schema = undefined;
+      });
+
+      async function getAuditLogIndexes(db: DbClient): Promise<Array<{ name: string; columns: string[] }>> {
+        if (db.backend === 'postgres') {
+          const res = await db.pool.query<{ index_name: string; columns: string[] }>(`
+            SELECT i.relname AS index_name,
+                   array_agg(a.attname::text ORDER BY k.ord) AS columns
+            FROM pg_class t
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            JOIN pg_index ix ON ix.indrelid = t.oid
+            JOIN pg_class i ON i.oid = ix.indexrelid
+            JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+            WHERE n.nspname = current_schema()
+              AND t.relname = 'audit_logs'
+            GROUP BY i.relname
+            ORDER BY i.relname
+          `);
+          return res.rows.map((r) => ({ name: r.index_name, columns: r.columns }));
+        }
+        const indexes = db.sqlite
+          .prepare<[], { name: string }>(`PRAGMA index_list("audit_logs")`)
+          .all();
+        return indexes
+          .map((idx) => {
+            const cols = db.sqlite
+              .prepare<[], { seqno: number; name: string }>(`PRAGMA index_info("${idx.name}")`)
+              .all()
+              .sort((a, b) => a.seqno - b.seqno)
+              .map((c) => c.name);
+            return { name: idx.name, columns: cols };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
+      }
+
+      it('creates the (tenant_id, created_at, id) index and is idempotent when run twice', async () => {
+        if (backend === 'postgres') {
+          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'audit_logs_idx');
+          client = await schema.createClient({ env: {} });
+        } else {
+          client = await createDbClient({
+            backend: 'sqlite',
+            sqlitePath: ':memory:',
+            assertHa: false,
+          });
+        }
+
+        const migrations = [...coreMigrations, ...auditMigrations];
+        const first = await runAdvisoryMigrations(client, { migrations });
+        expect(first.applied).toEqual(migrations.map((m) => m.id));
+        expect(first.skipped).toEqual([]);
+
+        const indexesAfterFirst = await getAuditLogIndexes(client);
+        const tenantIdx = indexesAfterFirst.find(
+          (idx) =>
+            idx.columns.length === 3 &&
+            idx.columns[0] === 'tenant_id' &&
+            idx.columns[1] === 'created_at' &&
+            idx.columns[2] === 'id',
+        );
+        expect(tenantIdx).toBeDefined();
+
+        const second = await runAdvisoryMigrations(client, { migrations });
+        expect(second.applied).toEqual([]);
+        expect(second.skipped).toEqual(migrations.map((m) => m.id));
+
+        const indexesAfterSecond = await getAuditLogIndexes(client);
+        expect(indexesAfterSecond).toEqual(indexesAfterFirst);
+      });
+    },
+  );
+}
