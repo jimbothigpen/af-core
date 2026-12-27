@@ -594,16 +594,20 @@ export function createMcpClient(options: McpClientOptions): McpClient {
 
     async callTool(
       params: McpCallToolParams,
-      _resultSchema?: unknown,
+      resultSchemaOrOptions?: unknown,
       callOptions?: { signal?: AbortSignal },
     ): Promise<McpCallToolResult> {
+      const signal = callOptions?.signal
+        ?? (callOptions === undefined && isPlainObject(resultSchemaOrOptions) && 'signal' in resultSchemaOrOptions
+          ? (resultSchemaOrOptions as { signal?: AbortSignal }).signal
+          : undefined);
       const result = await rpc<McpCallToolResult>(
         'tools/call',
         {
           name: params.name,
           arguments: params.arguments ?? {},
         },
-        callOptions?.signal,
+        signal,
       );
 
       if (result.content !== undefined && (!Array.isArray(result.content)
