@@ -119,10 +119,16 @@ export async function withWriteLock<TResult>(
   client: DbClient | TransactionClient,
   fn: () => Promise<TResult> | TResult,
 ): Promise<TResult> {
+  if (isTransactionClient(client)) {
+    const txState = txStates.get(client);
+    if (txState && !txState.active) {
+      throw new Error('The transaction has already ended');
+    }
+    return fn();
+  }
   if (
     client.backend === 'postgres' ||
-    txStorage.getStore()?.get(getRootKey(client))?.active ||
-    isTransactionClient(client)
+    txStorage.getStore()?.get(getRootKey(client))?.active
   ) {
     return fn();
   }

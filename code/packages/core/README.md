@@ -56,9 +56,9 @@ each underlying connection, including across built package entry points (`db`,
 until an open transaction finishes, so its rollback cannot discard them. Route
 standalone writes through `withWriteLock`; raw writes that bypass the lock can
 still become part of another request's open transaction. Work left running
-after a transaction ends opens its own transaction or lock instead of joining
-the ended one, and passing an ended `tx` handle to `withTransaction` throws
-`'The transaction has already ended'`. Use `encodeCursor` / `decodeCursor` for
+after a transaction ends must use the root client (opening its own transaction
+or lock) instead of `tx` or `tx.db`; passing an ended `tx` handle to
+`withTransaction` or `withWriteLock` throws `'The transaction has already ended'`. Use `encodeCursor` / `decodeCursor` for
 pagination cursors; invalid cursors throw `InvalidCursorError`.
 
 `pendingMigrations(client, migrations)` returns unapplied migration IDs without
@@ -422,7 +422,7 @@ Internal MCP, config, and ops object checks reuse `isPlainObject` from
 `@agent-fabric/core/ui` exports:
 
 - Primitives: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` (alongside `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`). `PageLayout` no longer applies a double outer margin.
-- Form accessibility: `FormField` links its label to a single child element's `id` (generating one when absent), merges existing `aria-describedby` with the displayed hint or error ID, and sets `aria-invalid` when an error is present; when `htmlFor` is given and the single child has no `id`, `FormField` leaves the child's `id` and ARIA attributes untouched so the matching `id` and ARIA attributes belong to the nested input. Errors replace hints and retain `role="alert"`; custom child components must forward these props to their control. `ConfigAssistantPanel` announces errors with `role="alert"` and applied results with `role="status"`.
+- Form accessibility: `FormField` links its label to a single child element's `id` (generating one when absent), merges existing `aria-describedby` with the displayed hint or error ID, and sets `aria-invalid` when an error is present; when `htmlFor` is given and the single child has no `id`, `FormField` sets `id={htmlFor}` and the ARIA attributes when the child is a native `input`/`select`/`textarea` or core `Input`/`Select`/`Textarea`, and leaves other wrapper elements untouched so the matching `id` belongs to the nested input. Errors replace hints and retain `role="alert"`; custom child components must forward these props to their control. `ConfigAssistantPanel` announces errors with `role="alert"` and applied results with `role="status"`.
 - Dialogs: keyboard-accessible native `<dialog>` `Dialog` and `SecretOnceDialog`; `ConfirmDialog` is built on `Dialog`.
 - Settings: `SettingsPage` (`?section=id` query routing, responsive section nav, and read-only locked sections).
 - Local users & UI panels: `LocalUsersPanel` requires `localEnabled`, `isAdmin`, and `canChangeOwnPassword`, and distinguishes `no-access`, `error`, and `empty` states; `AuthenticationSection` wraps authentication settings; `ApiKeysPanel` / `apiKeysApi` provide API key listing (`{ items }`, `prefix`), creation (`{ key, ...item }`, once-shown secret), and revocation; `AuditPanel` / `auditApi` provide tenant-scoped audit log listing with actor/action/time filters and cursor pagination; `ProvidersPanel` manages shared model providers and chat/embedding models using `SettingsSchema` fields with unchanged-secret omission; `McpServersPanel` manages external MCP servers, connection tests, tool selection, and write-only auth headers; `ModelRolesPanel({ api, categoryLabels })` provides category-grouped per-role AI model configuration (`provider::model, model`), enabled/fail-open switches, env provenance badges, and per-role tests (`api.save(roles, { changed })` reports only modified role keys and reloads after save); `<AuthGate sessionUrl="/api/auth/session" capabilitiesUrl="/api/auth/capabilities" loginPath="/login">` gates protected pages (`useSession()` exposes `{ user, loading, error, capabilities, refresh }`) and `LoginScreen` reads `return_to` via `safeReturnPath`.
@@ -591,7 +591,8 @@ when DNS lookup fails, in which case it throws `SafeFetchError` with
 `X-AF-Timestamp` (Unix seconds) and `X-AF-Signature` (`sha256=<hex>` HMAC-SHA256
 over `${timestamp}.${body}`), with configurable `headerNames` (`signature`,
 `timestamp`), `redirect: 'error'` redirect refusal, and `timeoutMs` defaulting to
-`10_000` ms (10s) via `AbortSignal.timeout`. An explicit `timeoutMs` overrides
+`10_000` ms (10s) via `AbortSignal.timeout`, sharing the remaining time across
+resolved addresses when an earlier address does not answer. An explicit `timeoutMs` overrides
 this default. `WebhookSettings` configures `egress`, `allowedHosts`, `env`, and `allowedPorts`.
 
 ## OTel

@@ -15,7 +15,8 @@
 import OpenAI from 'openai';
 import { Stream } from 'openai/core/streaming';
 import { decryptSecret, isEncryptedSecret } from '../config/crypto.js';
-import { getEnvInt, getEnvOrFile } from '../config/env.js';
+import { getOpenAiTimeoutMs } from '../config/coreEnv.js';
+import { getEnvOrFile } from '../config/env.js';
 
 /** Default request timeout for non-streaming completions. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -177,11 +178,7 @@ export function resolveProviderConfig(
   const rawKey = overrides.apiKey ?? getEnvOrFile('OPENAI_API_KEY', env);
   const headerSource =
     overrides.headers !== undefined ? overrides.headers : parseCustomHeaders(getEnvOrFile('OPENAI_CUSTOM_HEADERS', env));
-  const timeoutMs =
-    overrides.timeoutMs ?? getEnvInt('OPENAI_TIMEOUT_MS', DEFAULT_REQUEST_TIMEOUT_MS, env);
-  if (overrides.timeoutMs === undefined && timeoutMs < 1) {
-    throw new Error('Invalid integer for OPENAI_TIMEOUT_MS: expected at least 1');
-  }
+  const timeoutMs = overrides.timeoutMs ?? getOpenAiTimeoutMs(env, DEFAULT_REQUEST_TIMEOUT_MS);
 
   return {
     ...(overrides.name !== undefined ? { name: overrides.name } : {}),

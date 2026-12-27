@@ -6,9 +6,15 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking (`0.4.0`)**: `OPENAI_TIMEOUT_MS` values below `1` (including `0` and negative values, which previously meant `60` s) are rejected at startup by `assertCoreEnv` with the same validation message as `resolveProviderConfig`. (`core-807`)
+- **Non-breaking**: `withWriteLock` and `createDbAuditStore` reject ended `tx` handles with `'The transaction has already ended'` on both SQLite and PostgreSQL. (`core-805`)
+- **Non-breaking**: `sendWebhook` shares remaining `timeoutMs` across resolved target addresses so a silent first address does not consume the whole timeout. (`core-806`)
+- **Non-breaking**: `FormField` links `htmlFor` to plain `input`, `select`, `textarea`, and core `Input`, `Select`, `Textarea` without an `id`, while leaving wrapper elements untouched. (`core-808`)
+- **Non-breaking**: `SkillProvider` probes unknown-extension support files once (first 64 kB, allowing UTF-8 characters split at the boundary) and reuses the kept MIME type across `resources/list` and `resources/read`. (`core-809`)
 - **Non-breaking**: Share transaction context, `txStates`, and SQLite write locks across built core entry points (`@agent-fabric/core/transaction-state.v2`), so independent store writes wait for concurrent transactions instead of being lost on rollback. (`core-784`)
 - **Non-breaking**: `withTransaction` and `withWriteLock` treat an ended transaction's async context as inactive, and calling `withTransaction` with an ended `tx` handle throws `'The transaction has already ended'`. (`core-785`)
 - **Non-breaking**: A webhook renewal without a cursor that reaches a process which does not watch the subscription takes it over first, so events since the last delivery are not lost; when the takeover fails, the renewal is refused and can be repeated. (`core-786`)
+- **Non-breaking**: A webhook renewal with a new key at another process takes the stored subscription over with that key, so waiting events are not lost when the earlier key was revoked. (`core-804`)
 - **Non-breaking**: Use `.immediate()` transactions on SQLite read-then-write webhook delivery and idempotency claims to prevent `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT` errors across concurrent processes. (`core-787`)
 - **Non-breaking**: Validate `OPENAI_TIMEOUT_MS` with `getEnvInt` (`>= 1`) and `assertCoreEnv` instead of silently parsing `'30s'` as `30` ms. (`core-788`)
 - **Non-breaking**: `createGuardedFetch` and `sendWebhook` try each validated address in order on connection failures without replaying requests after connection; `connectTimeoutMs` applies per address. (`core-789`)

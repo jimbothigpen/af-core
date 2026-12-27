@@ -632,6 +632,11 @@ function requestOnce(
   });
 }
 
+/** Shares the remaining time before `deadline` across `remaining` targets, leaving the last target unbounded. */
+export function remainingTargetTimeout(deadline: number, remaining: number): number | undefined {
+  return remaining > 1 ? Math.max(1, deadline - Date.now()) / remaining : undefined;
+}
+
 export async function requestAcrossTargets<T>(
   targets: readonly ResolvedTarget[],
   signal: AbortSignal,
@@ -716,7 +721,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       const response = await requestAcrossTargets(
         targets,
         signal,
-        (index) => targets.length - index > 1 ? Math.max(1, deadline - Date.now()) / (targets.length - index) : undefined,
+        (index) => remainingTargetTimeout(deadline, targets.length - index),
         (target, attemptSignal, connected) => requestOnce(
           target, method, hopHeaders, body, maxBytes, Math.max(1, deadline - Date.now()),
           attemptSignal, options.onResponseChunk, connected,
