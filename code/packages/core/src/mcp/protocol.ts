@@ -14,9 +14,12 @@ interface RequestContext {
 
 export function createAuthenticatedMcpProtocol(
   factory: (auth: McpAuthContext, request: Request) => McpServer | Promise<McpServer>,
-  options: { maxSubscriptions?: number },
+  options: { maxSubscriptions?: number; maxBodyBytes?: number },
 ): (request: Request, auth: McpAuthContext) => Promise<Response> {
   const requests = new AsyncLocalStorage<RequestContext>();
+  const maxRequestBodySize = options.maxBodyBytes === 0 || options.maxBodyBytes === Number.POSITIVE_INFINITY
+    ? Number.MAX_SAFE_INTEGER
+    : options.maxBodyBytes;
   const handler = createMcpHandler(async (context) => {
     const state = requests.getStore();
     if (!state || context.authInfo !== state.authInfo) throw new Error('Missing MCP authentication context');
@@ -27,7 +30,11 @@ export function createAuthenticatedMcpProtocol(
       state.factoryFailure = { error };
       throw error;
     }
-  }, { legacy: 'stateless', maxSubscriptions: options.maxSubscriptions });
+  }, {
+    legacy: 'stateless',
+    maxSubscriptions: options.maxSubscriptions,
+    ...(maxRequestBodySize !== undefined ? { maxRequestBodySize } : {}),
+  });
 
   return async (request, auth) => {
     const authInfo: AuthInfo = {
