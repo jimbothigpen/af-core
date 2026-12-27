@@ -53,10 +53,23 @@ interface ActiveTxState {
   savepointSeq: number;
 }
 
-const txStorage = new AsyncLocalStorage<Map<object, ActiveTxState>>();
-const sqliteMutexes = new WeakMap<BetterSqliteDatabase, Promise<void>>();
-/** The locks that the current async call chain holds; `held` turns false on release, also for work it left running. */
-const lockStorage = new AsyncLocalStorage<Map<BetterSqliteDatabase, { held: boolean }>>();
+interface TransactionState {
+  txStorage: AsyncLocalStorage<Map<object, ActiveTxState>>;
+  sqliteMutexes: WeakMap<BetterSqliteDatabase, Promise<void>>;
+  /** The locks that the current async call chain holds; `held` turns false on release, also for work it left running. */
+  lockStorage: AsyncLocalStorage<Map<BetterSqliteDatabase, { held: boolean }>>;
+}
+
+// Bump .v1 when the shared state shape changes; separately bundled entries must agree.
+const transactionStateKey = Symbol.for('@agent-fabric/core/transaction-state.v1');
+const sharedGlobal = globalThis as typeof globalThis & {
+  [transactionStateKey]?: TransactionState;
+};
+const { txStorage, sqliteMutexes, lockStorage } = sharedGlobal[transactionStateKey] ??= {
+  txStorage: new AsyncLocalStorage<Map<object, ActiveTxState>>(),
+  sqliteMutexes: new WeakMap<BetterSqliteDatabase, Promise<void>>(),
+  lockStorage: new AsyncLocalStorage<Map<BetterSqliteDatabase, { held: boolean }>>(),
+};
 
 function resolveIsolationSql(isolation?: IsolationLevel): string | undefined {
   if (isolation === undefined) return undefined;
