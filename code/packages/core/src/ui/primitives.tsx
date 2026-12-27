@@ -8,7 +8,7 @@
 
 'use client';
 
-import { useId, useMemo, useRef, useState } from 'react';
+import { cloneElement, isValidElement, useId, useMemo, useRef, useState } from 'react';
 import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
@@ -402,6 +402,12 @@ export interface FormFieldProps {
   className?: string;
 }
 
+interface FormFieldChildProps {
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean | 'true' | 'false' | 'grammar' | 'spelling';
+}
+
 export function FormField({
   label,
   htmlFor,
@@ -411,10 +417,26 @@ export function FormField({
   children,
   className,
 }: FormFieldProps): ReactNode {
+  const childElement = isValidElement<FormFieldChildProps>(children) ? children : null;
+  const childProps = childElement?.props;
+  const { fieldId, errorId, hintId, describedBy } = useFieldMeta(
+    htmlFor ?? childProps?.id,
+    error,
+    hint,
+    childProps?.['aria-describedby'],
+  );
+  const enhancedChild = childElement
+    ? cloneElement(childElement, {
+        id: childProps?.id ?? fieldId,
+        'aria-describedby': describedBy,
+        'aria-invalid': error ? true : childProps?.['aria-invalid'],
+      })
+    : children;
+
   return (
     <div data-component="form-field" className={cx('space-y-1.5', className)}>
       <label
-        htmlFor={htmlFor}
+        htmlFor={fieldId}
         className="block text-sm font-medium text-af-dark-primary dark:text-af-light-primary"
       >
         {label}
@@ -424,13 +446,15 @@ export function FormField({
           </span>
         ) : null}
       </label>
-      {children}
+      {enhancedChild}
       {error ? (
-        <p role="alert" className="text-xs text-af-status-error">
+        <p id={errorId} role="alert" className="text-xs text-af-status-error">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-xs text-af-dark-300 dark:text-af-light-300">{hint}</p>
+        <p id={hintId} className="text-xs text-af-dark-300 dark:text-af-light-300">
+          {hint}
+        </p>
       ) : null}
     </div>
   );

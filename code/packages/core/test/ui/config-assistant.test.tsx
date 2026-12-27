@@ -536,7 +536,7 @@ describe('ConfigAssistantPanel safety and validation (core-507)', () => {
 
   it('announces errors with role="alert" and applied results with role="status"', async () => {
     const errorConfig = configWith([]);
-    const errorRunner = runnerWithEvents([{ type: 'error', error: 'Model timeout' }]).runner;
+    const errorRunner = runnerWithEvents([{ type: 'error', error: 'Model timeout', finishReason: 'error' }]).runner;
     const errorContainer = mountPanel({ config: errorConfig, runner: errorRunner, schema });
     await submitPrompt(errorContainer, 'Increase limit');
 

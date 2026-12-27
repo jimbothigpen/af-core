@@ -557,8 +557,8 @@ export function ConfigAssistantPanel({
         </details>
       ) : null}
 
-      {error ? <p className="text-xs text-af-status-error">{error}</p> : null}
-      {appliedNote ? <p className="text-xs text-af-status-success">{appliedNote}</p> : null}
+      {error ? <p role="alert" className="text-xs text-af-status-error">{error}</p> : null}
+      {appliedNote ? <p role="status" className="text-xs text-af-status-success">{appliedNote}</p> : null}
 
       <form onSubmit={submit} className="flex items-end gap-2">
         <textarea
