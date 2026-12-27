@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../../src/config/crypto.js';
+import { assertCoreEnv } from '../../src/config/index.js';
 import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
   OpenAiChatModel,
   OpenAiEmbeddingModel,
   createAiClient,
@@ -111,6 +113,17 @@ describe('provider config', () => {
     expect(config.apiKey).toBeUndefined();
     const client = createOpenAiClient({ env: {} });
     expect(client).toBeDefined();
+  });
+
+  it('validates OPENAI_TIMEOUT_MS: refuses 30s and non-positive values, accepts 30000, and defaults when empty', () => {
+    expect(() => resolveProviderConfig({ OPENAI_TIMEOUT_MS: '30s' })).toThrow(/OPENAI_TIMEOUT_MS/);
+    expect(() => resolveProviderConfig({ OPENAI_TIMEOUT_MS: '0' })).toThrow(/OPENAI_TIMEOUT_MS/);
+    expect(() => resolveProviderConfig({ OPENAI_TIMEOUT_MS: '-5' })).toThrow(/OPENAI_TIMEOUT_MS/);
+    expect(() => assertCoreEnv({ OPENAI_TIMEOUT_MS: '30s' })).toThrow(/OPENAI_TIMEOUT_MS/);
+
+    expect(resolveProviderConfig({ OPENAI_TIMEOUT_MS: '30000' }).timeoutMs).toBe(30_000);
+    expect(resolveProviderConfig({ OPENAI_TIMEOUT_MS: '' }).timeoutMs).toBe(DEFAULT_REQUEST_TIMEOUT_MS);
+    expect(resolveProviderConfig({}).timeoutMs).toBe(DEFAULT_REQUEST_TIMEOUT_MS);
   });
 });
 
