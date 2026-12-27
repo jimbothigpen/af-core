@@ -420,7 +420,7 @@ describe.skipIf(!pgUrl)('fullText (postgres-only)', () => {
 
   beforeEach(async () => {
     await execSql(client, 'DROP TABLE IF EXISTS "docs"');
-    await execSql(client, 'DROP TABLE IF EXISTS "af_migrations"');
+    await execSql(client, 'DROP TABLE IF EXISTS "ran_migrations"');
     await execSql(
       client,
       `CREATE TABLE "docs" (
