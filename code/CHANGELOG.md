@@ -4,6 +4,15 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking (`0.4.0`)**: Assistant-generated forms no longer support `password` fields; forms containing them are refused with `"Field type password is not allowed."`, and every built-in form displays `"This form was made by the assistant. Do not enter passwords or keys."`. (`core-771`)
+- **Non-breaking**: Settings assistant deletion proposals now use the same current-value comparison and `409 Conflict` message as setting proposals. (`core-765`)
+- **Non-breaking**: MCP server settings separate **All tools** from **Only selected tools** and reject saving an empty selection, preventing accidental permission widening. (`core-768`)
+- **Non-breaking**: Deduplicate MCP event webhook delivery across handlers sharing a claim-capable subscription store (`60s` claim), retry busy claims (`503`), and persist webhook subscription start cursors via `setStartCursor`. (`core-779`)
+- **Non-breaking**: Added suite icons for `af-agnt`, `af-orch`, `af-gtwy`, and `af-engn` in `SUITE_SERVICES` and `SERVICE_GLYPHS`. (`core-772`)
+- **Non-breaking**: Populate `ip`, `user_agent`, and `detail_json` in `writeAudit` and support `filter.ip` in `listAudit` when `auditMigrations` columns exist (checked once per database). (`core-753`)
+- **Non-breaking**: Fix unbounded lock state growth by removing freed/expired in-memory lock entries (preserving monotonic fencing tokens) and setting/renewing a 7-day TTL on Redis lock `:seq` keys. (`core-774`)
+- **Non-breaking**: Added `extended?: boolean` option to `revertTable` so reverting an extended table (`convertTable(..., { extended: true })`) restores original index names on PostgreSQL and SQLite. (`core-775`)
+
 - **Breaking (`0.4.0`)**: `isDeliverableUrl` throws `SafeFetchError` (`code: 'dns_failed'`) when DNS lookup fails instead of returning `false`. (`core-735`)
 - **Non-breaking**: added `assertCoreEnv(env)` (`CORE_BOOL_ENV_VARS`, `CORE_INT_ENV_VARS`) to `@agent-fabric/core/config` and wired it first in the `register()` hook of `af-template` so mistyped core boolean or integer settings fail startup with one error naming all invalid variables. (`core-720`)
 - **Non-breaking**: completed built-in OpenAPI route descriptions in `buildCoreRoutes` (`events` and `mcpProtocolVersions` on `/api/capabilities`, `400`/`404` on `POST /api/mcp`, `503` on local-user routes, `405` on `DELETE /api/keys/{id}`). (`core-742`)
