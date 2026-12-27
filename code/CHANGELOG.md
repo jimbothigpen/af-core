@@ -12,6 +12,7 @@
 - **Non-breaking**: Align `docs/{ARCHITECTURE,CHARTER,MODELS}.md`, `code/packages/models/README.md`, and `docs/adoption/{outgoing-models,sign-in,upgrade-0.4}.md` with `0.4.0` (`core-813`, `core-814`, `core-815`, `core-817`, `core-820`).
 - **Non-breaking**: Align `README.md`, `CONTRIBUTING.md`, `code/README.md`, `code/packages/core/README.md`, `code/packages/verify/README.md`, `code/template/{README.md,.env.example}`, `docs/adoption/requests.md`, and `code/packages/core/test/docs/adoption.test.ts` with `0.4.0` (`core-811`, `core-812`, `core-821`, `e696b513`).
 - **Non-breaking**: Document `createOidcClient({ defaultRole: '' })` role change in `docs/adoption/upgrade-0.4.md` and `ConfigManager.getDocument(key)` in `docs/adoption/settings-data.md` (PM fix).
+- **Non-breaking**: Add `::ffff:0:0/96` and `2001::/32` to `blockedAddressRanges`, and throw `Cannot read REDIS_CA_FILE` without path or cause when `REDIS_CA_FILE` cannot be read.
 
 ## 0.4.0 — 2026-12-27
 

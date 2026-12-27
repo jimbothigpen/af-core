@@ -147,10 +147,16 @@ export function buildRedisOptions(
     throw new Error('Redis configuration cannot specify both url and host');
   }
 
+  let ca: string | undefined;
+  if (cfg.caFile) {
+    try {
+      ca = readFileSync(cfg.caFile, 'utf8');
+    } catch {
+      throw new Error('Cannot read REDIS_CA_FILE');
+    }
+  }
   const tlsOptions =
-    cfg.tls || cfg.caFile
-      ? { ...(cfg.caFile ? { ca: readFileSync(cfg.caFile, 'utf8') } : {}) }
-      : undefined;
+    cfg.tls || ca !== undefined ? { ...(ca !== undefined ? { ca } : {}) } : undefined;
 
   const options: RedisOptions = {
     db: cfg.db ?? 0,
