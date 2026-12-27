@@ -63,6 +63,10 @@ jobs:
       - name: Lint workspaces
         run: npm run lint --workspaces --if-present
 
+      - name: Install redis-server for tests that start their own
+        working-directory: .
+        run: sudo docker cp "${{ job.services.redis.id }}:/usr/local/bin/redis-server" /usr/local/bin/redis-server && redis-server --version
+
       - name: Run unit and integration tests
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/af_core_test
