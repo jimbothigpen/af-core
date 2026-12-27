@@ -191,7 +191,7 @@ Each entry supplies a setting name and its resolved value. Required values must 
 
 `getEnvIntStrict(name, { fallback, min, max }, env)` and `getEnvBoolStrict(name, { fallback }, env)` from `@agent-fabric/core/config` stop startup on a mistyped setting instead of silently using a default. Integers must be digits only, a safe integer, and inside the optional inclusive `min`/`max` bounds; booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored). An unset variable (or unset `_FILE`) returns `fallback`; a set-but-empty value, any other value, or an unreadable `_FILE` throws an error naming the setting. `getEnvBool` accepts `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored) and `getEnvInt` accepts signed whole numbers; malformed non-empty values throw errors naming the setting without its value, while unset/empty values keep their `fallback`.
 
-`assertCoreEnv(env = process.env)` (along with `CORE_BOOL_ENV_VARS` and `CORE_INT_ENV_VARS`) validates every boolean and integer environment variable read by `@agent-fabric/core` at startup and throws a single `Error` naming all mistyped settings.
+`assertCoreEnv(env = process.env)` (along with `CORE_BOOL_ENV_VARS` and `CORE_INT_ENV_VARS`) validates every boolean and integer environment variable read by `@agent-fabric/core` at startup and throws a single `Error` naming all mistyped settings. Call it first at startup (in Next.js: first in `register()`), before importing modules that read settings themselves; otherwise the message names only one.
 
 ## Secrets
 

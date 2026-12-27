@@ -5,7 +5,6 @@
  * so Next.js never analyses DB code for the Edge runtime.
  */
 
-import { assertCoreEnv } from '@agent-fabric/core/config';
 import { config, log, migrate } from './server';
 
 export type MigrationState = 'pending' | 'done' | 'failed';
@@ -61,7 +60,6 @@ export function migrationState(): MigrationState {
 
 /** Runs migrations once per process; records (but does not throw) failures and retries every 30 s until done. */
 export function runBoot(): Promise<void> {
-  assertCoreEnv();
   bootPromise ??= attemptBoot();
   return bootPromise;
 }

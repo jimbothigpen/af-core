@@ -6,13 +6,7 @@ import { config } from '@/lib/server';
 export const dynamic = 'force-dynamic';
 
 export default async function HomePage() {
-  let user = null;
-  try {
-    const cookieStore = await cookies();
-    user = await getCurrentPublicUser(cookieStore);
-  } catch {
-    user = null;
-  }
+  const user = await getCurrentPublicUser(await cookies()).catch(() => null);
 
   return (
     <main className="mx-auto max-w-2xl space-y-4">

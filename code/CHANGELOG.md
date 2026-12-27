@@ -4,8 +4,8 @@
 
 ### `@agent-fabric/core`
 
-- **Non-breaking**: `isDeliverableUrl` throws `SafeFetchError` (`code: 'dns_failed'`) when DNS lookup fails instead of returning `false`. (`core-735`)
-- **Non-breaking**: added `assertCoreEnv(env)` (`CORE_BOOL_ENV_VARS`, `CORE_INT_ENV_VARS`) to `@agent-fabric/core/config` and wired it first in `af-template` `runBoot()` so mistyped core boolean or integer settings fail startup with one error naming all invalid variables. (`core-720`)
+- **Breaking (`0.4.0`)**: `isDeliverableUrl` throws `SafeFetchError` (`code: 'dns_failed'`) when DNS lookup fails instead of returning `false`. (`core-735`)
+- **Non-breaking**: added `assertCoreEnv(env)` (`CORE_BOOL_ENV_VARS`, `CORE_INT_ENV_VARS`) to `@agent-fabric/core/config` and wired it first in the `register()` hook of `af-template` so mistyped core boolean or integer settings fail startup with one error naming all invalid variables. (`core-720`)
 - **Non-breaking**: completed built-in OpenAPI route descriptions in `buildCoreRoutes` (`events` and `mcpProtocolVersions` on `/api/capabilities`, `400`/`404` on `POST /api/mcp`, `503` on local-user routes, `405` on `DELETE /api/keys/{id}`). (`core-742`)
 - **Non-breaking**: a configuration change made while a service starts, before its Redis subscription is confirmed, is no longer missed.
 - **Non-breaking**: improve filled primary, danger, and sign-in button text contrast to WCAG AA (`bg-af-accent-filled` `#0369a1` / `bg-af-status-danger` `#b91c1c`) in light and dark themes, preserving link, border, and icon colours. (`core-764`)

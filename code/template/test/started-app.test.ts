@@ -92,6 +92,28 @@ function startNextApp(port: number, extraEnv: Record<string, string>): ChildProc
 }
 
 describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () => {
+  it('names every mistyped setting in one message and serves nothing', async () => {
+    const port = await getFreePort();
+    const child = startNextApp(port, { OIDC_ENABLED: 'maybe', DB_POOL_MAX: '5O' });
+    let output = '';
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`No message: ${output}`)), 20_000);
+        child.stderr!.on('data', (chunk: Buffer) => {
+          output += String(chunk);
+          if (/OIDC_ENABLED.*DB_POOL_MAX/.test(output)) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      const status = await fetch(`http://127.0.0.1:${port}/api/ready`).then((res) => res.status, () => 0);
+      expect(status).not.toBe(200);
+    } finally {
+      await stopChild(child);
+    }
+  }, 30_000);
+
   it(
     'GET /api/ready returns 200 within 20s when started with SQLite',
     async () => {
