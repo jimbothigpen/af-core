@@ -71,7 +71,7 @@ export abstract class BaseModelProvider<CONFIG = Record<string, any>> {
     if (custom.chatModels.some((m) => m.key === key)) {
       return;
     }
-    const modelList = await this.getModelList();
+    const modelList = await this.discover();
     if (!modelList.chat.some((m) => m.key === key)) {
       throw new Error(invalidMessage);
     }
@@ -85,7 +85,7 @@ export abstract class BaseModelProvider<CONFIG = Record<string, any>> {
     if (custom.embeddingModels.some((m) => m.key === key)) {
       return;
     }
-    const modelList = await this.getModelList();
+    const modelList = await this.discover();
     if (!modelList.embedding.some((m) => m.key === key)) {
       throw new Error(invalidMessage);
     }
