@@ -400,7 +400,6 @@ describe('template local auth, session revocation, and local-users router', () =
 
   it('CORE-028: no trusted address means no common ceiling across distinct usernames', async () => {
     vi.stubEnv('TRUST_PROXY', '0');
-    vi.stubEnv('LOCAL_LOGIN_UNKNOWN_IP_RPM', '');
     const { POST: postLogin } = await import('../src/app/api/auth/login/route');
 
     for (let i = 1; i <= 25; i += 1) {
@@ -707,7 +706,6 @@ describe('template local auth, session revocation, and local-users router', () =
 
   it('CORE-034: repeated failed attempts on one username with no trusted IP do not lock out another username', async () => {
     vi.stubEnv('TRUST_PROXY', '0');
-    vi.stubEnv('LOCAL_LOGIN_UNKNOWN_IP_RPM', '');
     vi.stubEnv('LOCAL_LOGIN_RPM', '');
     const { POST: postLogin } = await import('../src/app/api/auth/login/route');
 
