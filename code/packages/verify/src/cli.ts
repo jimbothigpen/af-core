@@ -21,7 +21,7 @@ import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
 import { runGalleryCommand } from './gallery.js';
 import { runShellReferenceCommand, shellCheck } from './shell.js';
-import { uiCheck } from './ui.js';
+import { reportUnusedCoreParts, uiCheck } from './ui.js';
 
 interface NamedCheck {
   name: string;
@@ -69,9 +69,20 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
       check: adapterCheck(dir, { strictAdapters: options.strictAdapters, mode: options.mode }),
     });
   }
-  // Opt-in: `ui` is enabled with `--checks ui` (and `--only ui`).
-  if (options.checks.has('ui') || options.only?.has('ui')) {
-    checks.push({ name: 'ui', check: uiCheck(dir, { strictUiTokens: options.strictUiTokens }) });
+  // Opt-in: `ui` is enabled with `--checks ui`, `--only ui`, or `--strict-ui`.
+  if (
+    options.checks.has('ui') ||
+    options.only?.has('ui') ||
+    (options.strictUi && !options.only && !options.skip.has('ui'))
+  ) {
+    checks.push({
+      name: 'ui',
+      check: uiCheck(dir, {
+        strictUiTokens: options.strictUiTokens,
+        strictUi: options.strictUi,
+        strictAdapters: options.strictAdapters,
+      }),
+    });
   }
   // Opt-in: `shell` is enabled with `--checks shell` (and `--only shell`).
   if (options.checks.has('shell') || options.only?.has('shell')) {
@@ -148,6 +159,7 @@ async function runCheckWithDeadline(entry: NamedCheck, baseOptions: RunCommandOp
 function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<string> {
   if (options.only) return options.only;
   const all = new Set<string>([...ALL_CHECK_NAMES, ...options.checks]);
+  if (options.strictUi) all.add('ui');
   for (const name of options.skip) all.delete(name);
   return all;
 }
@@ -232,6 +244,10 @@ export async function main(argv: readonly string[]): Promise<number> {
 
   const failed = results.filter((result) => !result.ok);
   const passed = results.length - failed.length;
+  if (options.reportUnused) {
+    const unusedReport = reportUnusedCoreParts(options.dir);
+    if (unusedReport) process.stdout.write(`\n${unusedReport}\n`);
+  }
   process.stdout.write(`\naf-verify: ${passed}/${results.length} checks passed\n`);
   return failed.length === 0 ? 0 : 1;
 }

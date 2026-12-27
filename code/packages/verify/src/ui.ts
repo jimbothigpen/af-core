@@ -12,8 +12,9 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import type * as ts from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
 
@@ -33,7 +34,40 @@ export interface UiCheckOptions {
    * check instead of emitting warnings. Defaults to `false`.
    */
   strictUiTokens?: boolean;
+  /**
+   * When `true`, enables all strict suite UI contract checks (layout metadata,
+   * ServiceShell, ServiceDocument, standardSettingsSections, client directive,
+   * raw HTML elements, tailwind config, globals.css, page max-width, unused
+   * exceptions, and core package minor version warnings). Defaults to `false`.
+   */
+  strictUi?: boolean;
+  /**
+   * When `true` alongside `strictUi`, every `ui.exceptions` entry must also
+   * include a non-empty `approvedBy` field. Defaults to `false`.
+   */
+  strictAdapters?: boolean;
+  /**
+   * Optional map of newest published versions for `@agent-fabric/core`,
+   * `@agent-fabric/models`, and `@agent-fabric/verify` (used for testing or
+   * overriding the bundled minor version).
+   */
+  publishedVersions?: Partial<Record<CorePackageName, string>>;
 }
+
+export type CorePackageName = '@agent-fabric/core' | '@agent-fabric/models' | '@agent-fabric/verify';
+
+const CORE_PACKAGE_NAMES: readonly CorePackageName[] = [
+  '@agent-fabric/core',
+  '@agent-fabric/models',
+  '@agent-fabric/verify',
+] as const;
+
+const TAILWIND_CONFIG_CANDIDATES = [
+  'tailwind.config.ts',
+  'tailwind.config.js',
+  'tailwind.config.mjs',
+  'tailwind.config.cjs',
+] as const;
 
 const LAYOUT_CANDIDATES = [
   'src/app/layout.tsx',
@@ -244,9 +278,13 @@ function normalizeRelPath(rel: string): string {
 interface UiExceptionEntry {
   file?: unknown;
   reason?: unknown;
+  approvedBy?: unknown;
 }
 
-function loadUiExceptions(dir: string): { exceptions: Map<string, string>; error?: string } {
+function loadUiExceptions(
+  dir: string,
+  requireApprovedBy = false,
+): { exceptions: Map<string, string>; error?: string } {
   const exceptions = new Map<string, string>();
   const configPath = join(dir, 'af-verify.json');
   if (!existsSync(configPath)) return { exceptions };
@@ -283,6 +321,15 @@ function loadUiExceptions(dir: string): { exceptions: Map<string, string>; error
       return {
         exceptions,
         error: `invalid af-verify.json: ui.exceptions entry for "${entry.file}" requires a non-empty reason`,
+      };
+    }
+    if (
+      requireApprovedBy &&
+      (typeof entry.approvedBy !== 'string' || entry.approvedBy.trim().length === 0)
+    ) {
+      return {
+        exceptions,
+        error: `invalid af-verify.json: ui.exceptions entry for "${entry.file}" requires approvedBy (who and when) with --strict-ui and --strict-adapters`,
       };
     }
     exceptions.set(normalizeRelPath(entry.file), entry.reason.trim());
@@ -487,27 +534,49 @@ function layoutRendersSuiteShell(dir: string, layoutRel: string): boolean {
   if (!source) return false;
   const active = new Set<ts.Node>();
 
-  const coreImport = (node: ts.Node): boolean => {
+  const coreImport = (node: ts.Node): string | undefined => {
     let declaration: ts.Node | undefined = node;
     while (declaration && !ts.isImportDeclaration(declaration)) declaration = declaration.parent;
-    return !!declaration && ts.isImportDeclaration(declaration)
-      && !declaration.importClause?.isTypeOnly
-      && ts.isStringLiteral(declaration.moduleSpecifier)
-      && declaration.moduleSpecifier.text === '@agent-fabric/core/ui';
+    if (
+      !declaration ||
+      !ts.isImportDeclaration(declaration) ||
+      declaration.importClause?.isTypeOnly ||
+      !ts.isStringLiteral(declaration.moduleSpecifier)
+    ) {
+      return undefined;
+    }
+    const spec = declaration.moduleSpecifier.text;
+    return spec === '@agent-fabric/core/ui' || spec === '@agent-fabric/core/next' ? spec : undefined;
   };
+
+  const isCoreShellName = (name: string, mod: string | undefined): boolean =>
+    (mod === '@agent-fabric/core/ui' && name === 'SuiteShell') ||
+    (mod === '@agent-fabric/core/next' && name === 'ServiceShell');
 
   const followsSymbol = (symbol: ts.Symbol | undefined): boolean => {
     if (!symbol) return false;
     for (const declaration of symbol.declarations ?? []) {
-      if (ts.isImportSpecifier(declaration) && !declaration.isTypeOnly
-        && (declaration.propertyName ?? declaration.name).text === 'SuiteShell'
-        && coreImport(declaration)) return true;
+      if (
+        ts.isImportSpecifier(declaration) &&
+        !declaration.isTypeOnly &&
+        isCoreShellName((declaration.propertyName ?? declaration.name).text, coreImport(declaration))
+      ) {
+        return true;
+      }
       if (ts.isExportSpecifier(declaration)) {
         const exportedFrom = declaration.parent.parent;
-        if (!declaration.isTypeOnly && !exportedFrom.isTypeOnly
-          && exportedFrom.moduleSpecifier && ts.isStringLiteral(exportedFrom.moduleSpecifier)
-          && exportedFrom.moduleSpecifier.text === '@agent-fabric/core/ui'
-          && (declaration.propertyName ?? declaration.name).text === 'SuiteShell') return true;
+        if (
+          !declaration.isTypeOnly &&
+          !exportedFrom.isTypeOnly &&
+          exportedFrom.moduleSpecifier &&
+          ts.isStringLiteral(exportedFrom.moduleSpecifier) &&
+          isCoreShellName(
+            (declaration.propertyName ?? declaration.name).text,
+            exportedFrom.moduleSpecifier.text,
+          )
+        ) {
+          return true;
+        }
       }
     }
     if (symbol.flags & ts.SymbolFlags.Alias) {
@@ -520,9 +589,14 @@ function layoutRendersSuiteShell(dir: string, layoutRel: string): boolean {
   const expressionRenders = (expression: ts.Expression | ts.JsxNamespacedName): boolean => {
     if (ts.isPropertyAccessExpression(expression)) {
       const namespace = checker.getSymbolAtLocation(expression.expression);
-      if (expression.name.text === 'SuiteShell' && namespace?.declarations?.some(
-        (declaration) => ts.isNamespaceImport(declaration) && coreImport(declaration),
-      )) return true;
+      if (
+        namespace?.declarations?.some((declaration) => {
+          const mod = ts.isNamespaceImport(declaration) ? coreImport(declaration) : undefined;
+          return isCoreShellName(expression.name.text, mod);
+        })
+      ) {
+        return true;
+      }
     }
     return followsSymbol(checker.getSymbolAtLocation(expression));
   };
@@ -567,11 +641,597 @@ function layoutRendersSuiteShell(dir: string, layoutRel: string): boolean {
   return followsSymbol(module && checker.getExportsOfModule(module).find((symbol) => symbol.name === 'default'));
 }
 
+const RAW_ELEMENT_REPLACEMENTS: Record<string, string> = {
+  button: 'Button from @agent-fabric/core/ui',
+  input: 'Input from @agent-fabric/core/ui',
+  select: 'Select from @agent-fabric/core/ui',
+  textarea: 'Textarea from @agent-fabric/core/ui',
+  table: 'DataTable from @agent-fabric/core/ui',
+  dialog: 'Dialog or ConfirmDialog from @agent-fabric/core/ui',
+};
+
+const MAX_WIDTH_OR_MARGIN_RE = /\b(?:max-w-[^\s"']+|mx-auto|container)\b/;
+
+function parseSourceFile(rel: string, raw: string): ts.SourceFile {
+  const tsCompiler = getTs();
+  const kind = rel.endsWith('.tsx')
+    ? tsCompiler.ScriptKind.TSX
+    : rel.endsWith('.jsx')
+      ? tsCompiler.ScriptKind.JSX
+      : rel.endsWith('.ts')
+        ? tsCompiler.ScriptKind.TS
+        : tsCompiler.ScriptKind.JS;
+  return tsCompiler.createSourceFile(rel, raw, tsCompiler.ScriptTarget.Latest, true, kind);
+}
+
+function lineOfNode(sf: ts.SourceFile, node: ts.Node): number {
+  return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+}
+
+function hasUseClientDirective(sf: ts.SourceFile): boolean {
+  const tsCompiler = getTs();
+  const first = sf.statements[0];
+  return (
+    !!first &&
+    tsCompiler.isExpressionStatement(first) &&
+    tsCompiler.isStringLiteralLike(first.expression) &&
+    first.expression.text === 'use client'
+  );
+}
+
+function collectCoreImports(sf: ts.SourceFile): Array<{
+  module: string;
+  imported: string;
+  localName: string;
+  line: number;
+  isTypeOnly: boolean;
+}> {
+  const tsCompiler = getTs();
+  const imports: Array<{
+    module: string;
+    imported: string;
+    localName: string;
+    line: number;
+    isTypeOnly: boolean;
+  }> = [];
+  for (const stmt of sf.statements) {
+    if (!tsCompiler.isImportDeclaration(stmt) || !tsCompiler.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const mod = stmt.moduleSpecifier.text;
+    if (!mod.startsWith('@agent-fabric/core')) continue;
+    const clause = stmt.importClause;
+    if (!clause) continue;
+    const declTypeOnly = Boolean(clause.isTypeOnly);
+    if (clause.namedBindings && tsCompiler.isNamedImports(clause.namedBindings)) {
+      for (const spec of clause.namedBindings.elements) {
+        const imported = (spec.propertyName ?? spec.name).text;
+        const localName = spec.name.text;
+        imports.push({
+          module: mod,
+          imported,
+          localName,
+          line: lineOfNode(sf, spec),
+          isTypeOnly: declTypeOnly || Boolean(spec.isTypeOnly),
+        });
+      }
+    }
+  }
+  return imports;
+}
+
+function checkStrictRootLayout(dir: string, layoutRel: string): UiFinding[] {
+  const tsCompiler = getTs();
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, layoutRel), 'utf8');
+  } catch {
+    return [];
+  }
+  const sf = parseSourceFile(layoutRel, raw);
+  const imports = collectCoreImports(sf);
+  const findings: UiFinding[] = [];
+
+  const serviceMetaLocal = imports.find(
+    (i) => !i.isTypeOnly && i.module === '@agent-fabric/core/icons' && i.imported === 'serviceMetadata',
+  )?.localName;
+  const serviceDocLocal = imports.find(
+    (i) =>
+      !i.isTypeOnly &&
+      (i.module === '@agent-fabric/core/next/document' || i.module === '@agent-fabric/core/next') &&
+      i.imported === 'ServiceDocument',
+  )?.localName;
+
+  let usesServiceMetadata = false;
+  let rendersServiceDocument = false;
+  let metadataExportLine: number | undefined;
+
+  const visit = (node: ts.Node): void => {
+    if (
+      tsCompiler.isVariableDeclaration(node) &&
+      tsCompiler.isIdentifier(node.name) &&
+      node.name.text === 'metadata'
+    ) {
+      metadataExportLine = lineOfNode(sf, node);
+    }
+    if (serviceMetaLocal && tsCompiler.isCallExpression(node) && tsCompiler.isIdentifier(node.expression)) {
+      if (node.expression.text === serviceMetaLocal) usesServiceMetadata = true;
+    }
+    if (tsCompiler.isPropertyAssignment(node) || tsCompiler.isShorthandPropertyAssignment(node)) {
+      const propName = tsCompiler.isIdentifier(node.name)
+        ? node.name.text
+        : tsCompiler.isStringLiteral(node.name)
+          ? node.name.text
+          : undefined;
+      if (propName === 'icons' || propName === 'manifest' || propName === 'themeColor') {
+        const corePart =
+          propName === 'themeColor'
+            ? 'serviceViewport from @agent-fabric/core/icons'
+            : 'serviceMetadata from @agent-fabric/core/icons';
+        findings.push({
+          file: layoutRel,
+          line: lineOfNode(sf, node),
+          kind: 'own-layout-metadata',
+          severity: 'error',
+          message: `root layout defines own "${propName}"; use ${corePart}`,
+        });
+      }
+    }
+    if (tsCompiler.isJsxOpeningElement(node) || tsCompiler.isJsxSelfClosingElement(node)) {
+      const tag = tsCompiler.isIdentifier(node.tagName) ? node.tagName.text : undefined;
+      if (tag && serviceDocLocal && tag === serviceDocLocal) {
+        rendersServiceDocument = true;
+      }
+      if (tag === 'html' || tag === 'body' || tag === 'ThemeProvider') {
+        findings.push({
+          file: layoutRel,
+          line: lineOfNode(sf, node),
+          kind: 'own-document-wrapper',
+          severity: 'error',
+          message: `root layout renders <${tag}> directly; use ServiceDocument from @agent-fabric/core/next/document`,
+        });
+      }
+    }
+    tsCompiler.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  if (!usesServiceMetadata) {
+    findings.push({
+      file: layoutRel,
+      line: metadataExportLine ?? 1,
+      kind: 'missing-service-metadata',
+      severity: 'error',
+      message: 'root layout must use serviceMetadata from @agent-fabric/core/icons',
+    });
+  }
+  if (!rendersServiceDocument) {
+    findings.push({
+      file: layoutRel,
+      line: 1,
+      kind: 'missing-service-document',
+      severity: 'error',
+      message: 'root layout must render ServiceDocument from @agent-fabric/core/next/document',
+    });
+  }
+  return findings;
+}
+
+function isReturnedRootJsx(node: ts.JsxOpeningElement | ts.JsxSelfClosingElement): boolean {
+  const tsCompiler = getTs();
+  let cur: ts.Node = tsCompiler.isJsxOpeningElement(node) ? node.parent : node;
+  while (cur.parent && tsCompiler.isParenthesizedExpression(cur.parent)) {
+    cur = cur.parent;
+  }
+  return Boolean(
+    cur.parent && (tsCompiler.isReturnStatement(cur.parent) || tsCompiler.isArrowFunction(cur.parent)),
+  );
+}
+
+function checkStrictUiFile(rel: string, raw: string): UiFinding[] {
+  const tsCompiler = getTs();
+  const sf = parseSourceFile(rel, raw);
+  const imports = collectCoreImports(sf);
+  const findings: UiFinding[] = [];
+  const isClient = hasUseClientDirective(sf);
+
+  if (!isClient) {
+    for (const imp of imports) {
+      if (!imp.isTypeOnly && imp.module === '@agent-fabric/core/ui' && /^[a-z]/.test(imp.imported)) {
+        findings.push({
+          file: rel,
+          line: imp.line,
+          kind: 'server-client-helper-import',
+          severity: 'error',
+          message: `file without 'use client' imports "${imp.imported}" from @agent-fabric/core/ui (causes 500); add 'use client' or use server-safe helpers from @agent-fabric/core/icons or @agent-fabric/core/next`,
+        });
+      }
+    }
+  }
+
+  const suiteShellLocals = new Set(
+    imports
+      .filter((i) => !i.isTypeOnly && i.module === '@agent-fabric/core/ui' && i.imported === 'SuiteShell')
+      .map((i) => i.localName),
+  );
+  for (const imp of imports) {
+    if (!imp.isTypeOnly && imp.module === '@agent-fabric/core/ui' && imp.imported === 'SuiteShell') {
+      findings.push({
+        file: rel,
+        line: imp.line,
+        kind: 'direct-suite-shell',
+        severity: 'error',
+        message: 'SuiteShell used directly; use ServiceShell from @agent-fabric/core/next',
+      });
+    }
+  }
+
+  const settingsPageImp = imports.find(
+    (i) => !i.isTypeOnly && i.module === '@agent-fabric/core/ui' && i.imported === 'SettingsPage',
+  );
+  const standardSectionsLocal = imports.find(
+    (i) =>
+      !i.isTypeOnly &&
+      i.module === '@agent-fabric/core/ui' &&
+      i.imported === 'standardSettingsSections',
+  )?.localName;
+  let callsStandardSections = false;
+  let settingsPageTagLine: number | undefined;
+
+  const isPageOrLayout = /^(?:page|layout)\.[jt]sx?$/i.test(basename(rel));
+
+  const checkWrapperClassAttr = (attr: ts.JsxAttribute): void => {
+    if (attr.name.getText(sf) !== 'className' || !attr.initializer) return;
+    let text: string | undefined;
+    if (tsCompiler.isStringLiteral(attr.initializer)) {
+      text = attr.initializer.text;
+    } else if (
+      tsCompiler.isJsxExpression(attr.initializer) &&
+      attr.initializer.expression &&
+      tsCompiler.isStringLiteralLike(attr.initializer.expression)
+    ) {
+      text = attr.initializer.expression.text;
+    }
+    if (text && MAX_WIDTH_OR_MARGIN_RE.test(text)) {
+      findings.push({
+        file: rel,
+        line: lineOfNode(sf, attr),
+        kind: 'page-max-width-wrapper',
+        severity: 'error',
+        message:
+          'page or layout sets max-width or side margins around whole content; use PageLayout from @agent-fabric/core/ui',
+      });
+    }
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (
+      standardSectionsLocal &&
+      tsCompiler.isCallExpression(node) &&
+      tsCompiler.isIdentifier(node.expression) &&
+      node.expression.text === standardSectionsLocal
+    ) {
+      callsStandardSections = true;
+    }
+
+    if (tsCompiler.isJsxOpeningElement(node) || tsCompiler.isJsxSelfClosingElement(node)) {
+      const tag = tsCompiler.isIdentifier(node.tagName) ? node.tagName.text : undefined;
+      if (tag) {
+        if (suiteShellLocals.has(tag)) {
+          findings.push({
+            file: rel,
+            line: lineOfNode(sf, node),
+            kind: 'direct-suite-shell',
+            severity: 'error',
+            message: 'SuiteShell used directly; use ServiceShell from @agent-fabric/core/next',
+          });
+        }
+        if (settingsPageImp && tag === settingsPageImp.localName) {
+          settingsPageTagLine ??= lineOfNode(sf, node);
+        }
+        const replacement = RAW_ELEMENT_REPLACEMENTS[tag];
+        if (replacement) {
+          findings.push({
+            file: rel,
+            line: lineOfNode(sf, node),
+            kind: 'raw-html-element',
+            severity: 'error',
+            message: `raw <${tag}> element used; use ${replacement}`,
+          });
+        }
+        if (isPageOrLayout && isReturnedRootJsx(node)) {
+          for (const prop of node.attributes.properties) {
+            if (tsCompiler.isJsxAttribute(prop)) checkWrapperClassAttr(prop);
+          }
+        }
+      }
+    }
+
+    if (
+      tsCompiler.isPropertyAccessExpression(node) &&
+      tsCompiler.isIdentifier(node.expression) &&
+      (node.expression.text === 'window' || node.expression.text === 'globalThis') &&
+      (node.name.text === 'confirm' || node.name.text === 'alert')
+    ) {
+      findings.push({
+        file: rel,
+        line: lineOfNode(sf, node),
+        kind: 'raw-window-dialog',
+        severity: 'error',
+        message: `${node.expression.text}.${node.name.text}() used; use ConfirmDialog or Dialog from @agent-fabric/core/ui`,
+      });
+    }
+
+    tsCompiler.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  if (settingsPageImp && !callsStandardSections) {
+    findings.push({
+      file: rel,
+      line: settingsPageTagLine ?? settingsPageImp.line,
+      kind: 'settings-without-standard-sections',
+      severity: 'error',
+      message: 'SettingsPage used without standardSettingsSections from @agent-fabric/core/ui',
+    });
+  }
+
+  return findings;
+}
+
+function checkTailwindConfig(dir: string): UiFinding[] {
+  const tsCompiler = getTs();
+  const rel = TAILWIND_CONFIG_CANDIDATES.find((candidate) => existsSync(join(dir, candidate)));
+  if (!rel) return [];
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, rel), 'utf8');
+  } catch {
+    return [];
+  }
+  const sf = parseSourceFile(rel, raw);
+  let importedName: string | undefined;
+  for (const stmt of sf.statements) {
+    if (
+      tsCompiler.isImportDeclaration(stmt) &&
+      tsCompiler.isStringLiteral(stmt.moduleSpecifier) &&
+      stmt.moduleSpecifier.text === '@agent-fabric/core/tailwind' &&
+      stmt.importClause?.namedBindings &&
+      tsCompiler.isNamedImports(stmt.importClause.namedBindings)
+    ) {
+      for (const spec of stmt.importClause.namedBindings.elements) {
+        if ((spec.propertyName ?? spec.name).text === 'serviceTailwindConfig') {
+          importedName = spec.name.text;
+        }
+      }
+    }
+  }
+
+  const isAllowedConfigCall = (expr: ts.Expression): boolean => {
+    if (!importedName || !tsCompiler.isCallExpression(expr)) return false;
+    if (!tsCompiler.isIdentifier(expr.expression) || expr.expression.text !== importedName) return false;
+    if (expr.arguments.length === 0) return true;
+    if (expr.arguments.length > 1) return false;
+    const arg = expr.arguments[0]!;
+    if (!tsCompiler.isObjectLiteralExpression(arg)) return false;
+    return arg.properties.every((prop) => {
+      if (!tsCompiler.isPropertyAssignment(prop) && !tsCompiler.isShorthandPropertyAssignment(prop)) return false;
+      const name = tsCompiler.isIdentifier(prop.name) ? prop.name.text : undefined;
+      return name === 'content';
+    });
+  };
+
+  let valid = false;
+  let exportLine = 1;
+  for (const stmt of sf.statements) {
+    if (tsCompiler.isExportAssignment(stmt) && !stmt.isExportEquals) {
+      exportLine = lineOfNode(sf, stmt);
+      valid = isAllowedConfigCall(stmt.expression);
+      break;
+    }
+    if (
+      tsCompiler.isExpressionStatement(stmt) &&
+      tsCompiler.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === tsCompiler.SyntaxKind.EqualsToken &&
+      stmt.expression.left.getText(sf) === 'module.exports'
+    ) {
+      exportLine = lineOfNode(sf, stmt);
+      valid = isAllowedConfigCall(stmt.expression.right);
+      break;
+    }
+  }
+
+  if (valid) return [];
+  return [
+    {
+      file: rel,
+      line: exportLine,
+      kind: 'invalid-tailwind-config',
+      severity: 'error',
+      message: `${rel} must export serviceTailwindConfig({ content: [...] }) from @agent-fabric/core/tailwind`,
+    },
+  ];
+}
+
+function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
+  if (basename(rel).toLowerCase() !== 'globals.css') return [];
+  const findings: UiFinding[] = [];
+  const lines = cleaned.split(/\r?\n/);
+  const allowedCoreImport = /^@import\s+(?:url\s*\(\s*)?(['"])@agent-fabric\/core\/styles\.css\1\s*\)?\s*;$/;
+  const allowedTailwind = /^@tailwind\s+(?:base|components|utilities)\s*;$/;
+  lines.forEach((lineText, idx) => {
+    const trimmed = lineText.trim();
+    if (!trimmed) return;
+    if (allowedCoreImport.test(trimmed) || allowedTailwind.test(trimmed)) return;
+    findings.push({
+      file: rel,
+      line: idx + 1,
+      kind: 'invalid-globals-css',
+      severity: 'error',
+      message:
+        'globals.css may only import @agent-fabric/core/styles.css and @tailwind directives',
+    });
+  });
+  return findings;
+}
+
+function readOwnVerifyVersion(): string {
+  try {
+    const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version ?? '0.4.1';
+  } catch {
+    return '0.4.1';
+  }
+}
+
+function parseMinorTuple(version: string): [number, number] | undefined {
+  const match = /(\d+)\.(\d+)/.exec(version);
+  if (!match) return undefined;
+  return [Number(match[1]), Number(match[2])];
+}
+
+function checkCorePackageVersions(
+  dir: string,
+  publishedVersions?: Partial<Record<CorePackageName, string>>,
+): UiFinding[] {
+  const pkgPath = join(dir, 'package.json');
+  if (!existsSync(pkgPath)) return [];
+  let raw: string;
+  try {
+    raw = readFileSync(pkgPath, 'utf8');
+  } catch {
+    return [];
+  }
+  let parsed: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  try {
+    parsed = JSON.parse(raw) as typeof parsed;
+  } catch {
+    return [];
+  }
+
+  const fallbackVersion = readOwnVerifyVersion();
+  const lines = raw.split(/\r?\n/);
+  const findings: UiFinding[] = [];
+
+  for (const pkgName of CORE_PACKAGE_NAMES) {
+    const declared = parsed.dependencies?.[pkgName] ?? parsed.devDependencies?.[pkgName];
+    if (!declared || declared.startsWith('workspace:') || declared.startsWith('file:')) continue;
+    const declaredMinor = parseMinorTuple(declared);
+    const latestStr = publishedVersions?.[pkgName] ?? fallbackVersion;
+    const latestMinor = parseMinorTuple(latestStr);
+    if (!declaredMinor || !latestMinor) continue;
+    const isOlder =
+      declaredMinor[0] < latestMinor[0] ||
+      (declaredMinor[0] === latestMinor[0] && declaredMinor[1] < latestMinor[1]);
+    if (!isOlder) continue;
+    const lineIdx = lines.findIndex((line) => line.includes(`"${pkgName}"`));
+    findings.push({
+      file: 'package.json',
+      line: lineIdx >= 0 ? lineIdx + 1 : 1,
+      kind: 'outdated-core-package',
+      severity: 'warning',
+      message: `${pkgName} (${declared}) is older than newest published minor ${latestMinor[0]}.${latestMinor[1]} (${latestStr})`,
+    });
+  }
+
+  return findings;
+}
+
+interface CorePartCatalogEntry {
+  category: string;
+  name: string;
+  subpath: string;
+  description: string;
+}
+
+const CORE_PARTS_CATALOG: readonly CorePartCatalogEntry[] = [
+  { category: 'screens', name: 'ServiceShell', subpath: '@agent-fabric/core/next', description: 'Canonical service app frame with navigation, user menu, and health status' },
+  { category: 'screens', name: 'ServiceDocument', subpath: '@agent-fabric/core/next/document', description: 'Canonical root HTML/body/ThemeProvider wrapper' },
+  { category: 'screens', name: 'LoginScreen', subpath: '@agent-fabric/core/ui', description: 'Shared local and OIDC sign-in screen' },
+  { category: 'screens', name: 'SettingsPage', subpath: '@agent-fabric/core/ui', description: 'Query-driven settings page shell with responsive section navigation' },
+  { category: 'screens', name: 'LocalUsersPanel', subpath: '@agent-fabric/core/ui', description: 'Local user management table and password reset dialogs' },
+  { category: 'screens', name: 'AssistantChat', subpath: '@agent-fabric/core/ui', description: 'Streaming assistant chat interface for SSE agent responses' },
+  { category: 'settings sections', name: 'standardSettingsSections', subpath: '@agent-fabric/core/ui', description: 'Standard ordered suite settings section builder' },
+  { category: 'settings sections', name: 'AuthenticationSection', subpath: '@agent-fabric/core/ui', description: 'Sign-in status, password change, and local user administration section' },
+  { category: 'settings sections', name: 'ApiKeysPanel', subpath: '@agent-fabric/core/ui', description: 'API key creation, listing, and revocation settings section' },
+  { category: 'settings sections', name: 'ModelRolesPanel', subpath: '@agent-fabric/core/ui', description: 'Model role assignment and testing settings section' },
+  { category: 'settings sections', name: 'ProvidersPanel', subpath: '@agent-fabric/core/ui', description: 'AI provider configuration and testing settings section' },
+  { category: 'settings sections', name: 'McpServersPanel', subpath: '@agent-fabric/core/ui', description: 'External MCP server registration and tool testing section' },
+  { category: 'settings sections', name: 'AuditPanel', subpath: '@agent-fabric/core/ui', description: 'Admin-only audit log viewer settings section' },
+  { category: 'settings sections', name: 'ConfigAssistantPanel', subpath: '@agent-fabric/core/ui', description: 'AI-assisted configuration diff and proposal settings section' },
+  { category: 'auth', name: 'createOidcClient', subpath: '@agent-fabric/core/auth', description: 'OIDC discovery, PKCE login, callback verification, and role mapping' },
+  { category: 'auth', name: 'createSessionManager', subpath: '@agent-fabric/core/auth', description: 'Signed HTTP-only session cookie manager' },
+  { category: 'auth', name: 'assertCsrf', subpath: '@agent-fabric/core/auth', description: 'Origin/Referer CSRF guard for state-changing requests' },
+  { category: 'auth', name: 'authenticateApiKey', subpath: '@agent-fabric/core/auth', description: 'Bearer API key lookup, hash verification, and scope resolution' },
+  { category: 'auth', name: 'createLocalSessionAuthenticator', subpath: '@agent-fabric/core/auth', description: 'Local user cookie session authenticator with revocation checks' },
+  { category: 'ops', name: 'createHealthHandler', subpath: '@agent-fabric/core/ops', description: 'Standard /api/health liveness HTTP handler' },
+  { category: 'ops', name: 'createReadyHandler', subpath: '@agent-fabric/core/ops', description: 'Standard /api/ready readiness probe handler' },
+  { category: 'ops', name: 'createCapabilitiesHandler', subpath: '@agent-fabric/core/ops', description: 'Standard /api/capabilities discovery endpoint handler' },
+  { category: 'ops', name: 'createOpenApiHandler', subpath: '@agent-fabric/core/ops', description: 'Standard /api/openapi.json document handler' },
+  { category: 'ops', name: 'createLogger', subpath: '@agent-fabric/core/ops', description: 'Structured JSON logger with automatic secret redaction' },
+  { category: 'ops', name: 'idempotent', subpath: '@agent-fabric/core/ops', description: 'Idempotency-Key request deduplication wrapper' },
+  { category: 'mcp', name: 'createMcpHandler', subpath: '@agent-fabric/core/mcp', description: 'Stateless Streamable HTTP MCP server handler with auth and scope checks' },
+  { category: 'mcp', name: 'createMcpClient', subpath: '@agent-fabric/core/mcp', description: 'Resilient MCP client with retries, timeouts, and output limits' },
+  { category: 'mcp', name: 'defineMcpEvent', subpath: '@agent-fabric/core/mcp', description: 'Typed MCP event publisher and webhook dispatcher' },
+  { category: 'mcp', name: 'subscribeMcpEvents', subpath: '@agent-fabric/core/mcp', description: 'Resilient SSE MCP event subscriber with cursor persistence' },
+  { category: 'db', name: 'createDbClient', subpath: '@agent-fabric/core/db', description: 'PostgreSQL/SQLite Drizzle database client factory' },
+  { category: 'db', name: 'runAdvisoryMigrations', subpath: '@agent-fabric/core/db', description: 'Advisory-locked SQL migration runner' },
+  { category: 'db', name: 'createDbAuditStore', subpath: '@agent-fabric/core/db', description: 'Append-only database audit log store' },
+  { category: 'db', name: 'withTenant', subpath: '@agent-fabric/core/db', description: 'Row-level tenant scoping helper for database queries' },
+  { category: 'cache', name: 'createCache', subpath: '@agent-fabric/core/cache', description: 'JSON get/set/getOrSet Redis cache wrapper with graceful fallback' },
+  { category: 'cache', name: 'createRedisClient', subpath: '@agent-fabric/core/cache', description: 'Configured ioredis client factory from environment or options' },
+  { category: 'cache', name: 'createRateLimiter', subpath: '@agent-fabric/core/cache', description: 'Distributed Redis sliding-window rate limiter' },
+  { category: 'cache', name: 'createLock', subpath: '@agent-fabric/core/cache', description: 'Distributed Redis mutex/lease lock helper' },
+  { category: 'net', name: 'safeFetch', subpath: '@agent-fabric/core/net', description: 'SSRF-safe HTTP fetch blocking private/metadata IP ranges and redirects' },
+  { category: 'net', name: 'createGuardedFetch', subpath: '@agent-fabric/core/net', description: 'Reusable SSRF-guarded fetch wrapper with preset policies' },
+  { category: 'net', name: 'sendWebhook', subpath: '@agent-fabric/core/net', description: 'SSRF-safe signed outbound webhook delivery helper' },
+  { category: 'ai', name: 'createAiClient', subpath: '@agent-fabric/core/ai', description: 'Provider-agnostic OpenAI-compatible chat and embedding client' },
+  { category: 'ai', name: 'defineServiceRoles', subpath: '@agent-fabric/core/ai', description: 'Per-service model role bindings from env or app_config' },
+  { category: 'ai', name: 'createFallbackLLM', subpath: '@agent-fabric/core/ai', description: 'Ordered multi-target LLM runner with circuit breaker and Retry-After backoff' },
+];
+
+/** Reports `@agent-fabric/core` screens, settings sections, and helpers not imported by the service. */
+export function reportUnusedCoreParts(dir: string): string {
+  const files = collectFilesWithExtensions(dir, ['src', 'app', 'components', '.'], SOURCE_EXTENSIONS);
+  const usedNames = new Set<string>();
+
+  for (const rel of files) {
+    let raw: string;
+    try {
+      raw = readFileSync(join(dir, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    const sf = parseSourceFile(rel, raw);
+    for (const imp of collectCoreImports(sf)) {
+      if (!imp.isTypeOnly) usedNames.add(imp.imported);
+    }
+  }
+
+  const unused = CORE_PARTS_CATALOG.filter((entry) => !usedNames.has(entry.name));
+  if (unused.length === 0) return 'Unused @agent-fabric/core parts: none';
+
+  const lines: string[] = ['Unused @agent-fabric/core parts:'];
+  let currentCategory = '';
+  for (const entry of unused) {
+    if (entry.category !== currentCategory) {
+      currentCategory = entry.category;
+      lines.push(`  [${currentCategory}]`);
+    }
+    lines.push(`    ${entry.name} (${entry.subpath}) — ${entry.description}`);
+  }
+  return lines.join('\n');
+}
+
 /** Scans a service directory for Suite Chrome contract violations and token drift. */
 export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiFinding[] {
   const findings: UiFinding[] = [];
-  const tokenSeverity: UiFindingSeverity = options.strictUiTokens ? 'error' : 'warning';
-  const { exceptions, error: configError } = loadUiExceptions(dir);
+  const strictUi = Boolean(options.strictUi);
+  const tokenSeverity: UiFindingSeverity = options.strictUiTokens || strictUi ? 'error' : 'warning';
+  const { exceptions, error: configError } = loadUiExceptions(
+    dir,
+    strictUi && Boolean(options.strictAdapters),
+  );
+  const usedExceptions = new Set<string>();
   if (configError) {
     findings.push({
       file: 'af-verify.json',
@@ -607,6 +1267,19 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         message: 'unable to read root layout to verify <SuiteShell>',
       });
     }
+    if (strictUi) {
+      const layoutFindings = checkStrictRootLayout(dir, layoutRel);
+      if (exceptions.has(layoutRel)) {
+        if (layoutFindings.length > 0) usedExceptions.add(layoutRel);
+      } else {
+        findings.push(...layoutFindings);
+      }
+    }
+  }
+
+  if (strictUi) {
+    findings.push(...checkTailwindConfig(dir));
+    findings.push(...checkCorePackageVersions(dir, options.publishedVersions));
   }
 
   const uiFiles = collectUiFiles(dir);
@@ -649,13 +1322,16 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
-    if (exceptions.has(rel)) continue;
+    const suppressableFindings: UiFinding[] = [];
+    if (strictUi) {
+      suppressableFindings.push(...checkStrictUiFile(rel, raw));
+    }
 
     const lines = cleaned.split(/\r?\n/);
     lines.forEach((lineText, idx) => {
       const lineNo = idx + 1;
       for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
-        findings.push({
+        suppressableFindings.push({
           file: rel,
           line: lineNo,
           kind: 'raw-tailwind-color',
@@ -664,7 +1340,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         });
       }
       for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
-        findings.push({
+        suppressableFindings.push({
           file: rel,
           line: lineNo,
           kind: 'arbitrary-size-class',
@@ -673,10 +1349,15 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         });
       }
     });
+
+    if (exceptions.has(rel)) {
+      if (suppressableFindings.length > 0) usedExceptions.add(rel);
+    } else {
+      findings.push(...suppressableFindings);
+    }
   }
 
   for (const rel of collectCssFiles(dir)) {
-    if (exceptions.has(rel)) continue;
     let raw: string;
     try {
       raw = readFileSync(join(dir, rel), 'utf8');
@@ -684,9 +1365,14 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       continue;
     }
     const cleaned = stripCssCommentsKeepLines(raw);
+    const cssFindings: UiFinding[] = [];
+
+    if (strictUi) {
+      cssFindings.push(...checkStrictGlobalsCss(rel, cleaned));
+    }
 
     for (const match of cleaned.matchAll(CSS_GLOBAL_SELECTOR_RE)) {
-      findings.push({
+      cssFindings.push({
         file: rel,
         line: lineNumberAt(cleaned, match.index ?? 0),
         kind: 'css-global-override',
@@ -698,7 +1384,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     for (const { prop, value, offset } of extractCssDeclarations(cleaned)) {
       const declLine = lineNumberAt(cleaned, offset);
       if (/^--af-[a-z0-9-]+$/i.test(prop)) {
-        findings.push({
+        cssFindings.push({
           file: rel,
           line: declLine,
           kind: 'css-global-override',
@@ -709,7 +1395,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
 
       const withoutUrls = value.replace(/url\s*\([^)]*\)/gi, 'url()');
       for (const match of withoutUrls.matchAll(CSS_HEX_COLOR_RE)) {
-        findings.push({
+        cssFindings.push({
           file: rel,
           line: declLine,
           kind: 'css-own-color',
@@ -723,7 +1409,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         if (!inner) {
           continue;
         }
-        findings.push({
+        cssFindings.push({
           file: rel,
           line: declLine,
           kind: 'css-own-color',
@@ -736,7 +1422,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
           .replace(/var\s*\([^)]*\)/gi, '')
           .replace(/['"][^'"]*['"]/g, '');
         for (const match of withoutVarsAndUrls.matchAll(CSS_NAMED_COLOR_RE)) {
-          findings.push({
+          cssFindings.push({
             file: rel,
             line: declLine,
             kind: 'css-own-color',
@@ -751,7 +1437,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     lines.forEach((lineText, idx) => {
       const lineNo = idx + 1;
       for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
-        findings.push({
+        cssFindings.push({
           file: rel,
           line: lineNo,
           kind: 'raw-tailwind-color',
@@ -760,7 +1446,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         });
       }
       for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
-        findings.push({
+        cssFindings.push({
           file: rel,
           line: lineNo,
           kind: 'arbitrary-size-class',
@@ -769,6 +1455,25 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         });
       }
     });
+
+    if (exceptions.has(rel)) {
+      if (cssFindings.length > 0) usedExceptions.add(rel);
+    } else {
+      findings.push(...cssFindings);
+    }
+  }
+
+  if (strictUi) {
+    for (const excFile of exceptions.keys()) {
+      if (!usedExceptions.has(excFile)) {
+        findings.push({
+          file: 'af-verify.json',
+          kind: 'unused-exception',
+          severity: 'error',
+          message: `unused ui.exceptions entry for "${excFile}" — remove it or fix the file path`,
+        });
+      }
+    }
   }
 
   return findings;
