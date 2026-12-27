@@ -168,7 +168,7 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
       `);
     } else {
       if (!pgSchema) throw new Error('expected pgSchema');
-      await client.close().catch(() => {});
+      await Promise.resolve(client.close()).catch(() => {});
       await pgSchema.reset();
       client = await openPgClient();
       await execSql(
@@ -386,12 +386,11 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     expect(hit.excerpt).not.toContain('\u0003');
     expect(hit.excerpt).toContain('<img onerror=alert(1)>');
 
-    const parts = (hit as unknown as { parts?: Array<{ text: string; match: boolean }> }).parts;
-    expect(Array.isArray(parts)).toBe(true);
-    expect(parts!.length).toBeGreaterThan(0);
-    expect(parts!.map((p) => p.text).join('')).toBe(hit.excerpt);
-    expect(parts!.some((p) => p.match && p.text.toLowerCase() === 'invoice')).toBe(true);
-    expect(parts!.some((p) => !p.match && p.text.includes('<img onerror=alert(1)>'))).toBe(true);
+    expect(hit.parts).toBeInstanceOf(Array);
+    expect(hit.parts.length).toBeGreaterThan(0);
+    expect(hit.parts.map((p) => p.text).join('')).toBe(hit.excerpt);
+    expect(hit.parts.some((p) => p.match && p.text.toLowerCase() === 'invoice')).toBe(true);
+    expect(hit.parts.some((p) => !p.match && p.text.includes('<img onerror=alert(1)>'))).toBe(true);
   });
 
   it.skipIf(Boolean(skip) || backend !== 'postgres')('strips U+0002 and U+0003 from stored text before cutting parts', async () => {
@@ -411,12 +410,11 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     const hits = await searchFullText(client, { table: 'docs', query: 'invoice', limit: 10 });
     expect(hits).toHaveLength(1);
     const hit = hits[0]!;
-    const parts = (hit as unknown as { parts?: Array<{ text: string; match: boolean }> }).parts;
-    expect(Array.isArray(parts)).toBe(true);
-    expect(parts!.map((p) => p.text).join('')).toBe(hit.excerpt);
+    expect(hit.parts).toBeInstanceOf(Array);
+    expect(hit.parts.map((p) => p.text).join('')).toBe(hit.excerpt);
     expect(hit.excerpt).not.toContain('\u0002');
     expect(hit.excerpt).not.toContain('\u0003');
-    expect(parts!.filter((p) => p.match).map((p) => p.text.toLowerCase())).toEqual(['invoice']);
+    expect(hit.parts.filter((p) => p.match).map((p) => p.text.toLowerCase())).toEqual(['invoice']);
   });
 
   it.skipIf(Boolean(skip) || backend !== 'postgres')('finds a misspelt word in a long text when pg_trgm is installed', async (ctx) => {

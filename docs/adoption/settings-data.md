@@ -572,7 +572,7 @@ const params = filter?.params ?? [];
 
 ### `fullTextMigrations` and `searchFullText` (`core-912`)
 
-`fullTextMigrations({ table, idColumn, columns, language? })` returns migrations (add them to your `runAdvisoryMigrations` list) that index the columns: a `tsvector` index on PostgreSQL (`language`, default `'english'`) and FTS5 on SQLite. `searchFullText(client, { table, query, limit, where? })` returns `{ id, rank, excerpt }` hits; `where` takes a predicate string or `{ sql, params }`, for example for tenant isolation.
+`fullTextMigrations({ table, idColumn, columns, language? })` returns migrations (add them to your `runAdvisoryMigrations` list) that index the columns: a `tsvector` index on PostgreSQL (`language`, default `'english'`) and FTS5 on SQLite. `searchFullText(client, { table, query, limit, where? })` returns `{ id, rank, excerpt, parts }` hits where `excerpt` is plain text without HTML marks and `parts` is `{ text, match }[]` cut at the matched terms; `where` takes a predicate string or `{ sql, params }`, for example for tenant isolation.
 
 ```ts
 import { fullTextMigrations, searchFullText } from '@agent-fabric/core/db';
