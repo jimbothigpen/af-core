@@ -447,10 +447,10 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-af-accent-500 text-white hover:bg-af-accent-600',
+  primary: 'bg-af-accent-filled text-white hover:bg-af-accent-filled',
   secondary:
     'border border-af-light-300 bg-af-light-primary text-af-dark-primary hover:border-af-accent-500 dark:border-af-dark-300 dark:bg-af-dark-primary dark:text-af-light-primary',
-  danger: 'bg-af-status-error text-white hover:opacity-90',
+  danger: 'bg-af-status-danger text-white hover:bg-af-status-danger',
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
