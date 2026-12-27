@@ -258,6 +258,57 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
       expect(await secrets.list('mcp/event-webhooks/')).toHaveLength(0);
     });
 
+    it('leaves no row in app_secrets when a subscription is deleted or pruned', async () => {
+      let nowMs = 1_700_000_000_000;
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({
+        client,
+        secrets,
+        now: () => nowMs,
+      });
+
+      const subDeleted = makeRecord({ id: 'sub-destroy-del', expiresAt: nowMs + 10_000, createdAt: nowMs });
+      const subPruned = makeRecord({ id: 'sub-destroy-prune', expiresAt: nowMs + 1_000, createdAt: nowMs });
+      await store.put(subDeleted);
+      await store.put({ ...subDeleted, secret: 'whsec_rotated_del' });
+      await store.put(subPruned);
+      await store.put({ ...subPruned, secret: 'whsec_rotated_prune' });
+
+      expect(await store.delete(subDeleted.id)).toBe(true);
+      nowMs += 2_000;
+      expect(await store.pruneExpired()).toBe(1);
+
+      const remainingRows =
+        client.backend === 'postgres'
+          ? (await client.pool.query<{ key: string }>('SELECT key FROM app_secrets')).rows
+          : client.sqlite.prepare<[], { key: string }>('SELECT key FROM app_secrets').all();
+      expect(remainingRows).toEqual([]);
+    });
+
+    it('falls back to secrets.delete when secret store has no destroy method', async () => {
+      let nowMs = 1_700_000_000_000;
+      const memSecrets = createSecretStore({
+        backend: 'memory',
+        env: { APP_ENCRYPTION_KEY: encryptionKey },
+      });
+      const deleteSpy = vi.spyOn(memSecrets, 'delete');
+      const store = createSqlWebhookSubscriptionStore({
+        client,
+        secrets: memSecrets,
+        now: () => nowMs,
+      });
+
+      const subDel = makeRecord({ id: 'sub-fallback-del', expiresAt: nowMs + 10_000, createdAt: nowMs });
+      const subPrune = makeRecord({ id: 'sub-fallback-prune', expiresAt: nowMs + 1_000, createdAt: nowMs });
+      await store.put(subDel);
+      await store.put(subPrune);
+
+      expect(await store.delete(subDel.id)).toBe(true);
+      nowMs += 2_000;
+      expect(await store.pruneExpired()).toBe(1);
+      expect(deleteSpy).toHaveBeenCalledTimes(2);
+    });
+
     it('serves two tenants through one store with each subscription owner', async () => {
       const secrets = createSqlSecretStore(client, { key: encryptionKey });
       const store = createSqlWebhookSubscriptionStore({ client, secrets });
