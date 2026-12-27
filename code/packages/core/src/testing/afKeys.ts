@@ -4,6 +4,7 @@ import type { AfKeysIntrospection } from '../auth/apiKeys.js';
 export interface FakeAfKeysOptions {
   url?: string;
   introspectToken?: string;
+  now?: () => Date;
 }
 
 export interface FakeAfKeys {
@@ -17,6 +18,7 @@ export interface FakeAfKeys {
 export function fakeAfKeys(options: FakeAfKeysOptions = {}): FakeAfKeys {
   const url = (options.url ?? 'https://keys.example.test').replace(/\/+$/, '');
   const introspectToken = options.introspectToken ?? randomBytes(32).toString('base64url');
+  const now = options.now ?? (() => new Date());
   const keys = new Map<string, AfKeysIntrospection>();
   const json = (body: unknown, status = 200): Response =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -42,8 +44,9 @@ export function fakeAfKeys(options: FakeAfKeysOptions = {}): FakeAfKeys {
     }
     const key = keys.get(body.token);
     if (!key) return json({ active: false });
+    const expired = key.expiresAt !== undefined && !(now().getTime() < Date.parse(key.expiresAt));
     return json({
-      active: key.active && !key.killSwitch,
+      active: key.active && !key.killSwitch && !expired,
       kill_switch: key.killSwitch,
       grants: key.grants,
       scopes: key.scopes,
