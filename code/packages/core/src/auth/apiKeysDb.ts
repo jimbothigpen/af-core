@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, isNull, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { DbClient } from '../db/client.js';
 import { withWriteLock } from '../db/transaction.js';
@@ -214,6 +214,17 @@ function resolveQueryTarget(client: DbClient): {
   };
 }
 
+const clientsWithLocalUsers = new WeakSet<DbClient>();
+
+async function hasLocalUsers(client: DbClient): Promise<boolean> {
+  if (clientsWithLocalUsers.has(client)) return true;
+  const exists = client.backend === 'postgres'
+    ? (await client.pool.query<{ exists: boolean }>("SELECT to_regclass('local_users') IS NOT NULL AS exists")).rows[0]?.exists === true
+    : Boolean(client.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_users'").get());
+  if (exists) clientsWithLocalUsers.add(client);
+  return exists;
+}
+
 function assertValidKeyService(service: string | undefined): string {
   const trimmed = typeof service === 'string' ? service.trim() : '';
   if (!trimmed) {
@@ -316,26 +327,29 @@ export function createDbApiKeyStore(
       const whereClause = hasExplicitTenant
         ? and(eq(table.tenantId, tenant), eq(table.keyHash, hash))
         : eq(table.keyHash, hash);
-      const rows = await db
+      const localUsersExist = await hasLocalUsers(client);
+      const query = db
         .select({
           key: table,
           matchedUserId: usersTable.id,
           userActive: usersTable.isActive,
-          matchedLocalUserId: localUsersTable.id,
-          localUserActive: localUsersTable.isActive,
+          matchedLocalUserId: localUsersExist ? localUsersTable.id : sql<string | null>`NULL`,
+          localUserActive: localUsersExist ? localUsersTable.isActive : sql<boolean | null>`NULL`,
         })
         .from(table)
         .leftJoin(usersTable, eq(table.userId, usersTable.id))
-        .leftJoin(
+        .$dynamic();
+      if (localUsersExist) {
+        query.leftJoin(
           localUsersTable,
           and(
             isNull(table.userId),
             eq(table.createdBy, localUsersTable.id),
             eq(table.tenantId, localUsersTable.tenantId),
           ),
-        )
-        .where(whereClause)
-        .limit(1);
+        );
+      }
+      const rows = await query.where(whereClause).limit(1);
       const hit = rows[0];
       if (!hit) return null;
       if (hit.key.userId !== null && hit.matchedUserId === null) {
