@@ -299,13 +299,9 @@ function bucketUsername(username: string | null | undefined): string {
  */
 export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOptions = {}): LocalLoginThrottle {
   const env = options.env ?? process.env;
-  const rpm = options.rpm ?? (Number.parseInt(env.LOCAL_LOGIN_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_RPM);
-  const envGlobalRpm =
-    env.LOCAL_LOGIN_GLOBAL_RPM !== undefined ? Number.parseInt(env.LOCAL_LOGIN_GLOBAL_RPM, 10) : Number.NaN;
-  const globalRpm =
-    options.globalRpm ?? (Number.isFinite(envGlobalRpm) ? envGlobalRpm : DEFAULT_LOCAL_LOGIN_GLOBAL_RPM);
-  const windowMs =
-    options.windowMs ?? (Number.parseInt(env.LOCAL_LOGIN_WINDOW_MS ?? '', 10) || DEFAULT_LOCAL_LOGIN_WINDOW_MS);
+  const rpm = options.rpm ?? getEnvInt('LOCAL_LOGIN_RPM', DEFAULT_LOCAL_LOGIN_RPM, env);
+  const globalRpm = options.globalRpm ?? getEnvInt('LOCAL_LOGIN_GLOBAL_RPM', DEFAULT_LOCAL_LOGIN_GLOBAL_RPM, env);
+  const windowMs = options.windowMs ?? getEnvInt('LOCAL_LOGIN_WINDOW_MS', DEFAULT_LOCAL_LOGIN_WINDOW_MS, env);
   const ip = clientIp(req, options);
   warnMissingAddress(ip);
   const username = bucketUsername(options.username);
@@ -371,8 +367,8 @@ export async function throttleLocalLoginAsync(
   options: AsyncLocalLoginThrottleOptions = {},
 ): Promise<LocalLoginThrottle> {
   const env = options.env ?? process.env;
-  const rpm = options.rpm ?? (Number.parseInt(env.LOCAL_LOGIN_RPM ?? '', 10) || DEFAULT_LOCAL_LOGIN_RPM);
-  const windowMs = options.windowMs ?? (Number.parseInt(env.LOCAL_LOGIN_WINDOW_MS ?? '', 10) || DEFAULT_LOCAL_LOGIN_WINDOW_MS);
+  const rpm = options.rpm ?? getEnvInt('LOCAL_LOGIN_RPM', DEFAULT_LOCAL_LOGIN_RPM, env);
+  const windowMs = options.windowMs ?? getEnvInt('LOCAL_LOGIN_WINDOW_MS', DEFAULT_LOCAL_LOGIN_WINDOW_MS, env);
   const globalRpm = options.globalRpm ?? getEnvInt('LOCAL_LOGIN_GLOBAL_RPM', DEFAULT_LOCAL_LOGIN_GLOBAL_RPM, env);
   const ip = clientIp(req, options);
   warnMissingAddress(ip);
