@@ -1,0 +1,136 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+
+const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
+const workspaceRoot = resolve(packageRoot, '../..');
+const repoRoot = resolve(workspaceRoot, '..');
+const docsDir = join(repoRoot, 'docs');
+const adoptionDir = join(docsDir, 'adoption');
+const adoptionIndexPath = join(docsDir, 'ADOPTION.md');
+
+interface CodeSample {
+  id: string;
+  ext: '.ts' | '.tsx';
+  code: string;
+}
+
+function extractTypeScriptSamples(markdownPath: string, label: string): CodeSample[] {
+  const lines = readFileSync(markdownPath, 'utf8').split(/\r?\n/);
+  const samples: CodeSample[] = [];
+  let inBlock = false;
+  let lang = '';
+  let startLine = 0;
+  let buffer: string[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!inBlock && line.startsWith('```')) {
+      lang = line.slice(3).trim();
+      if (lang === 'ts' || lang === 'tsx' || lang === 'typescript') {
+        inBlock = true;
+        startLine = i + 1;
+        buffer = [];
+      }
+      continue;
+    }
+
+    if (inBlock && line.startsWith('```')) {
+      inBlock = false;
+      samples.push({
+        id: `${label}-L${startLine}`,
+        ext: lang === 'tsx' ? '.tsx' : '.ts',
+        code: buffer.join('\n'),
+      });
+      continue;
+    }
+
+    if (inBlock) {
+      buffer.push(line);
+    }
+  }
+
+  return samples;
+}
+
+function compileSamples(samples: readonly CodeSample[]): string[] {
+  const tempDir = mkdtempSync(join(workspaceRoot, '.tmp-adoption-docs-'));
+  try {
+    const filePaths = samples.map((sample) => {
+      const safeName = sample.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const filePath = join(tempDir, `${safeName}${sample.ext}`);
+      writeFileSync(filePath, sample.code, 'utf8');
+      return filePath;
+    });
+
+    const compilerOptions: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2023,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      jsx: ts.JsxEmit.ReactJSX,
+      lib: ['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      types: ['node'],
+    };
+
+    const program = ts.createProgram(filePaths, compilerOptions);
+    const diagnostics = ts.getPreEmitDiagnostics(program);
+    return diagnostics.map((diag) => {
+      const message = ts.flattenDiagnosticMessageText(diag.messageText, '\n');
+      if (!diag.file || diag.start === undefined) {
+        return message;
+      }
+      const pos = diag.file.getLineAndCharacterOfPosition(diag.start);
+      return `${basename(diag.file.fileName)}:${pos.line + 1}:${pos.character + 1}: ${message}`;
+    });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+describe('adoption guide documentation', () => {
+  it('has docs/ADOPTION.md linking to every page in docs/adoption/', () => {
+    const indexContent = readFileSync(adoptionIndexPath, 'utf8');
+    const adoptionPages = readdirSync(adoptionDir)
+      .filter((name) => name.endsWith('.md'))
+      .sort();
+
+    expect(adoptionPages.length).toBeGreaterThan(0);
+    for (const page of adoptionPages) {
+      expect(indexContent).toContain(`adoption/${page}`);
+    }
+  });
+
+  it('compiles every TypeScript sample in docs/ADOPTION.md and docs/adoption/*.md', () => {
+    const adoptionPages = readdirSync(adoptionDir)
+      .filter((name) => name.endsWith('.md'))
+      .sort();
+
+    const samples: CodeSample[] = [
+      ...extractTypeScriptSamples(adoptionIndexPath, 'ADOPTION'),
+      ...adoptionPages.flatMap((page) =>
+        extractTypeScriptSamples(join(adoptionDir, page), page.replace(/\.md$/, '')),
+      ),
+    ];
+
+    expect(samples.length).toBeGreaterThan(0);
+    expect(compileSamples(samples)).toEqual([]);
+  });
+
+  it('fails compilation when a sample references a non-existent symbol', () => {
+    const errors = compileSamples([
+      {
+        id: 'invalid-symbol',
+        ext: '.ts',
+        code: "import { doesNotExistInCore } from '@agent-fabric/core/ops';\nvoid doesNotExistInCore;\n",
+      },
+    ]);
+
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.join('\n')).toContain('doesNotExistInCore');
+  });
+});
