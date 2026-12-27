@@ -8,8 +8,12 @@ on:
 
 jobs:
   verify:
-    name: Build, test, lint, scrub, and pack
+    name: Build, test, lint, scrub, and pack (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22', '26']
     services:
       postgres:
         image: postgres:18
@@ -24,6 +28,15 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     defaults:
       run:
         working-directory: code
@@ -34,7 +47,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ matrix.node-version }}
           cache: npm
           cache-dependency-path: code/package-lock.json
 
@@ -47,11 +60,42 @@ jobs:
       - name: Typecheck workspaces
         run: npm run typecheck
 
-      - name: Lint af-template
-        run: npm run lint --workspace=af-template
+      - name: Lint workspaces
+        run: npm run lint --workspaces --if-present
 
-      - name: Run unit tests
-        run: npm test
+      - name: Run unit and integration tests
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/af_core_test
+          TEST_REDIS_URL: redis://localhost:6379
+        run: |
+          set -o pipefail
+          LOG_FILE="$(mktemp)"
+          trap 'rm -f "$LOG_FILE"' EXIT
+          npm test | tee "$LOG_FILE"
+          node -e '
+            const fs = require("node:fs");
+            const log = fs.readFileSync(process.argv[1], "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+            const coreStart = log.indexOf("> @agent-fabric/core@");
+            if (coreStart === -1) {
+              console.error("Could not find @agent-fabric/core test output");
+              process.exit(1);
+            }
+            const rest = log.slice(coreStart + 1);
+            const nextPkgMatch = rest.match(/\n> \S+@\d+\.\d+\.\d+/);
+            const coreSection = nextPkgMatch ? rest.slice(0, nextPkgMatch.index) : rest;
+            const testsLine = coreSection.match(/^\s*Tests\s+(.+)$/m);
+            if (!testsLine) {
+              console.error("Could not find @agent-fabric/core Tests summary line");
+              process.exit(1);
+            }
+            const skippedMatch = testsLine[1].match(/(\d+)\s+skipped\b/);
+            const skipped = skippedMatch ? Number(skippedMatch[1]) : 0;
+            console.log(`@agent-fabric/core skipped tests: ${skipped}`);
+            if (skipped > 2) {
+              console.error(`Expected at most 2 skipped tests in @agent-fabric/core, got ${skipped}`);
+              process.exit(1);
+            }
+          ' "$LOG_FILE"
 
       - name: Run PostgreSQL tests
         env:
