@@ -660,4 +660,141 @@ describe('core-309 session store, rotation, idle timeout, and secret validation'
     expect(await sm.get(req())).toBeNull();
     expect(await store.get(hashSessionId(token))).toBeNull();
   });
+
+  it('core-716: 10 reads in one minute give one write; after the interval a second one; touchIntervalMs 0 writes each time', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    openClients.push(client);
+    await runAdvisoryMigrations(client);
+
+    const userId = randomUUID();
+    const t0 = new Date('2026-01-02T03:04:05.000Z').getTime();
+    sqlite
+      .prepare('INSERT INTO users (id, email, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(userId, 'touch-interval@example.test', 'default', t0, t0);
+
+    let nowMs = t0;
+    const baseStore = createSqlSessionStore(client, { now: () => new Date(nowMs) });
+    let writes = 0;
+    const spiedStore: SessionStore = {
+      create: async (input) => {
+        writes += 1;
+        return baseStore.create(input);
+      },
+      get: (idHash, tenantId) => baseStore.get(idHash, tenantId),
+      touch: async (idHash, now, tenantId) => {
+        writes += 1;
+        return baseStore.touch(idHash, now, tenantId);
+      },
+      revoke: (idHash, tenantId) => baseStore.revoke(idHash, tenantId),
+      revokeSubject: (sub, tenantId) => baseStore.revokeSubject(sub, tenantId),
+    };
+
+    const sm = createSessionManager({
+      service: 'rsch',
+      store: spiedStore,
+      secrets: [CURRENT],
+      maxAgeSeconds: 3600,
+      idleTimeoutSeconds: 120,
+      now: () => new Date(nowMs),
+    });
+
+    const { token } = await sm.create({ sub: userId, authMethod: 'oidc' });
+    expect(writes).toBe(1);
+
+    const req = () =>
+      new Request('https://af-rsch.example.test/api/me', { headers: { cookie: `af_rsch_session=${token}` } });
+
+    // 10 reads within the first minute (< 60_000 ms since create): still 1 write total.
+    for (let i = 1; i <= 10; i += 1) {
+      nowMs = t0 + i * 5_000; // +5s .. +50s
+      expect((await sm.get(req()))?.sub).toBe(userId);
+    }
+    expect(writes).toBe(1);
+
+    // After the 60s interval, the next read triggers a second write.
+    nowMs = t0 + 60_000;
+    expect((await sm.get(req()))?.sub).toBe(userId);
+    expect(writes).toBe(2);
+
+    // Reads within the new 60s window do not write again.
+    nowMs = t0 + 110_000;
+    expect((await sm.get(req()))?.sub).toBe(userId);
+    expect(writes).toBe(2);
+
+    // With touchIntervalMs: 0, every read writes.
+    writes = 0;
+    nowMs = t0;
+    const smEvery = createSessionManager({
+      service: 'rsch',
+      store: spiedStore,
+      secrets: [CURRENT],
+      maxAgeSeconds: 3600,
+      touchIntervalMs: 0,
+      now: () => new Date(nowMs),
+    });
+    const { token: tokenEvery } = await smEvery.create({ sub: userId, authMethod: 'oidc' });
+    expect(writes).toBe(1);
+    const reqEvery = () =>
+      new Request('https://af-rsch.example.test/api/me', { headers: { cookie: `af_rsch_session=${tokenEvery}` } });
+    for (let i = 1; i <= 5; i += 1) {
+      nowMs = t0 + i * 1_000;
+      expect((await smEvery.get(reqEvery()))?.sub).toBe(userId);
+    }
+    expect(writes).toBe(6);
+  });
+
+  it('core-716: idle timeout ends at most touchIntervalMs earlier, never later', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    openClients.push(client);
+    await runAdvisoryMigrations(client);
+
+    const userId = randomUUID();
+    const t0 = new Date('2026-01-02T03:04:05.000Z').getTime();
+    sqlite
+      .prepare('INSERT INTO users (id, email, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(userId, 'idle-bound@example.test', 'default', t0, t0);
+
+    let nowMs = t0;
+    const store = createSqlSessionStore(client, { now: () => new Date(nowMs) });
+    const sm = createSessionManager({
+      service: 'rsch',
+      store,
+      secrets: [CURRENT],
+      maxAgeSeconds: 3600,
+      idleTimeoutSeconds: 120,
+      now: () => new Date(nowMs),
+    });
+
+    const { token } = await sm.create({ sub: userId, authMethod: 'oidc' });
+    const req = () =>
+      new Request('https://af-rsch.example.test/api/me', { headers: { cookie: `af_rsch_session=${token}` } });
+
+    // Read at +50s is within touchIntervalMs (60s), so lastAccessedAt stays at t0.
+    nowMs = t0 + 50_000;
+    expect((await sm.get(req()))?.sub).toBe(userId);
+
+    // At t0 + 120s (70s after the read, 120s after last write), session expires (50s earlier, < 60s, never later).
+    nowMs = t0 + 120_000;
+    expect(await sm.get(req())).toBeNull();
+  });
 });
