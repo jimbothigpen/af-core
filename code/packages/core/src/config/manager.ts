@@ -23,6 +23,8 @@ import type { SettingsSchema } from './schema.js';
 
 export const REDACTED = '********';
 export const CONFIG_INVALIDATE_CHANNEL = 'config:invalidate';
+const RELOAD_RETRY_BASE_MS = 1000;
+const RELOAD_RETRY_MAX_MS = 60_000;
 
 export interface ConfigRow {
   key: string;
@@ -262,9 +264,15 @@ export class ConfigManager {
   private readonly cache = new Map<string, ConfigRow>();
   private readonly listeners = new Set<() => void>();
   private loaded = false;
+  private reloadOwed = false;
   private reloadPromise: Promise<void> | null = null;
   private reloadPending = false;
   private writeVersion = 0;
+  private subscribed = false;
+  private subscribeGeneration = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryAttempt = 0;
+  private activeBackgroundReload: Promise<void> | null = null;
   private unsubscribeRedis: (() => void) | undefined;
 
   constructor(options: ConfigManagerOptions = {}) {
@@ -619,6 +627,7 @@ export class ConfigManager {
       this.emit();
       return;
     }
+    this.reloadOwed = true;
     if (this.reloadPromise) {
       this.reloadPending = true;
       return this.reloadPromise;
@@ -628,21 +637,84 @@ export class ConfigManager {
 
   /** Subscribes to Redis invalidation so replica caches stay coherent. */
   async subscribe(): Promise<void> {
-    if (!this.redis || this.unsubscribeRedis) return;
-    const unsub = await this.redis.subscribe(this.invalidationChannel, () => {
-      void this.invalidate().catch(() => {
-        // Keep existing cached values if a background reload fails transiently.
+    if (!this.redis || this.subscribed) return;
+    const generation = ++this.subscribeGeneration;
+    this.subscribed = true;
+    try {
+      const unsub = await this.redis.subscribe(this.invalidationChannel, () => {
+        this.triggerBackgroundReload(generation);
       });
-    });
-    if (typeof unsub === 'function') {
-      this.unsubscribeRedis = unsub as () => void;
+      if (!this.subscribed || this.subscribeGeneration !== generation) {
+        if (typeof unsub === 'function') (unsub as () => void)();
+        return;
+      }
+      if (typeof unsub === 'function') {
+        this.unsubscribeRedis = unsub as () => void;
+      }
+    } catch (err) {
+      if (this.subscribeGeneration === generation) {
+        this.subscribed = false;
+      }
+      throw err;
     }
   }
 
   /** Unsubscribes from Redis invalidation if currently subscribed. */
   unsubscribe(): void {
+    this.subscribed = false;
+    this.subscribeGeneration += 1;
+    this.clearRetryTimer();
+    this.retryAttempt = 0;
     this.unsubscribeRedis?.();
     this.unsubscribeRedis = undefined;
+  }
+
+  private triggerBackgroundReload(generation: number, isRetry = false): void {
+    if (!this.subscribed || this.subscribeGeneration !== generation) return;
+    if (!isRetry) {
+      // A newer invalidation replaces any pending retry timer and resets backoff.
+      this.clearRetryTimer();
+      this.retryAttempt = 0;
+    }
+    const reload = this.invalidate();
+    if (this.activeBackgroundReload === reload) return;
+    this.activeBackgroundReload = reload;
+    void reload.then(
+      () => {
+        if (this.activeBackgroundReload === reload) {
+          this.activeBackgroundReload = null;
+        }
+      },
+      (err) => {
+        if (this.activeBackgroundReload === reload) {
+          this.activeBackgroundReload = null;
+        }
+        console.warn('ConfigManager background reload failed; scheduling retry', err);
+        if (!this.subscribed || this.subscribeGeneration !== generation) return;
+        this.scheduleRetry(generation);
+      },
+    );
+  }
+
+  private scheduleRetry(generation: number): void {
+    this.clearRetryTimer();
+    const delayMs = Math.min(RELOAD_RETRY_BASE_MS * 2 ** this.retryAttempt, RELOAD_RETRY_MAX_MS);
+    this.retryAttempt += 1;
+    const timer = setTimeout(() => {
+      if (this.retryTimer === timer) {
+        this.retryTimer = undefined;
+      }
+      this.triggerBackgroundReload(generation, true);
+    }, delayMs);
+    timer.unref?.();
+    this.retryTimer = timer;
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
   }
 
   private performLoad(): Promise<void> {
@@ -664,6 +736,9 @@ export class ConfigManager {
         this.loaded = true;
         this.emit();
       } while (this.reloadPending);
+      this.reloadOwed = false;
+      this.clearRetryTimer();
+      this.retryAttempt = 0;
     })();
     const tracked = run.finally(() => {
       if (this.reloadPromise === tracked) {
@@ -677,8 +752,8 @@ export class ConfigManager {
   private async waitForReloadOrLoad(): Promise<void> {
     if (this.reloadPromise) {
       await this.reloadPromise;
-    } else if (!this.loaded) {
-      await this.ensureLoaded();
+    } else if (!this.loaded || this.reloadOwed) {
+      await this.load();
     }
   }
 
