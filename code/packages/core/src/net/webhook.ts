@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
-import { createGuardedFetch, type GuardedFetchOptions } from './guardedFetch.js';
-import { assertPublicUrl, resolveTarget, SafeFetchError } from './safeFetch.js';
+import { createGuardedFetchWithConnectTimeout, type GuardedFetchOptions } from './guardedFetch.js';
+import { assertPublicUrl, remainingTargetTimeout, resolveTarget, SafeFetchError } from './safeFetch.js';
 
 export type WebhookSettings = Pick<GuardedFetchOptions, 'egress' | 'allowedHosts' | 'env' | 'allowedPorts'>;
 
@@ -38,11 +38,16 @@ export async function sendWebhook(options: SendWebhookOptions): Promise<Response
   const headers = new Headers({ 'Content-Type': 'application/json' });
   headers.set(signatureName, `sha256=${signature}`);
   headers.set(timestampName, timestamp);
-  return createGuardedFetch(options)(options.url, {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const deadline = Date.now() + timeoutMs;
+  return createGuardedFetchWithConnectTimeout(
+    options,
+    (remaining) => remainingTargetTimeout(deadline, remaining),
+  )(options.url, {
     method: 'POST',
     headers,
     body: options.body,
     redirect: 'error',
-    signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
