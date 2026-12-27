@@ -689,6 +689,55 @@ describe('safeFetch credential headers across redirects (CORE-1)', () => {
     expect(received.authorization).toBe('Bearer secret');
     expect(received['x-api-key']).toBe('k');
   });
+
+  it('drops x-my-service-key on cross-origin redirect while keeping accept, and keeps both on same-origin redirect', async () => {
+    let crossOriginReceived: Record<string, string | string[] | undefined> = {};
+    const target = await listen((req, res) => {
+      crossOriginReceived = req.headers;
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    const redirector = await listen((_req, res) => {
+      res.writeHead(302, { location: `${target}/final` });
+      res.end();
+    });
+    const crossOriginRes = await safeFetch(`${redirector}/start`, {
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(redirector).port, new URL(target).port],
+      headers: {
+        'x-my-service-key': 'svc-secret',
+        accept: 'application/json',
+      },
+    });
+    expect(crossOriginRes.status).toBe(200);
+    expect(crossOriginReceived['x-my-service-key']).toBeUndefined();
+    expect(crossOriginReceived.accept).toBe('application/json');
+
+    let sameOriginReceived: Record<string, string | string[] | undefined> = {};
+    const sameBase = await listen((req, res) => {
+      if (req.url === '/start') {
+        res.writeHead(302, { location: '/final' });
+        res.end();
+        return;
+      }
+      sameOriginReceived = req.headers;
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    const sameOriginRes = await safeFetch(`${sameBase}/start`, {
+      env: {},
+      allowedHosts: ['127.0.0.1'],
+      allowedPorts: [new URL(sameBase).port],
+      headers: {
+        'x-my-service-key': 'svc-secret',
+        accept: 'application/json',
+      },
+    });
+    expect(sameOriginRes.status).toBe(200);
+    expect(sameOriginReceived['x-my-service-key']).toBe('svc-secret');
+    expect(sameOriginReceived.accept).toBe('application/json');
+  });
 });
 
 describe('isBlockedAddress (X10 range checks)', () => {

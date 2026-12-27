@@ -206,4 +206,44 @@ describe('createGuardedFetch', () => {
     });
     expect(await response.json()).toEqual({ xTrace: 'keep' });
   });
+
+  it('drops x-my-service-key on cross-origin redirect while keeping accept, and keeps both on same-origin redirect', async () => {
+    const destination = await serve((req, res) => {
+      res.end(JSON.stringify({
+        serviceKey: req.headers['x-my-service-key'],
+        accept: req.headers.accept,
+      }));
+    });
+    const source = await serve((_req, res) => {
+      res.writeHead(302, { location: destination.url.href });
+      res.end();
+    });
+    const fetch = createGuardedFetch({ egress: 'private', allowedPorts: [source.url.port, destination.url.port] });
+    const crossOriginRes = await fetch(source.url, {
+      headers: {
+        'x-my-service-key': 'svc-secret',
+        accept: 'application/json',
+      },
+    });
+    expect(await crossOriginRes.json()).toEqual({ accept: 'application/json' });
+
+    const sameOrigin = await serve((req, res) => {
+      if (req.url === '/start') {
+        res.writeHead(302, { location: '/final' });
+        res.end();
+        return;
+      }
+      res.end(JSON.stringify({
+        serviceKey: req.headers['x-my-service-key'],
+        accept: req.headers.accept,
+      }));
+    });
+    const sameOriginRes = await fetch(new URL('/start', sameOrigin.url), {
+      headers: {
+        'x-my-service-key': 'svc-secret',
+        accept: 'application/json',
+      },
+    });
+    expect(await sameOriginRes.json()).toEqual({ serviceKey: 'svc-secret', accept: 'application/json' });
+  });
 });
