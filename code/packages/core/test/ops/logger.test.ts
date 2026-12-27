@@ -435,6 +435,39 @@ describe('redactText', () => {
     );
   });
 
+  it('redacts Slack, GitLab, AWS, Google, npm, Hugging Face, Vault and OpenBao tokens while keeping harmless lookalikes', () => {
+    const inventedTokens = [
+      ['xoxb', '1234567890', 'abcdefgh'].join('-'),
+      ['xapp', '1', 'A12345678', 'abcdef'].join('-'),
+      ['glpat', 'TestToken1234567890'].join('-'),
+      ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
+      ['ASIA', '1234567890ABCDEF'].join(''),
+      ['AIza', 'SyDummyKeyValue1234567890abcdefghij'].join(''),
+      ['npm', 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5'].join('_'),
+      ['hf', 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5'].join('_'),
+      ['hvs', 'CAESIJ1234567890abcdefgh'].join('.'),
+      ['s', '1234567890abcdefghijklmn'].join('.'),
+    ];
+    for (const token of inventedTokens) {
+      expect(redactText(token)).toBe(REDACTED);
+      expect(redactText(`[${token}]`)).toBe(`[${REDACTED}]`);
+      expect(redactText(`"${token}"`)).toBe(`"${REDACTED}"`);
+    }
+
+    const unchanged = [
+      'npm_lifecycle_event',
+      'hf_hub_download',
+      'glpat-docs',
+      'see xapp-dev',
+      'AKIA is a prefix',
+      'this.s.someVeryLongPropertyNames',
+      'https://s.example.com/abc',
+    ];
+    for (const text of unchanged) {
+      expect(redactText(text)).toBe(text);
+    }
+  });
+
   it('cleans a 100 kB line of quotes and backslashes in under 200 ms', () => {
     const lines = [
       '\\"'.repeat(50_000),
