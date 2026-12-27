@@ -65,6 +65,21 @@ describe('OpenBao checked envelopes and shared list contract', () => {
     });
   });
 
+  it.each(['enc:v1:truncated', 'enc:v2:k1:bad'])(
+    'fails closed for malformed %s prefix',
+    async (malformed) => {
+      const store = new OpenBaoSecretStore({
+        addr: 'https://vault.example.test', token: 'test-token', mount: 'secret',
+        approleMount: 'approle', allowInsecureHttp: false, timeoutMs: 2000,
+        encryptionOptions: { env: {}, keys: [{ id: 'k1', key: 'ab'.repeat(32) }] },
+      });
+      await expect(store.resolveRef(malformed)).rejects.toThrow(SecretStoreError);
+      await expect(store.resolveRef(malformed)).rejects.toMatchObject({
+        code: 'invalid_config',
+      });
+    },
+  );
+
   it('omits one damaged record of three and logs only its name once', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
