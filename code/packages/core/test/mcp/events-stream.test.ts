@@ -122,6 +122,7 @@ describe('MCP Events stream options and resilience', () => {
       ],
     });
 
+    vi.useFakeTimers();
     const client = await connectV2(handler, 'ops-a');
     try {
       const sub = await client.events.subscribe<{ message: string }>({
@@ -133,10 +134,14 @@ describe('MCP Events stream options and resilience', () => {
       store.push({ id: 'e1', message: 'fast-push' });
 
       const received: string[] = [];
-      for await (const ev of sub) {
-        received.push(ev.data.message);
-        if (received.length === 1) break;
-      }
+      const consume = (async () => {
+        for await (const ev of sub) {
+          received.push(ev.data.message);
+          if (received.length === 1) break;
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(35);
+      await consume;
       const elapsedMs = Date.now() - started;
 
       expect(received).toEqual(['fast-push']);
@@ -144,6 +149,7 @@ describe('MCP Events stream options and resilience', () => {
       await sub.cancel();
     } finally {
       await client.close();
+      vi.useRealTimers();
     }
   });
 
