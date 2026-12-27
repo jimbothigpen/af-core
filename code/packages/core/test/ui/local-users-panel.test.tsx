@@ -363,6 +363,23 @@ describe('LocalUsersPanel', () => {
     });
     expect(emptyContainer.querySelector('[data-state="empty"]')).not.toBeNull();
     expect(emptyContainer.textContent).toContain('No local users');
+
+    // 4. Unexpected reply (missing users array) -> error state, not empty state
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ ok: true })),
+    );
+    const unexpectedContainer = mount(
+      <LocalUsersPanel localEnabled={true} isAdmin={true} canChangeOwnPassword={false} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(unexpectedContainer.querySelector('[data-state="error"]')).not.toBeNull();
+    expect(unexpectedContainer.querySelector('[data-state="empty"]')).toBeNull();
+    expect(unexpectedContainer.textContent).toContain('Unexpected reply from the local users list');
+    expect(unexpectedContainer.textContent).not.toContain('No local users');
   });
 });
 
