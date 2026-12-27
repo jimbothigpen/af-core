@@ -5,6 +5,8 @@
  * Runs the standard gate against a service directory:
  *   tsc --noEmit · eslint · tests · build · public-repo scrub · MCP tool prefix · HTTP/MCP contract
  *
+ * Opt-in: adapters, ui, shell and contract (`--strict-contract`).
+ *
  * Each check is independent; all run (unless `--only`/`--skip`) so one failure
  * never hides another. Exits non-zero if any check fails.
  */
@@ -19,6 +21,7 @@ import { mcpEventsCheck } from './mcpEvents.js';
 import { scrubCheck } from './scrub.js';
 import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
+import { compareContractReportFiles, contractCheck } from './contract.js';
 import { runGalleryCommand } from './gallery.js';
 import { runShellReferenceCommand, shellCheck } from './shell.js';
 import { reportUnusedCoreParts, uiCheck } from './ui.js';
@@ -108,6 +111,24 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
     }
   }
 
+  // Opt-in: `contract` is enabled with `--strict-contract`, `--report` or by name.
+  if (
+    options.checks.has('contract') ||
+    options.only?.has('contract') ||
+    ((options.strictContract || options.report) && !options.only && !options.skip.has('contract'))
+  ) {
+    checks.push({
+      name: 'contract',
+      check: (runOptions) =>
+        contractCheck(dir, {
+          baseUrl: options.url,
+          cookieFile: options.cookieFile,
+          mcpToken: process.env.AF_VERIFY_MCP_TOKEN,
+          report: options.report,
+        })(runOptions),
+    });
+  }
+
   if (options.url) {
     const baseUrl = options.url;
     checks.push({
@@ -160,6 +181,7 @@ function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<st
   if (options.only) return options.only;
   const all = new Set<string>([...ALL_CHECK_NAMES, ...options.checks]);
   if (options.strictUi) all.add('ui');
+  if (options.strictContract || options.report) all.add('contract');
   for (const name of options.skip) all.delete(name);
   return all;
 }
@@ -169,7 +191,7 @@ function printResult(result: CheckResult, verbose: boolean): void {
   const seconds = (result.durationMs / 1000).toFixed(1);
   const suffix = result.detail ? ` — ${result.detail}` : result.ok ? '' : ' — failed';
   process.stdout.write(`${icon} ${result.name} (${seconds}s)${suffix}\n`);
-  if (!result.ok || verbose || (result.detail && result.output)) {
+  if (!result.ok || verbose || (result.detail && result.output) || (result.name === 'contract' && result.output)) {
     if (result.output) {
       const indented = result.output.split('\n').map((line) => `    ${line}`).join('\n');
       process.stdout.write(`${indented}\n`);
@@ -195,6 +217,15 @@ export async function main(argv: readonly string[]): Promise<number> {
     for (const error of errors) process.stderr.write(`af-verify: ${error}\n`);
     process.stderr.write(`\n${usage()}`);
     return 2;
+  }
+  if (options.reportCompare.length > 0) {
+    try {
+      process.stdout.write(`${compareContractReportFiles(options.reportCompare)}\n`);
+      return 0;
+    } catch (error) {
+      process.stderr.write(`af-verify: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 2;
+    }
   }
   if (!existsSync(join(options.dir, 'package.json'))) {
     process.stderr.write(`af-verify: no package.json in ${options.dir}\n`);

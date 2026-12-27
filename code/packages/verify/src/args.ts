@@ -12,7 +12,7 @@ export interface CliOptions {
   dir: string;
   /** Running service base URL for the HTTP contract checks. */
   url?: string;
-  /** Cookie file for authenticated browser checks (`--checks shell`). */
+  /** Cookie file for authenticated browser checks (`--checks shell`) and the contract probes. */
   cookieFile?: string;
   /** Directory to save `--checks shell` screenshots. */
   shellShot?: string;
@@ -30,6 +30,12 @@ export interface CliOptions {
   strictUiTokens: boolean;
   /** Fail `ui` check on all strict suite UI rules. */
   strictUi: boolean;
+  /** Check the service against core's contract (settings names, HTTP answers, MCP tools). */
+  strictContract: boolean;
+  /** Print the contract table: rule, kept, broken, excepted. */
+  report: boolean;
+  /** Saved `--report` outputs to print side by side. */
+  reportCompare: string[];
   /** Print unused `@agent-fabric/core` screens, settings sections, handlers, and helpers without failing. */
   reportUnused: boolean;
   /** Extra directory to scrub in addition to the service dir. */
@@ -42,7 +48,7 @@ export interface CliOptions {
 
 export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'http', 'mcp-events'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
-export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell'] as const;
+export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
@@ -80,6 +86,9 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     strictUiTokens: false,
     strictUi: false,
     reportUnused: false,
+    strictContract: false,
+    report: false,
+    reportCompare: [],
     scrubDirs: [],
     verbose: false,
     timeoutSeconds: 600,
@@ -169,6 +178,22 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
       case '--strict-ui':
         options.strictUi = true;
         break;
+      case '--strict-contract':
+        options.strictContract = true;
+        break;
+      case '--report':
+        options.report = true;
+        break;
+      case '--report-compare': {
+        const first = options.reportCompare.length;
+        // Every following argument up to the next option is a file.
+        while (argv[i + 1] !== undefined && argv[i + 1] !== '' && !argv[i + 1]!.startsWith('-')) {
+          i += 1;
+          options.reportCompare.push(...argv[i]!.split(',').filter(Boolean));
+        }
+        if (options.reportCompare.length === first) errors.push(`${arg} requires a value`);
+        break;
+      }
       case '--report-unused':
         options.reportUnused = true;
         break;
@@ -219,15 +244,18 @@ export function usage(): string {
     '',
     'Options:',
     '  --url <base-url>       Running service URL for the HTTP contract checks.',
-    '  --cookie-file <file>   Cookie file for authenticated browser checks (--checks shell).',
+    '  --cookie-file <file>   Cookie file for authenticated checks (--checks shell, --strict-contract).',
     '  --shell-shot <dir>     Save --checks shell screenshots into <dir>.',
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,http,mcp-events).',
     '  --only <names>         Only run these checks (overrides --skip).',
-    '  --checks <names>       Enable opt-in checks (adapters, ui, shell).',
+    '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract).',
     '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning.',
     '  --mode <mode>          Service layout mode (auto, next, single-package, non-next).',
     '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes.',
     '  --strict-ui            Enable strict suite UI contract checks (layout, components, tailwind, css).',
+    '  --strict-contract      Check settings names, error answers and, with --url, HTTP and MCP against core.',
+    '  --report               Print the contract table: rule, kept, broken, excepted (implies --strict-contract).',
+    '  --report-compare <files>  Print saved --report outputs of several services side by side.',
     '  --report-unused        Print unused @agent-fabric/core screens, settings sections, and helpers without failing.',
     '  --scrub-dir <dir>      Extra directory to scrub (repeatable).',
     '  --timeout <seconds>    Per-check timeout (default 600).',
