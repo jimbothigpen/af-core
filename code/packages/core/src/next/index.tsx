@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { usePathname } from 'next/navigation.js';
 import { createIconSvg } from '../icons/icons.js';
@@ -193,22 +193,35 @@ function formatBrandTooltip(build?: string, commit?: string): string | undefined
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
+/** Holds the choice when the browser refuses storage. */
+let collapsedFallback = false;
+const collapsedListeners = new Set<() => void>();
+
 function readStoredCollapsed(): boolean {
-  if (typeof window === 'undefined') return false;
   try {
     return window.localStorage.getItem(COLLAPSE_STORAGE_KEY) === 'true';
   } catch {
-    return false;
+    return collapsedFallback;
   }
 }
 
 function writeStoredCollapsed(collapsed: boolean): void {
-  if (typeof window === 'undefined') return;
+  collapsedFallback = collapsed;
   try {
     window.localStorage.setItem(COLLAPSE_STORAGE_KEY, String(collapsed));
   } catch {
     /* ignore storage errors in restricted environments */
   }
+  for (const notify of collapsedListeners) notify();
+}
+
+function subscribeCollapsed(notify: () => void): () => void {
+  collapsedListeners.add(notify);
+  window.addEventListener('storage', notify);
+  return () => {
+    collapsedListeners.delete(notify);
+    window.removeEventListener('storage', notify);
+  };
 }
 
 async function resolveLogoutErrorMessage(res: Response): Promise<string> {
@@ -347,7 +360,10 @@ export function ServiceShell({
 }: ServiceShellProps): ReactNode {
   const pathname = usePathname() ?? '/';
   const user = resolveServiceUser(session);
-  const [isCollapsed, setIsCollapsed] = useState<boolean>(readStoredCollapsed);
+  // The server cannot know the stored choice: it renders open, and the first client render must equal it.
+  const isCollapsed = useSyncExternalStore(subscribeCollapsed, readStoredCollapsed, () => false);
+  // Slide only after a click: a stored choice must not slide in on every page load.
+  const [slides, setSlides] = useState<boolean>(false);
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
@@ -359,11 +375,8 @@ export function ServiceShell({
     normalizedPath === '/settings' || normalizedPath.startsWith('/settings/');
 
   const handleToggle = (): void => {
-    setIsCollapsed((prev) => {
-      const next = !prev;
-      writeStoredCollapsed(next);
-      return next;
-    });
+    setSlides(true);
+    writeStoredCollapsed(!isCollapsed);
   };
 
   const handleLogout = async (): Promise<void> => {
@@ -429,7 +442,8 @@ export function ServiceShell({
       <aside
         data-collapsed={isCollapsed}
         className={cx(
-          'hidden h-full shrink-0 flex-col border-r border-af-light-200 bg-af-light-secondary text-af-dark-primary transition-[width] duration-200 md:flex',
+          'hidden h-full shrink-0 flex-col border-r border-af-light-200 bg-af-light-secondary text-af-dark-primary md:flex',
+          slides ? 'transition-[width] duration-200' : '',
           'dark:border-af-dark-200 dark:bg-af-dark-secondary dark:text-af-light-primary',
           isCollapsed ? SIDEBAR_COLLAPSED : SIDEBAR_EXPANDED,
         )}

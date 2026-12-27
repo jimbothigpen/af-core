@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { StatusPill } from '@agent-fabric/core/ui';
+import { PageHeader, StatusPill } from '@agent-fabric/core/ui';
 import { getCurrentPublicUser } from '@/lib/auth';
 import { config } from '@/lib/server';
 
@@ -9,8 +9,8 @@ export default async function HomePage() {
   const user = await getCurrentPublicUser(await cookies()).catch(() => null);
 
   return (
-    <main className="space-y-4">
-      <h1 className="text-xl font-semibold">{config.service}</h1>
+    <>
+      <PageHeader title={config.service} />
       <p className="text-sm opacity-80">
         Reference Agent Fabric service. Shared chrome, config, and health/MCP contracts come from
         <code className="mx-1 rounded bg-af-light-200 px-1 dark:bg-af-dark-200">@agent-fabric/core</code>.
@@ -27,6 +27,6 @@ export default async function HomePage() {
           <dd>{config.isProduction ? 'production' : 'development'}</dd>
         </dl>
       ) : null}
-    </main>
+    </>
   );
 }

@@ -11,6 +11,7 @@
 - **Non-breaking**: Add `standardSettingsSections` in `@agent-fabric/core/ui` with fixed ids, titles, and order, `{ unavailable: 'reason' }` locked sections, and admin-only filtering. (`core-903`)
 - **Non-breaking**: Add server-safe `@agent-fabric/core/next/document` (`ServiceDocument`), `serviceTailwindConfig({ content? })` with `light`/`dark` scales in `@agent-fabric/core/tailwind`, and mobile 16px input and thin scrollbar rules in `@agent-fabric/core/styles.css`. (`core-909`)
 - **Non-breaking**: Externalize `@agent-fabric/core/ui` in `dist/next/index.js` so `ServiceShell` shares the `ThemeProvider` context with `ServiceDocument`. (`35f22bee`)
+- **Non-breaking**: A sidebar left collapsed no longer causes a hydration error on every page, and slides only after a click. (`core-908`)
 - **Non-breaking**: Align `docs/adoption/{interface,sign-in,settings-data,outgoing-models}.md` with `0.4.2`. (`core-907`)
 
 ### `@agent-fabric/models`
@@ -21,6 +22,7 @@
 
 - **Non-breaking**: Add `--strict-ui` (rules 1-6 and 8-12; with `--strict-adapters` every `ui.exceptions` entry needs `approvedBy`) and `--report-unused`. (`core-905`)
 - **Non-breaking**: Add `--checks shell` / `--only shell` (`--cookie-file`, `--shell-shot`), comparing rendered sidebar, frame, and title computed styles against the shipped template reference, plus `af-verify shell-ref`. (`core-910`)
+- **Non-breaking**: The `shell` reference is captured from the running template (`src/shellReference.ts`, written by `shell-ref --write`); the check stops motion before it measures, reads `HttpOnly` cookies of a curl cookie file, fails when `/settings` shows the sign-in page, and ignores sizes that follow a service's texts. (`core-910`)
 
 ### `af-template`
 
