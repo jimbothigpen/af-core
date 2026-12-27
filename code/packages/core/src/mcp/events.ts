@@ -10,6 +10,8 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import type { SqlWebhookSubscriptionStore } from './eventWebhooks.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import {
   EventsError,
@@ -297,7 +299,10 @@ export function createMcpEventsController(options: {
     return new Error('Webhook subscriptions are unavailable');
   }
 
-  function neutralStore(store: WebhookSubscriptionStore): WebhookSubscriptionStore {
+  type DeliveryStore = WebhookSubscriptionStore & Partial<Pick<SqlWebhookSubscriptionStore,
+    'claimDelivery' | 'completeDelivery' | 'releaseDelivery' | 'setStartCursor'>>;
+
+  function neutralStore(store: DeliveryStore): DeliveryStore {
     const guard = async <T>(operation: string, run: () => Promise<T> | T): Promise<T> => {
       try {
         return await run();
@@ -306,6 +311,22 @@ export function createMcpEventsController(options: {
       }
     };
     return {
+      ...(store.claimDelivery ? {
+        claimDelivery: (...args: Parameters<SqlWebhookSubscriptionStore['claimDelivery']>) =>
+          guard('claimDelivery', () => store.claimDelivery!(...args)),
+      } : {}),
+      ...(store.completeDelivery ? {
+        completeDelivery: (...args: Parameters<SqlWebhookSubscriptionStore['completeDelivery']>) =>
+          guard('completeDelivery', () => store.completeDelivery!(...args)),
+      } : {}),
+      ...(store.releaseDelivery ? {
+        releaseDelivery: (...args: Parameters<SqlWebhookSubscriptionStore['releaseDelivery']>) =>
+          guard('releaseDelivery', () => store.releaseDelivery!(...args)),
+      } : {}),
+      ...(store.setStartCursor ? {
+        setStartCursor: (...args: Parameters<SqlWebhookSubscriptionStore['setStartCursor']>) =>
+          guard('setStartCursor', () => store.setStartCursor!(...args)),
+      } : {}),
       get: (id) => guard('get', () => store.get(id)),
       put: (record) => guard('put', async () => {
         const storedAuth = authStorage.getStore()?.auth;
@@ -342,8 +363,9 @@ export function createMcpEventsController(options: {
   }
 
   const baseWebhookSender = nodeWebhookSender();
+  const deliveryOwner = randomUUID();
   function guardedWebhookSender(
-    store: WebhookSubscriptionStore,
+    store: DeliveryStore,
     isStillAllowed: NonNullable<McpEventWebhookOptions['isStillAllowed']>,
   ): WebhookSender {
     return async (request) => {
@@ -383,6 +405,29 @@ export function createMcpEventsController(options: {
             error: 'Webhook subscription key or scope is no longer allowed',
           });
           return { status: 410, body: '' };
+        }
+        if (store.claimDelivery && webhookControlType(request.body) === undefined) {
+          const message = JSON.parse(request.body) as { eventId?: unknown; cursor?: unknown };
+          if (typeof message.eventId === 'string') {
+            const eventId = message.eventId;
+            const cursor = typeof message.cursor === 'string' ? message.cursor : null;
+            const claim = await store.claimDelivery(subscriptionId, eventId, cursor, deliveryOwner, 60_000);
+            if (claim === 'delivered') return { status: 200, body: '' };
+            if (claim === 'busy') return { status: 503, body: '' };
+            let response: Awaited<ReturnType<WebhookSender>>;
+            try {
+              response = await baseWebhookSender(request);
+            } catch (error) {
+              await store.releaseDelivery?.(subscriptionId, eventId, deliveryOwner);
+              throw error;
+            }
+            if ('status' in response && response.status >= 200 && response.status < 300) {
+              await store.completeDelivery?.(subscriptionId, eventId);
+            } else {
+              await store.releaseDelivery?.(subscriptionId, eventId, deliveryOwner);
+            }
+            return response;
+          }
         }
       }
       return baseWebhookSender(request);
@@ -633,6 +678,8 @@ export function createMcpEventsController(options: {
         const mode = (params as { delivery?: { mode?: unknown } }).delivery?.mode;
         const id = (result as { id?: unknown } | undefined)?.id;
         if (mode === 'webhook' && typeof id === 'string') {
+          const cursor = (result as { cursor?: unknown }).cursor;
+          if (typeof cursor === 'string') await guardedStore?.setStartCursor?.(id, cursor);
           const stored = authStorage.getStore();
           subscriptions.set(id, {
             auth: authorized,

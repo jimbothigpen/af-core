@@ -726,6 +726,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
       expect(startCursor).toHaveBeenCalledWith(sub.id, '0');
       expect(claim.mock.calls.some((args) => args[3] !== 'departed-handler' && args[4] === 60_000)).toBe(true);
       expect(complete).toHaveBeenCalledTimes(count);
+      if (scenario === 'expired claim') expect(attempts).toBe(1);
       if (scenario === 'retry') {
         expect(attempts).toBe(2);
         expect(release).toHaveBeenCalledTimes(1);
