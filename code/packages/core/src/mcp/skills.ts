@@ -24,7 +24,12 @@ import { JSON_SCHEMA, load as rawYamlLoad } from 'js-yaml';
 import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { ResourceTemplate, ProtocolErrorCode, ProtocolError, type ReadResourceResult, type Resource } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { defaultScopeMatcher, type McpAuthContext, type McpScopeMatcher } from './server.js';
+import {
+  defaultScopeMatcher,
+  type McpAuthContext,
+  type McpScopeMatcher,
+  type McpToolAuditEvent,
+} from './server.js';
 
 export const SKILL_INDEX_URI = 'skill://index.json';
 export const SKILL_ENTRY_FILE = 'SKILL.md';
@@ -99,6 +104,8 @@ export interface SkillRegisterContext {
   scopes?: readonly string[];
   scopeMatcher?: McpScopeMatcher;
   auth?: McpAuthContext;
+  tenantId?: string;
+  onAudit?: (event: McpToolAuditEvent) => void | Promise<void>;
 }
 
 export interface SkillProviderOptions {
@@ -615,6 +622,30 @@ function isSkillAuthorized(
   return missingSkillScopes(skill, callerScopes, scopeMatcher, auth).length === 0;
 }
 
+async function auditSkillScopeRefusal(
+  onAudit: SkillRegisterContext['onAudit'],
+  tool: 'skills/get' | 'resources/read',
+  skillName: string,
+  missingScopes: readonly string[],
+  callerScopes?: readonly string[],
+  auth?: McpAuthContext,
+  tenantId?: string,
+): Promise<void> {
+  if (!onAudit) return;
+  await onAudit({
+    tool,
+    subject: auth?.subject,
+    authMethod: auth?.authMethod,
+    tenantId: tenantId ?? auth?.tenantId ?? 'default',
+    scopes: [...(callerScopes ?? auth?.scopes ?? [])],
+    ok: false,
+    durationMs: 0,
+    outputChars: 0,
+    truncated: false,
+    error: `Missing required scope(s) for skill ${JSON.stringify(skillName)}: ${missingScopes.join(', ')}`,
+  });
+}
+
 function digestBytes(bytes: Buffer): { size: number; sha256: string } {
   return {
     size: bytes.byteLength,
@@ -760,6 +791,8 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
+    onAudit?: SkillRegisterContext['onAudit'],
+    tenantId?: string,
   ): Promise<SkillCatalogEntry> => {
     const name = resolveSkillNameParam(uriOrName);
     if (!SKILL_NAME_PATTERN.test(name)) {
@@ -771,9 +804,8 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     }
     const missing = missingSkillScopes(skill, scopes, scopeMatcher, auth);
     if (missing.length > 0) {
-      throw skillError(
-        `Missing required scope(s) for skill ${JSON.stringify(name)}: ${missing.join(', ')}`,
-      );
+      await auditSkillScopeRefusal(onAudit, 'skills/get', name, missing, scopes, auth, tenantId);
+      throw skillError(`Unknown skill ${JSON.stringify(name)}`);
     }
     return buildCatalogEntry(skill);
   };
@@ -815,6 +847,8 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
+    onAudit?: SkillRegisterContext['onAudit'],
+    tenantId?: string,
   ): Promise<ReadResourceResult> => {
     if (uri.toString() === SKILL_INDEX_URI) {
       return textResult(SKILL_INDEX_URI, indexForScopes(scopes, scopeMatcher, auth), 'application/json');
@@ -827,7 +861,8 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
 
     const missing = missingSkillScopes(skill, scopes, scopeMatcher, auth);
     if (missing.length > 0) {
-      throw new Error(`Missing required scope(s) for skill ${JSON.stringify(name)}: ${missing.join(', ')}`);
+      await auditSkillScopeRefusal(onAudit, 'resources/read', name, missing, scopes, auth, tenantId);
+      throw new Error(`Unknown skill ${JSON.stringify(name)}`);
     }
 
     const relative = resolveSkillSegments(rawFile).join('/');
@@ -853,6 +888,8 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
         context?.scopes ?? extra?.http?.authInfo?.scopes;
       const scopeMatcher = context?.scopeMatcher ?? defaultScopeMatcher;
       const auth = context?.auth;
+      const onAudit = context?.onAudit;
+      const tenantId = context?.tenantId;
 
       server.server.registerCapabilities({
         extensions: {
@@ -884,7 +921,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
           description: 'Skill body and supporting scripts/references (SEP-2640).',
         },
         async (uri, variables, extra) =>
-          read(uri, variables as Record<string, string>, resolveScopes(extra), scopeMatcher, auth),
+          read(uri, variables as Record<string, string>, resolveScopes(extra), scopeMatcher, auth, onAudit, tenantId),
       );
 
       // Wire methods return the SEP-2640 Final shape. Skills that cannot be served
@@ -907,7 +944,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
         if (!target) {
           throw skillError('Missing required parameter: uri');
         }
-        const entry = await getCatalogEntry(target, resolveScopes(extra), scopeMatcher, auth);
+        const entry = await getCatalogEntry(target, resolveScopes(extra), scopeMatcher, auth, onAudit, tenantId);
         try {
           return { resultType: 'complete' as const, skill: toSkillWireEntry(entry) };
         } catch (error) {
