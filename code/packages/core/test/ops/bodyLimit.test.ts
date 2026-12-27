@@ -16,6 +16,13 @@ describe('readBodyWithLimit', () => {
     expect(DEFAULT_MAX_JSON_BYTES).toBe(1024 * 1024);
   });
 
+  it('rejects a body that was already read instead of returning an empty one', async () => {
+    const request = new Request('https://api.example.test/items', { method: 'POST', body: '{"a":1}' });
+    await expect(readJsonWithLimit(request)).resolves.toEqual({ a: 1 });
+    await expect(readBodyWithLimit(request)).rejects.toThrow('Request body was already read');
+    await expect(readJsonWithLimit(request, { allowEmpty: true })).rejects.toThrow('Request body was already read');
+  });
+
   it('reads empty and multi-chunk bodies within maxBytes', async () => {
     const emptyReq = new Request('https://api.example.test/items', { method: 'POST' });
     expect(await readBodyWithLimit(emptyReq)).toEqual(new Uint8Array(0));
