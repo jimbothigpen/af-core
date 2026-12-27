@@ -394,6 +394,36 @@ it('does not store the plain key in the database', async () => {
   );
 }
 
+it('accepts keys with only apiKeysMigrations and detects local_users added later on the same client', async () => {
+  const client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
+  try {
+    if (client.backend !== 'sqlite') throw new Error('Expected sqlite');
+    for (const statement of coreMigrations[0]!.sqlite) {
+      if (/^CREATE TABLE IF NOT EXISTS (users|api_keys) \(/.test(statement)) client.sqlite.exec(statement);
+    }
+    await runAdvisoryMigrations(client, { migrations: apiKeysMigrations });
+    expect(client.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name = 'local_users'").get()).toBeUndefined();
+    const store = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });
+    const serviceKey = await store.create({ name: 'ci', createdBy: 'external-admin' });
+    const authenticate = (key: string) => authenticateApiKey(
+      new Request('http://localhost/test', { headers: { authorization: `Bearer ${key}` } }),
+      { service: 'svc', store },
+    );
+    expect((await authenticate(serviceKey.key)).ok).toBe(true);
+    expect((await authenticate(serviceKey.key)).ok).toBe(true);
+    await runAdvisoryMigrations(client, { migrations: localUsersMigrations });
+    client.sqlite.exec(`INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, created_at, updated_at)
+      VALUES ('local-disabled', 'acme', 'disabled', 'hash', 'user', 0, 0, 0)`);
+    const localKey = await store.create({ name: 'local', createdBy: 'local-disabled' });
+    expect(await authenticate(localKey.key)).toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
+    expect((await authenticate(serviceKey.key)).ok).toBe(true);
+    const secondStore = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });
+    expect((await secondStore.findByHash(hashApiKey(localKey.key)))?.ownerActive).toBe(false);
+  } finally {
+    await client.close();
+  }
+});
+
 it('finds keys in a service that has its own users and the lists for keys and local users from core', async () => {
   const client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
   try {
