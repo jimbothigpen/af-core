@@ -338,8 +338,6 @@ describe('defineRoleCatalogue', () => {
       { label: 'cut JSON with enabled true', value: '{"enabled":true' },
       { label: 'a number string', value: '123' },
       { label: 'a raw number', value: 42 as unknown as string },
-      { label: 'an empty text', value: '' },
-      { label: 'whitespace-only text', value: '   ' },
     ];
 
     for (const { value } of invalidValues) {
@@ -548,5 +546,15 @@ describe('defineRoleCatalogue', () => {
     cat.invalidate('writer');
     const refreshed = cat.resolveRole('writer')!;
     expect(refreshed).not.toBe(second);
+  });
+
+  it('reads an empty saved text as not set, so that the environment or the default decides', () => {
+    for (const value of ['', '   ']) {
+      const catalogue = defineRoleCatalogue('svc', [{ key: 'answer', name: 'Answer' }] as never, {
+        env: { AF_SVC_ROLE_ANSWER: 'openai::gpt-test' },
+        settings: { get: () => value },
+      } as never);
+      expect(catalogue.getSlot('answer' as never)).toMatchObject({ enabled: true, targets: [{ modelKey: 'gpt-test' }] });
+    }
   });
 });

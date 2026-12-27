@@ -250,7 +250,7 @@ describe('createReranker', () => {
   });
 
   it('returns reranked false with reason failed when model output has no usable scores', async () => {
-    for (const content of ['sorry, no idea', '{"scores": [broken', '{"scores": []}']) {
+    for (const content of ['sorry, no idea', '{"scores": broken}', '{"scores": []}']) {
       const model = new FakeChatModel('rerank', [completion({ content })]);
       const reranker = createReranker(model);
       const res = await reranker.rerank({ query: QUERY, documents: docs(4) });

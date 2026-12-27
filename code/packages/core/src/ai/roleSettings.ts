@@ -128,9 +128,6 @@ function parseSavedSlot(raw: unknown, defaultFailOpen: boolean, settingKey: stri
     return invalidSavedSlot(defaultFailOpen, settingKey);
   }
   const trimmed = raw.trim();
-  if (trimmed === '') {
-    return invalidSavedSlot(defaultFailOpen, settingKey);
-  }
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed) as Partial<RoleSlot> | null;
@@ -313,7 +310,10 @@ export function defineRoleCatalogue<Key extends string>(
 
   const readSavedRaw = (key: Key): string | undefined => {
     if (!options.settings) return undefined;
-    return options.settings.get(getSettingKey(key));
+    const saved: unknown = options.settings.get(getSettingKey(key));
+    // An empty text means "not set": a settings schema may use it as its default.
+    if (typeof saved === 'string' && saved.trim() === '') return undefined;
+    return saved as string | undefined;
   };
 
   const resolvedCache = new Map<Key, { signature: string; model: ChatModel | undefined }>();

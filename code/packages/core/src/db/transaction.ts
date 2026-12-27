@@ -3,7 +3,7 @@ import { drizzle as drizzlePg, type NodePgDatabase } from 'drizzle-orm/node-post
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
 import type { Pool, PoolClient } from 'pg';
-import type { DbClient } from './client.js';
+import type { DbClient, SqliteDbClient } from './client.js';
 import { connectWithErrorGuard } from './poolClient.js';
 import * as pgSchema from './schema.pg.js';
 import type * as sqliteSchema from './schema.sqlite.js';
@@ -55,6 +55,8 @@ interface ActiveTxState {
 
 const txStorage = new AsyncLocalStorage<Map<object, ActiveTxState>>();
 const sqliteMutexes = new WeakMap<BetterSqliteDatabase, Promise<void>>();
+/** The locks that the current async call chain holds; `held` turns false on release, also for work it left running. */
+const lockStorage = new AsyncLocalStorage<Map<BetterSqliteDatabase, { held: boolean }>>();
 
 function resolveIsolationSql(isolation?: IsolationLevel): string | undefined {
   if (isolation === undefined) return undefined;
@@ -74,6 +76,7 @@ function isTransactionClient(client: DbClient | TransactionClient): client is Tr
 }
 
 async function withSqliteLock<T>(sqlite: BetterSqliteDatabase, fn: () => Promise<T>): Promise<T> {
+  if (lockStorage.getStore()?.get(sqlite)?.held) return fn();
   const prev = sqliteMutexes.get(sqlite) ?? Promise.resolve();
   let release!: () => void;
   const next = new Promise<void>((resolve) => {
@@ -81,21 +84,29 @@ async function withSqliteLock<T>(sqlite: BetterSqliteDatabase, fn: () => Promise
   });
   sqliteMutexes.set(sqlite, prev.then(() => next, () => next));
   await prev;
+  const lock = { held: true };
   try {
-    return await fn();
+    return await lockStorage.run(new Map(lockStorage.getStore()).set(sqlite, lock), fn);
   } finally {
+    lock.held = false;
     release();
   }
 }
 
+/**
+ * Runs `fn`, a write outside a transaction, so that it never lands in the
+ * transaction of another request on the same SQLite client. Inside a
+ * transaction or another lock of the same call chain it runs at once, as it
+ * does on PostgreSQL.
+ */
 export async function withWriteLock<TResult>(
   client: DbClient | TransactionClient,
   fn: () => Promise<TResult> | TResult,
 ): Promise<TResult> {
-  if (client.backend === 'postgres' || txStorage.getStore()?.has(getRootKey(client))) {
+  if (client.backend === 'postgres' || txStorage.getStore()?.has(getRootKey(client)) || isTransactionClient(client)) {
     return fn();
   }
-  return withSqliteLock(client.sqlite, async () => fn());
+  return withSqliteLock((client as SqliteDbClient).sqlite, async () => fn());
 }
 
 async function runInSavepoint<T>(

@@ -397,4 +397,38 @@ describe('withTransaction (postgres rollback failure)', () => {
     expect(release).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledWith(connErr2);
   });
+
+  it('nested locks and a transaction inside a lock do not wait for themselves; others still wait', async () => {
+    const client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
+    try {
+      if (client.backend !== 'sqlite') throw new Error('sqlite expected');
+      const { sqlite } = client;
+      sqlite.exec('CREATE TABLE lock_rows (name text)');
+      const add = (name: string) => void sqlite.prepare('INSERT INTO lock_rows VALUES (?)').run(name);
+      const order: string[] = [];
+      let later: Promise<void> | undefined;
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      const first = withWriteLock(client, async () => {
+        await withWriteLock(client, () => add('nested'));
+        await withTransaction(client, () => withWriteLock(client, () => add('in transaction')));
+        // Work left running after the release must queue again.
+        later = gate.then(() => withWriteLock(client, () => void order.push('later')));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push('first');
+      });
+      const second = withWriteLock(client, () => void order.push('second'));
+      await Promise.all([first, second]);
+      const holder = withTransaction(client, async () => {
+        open();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push('holder');
+      });
+      await Promise.all([holder, later]);
+      expect(order).toEqual(['first', 'second', 'holder', 'later']);
+      expect(sqlite.prepare('SELECT count(*) AS n FROM lock_rows').get()).toEqual({ n: 2 });
+    } finally {
+      await client.close();
+    }
+  }, 5000);
 });
