@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
+import { EventEmitter } from 'node:events';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -86,8 +87,15 @@ describe('createGuardedFetch', () => {
       { address: '127.0.0.1', family: 4 },
       { address: '127.0.0.1', family: 4 },
     ] as never);
-    const request = vi.spyOn(http, 'request');
-    await expect(fetch(url, { method: 'POST', body: 'once' })).rejects.toMatchObject({ code: 'ECONNRESET' });
+    const original = http.request;
+    const request = vi.spyOn(http, 'request').mockImplementation(((...args: Parameters<typeof http.request>) => {
+      const outgoing = original(...args);
+      outgoing.once('socket', (socket) => socket.once('connect', () => {
+        outgoing.destroy(Object.assign(new Error('failure after connect'), { code: 'ECONNREFUSED' }));
+      }));
+      return outgoing;
+    }) as typeof http.request);
+    await expect(fetch(url, { method: 'POST', body: 'once' })).rejects.toMatchObject({ code: 'ECONNREFUSED' });
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -105,6 +113,48 @@ describe('createGuardedFetch', () => {
     }) as typeof http.request);
     await expect(fetch(url, { signal: controller.signal })).rejects.toBe(reason);
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['timeout', 'abort'])('handles a silent first connection on %s', async (mode) => {
+    const { url } = await serve((_req, res) => res.end('ok'));
+    url.hostname = 'localhost';
+    resolveLocalhost();
+    const controller = new AbortController();
+    const reason = new Error('stop connecting');
+    let started!: () => void;
+    const connecting = new Promise<void>((resolve) => { started = resolve; });
+    const original = http.request;
+    const request = vi.spyOn(http, 'request').mockImplementationOnce((() => {
+      const outgoing = new EventEmitter() as http.ClientRequest;
+      outgoing.end = (() => outgoing) as typeof outgoing.end;
+      outgoing.destroy = ((error: Error) => {
+        queueMicrotask(() => outgoing.emit('error', error));
+        return outgoing;
+      }) as typeof outgoing.destroy;
+      started();
+      return outgoing;
+    }) as typeof http.request).mockImplementation(original);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fetch = createGuardedFetch({ egress: 'private', allowedPorts: [url.port], connectTimeoutMs: 50 });
+      const pending = fetch(url, { signal: controller.signal });
+      const outcome = pending.then((response) => response, (error: unknown) => error);
+      await connecting;
+      if (mode === 'abort') {
+        controller.abort(reason);
+        expect(await outcome).toBe(reason);
+        expect(request).toHaveBeenCalledTimes(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(50);
+        vi.useRealTimers();
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe('ok');
+        expect(request).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uploads multipart FormData with Blob, Request and Headers', async () => {
