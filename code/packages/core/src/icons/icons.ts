@@ -20,6 +20,10 @@ export const SUITE_SERVICES = [
   'af-schd',
   'af-construction-crew',
   'af-keys',
+  'af-agnt',
+  'af-orch',
+  'af-gtwy',
+  'af-engn',
 ] as const;
 
 export type SuiteService = (typeof SUITE_SERVICES)[number];
@@ -35,6 +39,10 @@ export const SERVICE_GLYPHS: Record<SuiteService, string> = {
   'af-schd': '<rect x="4" y="6" width="16" height="14" rx="2"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="8" y1="3" x2="8" y2="6"/><line x1="16" y1="3" x2="16" y2="6"/>',
   'af-construction-crew': '<path d="M4 20l7-7"/><path d="M11 13l5-5 3 3-5 5z"/><circle cx="17" cy="7" r="3"/>',
   'af-keys': '<circle cx="9" cy="9" r="4"/><line x1="12" y1="12" x2="20" y2="20"/><line x1="17" y1="17" x2="19" y2="15"/>',
+  'af-agnt': '<circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0114 0"/>',
+  'af-orch': '<circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="4.5" r="1.8"/><circle cx="12" cy="19.5" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="19.5" cy="12" r="1.8"/><line x1="12" y1="6.3" x2="12" y2="9.5"/><line x1="12" y1="14.5" x2="12" y2="17.7"/><line x1="6.3" y1="12" x2="9.5" y2="12"/><line x1="14.5" y1="12" x2="17.7" y2="12"/>',
+  'af-gtwy': '<path d="M13 4h6v16h-6"/><line x1="4" y1="12" x2="15" y2="12"/><path d="M11 8l4 4-4 4"/>',
+  'af-engn': '<circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="12" r="5.5"/><line x1="12" y1="3.8" x2="12" y2="6.5"/><line x1="12" y1="17.5" x2="12" y2="20.2"/><line x1="3.8" y1="12" x2="6.5" y2="12"/><line x1="17.5" y1="12" x2="20.2" y2="12"/><line x1="6.2" y1="6.2" x2="8.1" y2="8.1"/><line x1="17.8" y1="6.2" x2="15.9" y2="8.1"/><line x1="6.2" y1="17.8" x2="8.1" y2="15.9"/><line x1="17.8" y1="17.8" x2="15.9" y2="15.9"/>',
 };
 
 /** Fallback glyph for unknown services. */
