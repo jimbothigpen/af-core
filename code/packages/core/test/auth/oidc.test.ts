@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PublicError } from '../../src/ops/errors.js';
 import {
   OidcError,
   buildOidcRevocationRequest,
@@ -959,5 +960,94 @@ describe('createOidcClient partial options and Basic auth encoding', () => {
     expect(tokenAuth).toBe(expectedAuth);
     expect(revokeAuth).toBe(expectedAuth);
     expect(req.headers.authorization).toBe(expectedAuth);
+  });
+});
+
+describe('F25 UserInfo failure handling', () => {
+  const key = generateTestKey('RS256');
+  const jwks = { keys: [key.publicJwk] };
+  const redirectUri = 'https://app.example.test/api/auth/callback';
+
+  function makeFailingUserInfoClient(options: {
+    idTokenClaims: Record<string, unknown>;
+    roleMapping?: Record<string, string>;
+    allowedGroups?: string[];
+  }) {
+    const idToken = signJwt(futureClaims(options.idTokenClaims), key);
+    const warnings: string[] = [];
+    const client = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri,
+      roleMapping: options.roleMapping,
+      allowedGroups: options.allowedGroups,
+      warn: (message) => warnings.push(message),
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/.well-known/openid-configuration')) return json(discovery);
+        if (url.endsWith('/token')) return json({ access_token: 'at', id_token: idToken });
+        if (url.endsWith('/jwks')) return json(jwks);
+        if (url.endsWith('/userinfo')) return json({ error: 'internal_error' }, 500);
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch,
+    });
+    return { client, warnings };
+  }
+
+  it('throws 503 oidc_unavailable with retryAfter 5 and logs when UserInfo returns 500, roleMapping is set, and ID token has no groups', async () => {
+    const { client, warnings } = makeFailingUserInfoClient({
+      idTokenClaims: { nonce: 'n-f25-1' },
+      roleMapping: { admins: 'admin' },
+    });
+
+    await expect(
+      client.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-f25-1' }),
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(PublicError);
+      expect(err).toMatchObject({ status: 503, code: 'oidc_unavailable', retryAfter: 5 });
+      return true;
+    });
+    expect(warnings.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('throws 503 oidc_unavailable with retryAfter 5 and logs when UserInfo returns 500, allowedGroups is set, and ID token has no groups', async () => {
+    const { client, warnings } = makeFailingUserInfoClient({
+      idTokenClaims: { nonce: 'n-f25-2' },
+      allowedGroups: ['admins'],
+    });
+
+    await expect(
+      client.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-f25-2' }),
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(PublicError);
+      expect(err).toMatchObject({ status: 503, code: 'oidc_unavailable', retryAfter: 5 });
+      return true;
+    });
+    expect(warnings.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('allows sign-in and logs when UserInfo returns 500, roleMapping is set, and ID token carries groups', async () => {
+    const { client, warnings } = makeFailingUserInfoClient({
+      idTokenClaims: { nonce: 'n-f25-3', groups: ['admins'] },
+      roleMapping: { admins: 'admin' },
+    });
+
+    const result = await client.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-f25-3' });
+
+    expect(result.groups).toEqual(['admins']);
+    expect(result.roles).toEqual(['admin']);
+    expect(warnings.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('allows sign-in and logs when UserInfo returns 500 and no group rule is set', async () => {
+    const { client, warnings } = makeFailingUserInfoClient({
+      idTokenClaims: { nonce: 'n-f25-4' },
+    });
+
+    const result = await client.exchangeAndVerify({ code: 'abc', codeVerifier: 'v'.repeat(43), nonce: 'n-f25-4' });
+
+    expect(result.groups).toEqual([]);
+    expect(result.roles).toEqual(['user']);
+    expect(warnings.length).toBeGreaterThanOrEqual(1);
   });
 });
