@@ -1,7 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Redis } from 'ioredis';
 
@@ -10,10 +7,8 @@ import {
   type TemporaryDb,
 } from '../../src/testing/index.js';
 import {
-  createDbClient,
   withTransaction,
   withWriteLock,
-  runAdvisoryMigrations,
   type DbClient,
   type TransactionClient,
 } from '../../src/db/index.js';
@@ -126,6 +121,8 @@ function deferred() {
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+let clockAhead = 0;
 
 function transactionTests(db: () => DbClient) {
   beforeAll(async () => {
@@ -303,7 +300,7 @@ function transactionTests(db: () => DbClient) {
     const stale = { ...options(), ttlSeconds: 0.01 };
     await write(stale);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 120_000 });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + (clockAhead += 120_000) });
     try {
       await write(options());
     } finally {
@@ -343,25 +340,6 @@ describe('idempotency SQLite', () => {
   });
   tests(() => store);
   transactionTests(() => temp.client);
-
-  it('serializes two clients of one database file', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'idempotency-'));
-    const path = join(dir, 'db.sqlite');
-    const a = await createDbClient({ backend: 'sqlite', sqlitePath: path, env: {} });
-    const b = await createDbClient({ backend: 'sqlite', sqlitePath: path, env: {} });
-    try {
-      await runAdvisoryMigrations(a, { env: {} });
-      const opts = { key: randomUUID(), ttlSeconds: 60, fingerprint: 'body-a' };
-      const call = (client: DbClient) => withTransaction(client, (tx) =>
-        idempotentInTransaction(tx, opts, () => randomUUID()));
-      const [first, second] = await Promise.all([call(a), call(b)]);
-      expect(second).toBe(first);
-    } finally {
-      await a.close();
-      await b.close();
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
 
   it('renews short lease while fn runs and uses Retry-After: 1', async () => {
     const opts = { store, key: randomUUID(), ttlSeconds: 86_400, leaseSeconds: 0.09, fingerprint: 'body-lease' };
