@@ -390,4 +390,49 @@ describe('af-verify scrub', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('flags private keys in .pem, .key, .txt, config/sql files, and files without ending', () => {
+    const dir = tempDir();
+    try {
+      const pemHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+      const files = [
+        'a.pem',
+        'a.key',
+        'a.txt',
+        'db.conf',
+        'app.ini',
+        'seed.sql',
+        'service.cfg',
+        'app.properties',
+        'id_rsa',
+      ];
+      for (const name of files) {
+        writeFileSync(join(dir, name), `${pemHeader}\n`);
+      }
+      const foundFiles = scanForSecrets([dir]).map((finding) => finding.file).sort();
+      expect(foundFiles).toEqual([...files].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips binary files with a zero byte in the first 8 kB, even without an ending', () => {
+    const dir = tempDir();
+    try {
+      const pemHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+      writeFileSync(
+        join(dir, 'binary-no-ext'),
+        Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]), Buffer.from(`\n${pemHeader}\n`)]),
+      );
+      expect(scanForSecrets([dir])).toEqual([]);
+
+      writeFileSync(
+        join(dir, 'text-with-late-null'),
+        Buffer.concat([Buffer.alloc(8192, 'a'), Buffer.from([0x00]), Buffer.from(`\n${pemHeader}\n`)]),
+      );
+      expect(scanForSecrets([dir]).map((finding) => finding.file)).toEqual(['text-with-late-null']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

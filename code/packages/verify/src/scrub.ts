@@ -20,6 +20,7 @@ import type { CheckFn, CheckResult } from './exec.js';
 const SCAN_EXTENSIONS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.yml', '.yaml',
   '.sh', '.py', '.go', '.rs', '.java', '.env', '.html', '.css', '.toml',
+  '.pem', '.key', '.txt', '.conf', '.ini', '.sql', '.cfg', '.properties',
 ]);
 
 /** Lowercase filename prefixes scanned regardless of extension (supports any suffix, e.g. `Dockerfile.dev`). */
@@ -29,8 +30,8 @@ function isScannableFile(fileName: string): boolean {
   const lower = fileName.toLowerCase();
   if (SCAN_NAME_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
   const dot = lower.lastIndexOf('.');
-  const ext = dot === -1 ? '' : lower.slice(dot);
-  return SCAN_EXTENSIONS.has(ext);
+  if (dot === -1) return true;
+  return SCAN_EXTENSIONS.has(lower.slice(dot));
 }
 
 interface MatchContext {
@@ -228,12 +229,15 @@ export function scanForSecrets(dirs: readonly string[]): ScrubFinding[] {
     const files: string[] = [];
     walk(dir, dir, files);
     for (const file of files) {
-      let content: string;
+      let raw: Buffer;
       try {
-        content = readFileSync(join(dir, file), 'utf8');
+        raw = readFileSync(join(dir, file));
       } catch {
         continue;
       }
+      // Skip binary files: a NUL byte in the first 8 kB marks non-text content.
+      if (raw.subarray(0, 8192).includes(0)) continue;
+      const content = raw.toString('utf8');
       content.split(/\r?\n/).forEach((line, index) => {
         if (line.includes(SCRUB_IGNORE_MARKER)) return;
         for (const pattern of PATTERNS) {
