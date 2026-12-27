@@ -206,10 +206,10 @@ expect(input).toContain('dark:text-af-light-primary');
 }
 const sso = html.match(/<button[^>]*>Sign in with SSO<\/button>/)?.[0] ?? '';
 for (const className of [
-'bg-af-accent-500',
+'bg-af-accent-filled',
 'text-white',
 'font-medium',
-'hover:bg-af-accent-600',
+'hover:bg-af-accent-filled',
 'disabled:opacity-60',
 ]) {
 expect(sso).toContain(className);
@@ -337,9 +337,9 @@ describe('UI primitives: Button, form fields, Tabs, RequestState, PageLayout', (
     const danger = renderToStaticMarkup(<Button variant="danger">Delete</Button>);
 
     expect(primary).toContain('<button');
-    expect(primary).toContain('bg-af-accent-500');
+    expect(primary).toContain('bg-af-accent-filled');
     expect(secondary).toContain('border-af-light-300');
-    expect(danger).toContain('bg-af-status-error');
+    expect(danger).toContain('bg-af-status-danger');
 
     const busyHtml = renderToStaticMarkup(<Button busy>Saving</Button>);
     expect(busyHtml).toContain('disabled');
