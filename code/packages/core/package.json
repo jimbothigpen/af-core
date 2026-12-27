@@ -83,6 +83,7 @@
       "import": "./dist/net/index.js",
       "default": "./dist/net/index.js"
     },
+    "./net/blocked-address-ranges.json": "./dist/net/blocked-address-ranges.json",
     "./cache": {
       "types": "./dist/cache/index.d.ts",
       "import": "./dist/cache/index.js",
@@ -117,7 +118,7 @@
   ],
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs",
+    "build": "npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs && node scripts/write-address-ranges.mjs",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
