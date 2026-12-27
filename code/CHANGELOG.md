@@ -4,6 +4,12 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: `ConfigManager` logs failed background reloads after invalidation and retries with exponential backoff (`1s`–`60s`, `.unref()` timers cancelled on `unsubscribe()`), while `getFresh`/`getFreshDocument` load from the store while a reload is owed. (`core-722`)
+- **Non-breaking**: `createDbClient` rejects `DB_SSL`/`pool.ssl` combined with `sslmode`, `ssl`, `sslrootcert`, `sslcert`, or `sslkey` in primary or read addresses, and verifies server certificates against `DB_SSL_CA_FILE` (without hostname check) when `DB_SSL=require`. (`core-721`)
+- **Non-breaking**: `createOidcClient.exchangeAndVerify` logs UserInfo failures and throws `PublicError` `503 oidc_unavailable` (`retryAfter: 5`) when `roleMapping` or `allowedGroups` is configured and the ID token has no groups claim. (`core-713`)
+- **Breaking (`@agent-fabric/core/auth`, `af-template`)**: removed `unknownIpRpm`, `resolveUnknownIpRpm`, `LOCAL_LOGIN_UNKNOWN_IP_RPM`, `DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM`, and `NO_IP_GLOBAL_BUCKET_KEY`; requests without a trusted client IP are throttled per username only (`u:<username>`). (`core-718`)
+- **Non-breaking**: `createLogoutHandler` still clears the session cookie, logs via `onRevokeError` (or `console.error` by default), and returns `503 session_revocation_failed` when server-side revocation throws. (`core-715`)
+
 - **Breaking (`assertCsrf`)**: reject `Sec-Fetch-Site: same-site` without an `Origin` header by default; pass `allowSameSite: true` in `CsrfConfig` to restore the previous behaviour. (`core-710`)
 - **Non-breaking**: fix `getTokenCount` and `splitText` blocking on long unbroken strings by cutting only runs of more than 64 letters, signs or blanks; other text keeps its exact count, words stay whole, and no character is lost. (`core-709`)
 - **Non-breaking**: `createApiKeyRoutes` now leaves `api_keys.user_id` as `null` by default for `local` users too (recording `actor.subject` in `created_by`), preventing 503 foreign-key failures when `userId` is omitted. (`core-711`)

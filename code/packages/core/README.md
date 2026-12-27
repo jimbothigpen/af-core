@@ -38,7 +38,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 `pool` accepts `max`, `connectTimeoutMs`, `idleTimeoutMs`, `statementTimeoutMs`,
 and `ssl`; environment equivalents are `DB_POOL_MAX`, `DB_CONNECT_TIMEOUT_MS`,
 `DB_IDLE_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, and `DB_SSL`
-(`disable | require | verify-full`). Use `DB_SSL_CA_FILE` for a custom CA.
+(`disable | require | verify-full`). Use `DB_SSL_CA_FILE` for a custom CA (with `DB_SSL=require`, verifies the certificate against that CA without a hostname check; setting `DB_SSL` or `pool.ssl` alongside `sslmode`, `ssl`, `sslrootcert`, `sslcert`, or `sslkey` in the primary or read address throws at startup).
 Configure connection parts with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and
 `DB_PASSWORD` (also supported through their `*_FILE` variants).
 `resolveBackend` accepts `pg` / `postgresql` aliases and `DB_BACKEND_FILE`.
@@ -407,9 +407,8 @@ limiter's own `onStoreError` policy too: a limiter that returns a decision rathe
 than throwing has already applied its policy.
 
 **Unknown-IP migration:** both login throttlers now use only `u:<username>` when
-no trusted client IP is available and warn once per process. The shared
-unknown-IP common bucket is removed; `unknownIpRpm` no longer imposes a shared
-ceiling. With a trusted IP, buckets remain `<ip>:<username>` plus the `g:<ip>`
+no trusted client IP is available (no common unknown-IP bucket is checked).
+With a trusted IP, buckets remain `<ip>:<username>` plus the `g:<ip>`
 ceiling across usernames. Await the async helper before authenticating, and use
 `localLoginThrottleResponse` to reject missing usernames or denied attempts.
 

@@ -292,7 +292,7 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
 | `createDbClient` | `pool.connectTimeoutMs` / `DB_CONNECT_TIMEOUT_MS` | `10_000` | PostgreSQL connection timeout in ms |
 | `createDbClient` | `pool.idleTimeoutMs` / `DB_IDLE_TIMEOUT_MS` | `30_000` | PostgreSQL idle client timeout in ms |
 | `createDbClient` | `pool.statementTimeoutMs` / `DB_STATEMENT_TIMEOUT_MS` | `0` | `0` = off |
-| `createDbClient` | `pool.ssl` / `DB_SSL`, `DB_SSL_CA_FILE` | — | `DB_SSL`: `'disable' \| 'require' \| 'verify-full'` |
+| `createDbClient` | `pool.ssl` / `DB_SSL`, `DB_SSL_CA_FILE` | — | `DB_SSL`: `'disable' \| 'require' \| 'verify-full'`; `require` + `DB_SSL_CA_FILE` verifies CA without hostname check; combining `DB_SSL`/`pool.ssl` with address SSL params throws |
 | `createDbClient` | `onPoolError`, `useReadReplica`, `assertHa` | `console.warn`, `true`, `true` | `assertHa: false` bypasses HA check (tests/tools only) |
 | `assertHaTopology` | `HA_MODE`, `REPLICAS`, `haMode`, `replicas` | `false`, `1` | Throws `HaTopologyError` if `haMode \|\| replicas > 1` with SQLite or memory cache |
 | `withTransaction` | `isolation` | driver default | `'read uncommitted' \| 'read committed' \| 'repeatable read' \| 'serializable'` |
