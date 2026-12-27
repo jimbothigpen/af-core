@@ -270,7 +270,7 @@ describe('apiKeyRoutes', () => {
 
     const res = await router(jsonReq('/api/keys', 'GET'));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ wrapped: true, data: { items: [] } });
+    expect(await res.json()).toEqual({ wrapped: true, data: { items: [], nextCursor: null } });
   });
 
   it('enforces store tenantId on single-store deployments, supports OIDC actors without users rows, and validates bounds', async () => {
@@ -301,7 +301,7 @@ describe('apiKeyRoutes', () => {
     expect(oidcList.items.map((i) => i.id)).toEqual([created.id]);
 
     currentActor = createActor({ subject: 'u-other', authMethod: 'local', tenantId: 'other', scopes: ['read:items'] });
-    expect(await (await router(jsonReq('/api/keys', 'GET'))).json()).toEqual({ items: [] });
+    expect(await (await router(jsonReq('/api/keys', 'GET'))).json()).toEqual({ items: [], nextCursor: null });
     expect((await router(jsonReq('/api/keys', 'POST', { name: 'x', scopes: [] }))).status).toBe(403);
     expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(404);
 
