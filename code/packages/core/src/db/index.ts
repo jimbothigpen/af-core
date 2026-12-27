@@ -177,3 +177,13 @@ export {
   type CreateTextFilterOptions,
   type TextFilterResult,
 } from './textSearch.js';
+
+export {
+  FullTextError,
+  fullTextMigrations,
+  searchFullText,
+  type FullTextMigrationsOptions,
+  type FullTextSearchHit,
+  type FullTextWhereClause,
+  type SearchFullTextOptions,
+} from './fullText.js';
