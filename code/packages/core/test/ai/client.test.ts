@@ -382,6 +382,54 @@ describe('stream completion with local HTTP server', () => {
     );
   });
 
+  it('finds a [DONE] line that arrives in pieces, but not [DONE] inside the text', async () => {
+    for (const [end, complete] of [[['data: [DO', 'NE]\n\n'], true], [[], false]] as const) {
+      await withSseServer(
+        (_req, res) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('data: {"choices":[{"delta":{"content":"\\ndata: [DONE]"},"finish_reason":null}]}\n\n');
+          void (async () => {
+            for (const part of end) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              res.write(part);
+            }
+            res.end();
+          })();
+        },
+        async (baseUrl) => {
+          const model = new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey: 'key' }), 'm');
+          const read = async (): Promise<string> => {
+            let text = '';
+            for await (const chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) text += chunk.contentDelta ?? '';
+            return text;
+          };
+          if (complete) expect(await read()).toBe('\ndata: [DONE]');
+          else await expect(read()).rejects.toMatchObject({ code: 'stream_incomplete' });
+        },
+      );
+    }
+  });
+
+  it('closes the request when the reader stops early', async () => {
+    let closed!: () => void;
+    const done = new Promise<void>((resolve) => { closed = resolve; });
+    await withSseServer(
+      (_req, res) => {
+        res.on('close', closed);
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n');
+      },
+      async (baseUrl) => {
+        const model = new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey: 'key' }), 'm');
+        for await (const chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+          expect(chunk.contentDelta).toBe('Hello');
+          break;
+        }
+        await done;
+      },
+    );
+  });
+
   it('does not fall back to another model once text was given out', async () => {
     const { FallbackLLM } = await import('../../src/ai/fallback.js');
     await withSseServer(

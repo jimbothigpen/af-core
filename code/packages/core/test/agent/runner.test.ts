@@ -1096,6 +1096,17 @@ describe('createAgentRunner audit and error budget hardening', () => {
     expect(logs[0]).toContain('audit sink exploded');
   });
 
+  it('does not wait for an audit write that never ends', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'Final answer' }));
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      onAudit: () => new Promise<void>(() => {}),
+    });
+    expect((await runner.run('hello')).text).toBe('Final answer');
+  });
+
   it('catches and logs a rejecting onAudit without failing the run', async () => {
     const model = baseModel();
     model.push(completion({ content: 'Final answer' }));

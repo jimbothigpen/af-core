@@ -27,7 +27,7 @@ import type {
 import { getErrorStatus, getRetryAfterMs } from '../ai/retryAfter.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { applyOutputBudget } from '../mcp/budget.js';
-import { createLogger, redactSensitiveFields, type Logger } from '../ops/logger.js';
+import { createLogger, redactSensitiveFields } from '../ops/logger.js';
 import { resolvePublicAgentError, toSseResponse, type ToSseResponseOptions } from './sse.js';
 import type {
   AgentAuditSummary,
@@ -64,13 +64,6 @@ const DEFAULT_RETRY_BASE_MS = 5_000;
 const DEFAULT_RETRY_MAX_MS = 180_000;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-let defaultAgentLogger: Logger | undefined;
-
-function getDefaultAgentLogger(): Logger {
-  defaultAgentLogger ??= createLogger('af-core');
-  return defaultAgentLogger;
-}
 
 function addUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage | undefined {
   const bTotal =
@@ -500,16 +493,10 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
     finishReason,
     ...(error !== undefined ? { error } : {}),
   };
-  if (config.onAudit) {
-    try {
-      await Promise.resolve(config.onAudit(audit));
-    } catch (auditError) {
-      const logger = config.logger ?? getDefaultAgentLogger();
-      logger.error('Agent audit hook failed', {
-        error: redactSensitiveFields(auditError),
-      });
-    }
-  }
+  // Not awaited: a slow or stuck audit write must not hold up a finished run.
+  void (async () => config.onAudit?.(audit))().catch((auditError: unknown) => {
+    (config.logger ?? createLogger('af-core')).error('Agent audit hook failed', { error: redactSensitiveFields(auditError) });
+  });
 
   return { text: lastContent, messages, steps, audit, finishReason };
 }

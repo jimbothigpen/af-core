@@ -245,8 +245,9 @@ Model, tool, and stream errors apply the `publicError` rule (`PublicError` keeps
 its text; other errors become `Internal error` with a `requestId` while the
 cause goes to `logger` and `onError`). Tools that want to report an error to
 the model should throw a `PublicError`. `loadMcpTools` does so with
-the error text of a remote tool. `onAudit` errors or rejections are caught and
-logged without failing the run, and `maxToolResultChars` caps tool error strings
+the error text of a remote tool. `onAudit` is not awaited; its errors or
+rejections are logged without failing the run. A model stream that ends without
+finish reason and `[DONE]` throws an error with `code: 'stream_incomplete'`, and `maxToolResultChars` caps tool error strings
 with the same output budget as tool results.
 
 `@agent-fabric/core/agent` exports Web Standard SSE helpers (no Node built-ins):
