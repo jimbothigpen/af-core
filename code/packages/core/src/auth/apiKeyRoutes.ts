@@ -86,7 +86,7 @@ export interface ApiKeyRoutesOptions {
   now?: () => Date;
   /** Optional error hook called on unexpected failures. */
   onError?: (error: unknown, context: RouteErrorContext<ApiKeyRouteAction>) => void;
-  /** Optional resolver for the `userId` stored on created keys (defaults to `actor.subject` for `'local'` auth, else `null`). */
+  /** Optional resolver for the `userId` stored on created keys (defaults to `null`; `createdBy` still records `actor.subject`). */
   userId?: (actor: Actor) => string | null;
 }
 
@@ -409,11 +409,7 @@ export async function handleCreateApiKey(
     }
     storeRef = store;
 
-    const resolvedUserId = options.userId
-      ? options.userId(actor)
-      : actor.authMethod === 'local'
-        ? (actor.subject ?? null)
-        : null;
+    const resolvedUserId = options.userId ? options.userId(actor) : null;
     const created = await store.create({
       name,
       userId: resolvedUserId,
