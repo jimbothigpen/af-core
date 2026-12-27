@@ -1,4 +1,4 @@
-import { ENCRYPTED_PREFIX, decryptSecret, type EncryptionOptions } from '../config/crypto.js';
+import { isEncryptedSecret, decryptSecret, type EncryptionOptions } from '../config/crypto.js';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import {
   SecretStoreError,
@@ -911,6 +911,7 @@ export class OpenBaoSecretStore implements SecretStore {
       if (!Array.isArray(keys) || keys.some(k => typeof k !== 'string' || !k || k === '/' || k.startsWith('/') || k.replace(/\/$/, '').split('/').some(p => !p || p === '.' || p === '..' || /[\\?#&\u0000-\u001f\u007f]/.test(p)))) {
         throw new SecretStoreProtocolError('list', response.status);
       }
+      const records: string[][] = [];
       for (const key of keys as string[]) {
         const directory = key.endsWith('/');
         const parts = key.replace(/\/$/, '').split('/');
@@ -919,13 +920,24 @@ export class OpenBaoSecretStore implements SecretStore {
         if (directory) {
           if (filter.startsWith(`${full}/`) || `${full}/`.startsWith(filter)) await visit(child);
         } else if (full.startsWith(filter)) {
-          const read = await this.requestWithAuth('GET', this.kvDataPath(mount, child));
-          if (read.status !== 404) {
-            if (!read.ok) throw new SecretStoreError('request_failed', `OpenBao KV v2 read failed with status ${read.status}`, { status: read.status });
-            this.readRecord(read);
-            result.add(full);
-          }
+          records.push(child);
         }
+      }
+      for (let offset = 0; offset < records.length; offset += 8) {
+        await Promise.all(records.slice(offset, offset + 8).map(async (child) => {
+          const read = await this.requestWithAuth('GET', this.kvDataPath(mount, child));
+          if (read.status === 404) return;
+          if (!read.ok) throw new SecretStoreError('request_failed', `OpenBao KV v2 read failed with status ${read.status}`, { status: read.status });
+          const full = child.join('/');
+          try {
+            this.readRecord(read);
+          } catch (error) {
+            if (!(error instanceof SecretStoreProtocolError)) throw error;
+            console.warn(`OpenBao list skipped damaged record: ${full}`);
+            return;
+          }
+          result.add(full);
+        }));
       }
     };
     const folder = filter.slice(0, filter.lastIndexOf('/') + 1);
@@ -941,7 +953,7 @@ export class OpenBaoSecretStore implements SecretStore {
       }
       return resolved;
     }
-    if (value.startsWith(ENCRYPTED_PREFIX)) {
+    if (isEncryptedSecret(value)) {
       try {
         return decryptSecret(value, this.encryptionOptions);
       } catch (error) {
