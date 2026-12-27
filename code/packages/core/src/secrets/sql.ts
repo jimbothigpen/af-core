@@ -10,7 +10,7 @@ import {
 import type { DbClient } from '../db/client.js';
 import { runAdvisoryMigrations, type Migration } from '../db/migrate.js';
 import { resolveTenantId } from '../db/tenant.js';
-import { withTransaction, type TransactionClient } from '../db/transaction.js';
+import { withTransaction, withWriteLock, type TransactionClient } from '../db/transaction.js';
 import {
   SecretStoreError,
   isBaoRef,
@@ -294,11 +294,14 @@ export class SqlSecretStore implements SecretStore {
       return;
     }
 
-    this.client.sqlite
-      .prepare(
-        'UPDATE app_secrets SET deleted_at = ? WHERE tenant_id = ? AND key = ? AND deleted_at IS NULL',
-      )
-      .run(Date.now(), this.tenantId, key);
+    const sqliteClient = this.client;
+    await withWriteLock(sqliteClient, () => {
+      sqliteClient.sqlite
+        .prepare(
+          'UPDATE app_secrets SET deleted_at = ? WHERE tenant_id = ? AND key = ? AND deleted_at IS NULL',
+        )
+        .run(Date.now(), this.tenantId, key);
+    });
   }
 
   async list(prefix?: string): Promise<string[]> {
