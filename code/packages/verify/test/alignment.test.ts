@@ -124,6 +124,12 @@ describe('state own version', () => {
     expect(report.errors[0]).toContain('src/legacy.ts:1');
   });
 
+  it('takes a package subpath in replaces as a package', () => {
+    const dir = service({ 'src/a.ts': `import { drizzle } from 'drizzle-orm/node-postgres';` });
+    const report = checkAlignment(dir, [entry('orm', { replaces: ['drizzle-orm/node-postgres'] })]);
+    expect(state(report, 'orm')).toBe('own');
+  });
+
   it('leaves type imports alone', () => {
     const dir = service({ ...useClient, 'src/t.ts': `import type { Pool } from 'pg';` });
     expect(state(checkAlignment(dir, [client]), 'client')).toBe('used');
@@ -214,7 +220,7 @@ describe('wrong use of af-verify.json', () => {
   it('refuses empty reasons, unknown keys, wrong shapes and double answers', () => {
     expect(errorsOf(config({ noPlace: { client: '', paging: 'none' } }))).toContain('noPlace.client');
     expect(errorsOf(config({ ...none, noplace: {} }))).toContain('noplace');
-    expect(errorsOf(config({ noPlace: ['client'] }))).toContain('noPlace must be an object');
+    expect(errorsOf(config({ noPlace: ['client'] }))).toContain('alignment.noPlace must be an object');
     expect(errorsOf({ 'af-verify.json': '{' })).toContain('invalid af-verify.json');
     expect(errorsOf(config({ ...none, exceptions: [{ id: 'client', ...approved }] }))).toContain('both');
   });
