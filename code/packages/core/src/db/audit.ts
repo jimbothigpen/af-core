@@ -12,6 +12,7 @@ import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import { redactSensitiveFields, redactText } from '../ops/logger.js';
 import {
   buildAuditLogRow,
   createAuditWriter,
@@ -88,6 +89,7 @@ export interface AuditListFilter {
   resourceType?: string;
   resourceId?: string;
   action?: string;
+  ip?: string;
   from?: Date | string;
   to?: Date | string;
 }
@@ -106,6 +108,9 @@ export interface ListAuditOptions extends DbAuditStoreOptions {
 
 export interface AuditLogRecord extends AuditLogRow {
   id: string;
+  ip?: string | null;
+  userAgent?: string | null;
+  detailJson?: string | null;
 }
 
 export interface ListAuditResult {
@@ -174,17 +179,87 @@ function detectBackend(db: DrizzleAuditDb, override?: DbBackend): DbBackend {
   return /sqlite/i.test(dialectName) ? 'sqlite' : 'postgres';
 }
 
+const auditExtendedColumnsCache = new WeakMap<object, Promise<boolean>>();
+
+function getDatabaseCacheKey(target: DbAuditTarget): object {
+  if (isDbClient(target)) {
+    return target.backend === 'postgres' ? target.pool : target.sqlite;
+  }
+  return (target as { $client?: object }).$client ?? target;
+}
+
+async function detectAuditExtendedColumns(
+  target: DbAuditTarget,
+  backendOverride?: DbBackend,
+): Promise<boolean> {
+  const backend = isDbClient(target) ? target.backend : detectBackend(target, backendOverride);
+  if (backend === 'sqlite') {
+    const rows = isDbClient(target) && 'sqlite' in target
+      ? target.sqlite.prepare<[], { name: string }>('PRAGMA table_info("audit_logs")').all()
+      : (target as BetterSQLite3Database<Record<string, unknown>>).all<{ name: string }>(
+          sql`PRAGMA table_info("audit_logs")`,
+        );
+    const names = new Set(rows.map((r) => r.name));
+    return names.has('ip') && names.has('user_agent') && names.has('detail_json');
+  }
+
+  const db = isDbClient(target) ? target.db : target;
+  const res = await (db as NodePgDatabase<Record<string, unknown>>).execute<{ column_name: string }>(sql`
+    SELECT column_name
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'audit_logs'
+      AND column_name IN ('ip', 'user_agent', 'detail_json')
+  `);
+  const names = new Set(res.rows.map((r) => r.column_name));
+  return names.has('ip') && names.has('user_agent') && names.has('detail_json');
+}
+
+function hasAuditExtendedColumns(
+  target: DbAuditTarget,
+  backendOverride?: DbBackend,
+): Promise<boolean> {
+  const key = getDatabaseCacheKey(target);
+  const cached = auditExtendedColumnsCache.get(key);
+  if (cached) return cached;
+
+  const pending = detectAuditExtendedColumns(target, backendOverride).catch((err) => {
+    auditExtendedColumnsCache.delete(key);
+    throw err;
+  });
+  auditExtendedColumnsCache.set(key, pending);
+  return pending;
+}
+
 function resolveInsertTarget(
   target: DbAuditTarget,
   backendOverride?: DbBackend,
+  extended = false,
 ): { db: NodePgDatabase<typeof pgSchema>; table: typeof pgSchema.auditLogs } {
   const backend = isDbClient(target) ? target.backend : detectBackend(target, backendOverride);
   const db = isDbClient(target) ? target.db : target;
-  const table = backend === 'sqlite' ? sqliteSchema.auditLogs : pgSchema.auditLogs;
+  const table = backend === 'sqlite'
+    ? (extended ? sqliteSchema.auditLogsExtended : sqliteSchema.auditLogs)
+    : (extended ? pgSchema.auditLogsExtended : pgSchema.auditLogs);
   return {
     db: db as unknown as NodePgDatabase<typeof pgSchema>,
     table: table as unknown as typeof pgSchema.auditLogs,
   };
+}
+
+function redactOptional(value: string | null | undefined): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  return redactText(value);
+}
+
+function serializeDetailJson(detail: unknown): string | null {
+  if (detail === undefined || detail === null) return null;
+  const redacted = redactSensitiveFields(detail);
+  try {
+    return JSON.stringify(redacted);
+  } catch {
+    return null;
+  }
 }
 
 function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
@@ -235,6 +310,48 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
   };
 }
 
+async function writeDbAuditRow(
+  target: DbAuditTarget,
+  input: MutationAuditInput,
+  options: MutationAuditOptions = {},
+): Promise<AuditLogRow> {
+  const entryInput = toAuditEntryInput(input);
+  const row = buildAuditLogRow(entryInput, options.now);
+  const extended = await hasAuditExtendedColumns(target, options.backend);
+  const { db, table } = resolveInsertTarget(target, options.backend, extended);
+  const idFactory = options.idFactory ?? (() => randomUUID());
+  const shouldLockSqlite = isDbClient(target) && target.backend === 'sqlite';
+
+  const baseValues = {
+    id: idFactory(),
+    actor: row.actor,
+    authMethod: row.authMethod,
+    resourceType: row.resourceType,
+    resourceId: row.resourceId,
+    action: row.action,
+    summary: row.summary,
+    detail: row.detail,
+    tenantId: row.tenantId,
+    createdAt: row.createdAt,
+  };
+
+  const write = () => (extended
+    ? db.insert(table as typeof pgSchema.auditLogsExtended).values({
+        ...baseValues,
+        ip: redactOptional(entryInput.ip),
+        userAgent: redactOptional(entryInput.userAgent),
+        detailJson: serializeDetailJson(entryInput.detail),
+      })
+    : db.insert(table).values(baseValues));
+
+  if (shouldLockSqlite) {
+    await withWriteLock(target, write);
+  } else {
+    await write();
+  }
+  return row;
+}
+
 /**
  * Persists a single redacted `audit_logs` row for a database mutation.
  * Accepts either an {@link AuditStore} or a {@link DbClient} / Drizzle handle.
@@ -244,8 +361,10 @@ export async function writeMutationAudit(
   input: MutationAuditInput,
   options: MutationAuditOptions = {},
 ): Promise<AuditLogRow> {
-  const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
-  return writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
+  if (isAuditStore(target)) {
+    return writeAuditLog(toAuditEntryInput(input), { store: target, now: options.now });
+  }
+  return writeDbAuditRow(target, input, options);
 }
 
 /**
@@ -255,8 +374,10 @@ export function createMutationAuditor(
   target: MutationAuditTarget,
   options: MutationAuditOptions = {},
 ): (input: MutationAuditInput) => Promise<AuditLogRow> {
-  const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
-  return (input) => writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
+  if (isAuditStore(target)) {
+    return (input) => writeAuditLog(toAuditEntryInput(input), { store: target, now: options.now });
+  }
+  return (input) => writeDbAuditRow(target, input, options);
 }
 
 /**
@@ -334,7 +455,8 @@ export async function listAudit(
   params: ListAuditParams = {},
   options: ListAuditOptions = {},
 ): Promise<ListAuditResult> {
-  const { db, table } = resolveInsertTarget(target, options.backend);
+  const extended = await hasAuditExtendedColumns(target, options.backend);
+  const { db, table } = resolveInsertTarget(target, options.backend, extended);
   const backend = isDbClient(target) ? target.backend : detectBackend(target, options.backend);
   const maxLimit = options.maxLimit ?? MAX_AUDIT_LIST_LIMIT;
   const limit = resolveAuditLimit(params.limit, maxLimit);
@@ -348,6 +470,12 @@ export async function listAudit(
     if (filter.resourceType !== undefined) conditions.push(eq(table.resourceType, filter.resourceType));
     if (filter.resourceId !== undefined) conditions.push(eq(table.resourceId, filter.resourceId));
     if (filter.action !== undefined) conditions.push(eq(table.action, filter.action));
+    if (filter.ip !== undefined) {
+      if (!extended) {
+        throw new Error('listAudit filter.ip requires auditMigrations');
+      }
+      conditions.push(eq((table as typeof pgSchema.auditLogsExtended).ip, filter.ip));
+    }
     if (filter.from !== undefined) conditions.push(gte(table.createdAt, resolveFilterDate(filter.from, 'from')));
     if (filter.to !== undefined) conditions.push(lte(table.createdAt, resolveFilterDate(filter.to, 'to')));
   }
@@ -383,18 +511,27 @@ export async function listAudit(
 
   const hasMore = rows.length > limit;
   const slice = hasMore ? rows.slice(0, limit) : rows;
-  const items: AuditLogRecord[] = slice.map((r) => ({
-    id: r.id,
-    actor: r.actor,
-    authMethod: r.authMethod,
-    resourceType: r.resourceType,
-    resourceId: r.resourceId,
-    action: r.action,
-    summary: r.summary,
-    detail: r.detail,
-    tenantId: r.tenantId,
-    createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
-  }));
+  const items: AuditLogRecord[] = slice.map((r) => {
+    const base: AuditLogRecord = {
+      id: r.id,
+      actor: r.actor,
+      authMethod: r.authMethod,
+      resourceType: r.resourceType,
+      resourceId: r.resourceId,
+      action: r.action,
+      summary: r.summary,
+      detail: r.detail,
+      tenantId: r.tenantId,
+      createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
+    };
+    if (extended) {
+      const ext = r as unknown as { ip: string | null; userAgent: string | null; detailJson: string | null };
+      base.ip = ext.ip;
+      base.userAgent = ext.userAgent;
+      base.detailJson = ext.detailJson;
+    }
+    return base;
+  });
 
   const last = slice[slice.length - 1];
   const nextCursor = hasMore && last ? encodeCursor({ createdAt: last.cursorCreatedAt ?? last.createdAt, id: last.id }) : null;
