@@ -252,6 +252,7 @@
 
 ### `@agent-fabric/verify`
 
+- **Non-breaking**: Deduplicated `isRecord` in `@agent-fabric/verify` (`http.ts` and `mcpEvents.ts`) without changing validation behavior. (`core-777h`)
 - **Non-breaking**: `af-verify gallery` throws a clear message naming `AF_STATES_PAGE=true` / `ENABLE_STATES_PAGE=true` and `--routes` when `/states` returns HTTP 404. (`core-758`)
 - **Non-breaking**: `scrub` now detects `af_live_` keys, service `<name>_live_` keys, `whsec_` webhook secrets, PEM private key headers, and `user:password@` URL credentials (with placeholder and loopback exemptions), and fails with exit code 1 when a `--scrub-dir` directory is missing or unreadable. (`core-757`)
 - **Non-breaking**: added `mcp-events` check to validate `server/discover`, legacy `initialize`, event schemas/names (`thing.happened`), and `capabilities.events` vs `events/list` agreement (`core-348`).
