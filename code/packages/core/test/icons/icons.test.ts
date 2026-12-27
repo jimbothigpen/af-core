@@ -6,7 +6,15 @@ import {
   createIconSvg,
   createManifest,
 } from '../../src/icons/icons.js';
-import { serviceMetadata, serviceViewport } from '../../src/icons/index.js';
+import {
+  DEFAULT_NAV_ICON,
+  NAV_ICON_NAMES,
+  createNavIconSvg,
+  navIcons,
+  serviceMetadata,
+  serviceViewport,
+  type NavIconName,
+} from '../../src/icons/index.js';
 
 describe('@agent-fabric/core/ui icon system', () => {
   it('covers every suite service with a glyph', () => {
@@ -87,5 +95,55 @@ describe('@agent-fabric/core/ui icon system', () => {
   it('produces Next.js-compatible serviceViewport with suite theme colour', () => {
     const viewport = serviceViewport();
     expect(viewport.themeColor).toBe('#0a0a0a');
+  });
+
+  it('exports navIcons with ~40 uniform 18px line icons and falls back to neutral icon at runtime', () => {
+    const required = [
+      'home',
+      'search',
+      'list',
+      'board',
+      'graph',
+      'inbox',
+      'stream',
+      'users',
+      'agents',
+      'key',
+      'policy',
+      'catalog',
+      'audit',
+      'book',
+      'activity',
+      'library',
+      'research',
+      'assistant',
+      'runs',
+      'data',
+      'schedule',
+      'release',
+      'spec',
+      'requirement',
+      'memory',
+      'settings',
+      'logout',
+    ] as const;
+
+    for (const name of required) {
+      expect(NAV_ICON_NAMES).toContain(name);
+      expect(navIcons[name]).toBeTruthy();
+      const svg = createNavIconSvg(name);
+      expect(svg).toContain('width="18"');
+      expect(svg).toContain('height="18"');
+      expect(svg).toContain('stroke="currentColor"');
+      expect(svg).toContain('fill="none"');
+      expect(svg).toContain(navIcons[name]);
+    }
+    expect(NAV_ICON_NAMES.length).toBeGreaterThanOrEqual(35);
+
+    // @ts-expect-error unknown icon name must fail in types
+    const invalidName: NavIconName = 'not-a-real-nav-icon';
+    const fallbackSvg = createNavIconSvg(invalidName);
+    expect(fallbackSvg).toContain(DEFAULT_NAV_ICON);
+    expect(createNavIconSvg('toString')).toContain(DEFAULT_NAV_ICON);
   });
 });
