@@ -241,6 +241,44 @@ const migration0009EventCursors: Migration = {
   ],
 };
 
+const migration0010EventWebhookDeliveries: Migration = {
+  id: '0010_event_webhook_deliveries',
+  pg: [
+    `CREATE TABLE IF NOT EXISTS af_event_webhook_deliveries (
+        subscription_id text NOT NULL,
+        event_id text NOT NULL,
+        cursor text,
+        claimed_by text NOT NULL,
+        claimed_until bigint NOT NULL,
+        delivered_at bigint,
+        created_at bigint NOT NULL,
+        PRIMARY KEY (subscription_id, event_id)
+      )`,
+    `CREATE INDEX IF NOT EXISTS af_event_webhook_deliveries_sub_created_idx ON af_event_webhook_deliveries (subscription_id, created_at)`,
+    `ALTER TABLE af_event_webhooks ADD COLUMN IF NOT EXISTS start_cursor text`,
+  ],
+  sqlite: [
+    `CREATE TABLE IF NOT EXISTS af_event_webhook_deliveries (
+        subscription_id text NOT NULL,
+        event_id text NOT NULL,
+        cursor text,
+        claimed_by text NOT NULL,
+        claimed_until integer NOT NULL,
+        delivered_at integer,
+        created_at integer NOT NULL,
+        PRIMARY KEY (subscription_id, event_id)
+      )`,
+    `CREATE INDEX IF NOT EXISTS af_event_webhook_deliveries_sub_created_idx ON af_event_webhook_deliveries (subscription_id, created_at)`,
+  ],
+  run(tx) {
+    if (tx.backend === 'sqlite') {
+      addMissingSqliteColumns(tx, 'af_event_webhooks', [
+        { name: 'start_cursor', definition: 'text' },
+      ]);
+    }
+  },
+};
+
 /** Core schema shared by every `af-*` service. */
 export const coreMigrations: Migration[] = [
   {
@@ -475,13 +513,17 @@ export const coreMigrations: Migration[] = [
   migration0007Events,
   migration0008EventWebhooks,
   migration0009EventCursors,
+  migration0010EventWebhookDeliveries,
 ];
 
 /** Migrations for `af_events`, `af_event_marks`, and `af_event_cursors`. */
 export const eventMigrations: Migration[] = [migration0007Events, migration0009EventCursors];
 
-/** Migrations for `af_event_webhooks`. */
-export const eventWebhookMigrations: Migration[] = [migration0008EventWebhooks];
+/** Migrations for `af_event_webhooks` and `af_event_webhook_deliveries`. */
+export const eventWebhookMigrations: Migration[] = [
+  migration0008EventWebhooks,
+  migration0010EventWebhookDeliveries,
+];
 
 /** Migrations for `af_idempotency`. */
 export const idempotencyMigrations: Migration[] = [migration0006Idempotency];

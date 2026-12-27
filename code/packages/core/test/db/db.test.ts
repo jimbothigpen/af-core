@@ -300,6 +300,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       '0007_events',
       '0008_event_webhooks',
       '0009_event_cursors',
+      '0010_event_webhook_deliveries',
     ]);
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
@@ -338,6 +339,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       '0007_events',
       '0008_event_webhooks',
       '0009_event_cursors',
+      '0010_event_webhook_deliveries',
     ]);
 
     const row = client.sqlite
