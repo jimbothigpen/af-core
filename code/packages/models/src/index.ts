@@ -8,7 +8,7 @@ export {
 } from './base/provider.js';
 export type { ProviderConstructor } from './base/provider.js';
 
-export { InvalidToolArgumentsError } from './providers/openai/openaiLLM.js';
+export { InvalidToolArgumentsError, StreamIncompleteError } from './providers/openai/openaiLLM.js';
 
 export {
   AnthropicLLM,

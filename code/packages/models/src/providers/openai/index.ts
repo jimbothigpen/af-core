@@ -9,9 +9,9 @@ import type {
   UIConfigField,
 } from '../../types.js';
 import OpenAIEmbedding from './openaiEmbedding.js';
-import OpenAILLM, { InvalidToolArgumentsError } from './openaiLLM.js';
+import OpenAILLM, { InvalidToolArgumentsError, StreamIncompleteError } from './openaiLLM.js';
 
-export { InvalidToolArgumentsError };
+export { InvalidToolArgumentsError, StreamIncompleteError };
 
 export interface OpenAIConfig {
   apiKey: string;
