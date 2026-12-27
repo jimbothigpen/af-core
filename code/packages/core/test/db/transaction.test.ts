@@ -8,11 +8,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Pool, PoolClient } from 'pg';
 import {
   createDbClient,
+  runAdvisoryMigrations,
   type DbClient,
   type PgDbClient,
   type SqliteDbClient,
   withTransaction,
   withWriteLock,
+  writeAudit,
+  writeMutationAudit,
   type TransactionClient,
 } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
@@ -223,6 +226,70 @@ describe('withTransaction (sqlite)', () => {
         'The transaction has already ended',
       );
     });
+  });
+
+  it('rejects withWriteLock and audit writes on an ended tx 60 ms later while working inside the transaction', async () => {
+    await runAdvisoryMigrations(client);
+    let endedTx!: TransactionClient;
+    let lateWork!: Promise<void>;
+
+    await withTransaction(client, async (tx) => {
+      endedTx = tx;
+      const inside = await writeAudit(tx, {
+        actor: 'alice',
+        action: 'item.create',
+        resourceType: 'item',
+        resourceId: '1',
+      });
+      expect(inside).not.toBeNull();
+
+      lateWork = new Promise<void>((resolve, reject) => {
+        setTimeout(() => {
+          (async () => {
+            await expect(withWriteLock(endedTx, async () => 'nope')).rejects.toThrow(
+              'The transaction has already ended',
+            );
+            await expect(
+              writeMutationAudit(endedTx, {
+                actor: 'alice',
+                action: 'item.late',
+                resourceType: 'item',
+                resourceId: '2',
+              }),
+            ).rejects.toThrow('The transaction has already ended');
+
+            const errors: unknown[] = [];
+            const late = await writeAudit(
+              endedTx,
+              {
+                actor: 'alice',
+                action: 'item.late',
+                resourceType: 'item',
+                resourceId: '3',
+              },
+              { onAuditError: (err) => { errors.push(err); } },
+            );
+            expect(late).toBeNull();
+            expect(errors).toHaveLength(1);
+            expect((errors[0] as Error).message).toBe('The transaction has already ended');
+          })().then(resolve, reject);
+        }, 60);
+      });
+      void lateWork.catch(() => {});
+    });
+
+    await expect(
+      withTransaction(client, async (tx) => {
+        tx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('rolled-back', 'discard');
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        throw new Error('abort');
+      }),
+    ).rejects.toThrow('abort');
+
+    await lateWork;
+
+    const rows = client.sqlite.prepare('SELECT action FROM audit_logs ORDER BY id').all();
+    expect(rows).toEqual([{ action: 'item.create' }]);
   });
 });
 
