@@ -13,6 +13,7 @@ import {
   coreMigrations,
   createDbClient,
   runAdvisoryMigrations,
+  withTransaction,
   type DbClient,
 } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
@@ -140,6 +141,46 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(await store.get(hash2)).toBeNull();
         expect(await store.get(hashOther)).not.toBeNull();
       });
+
+      if (backend === 'sqlite') {
+        it('keeps a concurrent write after another request rolls back', async () => {
+          let started!: () => void;
+          let release!: () => void;
+          const ready = new Promise<void>((resolve) => { started = resolve; });
+          const gate = new Promise<void>((resolve) => { release = resolve; });
+          const transaction = withTransaction(client, async (tx) => {
+            if (tx.backend !== 'sqlite') throw new Error('Expected sqlite');
+            tx.sqlite
+              .prepare("INSERT INTO user_sessions (id, user_id, data, expires_at, tenant_id, created_at) VALUES ('rolled-back', ?, '{}', ?, 'tenant-a', ?)")
+              .run(userA, nowMs + 60_000, nowMs);
+            started();
+            await gate;
+            throw new Error('abort');
+          });
+          const failed = expect(transaction).rejects.toThrow('abort');
+          await ready;
+          const idHash = hashSessionId('independent-session');
+          let created = false;
+          const write = store.create({
+            idHash,
+            sub: userA,
+            tenantId: 'tenant-a',
+            expiresAt: new Date(nowMs + 3600_000),
+          }).then(() => {
+            created = true;
+          });
+          void write.catch(() => {});
+          try {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(created).toBe(false);
+          } finally {
+            release();
+            await failed;
+          }
+          await write;
+          expect((await store.get(idHash))?.sub).toBe(userA);
+        });
+      }
     },
   );
 }

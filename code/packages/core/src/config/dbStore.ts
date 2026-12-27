@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import type { DbClient } from '../db/client.js';
+import { withWriteLock } from '../db/transaction.js';
 import { appConfig as pgAppConfig } from '../db/schema.pg.js';
 import { appConfig as sqliteAppConfig } from '../db/schema.sqlite.js';
 import type { ConfigStore } from './manager.js';
@@ -86,11 +87,13 @@ export function createDbConfigStore(client: DbClient, { tenantId = 'default' }: 
         updatedAt: row.updatedAt ? new Date(row.updatedAt) : new Date(),
         tenantId,
       };
-      client.db
-        .insert(table)
-        .values(values)
-        .onConflictDoUpdate({ target: [table.tenantId, table.key], set: values })
-        .run();
+      await withWriteLock(client, () => {
+        client.db
+          .insert(table)
+          .values(values)
+          .onConflictDoUpdate({ target: [table.tenantId, table.key], set: values })
+          .run();
+      });
     },
     async compareAndSet(row, expectedStoredValue) {
       const values = {
@@ -100,35 +103,39 @@ export function createDbConfigStore(client: DbClient, { tenantId = 'default' }: 
         updatedAt: row.updatedAt ? new Date(row.updatedAt) : new Date(),
         tenantId,
       };
-      if (expectedStoredValue === null) {
-        const inserted = client.db
-          .insert(table)
-          .values(values)
-          .onConflictDoNothing({ target: [table.tenantId, table.key] })
+      return withWriteLock(client, () => {
+        if (expectedStoredValue === null) {
+          const inserted = client.db
+            .insert(table)
+            .values(values)
+            .onConflictDoNothing({ target: [table.tenantId, table.key] })
+            .returning({ key: table.key })
+            .all();
+          return inserted.length > 0;
+        }
+        const updated = client.db
+          .update(table)
+          .set({
+            value: values.value,
+            isSecret: values.isSecret,
+            updatedAt: values.updatedAt,
+          })
+          .where(
+            and(
+              eq(table.tenantId, tenantId),
+              eq(table.key, row.key),
+              eq(table.value, expectedStoredValue),
+            ),
+          )
           .returning({ key: table.key })
           .all();
-        return inserted.length > 0;
-      }
-      const updated = client.db
-        .update(table)
-        .set({
-          value: values.value,
-          isSecret: values.isSecret,
-          updatedAt: values.updatedAt,
-        })
-        .where(
-          and(
-            eq(table.tenantId, tenantId),
-            eq(table.key, row.key),
-            eq(table.value, expectedStoredValue),
-          ),
-        )
-        .returning({ key: table.key })
-        .all();
-      return updated.length > 0;
+        return updated.length > 0;
+      });
     },
     async remove(key) {
-      client.db.delete(table).where(and(eq(table.tenantId, tenantId), eq(table.key, key))).run();
+      await withWriteLock(client, () => {
+        client.db.delete(table).where(and(eq(table.tenantId, tenantId), eq(table.key, key))).run();
+      });
     },
   };
 }

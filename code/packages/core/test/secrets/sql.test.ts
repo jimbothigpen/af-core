@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { encryptSecret, isEncryptedSecret } from '../../src/config/crypto.js';
-import { createDbClient, type SqliteDbClient } from '../../src/db/index.js';
+import { createDbClient, withTransaction, type SqliteDbClient } from '../../src/db/index.js';
 import {
   LocalSecretStore,
   SecretStoreError,
@@ -457,6 +457,48 @@ describe('SqlSecretStore persistence, versions, soft delete, and async seed atom
         'simulated db constraint failure',
       );
       expect(await store.list()).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('keeps a concurrent delete after another request rolls back', async () => {
+    const client = (await createDbClient({
+      backend: 'sqlite',
+      dataDir: dir,
+      assertHa: false,
+    })) as SqliteDbClient;
+    try {
+      const store = createSqlSecretStore(client, { env: TEST_ENV });
+      await store.set('to-delete', 'secret-val');
+      let started!: () => void;
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => { started = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const transaction = withTransaction(client, async (tx) => {
+        tx.sqlite
+          .prepare("INSERT INTO app_secrets (tenant_id, key, version, value, created_at, deleted_at) VALUES ('default', 'rolled-back', 1, 'x', ?, NULL)")
+          .run(Date.now());
+        started();
+        await gate;
+        throw new Error('abort');
+      });
+      const failed = expect(transaction).rejects.toThrow('abort');
+      await ready;
+      let deleted = false;
+      const del = store.delete('to-delete').then(() => {
+        deleted = true;
+      });
+      void del.catch(() => {});
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(deleted).toBe(false);
+      } finally {
+        release();
+        await failed;
+      }
+      await del;
+      expect(await store.get('to-delete')).toBeNull();
     } finally {
       await client.close();
     }

@@ -11,6 +11,7 @@ import { and, eq, lte } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Redis } from 'ioredis';
 import type { DbClient } from '../db/client.js';
+import { withWriteLock } from '../db/transaction.js';
 import * as pgSchema from '../db/schema.pg.js';
 import * as sqliteSchema from '../db/schema.sqlite.js';
 import { normalizeTenantId } from './actor.js';
@@ -160,22 +161,24 @@ export function createSqlSessionStore(
       const now = input.now ?? clock();
       const tenantId = normalizeTenantId(input.tenantId ?? defaultTenantId);
       const data = input.data ?? {};
-      await db.insert(table).values({
-        id: input.idHash,
-        userId: input.sub,
-        data: encodeSqlData(data, now),
-        expiresAt: input.expiresAt,
-        tenantId,
-        createdAt: now,
-      });
-      if (now.getTime() - lastCleanupAt >= 60_000) {
-        lastCleanupAt = now.getTime();
-        try {
-          await db.delete(table).where(lte(table.expiresAt, now));
-        } catch {
-          // Best-effort expired-row cleanup must not break sign-in.
+      await withWriteLock(client, async () => {
+        await db.insert(table).values({
+          id: input.idHash,
+          userId: input.sub,
+          data: encodeSqlData(data, now),
+          expiresAt: input.expiresAt,
+          tenantId,
+          createdAt: now,
+        });
+        if (now.getTime() - lastCleanupAt >= 60_000) {
+          lastCleanupAt = now.getTime();
+          try {
+            await db.delete(table).where(lte(table.expiresAt, now));
+          } catch {
+            // Best-effort expired-row cleanup must not break sign-in.
+          }
         }
-      }
+      });
       return {
         idHash: input.idHash,
         sub: input.sub,
@@ -192,7 +195,7 @@ export function createSqlSessionStore(
       if (!row) return null;
       const record = rowToRecord(row);
       if (record.expiresAt.getTime() <= clock().getTime()) {
-        await db.delete(table).where(eq(table.id, idHash));
+        await withWriteLock(client, () => db.delete(table).where(eq(table.id, idHash)));
         return null;
       }
       return record;
@@ -204,13 +207,15 @@ export function createSqlSessionStore(
       if (!row) return null;
       const record = rowToRecord(row);
       if (record.expiresAt.getTime() <= at.getTime()) {
-        await db.delete(table).where(eq(table.id, idHash));
+        await withWriteLock(client, () => db.delete(table).where(eq(table.id, idHash)));
         return null;
       }
-      await db
-        .update(table)
-        .set({ data: encodeSqlData(record.data, at) })
-        .where(idWhere(idHash, tenantId));
+      await withWriteLock(client, () =>
+        db
+          .update(table)
+          .set({ data: encodeSqlData(record.data, at) })
+          .where(idWhere(idHash, tenantId)),
+      );
       return {
         ...record,
         lastAccessedAt: at,
@@ -218,19 +223,23 @@ export function createSqlSessionStore(
     },
 
     async revoke(idHash, tenantId) {
-      const deleted = await db
-        .delete(table)
-        .where(idWhere(idHash, tenantId))
-        .returning({ id: table.id });
+      const deleted = await withWriteLock(client, () =>
+        db
+          .delete(table)
+          .where(idWhere(idHash, tenantId))
+          .returning({ id: table.id }),
+      );
       return deleted.length > 0;
     },
 
     async revokeSubject(sub, tenantId) {
       const resolvedTenant = normalizeTenantId(tenantId ?? defaultTenantId);
-      const deleted = await db
-        .delete(table)
-        .where(and(eq(table.userId, sub), eq(table.tenantId, resolvedTenant)))
-        .returning({ id: table.id });
+      const deleted = await withWriteLock(client, () =>
+        db
+          .delete(table)
+          .where(and(eq(table.userId, sub), eq(table.tenantId, resolvedTenant)))
+          .returning({ id: table.id }),
+      );
       return deleted.length;
     },
   };

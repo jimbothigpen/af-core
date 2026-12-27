@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigConflictError, ConfigManager, REDACTED, createDbConfigStore } from '../../src/config/index.js';
-import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
+import { coreMigrations, createDbClient, runAdvisoryMigrations, withTransaction, type DbClient } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
 for (const backend of ['sqlite', 'postgres'] as const) {
@@ -73,6 +73,44 @@ await expect(reloaded.set('token', 'public', { secret: false })).rejects.toThrow
 await reloaded.delete('token');
 expect(await store.loadAll()).toEqual([]);
 });
+
+if (backend === 'sqlite') {
+  it('keeps a concurrent write after another request rolls back', async () => {
+    await runAdvisoryMigrations(client);
+    const store = createDbConfigStore(client);
+    let started!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const transaction = withTransaction(client, async (tx) => {
+      if (tx.backend !== 'sqlite') throw new Error('Expected sqlite');
+      tx.sqlite
+        .prepare("INSERT INTO app_config (tenant_id, key, value, is_secret, updated_at) VALUES ('default', 'rolled-back', 'discard', 0, ?)")
+        .run(Date.now());
+      started();
+      await gate;
+      throw new Error('abort');
+    });
+    const failed = expect(transaction).rejects.toThrow('abort');
+    await ready;
+    let written = false;
+    const write = store.upsert({ key: 'independent', value: 'keep' }).then(() => {
+      written = true;
+    });
+    void write.catch(() => {});
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(written).toBe(false);
+    } finally {
+      release();
+      await failed;
+    }
+    await write;
+    expect(await store.loadAll()).toEqual([
+      { key: 'independent', value: 'keep', isSecret: false, updatedAt: expect.any(Date) },
+    ]);
+  });
+}
 
 if (backend === 'postgres') {
   it('preserves GRANT privileges on app_config across 0004_tenant_app_config', async () => {
