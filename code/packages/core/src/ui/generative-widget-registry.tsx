@@ -58,7 +58,7 @@ export interface ChartWidget {
 export interface FormField {
   name: string;
   label: string;
-  type?: 'text' | 'number' | 'email' | 'password' | 'textarea';
+  type?: 'text' | 'number' | 'email' | 'textarea';
   required?: boolean;
   placeholder?: string;
 }
@@ -84,6 +84,7 @@ export interface ConfirmWidget {
 export interface InvalidGenerativeWidget {
   kind: 'invalid';
   id?: string;
+  reason?: 'password-field';
 }
 
 export type GenerativeWidget = CardWidget | TableWidget | ChartWidget | FormWidget | ConfirmWidget;
@@ -141,7 +142,7 @@ const chartWidgetSchema = z.object({
 const formFieldSchema = z.object({
   name: z.string(),
   label: z.string(),
-  type: z.enum(['text', 'number', 'email', 'password', 'textarea']).optional(),
+  type: z.enum(['text', 'number', 'email', 'textarea']).optional(),
   required: z.boolean().optional(),
   placeholder: z.string().optional(),
 });
@@ -177,12 +178,22 @@ export function isGenerativeWidget(value: unknown): value is GenerativeWidget {
   return generativeWidgetSchema.safeParse(value).success;
 }
 
+function hasPasswordField(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const widget = value as { kind?: unknown; fields?: unknown };
+  return widget.kind === 'form' && Array.isArray(widget.fields) && widget.fields.some(
+    (field: unknown) => typeof field === 'object' && field !== null && (field as { type?: unknown }).type === 'password',
+  );
+}
+
 function toInvalidWidget(value: unknown): InvalidGenerativeWidget {
   const id =
     typeof value === 'object' && value !== null && typeof (value as { id?: unknown }).id === 'string'
       ? (value as { id: string }).id
       : undefined;
-  return id !== undefined ? { kind: 'invalid', id } : { kind: 'invalid' };
+  const invalid: InvalidGenerativeWidget = id !== undefined ? { kind: 'invalid', id } : { kind: 'invalid' };
+  if (hasPasswordField(value)) invalid.reason = 'password-field';
+  return invalid;
 }
 
 /**
@@ -316,6 +327,7 @@ function FormView({ widget, context }: { widget: FormWidget; context: Generative
   return (
     <form onSubmit={submit} className="space-y-2 rounded-af border border-af-light-200 p-3 text-af-dark-primary dark:border-af-dark-200 dark:text-af-light-primary">
       {widget.title ? <p className="text-sm font-semibold">{widget.title}</p> : null}
+      <p className="text-xs">This form was made by the assistant. Do not enter passwords or keys.</p>
       {widget.fields.map((field) => (
         <label key={field.name} className="block text-xs">
           <span className="mb-1 block text-af-dark-300 dark:text-af-light-300">{field.label}</span>
@@ -410,7 +422,10 @@ export function GenerativeWidgetView({ widget, registry, onAction, className }: 
   if (!isGenerativeWidget(widget)) {
     return (
       <div className="rounded-af border border-dashed border-af-status-error/50 p-3 text-xs text-af-status-error">
-        Invalid widget payload.
+        {hasPasswordField(widget) || (typeof widget === 'object' && widget !== null &&
+          (widget as InvalidGenerativeWidget).kind === 'invalid' && (widget as InvalidGenerativeWidget).reason === 'password-field')
+          ? 'Field type password is not allowed.'
+          : 'Invalid widget payload.'}
       </div>
     );
   }
