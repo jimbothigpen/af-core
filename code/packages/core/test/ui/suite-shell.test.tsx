@@ -335,6 +335,108 @@ describe('SuiteShell', () => {
     }
   });
 
+  it('shows browser-signed-out message without reload on 503 session_revocation_failed, and keeps default message for other 503 errors', async () => {
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      // 1. 503 with error: 'session_revocation_failed'
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({
+                error: 'session_revocation_failed',
+                message: 'Session revocation failed',
+              }),
+              {
+                status: 503,
+                headers: { 'content-type': 'application/json; charset=utf-8' },
+              },
+            ),
+        ),
+      );
+      const onLogoutCompleteRevFail = vi.fn();
+      const cRevFail = mount(
+        <ThemeProvider>
+          <SuiteShell
+            service={{ slug: 'af-mmry', name: 'af-mmry', version: '0.2.0' }}
+            nav={SAMPLE_NAV}
+            user={{ label: 'Ada' }}
+            onLogoutComplete={onLogoutCompleteRevFail}
+            health={null}
+          >
+            <div>content</div>
+          </SuiteShell>
+        </ThemeProvider>,
+      );
+      const btnRevFail = cRevFail.querySelector('button[aria-label="Sign out"]') as HTMLButtonElement;
+      await act(async () => {
+        btnRevFail.click();
+      });
+      expect(onLogoutCompleteRevFail).not.toHaveBeenCalled();
+      expect(reloadSpy).not.toHaveBeenCalled();
+      const alertRevFail = btnRevFail.parentElement?.querySelector('[role="alert"]');
+      expect(alertRevFail).not.toBeNull();
+      expect(alertRevFail?.textContent).toBe(
+        'Signed out in this browser. The server could not end the session; it stays valid until it expires.',
+      );
+      expect(alertRevFail?.textContent).not.toMatch(/still signed in/i);
+      expect(alertRevFail?.textContent).not.toMatch(/try again/i);
+
+      // 2. 503 with another JSON error (e.g. service_unavailable) keeps the default text
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({
+                error: 'service_unavailable',
+                message: 'Session store unavailable',
+              }),
+              {
+                status: 503,
+                headers: { 'content-type': 'application/json; charset=utf-8' },
+              },
+            ),
+        ),
+      );
+      const onLogoutCompleteOther = vi.fn();
+      const cOther = mount(
+        <ThemeProvider>
+          <SuiteShell
+            service={{ slug: 'af-mmry', name: 'af-mmry', version: '0.2.0' }}
+            nav={SAMPLE_NAV}
+            user={{ label: 'Ada' }}
+            onLogoutComplete={onLogoutCompleteOther}
+            health={null}
+          >
+            <div>content</div>
+          </SuiteShell>
+        </ThemeProvider>,
+      );
+      const btnOther = cOther.querySelector('button[aria-label="Sign out"]') as HTMLButtonElement;
+      await act(async () => {
+        btnOther.click();
+      });
+      expect(onLogoutCompleteOther).not.toHaveBeenCalled();
+      expect(reloadSpy).not.toHaveBeenCalled();
+      const alertOther = btnOther.parentElement?.querySelector('[role="alert"]');
+      expect(alertOther).not.toBeNull();
+      expect(alertOther?.textContent).toBe('Sign-out failed, still signed in, try again.');
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
   it('uses /api/auth/logout by default and prefers custom onLogout when provided', async () => {
     const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchSpy);
