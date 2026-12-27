@@ -959,7 +959,7 @@ describe('createAgentRunner publicError handling', () => {
       onError: (error, context) => {
         onErrorCalls.push({ error, context });
       },
-    } as never);
+    });
 
     const events: AgentEvent[] = [];
     for await (const event of runner.stream('go')) {
@@ -997,7 +997,7 @@ describe('createAgentRunner publicError handling', () => {
       onError: (error, context) => {
         onErrorCalls.push({ error, context });
       },
-    } as never);
+    });
 
     const sseText = await runner.stream('go').toSseResponse().text();
     expect(sseText).not.toContain(INTERNAL_DB_ERR);
@@ -1034,11 +1034,11 @@ describe('createAgentRunner publicError handling', () => {
         }),
       ],
       logger,
-      sleep: async () => undefined,
+      retry: { maxRetries: 0 },
       onError: (error) => {
         onErrorCalls.push(error);
       },
-    } as never);
+    });
 
     const events: AgentEvent[] = [];
     for await (const event of runner.stream('go')) {

@@ -219,7 +219,7 @@ describe('createSseResponse', () => {
     }
 
     const text = await createSseResponse(failingSource(), { heartbeatMs: 0 }).text();
-    expect(text).toBe('event: status\ndata: started\n\nevent: error\ndata: Internal error\n\n');
+    expect(text).toMatch(/^event: status\ndata: started\n\nevent: error\ndata: Internal error \(requestId: [0-9a-f-]+\)\n\n$/);
     expect(text).not.toContain('secret-credentials');
   });
 });

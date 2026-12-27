@@ -103,7 +103,7 @@ describe('toSseResponse', () => {
     const text = await toSseResponse(source(), {
       logger,
       onError: (err) => onErrorCalls.push(err),
-    } as never).text();
+    }).text();
     expect(text).toContain('event: status');
     expect(text).toContain('event: error');
     expect(text).toContain('Internal error');
@@ -123,7 +123,7 @@ describe('toSseResponse', () => {
       yield { type: 'status', status: 'started' };
       throw new PublicError(429, 'rate_limited', 'Rate limit exceeded');
     }
-    const text = await toSseResponse(source(), { logger } as never).text();
+    const text = await toSseResponse(source(), { logger }).text();
     expect(text).toContain('event: error');
     expect(text).toContain('Rate limit exceeded');
     expect(logs).toHaveLength(0);
@@ -140,7 +140,7 @@ describe('toSseResponse', () => {
       heartbeatMs: 0,
       logger,
       onError: (err) => onErrorCalls.push(err),
-    } as never).text();
+    }).text();
     expect(text).toContain('event: error');
     expect(text).toContain('Internal error');
     expect(text).not.toContain('ECONNREFUSED');

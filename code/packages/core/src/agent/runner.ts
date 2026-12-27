@@ -27,7 +27,7 @@ import type {
 import { getErrorStatus, getRetryAfterMs } from '../ai/retryAfter.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { applyOutputBudget } from '../mcp/budget.js';
-import { toSseResponse } from './sse.js';
+import { resolvePublicAgentError, toSseResponse, type ToSseResponseOptions } from './sse.js';
 import type {
   AgentAuditSummary,
   AgentEvent,
@@ -175,6 +175,7 @@ async function executeTool(
   maxChars: number,
   tenantId: string,
   now: () => number,
+  errorOptions: Pick<AgentRunnerConfig, 'logger' | 'onError'>,
 ): Promise<AgentToolResult> {
   const startedAt = now();
   const tool = context.toolMap.get(call.name);
@@ -219,13 +220,21 @@ async function executeTool(
       durationMs: now() - startedAt,
     };
   } catch (error) {
+    const publicErrorText = signal.aborted
+      ? 'outcome unknown: cancelled'
+      : resolvePublicAgentError(error, {
+          logger: errorOptions.logger,
+          onError: errorOptions.onError,
+          context: { source: 'tool', toolName: call.name, toolCallId: call.id },
+          logMessage: 'Agent tool error',
+        }).message;
     return {
       toolCallId: call.id,
       name: call.name,
       ok: false,
       output: '',
       durationMs: now() - startedAt,
-      error: signal.aborted ? 'outcome unknown: cancelled' : errorMessage(error),
+      error: publicErrorText,
     };
   }
 }
@@ -263,6 +272,7 @@ interface ExecuteContext {
   options: AgentRunOptions;
   emit: (event: AgentEvent) => Promise<void>;
   onAbort?: () => void;
+  onPublicError?: (message: string) => void;
   tools: ToolContext;
 }
 
@@ -414,7 +424,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         } else {
           toolCallCount += 1;
           await emit({ type: 'tool_call', id: call.id, name: call.name, arguments: safeJsonParse(call.arguments) });
-          result = await executeTool(call, tools, step, signal, maxToolResultChars, tenantId, now);
+          result = await executeTool(call, tools, step, signal, maxToolResultChars, tenantId, now, config);
         }
         results.push(result);
         messages.push({
@@ -449,7 +459,14 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   } catch (runError) {
     error = errorMessage(runError);
     finishReason = signal.aborted ? (timedOut ? 'timeout' : 'aborted') : 'error';
-    await emit({ type: 'error', error, finishReason });
+    const { message: publicError } = resolvePublicAgentError(runError, {
+      logger: config.logger,
+      onError: config.onError,
+      context: { source: 'model' },
+      logMessage: 'Agent execution error',
+    });
+    context.onPublicError?.(publicError);
+    await emit({ type: 'error', error: publicError, finishReason });
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
@@ -553,10 +570,13 @@ function createChannel(maxQueuedEvents: number, onReturn: () => void): Channel {
   };
 }
 
-function createAgentStream(iterable: AsyncIterable<AgentEvent>): AgentStream {
+function createAgentStream(
+  iterable: AsyncIterable<AgentEvent>,
+  sseOptions?: ToSseResponseOptions,
+): AgentStream {
   return {
     [Symbol.asyncIterator]: () => iterable[Symbol.asyncIterator](),
-    toSseResponse: () => toSseResponse(iterable),
+    toSseResponse: () => toSseResponse(iterable, sseOptions),
   };
 }
 
@@ -603,6 +623,7 @@ export function createAgentRunner(config: AgentRunnerConfig): AgentRunner {
       signal.addEventListener('abort', onAbort, { once: true });
       if (signal.aborted) channel.abort();
       void (async () => {
+        let publicErrorMessage: string | undefined;
         try {
           const result = await execute({
             config,
@@ -610,17 +631,33 @@ export function createAgentRunner(config: AgentRunnerConfig): AgentRunner {
             options: { ...options, signal },
             emit: (event) => channel.push(event),
             onAbort: () => channel.abort(),
+            onPublicError: (message) => {
+              publicErrorMessage = message;
+            },
             tools,
           });
-          await channel.push({ type: 'done', result });
+          const streamResult =
+            publicErrorMessage !== undefined && result.audit.error !== undefined
+              ? { ...result, audit: { ...result.audit, error: publicErrorMessage } }
+              : result;
+          await channel.push({ type: 'done', result: streamResult });
         } catch (streamError) {
-          await channel.push({ type: 'error', error: errorMessage(streamError), finishReason: 'error' });
+          const { message } = resolvePublicAgentError(streamError, {
+            logger: config.logger,
+            onError: config.onError,
+            context: { source: 'stream' },
+            logMessage: 'Agent stream error',
+          });
+          await channel.push({ type: 'error', error: message, finishReason: 'error' });
         } finally {
           signal.removeEventListener('abort', onAbort);
           channel.close();
         }
       })();
-      return createAgentStream(channel.stream);
+      return createAgentStream(channel.stream, {
+        logger: config.logger,
+        onError: config.onError,
+      });
     },
   };
 }
