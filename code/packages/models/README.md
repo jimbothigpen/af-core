@@ -32,7 +32,7 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 - `provider.discover({ timeoutMs = 8000, signal })` bounds model discovery requests and supports `AbortSignal` cancellation.
 - In `ModelRegistry`, failed or timed-out discovery returns the provider's configured custom models (or empty `chatModels` / `embeddingModels` lists when none are configured) with `status: 'error'` and `error` set to the redacted failure message (truncated to 200 chars, never a synthetic model entry), and `addProvider` / `updateProvider` run `Provider.parseAndValidate` before persisting settings.
 
-See [docs/MODELS.md](../../docs/MODELS.md) for the shared `@agent-fabric/core/ai` contract and exported type inventory.
+See [docs/MODELS.md](../../../docs/MODELS.md) for the shared `@agent-fabric/core/ai` contract and exported type inventory.
 
 ## License
 
