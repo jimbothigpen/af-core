@@ -156,6 +156,12 @@ const PREFIXED = new RegExp(`${START}(?:(?:sk|pk)-|(?:[A-Za-z0-9]+_)*live_)([A-Z
 const WHOLE = new RegExp(
   `${START}(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}` +
     '|whsec_[A-Za-z0-9_-]{6,}|af_live_[A-Za-z0-9_-]{8,}' +
+    // Slack, GitLab, AWS, Google, npm, Hugging Face.
+    '|xox[abeoprs]-[A-Za-z0-9-]{8,}|xapp-[A-Za-z0-9-]{8,}|glpat-[A-Za-z0-9_-]{16,}' +
+    '|(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|AIza[A-Za-z0-9_-]{35}' +
+    '|(?:npm|hf)_[A-Za-z0-9]{30,}' +
+    // Vault and OpenBao; the short form needs a digit, so that code such as `s.someName` stays.
+    '|hv[sbr]\\.[A-Za-z0-9_-]{20,}|[sbr]\\.(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])' +
     // A JSON web token, and core's encrypted-value form.
     '|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|enc:v[12]:[A-Za-z0-9+/=_:-]+)',
   'g',
@@ -196,7 +202,7 @@ const URL_PASSWORD = /((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^:\s
 
 /**
  * Redacts secrets inside a free-text string: PEM private key blocks, URL
- * passwords, bearer credentials, prefixed API keys, GitHub/JWT/whsec/af_live/enc:v1/enc:v2 tokens,
+ * passwords, bearer credentials, prefixed API keys, GitHub/Slack/GitLab/AWS/Google/npm/Hugging Face/Vault/OpenBao/JWT/whsec/af_live/enc:v1/enc:v2 tokens,
  * header secrets (`x-api-key:`), JSON-labelled secrets (`"password":"..."`),
  * and labelled secrets (`password=`, `token=`, `secret=`, `api_key=`).
  */
