@@ -27,6 +27,7 @@ describe('template discovery triad routes', () => {
       runtimeFlags: Record<string, unknown>;
       scopes: Array<{ name: string }>;
       mcpTools: Array<{ name: string }>;
+      events?: Array<{ name: string; description?: string; scopes?: string[] }>;
       config: {
         schema: Record<string, unknown>;
         uiHints: Record<string, { section?: string; widgetHint?: string }>;
@@ -40,6 +41,11 @@ describe('template discovery triad routes', () => {
     expect(body.runtimeFlags.localLogin).toBe(true);
     expect(body.scopes.map((s) => s.name)).toContain('template:users:manage');
     expect(body.mcpTools.map((t) => t.name)).toContain('template_echo');
+    expect(body.events).toContainEqual({
+      name: 'example.created',
+      description: 'An example was created.',
+      scopes: ['template:mcp:invoke'],
+    });
 
     const hints = Object.values(body.config.uiHints);
     expect(hints.length).toBeGreaterThan(0);

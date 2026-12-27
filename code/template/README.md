@@ -24,6 +24,34 @@ Run `npm run build` before `npm test` so `@agent-fabric/core` resolves through i
 ## MCP Example Event
 
 Copy `src/lib/examples.ts` to add a transactional MCP tool and event to your service.
-Rename the table, tool, event, scopes, and payload; register the tool/event in `src/app/api/mcp/route.ts` and tool metadata in `src/lib/capabilities.ts`.
+Rename the table, tool, event, scopes, and payload; register the tool/event in `src/app/api/mcp/route.ts` and tool/event metadata in `src/lib/capabilities.ts`.
 Include your migrations in `src/lib/server.ts`; keep the row write and event-log append in the same transaction.
 Delete the template example table/migration, tool/event registrations, capability metadata, and example-specific tests when replacing the example.
+
+### Subscribing to MCP Events
+
+Events (such as `example.created`, triggered by `template_example_create`) require an API key with the `template:mcp:invoke` scope (created in `/settings?section=api-keys` or via `createDbApiKeyStore(db, { service: 'af-template' }).create({ name, scopes: ['template:mcp:invoke'] })`).
+
+- **`af-mcp-events` (recommended for headless/automated subscribers):**
+  `@agent-fabric/core` ships the `af-mcp-events` CLI, which prints one JSON line per event to stdout and persists the subscription cursor across app or subscriber restarts:
+  ```bash
+  af-mcp-events \
+    --url http://localhost:3000/api/mcp \
+    --event example.created \
+    --key-file /path/to/mcp-key.txt \
+    --cursor-file /path/to/cursor.json
+  ```
+  Supply the Bearer key via `--key-file` or `AF_MCP_KEY` / `AF_MCP_TOKEN` in the environment (never as a CLI argument).
+
+- **OpenCode (`opencode`):**
+  Register the service's MCP endpoint, then create an event-triggered automation from a local session:
+  ```bash
+  opencode mcp add \
+    --url http://localhost:3000/api/mcp \
+    --header "Authorization=Bearer <api-key>" \
+    af-template
+  ```
+  In a local OpenCode session (not a workspace environment or HTTP API call), ask the agent to create an automation via `automation_create` watching the `example.created` event on `af-template`. OpenCode saves the event cursor and resumes watching across restarts.
+
+- **Claude Code & Antigravity (`agy`):**
+  Claude Code supports MCP events only in an interactive session with a person at the terminal and not in the mode that bypasses permissions; Antigravity (`agy`) does not support MCP event subscriptions at all. Use `af-mcp-events` (with `--cursor-file`) as the workaround in both environments.
