@@ -288,13 +288,14 @@ describe('af-verify scrub', () => {
   it('flags af_live_ keys, service keys, whsec_ secrets, private key headers, and user:password@ URLs', () => {
     const dir = tempDir();
     try {
-      const afKey = ['af', 'live', 'secretkey12345'].join('_');
-      const svcKey = ['rsch', 'live', 'secretkey12345'].join('_');
-      const prefixedSvcKey = ['af', 'wiki', 'live', 'secretkey12345'].join('_');
-      const whsec = ['whsec', 'secretvalue12345'].join('_');
+      const random = 'Zk3vQ9'.repeat(7);
+      const afKey = ['af', 'live', random].join('_');
+      const svcKey = ['rsch', 'live', random].join('_');
+      const prefixedSvcKey = ['af', 'wiki', 'live', random].join('_');
+      const whsec = ['whsec', random].join('_');
       const pemHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
       const rsaHeader = ['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ');
-      const dbUrl = ['postgres://admin', 's3cr3tPass@db.prod.test:5432/app'].join(':');
+      const dbUrl = ['postgres://admin', 's3cr3tPass'].join(':') + ['@db', 'prod-host.net:5432/app'].join('.');
 
       writeFileSync(
         join(dir, 'secrets.ts'),
@@ -330,6 +331,9 @@ describe('af-verify scrub', () => {
       const samples = [
         ['af', 'live', 'xxxxxxxxxxxx'].join('_'),
         ['af', 'live', 'example12345'].join('_'),
+        ['af', 'live', 'centralkey12345'].join('_'),
+        ['postgres://postgres', 'postgres@db:5432/app'].join(':'),
+        ['postgres://app', 'Zk3vQ9@db.prod.test:5432/app'].join(':'),
         ['af', 'live', '<token>'].join('_'),
         ['af', 'live', 'your-key-here'].join('_'),
         ['example', 'live', '1234567890'].join('_'),

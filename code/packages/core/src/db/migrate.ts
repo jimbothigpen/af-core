@@ -279,6 +279,82 @@ const migration0010EventWebhookDeliveries: Migration = {
   },
 };
 
+const migration0002LocalUsers: Migration = {
+  id: '0002_local_users',
+  pg: [
+    `CREATE TABLE IF NOT EXISTS local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        email text,
+        display_name text,
+        password_hash text NOT NULL,
+        role text NOT NULL DEFAULT 'user',
+        is_active boolean NOT NULL DEFAULT true,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
+    `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
+  ],
+  sqlite: [
+    `CREATE TABLE IF NOT EXISTS local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        email text,
+        display_name text,
+        password_hash text NOT NULL,
+        role text NOT NULL DEFAULT 'user',
+        is_active integer NOT NULL DEFAULT 1,
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL
+      )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
+    `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
+  ],
+};
+
+const migration0003LocalUserRevocation: Migration = {
+  id: '0003_local_user_revocation',
+  pg: [
+      `CREATE TABLE IF NOT EXISTS local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        email text,
+        display_name text,
+        password_hash text NOT NULL,
+        role text NOT NULL DEFAULT 'user',
+        is_active boolean NOT NULL DEFAULT true,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
+      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
+      `ALTER TABLE local_users ADD COLUMN IF NOT EXISTS password_changed_at timestamptz`,
+      `ALTER TABLE local_users ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 1`,
+  ],
+  sqlite: [
+      `CREATE TABLE IF NOT EXISTS local_users (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        username text NOT NULL,
+        email text,
+        display_name text,
+        password_hash text NOT NULL,
+        role text NOT NULL DEFAULT 'user',
+        is_active integer NOT NULL DEFAULT 1,
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
+      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
+      `ALTER TABLE local_users ADD COLUMN password_changed_at integer`,
+      `ALTER TABLE local_users ADD COLUMN session_version integer NOT NULL DEFAULT 1`,
+  ],
+};
+
 /** Core schema shared by every `af-*` service. */
 export const coreMigrations: Migration[] = [
   {
@@ -388,80 +464,8 @@ export const coreMigrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS audit_logs_created_at_idx ON audit_logs (created_at)`,
     ],
   },
-  {
-    id: '0002_local_users',
-    pg: [
-      `CREATE TABLE IF NOT EXISTS local_users (
-        id text PRIMARY KEY,
-        tenant_id text NOT NULL DEFAULT 'default',
-        username text NOT NULL,
-        email text,
-        display_name text,
-        password_hash text NOT NULL,
-        role text NOT NULL DEFAULT 'user',
-        is_active boolean NOT NULL DEFAULT true,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        updated_at timestamptz NOT NULL DEFAULT now()
-      )`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
-      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
-    ],
-    sqlite: [
-      `CREATE TABLE IF NOT EXISTS local_users (
-        id text PRIMARY KEY,
-        tenant_id text NOT NULL DEFAULT 'default',
-        username text NOT NULL,
-        email text,
-        display_name text,
-        password_hash text NOT NULL,
-        role text NOT NULL DEFAULT 'user',
-        is_active integer NOT NULL DEFAULT 1,
-        created_at integer NOT NULL,
-        updated_at integer NOT NULL
-      )`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
-      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
-    ],
-  },
-  {
-    id: '0003_local_user_revocation',
-    pg: [
-      `CREATE TABLE IF NOT EXISTS local_users (
-        id text PRIMARY KEY,
-        tenant_id text NOT NULL DEFAULT 'default',
-        username text NOT NULL,
-        email text,
-        display_name text,
-        password_hash text NOT NULL,
-        role text NOT NULL DEFAULT 'user',
-        is_active boolean NOT NULL DEFAULT true,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        updated_at timestamptz NOT NULL DEFAULT now()
-      )`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
-      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
-      `ALTER TABLE local_users ADD COLUMN IF NOT EXISTS password_changed_at timestamptz`,
-      `ALTER TABLE local_users ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 1`,
-    ],
-    sqlite: [
-      `CREATE TABLE IF NOT EXISTS local_users (
-        id text PRIMARY KEY,
-        tenant_id text NOT NULL DEFAULT 'default',
-        username text NOT NULL,
-        email text,
-        display_name text,
-        password_hash text NOT NULL,
-        role text NOT NULL DEFAULT 'user',
-        is_active integer NOT NULL DEFAULT 1,
-        created_at integer NOT NULL,
-        updated_at integer NOT NULL
-      )`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS local_users_tenant_username_key ON local_users (tenant_id, username)`,
-      `CREATE INDEX IF NOT EXISTS local_users_tenant_idx ON local_users (tenant_id)`,
-      `ALTER TABLE local_users ADD COLUMN password_changed_at integer`,
-      `ALTER TABLE local_users ADD COLUMN session_version integer NOT NULL DEFAULT 1`,
-    ],
-  },
+  migration0002LocalUsers,
+  migration0003LocalUserRevocation,
   migration0004TenantAppConfig,
   {
     id: '0005_user_sessions_text_user_id',
@@ -524,6 +528,9 @@ export const eventWebhookMigrations: Migration[] = [
   migration0008EventWebhooks,
   migration0010EventWebhookDeliveries,
 ];
+
+/** Migrations for `local_users`. `createDbApiKeyStore` reads this table, also in services with users of their own. */
+export const localUsersMigrations: Migration[] = [migration0002LocalUsers, migration0003LocalUserRevocation];
 
 /** Migrations for `af_idempotency`. */
 export const idempotencyMigrations: Migration[] = [migration0006Idempotency];

@@ -17,6 +17,7 @@ export {
   coreMigrations,
   eventMigrations,
   eventWebhookMigrations,
+  localUsersMigrations,
   idempotencyMigrations,
   pendingMigrations,
   runAdvisoryMigrations,

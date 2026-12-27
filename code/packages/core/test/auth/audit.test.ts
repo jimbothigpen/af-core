@@ -42,12 +42,12 @@ describe('buildAuditLogRow', () => {
     const row = buildAuditLogRow(
       {
         action: 'auth.login',
-        detail: { password: 'hunter2', apiKey: 'af_rsch_live_secret12345', nested: { token: 'abc' }, user: 'ada' }, // af-verify-scrub-ignore
+        detail: { password: 'hunter2', apiKey: 'af_rsch_live_secret12345', nested: { token: 'abc' }, user: 'ada' },
       },
       fixedNow,
     );
     expect(row.detail).not.toContain('hunter2');
-    expect(row.detail).not.toContain('af_rsch_live_secret12345'); // af-verify-scrub-ignore
+    expect(row.detail).not.toContain('af_rsch_live_secret12345');
     const parsed = JSON.parse(row.detail!) as Record<string, unknown>;
     expect(parsed.password).toBe('[REDACTED]');
     expect(parsed.apiKey).toBe('[REDACTED]');
@@ -57,10 +57,10 @@ describe('buildAuditLogRow', () => {
 
   it('redacts secret-looking values in top-level string fields', () => {
     const row = buildAuditLogRow(
-      { action: 'auth.login', summary: 'used Bearer af_live_abcdefgh12345', actor: 'af_live_abcdefgh12345' }, // af-verify-scrub-ignore
+      { action: 'auth.login', summary: 'used Bearer af_live_abcdefgh12345', actor: 'af_live_abcdefgh12345' },
       fixedNow,
     );
-    expect(row.summary).not.toContain('af_live_abcdefgh12345'); // af-verify-scrub-ignore
+    expect(row.summary).not.toContain('af_live_abcdefgh12345');
     expect(row.actor).toBe('[REDACTED]');
   });
 
@@ -68,22 +68,22 @@ describe('buildAuditLogRow', () => {
     const tokens = [
       'Bearer abc.def.ghi',
       'sk-abcdefghijklmnop',
-      'rsch_live_abcdefghijklmnop', // af-verify-scrub-ignore
-      'wiki_live_abcdefghijklmnop', // af-verify-scrub-ignore
-      'mmry_live_abcdefghijklmnop', // af-verify-scrub-ignore
-      'af_live_abcdefghijklmnop', // af-verify-scrub-ignore
+      'rsch_live_abcdefghijklmnop',
+      'wiki_live_abcdefghijklmnop',
+      'mmry_live_abcdefghijklmnop',
+      'af_live_abcdefghijklmnop',
     ];
     const row = buildAuditLogRow(
       {
         action: 'auth.apikey',
         summary: `attempt with ${tokens.join(' ')}`,
-        detail: { authorization: 'Bearer abc.def.ghi', key: 'af_live_abcdefghijklmnop', note: 'sk-abcdefghijklmnop' }, // af-verify-scrub-ignore
+        detail: { authorization: 'Bearer abc.def.ghi', key: 'af_live_abcdefghijklmnop', note: 'sk-abcdefghijklmnop' },
       },
       fixedNow,
     );
     for (const token of tokens) expect(row.summary).not.toContain(token);
     expect(row.detail).not.toContain('abc.def.ghi');
-    expect(row.detail).not.toContain('af_live_abcdefghijklmnop'); // af-verify-scrub-ignore
+    expect(row.detail).not.toContain('af_live_abcdefghijklmnop');
     expect(row.detail).not.toContain('sk-abcdefghijklmnop');
   });
 
@@ -132,10 +132,10 @@ describe('buildAuditLogRow', () => {
     });
 
     const rowStrDetail = buildAuditLogRow(
-      { action: 'auth.logout', ip: '198.51.100.2', detail: 'token=af_live_secretvalue123' }, // af-verify-scrub-ignore
+      { action: 'auth.logout', ip: '198.51.100.2', detail: 'token=af_live_secretvalue123' },
       fixedNow,
     );
-    expect(rowStrDetail.detail).not.toContain('af_live_secretvalue123'); // af-verify-scrub-ignore
+    expect(rowStrDetail.detail).not.toContain('af_live_secretvalue123');
     const parsed = JSON.parse(rowStrDetail.detail!) as Record<string, unknown>;
     expect(parsed.ip).toBe('198.51.100.2');
     expect(parsed.detail).toBe('token=[REDACTED]');

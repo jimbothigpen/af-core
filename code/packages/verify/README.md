@@ -30,7 +30,7 @@ npx af-verify [options] <serviceDir>
 ## Checks
 
 - **`tsc` / `eslint` / `test` / `build`** — Runs standard TypeScript, ESLint, unit test, and build scripts when present.
-- **`scrub`** — Scans tracked source, docs, and config for internal domains, private LAN/CGNAT IPs, banned usernames, private paths, credentials (including `af_live_`, `<name>_live_`, `whsec_`, PEM private key headers, and non-loopback `user:password@` URLs), and non-public email addresses; fails if any `--scrub-dir` directory is missing or unreadable.
+- **`scrub`** — Scans tracked source, docs, and config for internal domains, private LAN/CGNAT IPs, banned usernames, private paths, credentials (including generated `<name>_live_` and `whsec_` keys, PEM private key headers, and `user:password@` URLs with a real password and host), and non-public email addresses; fails when a folder is missing or unreadable.
 - **`tool-prefix`** — Looks for `createMcpHandler({ … })` calls without `toolPrefix` and prints a note naming each one. It never fails the gate.
 - **`ui`** (opt-in) — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason }`).
 - **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports and stay within the adapter line budget using a TypeScript AST/scanner masker.

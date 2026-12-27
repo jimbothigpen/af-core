@@ -436,6 +436,7 @@ Always return the result: on PostgreSQL it is a Promise that the runner waits fo
 | `eventMigrations` | `af_events`, `af_event_marks`, `af_event_cursors` |
 | `eventWebhookMigrations` | `af_event_webhooks`, `af_event_webhook_deliveries` |
 | `usersMigrations` | `users` |
+| `localUsersMigrations` | `local_users` (needed by `createDbApiKeyStore`) |
 | `apiKeysMigrations` | `api_keys` |
 | `auditMigrations` | `audit_logs` |
 

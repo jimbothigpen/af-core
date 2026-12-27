@@ -11,7 +11,7 @@
  * metadata (maintainer emails, resolved URLs) that is not authored here.
  */
 
-import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import type { Dirent } from 'node:fs';
 import { basename, join, relative } from 'node:path';
@@ -109,6 +109,10 @@ function escapeRe(value: string): string {
 }
 
 const PLACEHOLDER_RE = /(?:xxx|example|<[^>]+>|your-)/i;
+/** Passwords that are no secret, and hosts that can only be this machine or a made-up name. */
+const PLACEHOLDER_URL_RE = /:(?:pass(?:word)?|pwd|secret|postgres|test|[a-z])@|@(?:localhost|127\.0\.0\.1|[^:/?#]+\.(?:test|invalid))(?:[:/?#]|$)/i;
+/** The random part of a generated key: 32 random bytes give 43 characters; shorter texts are names or test values. */
+const GENERATED = '(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{32,}';
 
 function isPlaceholder(match: string): boolean {
   return PLACEHOLDER_RE.test(match);
@@ -149,7 +153,11 @@ const PATTERNS: Pattern[] = [
   },
   {
     name: 'credential',
-    re: /\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|af_live_[A-Za-z0-9_-]{8,}|(?:[a-z][a-z0-9-]*_)+live_(?=[A-Za-z0-9_-]*[0-9A-Z]|[A-Za-z0-9_-]{12,})[A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9_-]{8,})\b/g,
+    re: new RegExp(
+      '\\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16}' +
+        `|(?:[a-z][a-z0-9-]*_)+live_${GENERATED}|whsec_(?=[A-Za-z+/_-]*[0-9])[A-Za-z0-9+/_-]{24,})`,
+      'g',
+    ),
     allow: (match) => isPlaceholder(match),
   },
   {
@@ -160,7 +168,7 @@ const PATTERNS: Pattern[] = [
   {
     name: 'url-credentials',
     re: /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@[^\s"'`)\]]+/g,
-    allow: (match) => isPlaceholder(match) || /@(?:localhost|127\.0\.0\.1)(?:[:/?#]|$)/i.test(match),
+    allow: (match) => isPlaceholder(match) || PLACEHOLDER_URL_RE.test(match),
   },
   {
     // Email addresses are PII unless they are the public author or a reserved example domain.
@@ -181,12 +189,7 @@ const SKIP_FILES = new Set(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'])
 export const SCRUB_IGNORE_MARKER = 'af-verify-scrub-ignore';
 
 function walk(dir: string, root: string, files: string[]): void {
-  let entries: Dirent[];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' }) as Dirent[];
-  } catch {
-    return;
-  }
+  const entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' }) as Dirent[];
   const ignored = spawnSync('git', ['check-ignore', '-z', '--stdin'], {
     cwd: dir,
     input: entries.map((entry) => entry.name).join('\0') + '\0',
@@ -219,15 +222,7 @@ export function scanForSecrets(dirs: readonly string[]): ScrubFinding[] {
   const findings: ScrubFinding[] = [];
   for (const dir of dirs) {
     if (SKIP_DIRS.has(basename(dir))) continue;
-    try {
-      if (!statSync(dir).isDirectory()) {
-        throw new Error(`not a directory`);
-      }
-      accessSync(dir, constants.R_OK);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`cannot read scrub directory "${dir}": ${message}`);
-    }
+    readdirSync(dir); // throws with path and reason when the folder is missing or unreadable
     const ignored = spawnSync('git', ['check-ignore', '--quiet', '.'], { cwd: dir });
     if (ignored.status === 0) continue;
     const files: string[] = [];

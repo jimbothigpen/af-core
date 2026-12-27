@@ -134,7 +134,7 @@ describe('API key tenant propagation', () => {
   });
 
   it('prefers the central af-keys tenant, falling back to the local record', async () => {
-    const token = 'af_live_centralkey12345'; // af-verify-scrub-ignore
+    const token = 'af_live_centralkey12345';
     const store = createInMemoryApiKeyStore([recordFor(token, { tenantId: 'local-tenant' })]);
     const central = {
       async introspect() {
@@ -162,7 +162,7 @@ describe('API key tenant propagation', () => {
         headers: { 'content-type': 'application/json' },
       })) as typeof fetch;
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
-    const result = await client.introspect('af_live_abc12345'); // af-verify-scrub-ignore
+    const result = await client.introspect('af_live_abc12345');
     expect(result.tenantId).toBe('acme');
   });
 
@@ -173,7 +173,7 @@ describe('API key tenant propagation', () => {
         headers: { 'content-type': 'application/json' },
       })) as typeof fetch;
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
-    const result = await client.introspect('af_live_abc12345'); // af-verify-scrub-ignore
+    const result = await client.introspect('af_live_abc12345');
     expect(result.tenantId).toBe('default');
   });
 });

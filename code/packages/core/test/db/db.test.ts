@@ -36,12 +36,12 @@ function sqliteEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
 
 describe('resolveBackend', () => {
   it('selects postgres whenever DATABASE_URL is set', () => {
-    expect(resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db' })).toBe('postgres'); // af-verify-scrub-ignore
+    expect(resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db' })).toBe('postgres');
   });
 
   it('honours DATABASE_URL_FILE', () => {
     const path = join(dir, 'url');
-    writeFileSync(path, 'postgres://u:p@localhost:5432/db\n'); // af-verify-scrub-ignore
+    writeFileSync(path, 'postgres://u:p@localhost:5432/db\n');
     expect(resolveBackend({ DATABASE_URL_FILE: path })).toBe('postgres');
   });
 
@@ -76,11 +76,11 @@ describe('resolveBackend', () => {
 
   it('throws when DATABASE_URL is set together with DB_BACKEND=sqlite', () => {
     expect(() =>
-      resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db', DB_BACKEND: 'sqlite' }), // af-verify-scrub-ignore
+      resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db', DB_BACKEND: 'sqlite' }),
     ).toThrow(/DATABASE_URL.*sqlite|sqlite.*DATABASE_URL/i);
 
     const path = join(dir, 'url');
-    writeFileSync(path, 'postgres://u:p@localhost:5432/db\n'); // af-verify-scrub-ignore
+    writeFileSync(path, 'postgres://u:p@localhost:5432/db\n');
     expect(() => resolveBackend({ DATABASE_URL_FILE: path, DB_BACKEND: 'sqlite' })).toThrow(
       /DATABASE_URL.*sqlite|sqlite.*DATABASE_URL/i,
     );
@@ -91,11 +91,11 @@ describe('resolveBackend', () => {
   });
 
   it('lets options.backend win over the environment', () => {
-    expect(resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db' }, { backend: 'sqlite' })).toBe('sqlite'); // af-verify-scrub-ignore
+    expect(resolveBackend({ DATABASE_URL: 'postgres://u:p@localhost:5432/db' }, { backend: 'sqlite' })).toBe('sqlite');
     expect(resolveBackend({ DB_BACKEND: 'postgres' }, { backend: 'sqlite' })).toBe('sqlite');
     expect(
       resolveBackend(
-        { DATABASE_URL: 'postgres://u:p@localhost:5432/db', DB_BACKEND: 'sqlite' }, // af-verify-scrub-ignore
+        { DATABASE_URL: 'postgres://u:p@localhost:5432/db', DB_BACKEND: 'sqlite' },
         { backend: 'postgres' },
       ),
     ).toBe('postgres');
@@ -153,7 +153,7 @@ describe('createDbClient (sqlite)', () => {
   it('never touches SQLite when DATABASE_URL is set', async () => {
     // Point at an unreachable port: constructing the PG client (lazy pool) must
     // still not create the SQLite file.
-    const env = sqliteEnv({ DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' }); // af-verify-scrub-ignore
+    const env = sqliteEnv({ DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' });
     const pg = await createDbClient({ env, poolMax: 1 });
     expect(pg.backend).toBe('postgres');
     if (pg.backend === 'postgres') await pg.close();
@@ -169,7 +169,7 @@ describe('createDbClient (sqlite)', () => {
 
   it('uses options.backend over environment DATABASE_URL', async () => {
     client = (await createDbClient({
-      env: sqliteEnv({ DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' }), // af-verify-scrub-ignore
+      env: sqliteEnv({ DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' }),
       backend: 'sqlite',
       sqlitePath: ':memory:',
     })) as SqliteDbClient;
@@ -469,12 +469,12 @@ describe('createDbClient (postgres pool options & errors)', () => {
   it('passes default pool limits to pg.Pool', async () => {
     const { createPgClientMod, poolConfigs } = await setupPgMock();
     const pgClient = await createPgClientMod({
-      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app' }, // af-verify-scrub-ignore
+      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app' },
     });
     expect(pgClient.backend).toBe('postgres');
     expect(poolConfigs).toHaveLength(1);
     expect(poolConfigs[0]).toMatchObject({
-      connectionString: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+      connectionString: 'postgres://u:p@localhost:5432/app',
       max: 10,
       connectionTimeoutMillis: 10000,
       idleTimeoutMillis: 30000,
@@ -487,7 +487,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
   it('passes options.pool and keeps poolMax working', async () => {
     const { createPgClientMod, poolConfigs } = await setupPgMock();
     const clientWithPoolMax = await createPgClientMod({
-      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app', DB_POOL_MAX: '5' }, // af-verify-scrub-ignore
+      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app', DB_POOL_MAX: '5' },
       poolMax: 12,
     });
     expect(poolConfigs[0]).toMatchObject({ max: 12 });
@@ -495,7 +495,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const clientWithPoolOpts = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
         DB_POOL_MAX: '5',
         DB_CONNECT_TIMEOUT_MS: '2000',
         DB_IDLE_TIMEOUT_MS: '4000',
@@ -528,7 +528,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const pgClient = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
         DB_POOL_MAX: '15',
         DB_CONNECT_TIMEOUT_MS: '2500',
         DB_IDLE_TIMEOUT_MS: '45000',
@@ -551,7 +551,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const disabledClient = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
         DB_SSL: 'disable',
       },
     });
@@ -560,7 +560,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     await expect(
       createPgClientMod({
-        env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app', DB_SSL: 'bogus' }, // af-verify-scrub-ignore
+        env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app', DB_SSL: 'bogus' },
       }),
     ).rejects.toThrow(/DB_SSL/);
   });
@@ -609,7 +609,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
     await expect(
       createPgClientMod({
         env: {
-          DATABASE_URL: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+          DATABASE_URL: 'postgres://u:p@localhost:5432/app',
           DB_HOST: 'pg.example.test',
         },
       }),
@@ -617,7 +617,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     await expect(
       createPgClientMod({
-        databaseUrl: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+        databaseUrl: 'postgres://u:p@localhost:5432/app',
         host: 'pg.example.test',
       } as never),
     ).rejects.toThrow(/DATABASE_URL|address|parts/i);
@@ -629,8 +629,8 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const pgClient = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/primary', // af-verify-scrub-ignore
-        DATABASE_READ_URL: 'postgres://u:p@localhost:5432/replica', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/primary',
+        DATABASE_READ_URL: 'postgres://u:p@localhost:5432/replica',
       },
       onPoolError,
     } as never);
@@ -647,7 +647,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const defaultClient = await createPgClientMod({
-      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/primary' }, // af-verify-scrub-ignore
+      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/primary' },
     });
     expect(() => pools[2]!.emit('error', new Error('idle lost without handler'))).not.toThrow();
     expect(warnSpy).toHaveBeenCalled();
@@ -662,7 +662,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
       await expect(
         createPgClientMod({
           env: {
-            DATABASE_URL: `postgres://u:p@localhost:5432/app?${param}`, // af-verify-scrub-ignore
+            DATABASE_URL: `postgres://u:p@localhost:5432/app?${param}`,
             DB_SSL: 'verify-full',
           },
         }),
@@ -671,7 +671,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
       await expect(
         createPgClientMod({
           env: {
-            DATABASE_URL: `postgres://u:p@localhost:5432/app?${param}`, // af-verify-scrub-ignore
+            DATABASE_URL: `postgres://u:p@localhost:5432/app?${param}`,
           },
           pool: { ssl: 'require' },
         }),
@@ -680,8 +680,8 @@ describe('createDbClient (postgres pool options & errors)', () => {
       await expect(
         createPgClientMod({
           env: {
-            DATABASE_URL: 'postgres://u:p@localhost:5432/primary', // af-verify-scrub-ignore
-            DATABASE_READ_URL: `postgres://u:p@localhost:5432/replica?${param}`, // af-verify-scrub-ignore
+            DATABASE_URL: 'postgres://u:p@localhost:5432/primary',
+            DATABASE_READ_URL: `postgres://u:p@localhost:5432/replica?${param}`,
             DB_SSL: 'require',
           },
         }),
@@ -690,9 +690,9 @@ describe('createDbClient (postgres pool options & errors)', () => {
       await expect(
         createPgClientMod({
           env: {
-            DATABASE_URL: 'postgres://u:p@localhost:5432/primary', // af-verify-scrub-ignore
+            DATABASE_URL: 'postgres://u:p@localhost:5432/primary',
           },
-          readUrl: `postgres://u:p@localhost:5432/replica?${param}`, // af-verify-scrub-ignore
+          readUrl: `postgres://u:p@localhost:5432/replica?${param}`,
           pool: { ssl: false },
         }),
       ).rejects.toThrow(new RegExp(`pool\\.ssl.*${paramName}|${paramName}.*pool\\.ssl`, 'i'));
@@ -718,7 +718,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const withCa = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
         DB_SSL: 'require',
         DB_SSL_CA_FILE: caPath,
       },
@@ -738,7 +738,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const poolOptWithCa = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
         DB_SSL_CA_FILE: caPath,
       },
       pool: { ssl: 'require' },
@@ -753,7 +753,7 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const withoutCa = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/app', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
         DB_SSL: 'require',
       },
     });
@@ -766,17 +766,17 @@ describe('createDbClient (postgres pool options & errors)', () => {
 
     const pgClient = await createPgClientMod({
       env: {
-        DATABASE_URL: 'postgres://u:p@localhost:5432/primary?sslmode=disable', // af-verify-scrub-ignore
-        DATABASE_READ_URL: 'postgres://u:p@localhost:5432/replica?sslmode=require', // af-verify-scrub-ignore
+        DATABASE_URL: 'postgres://u:p@localhost:5432/primary?sslmode=disable',
+        DATABASE_READ_URL: 'postgres://u:p@localhost:5432/replica?sslmode=require',
       },
     });
     expect(poolConfigs).toHaveLength(2);
     expect(poolConfigs[0]).toMatchObject({
-      connectionString: 'postgres://u:p@localhost:5432/primary?sslmode=disable', // af-verify-scrub-ignore
+      connectionString: 'postgres://u:p@localhost:5432/primary?sslmode=disable',
     });
     expect(poolConfigs[0]).not.toHaveProperty('ssl');
     expect(poolConfigs[1]).toMatchObject({
-      connectionString: 'postgres://u:p@localhost:5432/replica?sslmode=require', // af-verify-scrub-ignore
+      connectionString: 'postgres://u:p@localhost:5432/replica?sslmode=require',
     });
     expect(poolConfigs[1]).not.toHaveProperty('ssl');
     if (pgClient.backend === 'postgres') await pgClient.close();

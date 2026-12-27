@@ -92,7 +92,7 @@ describe('createDbAuditStore & writeMutationAudit', () => {
         summary: 'Created key with Bearer sk-secret-token-value',
         detail: {
           label: 'ci-runner',
-          apiKey: 'af_live_supersecret', // af-verify-scrub-ignore
+          apiKey: 'af_live_supersecret',
           password: 'hunter2',
           nested: { token: 'tok-999' },
         },
@@ -103,7 +103,7 @@ describe('createDbAuditStore & writeMutationAudit', () => {
 
     expect(row.tenantId).toBe('acme');
     expect(row.summary).not.toContain('sk-secret-token-value');
-    expect(row.detail).not.toContain('af_live_supersecret'); // af-verify-scrub-ignore
+    expect(row.detail).not.toContain('af_live_supersecret');
     expect(row.detail).not.toContain('hunter2');
     expect(row.detail).not.toContain('tok-999');
 

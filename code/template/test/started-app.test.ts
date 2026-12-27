@@ -120,7 +120,7 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
       const child = startNextApp(port, {
         DATA_DIR: tempDir,
         DB_BACKEND: 'postgres',
-        DATABASE_URL: `postgres://postgres:postgres@127.0.0.1:${deadPgPort}/af_template`, // af-verify-scrub-ignore
+        DATABASE_URL: `postgres://postgres:postgres@127.0.0.1:${deadPgPort}/af_template`,
       });
       try {
         const res = await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 503, 20_000);

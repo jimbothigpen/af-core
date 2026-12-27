@@ -9,6 +9,7 @@ import {
   apiKeysMigrations,
   coreMigrations,
   createDbClient,
+  localUsersMigrations,
   runAdvisoryMigrations,
   withTransaction,
   type DbClient,
@@ -392,3 +393,18 @@ it('does not store the plain key in the database', async () => {
     },
   );
 }
+
+it('finds keys in a service that has its own users and the lists for keys and local users from core', async () => {
+  const client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
+  try {
+    const own = coreMigrations.filter((migration) => !migration.id.includes('local_user'));
+    await runAdvisoryMigrations(client, { migrations: [...own, ...localUsersMigrations, ...apiKeysMigrations] });
+    const store = createDbApiKeyStore(client, { service: 'svc' });
+    const created = await store.create({ name: 'ci', createdBy: 'someone' });
+    const found = await store.findByHash(hashApiKey(created.key));
+    expect(found?.id).toBe(created.record.id);
+    expect(found?.ownerActive).toBeUndefined();
+  } finally {
+    await client.close();
+  }
+});

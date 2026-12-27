@@ -74,7 +74,8 @@ shared columns, alongside matching Drizzle definitions (`usersExtendedPg` /
   `last_login_at`, makes `email` nullable, and replaces `users_email_key` with
   `users_tenant_email_key` on `(tenant_id, email)`.
 - `apiKeysMigrations` (`0005_api_keys_shared_columns`): adds `scopes`,
-  `expires_at`, `created_by`, and `hash_kind`.
+  `expires_at`, `created_by`, and `hash_kind`. A service without `coreMigrations` also needs
+  `localUsersMigrations`: `findByHash` reads `local_users`.
 - `auditMigrations` (`0006_audit_logs_shared_columns`): adds `ip`,
   `user_agent`, and `detail_json`.
 

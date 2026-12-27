@@ -69,33 +69,10 @@ jobs:
           TEST_REDIS_URL: redis://localhost:6379
         run: |
           set -o pipefail
-          LOG_FILE="$(mktemp)"
-          trap 'rm -f "$LOG_FILE"' EXIT
-          npm test | tee "$LOG_FILE"
-          node -e '
-            const fs = require("node:fs");
-            const log = fs.readFileSync(process.argv[1], "utf8").replace(/\x1b\[[0-9;]*m/g, "");
-            const coreStart = log.indexOf("> @agent-fabric/core@");
-            if (coreStart === -1) {
-              console.error("Could not find @agent-fabric/core test output");
-              process.exit(1);
-            }
-            const rest = log.slice(coreStart + 1);
-            const nextPkgMatch = rest.match(/\n> \S+@\d+\.\d+\.\d+/);
-            const coreSection = nextPkgMatch ? rest.slice(0, nextPkgMatch.index) : rest;
-            const testsLine = coreSection.match(/^\s*Tests\s+(.+)$/m);
-            if (!testsLine) {
-              console.error("Could not find @agent-fabric/core Tests summary line");
-              process.exit(1);
-            }
-            const skippedMatch = testsLine[1].match(/(\d+)\s+skipped\b/);
-            const skipped = skippedMatch ? Number(skippedMatch[1]) : 0;
-            console.log(`@agent-fabric/core skipped tests: ${skipped}`);
-            if (skipped > 2) {
-              console.error(`Expected at most 2 skipped tests in @agent-fabric/core, got ${skipped}`);
-              process.exit(1);
-            }
-          ' "$LOG_FILE"
+          npm test | tee "$RUNNER_TEMP/test.log"
+          # Without a database or Redis tests skip themselves; only 2 tests may.
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" |
+            awk '/^ *Tests /{for (i = 2; i <= NF; i++) if ($i == "skipped") n += $(i - 1)} END {print n + 0, "tests skipped"; exit n > 2}'
 
       - name: Run PostgreSQL tests
         env:

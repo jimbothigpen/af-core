@@ -36,7 +36,7 @@ function makeRecord(overrides: Partial<SqlWebhookSubscriptionRecord> = {}): SqlW
     name: 'order.created',
     arguments: { region: 'us-east', minAmount: 10 },
     url: 'https://hooks.example.com/mcp',
-    secret: 'whsec_super_secret_value_123', // af-verify-scrub-ignore
+    secret: 'whsec_super_secret_value_123',
     expiresAt: createdAt + 3_600_000,
     createdAt,
     ...overrides,
@@ -155,7 +155,7 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
         principal: JSON.stringify(['tenant-a', 'bob']),
         subject: 'bob',
         keyId: 'key-2',
-        secret: 'whsec_second_secret', // af-verify-scrub-ignore
+        secret: 'whsec_second_secret',
       });
       const recOtherName = makeRecord({ id: 'sub-3', name: 'invoice.paid' });
 
@@ -205,7 +205,7 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
       const updated: SqlWebhookSubscriptionRecord = {
         ...initial,
         url: 'https://hooks.example.com/v2',
-        secret: 'whsec_rotated_new_secret', // af-verify-scrub-ignore
+        secret: 'whsec_rotated_new_secret',
         previousSecret: {
           secret: initial.secret,
           expiresAt: initial.createdAt + 60_000,
@@ -267,7 +267,7 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
         principal: JSON.stringify(['tenant-b', 'bob']),
         tenantId: undefined,
         subject: undefined,
-        secret: 'whsec_secret_b', // af-verify-scrub-ignore
+        secret: 'whsec_secret_b',
       });
       await store.put(recA);
       await store.put(recB);
@@ -331,8 +331,8 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
         secrets,
       });
 
-      const secretVal = 'whsec_plaintext_must_never_appear_in_db'; // af-verify-scrub-ignore
-      const prevSecretVal = 'whsec_previous_must_never_appear_in_db'; // af-verify-scrub-ignore
+      const secretVal = 'whsec_plaintext_must_never_appear_in_db';
+      const prevSecretVal = 'whsec_previous_must_never_appear_in_db';
       const rec = makeRecord({
         id: 'sub-enc',
         secret: secretVal,
@@ -375,7 +375,7 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
       const rec = makeRecord({
         id: 'sub-cross-proc',
         name: 'deploy.finished',
-        secret: 'whsec_cross_process_secret', // af-verify-scrub-ignore
+        secret: 'whsec_cross_process_secret',
       });
       await spawnProcessWrite({ record: rec });
 

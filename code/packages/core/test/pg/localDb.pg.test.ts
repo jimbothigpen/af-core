@@ -155,7 +155,7 @@ describe.skipIf(!testDbUrl)('localDb and audit persistence (PostgreSQL)', () => 
         summary: 'Created key with Bearer sk-secret-token-value',
         detail: {
           label: 'ci-runner',
-          apiKey: 'af_live_supersecret', // af-verify-scrub-ignore
+          apiKey: 'af_live_supersecret',
           password: 'hunter2',
         },
         tenantId: 'acme',
@@ -165,7 +165,7 @@ describe.skipIf(!testDbUrl)('localDb and audit persistence (PostgreSQL)', () => 
 
     expect(row.tenantId).toBe('acme');
     expect(row.summary).not.toContain('sk-secret-token-value');
-    expect(row.detail).not.toContain('af_live_supersecret'); // af-verify-scrub-ignore
+    expect(row.detail).not.toContain('af_live_supersecret');
     expect(row.detail).not.toContain('hunter2');
 
     // Also verify raw Drizzle handle auto-detects PostgreSQL and createMutationAuditor works
