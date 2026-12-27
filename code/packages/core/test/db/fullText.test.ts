@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createDbClient,
@@ -12,6 +13,27 @@ import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } 
 const pgUrl = getTestDatabaseUrl();
 if (!pgUrl) {
   logPgSkip('fullText PostgreSQL tests');
+}
+
+async function getPgTrgmSchema(baseUrl: string): Promise<string | null> {
+  const pool = new pg.Pool({ connectionString: baseUrl, max: 1 });
+  try {
+    const res = await pool.query<{ nspname: string }>(
+      `SELECT n.nspname
+       FROM pg_extension e
+       JOIN pg_namespace n ON n.oid = e.extnamespace
+       WHERE e.extname = 'pg_trgm'`,
+    );
+    return res.rows[0]?.nspname ?? null;
+  } finally {
+    await pool.end();
+  }
+}
+
+function withSearchPath(databaseUrl: string, schemas: string[]): string {
+  const url = new URL(databaseUrl);
+  url.searchParams.set('options', `-csearch_path=${schemas.join(',')}`);
+  return url.toString();
 }
 
 describe('fullTextMigrations & searchFullText validation', () => {
@@ -95,6 +117,7 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
 ])('fullText ($backend)', ({ backend, skip }) => {
   let client: DbClient;
   let pgSchema: PgTestSchema | undefined;
+  let pgTrgmSchema: string | null = null;
 
   const migrations = fullTextMigrations({
     table: 'docs',
@@ -103,13 +126,24 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     language: 'english',
   });
 
+  async function openPgClient(): Promise<DbClient> {
+    if (!pgSchema) throw new Error('expected pgSchema');
+    const schemas = pgTrgmSchema ? [pgSchema.schemaName, pgTrgmSchema] : [pgSchema.schemaName];
+    return createDbClient({
+      assertHa: false,
+      backend: 'postgres',
+      databaseUrl: withSearchPath(pgSchema.databaseUrl, schemas),
+    });
+  }
+
   beforeAll(async () => {
     if (skip) return;
     if (backend === 'sqlite') {
       client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
     } else {
+      pgTrgmSchema = await getPgTrgmSchema(pgUrl!);
       pgSchema = await createPgTestSchema(pgUrl!, 'fulltext');
-      client = await pgSchema.createClient();
+      client = await openPgClient();
     }
   });
 
@@ -134,8 +168,9 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
       `);
     } else {
       if (!pgSchema) throw new Error('expected pgSchema');
+      await client.close().catch(() => {});
       await pgSchema.reset();
-      client = await pgSchema.createClient();
+      client = await openPgClient();
       await execSql(
         client,
         `CREATE TABLE docs (
@@ -326,5 +361,132 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
         searchFullText(client, { table: 'docs', query: q, limit: 10 }),
       ).resolves.toBeInstanceOf(Array);
     }
+  });
+
+  it.skipIf(Boolean(skip))('returns plain-text excerpt and parts without HTML injection', async () => {
+    await runAdvisoryMigrations(client, { migrations });
+
+    const insertSql =
+      backend === 'sqlite'
+        ? 'INSERT INTO docs (id, tenant_id, title, body) VALUES (?, ?, ?, ?)'
+        : 'INSERT INTO docs (id, tenant_id, title, body) VALUES ($1, $2, $3, $4)';
+    await execSql(client, insertSql, [
+      'xss-1',
+      't1',
+      'Security Note',
+      'Review the invoice <img onerror=alert(1)> carefully before approval.',
+    ]);
+
+    const hits = await searchFullText(client, { table: 'docs', query: 'invoice', limit: 10 });
+    expect(hits).toHaveLength(1);
+    const hit = hits[0]!;
+    expect(hit.excerpt).not.toContain('<b>');
+    expect(hit.excerpt).not.toContain('</b>');
+    expect(hit.excerpt).not.toContain('\u0002');
+    expect(hit.excerpt).not.toContain('\u0003');
+    expect(hit.excerpt).toContain('<img onerror=alert(1)>');
+
+    const parts = (hit as unknown as { parts?: Array<{ text: string; match: boolean }> }).parts;
+    expect(Array.isArray(parts)).toBe(true);
+    expect(parts!.length).toBeGreaterThan(0);
+    expect(parts!.map((p) => p.text).join('')).toBe(hit.excerpt);
+    expect(parts!.some((p) => p.match && p.text.toLowerCase() === 'invoice')).toBe(true);
+    expect(parts!.some((p) => !p.match && p.text.includes('<img onerror=alert(1)>'))).toBe(true);
+  });
+
+  it.skipIf(Boolean(skip) || backend !== 'postgres')('strips U+0002 and U+0003 from stored text before cutting parts', async () => {
+    await runAdvisoryMigrations(client, { migrations });
+
+    await execSql(
+      client,
+      'INSERT INTO docs (id, tenant_id, title, body) VALUES ($1, $2, $3, $4)',
+      [
+        'ctrl-1',
+        't1',
+        'Control Chars',
+        'Prefix \u0002fake\u0003 around invoice \u0002end\u0003 suffix.',
+      ],
+    );
+
+    const hits = await searchFullText(client, { table: 'docs', query: 'invoice', limit: 10 });
+    expect(hits).toHaveLength(1);
+    const hit = hits[0]!;
+    const parts = (hit as unknown as { parts?: Array<{ text: string; match: boolean }> }).parts;
+    expect(Array.isArray(parts)).toBe(true);
+    expect(parts!.map((p) => p.text).join('')).toBe(hit.excerpt);
+    expect(hit.excerpt).not.toContain('\u0002');
+    expect(hit.excerpt).not.toContain('\u0003');
+    expect(parts!.filter((p) => p.match).map((p) => p.text.toLowerCase())).toEqual(['invoice']);
+  });
+
+  it.skipIf(Boolean(skip) || backend !== 'postgres')('finds a misspelt word in a long text when pg_trgm is installed', async (ctx) => {
+    if (!pgTrgmSchema) {
+      ctx.skip();
+      return;
+    }
+    await runAdvisoryMigrations(client, { migrations });
+
+    const filler = Array.from({ length: 40 }, (_, i) => `section-${i} architecture distributed consensus`).join(' ');
+    await execSql(
+      client,
+      'INSERT INTO docs (id, tenant_id, title, body) VALUES ($1, $2, $3, $4)',
+      ['typo-1', 't1', 'Quarterly Report', `${filler} quarterly invoice overview ${filler}`],
+    );
+
+    const hits = await searchFullText(client, { table: 'docs', query: 'invoise', limit: 10 });
+    expect(hits.map((h) => h.id)).toContain('typo-1');
+  });
+
+  it.skipIf(Boolean(skip) || backend !== 'postgres')('uses indexes (no Seq Scan in EXPLAIN) on thousands of rows when pg_trgm is installed', async (ctx) => {
+    if (!pgTrgmSchema) {
+      ctx.skip();
+      return;
+    }
+    if (client.backend !== 'postgres') throw new Error('expected postgres');
+    await runAdvisoryMigrations(client, { migrations });
+
+    await execSql(
+      client,
+      `INSERT INTO docs (id, tenant_id, title, body)
+       SELECT 'bulk-' || i,
+              't1',
+              'Document ' || i,
+              md5(i::text) || ' ' || md5((i + 100000)::text) || ' ' || md5((i + 200000)::text) || ' ' || md5((i + 300000)::text) || ' ' || md5((i + 400000)::text) || ' ' || md5((i + 500000)::text)
+       FROM generate_series(1, 30000) AS i`,
+    );
+    await execSql(
+      client,
+      'INSERT INTO docs (id, tenant_id, title, body) VALUES ($1, $2, $3, $4)',
+      ['target-1', 't1', 'Q4 Report', 'This document covers the quarterly invoice overview for Q4.'],
+    );
+    await execSql(client, 'ANALYZE docs');
+
+    let capturedSql = '';
+    let capturedParams: unknown[] = [];
+    const originalQuery = client.pool.query.bind(client.pool);
+    const spyPoolQuery = (async (sql: unknown, params?: unknown[]) => {
+      if (typeof sql === 'string' && sql.includes('FROM "docs"') && sql.includes('ORDER BY rank DESC')) {
+        capturedSql = sql;
+        capturedParams = Array.isArray(params) ? params : [];
+      }
+      return originalQuery(sql as string, params);
+    }) as typeof client.pool.query;
+    client.pool.query = spyPoolQuery;
+
+    try {
+      const hits = await searchFullText(client, { table: 'docs', query: 'invoise', limit: 10 });
+      expect(hits.map((h) => h.id)).toContain('target-1');
+    } finally {
+      client.pool.query = originalQuery;
+    }
+
+    expect(capturedSql).toContain('FROM "docs"');
+    const explainRes = await client.pool.query<{ 'QUERY PLAN': string }>(
+      `EXPLAIN ${capturedSql}`,
+      capturedParams,
+    );
+    const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
+    expect(planText).not.toContain('Seq Scan');
+    expect(planText).toMatch(/Bitmap Index Scan|Index Scan/);
   });
 });
