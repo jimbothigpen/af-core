@@ -237,3 +237,9 @@ export function createRateLimitedHandler(
 
 - Pass `onStoreError: 'open'` to `createRateLimiter` (or per `check` call) if a non-critical endpoint should fail open during a Redis outage.
 - Pass `client: null` (or omit `client`) to use the in-memory rate limiter in single-instance local environments without Redis.
+
+---
+
+## 4. Repeat Protection and New Secrets
+
+`withIdempotency` from `@agent-fabric/core/ops` stores response bodies in clear text so it can replay them. Do not wrap routes that return a new secret (such as API-key creation, token issuance, or webhook signing-secret rotation) with `withIdempotency`, and exclude those routes from any shared repeat-protection middleware. Keep authentication, tenant isolation, permission checks, and rate limits on these routes; return the secret only in the original response with `Cache-Control: no-store`. That header alone does not prevent the repeat-protection store from retaining the body.

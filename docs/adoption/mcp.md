@@ -4,7 +4,7 @@ This guide shows how to move a service's MCP server endpoint, outbound MCP clien
 
 All symbol names, options, and defaults below match `@agent-fabric/core` 0.4.0.
 
-> **Note:** MCP Events (`events` and `eventOptions` on `createMcpHandler`) are covered separately in the MCP Events guide (`core-616`).
+> **Note:** MCP Events (`events` and `eventOptions` on `createMcpHandler`) are covered separately in the [MCP Events guide](mcp-events.md).
 
 ---
 
@@ -28,6 +28,7 @@ import {
   type McpToolDefinition,
 } from '@agent-fabric/core/mcp';
 import { apiKeyAuthToMcp, authenticateApiKey, type ApiKeyStore } from '@agent-fabric/core/auth';
+import type { Redis } from 'ioredis';
 import { createRateLimiter } from '@agent-fabric/core/cache';
 import { createLogger, publicError } from '@agent-fabric/core/ops';
 import { z } from 'zod';
@@ -47,7 +48,7 @@ const echoTool: McpToolDefinition = {
   }),
 };
 
-export async function createExampleMcpPostHandler(store: ApiKeyStore) {
+export async function createExampleMcpPostHandler(store: ApiKeyStore, redis: Redis | null) {
   const authenticate: McpAuthenticate = async (request) => {
     const result = await authenticateApiKey(request, { service: 'af-example', store });
     return apiKeyAuthToMcp(result);
@@ -66,7 +67,6 @@ export async function createExampleMcpPostHandler(store: ApiKeyStore) {
   const handler = createMcpHandler({
     name: 'af-example',
     version: '1.0.0',
-    enabled: () => process.env.MCP_ENABLED !== 'false',
     authenticate,
     tools: [echoTool],
     toolPrefix: 'example',
@@ -75,7 +75,7 @@ export async function createExampleMcpPostHandler(store: ApiKeyStore) {
       adminScopes: ['admin', '*'],
     },
     rateLimit: {
-      limiter: createRateLimiter(),
+      limiter: createRateLimiter({ client: redis }),
       limit: 60,
       windowMs: 60_000,
       key: (_request, auth) => `mcp:${auth.tenantId ?? 'default'}:${auth.subject ?? 'anonymous'}`,
@@ -102,6 +102,8 @@ export async function createExampleMcpPostHandler(store: ApiKeyStore) {
   };
 }
 ```
+
+The sample omits `enabled` so core reads `MCP_ENABLED`, including its `_FILE` form, using the default environment parser. Pass the shared Redis publisher client from `createRedisClients` (see [Redis](outgoing-models.md#2-redis)) as `redis`. Without Redis, the limiter counts per process rather than across replicas.
 
 ### Settings and defaults
 
