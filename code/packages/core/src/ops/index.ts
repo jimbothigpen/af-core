@@ -1,8 +1,15 @@
-export { idempotent, createRedisIdempotencyStore, createSqlIdempotencyStore } from './idempotency.js';
+export {
+  idempotent,
+  idempotentInTransaction,
+  createRedisIdempotencyStore,
+  createSqlIdempotencyStore,
+} from './idempotency.js';
 export type {
   IdempotencyErrorContext,
+  IdempotencyLookupResult,
   IdempotencyRecord,
   IdempotencyStore,
+  IdempotentInTransactionOptions,
   IdempotentOptions,
 } from './idempotency.js';
 

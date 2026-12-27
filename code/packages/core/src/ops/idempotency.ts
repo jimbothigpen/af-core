@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 
 import type { DbClient } from '../db/client.js';
-import { withWriteLock } from '../db/transaction.js';
+import { withTransaction, withWriteLock, type TransactionClient } from '../db/transaction.js';
 import { PublicError } from './errors.js';
 
 export interface IdempotencyRecord {
@@ -364,4 +364,209 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
       });
     },
   };
+}
+
+export interface IdempotencyLookupResult<T> {
+  /** Compared with `fingerprint`; a difference answers 409 `idempotency_conflict`. */
+  fingerprint: string;
+  reply: T;
+}
+
+export interface IdempotentInTransactionOptions<T> {
+  key: string;
+  fingerprint: string;
+  ttlSeconds: number;
+  /**
+   * Finds a key that the service stored in its own table before. It is asked
+   * only when core holds no live record; what it finds is returned as is and
+   * is not copied into `af_idempotency`.
+   */
+  lookup?: (key: string) =>
+    | IdempotencyLookupResult<T>
+    | null
+    | undefined
+    | Promise<IdempotencyLookupResult<T> | null | undefined>;
+}
+
+/** Carries a result out of the savepoint so that its writes are rolled back. */
+class DiscardWrites {
+  constructor(readonly result: unknown) {}
+}
+
+// lock_not_available, query_canceled (statement_timeout), serialization_failure, deadlock_detected
+const PG_BUSY_CODES = new Set(['55P03', '57014', '40001', '40P01']);
+
+async function claimInTransaction(
+  tx: TransactionClient,
+  key: string,
+  record: IdempotencyRecord,
+  ttlSeconds: number,
+): Promise<IdempotencyRecord> {
+  if (tx.backend === 'postgres') {
+    // An uncommitted row of the same key makes this statement wait for that transaction.
+    try {
+      const result = await tx.client.query<IdempotencyRecord & { reply: string | null }>(`
+        INSERT INTO af_idempotency AS existing (key, token, fingerprint, expires_at)
+        VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 second')
+        ON CONFLICT (key) DO UPDATE SET
+          token = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.token ELSE existing.token END,
+          fingerprint = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.fingerprint ELSE existing.fingerprint END,
+          reply = CASE WHEN existing.expires_at <= clock_timestamp() THEN NULL ELSE existing.reply END,
+          expires_at = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.expires_at ELSE existing.expires_at END
+        RETURNING token, fingerprint, reply
+      `, [key, record.token, record.fingerprint, ttlSeconds]);
+      const row = result.rows[0]!;
+      return { token: row.token, fingerprint: row.fingerprint, ...(row.reply === null ? {} : { reply: row.reply }) };
+    } catch (error) {
+      if (PG_BUSY_CODES.has((error as { code?: string }).code ?? '')) {
+        throw new PublicError(409, 'idempotency_in_progress', 'Request is already running', {
+          retryAfter: 1,
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  // The transaction holds the SQLite write lock, so no other call can come between.
+  const now = Date.now();
+  const existing = tx.sqlite
+    .prepare<[string, number], { token: string; fingerprint: string; reply: string | null }>(
+      'SELECT token, fingerprint, reply FROM af_idempotency WHERE key = ? AND expires_at > ?',
+    )
+    .get(key, now);
+  if (existing) {
+    return {
+      token: existing.token,
+      fingerprint: existing.fingerprint,
+      ...(existing.reply === null ? {} : { reply: existing.reply }),
+    };
+  }
+  tx.sqlite
+    .prepare(
+      `INSERT OR REPLACE INTO af_idempotency (key, token, fingerprint, reply, expires_at)
+       VALUES (?, ?, ?, NULL, ?)`,
+    )
+    .run(key, record.token, record.fingerprint, now + Math.ceil(ttlSeconds * 1000));
+  return record;
+}
+
+async function deleteInTransaction(tx: TransactionClient, key: string): Promise<void> {
+  if (tx.backend === 'postgres') {
+    await tx.client.query('DELETE FROM af_idempotency WHERE key = $1', [key]);
+    return;
+  }
+  tx.sqlite.prepare('DELETE FROM af_idempotency WHERE key = ?').run(key);
+}
+
+async function completeInTransaction(
+  tx: TransactionClient,
+  key: string,
+  reply: string,
+  ttlSeconds: number,
+): Promise<void> {
+  if (tx.backend === 'postgres') {
+    await tx.client.query(`
+      UPDATE af_idempotency
+      SET reply = $2, expires_at = clock_timestamp() + $3 * interval '1 second'
+      WHERE key = $1
+    `, [key, reply, ttlSeconds]);
+    return;
+  }
+  tx.sqlite
+    .prepare('UPDATE af_idempotency SET reply = ?, expires_at = ? WHERE key = ?')
+    .run(reply, Date.now() + Math.ceil(ttlSeconds * 1000), key);
+}
+
+/** Removes expired records; a failure here never fails the caller's write. */
+async function pruneInTransaction(tx: TransactionClient): Promise<void> {
+  const now = Date.now();
+  if (now - lastSqlPruneMs < PRUNE_INTERVAL_MS) return;
+  lastSqlPruneMs = now;
+  try {
+    await withTransaction(tx, async () => {
+      if (tx.backend === 'postgres') {
+        // SKIP LOCKED: never wait for rows that another transaction holds.
+        await tx.client.query(
+          `DELETE FROM af_idempotency
+           WHERE key IN (
+             SELECT key FROM af_idempotency WHERE expires_at <= clock_timestamp()
+             LIMIT $1 FOR UPDATE SKIP LOCKED
+           )`,
+          [PRUNE_BATCH_LIMIT],
+        );
+        return;
+      }
+      tx.sqlite
+        .prepare(
+          `DELETE FROM af_idempotency
+           WHERE key IN (
+             SELECT key FROM af_idempotency WHERE expires_at <= ? LIMIT ?
+           )`,
+        )
+        .run(now, PRUNE_BATCH_LIMIT);
+    });
+  } catch {
+    // The next interval tries again.
+  }
+}
+
+/**
+ * Repeat protection that commits or rolls back together with the caller's
+ * writes: the record is written to `af_idempotency` through `tx`, and `fn`
+ * must write through the same `tx`. A parallel call with the same key waits
+ * until the first transaction ends (PostgreSQL: or answers 409 with
+ * `Retry-After` on a lock or statement timeout, serialization failure or
+ * deadlock).
+ *
+ * When `fn` throws, or returns a 408, 429 or 5xx `Response`, neither the record
+ * nor the writes of `fn` remain, even if the caller then commits. A reply that
+ * cannot be serialized to JSON throws and leaves nothing behind.
+ */
+export async function idempotentInTransaction<T>(
+  tx: TransactionClient,
+  { key, fingerprint, ttlSeconds, lookup }: IdempotentInTransactionOptions<T>,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  validatePositiveSeconds(ttlSeconds, 'ttlSeconds');
+  // A root client has no open transaction, so record and writes could not fail together.
+  if (tx.backend === 'postgres' ? !('client' in tx) : 'path' in tx) {
+    throw new TypeError('idempotentInTransaction requires a transaction client');
+  }
+
+  try {
+    return await withTransaction(tx, async () => {
+      const token = randomUUID();
+      const record = await claimInTransaction(tx, key, { token, fingerprint }, ttlSeconds);
+      const assertSameRequest = (other: string): void => {
+        if (other !== fingerprint) {
+          throw new PublicError(409, 'idempotency_conflict', 'Idempotency key was used for another request');
+        }
+      };
+      assertSameRequest(record.fingerprint);
+      if (record.token !== token) {
+        if (record.reply !== undefined) return decodeReply<T>(record.reply);
+        throw new PublicError(409, 'idempotency_in_progress', 'Request is already running', {
+          retryAfter: 1,
+        });
+      }
+
+      await pruneInTransaction(tx);
+
+      const found = await lookup?.(key);
+      if (found) {
+        assertSameRequest(found.fingerprint);
+        await deleteInTransaction(tx, key);
+        return found.reply;
+      }
+
+      const result = await fn();
+      if (isTransientResponse(result)) throw new DiscardWrites(result);
+      await completeInTransaction(tx, key, await encodeReply(result), ttlSeconds);
+      return result;
+    });
+  } catch (error) {
+    if (error instanceof DiscardWrites) return error.result as T;
+    throw error;
+  }
 }
