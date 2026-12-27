@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added adoption guide `docs/adoption/requests.md` covering request body limits, public error handling, and rate limiting (`core-626`).
 - **Non-breaking**: fixed template authentication logs (`code/template/src/`) to record `error.name` instead of minified `error.constructor.name` in `errorClass` (`core-630`).
 - **Non-breaking**: added adoption guide `docs/adoption/mcp.md` covering MCP server (`createMcpHandler`), MCP client (`createMcpClient`), and own `SkillProvider` migration (`core-628`).
 - **Non-breaking**: added adoption guide `docs/adoption/mcp-events.md` covering offering events, `subscribeMcpEvents`/cursor stores/`af-mcp-events` CLI, and webhook delivery (`core-616`).
