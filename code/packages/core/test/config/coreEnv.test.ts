@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_REQUEST_TIMEOUT_MS, resolveProviderConfig } from '../../src/ai/client.js';
 import { assertCoreEnv, CORE_BOOL_ENV_VARS, CORE_INT_ENV_VARS } from '../../src/config/index.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -104,6 +105,24 @@ describe('assertCoreEnv', () => {
     const message = (thrown as Error).message;
     expect(message).toContain('LOCAL_LOGIN_ENABLED');
     expect(message).toContain('DB_POOL_MAX');
+  });
+
+  it.each(['0', '-5'])('rejects OPENAI_TIMEOUT_MS=%s with the provider validation message', (value) => {
+    const env = { OPENAI_TIMEOUT_MS: value };
+    const message = 'Invalid integer for OPENAI_TIMEOUT_MS: expected at least 1';
+    expect(() => resolveProviderConfig(env)).toThrow(message);
+    expect(() => assertCoreEnv(env)).toThrow(`Invalid core environment settings: ${message}`);
+  });
+
+  it.each(['1', '', '   '])('accepts OPENAI_TIMEOUT_MS=%j', (value) => {
+    const env = { OPENAI_TIMEOUT_MS: value };
+    expect(() => assertCoreEnv(env)).not.toThrow();
+    expect(resolveProviderConfig(env).timeoutMs).toBe(value === '1' ? 1 : DEFAULT_REQUEST_TIMEOUT_MS);
+  });
+
+  it('preserves provider timeout overrides and other integer rules', () => {
+    expect(resolveProviderConfig({ OPENAI_TIMEOUT_MS: '-5' }, { timeoutMs: 0 }).timeoutMs).toBe(0);
+    expect(() => assertCoreEnv({ REDIS_DB: '0', DB_POOL_MAX: '-5' })).not.toThrow();
   });
 
   it('covers every boolean and integer env var read in packages/core/src', () => {
