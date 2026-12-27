@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import { act, createElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const { mockGetCurrentPublicUser, mockToSuiteUser } = vi.hoisted(() => ({
+  mockGetCurrentPublicUser: vi.fn(async (): Promise<{ id: string } | null> => null),
+  mockToSuiteUser: vi.fn((user: { id: string } | null) =>
+    user ? { label: 'Alice Admin', role: 'admin' } : null,
+  ),
+}));
+
+vi.mock('next/headers', () => ({
+  cookies: vi.fn(async () => ({
+    get: () => undefined,
+    getAll: () => [],
+  })),
+}));
+
+vi.mock('next/font/google', () => ({
+  Montserrat: () => ({ variable: '--font-montserrat' }),
+}));
+
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/',
+}));
+
+vi.mock('@/lib/auth', () => ({
+  getCurrentPublicUser: mockGetCurrentPublicUser,
+  toSuiteUser: mockToSuiteUser,
+}));
+
+vi.mock('@/lib/server', () => ({
+  config: {
+    service: 'af-template',
+    version: '0.2.1',
+    publicUrl: 'http://localhost:3000',
+    dbBackend: 'sqlite',
+    isProduction: false,
+  },
+}));
+
+import RootLayout from '../src/app/layout';
+
+const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
+
+function mount(node: ReactNode): HTMLDivElement {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(node);
+  });
+  mounted.push({ root, container });
+  return container;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('shell version visibility', () => {
+  const originalFetch = globalThis.fetch;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    mockGetCurrentPublicUser.mockReset();
+    mockGetCurrentPublicUser.mockResolvedValue(null);
+    mockToSuiteUser.mockReset();
+    mockToSuiteUser.mockImplementation((user: { id: string } | null) =>
+      user ? { label: 'Alice Admin', role: 'admin' } : null,
+    );
+
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/health')) {
+        return new Response(JSON.stringify({ status: 'ok', version: '0.2.1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    for (const { root, container } of mounted.splice(0)) {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    }
+    globalThis.fetch = originalFetch;
+  });
+
+  it('does not call /api/health or render version when signed out', async () => {
+    const element = await RootLayout({
+      children: createElement('main', null, 'signed out body'),
+    });
+    const container = mount(element);
+    await flushMicrotasks();
+
+    const healthCalls = fetchMock.mock.calls.filter(([input]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+      return url.includes('/api/health');
+    });
+    expect(healthCalls).toHaveLength(0);
+    expect(container.textContent).not.toContain('0.2.1');
+  });
+
+  it('calls /api/health and renders version when signed in', async () => {
+    mockGetCurrentPublicUser.mockResolvedValue({ id: 'user-1' });
+
+    const element = await RootLayout({
+      children: createElement('main', null, 'signed in body'),
+    });
+    const container = mount(element);
+    await flushMicrotasks();
+
+    const healthCalls = fetchMock.mock.calls.filter(([input]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+      return url.includes('/api/health');
+    });
+    expect(healthCalls).toHaveLength(1);
+    expect(container.textContent).toContain('v0.2.1');
+  });
+});
