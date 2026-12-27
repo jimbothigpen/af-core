@@ -10,6 +10,11 @@
 set -eu
 
 for file_var in $(env | awk -F= '/_FILE=/{print $1}'); do
+  # Skip certificate/CA path variables: these are file paths read directly by
+  # the server/Node, not secrets to hydrate into inline env vars.
+  case "$file_var" in
+    *_CA_FILE|SSL_CERT_FILE) continue ;;
+  esac
   name="${file_var%_FILE}"
   path="$(printenv "$file_var")"
   if [ -z "$path" ]; then
