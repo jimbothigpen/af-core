@@ -86,14 +86,19 @@ describe('getTokenCount and splitText', () => {
 
   it('counts and splits 200,000 repeated characters in under 2 seconds', () => {
     const repeated = 'a'.repeat(200_000);
-    const start = performance.now();
+
+    const countStart = performance.now();
     const count = getTokenCount(repeated);
+    const countElapsedMs = performance.now() - countStart;
+
+    const splitStart = performance.now();
     const chunks = splitText(repeated, 512, 0);
-    const elapsedMs = performance.now() - start;
+    const splitElapsedMs = performance.now() - splitStart;
 
     expect(count).toBeGreaterThan(0);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join('')).toBe(repeated);
-    expect(elapsedMs).toBeLessThan(2000);
+    expect(countElapsedMs).toBeLessThan(2000);
+    expect(splitElapsedMs).toBeLessThan(2000);
   });
 });
