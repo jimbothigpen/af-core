@@ -189,14 +189,7 @@ function eventBody(body: unknown): unknown {
 /** Only cookies meant for this host are sent. */
 function cookieHeader(file: string, baseUrl: string): string {
   const host = new URL(baseUrl).hostname;
-  // A curl cookie jar marks HttpOnly cookies with a prefix that reads as a comment.
-  const jar = readFileSync(file, 'utf8')
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith('#HttpOnly_'))
-    .map((line) => line.slice('#HttpOnly_'.length).split('\t'))
-    .filter((parts) => parts.length >= 7)
-    .map((parts) => ({ domain: parts[0], name: parts[5]!, value: parts[6]! }));
-  return [...jar, ...parseCookieFile(file, baseUrl)]
+  return parseCookieFile(file, baseUrl)
     .filter((cookie) => {
       const domain = cookie.domain?.replace(/^\./, '');
       return !domain || host === domain || host.endsWith(`.${domain}`);
