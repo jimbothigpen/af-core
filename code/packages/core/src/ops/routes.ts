@@ -268,6 +268,16 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
             runtimeFlags: z.record(z.string(), z.union([z.boolean(), z.string(), z.number()])),
             scopes: z.array(z.union([z.string(), z.object({ name: z.string(), description: z.string().optional() })])),
             mcpTools: z.array(z.record(z.string(), z.unknown())),
+            events: z
+              .array(
+                z.object({
+                  name: z.string(),
+                  description: z.string().optional(),
+                  scopes: z.array(z.string()).optional(),
+                }),
+              )
+              .optional(),
+            mcpProtocolVersions: z.array(z.string()).optional(),
             config: z.object({
               schema: z.record(z.string(), z.unknown()),
               uiHints: z.record(z.string(), z.record(z.string(), z.unknown())),
@@ -298,7 +308,7 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
         },
         responses: {
           200: { description: 'MCP JSON-RPC response' },
-          ...errorResponses(401, 403, 405, 413, 429, 503),
+          ...errorResponses(400, 401, 403, 404, 405, 413, 429, 503),
         },
       },
       {
@@ -508,7 +518,7 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
             description: 'Revoked API key',
             schema: apiKeyItemSchema,
           },
-          ...errorResponses(401, 403, 404, 429, 503),
+          ...errorResponses(401, 403, 404, 405, 429, 503),
         },
       },
     );
@@ -558,7 +568,7 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
             description: 'Local users',
             schema: z.object({ users: z.array(publicLocalUserSchema) }),
           },
-          ...errorResponses(401, 403, 429, 501),
+          ...errorResponses(401, 403, 429, 501, 503),
         },
       },
       {
@@ -581,7 +591,7 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
             description: 'Created local user',
             schema: z.object({ user: publicLocalUserSchema }),
           },
-          ...errorResponses(400, 401, 403, 409, 413, 429),
+          ...errorResponses(400, 401, 403, 409, 413, 429, 503),
         },
       },
       {
@@ -600,7 +610,7 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
             description: 'Password updated',
             schema: z.object({ ok: z.literal(true) }),
           },
-          ...errorResponses(400, 401, 403, 413, 429, 501),
+          ...errorResponses(400, 401, 403, 413, 429, 501, 503),
         },
       },
       {
@@ -622,7 +632,7 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
             description: 'Updated local user',
             schema: z.object({ user: publicLocalUserSchema }),
           },
-          ...errorResponses(400, 401, 403, 404, 413, 429, 501),
+          ...errorResponses(400, 401, 403, 404, 413, 429, 501, 503),
         },
       },
       {
@@ -641,7 +651,7 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
             description: 'Password reset',
             schema: z.object({ ok: z.literal(true), user: publicLocalUserSchema }),
           },
-          ...errorResponses(400, 401, 403, 404, 413, 429, 501),
+          ...errorResponses(400, 401, 403, 404, 413, 429, 501, 503),
         },
       },
     );

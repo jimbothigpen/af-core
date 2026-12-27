@@ -50,9 +50,10 @@ describe('coreRoutes and OpenAPI canonical path merging', () => {
 
     const capabilities = byId.get('getCapabilities');
     expect(capabilities).toBeDefined();
-    const capSchema = capabilities?.responses[200]?.schema;
-    expect(capSchema).toBeDefined();
-    const parsed = capSchema!.safeParse({
+    const capResponse = capabilities?.responses?.[200];
+    const capSchema = capResponse && 'schema' in capResponse ? capResponse.schema : undefined;
+    expect(capSchema).toBeInstanceOf(z.ZodType);
+    const parsed = (capSchema as z.ZodType).safeParse({
       service: 'test-svc',
       version: '1.0.0',
       runtimeFlags: { uiEnabled: true },
