@@ -753,17 +753,17 @@ function validateGatewayOptions(options: LazyMcpGatewayOptions): void {
 }
 
 /**
- * Shared request pipeline for eager handlers and lazy downstream gateways.
- * All authorization, budgeting, auditing, tenant, and cancellation behaviour
- * lives here so lazy mode cannot bypass it.
- */
-/**
  * Keeps the requests of a call alive while its timers and promises run. In Node.js 22 a request
  * that is garbage collected no longer passes on the abort of its caller, and an event stream or
  * a tool call would go on after the client has left.
  */
 const liveRequests = new AsyncLocalStorage<readonly Request[]>();
 
+/**
+ * Shared request pipeline for eager handlers and lazy downstream gateways.
+ * All authorization, budgeting, auditing, tenant, and cancellation behaviour
+ * lives here so lazy mode cannot bypass it.
+ */
 function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   validateGatewayOptions(options);
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
