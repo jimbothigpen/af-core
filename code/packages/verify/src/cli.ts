@@ -20,6 +20,7 @@ import { scrubCheck } from './scrub.js';
 import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
 import { runGalleryCommand } from './gallery.js';
+import { runShellReferenceCommand, shellCheck } from './shell.js';
 import { uiCheck } from './ui.js';
 
 interface NamedCheck {
@@ -71,6 +72,29 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   // Opt-in: `ui` is enabled with `--checks ui` (and `--only ui`).
   if (options.checks.has('ui') || options.only?.has('ui')) {
     checks.push({ name: 'ui', check: uiCheck(dir, { strictUiTokens: options.strictUiTokens }) });
+  }
+  // Opt-in: `shell` is enabled with `--checks shell` (and `--only shell`).
+  if (options.checks.has('shell') || options.only?.has('shell')) {
+    if (options.url) {
+      checks.push({
+        name: 'shell',
+        check: shellCheck({
+          baseUrl: options.url,
+          cookieFile: options.cookieFile,
+          shotDir: options.shellShot,
+        }),
+      });
+    } else if (options.checks.has('shell')) {
+      checks.push({
+        name: 'shell',
+        check: async () => ({
+          name: 'shell',
+          ok: false,
+          detail: '--checks shell requires --url <base-url>',
+          durationMs: 0,
+        }),
+      });
+    }
   }
 
   if (options.url) {
@@ -145,6 +169,9 @@ export async function main(argv: readonly string[]): Promise<number> {
   if (argv[0] === 'gallery') {
     return runGalleryCommand(argv.slice(1));
   }
+  if (argv[0] === 'shell-ref') {
+    return runShellReferenceCommand(argv.slice(1));
+  }
 
   const { options, errors } = parseArgs(argv);
 
@@ -178,6 +205,8 @@ export async function main(argv: readonly string[]): Promise<number> {
         process.stderr.write('af-verify: --only http requires --url <base-url>\n');
       } else if (name === 'mcp-events' && !options.url) {
         process.stderr.write('af-verify: --only mcp-events requires --url <base-url>\n');
+      } else if (name === 'shell' && !options.url) {
+        process.stderr.write('af-verify: --only shell requires --url <base-url>\n');
       } else if (name === 'tsc' && !existsSync(join(options.dir, 'tsconfig.json'))) {
         process.stderr.write(`af-verify: --only tsc requested, but no tsconfig.json in ${options.dir}\n`);
       } else {

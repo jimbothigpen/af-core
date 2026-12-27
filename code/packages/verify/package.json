@@ -23,10 +23,19 @@
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "shell-ref": "node dist/cli.js shell-ref"
   },
   "dependencies": {
     "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "playwright-core": ">=1.40.0"
+  },
+  "peerDependenciesMeta": {
+    "playwright-core": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
