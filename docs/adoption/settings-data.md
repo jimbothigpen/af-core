@@ -274,6 +274,9 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
     { isolation: 'read committed' },
   );
 
+  // Route standalone SQLite writes outside withTransaction through withWriteLock:
+  // if (client.backend === 'sqlite') await withWriteLock(client, () => ...);
+
   const cursor = encodeCursor({ createdAt: new Date(), id: 'row-1' });
   const decoded = decodeCursor(cursor);
 

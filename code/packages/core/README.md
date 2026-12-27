@@ -164,7 +164,10 @@ readable cached values during the reload, `getFresh(key)` / `getFreshDocument(ke
 wait for any in-flight reload, and `invalidationChannel` overrides `'config:invalidate'`.
 Use `createConfigInvalidation(redis, subscriber)` from `@agent-fabric/core/cache`
 to wire `ConfigManager` pub/sub invalidation over real `ioredis` clients, and
-`ConfigManager.unsubscribe()` to detach the listener.
+`ConfigManager.unsubscribe()` to detach the listener. `subscribe()` returns
+immediately even if Redis is unavailable, retries in the background on `ready`,
+logs once per outage, and emits `{"reconnect":true}` when a late subscription
+succeeds so caches reload.
 
 ### Startup secret checks
 
@@ -236,9 +239,13 @@ cancellation and buffering. Closing/cancelling the reader aborts active model
 and tool execution unless `detached: true` is set. `maxQueuedEvents` defaults to
 `1000`. `createAgentRunner` checks `maxTotalTokens` after each model reply,
 before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
+Model, tool, and stream errors apply the `publicError` rule (`PublicError` keeps
+its text; other errors become `Internal error` with a `requestId` while the
+cause goes to `logger` and `onError`). Tools that want to report an error to
+the model should throw a `PublicError`.
 
 `@agent-fabric/core/agent` exports Web Standard SSE helpers (no Node built-ins):
-`formatSseEvent` and `createSseResponse(source, { heartbeatMs, signal, headers })`
+`formatSseEvent` and `createSseResponse(source, { heartbeatMs, signal, headers, logger, onError })`
 (with `encodeSseEvent` and `toSseResponse` routed through them), plus `parseSse`
 and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core/ui`).
 
@@ -257,10 +264,12 @@ refusal (`400`, JSON-RPC `-32000`) also triggers fresh negotiation and one retry
 Legacy `1.x` and modern `2.x` (`2026-07-28`) servers are
 supported.
 
-- `timeoutMs`, `maxResultBytes`, egress checks, authentication headers,
-  pagination bounds, and method-specific retry rules remain in force for both
-  protocol versions. Caller cancellation closes its outstanding HTTP connection
-  without canceling unrelated calls.
+- `timeoutMs`, `maxResultBytes`, egress checks, authentication headers (`token`
+  may be a string or a sync/async function evaluated per request, retrying once
+  after `401` if the function returns a new key), pagination bounds, and
+  method-specific retry rules remain in force for both protocol versions. Caller
+  cancellation closes its outstanding HTTP connection without canceling unrelated
+  calls.
 - A modern `resultType: 'input_required'` response throws `McpProtocolError`:
   this noninteractive client cannot request user input. Public tool results
   retain their existing shape and do not expose the protocol's added
@@ -476,9 +485,11 @@ and `allowedPorts: [80, 443]`, ignoring scraper/outbound environment settings;
 `egress: 'private'` and `'any'` still block cloud metadata and link-local
 addresses, and passing `allowedPorts` replaces the default ports.
 `connectTimeoutMs` bounds connection establishment (throwing `RangeError` for
-negative or non-finite values). Redirects (capped at 20) are validated per hop
-with cross-origin stripping of `CROSS_ORIGIN_SECRET_HEADERS` (`authorization`,
-`cookie`, `x-api-key`, `x-goog-api-key`, `api-key`, and `proxy-authorization`),
+negative or non-finite values). Redirects (capped at 20) are validated per hop,
+keeping only `CROSS_ORIGIN_ALLOWED_HEADERS` (`accept`, `accept-language`,
+`accept-encoding`, `content-type`, `content-language`, `user-agent`,
+`cache-control`, `range`, `if-none-match`, `if-modified-since`) on cross-origin
+redirects while preserving all headers on same-origin redirects,
 and requests support `AbortSignal` cancellation. A request body that is a stream
 is buffered/kept in memory until the reply arrives because a redirect may need
 to replay it.

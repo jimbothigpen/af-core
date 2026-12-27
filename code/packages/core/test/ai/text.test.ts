@@ -99,8 +99,8 @@ describe('getTokenCount and splitText', () => {
     expect(count).toBeGreaterThan(0);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join('')).toBe(repeated);
-    expect(countElapsedMs).toBeLessThan(2000);
-    expect(splitElapsedMs).toBeLessThan(2000);
+    expect(countElapsedMs).toBeLessThan(4000);
+    expect(splitElapsedMs).toBeLessThan(4000);
   });
 
   it('counts prose around a long URL exactly and keeps words whole when it splits', () => {

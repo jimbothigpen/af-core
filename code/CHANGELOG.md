@@ -4,6 +4,12 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: `createMcpClient` `options.token` now accepts a sync or async function evaluated before each request, and retries once after HTTP `401` when the function returns a new key. (`core-739`)
+- **Non-breaking**: `createAgentRunner` and agent SSE helpers apply the `publicError` rule to model, tool, and stream errors (`PublicError` keeps its text; other errors become `Internal error` with a `requestId` while logging the cause and calling `onError`). (`core-730`)
+- **Breaking (`@agent-fabric/core/net`)**: cross-origin redirects in `safeFetch` and `createGuardedFetch` now keep only `CROSS_ORIGIN_ALLOWED_HEADERS` (`accept`, `accept-language`, `accept-encoding`, `content-type`, `content-language`, `user-agent`, `cache-control`, `range`, `if-none-match`, `if-modified-since`), replacing `CROSS_ORIGIN_SECRET_HEADERS`. (`core-732`)
+- **Non-breaking**: `createConfigInvalidation` `subscribe()` now returns immediately with its cleanup function while subscribing in the background, retries on `ready`, logs once per outage, and emits `{"reconnect":true}` on late success. (`core-723`)
+- **Non-breaking**: exported `withWriteLock` from `@agent-fabric/core/db` for standalone SQLite writes and switched SQLite `withTransaction` to `BEGIN IMMEDIATE` to prevent cross-request rollback and stale-snapshot write failures. (`core-701`)
+
 - **Non-breaking**: `ConfigManager` logs failed background reloads after invalidation and retries with exponential backoff (`1s`–`60s`, `.unref()` timers cancelled on `unsubscribe()`), while `getFresh`/`getFreshDocument` load from the store while a reload is owed. (`core-722`)
 - **Non-breaking**: `createDbClient` rejects `DB_SSL`/`pool.ssl` combined with `sslmode`, `ssl`, `sslrootcert`, `sslcert`, or `sslkey` in primary or read addresses, and verifies server certificates against `DB_SSL_CA_FILE` (without hostname check) when `DB_SSL=require`. (`core-721`)
 - **Non-breaking**: `createOidcClient.exchangeAndVerify` logs UserInfo failures and throws `PublicError` `503 oidc_unavailable` (`retryAfter: 5`) when `roleMapping` or `allowedGroups` is configured and the ID token has no groups claim; `createOidcHandlers` passes this answer on and also regards the group rules of its `access` option. (`core-713`)

@@ -75,7 +75,7 @@ export async function fetchAndDeliver(
 | Symbol / Env | Option / Setting | Default | Notes |
 | --- | --- | --- | --- |
 | `safeFetch` | `method` | `'GET'` | HTTP/HTTPS only; no URL credentials |
-| `safeFetch` | `maxRedirects` (`DEFAULT_MAX_REDIRECTS`) | `5` | Rejects `https` to `http` downgrades; strips `CROSS_ORIGIN_SECRET_HEADERS` cross-origin |
+| `safeFetch` | `maxRedirects` (`DEFAULT_MAX_REDIRECTS`) | `5` | Rejects `https` to `http` downgrades; keeps only `CROSS_ORIGIN_ALLOWED_HEADERS` cross-origin |
 | `safeFetch` | `maxBytes` (`DEFAULT_MAX_BYTES`) | `524_288` (`512 * 1024`) | Aborts response if body exceeds 512 KiB |
 | `safeFetch` | `timeoutMs` (`DEFAULT_TIMEOUT_MS`) | `15_000` | Total request deadline in ms |
 | `safeFetch` | `egress` | `'public'` | `'public'`, `'private'`, or `'any'`; `OUTBOUND_ALLOW_PRIVATE=true` permits private ranges |
