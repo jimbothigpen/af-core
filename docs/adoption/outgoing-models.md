@@ -194,45 +194,50 @@ Services constructed `new OpenAI(...)` directly from raw `process.env.OPENAI_*` 
 
 ### Core call that replaces it
 
-Use `createAiClient`, `defineServiceRoles`, `createFallbackLLM`, `createEmbedder`, and `createReranker` from `@agent-fabric/core/ai` (and `ModelRegistry` / `ModelSlotRunner` / `toChatModel` from `@agent-fabric/models` when using multi-provider configs or llama-server `/slots` probing):
+Use `createAiClient`, `defineRoleCatalogue`, `createEmbedder`, and `createReranker` from `@agent-fabric/core/ai` (and `ModelRegistry` / `ModelSlotRunner` / `toChatModel` from `@agent-fabric/models` when using multi-provider configs or llama-server `/slots` probing):
 
 ```ts
 import {
   createAiClient,
   createEmbedder,
-  createFallbackLLM,
   createReranker,
-  defineServiceRoles,
+  defineRoleCatalogue,
+  type RoleSettingsStore,
 } from '@agent-fabric/core/ai';
 
-export async function runModelPipeline(env: NodeJS.ProcessEnv = process.env) {
-  const roles = defineServiceRoles('af-example', ['assistant', 'fallback', 'embedding', 'reranker'], {
-    env,
-    strict: true,
-  });
-
+export async function runModelPipeline(
+  settings: RoleSettingsStore,
+  embeddingModelId: string,
+  env: NodeJS.ProcessEnv = process.env,
+) {
   const ai = createAiClient({ env, maxRetries: 0 });
-
-  const llm = createFallbackLLM({
-    targets: [
-      { name: 'primary', model: ai.chat(roles.resolve('assistant')) },
-      { name: 'secondary', model: ai.chat(roles.resolve('fallback')) },
-    ],
-    saturationStatuses: [429, 503],
-    maxWaitMs: 0,
+  const roles = defineRoleCatalogue('af-example', [
+    { key: 'assistant', name: 'Assistant', category: 'chat', description: 'Status summaries' },
+    { key: 'reranker', name: 'Reranker', category: 'chat', description: 'Document relevance' },
+  ], {
+    env,
+    settings,
+    createModel: (target) => target.providerId ? undefined : ai.chat(target.modelKey),
+    fallbackOptions: { saturationStatuses: [429, 503], maxWaitMs: 0 },
   });
+
+  const llm = roles.resolveRole('assistant');
+  const rerankModel = roles.resolveRole('reranker');
+  if (!llm || !rerankModel) {
+    throw new Error('Required assistant or reranker role is disabled or unconfigured');
+  }
 
   const completion = await llm.complete({
     messages: [{ role: 'user', content: 'Summarize the latest status.' }],
   });
 
-  const embedder = createEmbedder(ai.embedding(roles.resolve('embedding')));
+  const embedder = createEmbedder(ai.embedding(embeddingModelId));
   const embedResult = await embedder.embed(['Document A', 'Document B'], {
     batchSize: 16,
     timeoutMs: 90_000,
   });
 
-  const reranker = createReranker(ai.chat(roles.resolve('reranker')));
+  const reranker = createReranker(rerankModel);
   const rerankResult = await reranker.rerank({
     query: 'status',
     documents: ['Doc 1', 'Doc 2', 'Doc 3', 'Doc 4'],
@@ -243,6 +248,27 @@ export async function runModelPipeline(env: NodeJS.ProcessEnv = process.env) {
 }
 ```
 
+Saved settings win over environment variables with `defineRoleCatalogue`; the older `defineServiceRoles` gives the environment precedence. Pass your service's settings manager as `settings`: saved JSON slots at `ai.roles.<role>` override `AF_<SVC>_ROLE_<ROLE>`. Each chat role has ordered targets, so put primary and fallback models in the same slot. This single-provider sample accepts unqualified model keys only; a multi-provider service must resolve `target.providerId` through its own provider registry instead of silently using the default provider. Embeddings use a separate explicit model ID because `resolveRole` returns a chat model.
+
+Model providers in `@agent-fabric/models` use plain global `fetch` unless the service supplies `ProviderRuntimeContext.fetchImpl`. Give each provider a guarded fetch for discovery and inference:
+
+```ts
+import { createGuardedFetch } from '@agent-fabric/core/net';
+import { createProviderInstance, OpenAIProvider } from '@agent-fabric/models';
+
+export function createGuardedModelProvider(apiKey: string) {
+  return createProviderInstance(
+    OpenAIProvider,
+    'openai',
+    'OpenAI',
+    { apiKey, baseURL: 'https://api.openai.com/v1' },
+    { fetchImpl: createGuardedFetch({ egress: 'public', allowedPorts: [443], connectTimeoutMs: 5_000 }) },
+  );
+}
+```
+
+Private model gateways need an explicit outbound host policy; do not switch to unrestricted global `fetch` to reach them.
+
 ### Settings and defaults
 
 | Symbol / Env | Option / Setting | Default | Notes |
@@ -251,7 +277,7 @@ export async function runModelPipeline(env: NodeJS.ProcessEnv = process.env) {
 | `resolveProviderConfig` | `OPENAI_CUSTOM_HEADERS` | `{}` | JSON object of string header values |
 | `resolveProviderConfig` | `OPENAI_TIMEOUT_MS` (`DEFAULT_REQUEST_TIMEOUT_MS`) | `60_000` | Request timeout in ms |
 | `createOpenAiClient` | `maxRetries` | `0` | Disables SDK retries so `FallbackLLM` owns `Retry-After` backoff |
-| `defineServiceRoles` | `AF_<SVC>_ROLE_<ROLE>` / `strict` | `ai.roles.<role>` / `true` | Throws `RoleNotConfiguredError` when unbound if `strict !== false` |
+| `defineRoleCatalogue` | `settings` / `AF_<SVC>_ROLE_<ROLE>` | Saved `ai.roles.<role>` slot, then environment, then empty targets | `resolveRole` returns `undefined` when disabled or unconfigured unless fail-open supplies a default model |
 | `FallbackLLM` | `saturationStatuses` / `maxWaitMs` | `[429, 503]` / `0` | Cooldowns: `TRANSIENT_COOLDOWN_MS` (`5_000` ms), `HARD_COOLDOWN_MS` (`180_000` ms) after `HARD_FAILURE_THRESHOLD` (`3`) |
 | `createEmbedder` | `batchSize` (`EMBED_BATCH_SIZE`) / `timeoutMs` (`EMBED_TIMEOUT_MS`) | `16` / `90_000` | Fail-open: returns `null` vectors and `degraded: true` on batch failure |
 | `createReranker` | `maxDocs` (`MAX_RERANK_DOCS`) / `maxDocChars` (`MAX_RERANK_DOC_CHARS`) | `16` / `450` | `RERANK_TIMEOUT_MS` (`35_000` ms); skips when `<= RERANK_SKIP_THRESHOLD` (`3`) docs; fail-open |
@@ -259,10 +285,10 @@ export async function runModelPipeline(env: NodeJS.ProcessEnv = process.env) {
 
 ### What changes for users
 
-- Services fail fast at startup with `RoleNotConfiguredError` when a required `AF_<SVC>_ROLE_<ROLE>` binding is missing (unless `strict: false`).
+- Saved role slots take precedence over environment bindings; check `resolveRole` for `undefined` before using a required chat role.
 - Saturated providers (`429`/`503` or timeouts) automatically fail over to secondary targets and honor `Retry-After` cooldowns instead of retrying against an overloaded GPU.
 - Embedding and reranking calls are bounded and fail-open (`degraded: true` or original document order), so a busy shared GPU does not break user requests.
 
 ### How to go back
 
-- Call `ai.chat(modelId)` (or `new OpenAI(...)`) directly without `createFallbackLLM`, and replace `defineServiceRoles` with direct environment or config lookups.
+- Call `ai.chat(modelId)` (or `new OpenAI(...)`) directly without `createFallbackLLM`, and replace `defineRoleCatalogue` with direct environment or config lookups.
