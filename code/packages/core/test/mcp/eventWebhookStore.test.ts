@@ -397,6 +397,143 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
         await secondClient.close();
       }
     });
+
+    it('20 claims of the same event at once: exactly one claimed', async () => {
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({ client, secrets });
+      const rec = makeRecord({ id: 'sub-race' });
+      await store.put(rec);
+
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, i) =>
+          store.claimDelivery(rec.id, 'evt-1', 'cur-1', `owner-${i}`, 60_000),
+        ),
+      );
+      expect(results.filter((r) => r === 'claimed')).toHaveLength(1);
+      expect(results.filter((r) => r === 'busy')).toHaveLength(19);
+
+      await store.completeDelivery(rec.id, 'evt-1');
+      expect(await store.claimDelivery(rec.id, 'evt-1', 'cur-1', 'owner-after', 60_000)).toBe(
+        'delivered',
+      );
+    });
+
+    it('allows an outdated claim to be taken over and respects releaseDelivery owner', async () => {
+      let nowMs = 1_700_000_000_000;
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({
+        client,
+        secrets,
+        now: () => nowMs,
+      });
+      const rec = makeRecord({ id: 'sub-ttl', createdAt: nowMs });
+      await store.put(rec);
+
+      expect(await store.claimDelivery(rec.id, 'evt-1', 'cur-1', 'owner-a', 1_000)).toBe('claimed');
+      nowMs += 500;
+      expect(await store.claimDelivery(rec.id, 'evt-1', 'cur-1', 'owner-b', 1_000)).toBe('busy');
+
+      nowMs += 500; // nowMs === claimed_until
+      expect(await store.claimDelivery(rec.id, 'evt-1', 'cur-1', 'owner-b', 1_000)).toBe('claimed');
+
+      // Wrong owner cannot release
+      await store.releaseDelivery(rec.id, 'evt-1', 'owner-a');
+      expect(await store.claimDelivery(rec.id, 'evt-1', 'cur-1', 'owner-c', 1_000)).toBe('busy');
+
+      // Correct owner releases immediately
+      await store.releaseDelivery(rec.id, 'evt-1', 'owner-b');
+      expect(await store.claimDelivery(rec.id, 'evt-1', 'cur-1', 'owner-c', 1_000)).toBe('claimed');
+    });
+
+    it('computes restartCursor from delivered events before oldest undelivered or falls back to start_cursor', async () => {
+      let nowMs = 1_700_000_000_000;
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({
+        client,
+        secrets,
+        now: () => nowMs,
+      });
+      const rec = makeRecord({ id: 'sub-cursor', createdAt: nowMs });
+      await store.put(rec);
+
+      expect(await store.restartCursor(rec.id)).toBeNull();
+
+      await store.setStartCursor(rec.id, 'start-0');
+      await store.setStartCursor(rec.id, 'should-not-overwrite');
+      expect(await store.restartCursor(rec.id)).toBe('start-0');
+
+      // Event 1: claimed at t=100, delivered
+      nowMs += 100;
+      expect(await store.claimDelivery(rec.id, 'evt-1', 'cur-1', 'owner-a', 5_000)).toBe('claimed');
+      await store.completeDelivery(rec.id, 'evt-1');
+
+      // Event 2: claimed at t=200, NOT delivered
+      nowMs += 100;
+      expect(await store.claimDelivery(rec.id, 'evt-2', 'cur-2', 'owner-a', 5_000)).toBe('claimed');
+
+      // Event 3: claimed at t=300, delivered
+      nowMs += 100;
+      expect(await store.claimDelivery(rec.id, 'evt-3', 'cur-3', 'owner-a', 5_000)).toBe('claimed');
+      await store.completeDelivery(rec.id, 'evt-3');
+
+      expect(await store.restartCursor(rec.id)).toBe('cur-1');
+
+      // Once Event 2 is delivered, all are delivered -> newest delivered is cur-3
+      await store.completeDelivery(rec.id, 'evt-2');
+      expect(await store.restartCursor(rec.id)).toBe('cur-3');
+    });
+
+    it('removes delivery rows on delete and prunes old delivered rows while keeping newest', async () => {
+      let nowMs = 1_700_000_000_000;
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({
+        client,
+        secrets,
+        now: () => nowMs,
+      });
+
+      const subActive = makeRecord({ id: 'sub-active-del', createdAt: nowMs, expiresAt: nowMs + 200_000_000 });
+      const subExpired = makeRecord({ id: 'sub-expired-del', createdAt: nowMs, expiresAt: nowMs + 1_000 });
+      const subToDelete = makeRecord({ id: 'sub-to-delete', createdAt: nowMs, expiresAt: nowMs + 200_000_000 });
+      await store.put(subActive);
+      await store.put(subExpired);
+      await store.put(subToDelete);
+
+      nowMs += 10;
+      await store.claimDelivery(subActive.id, 'a-1', 'ca-1', 'w1', 5_000);
+      await store.completeDelivery(subActive.id, 'a-1');
+      nowMs += 10;
+      await store.claimDelivery(subActive.id, 'a-2', 'ca-2', 'w1', 5_000);
+      await store.completeDelivery(subActive.id, 'a-2');
+
+      await store.claimDelivery(subExpired.id, 'e-1', 'ce-1', 'w1', 5_000);
+      await store.completeDelivery(subExpired.id, 'e-1');
+
+      await store.claimDelivery(subToDelete.id, 'd-1', 'cd-1', 'w1', 5_000);
+      await store.completeDelivery(subToDelete.id, 'd-1');
+
+      expect(await store.delete(subToDelete.id)).toBe(true);
+
+      // Advance > 24 hours so subActive's delivered rows are older than 24h and subExpired is expired
+      nowMs += 24 * 60 * 60 * 1000 + 1_000;
+      const pruned = await store.pruneExpired();
+      expect(pruned).toBe(1);
+
+      const remainingIds =
+        client.backend === 'postgres'
+          ? (
+              await client.pool.query<{ subscription_id: string; event_id: string }>(
+                'SELECT subscription_id, event_id FROM af_event_webhook_deliveries ORDER BY subscription_id, event_id',
+              )
+            ).rows
+          : client.sqlite
+              .prepare<[], { subscription_id: string; event_id: string }>(
+                'SELECT subscription_id, event_id FROM af_event_webhook_deliveries ORDER BY subscription_id, event_id',
+              )
+              .all();
+
+      expect(remainingIds).toEqual([{ subscription_id: subActive.id, event_id: 'a-2' }]);
+    });
   });
 }
 

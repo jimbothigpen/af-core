@@ -637,6 +637,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(tables).toEqual([
           'af_event_cursors',
           'af_event_marks',
+          'af_event_webhook_deliveries',
           'af_event_webhooks',
           'af_events',
           'af_idempotency',
@@ -694,6 +695,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(tablesA).toEqual([
           'af_event_cursors',
           'af_event_marks',
+          'af_event_webhook_deliveries',
           'af_event_webhooks',
           'af_events',
           'af_idempotency',
@@ -704,6 +706,65 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           'user_sessions',
           'users',
         ]);
+      });
+
+      it('includes 0010_event_webhook_deliveries in coreMigrations and eventWebhookMigrations', async () => {
+        expect(coreMigrations.at(-1)?.id).toBe('0010_event_webhook_deliveries');
+        expect(eventWebhookMigrations.map((m) => m.id)).toEqual([
+          '0008_event_webhooks',
+          '0010_event_webhook_deliveries',
+        ]);
+
+        if (backend === 'postgres') {
+          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'webhook_deliveries_0010');
+          client = await schema.createClient({ env: {} });
+        } else {
+          client = await createDbClient({
+            backend: 'sqlite',
+            sqlitePath: ':memory:',
+            assertHa: false,
+          });
+        }
+
+        await runAdvisoryMigrations(client, { migrations: eventWebhookMigrations });
+
+        if (client.backend === 'postgres') {
+          const webhookCols = await client.pool.query<{ column_name: string }>(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'af_event_webhooks' ORDER BY ordinal_position`,
+          );
+          expect(webhookCols.rows.map((r) => r.column_name)).toContain('start_cursor');
+
+          const deliveryCols = await client.pool.query<{ column_name: string }>(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'af_event_webhook_deliveries' ORDER BY ordinal_position`,
+          );
+          expect(deliveryCols.rows.map((r) => r.column_name)).toEqual([
+            'subscription_id',
+            'event_id',
+            'cursor',
+            'claimed_by',
+            'claimed_until',
+            'delivered_at',
+            'created_at',
+          ]);
+        } else {
+          const webhookCols = client.sqlite
+            .prepare<[], { name: string }>(`PRAGMA table_info("af_event_webhooks")`)
+            .all();
+          expect(webhookCols.map((c) => c.name)).toContain('start_cursor');
+
+          const deliveryCols = client.sqlite
+            .prepare<[], { name: string }>(`PRAGMA table_info("af_event_webhook_deliveries")`)
+            .all();
+          expect(deliveryCols.map((c) => c.name)).toEqual([
+            'subscription_id',
+            'event_id',
+            'cursor',
+            'claimed_by',
+            'claimed_until',
+            'delivered_at',
+            'created_at',
+          ]);
+        }
       });
     },
   );
