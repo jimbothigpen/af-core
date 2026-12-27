@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added adoption guide start page `docs/ADOPTION.md`, TypeScript sample compilation test `code/packages/core/test/docs/adoption.test.ts`, and `mcp-events.md` sample corrections (`core-607`).
 - **Non-breaking**: `readBodyWithLimit`, `readJsonWithLimit` and `parseJsonBody` throw a `TypeError` when the request body was already read, instead of returning an empty body (`core-626`).
 - **Non-breaking**: added adoption guide `docs/adoption/requests.md` covering request body limits, public error handling, and rate limiting (`core-626`).
 - **Non-breaking**: fixed template authentication logs (`code/template/src/`) to record `error.name` instead of minified `error.constructor.name` in `errorClass` (`core-630`).

@@ -210,19 +210,24 @@ export async function watchExampleEvents(options: {
   tenantId?: string;
   signal: AbortSignal;
 }) {
-  const cursorStore =
-    options.cursorMode === 'file'
-      ? createFileCursorStore({
-          path: options.cursorFilePath ?? '/var/lib/my-service/example-cursor.json',
-          onError: (err) => console.warn('Corrupt cursor file, resetting:', err),
-        })
-      : options.cursorMode === 'sql' && options.db
-        ? createSqlCursorStore({
-            client: options.db,
-            name: 'example.created:watcher',
-            tenantId: options.tenantId,
-          })
-        : createInMemoryCursorStore(null);
+  let cursorStore;
+  if (options.cursorMode === 'file') {
+    cursorStore = createFileCursorStore({
+      path: options.cursorFilePath ?? '/var/lib/my-service/example-cursor.json',
+      onError: (err) => console.warn('Corrupt cursor file, resetting:', err),
+    });
+  } else if (options.cursorMode === 'sql') {
+    if (!options.db) {
+      throw new Error('cursorMode sql needs db');
+    }
+    cursorStore = createSqlCursorStore({
+      client: options.db,
+      name: 'example.created:watcher',
+      tenantId: options.tenantId,
+    });
+  } else {
+    cursorStore = createInMemoryCursorStore(null);
+  }
 
   await subscribeMcpEvents<ExampleCreatedData>({
     url: options.mcpUrl,
@@ -415,6 +420,7 @@ export function buildWebhookEnabledMcpHandler(options: {
 ### What changes for users
 
 - Webhook delivery is **off by default** until `eventOptions.webhooks` is configured.
+- The secret store must be able to encrypt (OpenBao, or `APP_ENCRYPTION_KEY` / `APP_ENCRYPTION_KEY_FILE` set); without it every subscription is refused with `"Webhook subscriptions are unavailable"`.
 - Subscription metadata lives in `af_event_webhooks` while signing secrets are encrypted in `SecretStore`, and expired subscriptions are pruned automatically via `pruneExpired`.
 - Before every non-control webhook delivery, `isStillAllowed({ tenantId, subject, keyId, event })` is checked: returning `false` deletes the subscription, audits the denial, and returns `410`; throwing aborts the attempt so delivery can be retried later.
 - Only `https://` public addresses are allowed as webhook targets unless an exact origin is listed in `trustedOrigins`.
