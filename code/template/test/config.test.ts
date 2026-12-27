@@ -58,4 +58,95 @@ describe('loadServiceConfig', () => {
     vi.stubEnv('DB_BACKEND', 'postgre');
     expect(() => loadServiceConfig()).toThrow(/postgre/);
   });
+
+  it('defaults publicUrl to http://localhost:<PORT> outside production', () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('PUBLIC_URL', '');
+    vi.stubEnv('PORT', '4123');
+    expect(loadServiceConfig().publicUrl).toBe('http://localhost:4123');
+  });
+
+  it('omits publicUrl and warns once in production when PUBLIC_URL is unset', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('PUBLIC_URL', '');
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      const first = loadServiceConfig();
+      const second = loadServiceConfig();
+      expect(first.publicUrl).toBeUndefined();
+      expect(second.publicUrl).toBeUndefined();
+      const publicUrlWarnings = stdoutSpy.mock.calls.filter(([chunk]) =>
+        typeof chunk === 'string' && chunk.includes('PUBLIC_URL'),
+      );
+      expect(publicUrlWarnings).toHaveLength(1);
+    } finally {
+      stdoutSpy.mockRestore();
+    }
+  });
+
+  it('preserves an explicit http PUBLIC_URL in production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('PUBLIC_URL', 'http://internal.example.test:3000/');
+    expect(loadServiceConfig().publicUrl).toBe('http://internal.example.test:3000');
+  });
+});
+
+describe('session cookie Secure flag', () => {
+  async function issueSessionCookie(envOverrides: Record<string, string | undefined>): Promise<string> {
+    vi.resetModules();
+    const dir = mkdtempSync(join(tmpdir(), 'af-template-cookie-'));
+    dirs.push(dir);
+    vi.stubEnv('DATA_DIR', dir);
+    vi.stubEnv('DATABASE_URL', '');
+    vi.stubEnv('DB_BACKEND', 'sqlite');
+    vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
+    for (const [key, value] of Object.entries(envOverrides)) {
+      vi.stubEnv(key, value ?? '');
+      if (value === undefined) {
+        delete process.env[key];
+      }
+    }
+
+    const { getStoredSessionManager } = await import('../src/lib/auth');
+    const sessions = await getStoredSessionManager();
+    const { setCookie } = await sessions.create({ sub: 'user-1' });
+    expect(setCookie).toBeTruthy();
+    return setCookie;
+  }
+
+  it('marks session cookies Secure in production when PUBLIC_URL is unset', async () => {
+    const cookie = await issueSessionCookie({
+      NODE_ENV: 'production',
+      PUBLIC_URL: undefined,
+      AUTH_COOKIE_SECURE: undefined,
+    });
+    expect(cookie).toMatch(/;\s*Secure\b/i);
+  });
+
+  it('allows disabling Secure in production without PUBLIC_URL via AUTH_COOKIE_SECURE=false', async () => {
+    const cookie = await issueSessionCookie({
+      NODE_ENV: 'production',
+      PUBLIC_URL: undefined,
+      AUTH_COOKIE_SECURE: 'false',
+    });
+    expect(cookie).not.toMatch(/;\s*Secure\b/i);
+  });
+
+  it('keeps session cookies non-Secure in production when PUBLIC_URL uses http://', async () => {
+    const cookie = await issueSessionCookie({
+      NODE_ENV: 'production',
+      PUBLIC_URL: 'http://internal.example.test:3000',
+      AUTH_COOKIE_SECURE: undefined,
+    });
+    expect(cookie).not.toMatch(/;\s*Secure\b/i);
+  });
+
+  it('keeps session cookies non-Secure in development when PUBLIC_URL is unset', async () => {
+    const cookie = await issueSessionCookie({
+      NODE_ENV: 'development',
+      PUBLIC_URL: undefined,
+      AUTH_COOKIE_SECURE: undefined,
+    });
+    expect(cookie).not.toMatch(/;\s*Secure\b/i);
+  });
 });
