@@ -167,6 +167,39 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'db-text-filter',
+    area: 'db',
+    title: 'Case-insensitive text filter for SQL list queries',
+    exports: {
+      '@agent-fabric/core/db': [
+        'DEFAULT_TEXT_FILTER_MAX_CHARS',
+        'DEFAULT_TEXT_FILTER_MAX_WORDS',
+        'TextFilterError',
+        'createTextFilter',
+        'foldCase',
+        'foldReplacements',
+      ],
+    },
+    appliesWhen: 'The service filters SQL rows by a user-typed search string across one or more text columns.',
+    replaces: ['LIKE/ILIKE string concatenation', 'lower(column) LIKE filters', 'custom search-term tokenizers'],
+    required: false,
+  }),
+  entry({
+    id: 'db-full-text-search',
+    area: 'db',
+    title: 'Ranked full-text search with migrations',
+    exports: {
+      '@agent-fabric/core/db': [
+        'FullTextError',
+        'fullTextMigrations',
+        'searchFullText',
+      ],
+    },
+    appliesWhen: 'The service needs ranked full-text search with excerpts over a PostgreSQL or SQLite table.',
+    replaces: ['hand-written tsvector columns and GIN indexes', 'custom SQLite FTS5 tables and triggers', 'ts_rank/bm25 query builders'],
+    required: false,
+  }),
+  entry({
     id: 'audit-record',
     area: 'db',
     title: 'Audit log recording and querying',
@@ -823,9 +856,14 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'idempotency',
     area: 'ops',
-    title: 'HTTP Idempotency-Key middleware and stores',
+    title: 'HTTP Idempotency-Key middleware, transactional guard and stores',
     exports: {
-      '@agent-fabric/core/ops': ['createRedisIdempotencyStore', 'createSqlIdempotencyStore', 'idempotent'],
+      '@agent-fabric/core/ops': [
+        'createRedisIdempotencyStore',
+        'createSqlIdempotencyStore',
+        'idempotent',
+        'idempotentInTransaction',
+      ],
     },
     appliesWhen: 'The service supports Idempotency-Key deduplication on mutating HTTP routes.',
     replaces: ['custom idempotency_keys tables', 'Redis SETNX request dedupe'],
@@ -1273,6 +1311,20 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service UI renders forms or schema-driven settings fields.',
     replaces: ['custom form field wrappers', 'ad-hoc settings input renderers'],
+    required: false,
+  }),
+  entry({
+    id: 'ui-search',
+    area: 'ui',
+    title: 'Debounced search field synced with the URL',
+    exports: {
+      '@agent-fabric/core/ui': [
+        'SearchField',
+        'useSearchParam',
+      ],
+    },
+    appliesWhen: 'The service UI lets users search or filter a list by typed text.',
+    replaces: ['custom debounced search inputs', 'ad-hoc URLSearchParams search state'],
     required: false,
   }),
   entry({
