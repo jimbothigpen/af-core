@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: fixed template authentication logs (`code/template/src/`) to record `error.name` instead of minified `error.constructor.name` in `errorClass` (`core-630`).
 - **Non-breaking**: added adoption guide `docs/adoption/mcp.md` covering MCP server (`createMcpHandler`), MCP client (`createMcpClient`), and own `SkillProvider` migration (`core-628`).
 - **Non-breaking**: added adoption guide `docs/adoption/mcp-events.md` covering offering events, `subscribeMcpEvents`/cursor stores/`af-mcp-events` CLI, and webhook delivery (`core-616`).
 - **Non-breaking**: added adoption guide `docs/adoption/outgoing-models.md` covering outbound HTTP (`safeFetch`), Redis, and model client usage (`core-627`).

@@ -17,7 +17,7 @@ export async function GET(request: Request): Promise<Response> {
   } catch (error) {
     log.warn('oidc route error', {
       step: 'login',
-      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+      errorClass: error instanceof Error ? error.name : typeof error,
     });
     return Response.redirect(`${publicUrl}/login?error=service_unavailable`, 302);
   }

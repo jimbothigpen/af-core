@@ -101,7 +101,7 @@ export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.e
     onError: (error, context) => {
       log.warn('oidc handler error', {
         step: context.step,
-        errorClass: error instanceof Error ? error.constructor.name : typeof error,
+        errorClass: error instanceof Error ? error.name : typeof error,
       });
     },
   });
@@ -282,7 +282,7 @@ export async function handleLogoutRequest(
     store = await getLocalUserStore(env);
   } catch (error) {
     log.warn('logout local user store unavailable', {
-      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+      errorClass: error instanceof Error ? error.name : typeof error,
     });
   }
 
@@ -298,7 +298,7 @@ export async function handleLogoutRequest(
             env,
             onRevokeError: (error: unknown) => {
               log.warn('logout session revocation failed', {
-                errorClass: error instanceof Error ? error.constructor.name : typeof error,
+                errorClass: error instanceof Error ? error.name : typeof error,
               });
             },
           },
@@ -307,7 +307,7 @@ export async function handleLogoutRequest(
     onError: (error) => {
       log.warn('logout error', {
         step: 'logout',
-        errorClass: error instanceof Error ? error.constructor.name : typeof error,
+        errorClass: error instanceof Error ? error.name : typeof error,
       });
     },
   });
@@ -355,7 +355,7 @@ export async function handleApiKeysRequest(
     db = await getDb();
   } catch (error) {
     log.warn('api keys service unavailable', {
-      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+      errorClass: error instanceof Error ? error.name : typeof error,
     });
     return Response.json(
       { error: 'service_unavailable', message: 'API key service unavailable' },
@@ -378,7 +378,7 @@ export async function handleApiKeysRequest(
     onError: (error, context) => {
       log.warn('api keys route error', {
         step: context.step,
-        errorClass: error instanceof Error ? error.constructor.name : typeof error,
+        errorClass: error instanceof Error ? error.name : typeof error,
       });
     },
   });
@@ -395,7 +395,7 @@ export async function handleAuditRequest(
     db = await getDb();
   } catch (error) {
     log.warn('audit service unavailable', {
-      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+      errorClass: error instanceof Error ? error.name : typeof error,
     });
     return Response.json(
       { error: 'service_unavailable', message: 'Audit service unavailable' },
@@ -409,7 +409,7 @@ export async function handleAuditRequest(
     onError: (error, context) => {
       log.warn('audit route error', {
         step: context.step,
-        errorClass: error instanceof Error ? error.constructor.name : typeof error,
+        errorClass: error instanceof Error ? error.name : typeof error,
       });
     },
   });
