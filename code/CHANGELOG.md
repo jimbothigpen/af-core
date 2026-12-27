@@ -4,6 +4,14 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: `ApiKeysPanel` / `apiKeysApi().list()` and `LocalUsersPanel` report `Unexpected reply from the API keys list` / `Unexpected reply from the local users list` instead of an empty state when list replies lack the expected array. (`core-767`)
+- **Non-breaking**: Deduplicated `isPlainRecord` in `code/packages/core/src/secrets/` (`local.ts`, `openbao.ts`, `sql.ts`) by reusing `isPlainObject` from `../auth/util.js`. (`core-777c`)
+- **Non-breaking**: Deduplicated internal `errorMessage` helper into `code/packages/core/src/ops/error-message.ts` across `agent/runner.ts`, `ai/fallback.ts`, `cache/client.ts`, and `ops/health.ts` without changing public exports. (`core-777d`)
+- **Non-breaking**: `createMcpHandler` / `createLazyMcpGatewayHandler` apply the `publicError` rule to thrown `authenticate` errors (`PublicError` keeps its status; other errors log and return `503 authentication_unavailable` with `Retry-After: 5`); lazy gateways skip empty, reserved, or duplicate downstream tool names and `formerNames`, logging once per name while keeping valid tools working. (`core-727`)
+- **Breaking (`0.4.0`)**: `createMcpHandler` / `createLazyMcpGatewayHandler` validate `maxOutputChars` (integer >= `200`), `maxBodyBytes` (positive integer; `0` or `Infinity` disables), `rateLimit.limit` / `rateLimit.windowMs` (positive integers), and `allowedOrigins` (`'any'` or an array of `'*'` / origin URLs with scheme and host) at construction time, throwing a `TypeError` naming the invalid option. (`core-728`)
+- **Non-breaking**: MCP handlers default `maxBodyBytes` to 4 MiB (`0` or `Infinity` disables) and `allowedOrigins` to the `PUBLIC_URL` origin or request origin (`'any'` disables); `af-template` `/api/mcp` sets origins from `PUBLIC_URL` and rate limits to 120 requests/minute (`MCP_RATE_LIMIT_RPM`, `0` disables). (`core-729`)
+- **Non-breaking**: `ThemeProvider` catches `localStorage` getter, `getItem`, and `setItem` exceptions, falling back to `defaultMode` on read failure and keeping theme switching working in memory when storage is blocked. (`core-769`)
+
 - **Breaking (`0.4.0`)**: Removed deprecated `SettingsDialogue` (`settings-dialogue.tsx`) and its exports (`SettingsDialogue`, `SettingsDialogueProps`, `SettingsTab`, `defaultSettingsTabs`, `BUILT_IN_SETTINGS_TAB_IDS`) from `@agent-fabric/core/ui`; use `SettingsPage` instead. (`core-766`)
 - **Non-breaking**: MCP webhook handlers automatically resume stored unexpired subscriptions on startup and every quarter of `ttlMs` (`webhooks.resume`, default `true`) via internal request identity without extending `expiresAt`. (`core-780`)
 - **Non-breaking**: Added `0007_audit_logs_tenant_created_id_idx` migration to `auditMigrations` creating `audit_logs_tenant_created_id_idx` on `(tenant_id, created_at, id)` for PostgreSQL and SQLite. (`core-754`)

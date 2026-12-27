@@ -231,7 +231,7 @@ export function ThemeStatus() {
 `ThemeProvider` (`ThemeProviderProps`):
 - `defaultMode`: `'light' | 'dark' | 'system'` — defaults to `'system'`.
 - `darkMode`: `'class' | 'data-attribute'` — defaults to `'data-attribute'` (writes `data-theme="light" | "dark"` on `<html>`; `'class'` also toggles the `.dark` class).
-- `persist`: `boolean` — defaults to `true` (persists under `localStorage` key `'af-theme'`).
+- `persist`: `boolean` — defaults to `true` (persists under `localStorage` key `'af-theme'` when storage is available). `ThemeProvider` catches exceptions from the `localStorage` getter, `getItem`, and `setItem`: read failures fall back to `defaultMode`, and theme switching continues in memory when browser storage is blocked.
 
 `ThemeToggleButton` (`ThemeToggleButtonProps`):
 - `label`: defaults to `'Toggle theme'`.
@@ -248,7 +248,7 @@ export function ThemeStatus() {
 
 ### What changes for users
 
-- Theme preference (`light`, `dark`, `system`) is SSR-safe (no hydration mismatch), persists across reloads via `localStorage` (`af-theme`), and tracks OS `prefers-color-scheme` changes when set to `system`.
+- Theme preference (`light`, `dark`, `system`) is SSR-safe (no hydration mismatch), persists across reloads via `localStorage` (`af-theme`) when available, and tracks OS `prefers-color-scheme` changes when set to `system`. Blocked storage does not prevent rendering or theme switching; in-memory changes may be lost on reload.
 
 ### How to go back
 
