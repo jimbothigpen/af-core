@@ -1,9 +1,13 @@
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:net';
 
-import type { Redis } from 'ioredis';
+import { Redis } from 'ioredis';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  createConfigInvalidation,
+  createRedisClient,
   isTransientRedisError,
   probeRedis,
   publishChannel,
@@ -216,5 +220,219 @@ describe('cache client helpers', () => {
     expect(loader).toHaveBeenCalledOnce();
     expect(get).toHaveBeenCalledWith('af:key');
     expect(set).toHaveBeenCalledWith('af:key', '{"value":1}', 'EX', 1);
+  });
+});
+
+function hasRedisServer(): boolean {
+  try {
+    execFileSync('redis-server', ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        server.close(() => reject(new Error('Failed to allocate port')));
+        return;
+      }
+      const { port } = addr;
+      server.close((err) => (err ? reject(err) : resolve(port)));
+    });
+    server.on('error', reject);
+  });
+}
+
+async function startRedisServer(port: number): Promise<ChildProcess> {
+  const proc = spawn(
+    'redis-server',
+    ['--port', String(port), '--bind', '127.0.0.1', '--save', '', '--appendonly', 'no'],
+    { stdio: 'ignore' },
+  );
+  const probe = new Redis({ host: '127.0.0.1', port, lazyConnect: true, maxRetriesPerRequest: 1 });
+  try {
+    await vi.waitFor(
+      async () => {
+        if (probe.status === 'wait') await probe.connect();
+        await probe.ping();
+      },
+      { timeout: 5000, interval: 50 },
+    );
+  } finally {
+    probe.disconnect();
+  }
+  return proc;
+}
+
+async function stopRedisServer(proc: ChildProcess | undefined): Promise<void> {
+  if (!proc || proc.exitCode !== null) return;
+  await new Promise<void>((resolve) => {
+    proc.once('exit', () => resolve());
+    proc.kill('SIGTERM');
+    setTimeout(() => {
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+    }, 2000).unref();
+  });
+}
+
+describe('createConfigInvalidation background subscribe', () => {
+  it('returns cleanup immediately, logs once per outage, retries on ready, and emits reconnect when late', async () => {
+    const client = new FakeRedisClient();
+    client.subscribe
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValueOnce(1);
+
+    const log = vi.fn();
+    const received: string[] = [];
+    const hook = createConfigInvalidation(null, client as unknown as Redis, { log });
+
+    const stop = await hook.subscribe('config:invalidate', (msg) => {
+      received.push(msg);
+    });
+    expect(typeof stop).toBe('function');
+
+    await Promise.resolve();
+    expect(log).toHaveBeenCalledTimes(1);
+
+    // Second failure during same outage must not log again
+    client.emit('ready');
+    await Promise.resolve();
+    expect(client.subscribe).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledTimes(1);
+
+    // Late success on next ready emits {"reconnect":true}
+    client.emit('ready');
+    await Promise.resolve();
+    expect(client.subscribe).toHaveBeenCalledTimes(3);
+    expect(received).toEqual([JSON.stringify({ reconnect: true })]);
+
+    if (typeof stop === 'function') stop();
+  });
+});
+
+describe.skipIf(!hasRedisServer())('createConfigInvalidation with real redis-server', () => {
+  it('returns in <200ms when Redis is off, then emits reconnect and published messages once Redis starts', async () => {
+    const port = await getFreePort();
+    const channel = `test:invalidation:late:${Date.now()}`;
+    const received: string[] = [];
+    let redisProc: ChildProcess | undefined;
+    let pub: Redis | null = null;
+    let sub: Redis | null = null;
+    let stop: (() => void) | undefined;
+
+    try {
+      sub = createRedisClient(
+        { backend: 'standalone', host: '127.0.0.1', port },
+        {
+          role: 'subscriber',
+          log: vi.fn(),
+          overrides: {
+            retryStrategy: (times) => Math.min(times * 50, 200),
+          },
+        },
+      );
+      const hook = createConfigInvalidation(null, sub, { log: vi.fn() });
+
+      const startedAt = Date.now();
+      const unsub = await hook.subscribe(channel, (msg) => {
+        received.push(msg);
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(elapsedMs).toBeLessThan(200);
+      expect(typeof unsub).toBe('function');
+      stop = unsub as () => void;
+
+      redisProc = await startRedisServer(port);
+
+      await vi.waitFor(
+        () => {
+          expect(received.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 8000, interval: 25 },
+      );
+      expect(JSON.parse(received[0]!)).toEqual({ reconnect: true });
+
+      pub = createRedisClient(
+        { backend: 'standalone', host: '127.0.0.1', port },
+        { role: 'publisher', log: vi.fn() },
+      );
+      const pubHook = createConfigInvalidation(pub, null, { log: vi.fn() });
+      await expect(pubHook.publish(channel, JSON.stringify({ key: 'theme' }))).resolves.toBe(true);
+
+      await vi.waitFor(
+        () => {
+          expect(received.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 5000, interval: 25 },
+      );
+      expect(JSON.parse(received[1]!)).toEqual({ key: 'theme' });
+    } finally {
+      stop?.();
+      pub?.disconnect();
+      sub?.disconnect();
+      await stopRedisServer(redisProc);
+    }
+  });
+
+  it('leaves no listener if cleaned up before Redis starts', async () => {
+    const port = await getFreePort();
+    const channel = `test:invalidation:cleanup:${Date.now()}`;
+    const received: string[] = [];
+    let redisProc: ChildProcess | undefined;
+    let pub: Redis | null = null;
+    let sub: Redis | null = null;
+
+    try {
+      sub = createRedisClient(
+        { backend: 'standalone', host: '127.0.0.1', port },
+        {
+          role: 'subscriber',
+          log: vi.fn(),
+          overrides: {
+            retryStrategy: (times) => Math.min(times * 50, 200),
+          },
+        },
+      )!;
+      const baseMessage = sub.listenerCount('message');
+      const baseReady = sub.listenerCount('ready');
+      const baseClose = sub.listenerCount('close');
+      const baseReconnecting = sub.listenerCount('reconnecting');
+
+      const hook = createConfigInvalidation(null, sub, { log: vi.fn() });
+      const stop = await hook.subscribe(channel, (msg) => {
+        received.push(msg);
+      });
+      expect(typeof stop).toBe('function');
+      (stop as () => void)();
+
+      expect(sub.listenerCount('message')).toBe(baseMessage);
+      expect(sub.listenerCount('ready')).toBe(baseReady);
+      expect(sub.listenerCount('close')).toBe(baseClose);
+      expect(sub.listenerCount('reconnecting')).toBe(baseReconnecting);
+
+      redisProc = await startRedisServer(port);
+      await vi.waitFor(() => expect(sub!.status).toBe('ready'), { timeout: 8000, interval: 25 });
+
+      pub = createRedisClient(
+        { backend: 'standalone', host: '127.0.0.1', port },
+        { role: 'publisher', log: vi.fn() },
+      );
+      const pubHook = createConfigInvalidation(pub, null, { log: vi.fn() });
+      await expect(pubHook.publish(channel, JSON.stringify({ key: 'after-cleanup' }))).resolves.toBe(true);
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(received).toEqual([]);
+    } finally {
+      pub?.disconnect();
+      sub?.disconnect();
+      await stopRedisServer(redisProc);
+    }
   });
 });
