@@ -9,7 +9,7 @@ export default async function HomePage() {
   const user = await getCurrentPublicUser(await cookies()).catch(() => null);
 
   return (
-    <main className="mx-auto max-w-2xl space-y-4">
+    <main className="space-y-4">
       <h1 className="text-xl font-semibold">{config.service}</h1>
       <p className="text-sm opacity-80">
         Reference Agent Fabric service. Shared chrome, config, and health/MCP contracts come from
