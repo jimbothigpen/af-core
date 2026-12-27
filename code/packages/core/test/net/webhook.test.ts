@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import dns from 'node:dns/promises';
-import { createServer, type Server } from 'node:http';
+import { EventEmitter } from 'node:events';
+import http, { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { isDeliverableUrl, SafeFetchError, sendWebhook } from '../../src/net/index.js';
@@ -83,6 +84,85 @@ const failed = await serve((_req, res) => { res.writeHead(503); res.end('retry l
 const response = await sendWebhook({ ...failed, body: '{}', secret: 'secret' });
 expect(response.status).toBe(503);
 expect(await response.text()).toBe('retry later');
+});
+
+it('delivers to the second address in under timeoutMs when the first address stays silent', async () => {
+const received: string[] = [];
+const target = await serve(async (req, res) => {
+const chunks = [];
+for await (const chunk of req) chunks.push(chunk);
+received.push(Buffer.concat(chunks).toString());
+res.end('ok');
+});
+const port = target.allowedPorts[0]!;
+const url = `http://hooks.example.test:${port}/hook`;
+const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([
+{ address: '127.0.0.2', family: 4 },
+{ address: '127.0.0.1', family: 4 },
+] as never);
+const originalRequest = http.request;
+const request = vi.spyOn(http, 'request').mockImplementationOnce((() => {
+const outgoing = new EventEmitter() as http.ClientRequest;
+outgoing.end = (() => outgoing) as typeof outgoing.end;
+outgoing.destroy = ((error?: Error) => {
+queueMicrotask(() => outgoing.emit('error', error ?? new Error('destroyed')));
+return outgoing;
+}) as typeof outgoing.destroy;
+return outgoing;
+}) as typeof http.request).mockImplementation(originalRequest);
+try {
+const startedAt = Date.now();
+const response = await sendWebhook({
+url,
+allowedPorts: [port],
+egress: 'private',
+body: '{"ok":true}',
+secret: 'secret',
+timeoutMs: 2000,
+});
+const elapsedMs = Date.now() - startedAt;
+expect(response.status).toBe(200);
+expect(await response.text()).toBe('ok');
+expect(received).toEqual(['{"ok":true}']);
+expect(elapsedMs).toBeLessThan(2000);
+expect(request).toHaveBeenCalledTimes(2);
+} finally {
+request.mockRestore();
+lookup.mockRestore();
+}
+});
+
+it('never exceeds timeoutMs when all addresses stay silent', async () => {
+const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([
+{ address: '127.0.0.2', family: 4 },
+{ address: '127.0.0.1', family: 4 },
+] as never);
+const request = vi.spyOn(http, 'request').mockImplementation((() => {
+const outgoing = new EventEmitter() as http.ClientRequest;
+outgoing.end = (() => outgoing) as typeof outgoing.end;
+outgoing.destroy = ((error?: Error) => {
+queueMicrotask(() => outgoing.emit('error', error ?? new Error('destroyed')));
+return outgoing;
+}) as typeof outgoing.destroy;
+return outgoing;
+}) as typeof http.request);
+try {
+const startedAt = Date.now();
+await expect(sendWebhook({
+url: 'http://hooks.example.test:8080/hook',
+allowedPorts: [8080],
+egress: 'private',
+body: '{}',
+secret: 'secret',
+timeoutMs: 200,
+})).rejects.toMatchObject({ name: 'TimeoutError' });
+const elapsedMs = Date.now() - startedAt;
+expect(elapsedMs).toBeLessThan(1000);
+expect(request).toHaveBeenCalledTimes(2);
+} finally {
+request.mockRestore();
+lookup.mockRestore();
+}
 });
 });
 
