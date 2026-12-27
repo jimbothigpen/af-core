@@ -12,7 +12,8 @@
  * (and callers) can substitute in-memory fakes with zero network access.
  */
 
-import OpenAI from 'openai';
+import OpenAI, { APIError, OpenAIError } from 'openai';
+import { Stream, _iterSSEMessages } from 'openai/core/streaming';
 import { decryptSecret, isEncryptedSecret } from '../config/crypto.js';
 import { getEnvOrFile } from '../config/env.js';
 
@@ -345,6 +346,66 @@ function normalizeUsage(usage: OpenAI.CompletionUsage | null | undefined): Token
   };
 }
 
+/** Error thrown when an SSE stream ends without a finish reason or `[DONE]` sentinel. */
+export class StreamIncompleteError extends Error {
+  readonly code = 'stream_incomplete';
+
+  constructor(message = 'Stream ended without finish reason or [DONE]') {
+    super(message);
+    this.name = 'StreamIncompleteError';
+  }
+}
+
+function isAbortLikeError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'APIUserAbortError');
+}
+
+class CompletionTrackingStream<Item> extends Stream<Item> {
+  sawDone = false;
+
+  static override fromSSEResponse<Item>(
+    response: Response,
+    controller: AbortController,
+    client?: OpenAI,
+    synthesizeEventData?: boolean,
+  ): CompletionTrackingStream<Item> {
+    let consumed = false;
+    let instance: CompletionTrackingStream<Item>;
+
+    async function* iterator(): AsyncIterator<Item> {
+      if (consumed) {
+        throw new OpenAIError('Cannot iterate over a consumed stream, use `.tee()` to split the stream.');
+      }
+      consumed = true;
+      let done = false;
+      try {
+        for await (const sse of _iterSSEMessages(response, controller)) {
+          if (done) continue;
+          if (sse.data.startsWith('[DONE]')) {
+            instance.sawDone = true;
+            done = true;
+            continue;
+          }
+          const data = JSON.parse(sse.data) as { error?: unknown } | null;
+          if (data && typeof data === 'object' && data.error) {
+            throw new APIError(undefined, data.error, undefined, response.headers);
+          }
+          yield (synthesizeEventData ? { event: sse.event, data } : data) as Item;
+        }
+        done = true;
+      } catch (error) {
+        if (isAbortLikeError(error)) return;
+        throw error;
+      } finally {
+        if (!done) controller.abort();
+      }
+    }
+
+    instance = new CompletionTrackingStream(iterator, controller, client);
+    return instance;
+  }
+}
+
 /** Adapts an `OpenAI` SDK client to the {@link ChatModel} contract. */
 export class OpenAiChatModel implements ChatModel {
   readonly model: string;
@@ -415,11 +476,16 @@ export class OpenAiChatModel implements ChatModel {
       {
         ...(signal ? { signal } : {}),
         ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
+        __streamClass: CompletionTrackingStream as typeof Stream,
       },
     );
 
+    let sawFinishReason = false;
     for await (const chunk of stream) {
       const choice = chunk.choices[0];
+      if (choice?.finish_reason) {
+        sawFinishReason = true;
+      }
       const deltas: ChatStreamChunk['toolCallDeltas'] = [];
       for (const call of choice?.delta?.tool_calls ?? []) {
         deltas.push({
@@ -438,6 +504,10 @@ export class OpenAiChatModel implements ChatModel {
       };
     }
     signal?.throwIfAborted();
+    const sawDone = stream instanceof CompletionTrackingStream ? stream.sawDone : true;
+    if (!sawFinishReason && !sawDone) {
+      throw new StreamIncompleteError();
+    }
   }
 }
 
