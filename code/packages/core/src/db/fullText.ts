@@ -47,10 +47,66 @@ export interface SearchFullTextOptions {
   language?: string;
 }
 
+export interface FullTextExcerptPart {
+  text: string;
+  match: boolean;
+}
+
 export interface FullTextSearchHit {
   id: string | number;
   rank: number;
   excerpt: string;
+  parts: FullTextExcerptPart[];
+}
+
+const EXCERPT_MARK_START = '\u0002';
+const EXCERPT_MARK_END = '\u0003';
+
+function parseExcerpt(raw: string | null): { excerpt: string; parts: FullTextExcerptPart[] } {
+  if (!raw) {
+    return { excerpt: '', parts: [] };
+  }
+
+  const parts: FullTextExcerptPart[] = [];
+  let idx = 0;
+
+  while (idx < raw.length) {
+    const startIdx = raw.indexOf(EXCERPT_MARK_START, idx);
+    if (startIdx === -1) {
+      const tail = raw.slice(idx).replaceAll(EXCERPT_MARK_END, '');
+      if (tail.length > 0) {
+        parts.push({ text: tail, match: false });
+      }
+      break;
+    }
+
+    if (startIdx > idx) {
+      const plain = raw.slice(idx, startIdx).replaceAll(EXCERPT_MARK_END, '');
+      if (plain.length > 0) {
+        parts.push({ text: plain, match: false });
+      }
+    }
+
+    const endIdx = raw.indexOf(EXCERPT_MARK_END, startIdx + 1);
+    if (endIdx === -1) {
+      const rest = raw.slice(startIdx + 1).replaceAll(EXCERPT_MARK_START, '');
+      if (rest.length > 0) {
+        parts.push({ text: rest, match: true });
+      }
+      break;
+    }
+
+    const matched = raw.slice(startIdx + 1, endIdx).replaceAll(EXCERPT_MARK_START, '');
+    if (matched.length > 0) {
+      parts.push({ text: matched, match: true });
+    }
+    idx = endIdx + 1;
+  }
+
+  return {
+    excerpt: parts.map((p) => p.text).join(''),
+    parts,
+  };
 }
 
 interface FullTextMeta {
@@ -277,7 +333,7 @@ function searchSqliteFullText(
   const sql = `
     SELECT "${table}"."${idColumn}" AS id,
            -bm25("${ftsTable}") AS rank,
-           snippet("${ftsTable}", -1, '<b>', '</b>', '...', 16) AS excerpt
+           snippet("${ftsTable}", -1, char(2), char(3), '...', 16) AS excerpt
     FROM "${ftsTable}"
     JOIN "${table}" ON "${table}".rowid = "${ftsTable}".rowid
     WHERE "${ftsTable}" MATCH ?${whereSuffix}
@@ -288,11 +344,15 @@ function searchSqliteFullText(
     .prepare<unknown[], { id: string | number; rank: number; excerpt: string | null }>(sql)
     .all(ftsQuery, ...whereParams, limit);
 
-  return rows.map((row) => ({
-    id: row.id,
-    rank: Number(row.rank),
-    excerpt: row.excerpt ?? '',
-  }));
+  return rows.map((row) => {
+    const { excerpt, parts } = parseExcerpt(row.excerpt);
+    return {
+      id: row.id,
+      rank: Number(row.rank),
+      excerpt,
+      parts,
+    };
+  });
 }
 
 async function searchPgFullText(
@@ -321,12 +381,12 @@ async function searchPgFullText(
   const concatExpr = buildConcatExpr(columns, table);
   const tsQueryExpr = `websearch_to_tsquery('${language}'::regconfig, $${qIdx})`;
   const matchExpr = hasPgTrgm
-    ? `("${table}"."search_tsv" @@ ${tsQueryExpr} OR similarity(${concatExpr}, $${qIdx}) > 0.15)`
+    ? `("${table}"."search_tsv" @@ ${tsQueryExpr} OR $${qIdx} <% (${concatExpr}))`
     : `"${table}"."search_tsv" @@ ${tsQueryExpr}`;
   const rankExpr = hasPgTrgm
-    ? `(ts_rank("${table}"."search_tsv", ${tsQueryExpr}) + similarity(${concatExpr}, $${qIdx}) * 0.1)`
+    ? `(ts_rank("${table}"."search_tsv", ${tsQueryExpr}) + word_similarity($${qIdx}, ${concatExpr}) * 0.1)`
     : `ts_rank("${table}"."search_tsv", ${tsQueryExpr})`;
-  const excerptExpr = `ts_headline('${language}'::regconfig, ${concatExpr}, ${tsQueryExpr}, 'StartSel=<b>, StopSel=</b>, MaxWords=35, MinWords=10, ShortWord=3, MaxFragments=1')`;
+  const excerptExpr = `ts_headline('${language}'::regconfig, translate(${concatExpr}, chr(2) || chr(3), ''), ${tsQueryExpr}, 'StartSel=' || chr(2) || ', StopSel=' || chr(3) || ', MaxWords=35, MinWords=10, ShortWord=3, MaxFragments=1')`;
   const whereSuffix = whereSql ? ` AND (${whereSql})` : '';
 
   const sql = `
@@ -344,11 +404,15 @@ async function searchPgFullText(
     excerpt: string | null;
   }>(sql, [...whereParams, trimmedQuery, limit]);
 
-  return res.rows.map((row) => ({
-    id: row.id,
-    rank: Number(row.rank),
-    excerpt: row.excerpt ?? '',
-  }));
+  return res.rows.map((row) => {
+    const { excerpt, parts } = parseExcerpt(row.excerpt);
+    return {
+      id: row.id,
+      rank: Number(row.rank),
+      excerpt,
+      parts,
+    };
+  });
 }
 
 /**

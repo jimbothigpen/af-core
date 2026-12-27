@@ -182,6 +182,7 @@ export {
   FullTextError,
   fullTextMigrations,
   searchFullText,
+  type FullTextExcerptPart,
   type FullTextMigrationsOptions,
   type FullTextSearchHit,
   type FullTextWhereClause,
