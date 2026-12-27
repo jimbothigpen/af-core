@@ -527,6 +527,77 @@ describe('SEP-2640 skill provider (filesystem)', () => {
     }
   });
 
+  it('serves binary files with an unknown extension as application/octet-stream blob and valid UTF-8 as text/plain across list and read', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'af-core-unknown-ext-skill-'));
+    try {
+      const binaryBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x80, 0x81]);
+      expect(binaryBytes.byteLength).toBe(8);
+      const expectedDigest = `sha256:${createHash('sha256').update(binaryBytes).digest('hex')}`;
+      const textContent = 'hello UTF-8 ✓\n';
+
+      await mkdir(path.join(dir, 'unknowntest', 'references'), { recursive: true });
+      await writeFile(
+        path.join(dir, 'unknowntest', 'SKILL.md'),
+        '---\nname: unknowntest\ndescription: Unknown extension test skill\n---\n# Unknown ext',
+        'utf8',
+      );
+      await writeFile(path.join(dir, 'unknowntest', 'references', 'a.docx'), binaryBytes);
+      await writeFile(path.join(dir, 'unknowntest', 'references', 'notes.unknownext'), textContent, 'utf8');
+
+      const provider = await createSkillProvider({ directory: dir });
+      const handler = handlerWithSkills(provider);
+
+      // resources/list must match resources/read mimeType.
+      const resources = await listResources(handler);
+      const docxResourceEntry = resources.find((r) => r.uri === 'skill://unknowntest/references/a.docx');
+      const textResourceEntry = resources.find((r) => r.uri === 'skill://unknowntest/references/notes.unknownext');
+      expect(docxResourceEntry?.mimeType).toBe('application/octet-stream');
+      expect(textResourceEntry?.mimeType).toBe('text/plain');
+
+      // provider.list() and provider.get() must also report the same mimeType.
+      const catalogList = await provider.list();
+      const catalogFiles = catalogList[0]!.files;
+      expect(catalogFiles.find((f) => f.path === 'references/a.docx')?.mimeType).toBe('application/octet-stream');
+      expect(catalogFiles.find((f) => f.path === 'references/notes.unknownext')?.mimeType).toBe('text/plain');
+
+      const catalogGet = await provider.get('unknowntest');
+      expect(catalogGet.files.find((f) => f.path === 'references/a.docx')?.mimeType).toBe('application/octet-stream');
+      expect(catalogGet.files.find((f) => f.path === 'references/notes.unknownext')?.mimeType).toBe('text/plain');
+
+      // skills/list digest and size must match the 8 binary bytes.
+      const listResp = await rpc(handler, { jsonrpc: '2.0', id: 31, method: 'skills/list', params: {} });
+      const wireSkill = (listResp.result as { skills: SkillWireEntry[] }).skills[0]!;
+      const docxWire = wireSkill.resources.find((r) => r.uri === 'skill://unknowntest/references/a.docx');
+      expect(docxWire).toEqual({
+        uri: 'skill://unknowntest/references/a.docx',
+        digest: expectedDigest,
+        size: 8,
+      });
+
+      // resources/read for a.docx must return blob matching digest, not text.
+      const readDocx = await readResource(handler, 'skill://unknowntest/references/a.docx');
+      const docxContent = (
+        readDocx.result as { contents: { uri: string; mimeType?: string; text?: string; blob?: string }[] }
+      ).contents[0]!;
+      expect(docxContent.text).toBeUndefined();
+      expect(docxContent.mimeType).toBe('application/octet-stream');
+      expect(docxContent.blob).toBe(binaryBytes.toString('base64'));
+      const decodedDigest = `sha256:${createHash('sha256').update(Buffer.from(docxContent.blob!, 'base64')).digest('hex')}`;
+      expect(decodedDigest).toBe(expectedDigest);
+
+      // resources/read for valid UTF-8 with unknown ending must stay text/plain.
+      const readText = await readResource(handler, 'skill://unknowntest/references/notes.unknownext');
+      const plainContent = (
+        readText.result as { contents: { uri: string; mimeType?: string; text?: string; blob?: string }[] }
+      ).contents[0]!;
+      expect(plainContent.blob).toBeUndefined();
+      expect(plainContent.mimeType).toBe('text/plain');
+      expect(plainContent.text).toBe(textContent);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('logs non-ENOENT faults when loading SKILL.md while silently ignoring folders without SKILL.md', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'af-core-skill-fault-'));
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
