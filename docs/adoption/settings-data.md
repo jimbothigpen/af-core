@@ -218,6 +218,7 @@ export async function updateOpenBaoField(bao: OpenBaoSecretStore, sqlClient: DbC
 - Services without OpenBao and without a `DbClient` fail startup instead of silently storing secrets in ephemeral memory.
 - Production deployments refuse to start if `APP_ENCRYPTION_KEY` or other required secrets are missing, shorter than `minLength` (`32`), or match placeholder values.
 - `OpenBaoSecretStore.delete(key)` is a soft delete; permanent removal requires `destroyAll(path)`.
+- `OpenBaoSecretStore.resolveRef` decrypts `enc:v1:` and `enc:v2:` values (failing closed on malformed prefixes); `OpenBaoSecretStore.list` reads records in batches of at most 8 and skips malformed record envelopes with a name-only warning.
 
 ### How to go back
 
@@ -485,7 +486,7 @@ export async function setupAudit(
       resourceId: 'app.mode',
       action: 'setting.update',
       summary: 'Updated app.mode',
-      detail: redactText('postgres://app:secret@db.internal:5432/app'),
+      detail: redactText('postgres://db.example.test:5432/app?sslmode=require'),
       ip: '203.0.113.10',
       userAgent: 'af-admin/1.0',
       tenantId: 'default',

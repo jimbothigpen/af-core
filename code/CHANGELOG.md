@@ -4,6 +4,12 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: `createAgentRunner` now catches and logs synchronous/async `onAudit` faults without failing completed runs, and applies `maxToolResultChars` output budgeting to tool error strings. (`core-731`)
+- **Non-breaking**: wrapped standalone SQLite writes in `withWriteLock` across `createDbApiKeyStore`, `createDbLocalUserStore`, and `createSqlWebhookSubscriptionStore` so writes survive another request's failing transaction. (`core-704`)
+- **Non-breaking**: `OpenAiChatModel.stream()` now throws `StreamIncompleteError` (`code: 'stream_incomplete'`) when an SSE stream ends without `finish_reason` or `[DONE]`, and `FallbackLLM` does not fall back once chunks have been emitted. (`core-745`)
+- **Non-breaking**: `OpenBaoSecretStore.resolveRef` now routes `enc:v1:`/`enc:v2:` prefixes through `decryptSecret` (failing closed on malformed values), and `list()` reads records in batches of at most 8 while skipping damaged records with a name-only warning. (`core-725`, `core-725-fix`)
+- **Non-breaking**: wrapped SQLite writes in `createSqlCursorStore.set()` with `withWriteLock` so stored cursors survive another request's transaction rollback. (`core-705`)
+
 - **Non-breaking**: wrapped standalone SQLite writes in `withWriteLock` across `createDbConfigStore`, `SqlSecretStore.delete`, and `createSqlSessionStore` so writes survive another request's failing transaction. (`core-703`)
 - **Non-breaking**: wrapped standalone SQLite writes in `withWriteLock` across `eventLog.prune`, `createDbAuditStore`, and `createSqlIdempotencyStore` so writes survive another request's failing transaction. (`core-702`)
 - **Non-breaking**: exported per-part migration lists (`settingsMigrations`, `sessionMigrations`, `idempotencyMigrations`, `eventMigrations`, `eventWebhookMigrations`) from `@agent-fabric/core/db` for services with custom `users` tables. (`core-708`)
