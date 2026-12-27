@@ -246,6 +246,7 @@ import {
   encodeCursor,
   resolveBackend,
   withTransaction,
+  withWriteLock,
 } from '@agent-fabric/core/db';
 
 export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
@@ -275,8 +276,8 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
     { isolation: 'read committed' },
   );
 
-  // Route standalone SQLite writes outside withTransaction through withWriteLock:
-  // if (client.backend === 'sqlite') await withWriteLock(client, () => ...);
+  // Route standalone writes outside withTransaction through withWriteLock:
+  // await withWriteLock(client, () => ...);
 
   const cursor = encodeCursor({ createdAt: new Date(), id: 'row-1' });
   const decoded = decodeCursor(cursor);
@@ -290,7 +291,8 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
 | Symbol / Env | Option / Setting | Default | Notes |
 | --- | --- | --- | --- |
 | `resolveBackend` | `backend`, `DB_BACKEND`, `DB_BACKEND_FILE` | `'postgres'` if URL/parts set, else `'sqlite'` | Accepts `'postgres' \| 'postgresql' \| 'pg' \| 'sqlite'`; URL/parts + `sqlite` throws |
-| `createDbClient` | `databaseUrl`, `DATABASE_URL`, `readUrl`, `DATABASE_READ_URL` | — | `':memory:'` stays in memory for SQLite |
+| `createDbClient` | `databaseUrl`, `DATABASE_URL`, `readUrl`, `DATABASE_READ_URL` | — | PostgreSQL primary and optional read-replica URLs (supports `*_FILE`) |
+| `createDbClient` | `sqlitePath`, `dataDir`, `DATA_DIR` | `${DATA_DIR}/data/db.sqlite` | Falls back to `process.cwd()/data/db.sqlite`; `':memory:'` stays in memory |
 | `createDbClient` | `host`/`DB_HOST`, `port`/`DB_PORT`, `database`/`DB_NAME`, `user`/`DB_USER`, `password`/`DB_PASSWORD` | — | Used only when no `DATABASE_URL` is set (supports `*_FILE`); combining with URL throws |
 | `createDbClient` | `pool.max` / `DB_POOL_MAX` | `10` | `poolMax` kept for backwards compatibility |
 | `createDbClient` | `pool.connectTimeoutMs` / `DB_CONNECT_TIMEOUT_MS` | `10_000` | PostgreSQL connection timeout in ms |
@@ -299,7 +301,8 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
 | `createDbClient` | `pool.ssl` / `DB_SSL`, `DB_SSL_CA_FILE` | — | `DB_SSL`: `'disable' \| 'require' \| 'verify-full'`; `require` + `DB_SSL_CA_FILE` verifies CA without hostname check; combining `DB_SSL`/`pool.ssl` with address SSL params throws |
 | `createDbClient` | `onPoolError`, `useReadReplica`, `assertHa` | `console.warn`, `true`, `true` | `assertHa: false` bypasses HA check (tests/tools only) |
 | `assertHaTopology` | `HA_MODE`, `REPLICAS`, `haMode`, `replicas` | `false`, `1` | Throws `HaTopologyError` if `haMode \|\| replicas > 1` with SQLite or memory cache |
-| `withTransaction` | `isolation` | driver default | `'read uncommitted' \| 'read committed' \| 'repeatable read' \| 'serializable'` |
+| `withTransaction` | `isolation` | driver default | `'read uncommitted' \| 'read committed' \| 'repeatable read' \| 'serializable'`; nested calls use `SAVEPOINT`; SQLite uses `BEGIN IMMEDIATE` under write lock; ended `tx` throws `'The transaction has already ended'` |
+| `withWriteLock` | `client`, `fn` | — | Serializes standalone SQLite writes outside transactions; runs immediately on PostgreSQL or inside an active transaction/lock; ended `tx` throws `'The transaction has already ended'` |
 | `decodeCursor` | `cursor` | — | Base64url JSON `{ createdAt, id }`; invalid input throws `InvalidCursorError` (`400`) |
 
 ### What changes for users
@@ -523,8 +526,9 @@ export async function setupAudit(
 
 | Symbol | Option / Setting | Default | Notes |
 | --- | --- | --- | --- |
-| `writeAudit` | `onAuditError`, `backend`, `idFactory`, `now` | `idFactory: randomUUID` | Best-effort: redacts `detail` via `redactText` and never throws |
-| `listAudit` | `tenantId`, `filter` (`actor`, `authMethod`, `resourceType`, `resourceId`, `action`, `from`, `to`), `cursor`, `limit` | `limit: 50`, `maxLimit: 200` | Keyset pagination using `encodeCursor` / `decodeCursor` |
+| `createDbAuditStore` | `target`, `backend`, `idFactory` | `idFactory: randomUUID` | Returns an `AuditStore` for `DbClient`, `TransactionClient`, or Drizzle handle; uses `withWriteLock` on SQLite and writes `ip`/`user_agent`/`detail_json` when `auditMigrations` is applied |
+| `writeAudit` | `onAuditError`, `backend`, `idFactory`, `now` | `idFactory: randomUUID` | Best-effort wrapper over `writeMutationAudit`: redacts fields via `redactText` and never throws (`writeMutationAudit` / `createMutationAuditor` throw on error) |
+| `listAudit` | `tenantId`, `filter` (`actor`, `authMethod`, `resourceType`, `resourceId`, `action`, `ip`, `from`, `to`), `cursor`, `limit` | `tenantId: 'default'`, `limit: 50`, `maxLimit: 200` | Keyset pagination using `encodeCursor` / `decodeCursor`; `filter.ip` requires `auditMigrations` |
 | `auditAppendOnly` | Migration | opt-in | Installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_logs` |
 | `redactText` | `text` | — | Strips credentials in URLs and secret patterns (`redactSensitiveText` is an alias) |
 | `createAuditRoutes` | `client`, `authenticate`, `canRead`, `basePath`, `maxLimit`, `backend`, `mapResponse`, `onError` | `canRead`: `'admin'` role, `basePath: '/api/audit'`, `maxLimit: 200` | Returns `{ items, nextCursor }` with `Cache-Control: no-store` |
