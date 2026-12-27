@@ -4,6 +4,11 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking (`0.4.0`)**: Removed deprecated `SettingsDialogue` (`settings-dialogue.tsx`) and its exports (`SettingsDialogue`, `SettingsDialogueProps`, `SettingsTab`, `defaultSettingsTabs`, `BUILT_IN_SETTINGS_TAB_IDS`) from `@agent-fabric/core/ui`; use `SettingsPage` instead. (`core-766`)
+- **Non-breaking**: MCP webhook handlers automatically resume stored unexpired subscriptions on startup and every quarter of `ttlMs` (`webhooks.resume`, default `true`) via internal request identity without extending `expiresAt`. (`core-780`)
+- **Non-breaking**: Added `0007_audit_logs_tenant_created_id_idx` migration to `auditMigrations` creating `audit_logs_tenant_created_id_idx` on `(tenant_id, created_at, id)` for PostgreSQL and SQLite. (`core-754`)
+- **Non-breaking**: Deduplicated internal `readApiError` helper into `code/packages/core/src/ui/read-api-error.ts` across `api-keys-panel.tsx`, `audit-panel.tsx`, and `local-users-panel.tsx`. (`core-777b`)
+- **Non-breaking**: Deduplicated `isPlainObject` and `timingSafeEqualString` in `code/packages/core/src/auth/` by importing from `./util.js`. (`core-777a`)
 - **Non-breaking**: `createOidcHandlers` returns `502` `oidc_provider_error` without leaking the provider address on OIDC callback 5xx provider faults. (`core-714`)
 - **Non-breaking**: `SqlSecretStore` adds `keepVersions` (default `10`; `0` keeps all versions) to bound stored secret versions and `destroy(name)` to permanently delete a secret and all its versions; `createSqlWebhookSubscriptionStore` calls `destroy()` when removing or pruning expired webhook secrets. (`core-726`)
 - **Non-breaking**: `runMigrations` / `runPgMigrations` disables `statement_timeout` (`SET statement_timeout = 0`) on the PostgreSQL migration connection and resets it before releasing. (`core-724`)
@@ -211,6 +216,7 @@
 
 ### `@agent-fabric/models`
 
+- **Non-breaking**: `BaseModelProvider.ensureChatModelExists` and `ensureEmbeddingModelExists` now call `this.discover()` instead of `this.getModelList()`, enforcing the discovery timeout during `loadChatModel` / `loadEmbeddingModel`. (`core-750`)
 - **Non-breaking**: `TransformerEmbedding` clears a rejected `pipelinePromise` so the next `embed` call retries loading the pipeline. (`core-749`)
 
 - **Non-breaking**: `OllamaLLM.generateObject` and `OllamaLLM.streamObject` now honour `signal`, `options.timeoutMs`, `options.model`, and `num_ctx` (`numCtx`) like `generateText`. (`core-747`)
