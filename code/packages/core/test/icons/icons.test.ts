@@ -6,6 +6,7 @@ import {
   createIconSvg,
   createManifest,
 } from '../../src/icons/icons.js';
+import { serviceMetadata, serviceViewport } from '../../src/icons/index.js';
 
 describe('@agent-fabric/core/ui icon system', () => {
   it('covers every suite service with a glyph', () => {
@@ -61,5 +62,30 @@ describe('@agent-fabric/core/ui icon system', () => {
     const icons = manifest.icons as Array<{ src: string; sizes: string }>;
     expect(icons.map((icon) => icon.sizes)).toContain('192x192');
     expect(icons.map((icon) => icon.sizes)).toContain('512x512');
+  });
+
+  it('produces Next.js-compatible serviceMetadata with icon and manifest', () => {
+    const meta = serviceMetadata('af-agnt');
+    expect(meta.title).toBe('af-agnt');
+    expect(meta.manifest).toBe('/manifest.json');
+    expect(meta.icons.icon).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ url: '/icon.svg' }),
+        expect.objectContaining({ url: '/icons/icon-192.png' }),
+      ]),
+    );
+
+    const custom = serviceMetadata('af-agnt', {
+      title: 'Agent Runtime',
+      description: 'Managed agent runtime',
+    });
+    expect(custom.title).toBe('Agent Runtime');
+    expect(custom.description).toBe('Managed agent runtime');
+    expect(custom.manifest).toBe('/manifest.json');
+  });
+
+  it('produces Next.js-compatible serviceViewport with suite theme colour', () => {
+    const viewport = serviceViewport();
+    expect(viewport.themeColor).toBe('#0a0a0a');
   });
 });
