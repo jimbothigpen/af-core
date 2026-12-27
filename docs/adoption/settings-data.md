@@ -207,7 +207,7 @@ export async function updateOpenBaoField(bao: OpenBaoSecretStore, sqlClient: DbC
 | `createSqlSecretStore` | `tenantId`, `lockKey`, `keepVersions` | `'default'`, `'af_core_secrets_migrations'`, `10` | Uses `app_secrets` (`secretStoreMigrations`) with versioning (bounded by `keepVersions`, `0` keeps all), soft delete (`deleted_at`), and permanent `destroy(name)` |
 | `OpenBaoSecretStore` | `OPENBAO_ADDR`, `OPENBAO_TOKEN`, `OPENBAO_ROLE_ID`, `OPENBAO_SECRET_ID` | — | Non-loopback `http://` rejected unless `OPENBAO_ALLOW_INSECURE_HTTP=true` |
 | `OpenBaoSecretStore` | `OPENBAO_MOUNT`, `OPENBAO_APPROLE_MOUNT` | `'secret'`, `'approle'` | `timeoutMs` default `10_000`, `renewMarginSeconds` default `60`, `defaultField` default `'value'`, `maxResponseBytes` default `1_048_576` |
-| `OpenBaoSecretStore` | `setRecord(..., { replace })`, `delete`, `destroyAll` | `replace: false` | `set` merges fields via CAS; `setRecord` requires `replace: true`; `delete` soft-deletes; malformed 200 throws `SecretStoreProtocolError` |
+| `OpenBaoSecretStore` | `setRecord(..., { replace })`, `delete`, `destroy` | `replace: false` | `set` merges fields via CAS; `setRecord` requires `replace: true`; `delete` soft-deletes; malformed 200 throws `SecretStoreProtocolError` |
 | `SecretStore.list` | `prefix` | `''` | Returns sorted, full recursive keys across memory, SQL, and OpenBao |
 | `encryptSecret` / `decryptSecret` | `APP_ENCRYPTION_KEY`, `requireKey`, `allowInsecureDevKey` | `requireKey: true`, `allowInsecureDevKey: false` | `64` hex chars = raw 32-byte key; otherwise SHA-256 of passphrase |
 | `encryptSecret` / `decryptSecret` | `writeFormat`, `codec`, `keys`, `key` | `writeFormat: 'enc:v1'`, `codec: 'enc:v1'` | `codec` supports `'enc:v1'`, `'enc:v2'`, `'msgs-v1'`, `'task-columns'`; `keys[0]` writes `enc:v2` |
@@ -217,7 +217,7 @@ export async function updateOpenBaoField(bao: OpenBaoSecretStore, sqlClient: DbC
 
 - Services without OpenBao and without a `DbClient` fail startup instead of silently storing secrets in ephemeral memory.
 - Production deployments refuse to start if `APP_ENCRYPTION_KEY` or other required secrets are missing, shorter than `minLength` (`32`), or match placeholder values.
-- `OpenBaoSecretStore.delete(key)` is a soft delete; permanent removal requires `destroyAll(path)`.
+- `OpenBaoSecretStore.delete(key)` is a soft delete; permanent removal requires `destroy(path)` (`destroyAll` remains as an alias).
 - `OpenBaoSecretStore.resolveRef` decrypts `enc:v1:` and `enc:v2:` values (failing closed on malformed prefixes); `OpenBaoSecretStore.list` reads records in batches of at most 8 and skips malformed record envelopes with a name-only warning.
 
 ### How to go back
