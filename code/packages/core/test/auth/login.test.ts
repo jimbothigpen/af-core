@@ -133,13 +133,38 @@ describe('isLocalLoginEnabled', () => {
     expect(isLocalLoginEnabled({ LOCAL_LOGIN_ENABLED: 'false' })).toBe(false);
     expect(isLocalLoginEnabled({ LOCAL_LOGIN_ENABLED: 'true' })).toBe(true);
     expect(isLocalLoginEnabled({ LOCAL_LOGIN_ENABLED: 'FALSE' })).toBe(false);
-    expect(isLocalLoginEnabled({ LOCAL_LOGIN_ENABLED: 'bogus' })).toBe(true);
+    expect(() => isLocalLoginEnabled({ LOCAL_LOGIN_ENABLED: 'bogus' })).toThrow(/LOCAL_LOGIN_ENABLED/);
   });
 
   it('keeps local login default-on while making a hardened profile a pure config change', () => {
     const hardened = { LOCAL_LOGIN_ENABLED: 'false' };
     expect(getLoginCapabilities(true, hardened)).toEqual({ oidcEnabled: true, localEnabled: false });
     expect(getLoginCapabilities(true, {})).toEqual({ oidcEnabled: true, localEnabled: true });
+  });
+});
+
+describe('login environment validation', () => {
+  it.each(['0', 'no', 'off'])('disables login with %s', (value) => {
+    expect(isLocalLoginEnabled({ LOCAL_LOGIN_ENABLED: value })).toBe(false);
+  });
+
+  it('rejects disabled instead of leaving login enabled', () => {
+    expect(() => isLocalLoginEnabled({ LOCAL_LOGIN_ENABLED: 'disabled' })).toThrow(/LOCAL_LOGIN_ENABLED/);
+  });
+
+  it.each(['LOCAL_LOGIN_RPM', 'LOCAL_LOGIN_WINDOW_MS', 'LOCAL_LOGIN_GLOBAL_RPM'])(
+    'rejects malformed %s in both throttlers',
+    async (name) => {
+      const options = { env: { [name]: '30s' }, username: 'alice' };
+      expect(() => throttleLocalLogin(request(), options)).toThrow(new RegExp(`${name}.*whole number`));
+      await expect(throttleLocalLoginAsync(request(), options)).rejects.toThrow(new RegExp(`${name}.*whole number`));
+    },
+  );
+
+  it.each(['0', '-1'])( 'preserves whole-number RPM %s instead of using the fallback', async (value) => {
+    const options = { env: { LOCAL_LOGIN_RPM: value }, username: 'alice' };
+    expect(throttleLocalLogin(request(), options).limit).toBe(Number(value));
+    expect((await throttleLocalLoginAsync(request(), options)).limit).toBe(Number(value));
   });
 });
 

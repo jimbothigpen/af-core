@@ -80,9 +80,22 @@ describe('getEnvBool', () => {
     expect(getEnvBool('FLAG', true, { FLAG: value })).toBe(false);
   });
 
-  it('returns the fallback when unset or unrecognized', () => {
+  it('returns the fallback when unset or empty', () => {
     expect(getEnvBool('FLAG', true, {})).toBe(true);
-    expect(getEnvBool('FLAG', false, { FLAG: 'maybe' })).toBe(false);
+    expect(getEnvBool('FLAG', true, { FLAG: '' })).toBe(true);
+  });
+
+  it.each(['disabled', 'maybe', '  '])('rejects %j without exposing the value', (value) => {
+    expect(() => getEnvBool('LOCAL_LOGIN_ENABLED', true, { LOCAL_LOGIN_ENABLED: value })).toThrow(
+      'Invalid boolean for LOCAL_LOGIN_ENABLED: expected 1/0, true/false, yes/no or on/off',
+    );
+  });
+
+  it('rejects an invalid secret file value', () => {
+    const path = secretFile('invalid-flag.txt', 'disabled\n');
+    expect(() => getEnvBool('LOCAL_LOGIN_ENABLED', true, { LOCAL_LOGIN_ENABLED_FILE: path })).toThrow(
+      /LOCAL_LOGIN_ENABLED.*expected/,
+    );
   });
 
   it('honours the secret file', () => {
@@ -97,10 +110,36 @@ describe('getEnvInt', () => {
     expect(getEnvInt('N', 1, { N: ' -7 ' })).toBe(-7);
   });
 
-  it('returns the fallback for unset/invalid values', () => {
+  it.each(['0', '-1', '+5', ' 42 '])('parses whole number %j', (value) => {
+    expect(getEnvInt('N', 1, { N: value })).toBe(Number(value));
+  });
+
+  it('returns the fallback for unset or empty values', () => {
     expect(getEnvInt('N', 5, {})).toBe(5);
-    expect(getEnvInt('N', 5, { N: 'abc' })).toBe(5);
     expect(getEnvInt('N', 5, { N: '' })).toBe(5);
+    expect(getEnvInt('N', 5, { N: '  ' })).toBe(5);
+  });
+
+  it.each([
+    ['DB_STATEMENT_TIMEOUT_MS', '30s'],
+    ['DB_POOL_MAX', '5O'],
+    ['N', 'abc'],
+    ['N', '1.5'],
+    ['N', '1e3'],
+    ['N', '0x10'],
+    ['N', 'Infinity'],
+    ['N', '9'.repeat(400)],
+  ])('rejects invalid %s without exposing the value', (name, value) => {
+    expect(() => getEnvInt(name, 5, { [name]: value })).toThrow(
+      `Invalid integer for ${name}: expected a whole number`,
+    );
+  });
+
+  it('rejects an invalid secret file value', () => {
+    const path = secretFile('invalid-int.txt', '30s\n');
+    expect(() => getEnvInt('DB_STATEMENT_TIMEOUT_MS', 0, { DB_STATEMENT_TIMEOUT_MS_FILE: path })).toThrow(
+      /DB_STATEMENT_TIMEOUT_MS.*expected a whole number/,
+    );
   });
 
   it('honours the secret file', () => {
