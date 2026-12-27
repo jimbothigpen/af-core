@@ -255,6 +255,7 @@ async function startRedisServer(port: number): Promise<ChildProcess> {
     { stdio: 'ignore' },
   );
   const probe = new Redis({ host: '127.0.0.1', port, lazyConnect: true, maxRetriesPerRequest: 1 });
+  probe.on('error', () => undefined);
   try {
     await vi.waitFor(
       async () => {
