@@ -24,6 +24,14 @@ export {
   type HttpContractName,
 } from './http.js';
 export {
+  lintTools,
+  mcpContract,
+  type LintableMcpTool,
+  type McpLintFinding,
+  type McpLintOptions,
+  type McpRule,
+} from './mcp.js';
+export {
   defineErrorCodes,
   errorCodes,
   type CommonErrorCode,

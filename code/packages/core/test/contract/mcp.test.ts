@@ -207,7 +207,6 @@ describe('createMcpHandler and the contract', () => {
       [refuse('msgs_good', 'not_found'), refuse('msgs_own', 'thread_closed'), refuse('msgs_bad', 'no_thread')],
       { lint: { errorCodes: own } },
     );
-    vi.stubEnv('NODE_ENV', 'development');
     await call('msgs_good');
     await call('msgs_own');
     expect(warnings()).toEqual([]);
