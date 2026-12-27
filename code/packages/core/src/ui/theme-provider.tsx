@@ -34,8 +34,12 @@ function systemTheme(): ResolvedTheme {
 
 function readStoredMode(fallback: ThemeMode): ThemeMode {
   if (typeof window === 'undefined') return fallback;
-  const stored = window.localStorage.getItem(STORAGE_KEY);
-  return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : fallback;
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY);
+    return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function applyTheme(resolved: ResolvedTheme, darkMode: 'class' | 'data-attribute'): void {
@@ -97,7 +101,9 @@ export function ThemeProvider({
   const setMode = useCallback(
     (next: ThemeMode) => {
       setModeState(next);
-      if (persist && typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, next);
+      try {
+        if (persist && typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, next);
+      } catch {}
     },
     [persist],
   );
@@ -106,7 +112,9 @@ export function ThemeProvider({
     setModeState((current) => {
       const currentResolved: ResolvedTheme = current === 'system' ? systemTheme() : current;
       const next: ThemeMode = currentResolved === 'dark' ? 'light' : 'dark';
-      if (persist && typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, next);
+      try {
+        if (persist && typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, next);
+      } catch {}
       return next;
     });
   }, [persist]);
