@@ -217,6 +217,15 @@ export function createSqlWebhookSubscriptionStore(
     return hydrateRecord(row, parseSecretPayload(rawSecret));
   }
 
+  async function removeSecret(key: string): Promise<void> {
+    const secretStore = secrets as SecretStore & { destroy?: (name: string) => Promise<void> };
+    if (typeof secretStore.destroy === 'function') {
+      await secretStore.destroy(key);
+    } else {
+      await secrets.delete(key);
+    }
+  }
+
   return {
     async get(id: string): Promise<SqlWebhookSubscriptionRecord | undefined> {
       let row: WebhookRow | undefined;
@@ -353,7 +362,7 @@ export function createSqlWebhookSubscriptionStore(
       }
 
       if (secretKey === undefined) return false;
-      await secrets.delete(secretKey);
+      await removeSecret(secretKey);
       return true;
     },
 
@@ -438,7 +447,7 @@ export function createSqlWebhookSubscriptionStore(
       }
 
       for (const key of deletedKeys) {
-        await secrets.delete(key);
+        await removeSecret(key);
       }
       return deletedKeys.length;
     },

@@ -19,6 +19,7 @@ import {
 } from './types.js';
 
 const DEFAULT_SECRETS_LOCK_KEY = 'af_core_secrets_migrations';
+const DEFAULT_KEEP_VERSIONS = 10;
 
 /**
  * Migrations for the `app_secrets` table used by {@link SqlSecretStore}.
@@ -63,6 +64,8 @@ export interface SqlSecretStoreOptions extends EncryptionOptions {
   tenantId?: string;
   /** Advisory lock key for PostgreSQL schema migrations. */
   lockKey?: string;
+  /** Maximum number of versions to retain per secret key (defaults to `10`; `0` keeps all versions). */
+  keepVersions?: number;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -94,6 +97,7 @@ export class SqlSecretStore implements SecretStore {
   private readonly encryptionOptions: EncryptionOptions;
   private readonly tenantId: string;
   private readonly lockKey: string;
+  private readonly keepVersions: number;
   private schemaReadyPromise: Promise<void> | null = null;
 
   constructor(client: DbClient, encryption: SqlSecretStoreOptions = {}) {
@@ -110,6 +114,14 @@ export class SqlSecretStore implements SecretStore {
     };
     this.tenantId = resolveTenantId(encryption.tenantId);
     this.lockKey = encryption.lockKey ?? DEFAULT_SECRETS_LOCK_KEY;
+    const keepVersions = encryption.keepVersions ?? DEFAULT_KEEP_VERSIONS;
+    if (!Number.isInteger(keepVersions) || keepVersions < 0) {
+      throw new SecretStoreError(
+        'invalid_config',
+        'keepVersions must be a non-negative integer',
+      );
+    }
+    this.keepVersions = keepVersions;
   }
 
   private async ensureSchema(): Promise<void> {
@@ -186,6 +198,19 @@ export class SqlSecretStore implements SecretStore {
         'INSERT INTO app_secrets (tenant_id, key, version, value, deleted_at) VALUES ($1, $2, $3, $4, NULL)',
         [this.tenantId, key, nextVersion, encryptedValue],
       );
+      if (this.keepVersions > 0) {
+        await tx.client.query(
+          `DELETE FROM app_secrets
+           WHERE tenant_id = $1 AND key = $2
+             AND version NOT IN (
+               SELECT version FROM app_secrets
+               WHERE tenant_id = $1 AND key = $2
+               ORDER BY version DESC
+               LIMIT $3
+             )`,
+          [this.tenantId, key, this.keepVersions],
+        );
+      }
       return;
     }
 
@@ -200,6 +225,20 @@ export class SqlSecretStore implements SecretStore {
         'INSERT INTO app_secrets (tenant_id, key, version, value, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
       )
       .run(this.tenantId, key, nextVersion, encryptedValue, Date.now());
+    if (this.keepVersions > 0) {
+      tx.sqlite
+        .prepare(
+          `DELETE FROM app_secrets
+           WHERE tenant_id = ? AND key = ?
+             AND version NOT IN (
+               SELECT version FROM app_secrets
+               WHERE tenant_id = ? AND key = ?
+               ORDER BY version DESC
+               LIMIT ?
+             )`,
+        )
+        .run(this.tenantId, key, this.tenantId, key, this.keepVersions);
+    }
   }
 
   async init(seed?: Record<string, string>): Promise<void> {
@@ -301,6 +340,29 @@ export class SqlSecretStore implements SecretStore {
           'UPDATE app_secrets SET deleted_at = ? WHERE tenant_id = ? AND key = ? AND deleted_at IS NULL',
         )
         .run(Date.now(), this.tenantId, key);
+    });
+  }
+
+  /**
+   * Permanently removes a secret and all of its versions for the current tenant.
+   */
+  async destroy(name: string): Promise<void> {
+    assertValidSecretKey(name);
+    await this.ensureSchema();
+
+    if (this.client.backend === 'postgres') {
+      await this.client.pool.query(
+        'DELETE FROM app_secrets WHERE tenant_id = $1 AND key = $2',
+        [this.tenantId, name],
+      );
+      return;
+    }
+
+    const sqliteClient = this.client;
+    await withWriteLock(sqliteClient, () => {
+      sqliteClient.sqlite
+        .prepare('DELETE FROM app_secrets WHERE tenant_id = ? AND key = ?')
+        .run(this.tenantId, name);
     });
   }
 

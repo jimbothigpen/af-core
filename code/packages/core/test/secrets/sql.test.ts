@@ -356,7 +356,7 @@ function runSqlVersioningAndDestroySuite(harness: SqlRetentionHarness): void {
         await store.set('other', 'keep-me');
         expect(await getVersions('target', 'tenant-a')).toEqual([1, 2]);
 
-        await (store as SqlSecretStore & { destroy(name: string): Promise<void> }).destroy('target');
+        await store.destroy('target');
 
         expect(await store.get('target')).toBeNull();
         expect(await getVersions('target', 'tenant-a')).toEqual([]);
