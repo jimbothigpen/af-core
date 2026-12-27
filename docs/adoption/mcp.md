@@ -381,3 +381,54 @@ Directory-backed skill manifests calculate `size` and `sha256` from raw file byt
 ### How to go back
 
 - Prefer switching to `createSkillProvider` from `@agent-fabric/core/mcp` instead of maintaining a custom `SkillProvider`. Reverting to `@modelcontextprotocol/sdk` 1.x `setRequestHandler(<schema>, ...)` is not supported on `0.4.0`.
+
+---
+
+## 4. Streaming Tool Calls and Tool Rules (`0.4.3`)
+
+### `callTool` streaming (`core-918`)
+
+`createMcpClient().callTool` takes `onMessage` to get progress and log messages as they come (it also asks the server for progress), or `stream: true` to get an async sequence of `{ type: 'progress' | 'log', params }` items that ends with `{ type: 'result', result }`. `logLevel` asks servers on newer protocol versions for log messages. An error thrown in `onMessage` ends the call; after the first message the call is not repeated.
+
+```ts
+import { createMcpClient } from '@agent-fabric/core/mcp';
+
+export async function run(client: ReturnType<typeof createMcpClient>) {
+  const first = await client.callTool(
+    { name: 'notes_export', arguments: {} },
+    { onMessage: (message) => console.log(message.type, message.params) },
+  );
+
+  for await (const event of client.callTool({ name: 'notes_export', arguments: {} }, { stream: true })) {
+    if (event.type === 'result') return event.result;
+  }
+  return first;
+}
+```
+
+### `mcpContract` and `lintTools` (`core-923`)
+
+`mcpContract` (generated in [CONTRACT.md](../CONTRACT.md#mcp-tool-rules-mcpcontract)) fixes the rules for tools of all services: `name` (`<short service name>_<object or verb>`, at most 40 characters), `description` (at most 200), `annotations`, `input` (refuses unknown fields), `fields` (`limit`, `cursor`, `query`, `idempotencyKey`, `include`), `list` (`items` and `nextCursor`), `scopes` and `errors`. `lintTools(tools, service, options?)` returns findings `{ tool, rule, message }`; `ignore` skips rules and `errorCodes` takes your `defineErrorCodes` result. `createMcpHandler` warns in development.
+
+```ts
+import { lintTools } from '@agent-fabric/core/contract';
+
+const findings = lintTools(
+  [
+    {
+      name: 'notes_list',
+      description: 'List notes; returns items and nextCursor.',
+      inputSchema: { type: 'object', properties: { limit: { type: 'integer' } }, additionalProperties: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+      scopes: ['notes:read'],
+    },
+  ],
+  'af-notes',
+  { ignore: ['errors'] },
+);
+if (findings.length > 0) throw new Error(findings.map((f) => `${f.tool}: ${f.message}`).join('\n'));
+```
+
+### How to go back
+
+- Use the plain `await client.callTool(params)` form and skip `lintTools`.

@@ -191,18 +191,6 @@
 
 ## 3. Normalized Env Var Contract & `af-template` / `af-verify`
 
-- **Normalized Env Vars:**
-  - UI: `UI_ENABLED` (default `true`; `createUiGate` returns `404` for gated UI routes when `false`).
-  - HA: `HA_MODE`, `REPLICAS`.
-  - Redis: `REDIS_URL`, `REDIS_SENTINELS`, `REDIS_MASTER_NAME`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS`, `REDIS_DB`, `REDIS_KEY_PREFIX`, `REDIS_ENABLE_CLIENT_KEY_PREFIX`.
-  - Secrets & Storage: `SECRETS_BACKEND`, `OPENBAO_ADDR`, `OPENBAO_ALLOW_INSECURE_HTTP`, `S3_ENABLED`, `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_FORCE_PATH_STYLE`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`.
-  - Network & Telemetry: `OUTBOUND_ALLOW_PRIVATE`, `SCRAPER_ALLOW_INTERNAL_URLS`, `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`.
-  - Auth: `AUTH_MODE`, `AUTH_OPEN_DEV_ALLOW_REMOTE`, `SESSION_ALLOW_LEGACY_TOKENS`.
-  - Local login: `LOCAL_LOGIN_GLOBAL_RPM` (per trusted address).
-  - OAuth: `AF_OAUTH_AUTHORIZATION_SERVER`.
-  - Core & DB: `PORT=3000`, `HOSTNAME=0.0.0.0`, `DATA_DIR`, `PUBLIC_URL`, `DB_BACKEND`, `DATABASE_URL` (+ `_FILE`), `DATABASE_READ_URL`, `DB_POOL_MAX`, `DB_CONNECT_TIMEOUT_MS`, `DB_IDLE_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, `APP_ENCRYPTION_KEY` (+ `_FILE`), `AUTH_SESSION_SECRET` (+ `_FILE`), `INFRA_CONFIG_LOCKED`.
-  - MCP: `MCP_ENABLED`, `MCP_RATE_LIMIT_RPM`.
-  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `LOCAL_ADMIN_ENABLED` (default `true`), `LOCAL_LOGIN_ENABLED` (default `true`), `LOCAL_LOGIN_RPM` (default `10`), `LOCAL_LOGIN_WINDOW_MS` (default `60000`), `TRUST_PROXY` (integer hop count or comma-separated IP/CIDR list, default `0`; `N>=1` trusts the Nth `X-Forwarded-For` entry from the right, a list selects the first untrusted entry from the right, `0`/unset ignores proxy headers; `X-Real-IP` is never used), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
-  - AI: `OPENAI_BASE_URL`, `OPENAI_API_KEY` (+ `_FILE`), `OPENAI_CUSTOM_HEADERS`, `OPENAI_TIMEOUT_MS`, `AF_<SVC>_ROLE_<ROLE>`.
+- **Contract:** the settings (`coreEnv`), HTTP addresses (`httpContract`), error codes (`errorCodes`), MCP tool rules (`mcpContract`), and capability catalogue (`catalogue`) are generated from `@agent-fabric/core/contract` in [`docs/CONTRACT.md`](CONTRACT.md); a test keeps the page and the code equal.
 - **`af-template`:** `node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `entrypoint.sh` hydrating `*_FILE` secrets (preserving `*_CA_FILE` and `SSL_CERT_FILE` paths), `HEALTHCHECK` on `/api/health`, `instrumentation.ts` boot migrations.
 - **`af-verify`:** CLI gate running `tsc --noEmit` when a tsconfig exists, `eslint` when configured, package `test`/`build` scripts when present, public-repo scrub (`--scrub-dir`), and MCP tool-prefix checks. With `--url`, adds HTTP and MCP-events contract checks (`AF_VERIFY_MCP_TOKEN` enables authenticated checks). Opt-in consolidation adapter rule (`--checks adapters`, `--strict-adapters`, `--mode`): adapter-path files must carry `// af-verify-adapter`, have a real `import`/`export … from '@agent-fabric/core'` (or subpath; comments/strings stripped, lookalikes rejected) and stay within the ≤50-line adapter budget. Also supports opt-in `--checks ui` (`--strict-ui-tokens`) and `--timeout`.

@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 0.4.3 — 2026-12-27
+
+### `@agent-fabric/core`
+
+- **Non-breaking**: Add `createTextFilter` in `@agent-fabric/core/db`: a case-folded, parameterized search filter for PostgreSQL and SQLite. (`core-911`)
+- **Non-breaking**: Add `fullTextMigrations` and `searchFullText` in `@agent-fabric/core/db`. (`core-912`)
+- **Non-breaking**: Add `SearchField` and `useSearchParam` in `@agent-fabric/core/ui`. (`core-913`)
+- **Non-breaking**: Add `idempotentInTransaction` in `@agent-fabric/core/ops`. (`core-915`)
+- **Non-breaking**: Add the `control` option (`pause`, `redirect`, `stop`, `resume`) to `createAgentRunner`. (`core-916`)
+- **Non-breaking**: Add `@agent-fabric/core/net/blocked-address-ranges.json`. (`core-917`)
+- **Non-breaking**: `createMcpClient.callTool` streams progress and log messages (`onMessage`, `stream: true`). (`core-918`)
+- **Non-breaking**: Add `@agent-fabric/core/contract` with `coreEnv`, `defineServiceEnv`, and `envExample`. (`core-921`)
+- **Non-breaking**: Add `httpContract`, `errorCodes`, `defineErrorCodes`, and `createNotFoundRoute`. (`core-922`)
+- **Non-breaking**: Add `mcpContract` and `lintTools`. (`core-923`)
+- **Non-breaking**: Add the `catalogue` of core and models capabilities, including the `0.4.3` exports. (`core-925`, `core-927`)
+- **Non-breaking**: Add `docs/CONTRACT.md`, generated from the contract tables and kept equal by `test/docs/contract.test.ts`; update `docs/ARCHITECTURE.md` and `docs/adoption/{interface,settings-data,outgoing-models,requests,mcp}.md`. (`core-919`)
+- **Non-breaking**: Trigger CI on `batch/**` branches (PM fix).
+
+### `@agent-fabric/models`
+
+- **Non-breaking**: `RerankerClient` queue: `maxConcurrent`, `budgetMs`, `totalMs`, and `targets`. (`core-914`)
+- **Non-breaking**: Models settings are listed in `coreEnv`. (`core-921`)
+
+### `@agent-fabric/verify`
+
+- **Non-breaking**: Add `--strict-contract` and `--report`. (`core-924`)
+- **Non-breaking**: Add `--alignment` (`--report <file>`) against the catalogue. (`core-926`)
+- **Non-breaking**: Drop duplicate `#HttpOnly_` cookie parsing in `http.ts` (PM fix, `core-924`).
+
+### `af-template`
+
+- **Non-breaking**: The template passes `af-verify --strict-contract` and `--alignment`. (`core-928`)
+
 ## 0.4.2 — 2026-12-27
 
 ### `@agent-fabric/core`
