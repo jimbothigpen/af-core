@@ -47,6 +47,11 @@ export interface RevertTableOptions {
   backupName?: string;
   /** Name to keep the converted core table under. Defaults to `<table>_core`. */
   coreBackupName?: string;
+  /**
+   * When `true`, matches the extended core table shape used by `convertTable(..., { extended: true })`
+   * so extended-table indexes are renamed back to their original names.
+   */
+  extended?: boolean;
 }
 
 export interface RevertTableResult {
@@ -1674,7 +1679,7 @@ export function revertTable(
   table: CoreTableName | (string & {}),
   options: RevertTableOptions = {},
 ): RevertTableResult | Promise<RevertTableResult> {
-  const spec = getCoreTableSpec(table);
+  const spec = getCoreTableSpec(table, options.extended);
   const backupName = options.backupName ?? `${table}_before_core`;
   const coreBackupName = options.coreBackupName ?? `${table}_core`;
 

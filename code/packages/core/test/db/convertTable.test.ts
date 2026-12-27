@@ -1462,6 +1462,131 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           expect(a).toEqual({ ip: '127.0.0.1', user_agent: 'vitest', detail_json: '{"ok":true}' });
         }
       });
+
+      it('restores original index names on revertTable when extended: true', async () => {
+        const listIndexes = async (table: string): Promise<string[]> => {
+          if (client.backend === 'postgres') {
+            const res = await client.pool.query<{ indexname: string }>(
+              `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = $1 ORDER BY indexname`,
+              [table],
+            );
+            return res.rows.map((r) => r.indexname);
+          }
+          const rows = client.sqlite
+            .prepare<[string], { name: string }>(
+              `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name`,
+            )
+            .all(table);
+          return rows.map((r) => r.name);
+        };
+
+        if (client.backend === 'postgres') {
+          await client.pool.query(`
+            CREATE TABLE users (
+              id text PRIMARY KEY, email text, tenant_id text NOT NULL DEFAULT 'default',
+              created text NOT NULL, updated text NOT NULL
+            );
+            CREATE UNIQUE INDEX users_tenant_email_key ON users (tenant_id, email);
+            CREATE INDEX users_custom_idx ON users (email);
+            CREATE TABLE api_keys (
+              id text PRIMARY KEY, user_id text, name text NOT NULL,
+              key_hash text NOT NULL, key_prefix text NOT NULL, created text NOT NULL
+            );
+            CREATE UNIQUE INDEX api_keys_key_hash_key ON api_keys (key_hash);
+            CREATE INDEX api_keys_prefix_idx ON api_keys (key_prefix);
+            CREATE TABLE audit_logs (
+              id text PRIMARY KEY, action text NOT NULL, created text NOT NULL
+            );
+            CREATE INDEX audit_logs_created_at_idx ON audit_logs (created);
+          `);
+        } else {
+          client.sqlite.exec(`
+            CREATE TABLE users (
+              id text PRIMARY KEY, email text, tenant_id text NOT NULL DEFAULT 'default',
+              created text NOT NULL, updated text NOT NULL
+            );
+            CREATE UNIQUE INDEX users_tenant_email_key ON users (tenant_id, email);
+            CREATE INDEX users_custom_idx ON users (email);
+            CREATE TABLE api_keys (
+              id text PRIMARY KEY, user_id text, name text NOT NULL,
+              key_hash text NOT NULL, key_prefix text NOT NULL, created text NOT NULL
+            );
+            CREATE UNIQUE INDEX api_keys_key_hash_key ON api_keys (key_hash);
+            CREATE INDEX api_keys_prefix_idx ON api_keys (key_prefix);
+            CREATE TABLE audit_logs (
+              id text PRIMARY KEY, action text NOT NULL, created text NOT NULL
+            );
+            CREATE INDEX audit_logs_created_at_idx ON audit_logs (created);
+          `);
+        }
+
+        const beforeUsersIdx = await listIndexes('users');
+        const beforeApiKeysIdx = await listIndexes('api_keys');
+        const beforeAuditLogsIdx = await listIndexes('audit_logs');
+
+        await withTransaction(client, async (tx) => {
+          await convertTable(tx, {
+            table: 'users',
+            extended: true,
+            columns: {
+              id: 'id',
+              email: 'email',
+              tenant_id: 'tenant_id',
+              created_at: (r) => isoTextToTimestamp(r.created),
+              updated_at: (r) => isoTextToTimestamp(r.updated),
+            },
+          });
+          await convertTable(tx, {
+            table: 'api_keys',
+            extended: true,
+            columns: {
+              id: 'id',
+              user_id: 'user_id',
+              name: 'name',
+              key_hash: 'key_hash',
+              key_prefix: 'key_prefix',
+              created_at: (r) => isoTextToTimestamp(r.created),
+            },
+          });
+          await convertTable(tx, {
+            table: 'audit_logs',
+            extended: true,
+            columns: {
+              id: 'id',
+              action: 'action',
+              created_at: (r) => isoTextToTimestamp(r.created),
+            },
+          });
+        });
+
+        await runAdvisoryMigrations(client, {
+          migrations: [
+            {
+              id: '0001_revert_extended',
+              pg: [],
+              sqlite: [],
+              sqliteForeignKeysOff: true,
+              run(tx) {
+                if (tx.backend === 'sqlite') {
+                  revertTable(tx, 'audit_logs', { extended: true });
+                  revertTable(tx, 'api_keys', { extended: true });
+                  revertTable(tx, 'users', { extended: true });
+                  return;
+                }
+                return (async () => {
+                  await revertTable(tx, 'audit_logs', { extended: true });
+                  await revertTable(tx, 'api_keys', { extended: true });
+                  await revertTable(tx, 'users', { extended: true });
+                })();
+              },
+            },
+          ],
+        });
+
+        expect(await listIndexes('users')).toEqual(beforeUsersIdx);
+        expect(await listIndexes('api_keys')).toEqual(beforeApiKeysIdx);
+        expect(await listIndexes('audit_logs')).toEqual(beforeAuditLogsIdx);
+      });
     },
   );
 }
