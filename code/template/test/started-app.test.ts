@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
@@ -14,12 +14,16 @@ const templatePkg = JSON.parse(readFileSync(join(templateDir, 'package.json'), '
 const require = createRequire(import.meta.url);
 const nextBin = require.resolve('next/dist/bin/next');
 
-function getFreePort(): Promise<number> {
+/** A port below the range from which the system gives ports to other tests, so that none of them takes it meanwhile. */
+function getFreePort(attempts = 20): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.on('error', (error) => {
+      if (attempts <= 1) reject(error);
+      else resolve(getFreePort(attempts - 1));
+    });
+    server.listen(randomInt(20_000, 28_000), '127.0.0.1', () => {
       const addr = server.address() as AddressInfo | null;
       if (!addr) {
         server.close(() => reject(new Error('Failed to obtain free port')));
