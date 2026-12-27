@@ -133,6 +133,42 @@ describe('loadMcpTools', () => {
     expect(errors).toEqual(['network down']);
   });
 
+  it('aborts an in-flight tool call at once when the run signal aborts', async () => {
+    const controller = new AbortController();
+    const client = fakeClient({
+      callTool: (_params, options) =>
+        new Promise((_resolve, reject) => {
+          const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+          if (signal?.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    });
+
+    const [tool] = await loadMcpTools(client);
+    const pending = tool!.execute(
+      {},
+      { signal: controller.signal, step: 0, toolCallId: 'c1', tenantId: 'default' },
+    );
+
+    const abortError = new DOMException('Run stopped', 'AbortError');
+    controller.abort(abortError);
+
+    const outcome = await Promise.race([
+      pending.then(
+        () => new Error('expected rejection'),
+        (error: unknown) => error,
+      ),
+      new Promise<Error>((resolve) =>
+        setTimeout(() => resolve(new Error('timed out waiting for abort')), 100),
+      ),
+    ]);
+
+    expect(outcome).toBe(abortError);
+  });
+
   it('preserves remote inputSchema on the model request while keeping local zod tools unchanged', async () => {
     const remoteInputSchema = {
       type: 'object',
