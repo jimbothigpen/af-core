@@ -14,205 +14,85 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 ## Subpath Exports
 
-- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations` (`0001_core_tables`, `0002_local_users`, `0003_local_user_revocation`, `0004_tenant_app_config`, `0005_user_sessions_text_user_id`, `0006_idempotency`, `0007_events`, `0008_event_webhooks`, `0009_event_cursors`), opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
+- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
 - `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), `ConfigManager`, and `createDbConfigStore`.
 - `@agent-fabric/core/config/schema` — browser-safe settings schema helpers (`defineSettings`, `UnknownSettingError`, and schema types).
-- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` and server-side opaque sessions (`createSessionManager`, `createLogoutHandler`, `createSqlSessionStore`, `createRedisSessionStore` with `cookieName`, `idleTimeoutSeconds`, `secrets: [current, previous?]`, `assertSecrets`, and `Secure` default `true` unless `publicUrl` starts with `http://`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
+- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` and server-side opaque sessions (`createSessionManager`, `createLogoutHandler`, `createSqlSessionStore`, `createRedisSessionStore` with `cookieName`, `idleTimeoutSeconds`, `secrets: [current, previous?]`, validation via `assertSecrets` from `/config`, and `Secure` default `true` unless `publicUrl` starts with `http://`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
 - `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), Streamable HTTP MCP client (`createMcpClient`, `McpToolError`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`) and per-tool `formerNames` (old names stay callable but unlisted).
 - `@agent-fabric/core/ops` — `/api/health` (`createHealthHandler`, `resolveVersion`, `CORE_VERSION` reporting service `version`, `build`, and `commit` from `SERVICE_VERSION`, `BUILD_ID`, and `GIT_COMMIT` respectively, then `package.json`, then `'unknown'`; `coreVersion` comes from core's own package version) and `/api/ready` (`createReadyHandler` with per-check `AbortSignal` timeouts and `critical?: boolean` supporting `200` `status: 'degraded'` on optional check failure), redacting logger (`createLogger`), `UI_ENABLED` gate (`createUiGate`, `isUiEnabled`), baseline security headers (`buildSecurityHeaders`, `applySecurityHeaders`), bounded body readers (`readJsonWithLimit`), idempotency / repeat protection (`@agent-fabric/core/ops`), `/api/capabilities` (`createCapabilitiesHandler`, `buildCapabilitiesPayload`, with optional `events` (`{ name, description?, scopes? }`) and `mcpProtocolVersions` fields), and OpenAPI 3.1 (`createOpenApiDocument`, `createOpenApiHandler` with `includeCoreRoutes` / `coreRoutes`, `zodToOpenApi`).
 - `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities (`OPENAI_TIMEOUT_MS` must be a positive whole number of milliseconds `>= 1`, defaulting to `60000`, and invalid values such as `30s` are rejected by `assertCoreEnv()` and `resolveProviderConfig()`).
-- `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration, plus Web Standard SSE helpers (`formatSseEvent`, `encodeSseEvent`, `createSseResponse`, `toSseResponse`, `parseSse`, `readAgentSse`).
+- `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration, plus Web Standard SSE helpers (`formatSseEvent`, `encodeSseEvent`, `createSseResponse`, `toSseResponse`, `parseSse`).
 - `@agent-fabric/core/ui` — `'use client'` React Suite Chrome (`SuiteShell`, `useSuiteSession`, `ThemeProvider`, `LoginScreen`, `LocalUsersPanel`, `AuthenticationSection`, `SettingsPage`, `Dialog`, `SecretOnceDialog`, `ConfirmDialog`, `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, `RequestState`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`, `AssistantChat`, `SplitWorkspace`, `GenerativeWidgetView`).
 - `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`) and base theme styles.
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
 - `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), `sendWebhook` / `isDeliverableUrl`, URL validation (`assertPublicUrl`), and response size caps.
 - `@agent-fabric/core/cache` — Redis/Sentinel config and fail-open `createCache` / pub-sub helpers.
-- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`). Only a missing file or key (`ENOENT`, `NoSuchKey`) reads as `null`; a missing bucket or an unreadable folder throws.
+- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`). Missing files/keys (`ENOENT`, `NoSuchKey`) and S3 responses without a body read as `null`; other storage errors propagate.
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/testing` — opt-in `fakeOidcProvider`, `fakeAfKeys`, and `temporaryDb` service-test helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 
 ## Database
 
-`@agent-fabric/core/db` exposes `createDbClient({ pool, onPoolError })`.
-`pool` accepts `max`, `connectTimeoutMs`, `idleTimeoutMs`, `statementTimeoutMs`,
-and `ssl`; environment equivalents are `DB_POOL_MAX`, `DB_CONNECT_TIMEOUT_MS`,
-`DB_IDLE_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, and `DB_SSL`
-(`disable | require | verify-full`). Use `DB_SSL_CA_FILE` for a custom CA (with `DB_SSL=require`, verifies the certificate against that CA without a hostname check; setting `DB_SSL` or `pool.ssl` alongside `sslmode`, `ssl`, `sslrootcert`, `sslcert`, or `sslkey` in the primary or read address throws at startup).
-Configure connection parts with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and
-`DB_PASSWORD` (also supported through their `*_FILE` variants).
-`resolveBackend` accepts `pg` / `postgresql` aliases and `DB_BACKEND_FILE`.
-`onPoolError(error, role)` handles pool errors for the `primary` or `read` pool.
+`createDbClient` supports PostgreSQL/SQLite, pool configuration, TLS, read replicas, and environment/file settings; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
 
-`withTransaction` supports PostgreSQL and SQLite, isolation levels, and nested
-savepoints. On PostgreSQL, `withTransaction` (as well as `runAdvisoryMigrations`
-and PostgreSQL advisory locks) acquires pool clients through
-`connectWithErrorGuard`, attaching an `'error'` listener so dropped connections
-do not crash the process and passing recorded or rollback errors to
-`client.release(err)` so broken connections are destroyed instead of returned to
-the pool. On SQLite, `withTransaction` and core stores share a write lock for
-each underlying connection, including across built package entry points (`db`,
-`auth`, `config`, `mcp`, `ops`, and `secrets`). Independent store writes wait
-until an open transaction finishes, so its rollback cannot discard them. Route
-standalone writes through `withWriteLock`; raw writes that bypass the lock can
-still become part of another request's open transaction. Work left running
-after a transaction ends must use the root client (opening its own transaction
-or lock) instead of `tx` or `tx.db`; passing an ended `tx` handle to
-`withTransaction` or `withWriteLock` throws `'The transaction has already ended'`. Use `encodeCursor` / `decodeCursor` for
-pagination cursors; invalid cursors throw `InvalidCursorError`.
+Use `withTransaction` for PostgreSQL/SQLite transactions and nested savepoints, and `withWriteLock` for standalone SQLite writes; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
 
-`pendingMigrations(client, migrations)` returns unapplied migration IDs without
-creating a ledger or applying migrations. `runAdvisoryMigrations(client, {
-dryRun: true, migrations })` returns `{ applied: [], skipped, pending }` without
-applying migrations; `migrations` defaults to `coreMigrations` in this runner.
-Use these results to report pending migrations before rollout.
+Isolation levels apply only on PostgreSQL. Pool-client error guards destroy broken connections. SQLite core stores share a write lock across built package entry points; raw writes bypassing it can join another request's transaction. After a transaction ends, use the root client rather than `tx` or `tx.db`; passing an ended `tx` to `withTransaction` or `withWriteLock` throws `'The transaction has already ended'`.
+
+Use `encodeCursor` / `decodeCursor` for pagination cursors; invalid cursors throw `InvalidCursorError`.
+
+Inspect pending migrations without applying them with `pendingMigrations` or `runAdvisoryMigrations(client, { dryRun: true })`; see the [migration adoption guide](../../../docs/adoption/settings-data.md#4-migrations).
 
 ### Opt-in Shared Table Migrations & Shape Validation
 
-`@agent-fabric/core/db` exports opt-in migrations to extend core tables with
-shared columns, alongside matching Drizzle definitions (`usersExtendedPg` /
-`usersExtendedSqlite`, `apiKeysExtendedPg` / `apiKeysExtendedSqlite`,
-`auditLogsExtendedPg` / `auditLogsExtendedSqlite`, also available on
-`corePgTables` and `coreSqliteTables`):
+Opt-in `usersMigrations`, `apiKeysMigrations`, and `auditMigrations` extend shared tables and validate existing shapes with `checkTableShape`; see the [migration adoption guide](../../../docs/adoption/settings-data.md#4-migrations).
 
-- `usersMigrations` (`0004_users_shared_columns`, `sqliteForeignKeysOff: true`):
-  adds `issuer`, `oidc_subject`, `groups`, `session_version`, `preferences`, and
-  `last_login_at`, makes `email` nullable, and replaces `users_email_key` with
-  `users_tenant_email_key` on `(tenant_id, email)`.
-- `apiKeysMigrations` (`0005_api_keys_shared_columns`): adds `scopes`,
-  `expires_at`, `created_by`, and `hash_kind`. A service without `coreMigrations` also needs
-  `localUsersMigrations`: `findByHash` reads `local_users`.
-- `auditMigrations` (`0006_audit_logs_shared_columns`, `0007_audit_logs_tenant_created_id_idx`): adds `ip`,
-  `user_agent`, and `detail_json`, plus `audit_logs_tenant_created_id_idx` on `(tenant_id, created_at, id)`.
-
-`checkTableShape(client, table)` inspects an existing `users`, `api_keys`, or
-`audit_logs` table against core's expected columns and types, returning
-`{ table, exists, matches, differences }`. Migrations with `targetTable` set
-automatically run this check before executing and throw `TableShapeError` if the
-table shape does not match.
+Matching Drizzle definitions are `usersExtendedPg` / `usersExtendedSqlite`, `apiKeysExtendedPg` / `apiKeysExtendedSqlite`, and `auditLogsExtendedPg` / `auditLogsExtendedSqlite`, also available on `corePgTables` and `coreSqliteTables`. `localUsersMigrations` is optional for API key lookup; when `local_users` exists, `findByHash` checks local-owner activity.
 
 ### Table Conversion
 
-`convertTable(tx, { table, columns, backupName, batchSize, rewireForeignKeys })`
-converts an existing table to its core schema inside a migration transaction on
-PostgreSQL or SQLite. `columns` maps core column names to old column names or
-row converter functions. The original table is kept as `<table>_before_core`
-unless `backupName` is supplied; copying defaults to batches of `500` and verifies
-row counts. Incoming foreign keys cause an error unless
-`rewireForeignKeys: true` is set. On SQLite, when referencing tables exist,
-set `sqliteForeignKeysOff: true` on the `Migration` so `runAdvisoryMigrations`
-disables `PRAGMA foreign_keys` outside the transaction, verifies
-`PRAGMA foreign_key_check` before `COMMIT`, and restores `PRAGMA foreign_keys`
-in `finally` (while `convertTable` / `revertTable` use `PRAGMA legacy_alter_table = ON`
-so `REFERENCES <table>` clauses remain intact). Supported tables are `app_config`, `users`,
-`user_sessions`, `api_keys`, `audit_logs`, and `local_users`.
+Use `convertTable` and `revertTable` inside migrations to adopt or restore core table schemas; see the [migration adoption guide](../../../docs/adoption/settings-data.md#4-migrations).
 
-`revertTable(tx, table, { backupName, coreBackupName, extended })` restores the original
-backup and retains the converted table as `<table>_core` by default; pass
-`extended: true` when reverting an extended table (`convertTable(..., { extended: true })`)
-to restore original index names on PostgreSQL and SQLite. Ready-made
-value converters exported from `@agent-fabric/core/db` are `uuidToText`,
-`isoTextToTimestamp`, `toJsonText`, `toBoolean`, `booleanToInt`, and `intToBoolean`;
-call them from row converter functions for the source fields being mapped.
+On SQLite, when referencing tables exist, set `sqliteForeignKeysOff: true` on the migration so the runner disables `PRAGMA foreign_keys` outside the transaction, checks foreign keys before commit, and restores the setting in `finally`. Conversion and reversion use `PRAGMA legacy_alter_table = ON` to preserve references. Pass `extended: true` when reverting a table converted with that option to restore original index names.
+
+Exported value converters are `uuidToText`, `isoTextToTimestamp`, `toJsonText`, `toBoolean`, `booleanToInt`, and `intToBoolean`; call them from row converter functions for the source fields being mapped.
 
 ### Audit Persistence and Queries
 
-`writeAudit(target, input, { onAuditError, ...options })` accepts an `AuditStore`,
-`DbClient`, or Drizzle handle. Input supports an actor string or actor object
-(`subject`, `tenantId`, `authMethod`), `ip`, `userAgent`, and `detail`. Audit detail
-is cleaned with `redactText`; sensitive structured fields are redacted too. When
-`auditMigrations` columns (`ip`, `user_agent`, `detail_json`) exist (checked once
-per database), `writeAudit` populates them while keeping `detail` populated.
-The writer returns the audit row on success or `null` on failure, never throws,
-and calls `onAuditError(error, input)` on failure; errors from this callback are
-also contained.
+`writeAudit`, `listAudit`, and optional `auditAppendOnly` provide redacted audit persistence, tenant-scoped cursor queries, and append-only enforcement; see the [audit adoption guide](../../../docs/adoption/settings-data.md#5-audit).
 
-`listAudit(target, { tenantId, filter, cursor, limit }, { maxLimit, backend })`
-returns `{ items, nextCursor }` from a `DbClient` or Drizzle handle. Queries are
-scoped to one tenant (`default` when omitted), ordered by `createdAt DESC, id DESC`,
-and use keyset cursor pagination. Filters support `actor`, `authMethod`,
-`resourceType`, `resourceId`, `action`, `ip` (when `auditMigrations` columns exist),
-and inclusive `from` / `to` dates.
-The default limit is `50`, capped at `200` unless `maxLimit` overrides it.
-Pass the authenticated tenant explicitly in multi-tenant services.
-
-`auditAppendOnly` is an optional migration, not part of `coreMigrations`. Include
-it after the core migrations in `runAdvisoryMigrations(client, {
-migrations: [...coreMigrations, auditAppendOnly] })` to install PostgreSQL or
-SQLite triggers that reject row updates and deletes on `audit_logs`.
+`writeAudit` accepts an actor string or object (`subject`, `tenantId`, `authMethod`) and detects extended audit columns once per database, populating them alongside `detail`. Pass the authenticated tenant explicitly to `listAudit` in multi-tenant services.
 
 ### Transactional Event Log (`createEventLog`, `toCheck`)
 
-`createEventLog({ client, retentionDays: 7 })` stores events in `af_events` (and pruning watermarks in `af_event_marks`, created by `coreMigrations` `0007_events`) for both PostgreSQL and SQLite:
+`createEventLog` persists transactional events on PostgreSQL/SQLite, and `toCheck` connects replay to MCP events; see the [MCP events adoption guide](../../../docs/adoption/mcp-events.md#1-offering-events-createeventlog-definemcpevent-events-and-examplecreated).
 
-- `append({ tenantId, name, subject, data }, { tx })` writes inside the caller's transaction (`pg_advisory_xact_lock(hashtextextended('af_events:' || $1, 0))` per tenant on PostgreSQL) so business state and events commit or roll back together in strict per-scope `id` order. Call `append()` as the **last statement** of the transaction, because the advisory lock is held until commit and row locks taken after it can block each other. `data` is limited to `maxDataBytes` (default 64 KB, `EventDataTooLargeError`).
-- `read({ tenantId, name, subject?, cursor, limit })` returns `{ events, cursor, hasMore, truncated }`. `cursor: null` starts from now; cursors are opaque (`{ v: 1, k, id }`) and throw `EventCursorError` (`status: 400`, `code: 'invalid_event_cursor'`) if malformed or used for another `tenantId` or `name`.
-- `prune()` deletes rows older than `retentionDays` in batches of 1000 at most once per hour per process, updating `af_event_marks` so `read()` sets `truncated: true` when events after the cursor were pruned.
-- `toCheck(log, { name, subjectOf })` builds an MCP event check callback (`core-337`). If `subjectOf` is provided and returns `null`, `undefined`, or `''`, it throws instead of falling back to all events.
-- **Payload rule:** `data` must **not** contain secrets. Put the relevant IDs and a short summary text in `data` so readers do not need to query again.
+Cursors are opaque and throw `EventCursorError` (`status: 400`, `code: 'invalid_event_cursor'`) when malformed or used for another tenant or event name. Pruning is throttled to once per hour per `DbClient` instance. Event `data` must not contain secrets; use relevant IDs and a short summary.
 
 ## Config and Crypto
 
-`ConfigManager.set()` preserves existing `isSecret` when `secret` is omitted.
-Declassification requires `{ secret: false, declassify: true }`; the masked value
-`'********'` is ignored. Injected `env` is also used by encryption helpers.
+Use `defineSettings`, `ConfigManager`, `createDbConfigStore`, and `createConfigInvalidation` for tenant-scoped settings and Redis invalidation; see the [settings adoption guide](../../../docs/adoption/settings-data.md#1-settings).
 
-`createDbConfigStore(client, { tenantId = 'default' })` (`DbConfigStoreOptions`)
-in `@agent-fabric/core/config` returns a `ConfigStore` backed by `app_config`
-with rows scoped to `tenantId` (matching `coreMigrations` `0004_tenant_app_config`,
-which sets the `app_config` primary key to `(tenant_id, key)`).
+`invalidate()` reloads from the backing store without clearing readable cached values during the reload; `getFresh(key)` / `getFreshDocument(key)` wait for any in-flight reload. `ConfigManager.unsubscribe()` detaches the listener. The Redis adapter retries subscriptions on `ready`, logs once per outage, and emits `{"reconnect":true}` after a late subscription so caches reload.
 
-`decryptSecret` supports legacy codecs `msgs-v1` and `task-columns` through its
-`codec` option. For `enc:v2:` key-id rotation, configure `keys: [{ id, key }]`;
-`writeFormat` defaults to `'enc:v1'`, so opt into `'enc:v2'` for new writes.
-
-`defineSettings({ key: { type, secret?, secretPaths?, default?, env? } })`
-declares known configuration keys for `ConfigManager({ schema })` so unknown
-keys are refused with `UnknownSettingError` and `env`/`default` fallbacks apply
-automatically. `ConfigManager.getDocument(key)` and `setDocument(key, doc, { secretPaths? })`
-store nested JSON documents as one row while encrypting secret fields
-individually. `invalidate()` reloads from the backing store without clearing
-readable cached values during the reload, `getFresh(key)` / `getFreshDocument(key)`
-wait for any in-flight reload, and `invalidationChannel` overrides `'config:invalidate'`.
-Use `createConfigInvalidation(redis, subscriber)` from `@agent-fabric/core/cache`
-to wire `ConfigManager` pub/sub invalidation over real `ioredis` clients, and
-`ConfigManager.unsubscribe()` to detach the listener. `subscribe()` returns
-immediately even if Redis is unavailable, retries in the background on `ready`,
-logs once per outage, and emits `{"reconnect":true}` when a late subscription
-succeeds so caches reload.
+For encryption codecs and `enc:v2:` key rotation, see the [secrets adoption guide](../../../docs/adoption/settings-data.md#2-secrets).
 
 ### Startup secret checks
 
-Call `assertSecrets` from `@agent-fabric/core/config` before starting your service:
-
-```ts
-import { assertSecrets } from '@agent-fabric/core/config';
-
-assertSecrets([
-  { name: 'SESSION_SECRET', value: process.env.SESSION_SECRET },
-  { name: 'WEBHOOK_SECRET', value: process.env.WEBHOOK_SECRET, optional: true, minLength: 48 },
-], {
-  extraPlaceholders: { prefixes: ['service-dev-'], contains: ['demo-only'] },
-});
-```
-
-Each entry supplies a setting name and its resolved value. Required values must be non-blank, must not match core placeholders, and must meet `minLength` (default `32`). `optional: true` skips only missing or blank values; provided values still undergo all checks. Additional placeholder prefixes and substrings are additive and compared case-insensitively after trimming. Options accept `env` (default `process.env`) and `mode` (`'enforce'` or `'warn'`); `env.SECRET_CHECK_MODE` (`enforce` or `warn`) overrides explicit mode, and `NODE_ENV === 'production'` defaults to `'enforce'`. Enforcement throws `SecretValidationError` naming all invalid entries; warning mode logs via `console.warn` without secret values. Existing `validateSecret`, `requireValidSecretEnv`, and `MIN_SECRET_CHARS` retain their existing behavior and 16-character default.
+Call `assertSecrets` from `@agent-fabric/core/config` before starting your service; see the [secrets adoption guide](../../../docs/adoption/settings-data.md#2-secrets) for requirements, placeholder checks, and enforcement options.
 
 ### Strict environment parsing
 
-`getEnvIntStrict(name, { fallback, min, max }, env)` and `getEnvBoolStrict(name, { fallback }, env)` from `@agent-fabric/core/config` stop startup on a mistyped setting instead of silently using a default. Integers must be digits only, a safe integer, and inside the optional inclusive `min`/`max` bounds; booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored). An unset variable (or unset `_FILE`) returns `fallback`; a set-but-empty value, any other value, or an unreadable `_FILE` throws an error naming the setting. `getEnvBool` accepts `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored) and `getEnvInt` accepts signed whole numbers; malformed non-empty values throw errors naming the setting without its value, while unset/empty values keep their `fallback`.
+`getEnvIntStrict` and `getEnvBoolStrict` reject empty or malformed settings and support `_FILE`; see the [settings adoption guide](../../../docs/adoption/settings-data.md#1-settings).
 
-`assertCoreEnv(env = process.env)` (along with `CORE_BOOL_ENV_VARS` and `CORE_INT_ENV_VARS`) validates every boolean and integer environment variable read by `@agent-fabric/core` at startup and throws a single `Error` naming all mistyped settings. Call it first at startup (in Next.js: first in `register()`), before importing modules that read settings themselves; otherwise the message names only one.
+`getEnvBool` accepts `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored) and `getEnvInt` accepts signed whole numbers; malformed non-empty values throw errors naming the setting without its value, while unset/empty values keep their `fallback`.
+
+`assertCoreEnv(env = process.env)` validates settings listed in `CORE_BOOL_ENV_VARS` and `CORE_INT_ENV_VARS` and throws a single `Error` naming all mistyped entries. Call it first at startup (in Next.js: first in `register()`), before importing modules that read settings themselves; otherwise an import may throw for only one setting.
 
 ## Secrets
 
-**Breaking (`core-212`):** `createSecretStore()` without configuration now throws
-instead of silently returning an in-memory store. Pass explicit
-`createSecretStore({ backend: 'memory' })` (or `SECRETS_BACKEND=memory`) for
-ephemeral storage, pass a `DbClient` (`createSecretStore({ client })`) for
-SQLite/PostgreSQL storage, or configure `OPENBAO_ADDR` (OpenBao, with its
-authentication settings) for a persistent backend; setting only `DATA_DIR` or
-`DATABASE_URL` in the environment without `client` still throws.
+`createSecretStore` selects configured OpenBao, SQL via `client`, or an explicit memory/custom local store and throws when none is configured; see the [secrets adoption guide](../../../docs/adoption/settings-data.md#2-secrets).
 
 `LocalSecretStore` and `SqlSecretStore` expose `list(prefix)` with literal prefix
 matching (not SQL wildcard matching) and sorted full keys, including nested
@@ -228,17 +108,9 @@ responses. Malformed success envelopes throw the exported
 `getRecordWithVersion(path)` returns `{ data, version }` or `null` for a `404`;
 `getRecord` / `getJson` return just the record data.
 
-Scalar `set(key, value)` reads the current record and merges the selected
-`#field` (or configured default field) using compare-and-set (CAS), preserving
-other fields and retrying CAS conflicts. Whole-record replacement is explicit:
-`setRecord(path, data, { replace: true })`; omitting `replace: true` throws.
-This replacement write is not a scalar CAS merge.
+OpenBao scalar `set` uses CAS to preserve sibling fields, `setRecord` requires explicit replacement, and `delete` soft-deletes a record; see the [secrets adoption guide](../../../docs/adoption/settings-data.md#2-secrets).
 
-**Deletion migration:** `delete(path)` now soft-deletes the latest version via
-the KV v2 data endpoint instead of permanently deleting metadata.
-`deleteVersions(path, versions)` soft-deletes a nonempty array of positive
-version numbers. `destroyAll(path)` permanently removes metadata and all
-versions of that record. Delete operations target records, not `#field` refs.
+`deleteVersions(path, versions)` soft-deletes a nonempty array of positive version numbers. `destroy(path)` (alias `destroyAll`) permanently removes metadata and all versions. Delete operations target records, not `#field` refs.
 
 `list(prefix)` recursively returns sorted full keys relative to the mount root,
 not names relative to the supplied prefix. Prefix matching is literal; `%` and
@@ -254,7 +126,8 @@ a name-only warning.
 
 Use `runner.stream(input, { signal, detached, maxQueuedEvents })` to control
 cancellation and buffering. Closing/cancelling the reader aborts active model
-and tool execution unless `detached: true` is set. `maxQueuedEvents` defaults to
+and tool signals unless `detached: true` is set; tools must honor the signal.
+`loadMcpTools` does not forward it to remote calls. `maxQueuedEvents` defaults to
 `1000`. `createAgentRunner` checks `maxTotalTokens` after each model reply,
 before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
 Model, tool, and stream errors apply the `publicError` rule (`PublicError` keeps
@@ -266,10 +139,10 @@ rejections are logged without failing the run. A model stream that ends without
 finish reason and `[DONE]` throws an error with `code: 'stream_incomplete'`, and `maxToolResultChars` caps tool error strings
 with the same output budget as tool results.
 
-`@agent-fabric/core/agent` exports Web Standard SSE helpers (no Node built-ins):
+`@agent-fabric/core/agent` exports Web Standard SSE helpers:
 `formatSseEvent` and `createSseResponse(source, { heartbeatMs, signal, headers, logger, onError })`
-(with `encodeSseEvent` and `toSseResponse` routed through them), plus `parseSse`
-and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core/ui`).
+(with `encodeSseEvent` and `toSseResponse` routed through them), plus `parseSse`.
+`readAgentSse` is exported from `@agent-fabric/core/ui`, not `/agent`; `parseSse` is not exported from `/ui`. The implementation uses `node:crypto`.
 
 `@agent-fabric/core/agent` also exports `RUN_FILES`, `BriefLimitsSchema`,
 `BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and
@@ -277,62 +150,17 @@ and `readAgentSse` (in `agent/sse.ts`, also re-exported from `@agent-fabric/core
 
 ### MCP Client
 
-`createMcpClient` (`@agent-fabric/core/mcp`) uses `@modelcontextprotocol/client`
-with automatic protocol negotiation and `safeFetch` outbound safeguards. Each
-client lazily discovers its server's supported protocol and reuses the
-negotiated connection; an unsupported-version error triggers fresh negotiation
-and one retry. A session `404` after a server restart or a protocol-rollback
-refusal (`400`, JSON-RPC `-32000`) also triggers fresh negotiation and one retry.
-Legacy `1.x` and modern `2.x` (`2026-07-28`) servers are
-supported.
-
-- `timeoutMs`, `maxResultBytes`, egress checks, authentication headers (`token`
-  may be a string or a sync/async function evaluated per request, retrying once
-  after `401` if the function returns a new key), pagination bounds, and
-  method-specific retry rules remain in force for both protocol versions. Caller
-  cancellation closes its outstanding HTTP connection without canceling unrelated
-  calls.
-- A modern `resultType: 'input_required'` response throws `McpProtocolError`:
-  this noninteractive client cannot request user input. Public tool results
-  retain their existing shape and do not expose the protocol's added
-  `resultType` field.
-
-- `listTools` pagination is bounded by `maxPages` (default `100`) and `maxTools`
-  (default `1000`). Exceeding either limit, a duplicate cursor, or a non-array
-  `tools` result throws `McpProtocolError`.
-- `callTool` retries `tools/call` only when the request surely did not arrive
-  (`ECONNREFUSED`, DNS failures) or on HTTP `429`/`503`. It never retries after
-  a timeout, `502`, or `504`, because the tool may already have executed.
-  `tools/list` retains transient transport, timeout, `429`, `502`, `503`, and
-  `504` retries.
-- `McpProtocolError` (exported from `@agent-fabric/core/mcp`) signals malformed
-  MCP responses: non-object JSON, mismatched response `id`, missing/invalid
-  JSON-RPC fields, non-JSON or HTML bodies with HTTP 200, invalid SSE, and
-  `isError` results with non-array `content`. Its message never embeds raw
-  response body text.
+`createMcpClient` negotiates legacy and modern MCP protocols with outbound safeguards; see the [MCP client adoption guide](../../../docs/adoption/mcp.md#2-mcp-client) for setup, defaults, retries, pagination, and errors.
 
 ### MCP Events Client (`subscribeMcpEvents`)
 
-Use `subscribeMcpEvents({ url, headers, event, args, cursorStore, onEvent, onGap, onError, signal })` from `@agent-fabric/core/mcp` to subscribe to another service's SEP-3415 MCP events with one call. It prefers push delivery and falls back to poll, awaits `onEvent` before saving the cursor via `cursorStore` (defaulting to `createInMemoryCursorStore()`), skips the last 1000 seen `eventId`s across reconnects, invokes `headers()` per request so renewed keys take effect, reconnects with exponential backoff up to 60 s, and stops cleanly when `signal` aborts.
-
-- Persistent cursor stores for `subscribeMcpEvents`: `createFileCursorStore({ path, onError? })` writes atomically with mode `0600` (damaged/unparseable files report to `onError` and return `null`, while unreadable files other than `ENOENT` reject), and `createSqlCursorStore({ client, name, tenantId? })` stores cursors in `af_event_cursors` (`coreMigrations` `0009_event_cursors`) keyed by `(tenantId, name)`.
+`subscribeMcpEvents` receives events with push/poll fallback and optional persistent cursors; see the [receiving events guide](../../../docs/adoption/mcp-events.md#2-receiving-events-subscribemcpevents-cursor-stores-and-af-mcp-events).
 
 ### `af-mcp-events` CLI
 
-`@agent-fabric/core` ships an `af-mcp-events` binary so non-TypeScript programs can subscribe to MCP events:
+`af-mcp-events` streams events as JSON lines for non-TypeScript callers; see the [receiving events guide](../../../docs/adoption/mcp-events.md#2-receiving-events-subscribemcpevents-cursor-stores-and-af-mcp-events) for flags, credentials, and exit codes.
 
-```bash
-AF_MCP_KEY=your-key af-mcp-events \
-  --url https://service.example.com/api/mcp \
-  --event ops.incident \
-  --args '{"channel":"prod"}' \
-  --cursor-file /var/lib/my-app/cursor.json
-```
-
-- Prints one JSON line per event on `stdout`; all diagnostics, gaps, and errors go to `stderr`.
-- Supply the Bearer key via `--key-file <path>` or `AF_MCP_KEY` (fallback `AF_MCP_TOKEN`); passing a key as a CLI argument is rejected.
-- Exits `0` on `SIGTERM` (and `SIGINT`) after persisting the latest cursor.
-- Ends with a non-zero exit code on permanent refusals or bad usage: HTTP `401`, HTTP `403`, unknown event (or other non-internal JSON-RPC protocol errors), and wrong arguments (invalid CLI flags/options exit `2`; rejected subscription arguments exit `1`). Temporary failures such as HTTP `404`, `5xx`, network outages, or `EventsError('resourceExhausted')` are retried without exiting.
+`SIGTERM` and `SIGINT` exit `0`, but can interrupt an in-flight event handler before its cursor is saved.
 
 ## MCP Handlers and Output Budgets
 
@@ -350,6 +178,8 @@ support:
 - `eventOptions` (`McpEventOptions`: `{ checkIntervalMs? (default 2000), heartbeatMs? (default 30000), pollSubscriptionTtlMs?, maxSubscriptions?, recheckAuthMs? (default 60000), webhooks?: { store, isStillAllowed, ttlMs? (default 3600000), trustedOrigins?, resume? (default true) } }`, forwarded to `EventsExtension`; unexpected `check()` errors are logged via `logger` and retried at the next interval — clients get a neutral error)
 - **MCP Events & Webhooks (`eventOptions.webhooks`)**: When `eventOptions.webhooks` is configured, `isStillAllowed({ tenantId, subject, keyId, event })` is required (`createMcpHandler` throws if omitted). Services using key-based authentication should populate `McpAuthContext.keyId` in `authenticate`, which is persisted on subscription writes and preserved across library-initiated refreshes. Before each webhook delivery, `isStillAllowed` is called with the saved `tenantId`, `subject`, `keyId`, and `event`: returning `false` deletes the subscription, audits the denial, and stops further deliveries; throwing aborts the attempt without sending so the SDK retries later.
 - `errorMapper` (defaults to `publicError` instead of leaking internal error details)
+- `protectedResourceMetadata` (optional RFC 9728 Protected Resource Metadata options for `401` `WWW-Authenticate` challenges; `false` emits plain `Bearer`)
+- `toolPrefix` (`createMcpHandler` only: requires every tool name to start with `<toolPrefix>_`)
 - resilient `onAudit` (audit hook failures are logged without failing the tool response)
 - `maxOutputChars` (default `24_000`, minimum `MIN_OUTPUT_BUDGET_CHARS = 200`) applied to tool results, error messages, and descriptions
 
@@ -361,7 +191,7 @@ empty, reserved (`mcp_describe_tool`, `mcp_call_tool`), or duplicate names, logg
 once per name per handler while keeping other tools working. Eager
 `createMcpHandler` tool-name validation remains strict.
 
-**Breaking (`0.4.0`)**: Both handler constructors throw a `TypeError` naming the
+Option validation: Both handler constructors throw a `TypeError` naming the
 invalid option when these supplied values fail validation:
 
 - `maxOutputChars`: integer >= `200`.
@@ -408,20 +238,12 @@ The template authenticates central keys with `afKeys: getEnvAfKeysClient()` on
 `throttleLocalLoginAsync` with `createRateLimiter` backed by configured Redis
 (shared replica counters), otherwise in-memory counters.
 
-Adoption samples use default `MCP_ENABLED` parsing and Redis-backed rate limiting;
-model samples use `defineRoleCatalogue` (saved settings before environment) and
-`createGuardedFetch` via `ProviderRuntimeContext.fetchImpl` for discovery and inference.
-Do not wrap routes returning new secrets with `withIdempotency`: replay storage
-retains response bodies even when the response has `Cache-Control: no-store`.
-Internal MCP, config, and ops object checks reuse `isPlainObject` from
-`auth/util.js`; no public exports change.
-
 
 ## UI Components
 
 `@agent-fabric/core/ui` exports:
 
-- Primitives: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` (alongside `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`). `PageLayout` no longer applies a double outer margin.
+- Primitives: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` (alongside `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`).
 - Form accessibility: `FormField` links its label to a single child element's `id` (generating one when absent), merges existing `aria-describedby` with the displayed hint or error ID, and sets `aria-invalid` when an error is present; when `htmlFor` is given and the single child has no `id`, `FormField` sets `id={htmlFor}` and the ARIA attributes when the child is a native `input`/`select`/`textarea` or core `Input`/`Select`/`Textarea`, and leaves other wrapper elements untouched so the matching `id` belongs to the nested input. Errors replace hints and retain `role="alert"`; custom child components must forward these props to their control. `ConfigAssistantPanel` announces errors with `role="alert"` and applied results with `role="status"`.
 - Dialogs: keyboard-accessible native `<dialog>` `Dialog` and `SecretOnceDialog`; `ConfirmDialog` is built on `Dialog`.
 - Settings: `SettingsPage` (`?section=id` query routing, responsive section nav, and read-only locked sections).
@@ -478,9 +300,11 @@ const oidc = createOidcHandlers({
 
 `createSessionManager` accepts an optional `store` (`createSqlSessionStore(db, { tenantId })` on `user_sessions` for PostgreSQL/SQLite, or `createRedisSessionStore(redis, { prefix, tenantId })`), `cookieName`, `idleTimeoutSeconds`, `touchIntervalMs` (default `60_000` ms; `0` writes `store.touch()` on every `get()`; inactivity expiry may occur up to `touchIntervalMs` earlier, never later), and `secrets: [current, previous?]` for key rotation (`assertSecrets` validates secrets on creation; cookies default `Secure: true` unless `publicUrl` starts with `'http://'`). `createSqlSessionStore` cleans expired rows on `create()` at most once per minute (best-effort), and `createRedisSessionStore` updates `lastAccessedAt` atomically with `SET ... PX ... XX`. `createLocalUserSession`, `createLocalSessionAuthenticator`, `createLocalUsersRouter`, and `createLogoutHandler` all accept `SessionManager | AsyncSessionManager` (`createLogoutHandler` returns `503` with a clearing cookie and invokes `onError` if the store fails).
 
-### Role catalogue (`defineRoleCatalogue`)
+### Role catalogue (`defineRoleCatalogue`, `@agent-fabric/core/ai`)
 
-`defineRoleCatalogue(service, definitions, { env, settings, createModel, defaultModel })` declares a service's model roles (`getSlot`, `getAllSlots`, `saveSlot`, `clearSlot`, `invalidate`, `resolveRole`). Saved slots in `settings` (e.g., `ConfigManager`) take precedence over `AF_<SERVICE>_ROLE_<ROLE>` in `env`; `resolveRole(key)` caches the `FallbackLLM` per role until the slot changes (or falls back to `defaultModel` when `failOpen` is enabled). If a saved role setting cannot be read (e.g., damaged JSON or a JSON value that is no object; an empty text means not set), `getSlot(key)` returns `enabled: false` with an `error` message and logs a warning without the raw content instead of falling back to `env` or defaults; plain bare target text (`'provider::model, model'`) continues to work. Call `invalidate(key?)` when providers, their keys/addresses, or the default model change.
+`defineRoleCatalogue(service, definitions, { env, settings, createModel, defaultModel })` declares a service's model roles (`getSlot`, `getAllSlots`, `saveSlot`, `clearSlot`, `invalidate`, `resolveRole`). Saved slots in `settings` (e.g., `ConfigManager`) take precedence over `AF_<SVC>_ROLE_<ROLE>` in `env` (`<SVC>` is the uppercased `service` name with any leading `af-`/`af_` stripped); `resolveRole(key)` caches the `FallbackLLM` per role until the slot changes (or falls back to `defaultModel` when `failOpen` is enabled). If a saved role setting cannot be read (e.g., damaged JSON or a JSON value that is no object; an empty text means not set), `getSlot(key)` returns `enabled: false` with an `error` message and logs a warning without the raw content instead of falling back to `env` or defaults; plain bare target text (`'provider::model, model'`) continues to work. Call `invalidate(key?)` when providers, their keys/addresses, or the default model change.
+
+### Local authentication and API keys
 
 `authenticateLocalUser` tries `[taskSaltHash, msgsScrypt]` by default; pass `legacy: []` to disable legacy formats or `rehashOnLogin: false` to disable automatic rehashing. `verifyPassword(..., { legacy: [taskSaltHash, msgsScrypt] })` accepts the same legacy `af-task` and `af-msgs` password formats explicitly.
 Local usernames match case-insensitively; collisions raise
