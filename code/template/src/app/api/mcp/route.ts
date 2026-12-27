@@ -1,4 +1,6 @@
 import { createMcpHandler, type McpAuthenticate, type McpToolDefinition } from '@agent-fabric/core/mcp';
+import { errorCodes } from '@agent-fabric/core/contract';
+import { apiError } from '@agent-fabric/core/ops';
 import {
   apiKeyAuthToMcp,
   authenticateApiKey,
@@ -31,7 +33,7 @@ const echo: McpToolDefinition = {
   name: ECHO_TOOL_NAME,
   description: 'Returns the supplied message. Read-only; used to verify the MCP contract.',
   inputSchema: z.object({ message: z.string().min(1).max(500) }).strict(),
-  annotations: { readOnlyHint: true, destructiveHint: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   handler: (args) => ({ message: args.message, service: config.service }),
 };
 
@@ -42,6 +44,7 @@ const handler = createMcpHandler({
   toolPrefix: MCP_TOOL_PREFIX,
   tools: [echo, exampleCreateTool],
   events: [exampleCreatedEvent],
+  errorForm: 'contract',
   allowedOrigins: config.publicUrl ? [config.publicUrl] : undefined,
   rateLimit: config.mcpRateLimitRpm > 0 ? { limit: config.mcpRateLimitRpm, windowMs: 60_000 } : undefined,
   onAudit: (event) => log.info('mcp tool call', { ...event }),
@@ -53,9 +56,8 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 function methodNotAllowed(): Response {
-  return new Response(JSON.stringify({ error: 'method_not_allowed' }), {
-    status: 405,
-    headers: { allow: 'POST', 'content-type': 'application/json' },
+  return apiError(errorCodes.method_not_allowed.status, 'method_not_allowed', 'Method not allowed', {
+    headers: { allow: 'POST' },
   });
 }
 

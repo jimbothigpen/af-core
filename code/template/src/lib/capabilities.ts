@@ -36,14 +36,14 @@ export const TEMPLATE_MCP_TOOLS: readonly CapabilityMcpToolInput[] = [
     name: ECHO_TOOL_NAME,
     description: 'Returns the supplied message. Read-only; used to verify the MCP contract.',
     scopes: ['template:mcp:invoke'],
-    annotations: { readOnlyHint: true, destructiveHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     inputSchema: echoToolInputSchema,
   },
   {
     name: EXAMPLE_CREATE_TOOL_NAME,
     description: 'Saves an example and reports the event example.created.',
     scopes: ['template:mcp:invoke'],
-    annotations: { readOnlyHint: false, destructiveHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: exampleCreateInputSchema,
   },
 ];

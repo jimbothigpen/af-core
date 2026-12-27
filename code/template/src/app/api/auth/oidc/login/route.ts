@@ -1,3 +1,5 @@
+import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
+import { apiError } from '@agent-fabric/core/ops';
 import { getTemplateOidcHandlers, isTemplateOidcEnabled } from '@/lib/auth';
 import { config, log } from '@/lib/server';
 
@@ -5,14 +7,11 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request): Promise<Response> {
   if (!isTemplateOidcEnabled()) {
-    return Response.json({ error: 'oidc_disabled' }, { status: 403, headers: { 'cache-control': 'no-store' } });
+    return apiError(403, 'oidc_disabled', 'OIDC is disabled');
   }
-  const publicUrlRaw = process.env.PUBLIC_URL?.trim() || config.publicUrl;
+  const publicUrlRaw = readCoreEnv('PUBLIC_URL')?.trim() || config.publicUrl;
   if (!publicUrlRaw) {
-    return Response.json(
-      { error: 'service_unavailable', message: 'PUBLIC_URL is required for OIDC redirects' },
-      { status: 503, headers: { 'cache-control': 'no-store' } },
-    );
+    return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'PUBLIC_URL is required for OIDC redirects');
   }
   const publicUrl = publicUrlRaw.replace(/\/+$/, '');
   try {

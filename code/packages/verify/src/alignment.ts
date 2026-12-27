@@ -400,6 +400,7 @@ const DETECTORS: Readonly<Record<string, Detector>> = {
   }),
   'custom CSP and HSTS header maps': strings(/^(?:content-security-policy|strict-transport-security)$/i),
   'request.json()': calls(/^(?:req|request)\.json$/),
+  'unbounded body reads': calls(/^(?:req|request)\.(?:text|arrayBuffer)$/),
   'custom AF_UI_ENABLED middleware checks': nodes((node) => envName(node) === 'AF_UI_ENABLED'),
   'Redis SETNX request dedupe': calls(/\.setnx$/i),
   'raw fetch()': nodes((node) => {

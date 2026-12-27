@@ -810,7 +810,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service parses HTTP JSON request bodies.',
     replaces: ['request.json()', 'raw-body', 'unbounded body reads'],
-    required: true,
+    required: false,
   }),
   entry({
     id: 'ui-gate',
