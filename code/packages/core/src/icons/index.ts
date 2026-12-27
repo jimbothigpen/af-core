@@ -18,6 +18,15 @@ export type { FaviconOptions, SuiteService } from './icons.js';
 
 export { ICON_PNG_SIZES, createIconPng, createIconPngSet } from './png.js';
 
+export {
+  DEFAULT_NAV_ICON,
+  NAV_ICON_NAMES,
+  createNavIconSvg,
+  getNavIconBody,
+  navIcons,
+} from './navIcons.js';
+export type { NavIconName } from './navIcons.js';
+
 import { iconPalette } from '../tailwind/tokens.js';
 
 export interface ServiceMetadataOptions {
