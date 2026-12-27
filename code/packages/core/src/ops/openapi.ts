@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPlainObject } from '../auth/util.js';
 import { jsonResponse } from './response.js';
 import { buildCoreRoutes, buildCoreSecuritySchemes, type CoreRouteOptions } from './routes.js';
 
@@ -268,10 +269,6 @@ function normalizeLegacyJsonSchema(schema: Record<string, unknown>): Record<stri
   });
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 const SUBSCHEMA_MAP_KEYS = new Set(['properties', 'patternProperties', 'dependentSchemas']);
 const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
 const SUBSCHEMA_SINGLE_KEYS = new Set([
@@ -306,23 +303,23 @@ function mapSchemaNodes(
 ): Record<string, unknown> {
   const mappedChildren: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(schema)) {
-    if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainRecord(value)) {
+    if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainObject(value)) {
       const nextMap: Record<string, unknown> = {};
       for (const [propName, propSchema] of Object.entries(value)) {
-        nextMap[propName] = isPlainRecord(propSchema) ? mapSchemaNodes(propSchema, transform) : propSchema;
+        nextMap[propName] = isPlainObject(propSchema) ? mapSchemaNodes(propSchema, transform) : propSchema;
       }
       mappedChildren[key] = nextMap;
     } else if (SUBSCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) {
-      mappedChildren[key] = value.map((item) => (isPlainRecord(item) ? mapSchemaNodes(item, transform) : item));
+      mappedChildren[key] = value.map((item) => (isPlainObject(item) ? mapSchemaNodes(item, transform) : item));
     } else if (key === 'items') {
       if (Array.isArray(value)) {
-        mappedChildren[key] = value.map((item) => (isPlainRecord(item) ? mapSchemaNodes(item, transform) : item));
-      } else if (isPlainRecord(value)) {
+        mappedChildren[key] = value.map((item) => (isPlainObject(item) ? mapSchemaNodes(item, transform) : item));
+      } else if (isPlainObject(value)) {
         mappedChildren[key] = mapSchemaNodes(value, transform);
       } else {
         mappedChildren[key] = value;
       }
-    } else if (SUBSCHEMA_SINGLE_KEYS.has(key) && isPlainRecord(value)) {
+    } else if (SUBSCHEMA_SINGLE_KEYS.has(key) && isPlainObject(value)) {
       mappedChildren[key] = mapSchemaNodes(value, transform);
     } else {
       mappedChildren[key] = value;
@@ -339,9 +336,9 @@ function extractInlineDefs(
     if (!('$defs' in node) && !('definitions' in node)) return node;
     const next: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(node)) {
-      if ((key === '$defs' || key === 'definitions') && isPlainRecord(value)) {
+      if ((key === '$defs' || key === 'definitions') && isPlainObject(value)) {
         for (const [defName, defSchema] of Object.entries(value)) {
-          if (isPlainRecord(defSchema) && !collected.has(defName)) {
+          if (isPlainObject(defSchema) && !collected.has(defName)) {
             collected.set(defName, extractInlineDefs(defSchema, collected));
           }
         }
@@ -530,7 +527,7 @@ function appendParametersFromSchema(
   normalizeSchema: SchemaNormalizer,
 ): void {
   const schema = normalizeSchema(source);
-  const properties = isPlainRecord(schema.properties) ? schema.properties : undefined;
+  const properties = isPlainObject(schema.properties) ? schema.properties : undefined;
   if (!properties) {
     throw new Error(`OpenAPI ${location} schema must be an object schema with properties`);
   }
@@ -542,7 +539,7 @@ function appendParametersFromSchema(
     if (target.some((existing) => existing.name === name && existing.in === location)) {
       continue;
     }
-    const propSchema = isPlainRecord(propValue) ? propValue : {};
+    const propSchema = isPlainObject(propValue) ? propValue : {};
     const param: OpenApiParameter = {
       name,
       in: location,
@@ -616,7 +613,7 @@ function normalizeRequestBody(
       content: { 'application/json': { schema: normalizeSchema(spec) } },
     };
   }
-  if ('content' in spec && isPlainRecord(spec.content)) {
+  if ('content' in spec && isPlainObject(spec.content)) {
     return {
       ...(typeof spec.description === 'string' ? { description: spec.description } : {}),
       ...(typeof spec.required === 'boolean' ? { required: spec.required } : {}),
@@ -649,7 +646,7 @@ function normalizeResponse(
       content: { 'application/json': { schema: normalizeSchema(spec) } },
     };
   }
-  const hasContent = 'content' in spec && isPlainRecord(spec.content);
+  const hasContent = 'content' in spec && isPlainObject(spec.content);
   const hasSchema = 'schema' in spec && spec.schema !== undefined;
   const isResponseShell =
     hasContent ||
@@ -658,7 +655,7 @@ function normalizeResponse(
 
   if (isResponseShell) {
     const description = typeof spec.description === 'string' ? spec.description : fallbackDescription;
-    const headers = isPlainRecord(spec.headers) ? spec.headers : undefined;
+    const headers = isPlainObject(spec.headers) ? spec.headers : undefined;
     let content: Record<string, OpenApiMediaTypeObject> | undefined;
     if (hasContent) {
       content = normalizeContentMap(spec.content as Record<string, OpenApiMediaTypeInput>, normalizeSchema);

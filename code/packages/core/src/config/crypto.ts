@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isPlainObject } from '../auth/util.js';
 import { getEnvOrFile } from './env.js';
 import { MIN_SECRET_CHARS, validateSecret } from './secret-validation.js';
 
@@ -335,10 +336,6 @@ export function decryptSecret(value: string | TaskColumnsEncryptedSecret, option
   }
   if (!value.startsWith(ENCRYPTED_PREFIX)) return value;
   return decryptEncV1(value, options);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function mapStrings(value: unknown, transform: (input: string) => string): unknown {
