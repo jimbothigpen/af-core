@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import type { DbClient } from './client.js';
-import type { TransactionClient } from './transaction.js';
+import { withWriteLock, type TransactionClient } from './transaction.js';
 
 export const DEFAULT_EVENT_RETENTION_DAYS = 7;
 export const MAX_EVENT_DATA_BYTES = 64 * 1024;
@@ -362,7 +362,7 @@ export function createEventLog(options: CreateEventLogOptions): EventLog {
       });
 
       while (true) {
-        const count = pruneOneBatch.immediate();
+        const count = await withWriteLock(client, () => pruneOneBatch.immediate());
         totalDeleted += count;
         if (count < EVENT_PRUNE_BATCH_SIZE) break;
       }
