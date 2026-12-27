@@ -298,6 +298,10 @@ export interface ExchangeAndVerifyInput {
   redirectUri?: string;
   nonce?: string;
   tokenAuthMethod?: OidcTokenAuthMethod;
+  /** Groups decide about access although the client configuration holds no group rule. */
+  requireGroups?: boolean;
+  /** Claim that carries the groups; defaults to the client's `groupsClaim`. */
+  groupsClaim?: string;
 }
 
 export interface ExchangeAndVerifyResult extends VerifiedIdentity {
@@ -887,8 +891,10 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         warn(`OIDC UserInfo request failed: ${detail}`);
-        const hasGroupRule = Object.keys(config.roleMapping).length > 0 || config.allowedGroups.length > 0;
-        const hasGroupsClaim = claims[config.groupsClaim] !== undefined && claims[config.groupsClaim] !== null;
+        const hasGroupRule =
+          input.requireGroups === true || Object.keys(config.roleMapping).length > 0 || config.allowedGroups.length > 0;
+        const groups = claims[input.groupsClaim ?? config.groupsClaim];
+        const hasGroupsClaim = groups !== undefined && groups !== null;
         if (hasGroupRule && !hasGroupsClaim) {
           throw new PublicError(
             503,

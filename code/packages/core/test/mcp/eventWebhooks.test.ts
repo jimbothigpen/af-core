@@ -1220,7 +1220,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
 
     const faultyStore: SqlWebhookSubscriptionStore = {
       get: async () => {
-        throw new Error('database connection refused at 10.0.0.42:5432');
+        throw new Error('database connection refused at db.internal.example:5432');
       },
       put: (record) => store.put(record),
       delete: (id) => store.delete(id),
@@ -1276,10 +1276,10 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     expect(caughtError).toBeInstanceOf(Error);
     const errorMessage = (caughtError as Error).message;
     expect(errorMessage).toContain('Webhook subscriptions are unavailable');
-    expect(errorMessage).not.toContain('10.0.0.42');
+    expect(errorMessage).not.toContain('db.internal.example');
     expect(errorMessage).not.toContain('database connection refused');
 
     expect(loggedErrors.length).toBeGreaterThan(0);
-    expect(JSON.stringify(loggedErrors)).toContain('database connection refused at 10.0.0.42:5432');
+    expect(JSON.stringify(loggedErrors)).toContain('database connection refused at db.internal.example:5432');
   });
 });

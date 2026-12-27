@@ -558,6 +558,8 @@ export function createLogoutHandler(
   return async function asyncLogoutHandler(request: Request): Promise<Response> {
     if (request.method !== 'POST') return methodNotAllowedResponse();
 
+    // A failed revocation must not keep the other session of this request alive: go on and report it at the end.
+    let revocationFailed = false;
     if (options.revokeSession) {
       const { sessionManager, store, env, onRevokeError } = options.revokeSession;
       try {
@@ -577,16 +579,7 @@ export function createLogoutHandler(
         } else {
           console.error('logout session revocation failed', err);
         }
-        return new Response(
-          JSON.stringify({ error: 'session_revocation_failed', message: 'Session revocation failed' }),
-          {
-            status: 503,
-            headers: {
-              'content-type': 'application/json; charset=utf-8',
-              'set-cookie': buildClearCookieHeader(),
-            },
-          },
-        );
+        revocationFailed = true;
       }
     }
 
@@ -618,6 +611,19 @@ export function createLogoutHandler(
 
     if (options.onLogout) {
       await options.onLogout(request);
+    }
+
+    if (revocationFailed) {
+      return new Response(
+        JSON.stringify({ error: 'session_revocation_failed', message: 'Session revocation failed' }),
+        {
+          status: 503,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'set-cookie': destroyedCookie ?? buildClearCookieHeader(),
+          },
+        },
+      );
     }
 
     return clearCookieResponse(destroyedCookie);

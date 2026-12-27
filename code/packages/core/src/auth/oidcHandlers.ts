@@ -27,6 +27,11 @@ import { base64UrlDecode, base64UrlEncode, getCookie, isPlainObject, timingSafeE
 export const DEFAULT_OIDC_TX_TTL_SECONDS = 10 * 60;
 export const DEFAULT_OIDC_TX_COOKIE_SUFFIX = '_oidc_tx';
 
+function hasEntries(rule: string | string[] | Record<string, string> | undefined): boolean {
+  if (rule === undefined) return false;
+  return typeof rule === 'string' ? rule.trim() !== '' : Object.keys(rule).length > 0;
+}
+
 const ALLOWED_PROVIDER_ERROR_CODES = new Set([
   // RFC 6749 §4.1.2.1
   'invalid_request',
@@ -237,7 +242,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
     return serializeTxCookie(txCookieName, '', 0, { secure, path: cookiePath });
   }
 
-  function callbackError(code: string, message: string, status: number): Response {
+  function callbackError(code: string, message: string, status: number, retryAfter?: number): Response {
     const cleared = clearTxCookie();
     if (paths?.error) {
       const errorPath = safeReturnPath(paths.error);
@@ -246,6 +251,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
     }
     const res = jsonResponse({ error: code, message }, status);
     res.headers.set('cache-control', 'no-store');
+    if (retryAfter !== undefined) res.headers.set('retry-after', String(retryAfter));
     res.headers.append('set-cookie', cleared);
     return res;
   }
@@ -316,9 +322,16 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
           codeVerifier: tx.codeVerifier,
           nonce: tx.nonce,
           ...(tokenAuthMethod !== undefined ? { tokenAuthMethod } : {}),
+          ...(hasEntries(options.access?.roleMapping) || hasEntries(options.access?.allowedGroups)
+            ? { requireGroups: true }
+            : {}),
+          ...(options.access?.groupsClaim !== undefined ? { groupsClaim: options.access.groupsClaim } : {}),
         });
       } catch (err) {
         notifyRouteError(onError, err, 'callback');
+        if (isPublicError(err)) {
+          return callbackError(err.code, err.message, err.status, err.retryAfter);
+        }
         if (err instanceof OidcError) {
           const status = err.code === 'group_not_allowed' ? 403 : 401;
           return callbackError(err.code, err.message, status);

@@ -36,6 +36,7 @@ function extractCookiePair(setCookieHeader: string): string {
 }
 
 interface FakeProviderOptions {
+  userInfoStatus?: number;
   nonceOverride?: string;
   onTokenRequest?: (info: { headers: Headers; body: URLSearchParams }) => void;
 }
@@ -86,6 +87,7 @@ function createFakeProvider(options: FakeProviderOptions = {}) {
       });
     }
     if (url === `${ISSUER}/userinfo`) {
+      if (options.userInfoStatus !== undefined) return json({ error: 'down' }, options.userInfoStatus);
       return json({ sub: 'oidc-user-123', email: 'ada@example.test', name: 'Ada Lovelace' });
     }
     throw new Error(`Unexpected fetch URL: ${url}`);
@@ -447,6 +449,36 @@ describe('createOidcHandlers', () => {
     );
     const session = await sessions.get(new Request('https://app.example.test/', { headers: { cookie: sessCookie } }));
     expect(session?.data?.roles).toEqual(['admin']);
+  });
+
+  it.each([
+    ['client configuration', { roleMapping: { admins: 'admin' } }, undefined],
+    ['handler option access', {}, { roleMapping: { admins: 'admin' } }],
+  ])('answers 503 with retry-after when UserInfo is away and a group rule is set in the %s', async (_name, clientRule, access) => {
+    const provider = createFakeProvider({ userInfoStatus: 500 });
+    const client = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: REDIRECT_URI,
+      fetch: provider.fetchImpl,
+      warn: () => {},
+      ...clientRule,
+    });
+    const sessions = createSessionManager({ service: 'test-app', secret: SESSION_SECRET });
+    const handlers = createOidcHandlers({ client, sessions, ...(access ? { access } : {}) });
+    const login = await handlers.login(new Request('https://app.example.test/api/auth/login'));
+    const cookie = extractCookiePair(login.headers.getSetCookie()[0]!);
+    const { code, state } = provider.authorize(login.headers.get('location')!);
+    const res = await handlers.callback(
+      new Request(`https://app.example.test/api/auth/callback?code=${code}&state=${encodeURIComponent(state)}`, {
+        headers: { cookie },
+      }),
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('5');
+    expect(await res.json()).toMatchObject({ error: 'oidc_unavailable' });
+    expect(res.headers.getSetCookie().some((c) => c.startsWith(`${sessions.cookieName}=`))).toBe(false);
   });
 
   it('sanitizes unsafe returnTo values to /', async () => {

@@ -1,3 +1,4 @@
+import type { SessionStore } from '../../src/auth/sessionStore.js';
 import { randomUUID } from 'node:crypto';
 import BetterSqlite from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -296,6 +297,37 @@ describe('createLogoutHandler', () => {
     });
     expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
     expect(onRevokeError).toHaveBeenCalledTimes(1);
+  });
+
+  it('core-715: a failed local revocation still ends the session in the session store', async () => {
+    const sm = createSessionManager({ service: 'rsch', secret: SECRET });
+    const cookie = sm.create({ sub: 'u1', authMethod: 'local' }).setCookie.split(';')[0]!;
+    const revoke = vi.fn(async () => {});
+    const onLogout = vi.fn();
+    const logout = createLogoutHandler({
+      service: 'rsch',
+      sessionStore: { revoke } as unknown as SessionStore,
+      onLogout,
+      revokeSession: {
+        sessionManager: sm,
+        store: {
+          findByUsername: () => null,
+          findById: () => {
+            throw new Error('db down');
+          },
+          createUser: () => {
+            throw new Error('unused');
+          },
+        },
+        onRevokeError: () => {},
+      },
+    });
+    const res = await logout(new Request('http://localhost/api/auth/logout', { method: 'POST', headers: { cookie } }));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'session_revocation_failed' });
+    expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(onLogout).toHaveBeenCalledTimes(1);
   });
 
   it('core-715: logs error by default and answers 503 session_revocation_failed when revocation throws, and 204 on normal sign-out', async () => {
