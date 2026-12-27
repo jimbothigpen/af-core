@@ -291,6 +291,104 @@ it('does not store the plain key in the database', async () => {
         );
         expect(authDisabled).toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
       });
+
+      it('finds keys across all tenants when created without tenantId and touches lastUsedAt on that row', async () => {
+        const storeA = createDbApiKeyStore(client, { tenantId: 'tenant-a', service: 'svc' });
+        const storeB = createDbApiKeyStore(client, { tenantId: 'tenant-b', service: 'svc' });
+        const storeAny = createDbApiKeyStore(client, { service: 'svc' });
+
+        const keyB = await storeB.create({ name: 'beta-key', scopes: ['b:read'] });
+        const hashB = hashApiKey(keyB.key);
+
+        const foundByAny = await storeAny.findByHash(hashB);
+        expect(foundByAny).not.toBeNull();
+        expect(foundByAny?.id).toBe(keyB.record.id);
+        expect(foundByAny?.tenantId).toBe('tenant-b');
+
+        expect(await storeA.findByHash(hashB)).toBeNull();
+
+        const touchedAt = new Date('2026-03-01T10:00:00.000Z');
+        await storeAny.touchLastUsed(keyB.record.id, touchedAt);
+        expect((await storeB.list())[0]?.lastUsedAt?.getTime()).toBe(touchedAt.getTime());
+
+        const authOk = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${keyB.key}` },
+          }),
+          { service: 'svc', store: storeAny, localKeyPrefixes: ['svc_live_'] },
+        );
+        expect(authOk.ok).toBe(true);
+        if (authOk.ok) {
+          expect(authOk.tenantId).toBe('tenant-b');
+        }
+
+        // Other operations on storeAny still stay inside its default tenant.
+        expect(await storeAny.list()).toEqual([]);
+        expect(await storeAny.revoke(keyB.record.id)).toBeNull();
+      });
+
+      it('enforces local_users.is_active by created_by in the same tenant when user_id is null', async () => {
+        const store = createDbApiKeyStore(client, { tenantId: 'tenant-b', service: 'svc' });
+        const activeLit = backend === 'postgres' ? 'true' : '1';
+        const inactiveLit = backend === 'postgres' ? 'false' : '0';
+        const activeLocalId = 'local-active-1';
+        const disabledLocalId = 'local-disabled-1';
+        const otherTenantLocalId = 'local-other-tenant';
+
+        const insertLocalUsersSql = `INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, created_at, updated_at)
+           VALUES ('${activeLocalId}', 'tenant-b', 'local-alice', 'hash', 'user', ${activeLit}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                  ('${disabledLocalId}', 'tenant-b', 'local-bob', 'hash', 'user', ${inactiveLit}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                  ('${otherTenantLocalId}', 'tenant-a', 'local-carol', 'hash', 'user', ${inactiveLit}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`;
+        if (client.backend === 'postgres') {
+          await client.pool.query(insertLocalUsersSql);
+        } else {
+          client.sqlite.exec(insertLocalUsersSql);
+        }
+
+        const activeKey = await store.create({ name: 'local-alice-key', createdBy: activeLocalId });
+        const disabledKey = await store.create({ name: 'local-bob-key', createdBy: disabledLocalId });
+        const crossTenantCreatorKey = await store.create({
+          name: 'cross-tenant-creator-key',
+          createdBy: otherTenantLocalId,
+        });
+        const noLocalUserKey = await store.create({ name: 'svc-key', createdBy: 'external-admin' });
+
+        const foundActive = await store.findByHash(hashApiKey(activeKey.key));
+        expect(foundActive?.ownerActive).toBe(true);
+
+        const foundDisabled = await store.findByHash(hashApiKey(disabledKey.key));
+        expect(foundDisabled?.ownerActive).toBe(false);
+
+        const foundCrossTenant = await store.findByHash(hashApiKey(crossTenantCreatorKey.key));
+        expect(foundCrossTenant?.ownerActive).toBeUndefined();
+
+        const foundNoLocalUser = await store.findByHash(hashApiKey(noLocalUserKey.key));
+        expect(foundNoLocalUser?.ownerActive).toBeUndefined();
+
+        const authActive = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${activeKey.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'] },
+        );
+        expect(authActive.ok).toBe(true);
+
+        const authDisabled = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${disabledKey.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'] },
+        );
+        expect(authDisabled).toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
+
+        const authNoLocalUser = await authenticateApiKey(
+          new Request('http://localhost/test', {
+            headers: { authorization: `Bearer ${noLocalUserKey.key}` },
+          }),
+          { service: 'svc', store, localKeyPrefixes: ['svc_live_'] },
+        );
+        expect(authNoLocalUser.ok).toBe(true);
+      });
     },
   );
 }
