@@ -13,6 +13,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
+import { readCoreEnv } from '../contract/env.js';
 import { assertSecrets } from '../config/secret-validation.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 import {
@@ -321,6 +322,12 @@ export interface AsyncSessionManager {
   revokeSubject(sub: string, tenantId?: string): Promise<number>;
 }
 
+function sessionMaxAgeFromEnv(env: NodeJS.ProcessEnv): number {
+  const seconds = readCoreEnv('AUTH_SESSION_MAX_AGE_SECONDS', env);
+  if (seconds < 1) throw new Error('Invalid integer for AUTH_SESSION_MAX_AGE_SECONDS: below minimum 1');
+  return seconds;
+}
+
 /** Creates a session manager bound to a service (or `cookieName`), signing secrets, and optional store. */
 export function createSessionManager(options: StatefulSessionOptions): AsyncSessionManager;
 export function createSessionManager(options: SessionOptions): SessionManager;
@@ -341,7 +348,7 @@ export function createSessionManager(options: SessionOptions): SessionManager | 
     { env: options.env },
   );
 
-  const maxAgeSeconds = options.maxAgeSeconds ?? 7 * 24 * 60 * 60;
+  const maxAgeSeconds = options.maxAgeSeconds ?? sessionMaxAgeFromEnv(options.env ?? process.env);
   const clock = options.now ?? (() => new Date());
   const cookieOpts: Omit<SessionCookieOptions, 'service'> = {
     cookieName,

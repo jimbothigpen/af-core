@@ -19,6 +19,8 @@
  *   without `$schema` or the safe-integer bounds Zod adds to integers.
  * - Opt-in lazy catalog mode and per-request tool allow-lists shape discovery
  *   without changing the enforced handler path.
+ * - In development, `createMcpHandler` warns about tools that break
+ *   `mcpContract`; `errorForm: 'contract'` answers refusals in core's error form.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -26,10 +28,16 @@ import { McpServer, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { CallToolResult, ToolAnnotations, Tool } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import {
+  lintListAnswer,
+  lintTools,
+  type McpLintFinding,
+  type McpLintOptions,
+} from '../contract/mcp.js';
 import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { readBodyWithLimit } from '../ops/bodyLimit.js';
-import { apiError, publicError, type ErrorLogger } from '../ops/errors.js';
+import { apiError, errorCodes, publicError, type CommonErrorCode, type ErrorLogger } from '../ops/errors.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { createLogger, redactSensitiveFields, type Logger } from '../ops/logger.js';
 import { DEFAULT_MAX_OUTPUT_CHARS, MIN_OUTPUT_BUDGET_CHARS, applyOutputBudget } from './budget.js';
@@ -204,6 +212,11 @@ export interface LazyMcpGatewayOptions {
   skills?: SkillProvider;
   /** Tool output budget in characters. Defaults to 24 000. */
   maxOutputChars?: number;
+  /**
+   * Text of a refused tool call: `'message'` (default) is the message alone,
+   * `'contract'` is core's error form `{ error, message }` as JSON.
+   */
+  errorForm?: 'message' | 'contract';
   /** Receives one record per tool invocation or denial. */
   onAudit?: (event: McpToolAuditEvent) => void | Promise<void>;
   /**
@@ -246,6 +259,12 @@ export interface McpHandlerOptions {
    * handler throws. Use the service's short name (e.g. `msgs` for `af-msgs`).
    */
   toolPrefix?: string;
+  /**
+   * Warns through `logger` about tools that break `mcpContract`. Defaults to on
+   * when `NODE_ENV` is `development`; an object sets the limits and ignored
+   * rules. The short service name is `toolPrefix`, else `name` without `af-`.
+   */
+  lint?: boolean | McpLintOptions;
   /** Custom scope matcher or alias config; defaults to exact + `admin`/`*` wildcard. */
   scopeMatcher?: McpScopeMatcher | McpScopeMatcherOptions;
   /** Optional request rate limit enforced after authentication. */
@@ -277,6 +296,11 @@ export interface McpHandlerOptions {
   skills?: SkillProvider;
   /** Tool output budget in characters. Defaults to 24 000. */
   maxOutputChars?: number;
+  /**
+   * Text of a refused tool call: `'message'` (default) is the message alone,
+   * `'contract'` is core's error form `{ error, message }` as JSON.
+   */
+  errorForm?: 'message' | 'contract';
   /** Receives one record per tool invocation or denial. */
   onAudit?: (event: McpToolAuditEvent) => void | Promise<void>;
   /**
@@ -491,18 +515,51 @@ function budgetedToolError(message: string, maxOutputChars: number): CallToolRes
   return { content: [{ type: 'text', text: budget.text }], isError: true };
 }
 
-async function extractErrorMessage(response: Response): Promise<string> {
+interface Refusal {
+  error: string;
+  message: string;
+  requestId?: string;
+}
+
+/** Core's error form within the budget: a long message is cut, the code stays. */
+function contractErrorText(refusal: Refusal, maxOutputChars: number): string {
+  const full = JSON.stringify(refusal);
+  if (full.length <= maxOutputChars) return full;
+  const cut = (kept: number): string =>
+    JSON.stringify({ ...refusal, message: refusal.message.slice(0, kept), truncated: true });
+  let low = 0;
+  let high = refusal.message.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (cut(mid).length <= maxOutputChars) low = mid;
+    else high = mid - 1;
+  }
+  return cut(low);
+}
+
+async function extractError(response: Response): Promise<Refusal> {
+  const fallback = response.status >= 500 ? 'internal_error' : 'invalid_request';
   const text = await response.text();
-  if (!text) return 'Internal error';
+  if (!text) return { error: fallback, message: 'Internal error' };
   try {
-    const parsed = JSON.parse(text) as { message?: unknown };
+    const parsed = JSON.parse(text) as { error?: unknown; message?: unknown; requestId?: unknown };
     if (typeof parsed.message === 'string' && parsed.message.length > 0) {
-      return parsed.message;
+      return {
+        error: typeof parsed.error === 'string' ? parsed.error : fallback,
+        message: parsed.message,
+        ...(typeof parsed.requestId === 'string' ? { requestId: parsed.requestId } : {}),
+      };
     }
   } catch {
     /* not JSON */
   }
-  return text;
+  return { error: fallback, message: text };
+}
+
+/** Checks of the contract that need a call: what a tool answers and how it refuses. */
+interface CallLint {
+  answer(name: string, value: unknown): void;
+  error(name: string, error: unknown): void;
 }
 
 /**
@@ -766,10 +823,14 @@ const liveRequests = new AsyncLocalStorage<readonly Request[]>();
  * All authorization, budgeting, auditing, tenant, and cancellation behaviour
  * lives here so lazy mode cannot bypass it.
  */
-function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
+function makeGatewayHandler(options: LazyMcpGatewayOptions, callLint?: CallLint): McpHandler {
   validateGatewayOptions(options);
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const scopeMatcher = resolveScopeMatcher(options.scopeMatcher);
+  const refused = (code: CommonErrorCode, message: string): CallToolResult =>
+    options.errorForm === 'contract'
+      ? { content: [{ type: 'text', text: contractErrorText({ error: code, message }, maxOutputChars) }], isError: true }
+      : budgetedToolError(message, maxOutputChars);
   const limiter = options.rateLimit ? (options.rateLimit.limiter ?? createRateLimiter()) : undefined;
   const logger = options.logger ?? getDefaultMcpLogger();
   let warnedMissingPublicUrl = false;
@@ -899,7 +960,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       if (!isListed(tool, allowlist)) {
         const message = `Tool ${tool.name} is not allowed`;
         await auditDenied(tool, formerName, message, startedAt);
-        return budgetedToolError(message, maxOutputChars);
+        return refused('forbidden', message);
       }
       // Validation runs before scope checks so eager denials match the SDK,
       // which validates arguments before invoking the registered callback.
@@ -907,19 +968,20 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       if (parsed && !parsed.success) {
         const message = `MCP error ${ProtocolErrorCode.InvalidParams}: Input validation error: Invalid arguments for tool ${tool.name}: ${parsed.error}`;
         await auditDenied(tool, formerName, message, startedAt);
-        return budgetedToolError(message, maxOutputChars);
+        return refused('invalid_request', message);
       }
       const missing = (tool.scopes ?? []).filter((scope) => !scopeMatcher(auth.scopes, scope, auth));
       if (missing.length > 0) {
         const message = `Missing required scope(s): ${missing.join(', ')}`;
         await auditDenied(tool, formerName, message, startedAt);
-        return budgetedToolError(message, maxOutputChars);
+        return refused('forbidden', message);
       }
       try {
         const raw = await tool.invoke(
           parsed?.success ? parsed.data : (args ?? {}) as Record<string, unknown>,
           extra,
         );
+        callLint?.answer(tool.name, raw);
         const budget = applyOutputBudget(raw, maxOutputChars);
         await emitAudit({
           tool: tool.name,
@@ -935,11 +997,14 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         });
         return { content: [{ type: 'text', text: budget.text }] };
       } catch (error) {
+        callLint?.error(tool.name, error);
         const rawMessage = error instanceof Error ? error.message : String(error);
         const mappedResponse = await mapError(error, effectiveRequest);
-        const safeMessage = await extractErrorMessage(mappedResponse);
+        const safe = await extractError(mappedResponse);
         await auditDenied(tool, formerName, rawMessage, startedAt);
-        return budgetedToolError(safeMessage, maxOutputChars);
+        return options.errorForm === 'contract'
+          ? { content: [{ type: 'text', text: contractErrorText(safe, maxOutputChars) }], isError: true }
+          : budgetedToolError(safe.message, maxOutputChars);
       }
     };
 
@@ -1008,10 +1073,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       if (!policy.lazy) {
         const found = resolve(name);
         if (!found) {
-          return budgetedToolError(
-            `MCP error ${ProtocolErrorCode.InvalidParams}: Tool ${name} not found`,
-            maxOutputChars,
-          );
+          return refused('not_found', `MCP error ${ProtocolErrorCode.InvalidParams}: Tool ${name} not found`);
         }
         return execute(found, args, context);
       }
@@ -1019,23 +1081,23 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       if (name === META_DESCRIBE) {
         if (typeof args !== 'object' || args === null || Array.isArray(args)
           || Object.keys(args).some((key) => key !== 'name' && key !== 'names')) {
-          return budgetedToolError('Invalid arguments for mcp_describe_tool', maxOutputChars);
+          return refused('invalid_request', 'Invalid arguments for mcp_describe_tool');
         }
         const names: string[] = [];
         if (typeof args.name === 'string') names.push(args.name);
         if (args.names !== undefined) {
           if (!Array.isArray(args.names) || !args.names.every((item) => typeof item === 'string')) {
-            return budgetedToolError('Invalid arguments for mcp_describe_tool', maxOutputChars);
+            return refused('invalid_request', 'Invalid arguments for mcp_describe_tool');
           }
           names.push(...(args.names as string[]));
         }
-        if (names.length === 0) return budgetedToolError('Provide name or names', maxOutputChars);
+        if (names.length === 0) return refused('invalid_request', 'Provide name or names');
         const requested = new Set(names);
         const described = new Map<string, LazyMcpCatalogTool>();
         for (const requestedName of requested) {
           const currentName = aliases.get(requestedName) ?? requestedName;
           const tool = discoverable.find((candidate) => candidate.name === currentName);
-          if (!tool) return budgetedToolError('Tool not found or forbidden', maxOutputChars);
+          if (!tool) return refused('not_found', 'Tool not found or forbidden');
           described.set(currentName, tool);
         }
         const budget = applyOutputBudget(describeTools([...described.values()]), maxOutputChars);
@@ -1048,14 +1110,14 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
           || typeof args.name !== 'string'
           || (args.arguments !== undefined
             && (typeof args.arguments !== 'object' || args.arguments === null || Array.isArray(args.arguments)))) {
-          return budgetedToolError('Invalid arguments for mcp_call_tool', maxOutputChars);
+          return refused('invalid_request', 'Invalid arguments for mcp_call_tool');
         }
         const found = resolve(args.name);
-        if (!found) return budgetedToolError('Tool not found or forbidden', maxOutputChars);
+        if (!found) return refused('not_found', 'Tool not found or forbidden');
         return execute(found, args.arguments ?? {}, context);
       }
 
-      return budgetedToolError(`Tool ${name} not found`, maxOutputChars);
+      return refused('not_found', `Tool ${name} not found`);
     });
 
     return server;
@@ -1165,6 +1227,45 @@ export function createLazyMcpGatewayHandler(options: LazyMcpGatewayOptions): Mcp
 }
 
 /**
+ * Warns about the tools that break `mcpContract` and returns the checks that
+ * need a call; `undefined` when linting is off. Each warning is logged once.
+ */
+function lintAtBuild(
+  options: McpHandlerOptions,
+  tools: ReadonlyMap<string, McpToolDefinition>,
+): CallLint | undefined {
+  const enabled = options.lint ?? process.env.NODE_ENV === 'development';
+  if (enabled === false) return undefined;
+  const lint = typeof enabled === 'object' ? enabled : {};
+  const logger = (options.logger ?? getDefaultMcpLogger()) as Partial<Logger>;
+  const seen = new Set<string>();
+  const report = ({ tool, rule, message }: McpLintFinding): void => {
+    if (lint.ignore?.includes(rule)) return;
+    const text = `MCP tool ${tool} breaks the contract (${rule}): ${message}`;
+    if (seen.has(text)) return;
+    seen.add(text);
+    if (typeof logger.warn === 'function') logger.warn(text);
+    else console.warn(text);
+  };
+  lintTools([...tools.values()], options.toolPrefix ?? options.name, lint).forEach(report);
+
+  const codes = lint.errorCodes ?? errorCodes;
+  return {
+    answer(name, value) {
+      const message = lintListAnswer(tools.get(name)!, value);
+      if (message) report({ tool: name, rule: 'list', message });
+    },
+    error(name, error) {
+      if (!(error instanceof Error) || !isPublicError(error)) return;
+      const { code } = error as Error & { code: string };
+      if (!Object.hasOwn(codes, code) && !Object.hasOwn(errorCodes, code)) {
+        report({ tool: name, rule: 'errors', message: `refusal code "${code}" is not in errorCodes` });
+      }
+    },
+  };
+}
+
+/**
  * Creates a Web Standard MCP request handler.
  *
  * @example
@@ -1206,6 +1307,7 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     tools.set(tool.name, tool);
   }
   indexFormerNames(tools);
+  const callLint = lintAtBuild(options, tools);
 
   return makeGatewayHandler({
     name: options.name,
@@ -1224,6 +1326,7 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     logger: options.logger,
     skills: options.skills,
     maxOutputChars: options.maxOutputChars,
+    errorForm: options.errorForm,
     onAudit: options.onAudit,
     protectedResourceMetadata: options.protectedResourceMetadata,
     catalog: () => [...tools.values()].map((tool) => ({
@@ -1253,5 +1356,5 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
       invoke: (args: Record<string, unknown>, context: McpToolContext) => tool.handler(args as never, context),
     })),
     dispatch: async (name, args, context) => tools.get(name)!.handler(args as never, context),
-  });
+  }, callLint);
 }

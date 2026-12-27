@@ -101,7 +101,7 @@ describe('localUsersRoutes', () => {
     const res = await router(jsonReq('/api/auth/local-users', 'GET'));
     expect(res.status).toBe(403);
     expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.json()).toEqual({ error: 'Local login is disabled' });
+    expect(await res.json()).toEqual({ error: 'local_login_disabled', message: 'Local login is disabled' });
   });
 
   it('requires authentication (401) and admin role (403) on management routes', async () => {

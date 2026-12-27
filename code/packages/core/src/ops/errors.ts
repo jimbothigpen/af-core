@@ -12,6 +12,184 @@ import { json } from './response.js';
  * response while logging the redacted detail with the same `requestId`.
  */
 
+export type CommonErrorCode =
+  'unauthorized' | 'forbidden' | 'not_found' | 'method_not_allowed' | 'conflict' | 'invalid_request' | 'body_too_large' | 'unsupported_media_type' | 'rate_limited' | 'unavailable';
+
+export interface ErrorCodeDefinition {
+  status: number;
+  meaning: string;
+  /** Further statuses core answers with this code. */
+  alsoStatus?: readonly number[];
+  /** The answer carries `Retry-After`. */
+  retryAfter?: boolean;
+  /** Older core spelling of a common case; clients treat both alike. */
+  sameAs?: CommonErrorCode;
+}
+
+const commonCodes = {
+  unauthorized: { status: 401, meaning: 'No valid credential' },
+  forbidden: { status: 403, meaning: 'The caller lacks the right' },
+  not_found: { status: 404, meaning: 'No such address or object' },
+  method_not_allowed: { status: 405, meaning: 'The address does not take this method' },
+  conflict: { status: 409, meaning: 'The request contradicts the current state' },
+  invalid_request: { status: 400, meaning: 'The request is malformed or a value is invalid' },
+  body_too_large: { status: 413, meaning: 'The request body is too large' },
+  unsupported_media_type: { status: 415, meaning: 'The content type is not accepted' },
+  rate_limited: { status: 429, meaning: 'Too many requests; retry after Retry-After', retryAfter: true },
+  unavailable: { status: 503, meaning: 'The service cannot answer now' },
+} satisfies Record<CommonErrorCode, ErrorCodeDefinition>;
+
+/** Codes core also answers with. They stay on the wire as they are. */
+const coreCodes = {
+  payload_too_large: { status: 413, meaning: 'The request body is too large', sameAs: 'body_too_large' },
+  invalid_json: { status: 400, meaning: 'The request body is not valid JSON', sameAs: 'invalid_request' },
+  validation_error: { status: 400, meaning: 'A value in the request is invalid', sameAs: 'invalid_request' },
+  service_unavailable: { status: 503, meaning: 'A dependency of the request failed', sameAs: 'unavailable' },
+  authentication_unavailable: { status: 503, meaning: 'The credential could not be checked', sameAs: 'unavailable' },
+  internal_error: { status: 500, meaning: 'Unexpected failure' },
+  request_timeout: { status: 408, meaning: 'The request body did not arrive in time' },
+  invalid_limit: { status: 400, meaning: 'limit is not a positive integer' },
+  invalid_cursor: { status: 400, meaning: 'cursor does not belong to the list' },
+  invalid_date: { status: 400, meaning: 'A date filter is not ISO 8601' },
+  invalid_event_cursor: { status: 400, meaning: 'The event cursor is invalid' },
+  unknown_setting: { status: 400, meaning: 'No setting has this key' },
+  config_locked: { status: 409, meaning: 'Runtime configuration changes are locked' },
+  config_conflict: { status: 409, meaning: 'The setting changed since it was read' },
+  idempotency_completed: { status: 409, meaning: 'The request completed without a stored reply' },
+  idempotency_conflict: { status: 409, meaning: 'The idempotency key was used for another request' },
+  idempotency_in_progress: { status: 409, meaning: 'The request is still running' },
+  idempotency_expired: { status: 409, meaning: 'The request reservation expired' },
+  csrf_rejected: { status: 403, meaning: 'Cross-site request rejected' },
+  csrf_origin_mismatch: { status: 403, meaning: 'Sign-in from a foreign origin' },
+  forbidden_origin: { status: 403, meaning: 'The Origin header is not allowed' },
+  local_login_disabled: { status: 403, meaning: 'Local login is switched off' },
+  missing_username: { status: 400, meaning: 'Sign-in without a user name' },
+  invalid_credentials: { status: 401, meaning: 'Wrong user name or password' },
+  invalid_password: { status: 401, meaning: 'The current password is wrong' },
+  local_account_required: { status: 403, meaning: 'Only local accounts have a password' },
+  local_account_not_found: { status: 403, meaning: 'The caller has no changeable local account' },
+  account_disabled: { status: 403, meaning: 'The account is disabled' },
+  read_only_user: { status: 403, meaning: 'The account cannot be changed' },
+  cannot_disable_self: { status: 400, meaning: 'Administrators cannot disable themselves' },
+  cannot_demote_self: { status: 400, meaning: 'Administrators cannot demote themselves' },
+  not_supported: { status: 501, meaning: 'The user store cannot do this' },
+  unsupported: { status: 501, meaning: 'The user store cannot do this' },
+  missing_token: { status: 401, meaning: 'No bearer credential was sent' },
+  invalid_token: { status: 401, meaning: 'The token or key is invalid' },
+  revoked: { status: 401, meaning: 'The key is revoked' },
+  expired: { status: 401, meaning: 'The key has expired' },
+  invalid_expiry: { status: 401, meaning: 'The key has an invalid expiry' },
+  owner_inactive: { status: 401, meaning: 'The key owner is inactive' },
+  no_store: { status: 401, meaning: 'Local API keys are not configured' },
+  central_keys_disabled: { status: 401, meaning: 'Central keys are not accepted' },
+  kill_switch: { status: 403, meaning: 'The key is disabled centrally' },
+  introspection_unavailable: { status: 503, meaning: 'The key could not be checked centrally' },
+  mcp_disabled: { status: 404, meaning: 'The MCP endpoint is switched off' },
+  mcp_tool_error: { status: 502, meaning: 'A downstream MCP tool failed' },
+  not_configured: { status: 404, meaning: 'The feature is not configured' },
+  ui_disabled: { status: 404, meaning: 'The web UI is switched off' },
+  provider_unavailable: { status: 502, meaning: 'The OIDC provider cannot be reached' },
+  oidc_provider_error: { status: 502, meaning: 'The OIDC provider failed' },
+  oidc_unavailable: { status: 503, meaning: 'The OIDC provider could not confirm the groups' },
+  invalid_state: { status: 400, meaning: 'The OIDC state is invalid or expired' },
+  provider_error: { status: 400, meaning: 'The OIDC provider returned an unknown error' },
+  session_revocation_failed: { status: 503, meaning: 'The session could not be revoked' },
+  unauthorized_client: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  access_denied: { status: 400, meaning: 'Passed through from the OIDC provider', alsoStatus: [403] },
+  unsupported_response_type: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  invalid_scope: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  server_error: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  temporarily_unavailable: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  interaction_required: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  login_required: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  account_selection_required: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  consent_required: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  invalid_request_uri: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  invalid_request_object: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  request_not_supported: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  request_uri_not_supported: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  registration_not_supported: { status: 400, meaning: 'Passed through from the OIDC provider' },
+  group_not_allowed: { status: 403, meaning: 'The signed-in user may not use the service' },
+  no_role: { status: 403, meaning: 'The signed-in user may not use the service' },
+  http_error: { status: 401, meaning: 'OIDC sign-in failed' },
+  insecure_url: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_allowed_groups: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_audience: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_code_verifier: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_discovery: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_issuer: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_jwks: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_nonce: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_role_mapping: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_signature: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_token_response: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_url: { status: 401, meaning: 'OIDC sign-in failed' },
+  invalid_userinfo: { status: 401, meaning: 'OIDC sign-in failed' },
+  missing_client_id: { status: 401, meaning: 'OIDC sign-in failed' },
+  missing_id_token: { status: 401, meaning: 'OIDC sign-in failed' },
+  missing_issuer: { status: 401, meaning: 'OIDC sign-in failed' },
+  missing_redirect_uri: { status: 401, meaning: 'OIDC sign-in failed' },
+  revocation_failed: { status: 401, meaning: 'OIDC sign-in failed' },
+  token_exchange_failed: { status: 401, meaning: 'OIDC sign-in failed' },
+  token_expired: { status: 401, meaning: 'OIDC sign-in failed' },
+  unknown_key: { status: 401, meaning: 'OIDC sign-in failed' },
+  unsupported_alg: { status: 401, meaning: 'OIDC sign-in failed' },
+  userinfo_failed: { status: 401, meaning: 'OIDC sign-in failed' },
+} satisfies Record<string, ErrorCodeDefinition>;
+
+export type ErrorCode = CommonErrorCode | keyof typeof coreCodes;
+
+/** The closed list of error codes (`body.error`) of `af-core`. */
+export const errorCodes: Readonly<Record<ErrorCode, ErrorCodeDefinition>> = Object.freeze({
+  ...commonCodes,
+  ...coreCodes,
+});
+
+/** Other spellings of the common cases, refused as a service's own code. */
+const SYNONYMS: Readonly<Record<CommonErrorCode, readonly string[]>> = {
+  unauthorized: ['unauthenticated', 'not_authenticated', 'authentication_required', 'auth_required', 'unauthorised'],
+  forbidden: ['not_authorized', 'permission_denied', 'insufficient_permissions', 'insufficient_scope'],
+  not_found: ['resource_not_found', 'does_not_exist'],
+  method_not_allowed: ['method_not_supported'],
+  conflict: ['already_exists', 'duplicate'],
+  invalid_request: ['bad_request', 'invalid_input', 'invalid_parameter', 'invalid_argument', 'invalid_body', 'validation_failed'],
+  body_too_large: ['request_too_large', 'request_entity_too_large', 'content_too_large'],
+  unsupported_media_type: ['unsupported_content_type', 'invalid_content_type'],
+  rate_limited: ['rate_limit_exceeded', 'too_many_requests', 'throttled'],
+  unavailable: ['temporary_unavailable', 'not_available'],
+};
+
+/**
+ * Adds a service's own codes to {@link errorCodes}. Throws when a code is not
+ * in small letters with underscores, is already core's, or names a common case
+ * under another word.
+ */
+export function defineErrorCodes<const T extends Record<string, ErrorCodeDefinition>>(
+  own: T,
+): Readonly<Record<ErrorCode | keyof T, ErrorCodeDefinition>> {
+  const refuse = (code: string, why: string): never => {
+    throw new Error(`Invalid error code "${code}": ${why}`);
+  };
+  const normalize = (text: string): string => text.trim().toLowerCase().replace(/[.\s]+/g, ' ').trim();
+  for (const [code, definition] of Object.entries(own)) {
+    if (!/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(code)) refuse(code, 'use small letters with underscores');
+    if (Object.hasOwn(errorCodes, code)) refuse(code, 'core already defines it');
+    if (!Number.isInteger(definition.status) || definition.status < 400 || definition.status > 599) {
+      refuse(code, 'status must be 400 to 599');
+    }
+    if (!definition.meaning.trim()) refuse(code, 'meaning is required');
+    for (const [common, commonDefinition] of Object.entries(commonCodes)) {
+      if (
+        SYNONYMS[common as CommonErrorCode].includes(code) ||
+        normalize(definition.meaning) === normalize(commonDefinition.meaning)
+      ) {
+        refuse(code, `use "${common}" for this case`);
+      }
+    }
+  }
+  return Object.freeze({ ...errorCodes, ...own }) as Readonly<Record<ErrorCode | keyof T, ErrorCodeDefinition>>;
+}
+
 export interface PublicErrorOptions extends ErrorOptions {
   /** Optional `Retry-After` delay in seconds (e.g. for `429` or `503`). */
   retryAfter?: number;
