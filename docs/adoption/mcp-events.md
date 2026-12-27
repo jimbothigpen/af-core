@@ -2,7 +2,7 @@
 
 This guide shows how to let a service offer SEP-3415 MCP events, subscribe to events from another service, and enable web address (webhook) delivery using `@agent-fabric/core`.
 
-All symbol names, options, and defaults below match `main` of `af-core`.
+All symbol names, options, and defaults below match `@agent-fabric/core` 0.4.0.
 
 ---
 
@@ -414,10 +414,10 @@ export function buildWebhookEnabledMcpHandler(options: {
 | `eventOptions.webhooks` | `ttlMs` | `3_600_000` (`DEFAULT_EVENT_WEBHOOK_TTL_MS`, 1 hour) | Longest webhook subscription TTL granted in ms |
 | `eventOptions.webhooks` | `trustedOrigins` | `undefined` (none) | Exact `scheme://host:port` origins exempt from HTTPS/private-address rules |
 | `eventOptions.webhooks` | `resume` | `true` | Takes over stored subscriptions on startup and every quarter of `ttlMs` |
-| `createSqlWebhookSubscriptionStore` | `client` | — (required) | `DbClient` (`af_event_webhooks` table from `coreMigrations`) |
+| `createSqlWebhookSubscriptionStore` | `client` | — (required) | `DbClient` (`af_event_webhooks` and `af_event_webhook_deliveries` tables from `coreMigrations`) |
 | `createSqlWebhookSubscriptionStore` | `secrets` | — (required) | `SecretStore` used to encrypt and store webhook signing secrets |
 | `createSqlWebhookSubscriptionStore` | `logger` | `undefined` | Logs unreadable subscription secrets without blocking other deliveries |
-| `createSqlWebhookSubscriptionStore` | `now` | `Date.now` | Clock function returning epoch milliseconds (used by `pruneExpired`) |
+| `createSqlWebhookSubscriptionStore` | `now` | `Date.now` | Clock function returning epoch milliseconds (used by `pruneExpired`, `claimDelivery`, and `completeDelivery`) |
 
 ### What changes for users
 
