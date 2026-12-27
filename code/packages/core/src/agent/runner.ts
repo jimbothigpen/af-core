@@ -459,12 +459,15 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   } catch (runError) {
     error = errorMessage(runError);
     finishReason = signal.aborted ? (timedOut ? 'timeout' : 'aborted') : 'error';
-    const { message: publicError } = resolvePublicAgentError(runError, {
-      logger: config.logger,
-      onError: config.onError,
-      context: { source: 'model' },
-      logMessage: 'Agent execution error',
-    });
+    // A cancelled or timed-out run is no fault: nothing to log, and the reason may hold internal text.
+    const publicError = signal.aborted
+      ? timedOut ? 'timeout' : 'aborted'
+      : resolvePublicAgentError(runError, {
+          logger: config.logger,
+          onError: config.onError,
+          context: { source: 'model' },
+          logMessage: 'Agent execution error',
+        }).message;
     context.onPublicError?.(publicError);
     await emit({ type: 'error', error: publicError, finishReason });
   } finally {
@@ -642,12 +645,14 @@ export function createAgentRunner(config: AgentRunnerConfig): AgentRunner {
               : result;
           await channel.push({ type: 'done', result: streamResult });
         } catch (streamError) {
-          const { message } = resolvePublicAgentError(streamError, {
-            logger: config.logger,
-            onError: config.onError,
-            context: { source: 'stream' },
-            logMessage: 'Agent stream error',
-          });
+          const message = signal.aborted
+            ? 'aborted'
+            : resolvePublicAgentError(streamError, {
+                logger: config.logger,
+                onError: config.onError,
+                context: { source: 'stream' },
+                logMessage: 'Agent stream error',
+              }).message;
           await channel.push({ type: 'error', error: message, finishReason: 'error' });
         } finally {
           signal.removeEventListener('abort', onAbort);

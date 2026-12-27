@@ -5,7 +5,7 @@
 ### `@agent-fabric/core`
 
 - **Non-breaking**: `createMcpClient` `options.token` now accepts a sync or async function evaluated before each request, and retries once after HTTP `401` when the function returns a new key. (`core-739`)
-- **Non-breaking**: `createAgentRunner` and agent SSE helpers apply the `publicError` rule to model, tool, and stream errors (`PublicError` keeps its text; other errors become `Internal error` with a `requestId` while logging the cause and calling `onError`). (`core-730`)
+- **Non-breaking**: `createAgentRunner` and agent SSE helpers apply the `publicError` rule to model, tool, and stream errors (`PublicError` keeps its text; other errors become `Internal error` with a `requestId` while logging the cause and calling `onError`); the error text of a remote MCP tool from `loadMcpTools` still reaches the model. (`core-730`)
 - **Breaking (`@agent-fabric/core/net`)**: cross-origin redirects in `safeFetch` and `createGuardedFetch` now keep only `CROSS_ORIGIN_ALLOWED_HEADERS` (`accept`, `accept-language`, `accept-encoding`, `content-type`, `content-language`, `user-agent`, `cache-control`, `range`, `if-none-match`, `if-modified-since`), replacing `CROSS_ORIGIN_SECRET_HEADERS`. (`core-732`)
 - **Non-breaking**: `createConfigInvalidation` `subscribe()` now returns immediately with its cleanup function while subscribing in the background, retries on `ready`, logs once per outage, and emits `{"reconnect":true}` on late success. (`core-723`)
 - **Non-breaking**: exported `withWriteLock` from `@agent-fabric/core/db` for standalone SQLite writes and switched SQLite `withTransaction` to `BEGIN IMMEDIATE` to prevent cross-request rollback and stale-snapshot write failures. (`core-701`)

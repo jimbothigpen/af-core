@@ -242,7 +242,8 @@ before tool calls, and ends an over-budget run with `finishReason: 'budget'`.
 Model, tool, and stream errors apply the `publicError` rule (`PublicError` keeps
 its text; other errors become `Internal error` with a `requestId` while the
 cause goes to `logger` and `onError`). Tools that want to report an error to
-the model should throw a `PublicError`.
+the model should throw a `PublicError`. `loadMcpTools` does so with
+the error text of a remote tool.
 
 `@agent-fabric/core/agent` exports Web Standard SSE helpers (no Node built-ins):
 `formatSseEvent` and `createSseResponse(source, { heartbeatMs, signal, headers, logger, onError })`

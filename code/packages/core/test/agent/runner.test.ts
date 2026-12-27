@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChatRequest } from '../../src/ai/client.js';
 import type { AgentRunOptions } from '../../src/agent/runner.js';
 import { PublicError } from '../../src/ops/errors.js';
@@ -1053,5 +1053,23 @@ describe('createAgentRunner publicError handling', () => {
     expect(errorEvent.error).toBe('Model quota exceeded');
     expect(logs).toHaveLength(0);
     expect(onErrorCalls).toHaveLength(0);
+  });
+
+  it('does not log a cancelled run as a fault', async () => {
+    const logger = { error: vi.fn() };
+    const onError = vi.fn();
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => { throw new Error('unused'); },
+      logger,
+      onError,
+    } as never);
+    const controller = new AbortController();
+    controller.abort(new Error('reader at 10.0.0.7 has gone')); // af-verify-scrub-ignore: internal text must stay inside
+    const events: AgentEvent[] = [];
+    for await (const event of runner.stream({ prompt: 'hi' } as never, { signal: controller.signal })) events.push(event);
+    expect(JSON.stringify(events)).not.toContain('10.0.0.7'); // af-verify-scrub-ignore: internal text must stay inside
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 });

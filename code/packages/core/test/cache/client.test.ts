@@ -318,6 +318,38 @@ describe('createConfigInvalidation background subscribe', () => {
 });
 
 describe.skipIf(!hasRedisServer())('createConfigInvalidation with real redis-server', () => {
+  it('serves a second handler of the channel after a late start, also when the first one has left', async () => {
+    const port = await getFreePort();
+    const channel = `test:invalidation:second:${Date.now()}`;
+    const second: string[] = [];
+    const third: string[] = [];
+    let redisProc: ChildProcess | undefined;
+    const sub = createRedisClient(
+      { backend: 'standalone', host: '127.0.0.1', port },
+      { role: 'subscriber', log: vi.fn(), overrides: { retryStrategy: (times) => Math.min(times * 50, 200) } },
+    )!;
+    let pub: Redis | null = null;
+    try {
+      const hook = createConfigInvalidation(null, sub, { log: vi.fn() });
+      const stopFirst = await hook.subscribe(channel, () => undefined);
+      await hook.subscribe(channel, (msg) => void second.push(msg));
+      await hook.subscribe(channel, (msg) => void third.push(msg));
+      (stopFirst as () => void)();
+
+      redisProc = await startRedisServer(port);
+      await vi.waitFor(() => expect([second.length, third.length]).toEqual([1, 1]), { timeout: 8000, interval: 25 });
+      expect(JSON.parse(second[0]!)).toEqual({ reconnect: true });
+
+      pub = createRedisClient({ backend: 'standalone', host: '127.0.0.1', port }, { role: 'publisher', log: vi.fn() });
+      await createConfigInvalidation(pub, null).publish(channel, 'x');
+      await vi.waitFor(() => expect([second[1], third[1]]).toEqual(['x', 'x']), { timeout: 5000, interval: 25 });
+    } finally {
+      pub?.disconnect();
+      sub.disconnect();
+      await stopRedisServer(redisProc);
+    }
+  });
+
   it('returns in <200ms when Redis is off, then emits reconnect and published messages once Redis starts', async () => {
     const port = await getFreePort();
     const channel = `test:invalidation:late:${Date.now()}`;

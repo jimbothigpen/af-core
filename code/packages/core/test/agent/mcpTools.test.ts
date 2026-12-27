@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { loadMcpTools } from '../../src/agent/mcpTools.js';
 import { createAgentRunner } from '../../src/agent/runner.js';
 import type { AgentTool, McpToolClient } from '../../src/agent/types.js';
+import { McpToolError } from '../../src/mcp/client.js';
+import { isPublicError } from '../../src/ops/publicErrorMark.js';
 import { FakeChatModel, completion } from '../ai/fakes.js';
 
 function fakeClient(overrides: Partial<McpToolClient> = {}): McpToolClient {
@@ -58,6 +60,15 @@ describe('loadMcpTools', () => {
     await expect(
       tools[0]!.execute({}, { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' }),
     ).rejects.toThrow('boom');
+  });
+
+  it('gives the error text of a remote tool to the model, but no transport error', async () => {
+    const context = { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' };
+    const failWith = (error: Error) => fakeClient({ callTool: async () => { throw error; } });
+    const [remote] = await loadMcpTools(failWith(new McpToolError('project not found', { toolName: 'lookup' })));
+    await expect(remote!.execute({}, context)).rejects.toSatisfy((error: unknown) => isPublicError(error) && error.message === 'project not found');
+    const [transport] = await loadMcpTools(failWith(new Error('connect ECONNREFUSED db.internal.example')));
+    await expect(transport!.execute({}, context)).rejects.toSatisfy((error: unknown) => !isPublicError(error));
   });
 
   it('reports failures through onError', async () => {

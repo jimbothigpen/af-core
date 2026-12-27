@@ -225,12 +225,12 @@ export function createConfigInvalidation(
         invokeHandler(message);
       };
 
-      const { isFirst, remove } = registerChannelListener(subscriber, channel, listener);
+      // Every handler subscribes for itself (repeating it is harmless in Redis), so that none depends on another one.
+      const { remove } = registerChannelListener(subscriber, channel, listener);
 
       let stopped = false;
-      let subscribed = !isFirst;
+      let subscribed = false;
       let inFlight = false;
-      let hasBeenReady = subscriber.status === 'ready';
       let hadOutage =
         subscriber.status === 'reconnecting' ||
         subscriber.status === 'close' ||
@@ -242,7 +242,6 @@ export function createConfigInvalidation(
       };
 
       const detachOutageListeners = () => {
-        if (!isFirst) return;
         subscriber.removeListener('close', markOutage);
         subscriber.removeListener('reconnecting', markOutage);
       };
@@ -260,7 +259,6 @@ export function createConfigInvalidation(
               return;
             }
             subscribed = true;
-            hasBeenReady = true;
             loggedOutage = false;
             detachOutageListeners();
             if (hadOutage) {
@@ -286,18 +284,12 @@ export function createConfigInvalidation(
           attemptSubscribe();
           return;
         }
-        if (!hasBeenReady) {
-          hasBeenReady = true;
-          return;
-        }
         invokeHandler(JSON.stringify({ reconnect: true }));
       };
 
       subscriber.on('ready', onReady);
-      if (isFirst) {
-        subscriber.on('close', markOutage);
-        subscriber.on('reconnecting', markOutage);
-      }
+      subscriber.on('close', markOutage);
+      subscriber.on('reconnecting', markOutage);
 
       const cleanup = () => {
         if (stopped) return;
@@ -307,9 +299,7 @@ export function createConfigInvalidation(
         remove();
       };
 
-      if (isFirst) {
-        attemptSubscribe();
-      }
+      attemptSubscribe();
       return cleanup;
     },
   };

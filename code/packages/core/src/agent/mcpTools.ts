@@ -8,6 +8,7 @@
  */
 
 import { z } from 'zod';
+import { PublicError } from '../ops/errors.js';
 import type { AgentTool, AgentToolContext, McpToolClient } from './types.js';
 
 /** A JSON object schema for MCP tool arguments (validation happens server-side). */
@@ -64,12 +65,15 @@ export async function loadMcpTools(
           const result = await client.callTool({ name: tool.name, arguments: args });
           if (result.isError) {
             const message = extractText(result);
-            throw new Error(typeof message === 'string' ? message : `MCP tool ${tool.name} returned an error`);
+            const text = typeof message === 'string' && message !== '' ? message : `MCP tool ${tool.name} returned an error`;
+            throw new PublicError(502, 'mcp_tool_error', text);
           }
           return extractText(result);
         } catch (error) {
           const wrapped = error instanceof Error ? error : new Error(String(error));
           options.onError?.(wrapped, tool.name);
+          // The remote tool wrote this text for its caller: the model needs it to correct the call.
+          if (wrapped.name === 'McpToolError') throw new PublicError(502, 'mcp_tool_error', wrapped.message, { cause: wrapped });
           throw wrapped;
         }
       },
