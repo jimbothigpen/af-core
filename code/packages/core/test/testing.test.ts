@@ -16,10 +16,61 @@ describe('published testing helpers', () => {
     expect(identity.tenantId).toBe('tenant-a');
     expect(identity.roles).toEqual(['admin']);
     await expect(client.exchangeCode({ code, codeVerifier: request.codeVerifier })).rejects.toThrow();
-    const denied = provider.issueCode({ claims: { sub: 'outsider', groups: ['other'] } });
+    const denied = provider.issueCode({ codeChallenge: request.codeChallenge, claims: { sub: 'outsider', groups: ['other'] } });
     await expect(client.exchangeAndVerify({ code: denied, codeVerifier: request.codeVerifier })).rejects.toThrow('allowed group');
     const bound = provider.issueCode({ codeChallenge: request.codeChallenge });
     await expect(client.exchangeCode({ code: bound, codeVerifier: 'wrong' })).rejects.toThrow();
+    const wrongRedirect = provider.issueCode({ codeChallenge: request.codeChallenge });
+    await expect(
+      client.exchangeCode({ code: wrongRedirect, codeVerifier: request.codeVerifier, redirectUri: 'https://other.example.test/callback' }),
+    ).rejects.toThrow();
+  });
+
+  it('enforces PKCE S256 on authorize and optional clientSecret on token', async () => {
+    const provider = fakeOidcProvider();
+    expect(() => provider.issueCode({} as never)).toThrow();
+    expect(() => provider.issueCode({ codeChallenge: 'abc', codeChallengeMethod: 'plain' } as never)).toThrow();
+
+    const missingChallenge = await provider.fetch(
+      `${provider.issuer}/authorize?response_type=code&client_id=${encodeURIComponent(provider.clientId)}&redirect_uri=${encodeURIComponent(provider.redirectUri)}&code_challenge_method=S256`,
+    );
+    expect(missingChallenge.status).toBe(400);
+
+    const plainChallenge = await provider.fetch(
+      `${provider.issuer}/authorize?response_type=code&client_id=${encodeURIComponent(provider.clientId)}&redirect_uri=${encodeURIComponent(provider.redirectUri)}&code_challenge=abc&code_challenge_method=plain`,
+    );
+    expect(plainChallenge.status).toBe(400);
+
+    const confidential = fakeOidcProvider({ clientSecret: 'top-secret' });
+    const publicClient = createOidcClient({
+      issuer: confidential.issuer,
+      clientId: confidential.clientId,
+      redirectUri: confidential.redirectUri,
+      fetch: confidential.fetch,
+      env: {},
+    });
+    const req1 = await publicClient.createAuthorizationUrl();
+    const authRes = await confidential.fetch(req1.url);
+    expect(authRes.status).toBe(302);
+    const code1 = new URL(authRes.headers.get('location')!).searchParams.get('code')!;
+    await expect(publicClient.exchangeCode({ code: code1, codeVerifier: req1.codeVerifier })).rejects.toThrow('401');
+
+    const wrongSecretClient = createOidcClient({ ...confidential, clientSecret: 'wrong', env: {} });
+    const req2 = await wrongSecretClient.createAuthorizationUrl();
+    const code2 = confidential.issueCode({ nonce: req2.nonce, codeChallenge: req2.codeChallenge });
+    await expect(wrongSecretClient.exchangeCode({ code: code2, codeVerifier: req2.codeVerifier })).rejects.toThrow('401');
+
+    const basicClient = createOidcClient({ ...confidential, env: {} });
+    const req3 = await basicClient.createAuthorizationUrl();
+    const code3 = confidential.issueCode({ nonce: req3.nonce, codeChallenge: req3.codeChallenge });
+    const basicIdentity = await basicClient.exchangeAndVerify({ code: code3, codeVerifier: req3.codeVerifier, nonce: req3.nonce });
+    expect(basicIdentity.subject).toBe('user-1');
+
+    const postClient = createOidcClient({ ...confidential, tokenAuthMethod: 'client_secret_post', env: {} });
+    const req4 = await postClient.createAuthorizationUrl();
+    const code4 = confidential.issueCode({ nonce: req4.nonce, codeChallenge: req4.codeChallenge });
+    const postIdentity = await postClient.exchangeAndVerify({ code: code4, codeVerifier: req4.codeVerifier, nonce: req4.nonce });
+    expect(postIdentity.subject).toBe('user-1');
   });
 
   it('introspects central keys and rejects revoked, unknown and unauthenticated requests', async () => {
@@ -32,6 +83,20 @@ describe('published testing helpers', () => {
     expect((await client.introspect(key, { force: true })).active).toBe(false);
     const unauthorized = createAfKeysClient({ ...fake, introspectToken: 'wrong' });
     expect((await unauthorized.introspect(key)).status).toBe('unavailable');
+
+    const fixed = fakeAfKeys({ now: () => new Date('2026-01-01T00:00:00.000Z') });
+    const expiredKey = fixed.issueKey({ expiresAt: '2026-01-01T00:00:00.000Z' });
+    const futureKey = fixed.issueKey({ expiresAt: '2026-01-01T00:00:01.000Z' });
+    const introspectRaw = async (token: string) => {
+      const res = await fixed.fetch(`${fixed.url}/api/keys/introspect`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${fixed.introspectToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      return res.json() as Promise<{ active: boolean }>;
+    };
+    expect((await introspectRaw(expiredKey)).active).toBe(false);
+    expect((await introspectRaw(futureKey)).active).toBe(true);
   });
 
   it.for(['sqlite', 'postgres'] as const)('isolates and cleans migrated %s databases', async (backend, context) => {
