@@ -1,6 +1,9 @@
 import { getEncoding, type Tiktoken } from 'js-tiktoken';
 
 const splitRegex = /(?<=\. |\n|! |\? |; |:\s|\d+\.\s|- |\* )/g;
+const MAX_UNBROKEN_CHARS = 500;
+const MAX_PIECE_CHARS = 16;
+const LONG_UNBROKEN_RUN_RE = /\S{501,}/;
 
 let cachedEncoder: Tiktoken | null = null;
 
@@ -11,33 +14,138 @@ function getEncoder(): Tiktoken {
   return cachedEncoder;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/**
+ * Splits `text` into pieces of at most `maxChars` UTF-16 code units (capped at
+ * 500), never cutting between the two halves of a surrogate pair.
+ */
+function splitIntoSafePieces(text: string, maxChars = MAX_PIECE_CHARS): string[] {
+  if (text.length === 0) return [];
+  const limit = Math.min(MAX_UNBROKEN_CHARS, Math.max(1, maxChars));
+  if (text.length <= limit) return [text];
+
+  const pieces: string[] = [];
+  let start = 0;
+
+  while (start < text.length) {
+    let end = Math.min(text.length, start + limit);
+    if (
+      end < text.length &&
+      end - 1 > start &&
+      isHighSurrogate(text.charCodeAt(end - 1)) &&
+      isLowSurrogate(text.charCodeAt(end))
+    ) {
+      end--;
+    }
+    pieces.push(text.slice(start, end));
+    start = end;
+  }
+
+  return pieces;
+}
+
+function getCodePointBoundaries(text: string, start: number): number[] {
+  const boundaries: number[] = [];
+  let i = start;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    i += isHighSurrogate(code) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1)) ? 2 : 1;
+    boundaries.push(i);
+  }
+  return boundaries;
+}
+
+interface SegmentWithCount {
+  text: string;
+  tokens: number;
+}
+
+function splitPieceByTokens(
+  enc: Tiktoken,
+  piece: string,
+  maxTokens: number,
+): SegmentWithCount[] {
+  const pieceTokens = enc.encode(piece).length;
+  if (pieceTokens <= maxTokens) {
+    return [{ text: piece, tokens: pieceTokens }];
+  }
+
+  const parts: SegmentWithCount[] = [];
+  let start = 0;
+
+  while (start < piece.length) {
+    const boundaries = getCodePointBoundaries(piece, start);
+    let lo = 0;
+    let hi = boundaries.length - 1;
+    let best = boundaries[0]!;
+    let bestTokens = enc.encode(piece.slice(start, best)).length;
+
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const end = boundaries[mid]!;
+      const count = enc.encode(piece.slice(start, end)).length;
+      if (count <= maxTokens) {
+        best = end;
+        bestTokens = count;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    parts.push({ text: piece.slice(start, best), tokens: bestTokens });
+    start = best;
+  }
+
+  return parts;
+}
+
 /** Returns the cl100k_base token count for `text`, falling back to char/4 on error. */
 export function getTokenCount(text: string): number {
+  if (text.length === 0) return 0;
   try {
-    return getEncoder().encode(text).length;
+    const enc = getEncoder();
+    if (!LONG_UNBROKEN_RUN_RE.test(text)) {
+      return enc.encode(text).length;
+    }
+    let total = 0;
+    for (const piece of splitIntoSafePieces(text, MAX_PIECE_CHARS)) {
+      total += enc.encode(piece).length;
+    }
+    return total;
   } catch {
     return Math.ceil(text.length / 4);
   }
 }
 
-function splitOversizedSegment(segment: string, maxTokens: number): string[] {
-  if (maxTokens <= 0) return [segment];
+function splitOversizedSegment(
+  segment: string,
+  maxTokens: number,
+): SegmentWithCount[] {
+  if (maxTokens <= 0) {
+    return [{ text: segment, tokens: getTokenCount(segment) }];
+  }
+  const pieces = splitIntoSafePieces(segment, MAX_PIECE_CHARS);
   try {
     const enc = getEncoder();
-    const tokens = enc.encode(segment);
-    if (tokens.length <= maxTokens) return [segment];
-    const parts: string[] = [];
-    for (let i = 0; i < tokens.length; i += maxTokens) {
-      parts.push(enc.decode(tokens.slice(i, i + maxTokens)));
+    const parts: SegmentWithCount[] = [];
+    for (const piece of pieces) {
+      parts.push(...splitPieceByTokens(enc, piece, maxTokens));
     }
-    return parts.filter(Boolean);
+    return parts.filter((part) => part.text.length > 0);
   } catch {
     const approxChars = Math.max(1, maxTokens * 4);
-    const parts: string[] = [];
-    for (let i = 0; i < segment.length; i += approxChars) {
-      parts.push(segment.slice(i, i + approxChars));
-    }
-    return parts.filter(Boolean);
+    return pieces
+      .flatMap((piece) => splitIntoSafePieces(piece, approxChars))
+      .filter(Boolean)
+      .map((part) => ({ text: part, tokens: Math.ceil(part.length / 4) }));
   }
 }
 
@@ -61,15 +169,19 @@ export function splitText(
 
   // Break any oversized segment so the chunking loop is guaranteed to advance
   const segments: string[] = [];
+  const segmentTokenCounts: number[] = [];
   for (const seg of rawSegments) {
-    if (getTokenCount(seg) > safeMaxTokens) {
-      segments.push(...splitOversizedSegment(seg, safeMaxTokens));
+    const count = getTokenCount(seg);
+    if (count > safeMaxTokens) {
+      for (const part of splitOversizedSegment(seg, safeMaxTokens)) {
+        segments.push(part.text);
+        segmentTokenCounts.push(part.tokens);
+      }
     } else {
       segments.push(seg);
+      segmentTokenCounts.push(count);
     }
   }
-
-  const segmentTokenCounts = segments.map(getTokenCount);
   const result: string[] = [];
 
   let chunkStart = 0;
