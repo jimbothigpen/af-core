@@ -22,7 +22,7 @@ export async function isDeliverableUrl(url: string, settings: WebhookSettings = 
     });
     return true;
   } catch (error) {
-    if (error instanceof SafeFetchError) return false;
+    if (error instanceof SafeFetchError && error.code !== 'dns_failed') return false;
     throw error;
   }
 }
