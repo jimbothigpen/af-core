@@ -1,5 +1,10 @@
 import { createMcpHandler, type McpAuthenticate, type McpToolDefinition } from '@agent-fabric/core/mcp';
-import { apiKeyAuthToMcp, authenticateApiKey, type ApiKeyStore } from '@agent-fabric/core/auth';
+import {
+  apiKeyAuthToMcp,
+  authenticateApiKey,
+  getEnvAfKeysClient,
+  type ApiKeyStore,
+} from '@agent-fabric/core/auth';
 import { z } from 'zod';
 import { ECHO_TOOL_NAME, MCP_TOOL_PREFIX } from '@/lib/capabilities';
 import { exampleCreatedEvent, exampleCreateTool } from '@/lib/examples';
@@ -14,7 +19,11 @@ export function setApiKeyStore(store: ApiKeyStore): void {
 }
 
 const authenticate: McpAuthenticate = async (request) => {
-  const result = await authenticateApiKey(request, { service: config.service, store: keyStore ?? await getApiKeyStore() });
+  const result = await authenticateApiKey(request, {
+    service: config.service,
+    store: keyStore ?? await getApiKeyStore(),
+    afKeys: getEnvAfKeysClient(),
+  });
   return apiKeyAuthToMcp(result);
 };
 

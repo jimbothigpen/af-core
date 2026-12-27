@@ -1,4 +1,6 @@
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +8,7 @@ import ts from 'typescript';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateTestKey, signJwt, futureClaims, pkceChallenge } from './jwt-helpers';
 import { DEFAULT_SCRYPT_PARAMS, hashPassword, resetLocalLoginThrottle, resetLocalUsersRateLimit } from '@agent-fabric/core/auth';
+import { createRedisClientFromEnv } from '@agent-fabric/core/cache';
 
 it('keeps relative imports in src and test inside the template', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
@@ -972,5 +975,101 @@ describe('template local auth, session revocation, and local-users router', () =
       }),
     );
     expect([400, 403]).toContain(badScopeRes.status);
+  });
+});
+
+function hasRedisServer(): boolean {
+  try {
+    execFileSync('redis-server', ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function getFreePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        server.close(() => reject(new Error('Failed to allocate port')));
+        return;
+      }
+      const { port } = addr;
+      server.close((err) => (err ? reject(err) : resolvePort(port)));
+    });
+    server.on('error', reject);
+  });
+}
+
+async function startRedisServer(port: number): Promise<ChildProcess> {
+  const proc = spawn(
+    'redis-server',
+    ['--port', String(port), '--bind', '127.0.0.1', '--save', '', '--appendonly', 'no'],
+    { stdio: 'ignore' },
+  );
+  const probe = createRedisClientFromEnv({ REDIS_URL: `redis://127.0.0.1:${port}` });
+  if (!probe) throw new Error('Expected Redis client for probe');
+  try {
+    await vi.waitFor(
+      async () => {
+        await probe.ping();
+      },
+      { timeout: 5000, interval: 50 },
+    );
+  } finally {
+    probe.disconnect();
+  }
+  return proc;
+}
+
+async function stopRedisServer(proc: ChildProcess | undefined): Promise<void> {
+  if (!proc || proc.exitCode !== null) return;
+  await new Promise<void>((resolveStop) => {
+    proc.once('exit', () => resolveStop());
+    proc.kill('SIGTERM');
+    setTimeout(() => {
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+    }, 2000).unref();
+  });
+}
+
+describe.skipIf(!hasRedisServer())('shared Redis login rate limiter', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('shares login attempt counts across two limiter instances on one temporary Redis', async () => {
+    const port = await getFreePort();
+    const redisProc = await startRedisServer(port);
+    try {
+      vi.stubEnv('REDIS_URL', `redis://127.0.0.1:${port}`);
+      vi.stubEnv('LOCAL_LOGIN_RPM', '2');
+
+      vi.resetModules();
+      const { POST: loginA } = await import('../src/app/api/auth/login/route');
+      vi.resetModules();
+      const { POST: loginB } = await import('../src/app/api/auth/login/route');
+
+      const attempt = (post: typeof loginA) =>
+        post(
+          new Request('http://localhost:3000/api/auth/login', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username: 'redis-shared-user', password: 'wrong-password' }),
+          }),
+        );
+
+      expect((await attempt(loginA)).status).toBe(401);
+      expect((await attempt(loginB)).status).toBe(401);
+
+      const limited = await attempt(loginA);
+      expect(limited.status).toBe(429);
+      expect(Number(limited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    } finally {
+      await stopRedisServer(redisProc);
+    }
   });
 });

@@ -1,4 +1,5 @@
-import { createLocalLoginHandler } from '@agent-fabric/core/auth';
+import { createLocalLoginHandler, throttleLocalLoginAsync } from '@agent-fabric/core/auth';
+import { createRateLimiter, createRedisClientFromEnv, type AsyncRateLimiter } from '@agent-fabric/core/cache';
 import {
   authenticateLocalUser,
   getLocalUserStore,
@@ -11,6 +12,22 @@ export const dynamic = 'force-dynamic';
 
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
 
+let loginLimiter: AsyncRateLimiter | undefined;
+
+function getLoginLimiter(): AsyncRateLimiter {
+  if (!loginLimiter) {
+    const client = createRedisClientFromEnv(process.env, {
+      log: (message) => log.warn(message),
+    });
+    loginLimiter = createRateLimiter({
+      client,
+      keyPrefix: `${config.service}:login:rl:`,
+      log: (message) => log.warn(message),
+    });
+  }
+  return loginLimiter;
+}
+
 export async function POST(request: Request): Promise<Response> {
   if (!isLocalLoginEnabled()) {
     return Response.json(
@@ -22,6 +39,11 @@ export async function POST(request: Request): Promise<Response> {
   const handler = createLocalLoginHandler({
     sessions: await getStoredSessionManager(),
     publicUrl: process.env.PUBLIC_URL ?? config.publicUrl,
+    throttle: (req, username) =>
+      throttleLocalLoginAsync(req, {
+        username,
+        limiter: getLoginLimiter(),
+      }),
     verify: async ({ username, password, tenantId }) => {
       const store = await getLocalUserStore();
       return store ? authenticateLocalUser(store, { username, password, tenantId }, { tenantId }) : null;
