@@ -457,4 +457,128 @@ describe('SecretOnceDialog', () => {
     expect(container.textContent).not.toContain(secretValue);
     expect(container.innerHTML).not.toContain(secretValue);
   });
+
+  it('does not mark copied, selects the secret, and shows a role="alert" message when clipboard is unavailable', async () => {
+    const secretValue = 'af_live_no_clipboard_123';
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+
+    try {
+      const container = mount(
+        <SecretOnceDialog
+          open
+          secret={secretValue}
+          title="New API key"
+          onConfirm={() => {}}
+        />,
+      );
+
+      const dialog = container.querySelector('dialog')!;
+      const copyBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Copy'),
+      )!;
+
+      await act(async () => {
+        copyBtn.click();
+      });
+
+      expect(copyBtn.textContent).toBe('Copy key');
+      expect(window.getSelection()?.toString()).toBe(secretValue);
+      const alert = dialog.querySelector('[role="alert"]');
+      expect(alert).not.toBeNull();
+      expect(alert?.textContent?.toLowerCase()).toContain('copy');
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, 'clipboard', originalDescriptor);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it('does not mark copied, selects the secret, and shows a role="alert" message when writeText rejects', async () => {
+    const secretValue = 'af_live_reject_clipboard_456';
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard permission denied'));
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const container = mount(
+        <SecretOnceDialog
+          open
+          secret={secretValue}
+          title="New API key"
+          onConfirm={() => {}}
+        />,
+      );
+
+      const dialog = container.querySelector('dialog')!;
+      const copyBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Copy'),
+      )!;
+
+      await act(async () => {
+        copyBtn.click();
+      });
+
+      expect(writeText).toHaveBeenCalledWith(secretValue);
+      expect(copyBtn.textContent).toBe('Copy key');
+      expect(window.getSelection()?.toString()).toBe(secretValue);
+      const alert = dialog.querySelector('[role="alert"]');
+      expect(alert).not.toBeNull();
+      expect(alert?.textContent?.toLowerCase()).toContain('copy');
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, 'clipboard', originalDescriptor);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it('marks copied and shows no alert when navigator.clipboard.writeText succeeds', async () => {
+    const secretValue = 'af_live_success_clipboard_789';
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const container = mount(
+        <SecretOnceDialog
+          open
+          secret={secretValue}
+          title="New API key"
+          onConfirm={() => {}}
+        />,
+      );
+
+      const dialog = container.querySelector('dialog')!;
+      const copyBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Copy'),
+      )!;
+
+      await act(async () => {
+        copyBtn.click();
+      });
+
+      expect(writeText).toHaveBeenCalledWith(secretValue);
+      expect(copyBtn.textContent).toBe('Copied');
+      expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, 'clipboard', originalDescriptor);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
 });
