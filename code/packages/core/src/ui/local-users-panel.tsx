@@ -13,6 +13,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { ConfirmDialog } from './confirm-dialog.js';
 import { cx } from './cx.js';
 import { Card, DataTable, FormField, RequestState, Section, Toolbar, type DataTableColumn } from './primitives.js';
+import { readApiError } from './read-api-error.js';
 import { StatusPill } from './status-pill.js';
 
 export type LocalUserUiRole = 'admin' | 'user';
@@ -95,17 +96,6 @@ class ApiError extends Error {
     this.name = 'ApiError';
     this.status = status;
   }
-}
-
-async function readApiError(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { message?: unknown; error?: unknown };
-    if (typeof body.message === 'string' && body.message.trim() !== '') return body.message;
-    if (typeof body.error === 'string' && body.error.trim() !== '') return body.error;
-  } catch {
-    /* ignore non-JSON body */
-  }
-  return `Request failed (${res.status})`;
 }
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {

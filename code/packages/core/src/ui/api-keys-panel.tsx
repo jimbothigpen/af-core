@@ -23,6 +23,7 @@ import {
   Toolbar,
   type DataTableColumn,
 } from './primitives.js';
+import { readApiError } from './read-api-error.js';
 import { StatusPill } from './status-pill.js';
 
 export interface ApiKeyScopeOption {
@@ -80,17 +81,6 @@ export class ApiKeysApiError extends Error {
     this.name = 'ApiKeysApiError';
     this.status = status;
   }
-}
-
-async function readApiError(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { message?: unknown; error?: unknown };
-    if (typeof body.message === 'string' && body.message.trim() !== '') return body.message;
-    if (typeof body.error === 'string' && body.error.trim() !== '') return body.error;
-  } catch {
-    // Ignore non-JSON error bodies.
-  }
-  return `Request failed (${res.status})`;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {

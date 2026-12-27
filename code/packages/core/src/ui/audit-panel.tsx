@@ -19,6 +19,7 @@ import {
   Toolbar,
   type DataTableColumn,
 } from './primitives.js';
+import { readApiError } from './read-api-error.js';
 
 export interface AuditListItem {
   id: string;
@@ -62,17 +63,6 @@ interface AuditFilters {
   action?: string;
   from?: string;
   to?: string;
-}
-
-async function readApiError(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { message?: unknown; error?: unknown };
-    if (typeof body.message === 'string' && body.message.trim() !== '') return body.message;
-    if (typeof body.error === 'string' && body.error.trim() !== '') return body.error;
-  } catch {
-    /* ignore non-JSON body */
-  }
-  return `Request failed (${res.status})`;
 }
 
 /**
