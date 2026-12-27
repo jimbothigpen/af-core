@@ -737,3 +737,99 @@ describe('createLazyMcpGatewayHandler bad downstream tool names', () => {
     expect(logger.error).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('MCP handler option validation (core-728 / F55)', () => {
+  const factories = [
+    {
+      name: 'createMcpHandler',
+      build: (overrides: Record<string, unknown>) =>
+        createMcpHandler({
+          name: 'af-test',
+          version: '1.0.0',
+          authenticate: authFromHeader,
+          tools: [],
+          ...overrides,
+        }),
+    },
+    {
+      name: 'createLazyMcpGatewayHandler',
+      build: (overrides: Record<string, unknown>) =>
+        createLazyMcpGatewayHandler({
+          name: 'af-gateway',
+          version: '1.0.0',
+          authenticate: authFromHeader,
+          catalog: () => [],
+          dispatch: () => ({}),
+          ...overrides,
+        }),
+    },
+  ] as const;
+
+  describe.each(factories)('$name', ({ build }) => {
+    it.each([0, -5, 50, 199, 1.5, Number.NaN])(
+      'throws TypeError with option name for invalid maxOutputChars=%s',
+      (maxOutputChars) => {
+        expect(() => build({ maxOutputChars })).toThrow(TypeError);
+        expect(() => build({ maxOutputChars })).toThrow(/maxOutputChars/);
+      },
+    );
+
+    it.each([-1, 0, Number.NaN, 1.5])(
+      'throws TypeError with option name for invalid maxBodyBytes=%s',
+      (maxBodyBytes) => {
+        expect(() => build({ maxBodyBytes })).toThrow(TypeError);
+        expect(() => build({ maxBodyBytes })).toThrow(/maxBodyBytes/);
+      },
+    );
+
+    it.each([Number.NaN, 0, -1, 1.5])(
+      'throws TypeError with option name for invalid rateLimit.limit=%s',
+      (limit) => {
+        expect(() => build({ rateLimit: { limit, windowMs: 1000 } })).toThrow(TypeError);
+        expect(() => build({ rateLimit: { limit, windowMs: 1000 } })).toThrow(/rateLimit\.limit/);
+      },
+    );
+
+    it.each([Number.NaN, 0, -1, 1.5])(
+      'throws TypeError with option name for invalid rateLimit.windowMs=%s',
+      (windowMs) => {
+        expect(() => build({ rateLimit: { limit: 1, windowMs } })).toThrow(TypeError);
+        expect(() => build({ rateLimit: { limit: 1, windowMs } })).toThrow(/rateLimit\.windowMs/);
+      },
+    );
+
+    it.each([
+      ['app.example.com'],
+      ['file:///tmp'],
+      [''],
+    ])(
+      'throws TypeError with option name for invalid allowedOrigins=%j',
+      (entry) => {
+        expect(() => build({ allowedOrigins: [entry] })).toThrow(TypeError);
+        expect(() => build({ allowedOrigins: [entry] })).toThrow(/allowedOrigins/);
+      },
+    );
+
+    it('accepts undefined and valid option values', () => {
+      expect(() =>
+        build({
+          maxOutputChars: undefined,
+          maxBodyBytes: undefined,
+          rateLimit: undefined,
+          allowedOrigins: undefined,
+        }),
+      ).not.toThrow();
+
+      expect(() =>
+        build({
+          maxOutputChars: 200,
+          maxBodyBytes: 1,
+          rateLimit: { limit: 1, windowMs: 1000 },
+          allowedOrigins: ['https://app.example.com', 'http://localhost:3000', '*'],
+        }),
+      ).not.toThrow();
+
+      expect(() => build({ allowedOrigins: [] })).not.toThrow();
+    });
+  });
+});
