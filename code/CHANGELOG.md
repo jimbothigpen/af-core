@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added adoption guide `docs/adoption/mcp.md` covering MCP server (`createMcpHandler`), MCP client (`createMcpClient`), and own `SkillProvider` migration (`core-628`).
 - **Non-breaking**: added adoption guide `docs/adoption/mcp-events.md` covering offering events, `subscribeMcpEvents`/cursor stores/`af-mcp-events` CLI, and webhook delivery (`core-616`).
 - **Non-breaking**: added adoption guide `docs/adoption/outgoing-models.md` covering outbound HTTP (`safeFetch`), Redis, and model client usage (`core-627`).
 - **BREAKING (`eventOptions.webhooks`)**: require `eventOptions.webhooks.isStillAllowed({ tenantId, subject, keyId, event })` and add optional `McpAuthContext.keyId` so revoked or under-scoped keys stop receiving webhook deliveries (`core-345`).
