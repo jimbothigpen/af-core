@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -62,6 +62,43 @@ describe('@agent-fabric/core/ui components (static render)', () => {
     expect(captured!.mode).toBe('dark');
     expect(typeof captured!.toggle).toBe('function');
   });
+
+  it.each(['getter', 'getItem', 'setItem'] as const)(
+    'ThemeProvider renders and switches in memory when localStorage %s throws',
+    (failure) => {
+      const fail = () => { throw new DOMException('Storage blocked', 'SecurityError'); };
+      const spy = failure === 'getter'
+        ? vi.spyOn(window, 'localStorage', 'get').mockImplementation(fail)
+        : vi.spyOn(Storage.prototype, failure).mockImplementation(fail);
+      let theme: ReturnType<typeof useTheme> | undefined;
+      function Probe() {
+        theme = useTheme();
+        return <p>{theme.mode}:{theme.resolved}</p>;
+      }
+      try {
+        const container = mount(
+          <ThemeProvider defaultMode="light" darkMode="class">
+            <Probe />
+            <ThemeToggleButton label="Switch theme" />
+          </ThemeProvider>,
+        );
+        expect(container.textContent).toContain('light:light');
+        expect(document.documentElement.dataset.theme).toBe('light');
+        act(() => theme!.setMode('dark'));
+        expect(container.textContent).toContain('dark:dark');
+        expect(document.documentElement.classList.contains('dark')).toBe(true);
+        click(container.querySelector('button'));
+        expect(container.textContent).toContain('light:light');
+        expect(document.documentElement.dataset.theme).toBe('light');
+        expect(document.documentElement.classList.contains('dark')).toBe(false);
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+        document.documentElement.removeAttribute('data-theme');
+        document.documentElement.classList.remove('dark');
+      }
+    },
+  );
 
   it('useTheme throws outside a ThemeProvider', () => {
     function Probe() {
