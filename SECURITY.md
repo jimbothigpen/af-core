@@ -4,8 +4,8 @@
 
 | Release Line | Package Scope | Status |
 | --- | --- | --- |
-| `0.3.x` (`@agent-fabric/core`, `@agent-fabric/verify`, `@agent-fabric/models`) | Active maintenance | Supported |
-| Older lines (including `@agent-fabric/models` `0.1.x`) | Legacy | Upgrade to `0.3.x` |
+| `0.4.x` (`@agent-fabric/core`, `@agent-fabric/verify`, `@agent-fabric/models`) | Active maintenance | Supported |
+| Older versions (including `0.3.x` and `@agent-fabric/models` `0.1.x`) | Legacy | Not supported; upgrade to `0.4.x` |
 
 ## Reporting a Vulnerability
 
