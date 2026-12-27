@@ -37,6 +37,7 @@ import {
 } from './local.js';
 import { clientIp, clientIpHash, isLocalLoginEnabled, localLoginThrottleHeaders } from './login.js';
 import type { AsyncSessionManager, SessionManager } from './session.js';
+import { isPlainObject } from './util.js';
 
 export const DEFAULT_MIN_PASSWORD_LENGTH = 8;
 export const DEFAULT_MAX_PASSWORD_LENGTH = 1024;
@@ -120,10 +121,6 @@ class ValidationError extends Error {
     this.name = 'ValidationError';
     this.code = code;
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isAdmin(actor: Actor): boolean {

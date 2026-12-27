@@ -22,6 +22,7 @@ import {
   withNoStoreAndCookies,
   type RouteErrorContext,
 } from './routeSupport.js';
+import { isPlainObject } from './util.js';
 
 const MS_PER_DAY = 86_400_000;
 const MAX_NAME_LENGTH = 200;
@@ -117,10 +118,6 @@ class ForbiddenError extends Error {
     this.name = 'ForbiddenError';
     this.code = code;
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function toIso(value: Date | string): string {
