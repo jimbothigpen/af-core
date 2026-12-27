@@ -96,9 +96,6 @@ export type {
   UpdateLocalUserPayload,
 } from './local-users-panel.js';
 
-export { BUILT_IN_SETTINGS_TAB_IDS, SettingsDialogue, defaultSettingsTabs } from './settings-dialogue.js';
-export type { SettingsDialogueProps, SettingsTab } from './settings-dialogue.js';
-
 export { SettingsPage } from './settings-page.js';
 export type { SettingsPageProps, SettingsSection, SettingsSectionContext } from './settings-page.js';
 
