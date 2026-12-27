@@ -6,6 +6,7 @@ import {
   temporaryDb,
   type TemporaryDb,
 } from '../../src/testing/index.js';
+import { withTransaction } from '../../src/db/index.js';
 import {
   createRedisIdempotencyStore,
   createSqlIdempotencyStore,
@@ -190,6 +191,41 @@ describe('idempotency SQLite', () => {
       },
     );
     expect(res).toBe('ok-despite-onError');
+  });
+
+  it('preserves SQLite idempotency writes when another request transaction is open and fails', async () => {
+    const key = randomUUID();
+    let started!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+
+    const txPromise = withTransaction(temp.client, async () => {
+      started();
+      await gate;
+      throw new Error('abort');
+    });
+    const failed = expect(txPromise).rejects.toThrow('abort');
+    await ready;
+
+    const writePromise = idempotent(
+      { store, key, ttlSeconds: 60, fingerprint: 'fp-concurrent' },
+      async () => 'saved',
+    );
+    void writePromise.catch(() => {});
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      release();
+      await failed;
+    }
+
+    expect(await writePromise).toBe('saved');
+    const replay = vi.fn(async () => 'second');
+    expect(
+      await idempotent({ store, key, ttlSeconds: 60, fingerprint: 'fp-concurrent' }, replay),
+    ).toBe('saved');
+    expect(replay).not.toHaveBeenCalled();
   });
 });
 

@@ -488,6 +488,73 @@ main().catch((e) => { console.error(e); process.exit(1); });
       }
     });
   });
+
+  describe('createEventLog (sqlite write lock)', () => {
+    const dirs: string[] = [];
+    afterEach(() => {
+      while (dirs.length > 0) {
+        rmSync(dirs.pop()!, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves prune writes when another request transaction is open and fails', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'af-core-evlog-lock-'));
+      dirs.push(dir);
+      const client = (await createDbClient({
+        backend: 'sqlite',
+        sqlitePath: join(dir, 'events.sqlite'),
+        assertHa: false,
+      })) as SqliteDbClient;
+
+      try {
+        await runAdvisoryMigrations(client, { migrations: coreMigrations });
+        let currentNow = new Date('2026-01-01T00:00:00.000Z');
+        const log = createEventLog({
+          client,
+          retentionDays: 1,
+          autoPrune: false,
+          now: () => currentNow,
+        });
+
+        await withTransaction(client, async (tx) => {
+          await log.append({ tenantId: 't1', name: 'old.ev', data: { seq: 1 } }, { tx });
+        });
+
+        currentNow = new Date('2026-01-03T00:00:00.000Z');
+
+        let started!: () => void;
+        let release!: () => void;
+        const ready = new Promise<void>((resolve) => { started = resolve; });
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+
+        const txPromise = withTransaction(client, async () => {
+          started();
+          await gate;
+          throw new Error('abort');
+        });
+        const failed = expect(txPromise).rejects.toThrow('abort');
+        await ready;
+
+        const prunePromise = log.prune();
+        void prunePromise.catch(() => {});
+        try {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        } finally {
+          release();
+          await failed;
+        }
+
+        const result = await prunePromise;
+        expect(result).toEqual({ deleted: 1, skipped: false });
+        expect(client.sqlite.prepare('SELECT id FROM af_events').all()).toEqual([]);
+        expect(client.sqlite.prepare('SELECT pruned_through_id FROM af_event_marks').all()).toEqual([
+          { pruned_through_id: 1 },
+        ]);
+      } finally {
+        client.close();
+      }
+    });
+  });
 }
 
 // PostgreSQL suite

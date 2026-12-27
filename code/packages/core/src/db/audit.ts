@@ -25,6 +25,7 @@ import {
 import type { DbBackend, DbClient } from './client.js';
 import { decodeCursor, encodeCursor, InvalidCursorError } from './cursor.js';
 import type { Migration } from './migrate.js';
+import { withWriteLock } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
 import * as sqliteSchema from './schema.sqlite.js';
 
@@ -209,10 +210,11 @@ function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
 export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreOptions = {}): AuditStore {
   const { db, table } = resolveInsertTarget(target, options.backend);
   const idFactory = options.idFactory ?? (() => randomUUID());
+  const shouldLockSqlite = isDbClient(target) && target.backend === 'sqlite';
 
   return {
     async insert(row: AuditLogRow) {
-      await db.insert(table).values({
+      const write = () => db.insert(table).values({
         id: idFactory(),
         actor: row.actor,
         authMethod: row.authMethod,
@@ -224,6 +226,11 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
         tenantId: row.tenantId,
         createdAt: row.createdAt,
       });
+      if (shouldLockSqlite) {
+        await withWriteLock(target, write);
+        return;
+      }
+      await write();
     },
   };
 }

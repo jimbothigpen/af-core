@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 
 import type { DbClient } from '../db/client.js';
+import { withWriteLock } from '../db/transaction.js';
 import { PublicError } from './errors.js';
 
 export interface IdempotencyRecord {
@@ -322,37 +323,45 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
 
   return {
     async claim(key, record, ttlSeconds) {
-      maybePruneSqlite();
-      const nowMs = Date.now();
-      const expiresAtMs = nowMs + Math.ceil(ttlSeconds * 1000);
-      return claimTx(key, record.token, record.fingerprint, expiresAtMs, nowMs);
+      return withWriteLock(client, () => {
+        maybePruneSqlite();
+        const nowMs = Date.now();
+        const expiresAtMs = nowMs + Math.ceil(ttlSeconds * 1000);
+        return claimTx(key, record.token, record.fingerprint, expiresAtMs, nowMs);
+      });
     },
     async renew(key, token, ttlSeconds) {
-      const nowMs = Date.now();
-      const expiresAtMs = nowMs + Math.ceil(ttlSeconds * 1000);
-      const result = sqlite
-        .prepare(
-          `UPDATE af_idempotency
-           SET expires_at = ?
-           WHERE key = ? AND token = ? AND reply IS NULL AND expires_at > ?`,
-        )
-        .run(expiresAtMs, key, token, nowMs);
-      return result.changes === 1;
+      return withWriteLock(client, () => {
+        const nowMs = Date.now();
+        const expiresAtMs = nowMs + Math.ceil(ttlSeconds * 1000);
+        const result = sqlite
+          .prepare(
+            `UPDATE af_idempotency
+             SET expires_at = ?
+             WHERE key = ? AND token = ? AND reply IS NULL AND expires_at > ?`,
+          )
+          .run(expiresAtMs, key, token, nowMs);
+        return result.changes === 1;
+      });
     },
     async complete(key, token, reply, ttlSeconds) {
-      const nowMs = Date.now();
-      const expiresAtMs = nowMs + Math.ceil(ttlSeconds * 1000);
-      const result = sqlite
-        .prepare(
-          `UPDATE af_idempotency
-           SET reply = ?, expires_at = ?
-           WHERE key = ? AND token = ? AND expires_at > ?`,
-        )
-        .run(reply, expiresAtMs, key, token, nowMs);
-      return result.changes === 1;
+      return withWriteLock(client, () => {
+        const nowMs = Date.now();
+        const expiresAtMs = nowMs + Math.ceil(ttlSeconds * 1000);
+        const result = sqlite
+          .prepare(
+            `UPDATE af_idempotency
+             SET reply = ?, expires_at = ?
+             WHERE key = ? AND token = ? AND expires_at > ?`,
+          )
+          .run(reply, expiresAtMs, key, token, nowMs);
+        return result.changes === 1;
+      });
     },
     async release(key, token) {
-      sqlite.prepare('DELETE FROM af_idempotency WHERE key = ? AND token = ?').run(key, token);
+      await withWriteLock(client, () => {
+        sqlite.prepare('DELETE FROM af_idempotency WHERE key = ? AND token = ?').run(key, token);
+      });
     },
   };
 }

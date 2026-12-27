@@ -18,6 +18,7 @@ import {
   createMutationAuditor,
   listAudit,
   runAdvisoryMigrations,
+  withTransaction,
   writeAudit,
   writeAuditLog,
   writeMutationAudit,
@@ -358,6 +359,40 @@ expect(seen).toEqual(items);
     const t2Page = await listAudit(c, { tenantId: 't2' });
     expect(t2Page.items.map((r) => r.id)).toEqual(['id-other']);
     expect(t2Page.nextCursor).toBeNull();
+  });
+
+  it('preserves SQLite audit writes when another request transaction is open and fails', async () => {
+    const c = await setupSqlite();
+
+    let started!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+
+    const txPromise = withTransaction(c, async () => {
+      started();
+      await gate;
+      throw new Error('abort');
+    });
+    const failed = expect(txPromise).rejects.toThrow('abort');
+    await ready;
+
+    const auditPromise = writeMutationAudit(
+      c,
+      { actor: 'alice', action: 'key.create', tenantId: 't1' },
+      { idFactory: () => 'audit-concurrent-1' },
+    );
+    void auditPromise.catch(() => {});
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      release();
+      await failed;
+    }
+
+    await auditPromise;
+    const persisted = await c.db.select().from(coreSqliteTables.auditLogs);
+    expect(persisted.map((r) => r.id)).toEqual(['audit-concurrent-1']);
   });
 });
 
