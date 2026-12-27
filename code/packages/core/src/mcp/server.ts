@@ -29,6 +29,7 @@ import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js'
 import { getEnvBool } from '../config/env.js';
 import { readBodyWithLimit } from '../ops/bodyLimit.js';
 import { apiError, publicError, type ErrorLogger } from '../ops/errors.js';
+import { isPublicError } from '../ops/publicErrorMark.js';
 import { createLogger, redactSensitiveFields, type Logger } from '../ops/logger.js';
 import { DEFAULT_MAX_OUTPUT_CHARS, applyOutputBudget } from './budget.js';
 import {
@@ -71,7 +72,9 @@ export interface McpAuthRejection {
  *
  * Return an `McpAuthContext` to allow the request, `null` to reject it with
  * `401` + `WWW-Authenticate: Bearer`, or an {@link McpAuthRejection} to reject
- * it with a specific status. A thrown error answers `401`.
+ * it with a specific status. A thrown `PublicError` keeps its status; any other
+ * thrown error answers `503` (`authentication_unavailable`) with `Retry-After: 5`
+ * and is logged.
  */
 export type McpAuthenticate = (
   request: Request,
@@ -526,18 +529,38 @@ function presentInputSchema(schema: Record<string, unknown>): Record<string, unk
 
 /**
  * Maps every former name to its current name. Throws when a former name is
- * empty, reserved, or equal to any other current or former name.
+ * empty, reserved, or equal to any other current or former name, unless
+ * `onInvalid` is supplied to skip and log bad downstream names.
  */
 function indexFormerNames(
   tools: ReadonlyMap<string, { formerNames?: readonly string[] }>,
+  onInvalid?: (name: string, reason: string) => void,
 ): Map<string, string> {
   const aliases = new Map<string, string>();
   for (const [name, tool] of tools) {
     for (const former of tool.formerNames ?? []) {
       const where = `${JSON.stringify(former)} (former name of ${JSON.stringify(name)})`;
-      if (!former) throw new Error(`Empty MCP tool name ${where}`);
-      if (RESERVED.has(former)) throw new Error(`Reserved MCP tool name ${where}`);
-      if (tools.has(former) || aliases.has(former)) throw new Error(`Duplicate MCP tool name ${where}`);
+      if (!former) {
+        if (onInvalid) {
+          onInvalid(former, 'empty_former_name');
+          continue;
+        }
+        throw new Error(`Empty MCP tool name ${where}`);
+      }
+      if (RESERVED.has(former)) {
+        if (onInvalid) {
+          onInvalid(former, 'reserved_former_name');
+          continue;
+        }
+        throw new Error(`Reserved MCP tool name ${where}`);
+      }
+      if (tools.has(former) || aliases.has(former)) {
+        if (onInvalid) {
+          onInvalid(former, 'duplicate_former_name');
+          continue;
+        }
+        throw new Error(`Duplicate MCP tool name ${where}`);
+      }
       aliases.set(former, name);
     }
   }
@@ -641,6 +664,13 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   const scopeMatcher = resolveScopeMatcher(options.scopeMatcher);
   const limiter = options.rateLimit ? (options.rateLimit.limiter ?? createRateLimiter()) : undefined;
   const logger = options.logger ?? getDefaultMcpLogger();
+  const loggedBadToolNames = new Set<string>();
+  const logBadToolName = (name: unknown, reason: string): void => {
+    const key = typeof name === 'string' ? name : String(name);
+    if (loggedBadToolNames.has(key)) return;
+    loggedBadToolNames.add(key);
+    logger.error('Skipping MCP tool with invalid or duplicate name', { name: key, reason });
+  };
   const mapError: McpErrorMapper = async (error, request) => {
     try {
       return await (options.errorMapper
@@ -682,8 +712,17 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     const catalog = await options.catalog(auth);
     const tools = new Map<string, EngineTool>();
     for (const tool of catalog) {
-      if (!tool.name || RESERVED.has(tool.name) || tools.has(tool.name)) {
-        throw new Error(`Invalid or duplicate MCP tool name ${JSON.stringify(tool.name)}`);
+      if (typeof tool.name !== 'string' || !tool.name) {
+        logBadToolName(tool.name, 'empty');
+        continue;
+      }
+      if (RESERVED.has(tool.name)) {
+        logBadToolName(tool.name, 'reserved');
+        continue;
+      }
+      if (tools.has(tool.name)) {
+        logBadToolName(tool.name, 'duplicate');
+        continue;
       }
       tools.set(tool.name, {
         ...tool,
@@ -692,7 +731,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       });
     }
 
-    const aliases = indexFormerNames(tools);
+    const aliases = indexFormerNames(tools, (former, reason) => logBadToolName(former, reason));
     const allowlist = resolveAllowlist(policy.lists, aliases);
     // Looks a tool up by current or former name.
     const resolve = (name: string): { tool: EngineTool; formerName?: string } | undefined => {
@@ -911,8 +950,14 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       let authResult: McpAuthContext | McpAuthRejection | null;
       try {
         authResult = await options.authenticate(request);
-      } catch {
-        return unauthorized(request, options.protectedResourceMetadata);
+      } catch (authError) {
+        if (authError instanceof Error && isPublicError(authError)) {
+          return publicError(authError, { logger });
+        }
+        logger.error('MCP authentication failed', { error: redactSensitiveFields(authError) });
+        return apiError(503, 'authentication_unavailable', 'Authentication unavailable', {
+          retryAfter: 5,
+        });
       }
       if (!authResult) return unauthorized(request, options.protectedResourceMetadata);
       if (isAuthRejection(authResult)) return rejected(request, authResult.reject, options.protectedResourceMetadata);
@@ -1005,6 +1050,9 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
   const { toolPrefix } = options;
   if (toolPrefix === '') throw new Error('MCP toolPrefix must not be empty; omit it to skip the name check');
   for (const tool of options.tools) {
+    if (typeof tool.name !== 'string' || !tool.name) {
+      throw new Error(`Empty MCP tool name ${JSON.stringify(tool.name)}`);
+    }
     if (toolPrefix !== undefined && !tool.name.startsWith(`${toolPrefix}_`)) {
       throw new Error(
         `MCP tool name ${JSON.stringify(tool.name)} must start with ${JSON.stringify(`${toolPrefix}_`)} (toolPrefix ${JSON.stringify(toolPrefix)})`,
