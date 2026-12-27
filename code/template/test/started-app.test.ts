@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 const templateDir = fileURLToPath(new URL('..', import.meta.url));
 const hasNextBuild = existsSync(join(templateDir, '.next'));
+const templatePkg = JSON.parse(readFileSync(join(templateDir, 'package.json'), 'utf8')) as { version: string };
 const require = createRequire(import.meta.url);
 const nextBin = require.resolve('next/dist/bin/next');
 
@@ -127,6 +128,31 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
         expect(res.status).toBe(503);
         const body = (await res.json()) as { status: string };
         expect(body.status).toBe('not_ready');
+      } finally {
+        await stopChild(child);
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'GET / without a session stays public and omits version, database kind, and mode',
+    async () => {
+      const port = await getFreePort();
+      const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-home-'));
+      const child = startNextApp(port, { DATA_DIR: tempDir });
+      try {
+        await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 200, 20_000);
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        expect(res.status).toBe(200);
+        const html = await res.text();
+        expect(html).toContain('af-template');
+        expect(html).not.toContain(templatePkg.version);
+        expect(html).not.toContain('sqlite');
+        expect(html).not.toContain('>Version<');
+        expect(html).not.toContain('>Database<');
+        expect(html).not.toContain('>Mode<');
       } finally {
         await stopChild(child);
         rmSync(tempDir, { recursive: true, force: true });
