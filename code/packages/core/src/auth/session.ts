@@ -283,6 +283,11 @@ export interface SessionOptions extends SessionCookieOptions {
   store?: SessionStore;
   /** Optional idle timeout in seconds (enforced when `store` is configured). */
   idleTimeoutSeconds?: number;
+  /**
+   * Minimum interval in milliseconds between `store.touch` writes on `get()`.
+   * Defaults to `60000` (1 minute). Set to `0` to write on every `get()`.
+   */
+  touchIntervalMs?: number;
   now?: () => Date;
   /** Accept legacy `v1` session tokens; defaults to `SESSION_ALLOW_LEGACY_TOKENS`. */
   allowLegacyTokens?: boolean;
@@ -352,6 +357,10 @@ export function createSessionManager(options: SessionOptions): SessionManager | 
       options.idleTimeoutSeconds !== undefined && options.idleTimeoutSeconds > 0
         ? options.idleTimeoutSeconds * 1000
         : undefined;
+    const touchIntervalMs =
+      typeof options.touchIntervalMs === 'number' && Number.isFinite(options.touchIntervalMs)
+        ? Math.max(0, options.touchIntervalMs)
+        : 60_000;
 
     return {
       cookieName,
@@ -366,16 +375,18 @@ export function createSessionManager(options: SessionOptions): SessionManager | 
           await store.revoke(idHash);
           return null;
         }
-        const touched = await store.touch(idHash, now);
-        if (!touched) return null;
+        const shouldTouch =
+          touchIntervalMs === 0 || now.getTime() - record.lastAccessedAt.getTime() >= touchIntervalMs;
+        const active = shouldTouch ? await store.touch(idHash, now) : record;
+        if (!active) return null;
         return {
           v: SESSION_TOKEN_VERSION,
           typ: 'session',
-          sub: touched.sub,
-          tenantId: touched.tenantId,
-          iat: Math.floor(touched.createdAt.getTime() / 1000),
-          exp: Math.floor(touched.expiresAt.getTime() / 1000),
-          data: touched.data,
+          sub: active.sub,
+          tenantId: active.tenantId,
+          iat: Math.floor(active.createdAt.getTime() / 1000),
+          exp: Math.floor(active.expiresAt.getTime() / 1000),
+          data: active.data,
         };
       },
       async create(data) {
