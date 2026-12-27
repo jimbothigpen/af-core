@@ -16,7 +16,7 @@ export {
 };
 export type { RerankItem, RerankResult };
 
-const MAX_ERROR_BODY_CHARS = 1_000;
+const MAX_ERROR_REASON_CHARS = 100;
 
 export interface RerankerClientOptions {
   /** Base URL of the reranker service (e.g. `http://localhost:8000`). */
@@ -151,11 +151,6 @@ function buildHeaders(
   return merged;
 }
 
-function normalizeScore(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  return value;
-}
-
 function buildOriginalItems(
   documents: readonly string[],
   documentIds?: readonly string[],
@@ -170,12 +165,17 @@ function buildOriginalItems(
 
 async function readErrorSnippet(res: Response): Promise<string | undefined> {
   try {
+    const contentType = res.headers?.get?.('content-type')?.toLowerCase() ?? '';
+    if (
+      contentType.includes('text/html') ||
+      contentType.includes('application/xhtml')
+    ) {
+      return undefined;
+    }
     if (typeof res.text === 'function') {
-      const text = await res.text();
-      if (!text) return undefined;
-      return text.length > MAX_ERROR_BODY_CHARS
-        ? `${text.slice(0, MAX_ERROR_BODY_CHARS)}...`
-        : text;
+      const text = (await res.text()).trim();
+      if (!text || text.startsWith('<')) return undefined;
+      return text;
     }
   } catch {
     return undefined;
@@ -183,19 +183,28 @@ async function readErrorSnippet(res: Response): Promise<string | undefined> {
   return undefined;
 }
 
-function parseRerankScores(payload: unknown, maxDocs: number): number[] | null {
+type ParsedRerankScores =
+  | { status: 'missing_results' }
+  | { status: 'no_valid_entries' }
+  | { status: 'ok'; scores: (number | undefined)[] };
+
+function parseRerankScores(
+  payload: unknown,
+  maxDocs: number,
+): ParsedRerankScores {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return null;
+    return { status: 'missing_results' };
   }
 
   const record = payload as { results?: unknown };
   if (!Array.isArray(record.results)) {
-    return null;
+    return { status: 'missing_results' };
   }
 
-  const scores = new Array<number>(maxDocs).fill(0);
+  const scores = new Array<number | undefined>(maxDocs).fill(undefined);
+  let hasValidEntry = false;
   for (const entry of record.results) {
-    if (!entry || typeof entry !== 'object') continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const item = entry as {
       index?: unknown;
       relevance_score?: unknown;
@@ -209,11 +218,18 @@ function parseRerankScores(payload: unknown, maxDocs: number): number[] | null {
     ) {
       const rawScore =
         item.relevance_score !== undefined ? item.relevance_score : item.score;
-      scores[item.index] = normalizeScore(rawScore);
+      if (typeof rawScore === 'number' && Number.isFinite(rawScore)) {
+        scores[item.index] = rawScore;
+        hasValidEntry = true;
+      }
     }
   }
 
-  return scores;
+  if (!hasValidEntry) {
+    return { status: 'no_valid_entries' };
+  }
+
+  return { status: 'ok', scores };
 }
 
 /**
@@ -404,11 +420,16 @@ export class RerankerClient {
       if (!res.ok) {
         const snippet = await readErrorSnippet(res);
         const statusPart = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
+        const rawReason = snippet ? `${statusPart}: ${snippet}` : statusPart;
+        const reason =
+          rawReason.length > MAX_ERROR_REASON_CHARS
+            ? `${rawReason.slice(0, MAX_ERROR_REASON_CHARS - 3)}...`
+            : rawReason;
         return {
           results: original,
           skipped: false,
           failOpen: true,
-          reason: `${statusPart}${snippet ? `: ${snippet}` : ''}`,
+          reason,
         };
       }
 
@@ -425,21 +446,35 @@ export class RerankerClient {
         };
       }
 
-      const scores = parseRerankScores(payload, maxDocs);
-      if (scores === null) {
+      const parsed = parseRerankScores(payload, maxDocs);
+      if (parsed.status !== 'ok') {
         return {
           results: original,
           skipped: false,
           failOpen: true,
-          reason: 'Invalid reranker response: missing results array',
+          reason:
+            parsed.status === 'missing_results'
+              ? 'Invalid reranker response: missing results array'
+              : 'Invalid reranker response: no valid scored entries',
         };
       }
 
+      const { scores } = parsed;
       const merged = original.map((item) => ({
         ...item,
         score: item.index < maxDocs ? (scores[item.index] ?? 0) : 0,
       }));
-      merged.sort((a, b) => b.score - a.score || a.index - b.index);
+      merged.sort((a, b) => {
+        const hasScoreA = a.index < maxDocs && scores[a.index] !== undefined;
+        const hasScoreB = b.index < maxDocs && scores[b.index] !== undefined;
+        if (hasScoreA !== hasScoreB) {
+          return hasScoreA ? -1 : 1;
+        }
+        if (!hasScoreA) {
+          return a.index - b.index;
+        }
+        return b.score - a.score || a.index - b.index;
+      });
 
       const finalResults =
         request.topN !== undefined &&
