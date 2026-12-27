@@ -450,22 +450,27 @@ export async function resolveTarget(url: URL, options: SafeFetchOptions = {}): P
   return { url, address: chosen.address, family: chosen.family };
 }
 
-export const CROSS_ORIGIN_SECRET_HEADERS: readonly string[] = Object.freeze([
-  'authorization',
-  'cookie',
-  'x-api-key',
-  'x-goog-api-key',
-  'api-key',
-  'proxy-authorization',
+export const CROSS_ORIGIN_ALLOWED_HEADERS: readonly string[] = Object.freeze([
+  'accept',
+  'accept-language',
+  'accept-encoding',
+  'content-type',
+  'content-language',
+  'user-agent',
+  'cache-control',
+  'range',
+  'if-none-match',
+  'if-modified-since',
 ]);
 
-const CREDENTIAL_HEADERS = new Set(CROSS_ORIGIN_SECRET_HEADERS);
+const CROSS_ORIGIN_ALLOWED_HEADER_SET = new Set(CROSS_ORIGIN_ALLOWED_HEADERS);
 
-function stripCredentialHeaders(headers: Record<string, string>): Record<string, string> {
+function filterCrossOriginHeaders(headers: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(headers)) {
-    if (CREDENTIAL_HEADERS.has(name.toLowerCase())) continue;
-    result[name] = value;
+    if (CROSS_ORIGIN_ALLOWED_HEADER_SET.has(name.toLowerCase())) {
+      result[name] = value;
+    }
   }
   return result;
 }
@@ -627,7 +632,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
     let url = assertPublicUrl(rawUrl, { allowedPorts: options.allowedPorts });
     let method = (options.method ?? 'GET').toUpperCase();
     let body = options.body;
-    let stripCredentials = false;
+    let crossOrigin = false;
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
       if (signal.aborted) {
         throw abortReason(signal);
@@ -637,7 +642,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
         throw abortReason(signal);
       }
       const sourceHeaders = options.headers ?? {};
-      const hopHeaders = stripCredentials ? stripCredentialHeaders(sourceHeaders) : { ...sourceHeaders };
+      const hopHeaders = crossOrigin ? filterCrossOriginHeaders(sourceHeaders) : { ...sourceHeaders };
       const response = await requestOnce(target, method, hopHeaders, body, maxBytes, timeoutMs, signal, options.onResponseChunk);
       if (!REDIRECT_STATUSES.has(response.status)) {
         const nullBody = response.status === 204 || response.status === 205 || response.status === 304 || method === 'HEAD';
@@ -652,7 +657,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       }
       const next = assertPublicUrl(new URL(location, url).toString(), { allowedPorts: options.allowedPorts });
       assertRedirectAllowed(url, next);
-      if (next.origin !== url.origin) stripCredentials = true;
+      if (next.origin !== url.origin) crossOrigin = true;
       if (response.status === 303 || (response.status !== 307 && response.status !== 308 && method === 'POST')) {
         method = 'GET';
         body = undefined;

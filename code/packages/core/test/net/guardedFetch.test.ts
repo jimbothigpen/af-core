@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
-import { CROSS_ORIGIN_SECRET_HEADERS, createGuardedFetch } from '../../src/net/index.js';
+import { CROSS_ORIGIN_ALLOWED_HEADERS, createGuardedFetch } from '../../src/net/index.js';
 
 const servers: Server[] = [];
 const tcpServers: TcpServer[] = [];
@@ -173,10 +173,19 @@ describe('createGuardedFetch', () => {
     await expect(fetch(new URL('/0', url))).rejects.toMatchObject({ code: 'too_many_redirects' });
   });
 
-  it('strips x-goog-api-key and api-key on cross-origin redirects using CROSS_ORIGIN_SECRET_HEADERS', async () => {
-    expect(CROSS_ORIGIN_SECRET_HEADERS).toEqual(
-      expect.arrayContaining(['authorization', 'cookie', 'x-api-key', 'x-goog-api-key', 'api-key', 'proxy-authorization']),
-    );
+  it('keeps only CROSS_ORIGIN_ALLOWED_HEADERS on cross-origin redirects', async () => {
+    expect(CROSS_ORIGIN_ALLOWED_HEADERS).toEqual([
+      'accept',
+      'accept-language',
+      'accept-encoding',
+      'content-type',
+      'content-language',
+      'user-agent',
+      'cache-control',
+      'range',
+      'if-none-match',
+      'if-modified-since',
+    ]);
     const destination = await serve((req, res) => {
       res.end(JSON.stringify({
         authorization: req.headers.authorization,
@@ -186,6 +195,7 @@ describe('createGuardedFetch', () => {
         apiKey: req.headers['api-key'],
         proxyAuthorization: req.headers['proxy-authorization'],
         xTrace: req.headers['x-trace'],
+        accept: req.headers.accept,
       }));
     });
     const source = await serve((_req, res) => {
@@ -202,8 +212,49 @@ describe('createGuardedFetch', () => {
         'api-key': 'k3',
         'proxy-authorization': 'Basic p',
         'x-trace': 'keep',
+        accept: 'application/json',
       },
     });
-    expect(await response.json()).toEqual({ xTrace: 'keep' });
+    expect(await response.json()).toEqual({ accept: 'application/json' });
+  });
+
+  it('drops x-my-service-key on cross-origin redirect while keeping accept, and keeps both on same-origin redirect', async () => {
+    const destination = await serve((req, res) => {
+      res.end(JSON.stringify({
+        serviceKey: req.headers['x-my-service-key'],
+        accept: req.headers.accept,
+      }));
+    });
+    const source = await serve((_req, res) => {
+      res.writeHead(302, { location: destination.url.href });
+      res.end();
+    });
+    const fetch = createGuardedFetch({ egress: 'private', allowedPorts: [source.url.port, destination.url.port] });
+    const crossOriginRes = await fetch(source.url, {
+      headers: {
+        'x-my-service-key': 'svc-secret',
+        accept: 'application/json',
+      },
+    });
+    expect(await crossOriginRes.json()).toEqual({ accept: 'application/json' });
+
+    const sameOrigin = await serve((req, res) => {
+      if (req.url === '/start') {
+        res.writeHead(302, { location: '/final' });
+        res.end();
+        return;
+      }
+      res.end(JSON.stringify({
+        serviceKey: req.headers['x-my-service-key'],
+        accept: req.headers.accept,
+      }));
+    });
+    const sameOriginRes = await sameOrigin.fetch(new URL('/start', sameOrigin.url), {
+      headers: {
+        'x-my-service-key': 'svc-secret',
+        accept: 'application/json',
+      },
+    });
+    expect(await sameOriginRes.json()).toEqual({ serviceKey: 'svc-secret', accept: 'application/json' });
   });
 });
