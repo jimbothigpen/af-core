@@ -1,6 +1,6 @@
-# `af-core` Architecture Blueprint
+# `af-core` Architecture
 
-> **Status:** Locked (Phase 0 complete). Defines `@agent-fabric/core`, `af-template`, and `af-verify` for the Agent Fabric (`af-*`) Software Normalization Layer.
+> Describes the current source and public package surface of `@agent-fabric/core`, `@agent-fabric/models`, `af-template`, and `af-verify`.
 
 ---
 
@@ -11,6 +11,7 @@
   - `code/packages/core`: `@agent-fabric/core` TypeScript library compiled with `tsup` (ESM + `.d.ts`) exposing subpath exports:
     - `@agent-fabric/core/db`
     - `@agent-fabric/core/config`
+    - `@agent-fabric/core/config/schema`
     - `@agent-fabric/core/secrets`
     - `@agent-fabric/core/auth`
     - `@agent-fabric/core/ops`
@@ -24,7 +25,9 @@
     - `@agent-fabric/core/ui`
     - `@agent-fabric/core/icons`
     - `@agent-fabric/core/tailwind`
+    - `@agent-fabric/core/testing`
     - `@agent-fabric/core/styles.css`
+   - Core has no root (`@agent-fabric/core`) export; use its subpaths. The Tailwind subpath also provides CommonJS output.
   - `code/packages/models`: `@agent-fabric/models` TypeScript library compiled with `tsup` (ESM + `.d.ts`) exposing model provider registries, multimodal specialists, and PII guard.
   - `code/packages/verify`: `@agent-fabric/verify` (`af-verify` CLI pre-release verification gate).
   - `code/template`: `af-template` reference Next.js service (`node:26.14.0-slim`, `PORT=3000`, `USER node`, `entrypoint.sh`, `instrumentation.ts`).
@@ -45,7 +48,7 @@
   - Invoked from Next.js `src/instrumentation.ts` (`register()` when `NEXT_RUNTIME === 'nodejs'`).
   - Uses `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and a `ran_migrations` table on SQLite.
 - **Shared Core Tables (`corePgTables` / `coreSqliteTables`):**
-  - `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs` — each includes `tenant_id TEXT NOT NULL DEFAULT 'default'` (with a lightweight `withTenant(db, actor)` / optional PG `SET LOCAL app.tenant_id` helper so single-tenant homelab deployments work transparently while enabling hard multi-tenant isolation later).
+  - `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs` — each includes `tenant_id TEXT NOT NULL DEFAULT 'default'`. `withTenant(db, actor)` pairs the handle with a resolved tenant and provides `apply`/`match` object helpers; services must explicitly use tenant predicates in queries. `setLocalTenant(executor, actor)` sets transaction-local PostgreSQL `app.tenant_id` for service-defined RLS policies. Neither helper installs policies nor automatically scopes queries.
   - `local_users` (migrations `0002_local_users`, `0003_local_user_revocation`) stores service-owned local users with `password_changed_at` and `session_version` columns; revocation uses `session_version` to invalidate existing sessions on password reset/rotate.
 - **HA Topology Guard (`assertHaTopology` / `resolveHaTopology` / `HaTopologyError`):**
   - `resolveHaTopology(env)` derives `haMode` and `replicas` from `HA_MODE`/`REPLICAS`; `assertHaTopology({ backend, env })` throws `HaTopologyError` when HA is requested but the store is per-process (SQLite) or misconfigured, preventing split-brain.
@@ -55,11 +58,11 @@
   - `getEnvOrFile(name)`, `getEnvBool(name, fallback)`, `getEnvInt(name, fallback)`: `<NAME>_FILE` takes precedence over `process.env[name]`, trimming trailing newlines.
 - **AES-256-GCM Encryption:**
   - `encryptSecret` / `decryptSecret` / `encryptSecretsInObject` / `decryptSecretsInObject`.
-  - Wire format: `enc:v1:<iv_b64>:<tag_b64>:<cipher_b64>` (12-byte random IV, 16-byte auth tag).
-  - Key derived from `APP_ENCRYPTION_KEY` (64-char hex raw key or SHA-256 of passphrase; throws when `requireKey: true` and unset).
+  - Default wire format: `enc:v1:<iv_b64>:<tag_b64>:<cipher_b64>` (12-byte random IV, 16-byte auth tag). Optional `writeFormat: 'enc:v2'` includes a key id and supports an ordered `keys` ring; decryption also supports explicit legacy codecs.
+  - Key derived from `APP_ENCRYPTION_KEY` (64-char hex raw key or SHA-256 of passphrase). Missing keys fail closed by default; a fixed development key requires explicit `requireKey: false` or non-production `allowInsecureDevKey: true`.
 - **Runtime Config Manager (`ConfigManager`):**
   - Hydrates `app_config` from DB, supports secret redaction (`********`) for UI/API responses, optional Redis pub/sub invalidation (`config:invalidate`), and `INFRA_CONFIG_LOCKED` enforcement.
-  - **Self-Describing API (`@agent-fabric/core`):** `zodToOpenApi` (from `@agent-fabric/core/ops`) generates OpenAPI 3.1 documents for `GET /api/openapi.json`; `createUiGate` (`@agent-fabric/core/ops`) wraps routes to keep `/api/health`, `/api/ready`, `/api/mcp`, `/api/openapi.json`, `/api/capabilities`, and all `/api/*` routes active while returning `404` for gated UI routes when `UI_ENABLED=false`; `GET /api/capabilities` (`createCapabilitiesHandler`) returns the `ConfigManager` JSON Schema + `uiHints` so every `af-*` service is fully self-describing for coding agents and AG-UI builders.
+  - **Self-Describing API (`@agent-fabric/core/ops`):** `zodToOpenApi` converts Zod schemas to JSON Schema; `createOpenApiDocument` / `createOpenApiHandler` build and serve OpenAPI 3.1 documents from supplied route definitions. `createUiGate` returns `null` for allowed paths or a blocking response for disabled UI paths; `/api/*` and `/.well-known/*` remain active when `UI_ENABLED=false`. `createCapabilitiesHandler` serves service/version, runtime flags, scopes, MCP tools, optional events/protocol versions, and caller-supplied `config.schema` + `config.uiHints`. It converts supplied Zod schemas, but does not discover a `ConfigManager` schema; omitted config yields an empty object schema and empty hints.
 
 ### 2.3 `@agent-fabric/core/auth`
 - **OIDC (`oidc.ts`):**
@@ -69,15 +72,15 @@
 - **Local Admin (`local.ts`):**
   - Env-bootstrapped (`LOCAL_ADMIN_USERNAME` + `LOCAL_ADMIN_PASSWORD_HASH`) or interactive first-run bootstrap using `scrypt` + `timingSafeEqual`. `LOCAL_ADMIN_ENABLED=false` disables the env break-glass path.
   - New passwords hash at scrypt `N = 2^17, r = 8` (~128 MiB, ~0.3–1 s) with the memory ceiling plumbed via `scryptMaxmem`; existing hashes verify with their stored params and rehash on next change.
-  - `authenticateLocalUser(store, { username, password }, { maxPasswordChars?, dummyParams? })` verifies against a `LocalUserStore` with a constant-time username compare and a dummy `scrypt` verify on unknown/inactive users, so response timing never reveals account existence. `dummyParams` must match the stored hash params.
-  - `LocalUserStore` (`findByUsername`, `createUser`, optional `findById`/`listUsers`/`setPassword`/`setActive`) is the service-owned contract; `createEnvLocalAdminStore()` is the read-only, database-free break-glass implementation.
+  - `authenticateLocalUser(store, credentials, options)` verifies local accounts with a constant-time username compare and dummy `scrypt` work for unknown/inactive users. `dummyParams` controls dummy-work parameters; this mitigates timing differences rather than guaranteeing identical response times.
+  - `LocalUserStore` in `local.ts` defines lookup/create and optional management, candidate-lookup, and compare-and-set password methods. `createEnvLocalAdminStore()` is the read-only, database-free break-glass implementation; `createDbLocalUserStore` / `resolveLocalUserStore` in `localDb.ts` provide database-backed storage/resolution, and `createCompositeLocalUserStore` combines sources.
 - **Local-Login Policy (`login.ts`):**
   - `isLocalLoginEnabled(env)` is the single server-side gate for `LOCAL_LOGIN_ENABLED` (default `true`); `getLoginCapabilities(oidcEnabled, env)` is the shared `GET /api/auth/capabilities` body. A hardened profile (SSO-only, local break-glass off) is a pure config change.
-  - `throttleLocalLogin(req, { rpm?, globalRpm?, unknownIpRpm?, windowMs?, username?, trustProxy?, limiter?, now? })` is the shared brute-force guard: when a trusted IP is present, it checks a per-`<ip>:<username>` bucket (`rpm`) followed by a per-IP `g:<ip>` global ceiling (`globalRpm`, checked only when the per-`<ip>:<username>` check passed); when no trusted IP is available, it checks a per-username `u:<username>` bucket (`rpm`) followed by a process-wide `'__no_ip_global__'` ceiling (`unknownIpRpm`, checked only when the `u:<username>` check passed), with explicit `Retry-After` on `429` and spoof-proof `clientIp()` resolution. `TRUST_PROXY` is an integer hop count (`N>=1` ⇒ Nth `X-Forwarded-For` entry from the right); `0`/unset ignores `X-Forwarded-For` and `X-Real-IP`. Limiter state is per process, bounded, and swept.
+  - `throttleLocalLogin(req, options)` checks a per-`<ip>:<username>` bucket (`rpm`), then a per-IP `g:<ip>` ceiling (`globalRpm`) only if the first check passed. Without a trusted address, only `u:<username>` applies; no common unknown-IP bucket is checked. The exported `unknownIpRpm` option and `LOCAL_LOGIN_UNKNOWN_IP_RPM` resolver remain compatibility surface, not an enforced ceiling. Missing usernames return `reason: 'missing_username'`; `localLoginThrottleResponse` maps this to `400` and denied attempts to `429` with `Retry-After`. The synchronous limiter is per process; `throttleLocalLoginAsync` accepts an `AsyncRateLimiter`, defaults store errors to fail-closed, and optionally adds an across-address `accountRpm` bucket (`a:<username>`). `clientIp` accepts a runtime `socketAddress`; `TRUST_PROXY` supports an integer hop count or comma-separated IP/CIDR list. `0`/unset ignores proxy headers, and `X-Real-IP` is never used.
 - **API Keys & `af-keys` Introspection (`apiKeys.ts`):**
   - Service-local keys (`<svc>_live_<random>`, SHA-256 hashed, prefix-indexed, per-key `rateLimitRpm` with `429` + `Retry-After`).
   - `authenticateApiKey(request, { service, headers? })` accepts `Authorization: Bearer` by default; pass `headers: ['bearer', 'x-api-key']` to also accept `X-API-Key` (first header carrying a credential wins).
-  - Optional `af-keys` (`af_live_*`) HTTP introspection (`AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN`) with short TTL cache and additive local grants — central revocation/kill-switch always wins.
+  - Optional `af-keys` (`af_live_*`) HTTP introspection (`AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN`) with short TTL cache. `authenticateApiKey` defaults `grantMode` to `'intersect'`, so local rows cannot widen central grants; `'additive'` requires explicit opt-in. Central revocation/kill-switch always wins.
   - Introspection is tri-state (`status: 'active' | 'inactive' | 'unavailable'`). Timeouts, transport errors, non-2xx answers (`401`/`403` from the introspect endpoint as `introspect_auth_failed`, logged at most once per minute per client instance, without secrets), unparseable bodies and the client per-key throttle yield `unavailable` with `unavailable.reason` and `retryAfter`; `active` stays `false` (fail closed) and the result is never cached. Retryable failures (timeout, network, `408`, `429`, `5xx`) are retried once after `50-250ms` jitter; concurrent misses per key and service share one upstream call.
   - Stale-while-error: while af-keys is unavailable or throttled, the last definitive active answer is served (`stale: true`) for `staleIfErrorMs` (default `30_000`) past the `30s` TTL, never past the key's `expiresAt`, never for `force: true`. Any definitive inactive or kill-switch answer evicts it. Staleness is measured from the start of the last successful introspection request. `ttlMs` is reduced to `MAX_INTROSPECTION_STALENESS_MS` (`60s`, the af-keys revocation contract bound; one warning at construction) and `staleIfErrorMs` is clamped so `ttlMs + staleIfErrorMs` never exceeds it. `expires_at` must be exactly a `toISOString()` value (`YYYY-MM-DDTHH:mm:ss.sssZ`, round-trip checked) or `null`/absent (no expiry). Expiry is enforced on every answer and cache hit: at or before now -> `inactive` (`inactiveReason: 'expired'`, `401 expired`); any other present value -> `inactive` (`invalid_expiry`, `401 invalid_expiry`), not exposed as `expiresAt`. Cache entries never outlive the key expiry. Expiry and stale eligibility are judged with the post-fetch clock (`clock` option), single-flight joiners re-check at their own time, and TTL counts from the request start. Cache layers (`cacheEntryWindow`, `freshCacheHit`, `staleCacheAnswer`) are internal helpers with their own unit tests; `timeoutMs` is capped at 30s. Numeric options are normalized before use (NaN or non-number `ttlMs` -> default, `staleIfErrorMs` -> 0, `timeoutMs`/`maxEntries`/`maxRetries`/`introspectionRpm`/`negativeTtlMs`/`retryJitterMs` -> default or clamped, each with one warning naming the option); a non-finite per-call `now` uses the current time. `createAfKeysClient` returns `AfKeysTriStateClient` whose results are the status-discriminated `AfKeysIntrospectionResult`.
   - Map results with `afKeysIntrospectionFailure(result)`: `null` when active, else `401 revoked`, `403 kill_switch`, `429 rate_limited` (throttled) or `503 introspection_unavailable`, with `retryAfter` on `429`/`503`. `authenticateApiKey` does this; `apiKeyAuthHeaders` emits `Retry-After` for `429` and `503`. `unavailable.retryAfter` defaults to `5s` for upstream non-2xx without a usable `Retry-After` header, timeouts and transport errors; a numeric upstream `Retry-After` is honored, clamped to `[1, 60]`. Never answer `401` for `unavailable`: `401` signals a bad credential (OpenCode was observed to mark the server needs-auth and not reconnect; other clients unverified). An af-keys `429` maps to `unavailable` (`503`); only the client-side throttle maps to `429`.
@@ -90,10 +93,10 @@
   - `writeAuditLog({ actor, authMethod, resourceType, resourceId, action, summary, detail })` persisting to `audit_logs` with automatic sensitive-key redaction.
 
 ### 2.4 `@agent-fabric/core/ops`
-- **`/api/health` (`createHealthHandler`):** Returns `200 { status: 'ok', service, version, uptimeSeconds, timestamp }`.
-- **`/api/ready` (`createReadyHandler`):** Runs registered dependency checks (DB, Redis, optional object store/upstream) and returns `200` or `503` `{ status: 'ready' | 'not_ready', service, checks, timestamp }`.
+- **`/api/health` (`createHealthHandler`):** Returns `200 { status: 'ok', service, version, build, commit, coreVersion, uptimeSeconds, timestamp }`.
+- **`/api/ready` (`createReadyHandler`):** Runs supplied checks concurrently with per-check abort/timeouts. Returns `200` with `status: 'ready'` when all pass, `200` with `'degraded'` when only optional (`critical: false`) checks fail, or `503` with `'not_ready'` when any critical check fails. Payload includes `service`, `checks`, and `timestamp`; error details are redacted by default.
 - **Structured Logger (`createLogger`):** JSON logger (`ts`, `level`, `service`, `msg`, fields) with automatic secret redaction.
-- **`createUiGate`:** Wraps route handlers so unauthenticated/gated UI routes return `404` while `/api/health`, `/api/ready`, `/api/mcp`, `/api/openapi.json`, `/api/capabilities`, and `/api/*` stay active when `UI_ENABLED=false`.
+- **`createUiGate`:** Returns `null` for enabled UI, `/api/*`, `/.well-known/*`, or configured `allowPaths`; otherwise returns a blocking JSON response when `UI_ENABLED=false` (`404` by default, overridable with `status`/`body`). It does not authenticate requests or wrap route handlers.
 - **`buildSecurityHeaders`:** Builds the default `Content-Security-Policy` / security headers for service responses, overridable per service.
 - **`readJsonWithLimit`:** Bounded JSON body reader that raises `BodyTooLargeError`/`InvalidJsonError` when a request body exceeds the configured byte limit.
 
@@ -110,7 +113,7 @@
 - **`SEP-3415` Open Stream Auth Recheck (`eventOptions.recheckAuthMs`):**
   - Open MCP event streams re-authenticate at `eventOptions.recheckAuthMs` (default `60000` ms) using the original request headers. If authentication is refused, the subject or tenant changes, or required event scopes are missing, the subscription terminates with `EventsError('forbidden')` and an audit record is emitted; if `authenticate` throws or returns a `429`/`5xx` rejection, the error is logged and the stream remains open until the next interval.
 - **`SEP-3415` Webhook Event Delivery (`eventOptions.webhooks`):**
-  - Webhook delivery is off by default and can be enabled by passing `eventOptions.webhooks: { store, ttlMs?, trustedOrigins? }` to `createMcpHandler` or `createLazyMcpGatewayHandler`. `store` is a shared `WebhookSubscriptionStore` (e.g. `createSqlWebhookSubscriptionStore`) serving all tenants with `tenantId` and `subject` derived from the principal. `ttlMs` defaults to `3600000` (1 hour). Delivery uses `nodeWebhookSender()` which blocks private network addresses unless explicitly listed in `trustedOrigins`. Expired subscriptions are pruned via `store.pruneExpired(now - 3600000)` at most once per hour on delivery (never at startup), with any pruning error logged.
+  - Webhook delivery is off by default and requires `eventOptions.webhooks: { store, isStillAllowed, ttlMs?, trustedOrigins? }` on `createMcpHandler` or `createLazyMcpGatewayHandler`; enabling webhooks without `isStillAllowed` throws `TypeError`. Before each delivery, `isStillAllowed({ tenantId, subject, keyId, event })` rechecks authorization: `false` deletes the subscription and audits denial; throwing prevents sending and leaves delivery for a later retry. Key-based authentication should populate `McpAuthContext.keyId`, persisted with the subscription. `store` is a shared `WebhookSubscriptionStore` (e.g. `createSqlWebhookSubscriptionStore`) serving all tenants with `tenantId` and `subject` derived from the principal. `ttlMs` defaults to `3600000` (1 hour). Delivery uses `nodeWebhookSender()` which blocks private network addresses unless explicitly listed in `trustedOrigins`. Expired subscriptions are pruned via `store.pruneExpired(now - 3600000)` at most once per hour on delivery (never at startup), with any pruning error logged.
 
 ### 2.6 `@agent-fabric/core/ai`
 - **Provider-Agnostic OpenAI-Compatible Client:**
@@ -131,7 +134,7 @@
     - `run(input)` for background tasks (returns structured result + step trace + audit summary).
     - `stream(input)` for human-facing chat UIs (emits a consistent SSE/event envelope: `text_delta`, `tool_call`, `tool_result`, `status`, `done`, `error`).
   - Scoped strictly to single-agent / subagent execution loops (cross-service orchestration belongs to `af-orch`).
-  - *Post-0.1.x Enhancement (`af-agnt` target):* Optional `dynamicToolCatalog` mode (`load_tools` / `unload_tools` meta-tools over `af-keys` / `McpToolClient`) for broad generalist/assistant agents, while narrow specialists keep a fixed tool list to preserve KV prefix caching.
+  - External MCP tools are preloaded with `loadMcpTools(client, options)` and supplied through `AgentRunnerConfig.mcpTools`; the runner uses the configured tool list.
 
 ### 2.8 `@agent-fabric/core/ui` & `@agent-fabric/core/tailwind`
 - **Design Tokens (`@agent-fabric/core/tailwind`):**
@@ -141,12 +144,12 @@
 - **LoginScreen contract (`0.1.7`):** `service`, `localEnabled`, `oidcEnabled`, `onLocalLogin`, and `onOidcLogin` control one shared login screen. Omitted `localEnabled` preserves callback-based availability; explicit `false` hides local login even when a callback exists. Enabled methods require their corresponding handler. SSO is primary (`Sign in with SSO`); combined mode places `Local admin sign in` behind a collapsed disclosure that opens on errors. Local-only mode shows the form directly (`Sign in`). All controls disable while `busy`. Descriptions are shared for combined, SSO-only, local-only, and unconfigured modes; consumers should not duplicate this copy.
 - Base stylesheet (`@agent-fabric/core/styles.css`): theme-aware `--af-*` surface/text tokens (`[data-theme]` / `.dark` / `prefers-color-scheme`), smooth scrolling, and thin token-matched scrollbars. Import it once from the app's `globals.css` before the Tailwind layers.
 - **Suite Shell & Session (`SuiteShell` + `useSuiteSession`):**
-  - `SuiteShell` + `useSuiteSession` provide the suite layout/session wiring (suite user, service meta, theme, settings trigger) for every `af-*` service; `AppShell` free-layout slots are deprecated in favor of `SuiteShell` layout slots.
+  - `SuiteShell` + `useSuiteSession` provide the suite layout/session wiring (suite user, service meta, theme, settings trigger) for every `af-*` service; `AppShell` free-layout slots have been removed; use its built-in `userLabel`, `onLogout`, `logoutLabel`, and `onOpenSettings` controls, or `SuiteShell` layout slots.
 - **Shared Components:**
   - `ThemeProvider`, `ThemeToggleButton`, `SuiteShell`, collapsible `Sidebar` (`240px` / `72px`, mobile bottom nav, user badge, settings trigger), `LoginScreen`, `LocalUsersPanel` (requiring `localEnabled`, `isAdmin`, `canChangeOwnPassword` with distinct `no-access`/`error`/`empty` states), `AuthenticationSection`, native `<dialog>` `Dialog`, `SecretOnceDialog`, `ConfirmDialog`, `StatusPill`, `SettingsPage` (`?section=id` query routing, responsive section nav, read-only locked sections), and deprecated `SettingsDialogue` (without placeholder `apiKeys`/`auditLog`/`models` tabs).
-  - **Content Primitives:** `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, `RequestState`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout` (single outer margin), `Section`, and `Toolbar` (from `primitives.tsx`) form the shared content primitive surface exported from `@agent-fabric/core/ui`. `AppShell` free-layout slots are deprecated in favor of `SuiteShell` layout slots.
-  - **`Config Assistant` tab (`@agent-fabric/core/agent` + `ConfigManager`):** Natural-language settings chat that reads the service's redacted config + schema, proposes exact setting diffs for human confirmation (`ConfirmDialog` before applying to `ConfigManager`), and—when a request requires code changes beyond configuration—offers to submit a structured feature request to `af-task` / `af-agnt` (Per-Service Maintainer Agent -> Forgejo PR, never self-mutating prod).
-  - **Generative / AG-UI Assistant Primitives *(High-Priority Foundation for `af-agnt` & Domain Apps)*:** Streaming chat pane wired to `@agent-fabric/core/agent`'s `stream()` SSE envelope, a typed `GenerativeWidgetRegistry` (rendering structured agent-emitted cards, tables, charts, forms, and `ConfirmDialog` actions safely), and a `SplitWorkspace` (chat + tailored domain canvas inside `SuiteShell`) with an `af-template` assistant preset.
+  - **Content Primitives:** `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, `RequestState`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout` (single outer margin), `Section`, and `Toolbar` (from `primitives.tsx`) form the shared content primitive surface exported from `@agent-fabric/core/ui`. `AppShell` free-layout slots have been removed; use its built-in `userLabel`, `onLogout`, `logoutLabel`, and `onOpenSettings` controls, or `SuiteShell` layout slots.
+  - **`ConfigAssistantPanel`:** Uses a caller-supplied runner, redacted config snapshot, and setting schema to display `propose_config_diff` proposals for confirmation. Applies confirmed diffs through supplied config methods or `applyDiff`; feature requests (`request_feature`) require a service-supplied `onEscalate` hook. Core does not submit maintainer PRs or connect automatically to `af-task` / `af-agnt`.
+  - **Assistant UI:** `AssistantChat` consumes agent SSE events; `GenerativeWidgetRegistry` renders typed cards, tables, charts, forms, and confirmation actions. `SplitWorkspace` provides chat/canvas layout; `code/template/src/app/assistant` supplies the template assistant page.
 - **Unified Suite Favicon & App-Icon System:**
   - Consistent `32x32` rounded-square dark badge (`#0a0a0a`, `#232323` border) + `#38bdf8` (`sky-400`) / `#f8fafc` geometric glyph per service (`af-rsch`, `af-wiki`, `af-mmry`, `af-task`, `af-msgs`, `af-fntn`, `af-schd`, `af-construction-crew`, `af-keys`), with `icon.svg`, `favicon.ico`, PNG icons, and `manifest.json` helpers.
 
@@ -159,19 +162,19 @@
   - HA: `HA_MODE`, `REPLICAS`.
   - Redis: `REDIS_URL`, `REDIS_SENTINELS`, `REDIS_MASTER_NAME`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS`, `REDIS_DB`, `REDIS_KEY_PREFIX`.
   - Auth: `AUTH_MODE`, `AUTH_OPEN_DEV_ALLOW_REMOTE`, `SESSION_ALLOW_LEGACY_TOKENS`.
-  - Local login: `LOCAL_LOGIN_GLOBAL_RPM`, `LOCAL_LOGIN_UNKNOWN_IP_RPM`.
+  - Local login: `LOCAL_LOGIN_GLOBAL_RPM` (per trusted address); `LOCAL_LOGIN_UNKNOWN_IP_RPM` remains a compatibility setting and does not enforce a common no-IP ceiling.
   - OAuth: `AF_OAUTH_AUTHORIZATION_SERVER`.
   - Core: `PORT=3000`, `HOSTNAME=0.0.0.0`, `DATA_DIR`, `PUBLIC_URL`, `DB_BACKEND`, `DATABASE_URL` (+ `_FILE`), `DATABASE_READ_URL`, `APP_ENCRYPTION_KEY` (+ `_FILE`), `AUTH_SESSION_SECRET` (+ `_FILE`), `INFRA_CONFIG_LOCKED`.
-  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `LOCAL_ADMIN_ENABLED` (default `true`), `LOCAL_LOGIN_ENABLED` (default `true`), `LOCAL_LOGIN_RPM` (default `10`), `LOCAL_LOGIN_WINDOW_MS` (default `60000`), `TRUST_PROXY` (integer hop count, default `0`; `N>=1` trusts the Nth `X-Forwarded-For` entry from the right, `0`/unset ignores all proxy headers), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
+  - Auth: `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (+ `_FILE`), `OIDC_REDIRECT_URI` (+ `_FILE`), `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, `OIDC_DEFAULT_ROLE`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD_HASH` (+ `_FILE`), `LOCAL_ADMIN_ENABLED` (default `true`), `LOCAL_LOGIN_ENABLED` (default `true`), `LOCAL_LOGIN_RPM` (default `10`), `LOCAL_LOGIN_WINDOW_MS` (default `60000`), `TRUST_PROXY` (integer hop count or comma-separated IP/CIDR list, default `0`; `N>=1` trusts the Nth `X-Forwarded-For` entry from the right, a list selects the first untrusted entry from the right, `0`/unset ignores proxy headers; `X-Real-IP` is never used), `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN` (+ `_FILE`).
   - AI: `OPENAI_BASE_URL`, `OPENAI_API_KEY` (+ `_FILE`), `OPENAI_CUSTOM_HEADERS`, `AF_<SVC>_ROLE_<ROLE>`.
 - **`af-template`:** `node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `entrypoint.sh` hydrating `*_FILE` secrets, `HEALTHCHECK` on `/api/health`, `instrumentation.ts` boot migrations.
-- **`af-verify`:** CLI gate verifying `tsc --noEmit`, `eslint`, tests, `next build`, public-repo scrub grep, and HTTP contract (`/api/health`, `/api/ready`, `/api/mcp` `405`/`401`, and `skill://index.json` when `AF_VERIFY_MCP_TOKEN` is set). Opt-in consolidation adapter rule (`--checks adapters`): adapter-path files must carry `// af-verify-adapter`, have a real `import`/`export … from '@agent-fabric/core'` (or subpath; comments/strings stripped, lookalikes rejected) and stay within the ≤50-line adapter budget. Opt-in until the rsch→wiki→mmry swaps land.
+- **`af-verify`:** CLI gate running `tsc --noEmit` when a tsconfig exists, `eslint` when configured, package `test`/`build` scripts when present, public-repo scrub, and MCP tool-prefix checks. With `--url`, adds HTTP and MCP-events contract checks (`AF_VERIFY_MCP_TOKEN` enables authenticated checks). Opt-in consolidation adapter rule (`--checks adapters`): adapter-path files must carry `// af-verify-adapter`, have a real `import`/`export … from '@agent-fabric/core'` (or subpath; comments/strings stripped, lookalikes rejected) and stay within the ≤50-line adapter budget. Also supports opt-in `--checks ui`.
 
 ---
 
-## 4. Rollout Order (Consumers of `@agent-fabric/core` & `af-template`)
+## 4. Historical Rollout Plan
 
-The original adoption plan, not a statement of what each service uses. A service's `package.json`, lockfile and imports show its actual use.
+The original adoption plan, not a statement of what each service currently uses. A service's `package.json`, lockfile, and imports establish actual adoption.
 
 1. **Wave 1 (Brain Trio):** `af-rsch` → `af-mmry` → `af-wiki`
 2. **Wave 2 (Control Plane, Tooling & Keys):** `af-task` → `af-msgs` → `af-fntn` → `af-construction-crew` → `af-keys`
