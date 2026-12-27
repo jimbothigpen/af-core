@@ -418,10 +418,25 @@ Always return the result: on PostgreSQL it is a Promise that the runner waits fo
 | `runAdvisoryMigrations` | `lockKey`, `migrations`, `env`, `dryRun` | `'af_core_migrations'`, `coreMigrations`, `false` | `dryRun: true` reports pending IDs without writing; on SQLite, `run(tx, ctx)` must be synchronous |
 | `Migration` | `sqliteForeignKeysOff` | `false` | Disables SQLite `PRAGMA foreign_keys` around a migration and runs `PRAGMA foreign_key_check` before commit |
 | `pendingMigrations` | `client`, `migrations` | — | Read-only check returning unapplied migration IDs |
+| Per-part migration lists | `settingsMigrations`, `sessionMigrations`, `idempotencyMigrations`, `eventMigrations`, `eventWebhookMigrations` | opt-in | Independent subsets for services with their own `users` table; safe to combine with `coreMigrations` in any order |
 | Opt-in migration lists | `usersMigrations`, `apiKeysMigrations`, `auditMigrations` | opt-in | Extends core tables; runs `checkTableShape` first and throws `TableShapeError` on mismatch |
 | `convertTable` | `backupName`, `batchSize`, `rewireForeignKeys`, `extended` | `'<table>_before_core'`, `500`, `false`, `false` | Verifies row counts; throws naming referencing tables unless `rewireForeignKeys: true` |
 | `revertTable` | `backupName`, `coreBackupName` | `'<table>_before_core'`, `'<table>_core'` | Restores the pre-conversion table and keeps the core table under `coreBackupName` |
 | Converters | `uuidToText`, `isoTextToTimestamp`, `toJsonText`, `toBoolean`, `booleanToInt`, `intToBoolean` | — | Ready-made column mappers for `convertTable` |
+
+#### Tables touched by each migration list
+
+| Migration list | Tables touched |
+| --- | --- |
+| `coreMigrations` | `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs`, `local_users`, `af_idempotency`, `af_events`, `af_event_marks`, `af_event_webhooks`, `af_event_cursors` |
+| `settingsMigrations` | `app_config` |
+| `sessionMigrations` | `user_sessions` |
+| `idempotencyMigrations` | `af_idempotency` |
+| `eventMigrations` | `af_events`, `af_event_marks`, `af_event_cursors` |
+| `eventWebhookMigrations` | `af_event_webhooks` |
+| `usersMigrations` | `users` |
+| `apiKeysMigrations` | `api_keys` |
+| `auditMigrations` | `audit_logs` |
 
 ### What changes for users
 

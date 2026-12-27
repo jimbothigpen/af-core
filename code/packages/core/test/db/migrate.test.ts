@@ -15,11 +15,16 @@ import {
 } from '../../src/db/convertTable.js';
 import {
   coreMigrations,
+  eventMigrations,
+  eventWebhookMigrations,
+  idempotencyMigrations,
   runAdvisoryMigrations,
+  sessionMigrations,
+  settingsMigrations,
   usersMigrations,
   type Migration,
   type MigrationResult,
-} from '../../src/db/migrate.js';
+} from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -514,6 +519,190 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             groups: '["admins"]',
             tenant_id: 'default',
           },
+        ]);
+      });
+    },
+  );
+
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(
+    `part migration lists (${backend})`,
+    () => {
+      let client: DbClient | undefined;
+      let schema: PgTestSchema | undefined;
+      let extraClient: DbClient | undefined;
+      let extraSchema: PgTestSchema | undefined;
+
+      afterEach(async () => {
+        await client?.close();
+        client = undefined;
+        await schema?.drop();
+        schema = undefined;
+        await extraClient?.close();
+        extraClient = undefined;
+        await extraSchema?.drop();
+        extraSchema = undefined;
+      });
+
+      async function listTableNames(db: DbClient): Promise<string[]> {
+        if (db.backend === 'postgres') {
+          const res = await db.pool.query<{ tablename: string }>(
+            `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename <> 'ran_migrations' ORDER BY tablename`,
+          );
+          return res.rows.map((r) => r.tablename);
+        }
+        const rows = db.sqlite
+          .prepare<[], { name: string }>(
+            `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'ran_migrations' ORDER BY name`,
+          )
+          .all();
+        return rows.map((r) => r.name);
+      }
+
+      it('runs all five part lists without error when service has its own multi-tenant users table', async () => {
+        if (backend === 'postgres') {
+          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'part_lists_users');
+          client = await schema.createClient({ env: {} });
+          await client.pool.query(`
+            CREATE TABLE users (
+              id text PRIMARY KEY,
+              tenant_id text NOT NULL,
+              email text NOT NULL
+            );
+            CREATE UNIQUE INDEX users_tenant_email_idx ON users (tenant_id, email);
+            INSERT INTO users (id, tenant_id, email) VALUES
+              ('u1', 'tenant-a', 'shared@example.com'),
+              ('u2', 'tenant-b', 'shared@example.com');
+          `);
+        } else {
+          client = await createDbClient({
+            backend: 'sqlite',
+            sqlitePath: ':memory:',
+            assertHa: false,
+          });
+          if (client.backend !== 'sqlite') throw new Error('Expected sqlite');
+          client.sqlite.exec(`
+            CREATE TABLE users (
+              id text PRIMARY KEY,
+              tenant_id text NOT NULL,
+              email text NOT NULL
+            );
+            CREATE UNIQUE INDEX users_tenant_email_idx ON users (tenant_id, email);
+            INSERT INTO users (id, tenant_id, email) VALUES
+              ('u1', 'tenant-a', 'shared@example.com'),
+              ('u2', 'tenant-b', 'shared@example.com');
+          `);
+        }
+
+        const partLists = [
+          settingsMigrations,
+          sessionMigrations,
+          idempotencyMigrations,
+          eventMigrations,
+          eventWebhookMigrations,
+        ];
+        for (const list of partLists) {
+          expect(Array.isArray(list)).toBe(true);
+        }
+        for (const migrations of partLists) {
+          await runAdvisoryMigrations(client, { migrations });
+        }
+
+        if (client.backend === 'postgres') {
+          const usersRows = await client.pool.query(
+            'SELECT id, tenant_id, email FROM users ORDER BY id',
+          );
+          expect(usersRows.rows).toEqual([
+            { id: 'u1', tenant_id: 'tenant-a', email: 'shared@example.com' },
+            { id: 'u2', tenant_id: 'tenant-b', email: 'shared@example.com' },
+          ]);
+          const cols = await client.pool.query<{ column_name: string }>(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'users' ORDER BY ordinal_position`,
+          );
+          expect(cols.rows.map((r) => r.column_name)).toEqual(['id', 'tenant_id', 'email']);
+        } else {
+          const usersRows = client.sqlite
+            .prepare('SELECT id, tenant_id, email FROM users ORDER BY id')
+            .all();
+          expect(usersRows).toEqual([
+            { id: 'u1', tenant_id: 'tenant-a', email: 'shared@example.com' },
+            { id: 'u2', tenant_id: 'tenant-b', email: 'shared@example.com' },
+          ]);
+          const cols = client.sqlite
+            .prepare<[], { name: string }>(`PRAGMA table_info("users")`)
+            .all();
+          expect(cols.map((c) => c.name)).toEqual(['id', 'tenant_id', 'email']);
+        }
+
+        const tables = await listTableNames(client);
+        expect(tables).toEqual([
+          'af_event_cursors',
+          'af_event_marks',
+          'af_event_webhooks',
+          'af_events',
+          'af_idempotency',
+          'app_config',
+          'user_sessions',
+          'users',
+        ]);
+      });
+
+      it('produces the same tables whether coreMigrations runs before or after part lists', async () => {
+        if (backend === 'postgres') {
+          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'core_then_parts');
+          client = await schema.createClient({ env: {} });
+          extraSchema = await createPgTestSchema(getTestDatabaseUrl()!, 'parts_then_core');
+          extraClient = await extraSchema.createClient({ env: {} });
+        } else {
+          client = await createDbClient({
+            backend: 'sqlite',
+            sqlitePath: ':memory:',
+            assertHa: false,
+          });
+          extraClient = await createDbClient({
+            backend: 'sqlite',
+            sqlitePath: ':memory:',
+            assertHa: false,
+          });
+        }
+
+        const partLists = [
+          settingsMigrations,
+          sessionMigrations,
+          idempotencyMigrations,
+          eventMigrations,
+          eventWebhookMigrations,
+        ];
+        for (const list of partLists) {
+          expect(Array.isArray(list)).toBe(true);
+        }
+
+        // Database A: coreMigrations then part lists
+        await runAdvisoryMigrations(client, { migrations: coreMigrations });
+        for (const migrations of partLists) {
+          await runAdvisoryMigrations(client, { migrations });
+        }
+
+        // Database B: part lists then coreMigrations
+        for (const migrations of partLists) {
+          await runAdvisoryMigrations(extraClient, { migrations });
+        }
+        await runAdvisoryMigrations(extraClient, { migrations: coreMigrations });
+
+        const tablesA = await listTableNames(client);
+        const tablesB = await listTableNames(extraClient);
+        expect(tablesA).toEqual(tablesB);
+        expect(tablesA).toEqual([
+          'af_event_cursors',
+          'af_event_marks',
+          'af_event_webhooks',
+          'af_events',
+          'af_idempotency',
+          'api_keys',
+          'app_config',
+          'audit_logs',
+          'local_users',
+          'user_sessions',
+          'users',
         ]);
       });
     },

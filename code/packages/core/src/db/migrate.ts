@@ -56,18 +56,197 @@ CREATE TABLE IF NOT EXISTS ran_migrations (
   applied_at integer NOT NULL
 )`;
 
-/** Core schema shared by every `af-*` service. */
-export const coreMigrations: Migration[] = [
-  {
-    id: '0001_core_tables',
-    pg: [
-      `CREATE TABLE IF NOT EXISTS app_config (
+const APP_CONFIG_PG = `CREATE TABLE IF NOT EXISTS app_config (
         key text PRIMARY KEY,
         value text NOT NULL,
         is_secret boolean NOT NULL DEFAULT false,
         tenant_id text NOT NULL DEFAULT 'default',
         updated_at timestamptz NOT NULL DEFAULT now()
+      )`;
+
+const APP_CONFIG_SQLITE = `CREATE TABLE IF NOT EXISTS app_config (
+        key text PRIMARY KEY,
+        value text NOT NULL,
+        is_secret integer NOT NULL DEFAULT 0,
+        tenant_id text NOT NULL DEFAULT 'default',
+        updated_at integer NOT NULL
+      )`;
+
+const migration0004TenantAppConfig: Migration = {
+  id: '0004_tenant_app_config',
+  pg: [
+    `LOCK TABLE app_config IN ACCESS EXCLUSIVE MODE`,
+    `DO $$
+      DECLARE
+        pk_name text;
+      BEGIN
+        SELECT conname INTO pk_name
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('app_config')
+          AND contype = 'p';
+        IF pk_name IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE app_config DROP CONSTRAINT %I', pk_name);
+        END IF;
+      END $$`,
+    `ALTER TABLE app_config ADD PRIMARY KEY (tenant_id, key)`,
+  ],
+  sqlite: [],
+  run(tx) {
+    rebuildSqliteTablePreservingCustomObjects(tx, {
+      table: 'app_config',
+      migrationId: '0004_tenant_app_config',
+      rebuild: (sqlite) => {
+        sqlite.exec(`CREATE TABLE app_config_tenant (
+            key text NOT NULL,
+            value text NOT NULL,
+            is_secret integer NOT NULL DEFAULT 0,
+            tenant_id text NOT NULL DEFAULT 'default',
+            updated_at integer NOT NULL,
+            PRIMARY KEY (tenant_id, key)
+          )`);
+        sqlite.exec(`INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
+            SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`);
+        sqlite.exec(`DROP TABLE app_config`);
+        sqlite.exec(`ALTER TABLE app_config_tenant RENAME TO app_config`);
+      },
+    });
+  },
+};
+
+const migration0006Idempotency: Migration = {
+  id: '0006_idempotency',
+  pg: [
+    `CREATE TABLE IF NOT EXISTS af_idempotency (
+        key text PRIMARY KEY,
+        token text NOT NULL,
+        fingerprint text NOT NULL,
+        reply text,
+        expires_at timestamptz NOT NULL
       )`,
+    `CREATE INDEX IF NOT EXISTS af_idempotency_expires_at_idx ON af_idempotency (expires_at)`,
+  ],
+  sqlite: [
+    `CREATE TABLE IF NOT EXISTS af_idempotency (
+        key text PRIMARY KEY,
+        token text NOT NULL,
+        fingerprint text NOT NULL,
+        reply text,
+        expires_at integer NOT NULL
+      )`,
+    `CREATE INDEX IF NOT EXISTS af_idempotency_expires_at_idx ON af_idempotency (expires_at)`,
+  ],
+};
+
+const migration0007Events: Migration = {
+  id: '0007_events',
+  pg: [
+    `CREATE TABLE IF NOT EXISTS af_events (
+        id bigserial PRIMARY KEY,
+        event_id uuid NOT NULL,
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        subject text,
+        data jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS af_events_event_id_key ON af_events (event_id)`,
+    `CREATE INDEX IF NOT EXISTS af_events_tenant_name_id_idx ON af_events (tenant_id, name, id)`,
+    `CREATE TABLE IF NOT EXISTS af_event_marks (
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        pruned_through_id bigint NOT NULL,
+        PRIMARY KEY (tenant_id, name)
+      )`,
+  ],
+  sqlite: [
+    `CREATE TABLE IF NOT EXISTS af_events (
+        id integer PRIMARY KEY AUTOINCREMENT,
+        event_id text NOT NULL,
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        subject text,
+        data text NOT NULL,
+        created_at integer NOT NULL
+      )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS af_events_event_id_key ON af_events (event_id)`,
+    `CREATE INDEX IF NOT EXISTS af_events_tenant_name_id_idx ON af_events (tenant_id, name, id)`,
+    `CREATE TABLE IF NOT EXISTS af_event_marks (
+        tenant_id text NOT NULL,
+        name text NOT NULL,
+        pruned_through_id integer NOT NULL,
+        PRIMARY KEY (tenant_id, name)
+      )`,
+  ],
+};
+
+const migration0008EventWebhooks: Migration = {
+  id: '0008_event_webhooks',
+  pg: [
+    `CREATE TABLE IF NOT EXISTS af_event_webhooks (
+        id text NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
+        subject text,
+        key_id text,
+        principal text NOT NULL,
+        name text NOT NULL,
+        arguments jsonb NOT NULL,
+        url text NOT NULL,
+        secret_key text NOT NULL,
+        expires_at timestamptz NOT NULL,
+        created_at timestamptz NOT NULL,
+        PRIMARY KEY (id)
+      )`,
+    `CREATE INDEX IF NOT EXISTS af_event_webhooks_name_idx ON af_event_webhooks (name)`,
+    `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
+  ],
+  sqlite: [
+    `CREATE TABLE IF NOT EXISTS af_event_webhooks (
+        id text NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
+        subject text,
+        key_id text,
+        principal text NOT NULL,
+        name text NOT NULL,
+        arguments text NOT NULL,
+        url text NOT NULL,
+        secret_key text NOT NULL,
+        expires_at integer NOT NULL,
+        created_at integer NOT NULL,
+        PRIMARY KEY (id)
+      )`,
+    `CREATE INDEX IF NOT EXISTS af_event_webhooks_name_idx ON af_event_webhooks (name)`,
+    `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
+  ],
+};
+
+const migration0009EventCursors: Migration = {
+  id: '0009_event_cursors',
+  pg: [
+    `CREATE TABLE IF NOT EXISTS af_event_cursors (
+        tenant_id text NOT NULL DEFAULT 'default',
+        name text NOT NULL,
+        cursor text,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id, name)
+      )`,
+  ],
+  sqlite: [
+    `CREATE TABLE IF NOT EXISTS af_event_cursors (
+        tenant_id text NOT NULL DEFAULT 'default',
+        name text NOT NULL,
+        cursor text,
+        updated_at integer NOT NULL,
+        PRIMARY KEY (tenant_id, name)
+      )`,
+  ],
+};
+
+/** Core schema shared by every `af-*` service. */
+export const coreMigrations: Migration[] = [
+  {
+    id: '0001_core_tables',
+    pg: [
+      APP_CONFIG_PG,
       `CREATE TABLE IF NOT EXISTS users (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         email text NOT NULL,
@@ -119,13 +298,7 @@ export const coreMigrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS audit_logs_created_at_idx ON audit_logs (created_at)`,
     ],
     sqlite: [
-      `CREATE TABLE IF NOT EXISTS app_config (
-        key text PRIMARY KEY,
-        value text NOT NULL,
-        is_secret integer NOT NULL DEFAULT 0,
-        tenant_id text NOT NULL DEFAULT 'default',
-        updated_at integer NOT NULL
-      )`,
+      APP_CONFIG_SQLITE,
       `CREATE TABLE IF NOT EXISTS users (
         id text PRIMARY KEY,
         email text NOT NULL,
@@ -251,46 +424,7 @@ export const coreMigrations: Migration[] = [
       `ALTER TABLE local_users ADD COLUMN session_version integer NOT NULL DEFAULT 1`,
     ],
   },
-  {
-    id: '0004_tenant_app_config',
-    pg: [
-      `LOCK TABLE app_config IN ACCESS EXCLUSIVE MODE`,
-      `DO $$
-      DECLARE
-        pk_name text;
-      BEGIN
-        SELECT conname INTO pk_name
-        FROM pg_constraint
-        WHERE conrelid = to_regclass('app_config')
-          AND contype = 'p';
-        IF pk_name IS NOT NULL THEN
-          EXECUTE format('ALTER TABLE app_config DROP CONSTRAINT %I', pk_name);
-        END IF;
-      END $$`,
-      `ALTER TABLE app_config ADD PRIMARY KEY (tenant_id, key)`,
-    ],
-    sqlite: [],
-    run(tx) {
-      rebuildSqliteTablePreservingCustomObjects(tx, {
-        table: 'app_config',
-        migrationId: '0004_tenant_app_config',
-        rebuild: (sqlite) => {
-          sqlite.exec(`CREATE TABLE app_config_tenant (
-            key text NOT NULL,
-            value text NOT NULL,
-            is_secret integer NOT NULL DEFAULT 0,
-            tenant_id text NOT NULL DEFAULT 'default',
-            updated_at integer NOT NULL,
-            PRIMARY KEY (tenant_id, key)
-          )`);
-          sqlite.exec(`INSERT INTO app_config_tenant (key, value, is_secret, tenant_id, updated_at)
-            SELECT key, value, is_secret, tenant_id, updated_at FROM app_config`);
-          sqlite.exec(`DROP TABLE app_config`);
-          sqlite.exec(`ALTER TABLE app_config_tenant RENAME TO app_config`);
-        },
-      });
-    },
-  },
+  migration0004TenantAppConfig,
   {
     id: '0005_user_sessions_text_user_id',
     pg: [
@@ -337,128 +471,56 @@ export const coreMigrations: Migration[] = [
       });
     },
   },
+  migration0006Idempotency,
+  migration0007Events,
+  migration0008EventWebhooks,
+  migration0009EventCursors,
+];
+
+/** Migrations for `af_events`, `af_event_marks`, and `af_event_cursors`. */
+export const eventMigrations: Migration[] = [migration0007Events, migration0009EventCursors];
+
+/** Migrations for `af_event_webhooks`. */
+export const eventWebhookMigrations: Migration[] = [migration0008EventWebhooks];
+
+/** Migrations for `af_idempotency`. */
+export const idempotencyMigrations: Migration[] = [migration0006Idempotency];
+
+/** Migrations for `app_config` (settings store). */
+export const settingsMigrations: Migration[] = [
   {
-    id: '0006_idempotency',
-    pg: [
-      `CREATE TABLE IF NOT EXISTS af_idempotency (
-        key text PRIMARY KEY,
-        token text NOT NULL,
-        fingerprint text NOT NULL,
-        reply text,
-        expires_at timestamptz NOT NULL
-      )`,
-      `CREATE INDEX IF NOT EXISTS af_idempotency_expires_at_idx ON af_idempotency (expires_at)`,
-    ],
-    sqlite: [
-      `CREATE TABLE IF NOT EXISTS af_idempotency (
-        key text PRIMARY KEY,
-        token text NOT NULL,
-        fingerprint text NOT NULL,
-        reply text,
-        expires_at integer NOT NULL
-      )`,
-      `CREATE INDEX IF NOT EXISTS af_idempotency_expires_at_idx ON af_idempotency (expires_at)`,
-    ],
+    id: '0001_settings',
+    pg: [APP_CONFIG_PG],
+    sqlite: [APP_CONFIG_SQLITE],
   },
+  migration0004TenantAppConfig,
+];
+
+/** Migrations for `user_sessions` (no foreign key to `users`). */
+export const sessionMigrations: Migration[] = [
   {
-    id: '0007_events',
+    id: '0001_sessions',
     pg: [
-      `CREATE TABLE IF NOT EXISTS af_events (
-        id bigserial PRIMARY KEY,
-        event_id uuid NOT NULL,
-        tenant_id text NOT NULL,
-        name text NOT NULL,
-        subject text,
-        data jsonb NOT NULL,
+      `CREATE TABLE IF NOT EXISTS user_sessions (
+        id text PRIMARY KEY,
+        user_id text NOT NULL,
+        data text,
+        expires_at timestamptz NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
         created_at timestamptz NOT NULL DEFAULT now()
       )`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS af_events_event_id_key ON af_events (event_id)`,
-      `CREATE INDEX IF NOT EXISTS af_events_tenant_name_id_idx ON af_events (tenant_id, name, id)`,
-      `CREATE TABLE IF NOT EXISTS af_event_marks (
-        tenant_id text NOT NULL,
-        name text NOT NULL,
-        pruned_through_id bigint NOT NULL,
-        PRIMARY KEY (tenant_id, name)
-      )`,
+      `CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id)`,
     ],
     sqlite: [
-      `CREATE TABLE IF NOT EXISTS af_events (
-        id integer PRIMARY KEY AUTOINCREMENT,
-        event_id text NOT NULL,
-        tenant_id text NOT NULL,
-        name text NOT NULL,
-        subject text,
-        data text NOT NULL,
+      `CREATE TABLE IF NOT EXISTS user_sessions (
+        id text PRIMARY KEY,
+        user_id text NOT NULL,
+        data text,
+        expires_at integer NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
         created_at integer NOT NULL
       )`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS af_events_event_id_key ON af_events (event_id)`,
-      `CREATE INDEX IF NOT EXISTS af_events_tenant_name_id_idx ON af_events (tenant_id, name, id)`,
-      `CREATE TABLE IF NOT EXISTS af_event_marks (
-        tenant_id text NOT NULL,
-        name text NOT NULL,
-        pruned_through_id integer NOT NULL,
-        PRIMARY KEY (tenant_id, name)
-      )`,
-    ],
-  },
-  {
-    id: '0008_event_webhooks',
-    pg: [
-      `CREATE TABLE IF NOT EXISTS af_event_webhooks (
-        id text NOT NULL,
-        tenant_id text NOT NULL DEFAULT 'default',
-        subject text,
-        key_id text,
-        principal text NOT NULL,
-        name text NOT NULL,
-        arguments jsonb NOT NULL,
-        url text NOT NULL,
-        secret_key text NOT NULL,
-        expires_at timestamptz NOT NULL,
-        created_at timestamptz NOT NULL,
-        PRIMARY KEY (id)
-      )`,
-      `CREATE INDEX IF NOT EXISTS af_event_webhooks_name_idx ON af_event_webhooks (name)`,
-      `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
-    ],
-    sqlite: [
-      `CREATE TABLE IF NOT EXISTS af_event_webhooks (
-        id text NOT NULL,
-        tenant_id text NOT NULL DEFAULT 'default',
-        subject text,
-        key_id text,
-        principal text NOT NULL,
-        name text NOT NULL,
-        arguments text NOT NULL,
-        url text NOT NULL,
-        secret_key text NOT NULL,
-        expires_at integer NOT NULL,
-        created_at integer NOT NULL,
-        PRIMARY KEY (id)
-      )`,
-      `CREATE INDEX IF NOT EXISTS af_event_webhooks_name_idx ON af_event_webhooks (name)`,
-      `CREATE INDEX IF NOT EXISTS af_event_webhooks_expires_at_idx ON af_event_webhooks (expires_at)`,
-    ],
-  },
-  {
-    id: '0009_event_cursors',
-    pg: [
-      `CREATE TABLE IF NOT EXISTS af_event_cursors (
-        tenant_id text NOT NULL DEFAULT 'default',
-        name text NOT NULL,
-        cursor text,
-        updated_at timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY (tenant_id, name)
-      )`,
-    ],
-    sqlite: [
-      `CREATE TABLE IF NOT EXISTS af_event_cursors (
-        tenant_id text NOT NULL DEFAULT 'default',
-        name text NOT NULL,
-        cursor text,
-        updated_at integer NOT NULL,
-        PRIMARY KEY (tenant_id, name)
-      )`,
+      `CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id)`,
     ],
   },
 ];
