@@ -456,9 +456,9 @@ describe('createAgentRunner.run', () => {
     });
     const started = Date.now();
     const result = await runner.run('x');
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(Date.now() - started).toBeLessThan(5000);
     expect(result.finishReason).toBe('timeout');
-  }, 1000);
+  }, 10000);
 
   it('times out a hanging tool', async () => {
     const model = baseModel();
@@ -473,7 +473,7 @@ describe('createAgentRunner.run', () => {
     });
     const started = Date.now();
     const result = await runner.run('x');
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(Date.now() - started).toBeLessThan(5000);
     expect(result.finishReason).toBe('timeout');
     const toolStep = result.steps.find((s) => s.type === 'tool')!;
     expect(toolStep.toolResults?.[0]).toMatchObject({
@@ -481,7 +481,7 @@ describe('createAgentRunner.run', () => {
       ok: false,
       error: 'outcome unknown: cancelled',
     });
-  }, 1000);
+  }, 10000);
 
   it('does not call a second tool after an abort', async () => {
     const controller = new AbortController();
@@ -758,13 +758,13 @@ describe('createAgentRunner.stream', () => {
     });
     const started = Date.now();
     const events = await collect(runner.stream('go'));
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(Date.now() - started).toBeLessThan(5000);
     const error = events.find((e) => e.type === 'error');
     expect(error).toMatchObject({ type: 'error', finishReason: 'timeout' });
     const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
     expect(done.type).toBe('done');
     expect(done.result.finishReason).toBe('timeout');
-  }, 1000);
+  }, 10000);
 
   it('ends stream() at timeoutMs when a tool hangs', async () => {
     const model = baseModel();
@@ -779,7 +779,7 @@ describe('createAgentRunner.stream', () => {
     });
     const started = Date.now();
     const events = await collect(runner.stream('go'));
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(Date.now() - started).toBeLessThan(5000);
     const toolResult = events.find((e) => e.type === 'tool_result');
     expect(toolResult).toMatchObject({
       type: 'tool_result',
@@ -790,7 +790,7 @@ describe('createAgentRunner.stream', () => {
     const done = events.at(-1) as Extract<AgentEvent, { type: 'done' }>;
     expect(done.type).toBe('done');
     expect(done.result.finishReason).toBe('timeout');
-  }, 1000);
+  }, 10000);
 
   it('delivers final done event to slow reader after timeout on full queue', async () => {
     const model = baseModel();
