@@ -1,4 +1,5 @@
 import { createInMemoryApiKeyStore, generateApiKey } from '@agent-fabric/core/auth';
+import { fakeAfKeys } from '@agent-fabric/core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import pkg from '../package.json';
 import { DELETE, GET, PATCH, POST, PUT, setApiKeyStore } from '../src/app/api/mcp/route';
@@ -168,5 +169,67 @@ describe('/api/mcp origin and rate limit defaults', () => {
       const res = await unlimitedRoute.POST(mcpInitializeRequest(generated.key));
       expect(res.status).toBe(200);
     }
+  });
+});
+
+describe('/api/mcp central af-keys introspection', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('accepts a central af_live_ key with 200 and rejects a revoked one with 401 when AF_KEYS_URL is set', async () => {
+    const fake = fakeAfKeys();
+    const activeKey = fake.issueKey({
+      grants: ['*'],
+      subject: 'central-user',
+      role: 'admin',
+      tenantId: 'default',
+    });
+    const revokedKey = fake.issueKey({
+      grants: ['*'],
+      subject: 'revoked-user',
+      role: 'admin',
+      tenantId: 'default',
+    });
+    fake.revokeKey(revokedKey);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetch);
+    vi.stubEnv('AF_KEYS_URL', fake.url);
+    vi.stubEnv('AF_KEYS_INTROSPECT_TOKEN', fake.introspectToken);
+    vi.resetModules();
+    const route = await import('../src/app/api/mcp/route');
+    route.setApiKeyStore(createInMemoryApiKeyStore());
+
+    const okRes = await route.POST(mcpInitializeRequest(activeKey));
+    expect(okRes.status).toBe(200);
+
+    const revokedRes = await route.POST(mcpInitializeRequest(revokedKey));
+    expect(revokedRes.status).toBe(401);
+  });
+
+  it('keeps rejecting af_live_ keys with 401 and accepting local keys with 200 when AF_KEYS_URL is unset', async () => {
+    vi.stubEnv('AF_KEYS_URL', '');
+    vi.stubEnv('AF_KEYS_INTROSPECT_TOKEN', '');
+    vi.resetModules();
+    const route = await import('../src/app/api/mcp/route');
+    const localKey = generateApiKey('af-template');
+    route.setApiKeyStore(
+      createInMemoryApiKeyStore([
+        {
+          id: 'local-key',
+          keyHash: localKey.hash,
+          keyPrefix: localKey.prefix,
+          grants: ['*'],
+        },
+      ]),
+    );
+
+    const localRes = await route.POST(mcpInitializeRequest(localKey.key));
+    expect(localRes.status).toBe(200);
+
+    const centralRes = await route.POST(mcpInitializeRequest('af_live_central_disabled'));
+    expect(centralRes.status).toBe(401);
   });
 });
