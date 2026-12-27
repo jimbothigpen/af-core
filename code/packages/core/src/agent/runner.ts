@@ -27,6 +27,7 @@ import type {
 import { getErrorStatus, getRetryAfterMs } from '../ai/retryAfter.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { applyOutputBudget } from '../mcp/budget.js';
+import { createLogger, redactSensitiveFields, type Logger } from '../ops/logger.js';
 import { resolvePublicAgentError, toSseResponse, type ToSseResponseOptions } from './sse.js';
 import type {
   AgentAuditSummary,
@@ -63,6 +64,13 @@ const DEFAULT_RETRY_BASE_MS = 5_000;
 const DEFAULT_RETRY_MAX_MS = 180_000;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+let defaultAgentLogger: Logger | undefined;
+
+function getDefaultAgentLogger(): Logger {
+  defaultAgentLogger ??= createLogger('af-core');
+  return defaultAgentLogger;
+}
 
 function addUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage | undefined {
   const bTotal =
@@ -186,7 +194,7 @@ async function executeTool(
       ok: false,
       output: '',
       durationMs: now() - startedAt,
-      error: `Unknown tool ${JSON.stringify(call.name)}`,
+      error: applyOutputBudget(`Unknown tool ${JSON.stringify(call.name)}`, maxChars).text,
     };
   }
 
@@ -199,7 +207,10 @@ async function executeTool(
       ok: false,
       output: '',
       durationMs: now() - startedAt,
-      error: `Invalid arguments for tool ${JSON.stringify(call.name)}: ${validation.error.message}`,
+      error: applyOutputBudget(
+        `Invalid arguments for tool ${JSON.stringify(call.name)}: ${validation.error.message}`,
+        maxChars,
+      ).text,
     };
   }
 
@@ -234,7 +245,7 @@ async function executeTool(
       ok: false,
       output: '',
       durationMs: now() - startedAt,
-      error: publicErrorText,
+      error: applyOutputBudget(publicErrorText, maxChars).text,
     };
   }
 }
@@ -489,7 +500,16 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
     finishReason,
     ...(error !== undefined ? { error } : {}),
   };
-  config.onAudit?.(audit);
+  if (config.onAudit) {
+    try {
+      await Promise.resolve(config.onAudit(audit));
+    } catch (auditError) {
+      const logger = config.logger ?? getDefaultAgentLogger();
+      logger.error('Agent audit hook failed', {
+        error: redactSensitiveFields(auditError),
+      });
+    }
+  }
 
   return { text: lastContent, messages, steps, audit, finishReason };
 }
