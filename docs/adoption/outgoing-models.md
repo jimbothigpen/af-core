@@ -172,14 +172,14 @@ export async function createRedisServices(env: NodeJS.ProcessEnv = process.env) 
 | `buildRedisOptions` | `connectTimeout` / `commandTimeout` | `4000` ms / `3000` ms | `maxRetriesPerRequest: 1`, `enableReadyCheck: false`, backoff `Math.min(times * 250, 5000)` |
 | `REDIS_SUBSCRIBER_OVERRIDES` | `role: 'subscriber'` | `maxRetriesPerRequest: null`, `commandTimeout: undefined` | Applied automatically by `createRedisClients` |
 | `createCache` | `keyPrefix` | `'af:'` | Fails open (`null`) when `client` is `null` or Redis errors |
-| `createRateLimiter` | `keyPrefix` / `maxKeys` / `onStoreError` | `'af:rl:'` / `10_000` / `'closed'` | Falls back to in-memory map when `client` is `null` |
-| `createLock` | `keyPrefix` / `onStoreError` | `'af:lock:'` / `'closed'` | Supports Redis Lua locks (`client`) or Postgres advisory locks (`pg`) |
+| `createRateLimiter` | — | — | See [Requests guide](requests.md#3-limits) for options and defaults |
+| `createLock` | `keyPrefix` / `onStoreError` | `'af:lock:'` / `'closed'` | Supports Redis Lua locks (`client`), Postgres advisory locks (`pg`), or in-memory fallback |
 
 ### What changes for users
 
 - Services start cleanly in `memory` mode when `REDIS_URL` and `REDIS_SENTINELS` are unset: `createCache` bypasses Redis, and `createRateLimiter` uses an in-memory map capped at `10_000` keys.
 - Restricted Redis ACL users work out of the box because `enableReadyCheck` is `false`.
-- `createRateLimiter` and `createLock` default `onStoreError` to `'closed'` (fail-closed) unless `'open'` is explicitly passed.
+- `createLock` defaults `onStoreError` to `'closed'` (fail-closed) unless `'open'` is explicitly passed (see [Requests guide](requests.md#3-limits) for `createRateLimiter`).
 
 ### How to go back
 
