@@ -13,6 +13,7 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import { basename, dirname, join } from 'node:path';
 import type { DbClient } from '../db/client.js';
 import { resolveTenantId } from '../db/tenant.js';
+import { withWriteLock } from '../db/transaction.js';
 import type { McpEventCursorStore } from './eventClient.js';
 
 export interface FileCursorStoreOptions {
@@ -164,15 +165,17 @@ export function createSqlCursorStore(options: SqlCursorStoreOptions): McpEventCu
         );
         return;
       }
-      client.sqlite
-        .prepare(
-          `INSERT INTO af_event_cursors (tenant_id, name, cursor, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT (tenant_id, name) DO UPDATE SET
-             cursor = excluded.cursor,
-             updated_at = excluded.updated_at`,
-        )
-        .run(tenantId, name, cursor, Date.now());
+      await withWriteLock(client, () => {
+        client.sqlite
+          .prepare(
+            `INSERT INTO af_event_cursors (tenant_id, name, cursor, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (tenant_id, name) DO UPDATE SET
+               cursor = excluded.cursor,
+               updated_at = excluded.updated_at`,
+          )
+          .run(tenantId, name, cursor, Date.now());
+      });
     },
   };
 }

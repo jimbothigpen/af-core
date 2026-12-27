@@ -8,6 +8,7 @@ import {
   coreMigrations,
   createDbClient,
   runAdvisoryMigrations,
+  withTransaction,
   type DbClient,
 } from '../../src/db/index.js';
 import {
@@ -339,6 +340,46 @@ function runSqlCursorStoreTests(
       expect(await aDefault.get()).toBeNull();
       expect(await bDefault.get()).toBe('cursor-b-default');
       expect(await aTenant2.get()).toBe('cursor-a-t2');
+    });
+
+    it('keeps a stored cursor when a concurrent transaction rolls back', async () => {
+      const store = createSqlCursorStore({ client, name: 'concurrent-sub', tenantId: 't1' });
+      let started!: () => void;
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+
+      const transaction = withTransaction(client, async () => {
+        started();
+        await gate;
+        throw new Error('abort');
+      });
+      const failed = expect(transaction).rejects.toThrow('abort');
+      await ready;
+
+      let saved = false;
+      const write = Promise.resolve().then(async () => {
+        await store.set('cursor-survives');
+        saved = true;
+      });
+      void write.catch(() => {});
+
+      try {
+        if (label === 'sqlite') {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(saved).toBe(false);
+        }
+      } finally {
+        release();
+        await failed;
+      }
+
+      await write;
+      expect(await store.get()).toBe('cursor-survives');
     });
 
     it('resumes subscribeMcpEvents across stop and start without losing or duplicating events', async () => {
