@@ -309,6 +309,41 @@ describe('GenerativeWidgetRegistry', () => {
     expect(isGenerativeWidget({ kind: 'chart', data: tooManyData })).toBe(false);
   });
 
+  it('refuses password forms with an explicit notice, including after parsing', () => {
+    const widget = {
+      kind: 'form',
+      id: 'unsafe-form',
+      fields: [
+        { name: 'email', label: 'Email', type: 'email' },
+        { name: 'secret', label: 'Secret', type: 'password' },
+      ],
+    };
+    const rawHtml = renderToStaticMarkup(<GenerativeWidgetView widget={widget} />);
+    const parsed = parseGenerativeWidgets([widget]);
+    const parsedHtml = renderToStaticMarkup(<GenerativeWidgetView widget={parsed[0]} />);
+    for (const html of [rawHtml, parsedHtml]) {
+      expect(html).toContain('Field type password is not allowed.');
+      expect(html).not.toContain('<form');
+      expect(html).not.toContain('<input');
+      expect(html).not.toContain('Submit');
+    }
+    expect(isGenerativeWidget(widget)).toBe(false);
+    expect(parsed[0]).toMatchObject({ kind: 'invalid', id: 'unsafe-form' });
+  });
+
+  it('labels every assistant form and preserves allowed field types', () => {
+    const fields = [
+      { name: 'default', label: 'Default' },
+      ...(['text', 'number', 'email', 'textarea'] as const).map((type) => ({ name: type, label: type, type })),
+    ];
+    for (const widget of [{ kind: 'form', fields }, { kind: 'form', title: 'Empty', fields: [] }]) {
+      expect(isGenerativeWidget(widget)).toBe(true);
+      const html = renderToStaticMarkup(<GenerativeWidgetView widget={widget} />);
+      expect(html).toContain('<form');
+      expect(html).toContain('This form was made by the assistant. Do not enter passwords or keys.');
+    }
+  });
+
   it('rejects a form with more than 50 fields', () => {
     const maxFields = Array.from({ length: 50 }, (_, i) => ({ name: `f${i}`, label: `Field ${i}` }));
     expect(isGenerativeWidget({ kind: 'form', fields: maxFields })).toBe(true);
