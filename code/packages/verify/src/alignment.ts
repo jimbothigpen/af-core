@@ -69,7 +69,7 @@ export interface AlignmentCheckOptions {
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage']);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 /** Code that is not the running service. It counts as use only for `TEST_AREA` and `SCRIPT_AREAS`. */
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
+const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
 const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
 const TEST_AREA = 'testing';
 /** Areas whose parts are meant for build scripts too. */
@@ -504,6 +504,84 @@ function reachesEntry(start: Scan, { scans, entry }: Context): boolean {
   return false;
 }
 
+// ── browser code ───────────────────────────────────────────────────────────
+
+/** The directive at the top of a file, such as `'use client'`. */
+function hasDirective({ ast }: Source, directive: string): boolean {
+  const t = getTs();
+  for (const statement of ast.statements) {
+    if (!t.isExpressionStatement(statement) || !t.isStringLiteral(statement.expression)) return false;
+    if (statement.expression.text === directive) return true;
+  }
+  return false;
+}
+
+/** Directory, with a trailing slash, of the nearest `package.json` above a file; empty for the service itself. */
+function packageRoot(file: string, files: ReadonlySet<string>): string {
+  for (let dir = dirname(file); dir !== '.'; dir = dirname(dir)) {
+    if (files.has(`${dir}/package.json`)) return `${dir}/`;
+  }
+  return '';
+}
+
+/** Every module a file loads at run time; `importsOf` leaves out `export * from`. */
+function loadedModules({ source, imports }: Scan): string[] {
+  const t = getTs();
+  const stars = source.ast.statements.map((node) =>
+    t.isExportDeclaration(node) && !node.isTypeOnly && (!node.exportClause || t.isNamespaceExport(node.exportClause))
+      ? literalText(node.moduleSpecifier)
+      : undefined);
+  return [...imports.map((item) => item.module), ...stars.filter((module) => module !== undefined)];
+}
+
+/**
+ * Files that run only in the browser: `'use client'` files, files under `public/`,
+ * and files that nothing but such files import. Tests and scripts do not count as
+ * importers. A `'use server'` file runs on the server, whoever imports it.
+ */
+function browserFiles(scans: readonly Scan[], files: readonly string[]): Set<string> {
+  const all = new Set(files);
+  const known = new Set(scans.map((scan) => scan.source.file));
+  const imported = new Map<string, string[]>();
+  const importers = new Map<string, string[]>();
+  for (const scan of scans) {
+    const from = scan.source.file;
+    if (TEST_PATH_RE.test(from) || SCRIPT_PATH_RE.test(from)) continue;
+    const root = packageRoot(from, all);
+    for (const module of loadedModules(scan)) {
+      // `@/` starts at the package of the importing file.
+      const to = root && module.startsWith('@/')
+        ? localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
+          localFile(`${root}package.json`, `./${module.slice(2)}`, known)
+        : localFile(from, module, known);
+      if (!to) continue;
+      imported.set(from, [...(imported.get(from) ?? []), to]);
+      importers.set(to, [...(importers.get(to) ?? []), from]);
+    }
+  }
+  const server = new Set(scans.filter((scan) => hasDirective(scan.source, 'use server')).map((scan) => scan.source.file));
+  const marked = new Set(scans.filter(({ source }) =>
+    !server.has(source.file) &&
+    (hasDirective(source, 'use client') || source.file.startsWith(`${packageRoot(source.file, all)}public/`)))
+    .map((scan) => scan.source.file));
+  // Take all that marked files reach, then drop what something else imports too. This also holds for circles.
+  const browser = new Set(marked);
+  for (const file of browser) {
+    for (const next of imported.get(file) ?? []) if (!server.has(next)) browser.add(next);
+  }
+  let dropped = true;
+  while (dropped) {
+    dropped = false;
+    for (const file of browser) {
+      if (!marked.has(file) && importers.get(file)!.some((from) => !browser.has(from))) {
+        browser.delete(file);
+        dropped = true;
+      }
+    }
+  }
+  return browser;
+}
+
 /** Where one `replaces` text shows, or `undefined` when the source cannot show it. */
 function search(text: string, context: Context): AlignmentFinding[] | undefined {
   const at = (file: string, line: number): AlignmentFinding => ({ replaces: text, file, line });
@@ -519,8 +597,10 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
   if (file) return context.files.filter((path) => file.test(path)).map((path) => at(path, 1));
   const detector = DETECTORS[text] ?? (PACKAGE_NAME_RE.test(text) ? packages([text]) : undefined);
   if (!detector) return undefined;
+  // `safe-fetch` protects a server, so a fetch in the browser is no own version.
+  const browser = text === 'raw fetch()' ? browserFiles(context.scans, context.files) : new Set<string>();
   // One finding per file and text is enough to act on.
-  return own.flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
+  return own.filter(({ source }) => !browser.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
 }
 
 // ── af-verify.json ─────────────────────────────────────────────────────────

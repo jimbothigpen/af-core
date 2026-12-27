@@ -295,6 +295,95 @@ describe('report', () => {
   });
 });
 
+describe('raw fetch() in browser code', () => {
+  const safeFetch = entry('safe-fetch', { replaces: ['raw fetch()'] });
+  const call = 'export const load = (url: string) => fetch(url);';
+  const found = (files: Record<string, string>): string[] =>
+    checkAlignment(service(files), [safeFetch]).entries[0]!.own.map((item) => item.file);
+  const page = (body: string): string => `'use client';\n${body}`;
+
+  it('does not count a "use client" file, but server code', () => {
+    expect(found({
+      'src/panel.tsx': `// panel\n"use client";\n${call}`,
+      'src/keys/gateway.ts': call,
+      'src/late.ts': `${call}\n'use client';`,
+    })).toEqual(['src/keys/gateway.ts', 'src/late.ts']);
+  });
+
+  it('does not count files under public/, but a route of that name', () => {
+    expect(found({
+      'public/sw.js': call,
+      'apps/web/package.json': '{}',
+      'apps/web/public/sw.js': call,
+      'src/app/public/route.ts': call,
+    })).toEqual(['src/app/public/route.ts']);
+  });
+
+  it('follows relative and @/ imports of browser files over several steps', () => {
+    expect(found({
+      'src/studio/panel.tsx': page(`import { load } from './api';\nimport '@/lib/hooks';`),
+      'src/studio/api.ts': `import { get } from '../lib/get.js';\n${call}`,
+      'src/lib/get.ts': call,
+      'src/lib/hooks/index.ts': `export * from './poll';`,
+      'src/lib/hooks/poll.ts': `export const lazy = () => import('@/lib/lazy');\n${call}`,
+      'src/lib/lazy.ts': call,
+      'src/keys/gateway.ts': call,
+      'test/gateway.test.ts': `import '../src/lib/get';`,
+      'apps/web/package.json': '{}',
+      'apps/web/src/panel.tsx': page(`import '@/api';`),
+      'apps/web/src/api.ts': call,
+    })).toEqual(['src/keys/gateway.ts']);
+  });
+
+  it('follows imports in a circle', () => {
+    expect(found({
+      'src/panel.tsx': page(`import './a';`),
+      'src/a.ts': `import './b';\n${call}`,
+      'src/b.ts': `import './a';\n${call}`,
+      'src/c.ts': `import './d';\n${call}`,
+      'src/d.ts': `import './c';`,
+    })).toEqual(['src/c.ts']);
+  });
+
+  it('counts what server code imports too, also indirectly or by export *', () => {
+    expect(found({
+      'src/panel.tsx': page(`import './both';\nimport './deep';\nimport './star';\nimport './typed';`),
+      'src/route.ts': `import './both';\nimport './mid';\nexport * from './star';\nimport type { T } from './typed';`,
+      'src/mid.ts': `import './deep';`,
+      'src/both.ts': call,
+      'src/deep.ts': call,
+      'src/star.ts': call,
+      'src/typed.ts': call,
+      'apps/web/package.json': '{}',
+      'apps/web/src/panel.tsx': page(`import './shared';`),
+      'apps/web/src/route.ts': `import '@/shared';`,
+      'apps/web/src/shared.ts': call,
+    })).toEqual(['apps/web/src/shared.ts', 'src/both.ts', 'src/deep.ts', 'src/star.ts']);
+  });
+
+  it('counts "use server" files that browser files import, and what they import', () => {
+    expect(found({
+      'src/panel.tsx': page(`import { save } from './actions';`),
+      'src/actions.ts': `'use server';\nimport './send';\n${call}`,
+      'src/send.ts': call,
+    })).toEqual(['src/actions.ts', 'src/send.ts']);
+  });
+});
+
+describe('test directories', () => {
+  it('does not count directories ending in -test or -tests, but other names', () => {
+    const dir = service({
+      'docker/agent/image-test/run.mjs': `import 'pg';`,
+      'smoke-tests/db.ts': `import 'pg';`,
+      'src/latest/db.ts': `import 'pg';`,
+      'src/load-testing/db.ts': `import 'pg';`,
+      'src/run-test.ts': `import 'pg';`,
+    });
+    expect(checkAlignment(dir, [client]).entries[0]!.own.map((item) => item.file))
+      .toEqual(['src/latest/db.ts', 'src/load-testing/db.ts', 'src/run-test.ts']);
+  });
+});
+
 describe('command line', () => {
   const quiet = () => {
     const out: string[] = [];
