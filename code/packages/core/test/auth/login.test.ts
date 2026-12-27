@@ -161,7 +161,7 @@ describe('login environment validation', () => {
     },
   );
 
-  it.each(['0', '-1'])( 'preserves whole-number RPM %s instead of using the fallback', async (value) => {
+  it.each(['0', '-1'])('preserves whole-number RPM %s instead of using the fallback', async (value) => {
     const options = { env: { LOCAL_LOGIN_RPM: value }, username: 'alice' };
     expect(throttleLocalLogin(request(), options).limit).toBe(Number(value));
     expect((await throttleLocalLoginAsync(request(), options)).limit).toBe(Number(value));

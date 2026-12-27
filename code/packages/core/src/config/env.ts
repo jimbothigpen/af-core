@@ -33,22 +33,24 @@ export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env)
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
 
-/** Parses a boolean env var, falling back when unset or unrecognized. */
 export function getEnvBool(name: string, fallback = false, env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = getEnvOrFile(name, env);
   if (raw === undefined || raw === '') return fallback;
   const normalized = raw.trim().toLowerCase();
   if (TRUE_VALUES.has(normalized)) return true;
   if (FALSE_VALUES.has(normalized)) return false;
-  return fallback;
+  throw new Error(`Invalid boolean for ${name}: expected 1/0, true/false, yes/no or on/off`);
 }
 
-/** Parses an integer env var, falling back when unset or not a finite integer. */
 export function getEnvInt(name: string, fallback: number, env: NodeJS.ProcessEnv = process.env): number {
   const raw = getEnvOrFile(name, env);
   if (raw === undefined || raw.trim() === '') return fallback;
-  const parsed = Number.parseInt(raw.trim(), 10);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  const trimmed = raw.trim();
+  const parsed = Number(trimmed);
+  if (!/^[+-]?\d+$/.test(trimmed) || !Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+    throw new Error(`Invalid integer for ${name}: expected a whole number`);
+  }
+  return parsed;
 }
 
 export interface EnvIntStrictOptions {
