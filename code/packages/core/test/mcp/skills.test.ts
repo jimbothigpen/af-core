@@ -1,10 +1,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createMcpHandler } from '../../src/mcp/server.js';
 import {
@@ -434,6 +434,125 @@ describe('SEP-2640 skill provider (filesystem)', () => {
       params: { uri: 'skill://research/SKILL.md' },
     });
     expect((getResp.result as { skill: SkillWireEntry }).skill).toEqual(skills[0]);
+  });
+
+  it('omits a skill with a deleted support file from list, logs its name, and never leaks the folder path', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'af-core-broken-skill-'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await mkdir(path.join(dir, 'alpha', 'scripts'), { recursive: true });
+      await writeFile(
+        path.join(dir, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ndescription: Alpha skill\n---\n# Alpha',
+        'utf8',
+      );
+      await writeFile(path.join(dir, 'alpha', 'scripts', 'run.sh'), '#!/bin/sh\necho alpha', 'utf8');
+
+      await mkdir(path.join(dir, 'beta'), { recursive: true });
+      await writeFile(
+        path.join(dir, 'beta', 'SKILL.md'),
+        '---\nname: beta\ndescription: Beta skill\n---\n# Beta',
+        'utf8',
+      );
+
+      const provider = await createSkillProvider({ directory: dir });
+      const handler = handlerWithSkills(provider);
+
+      // Delete alpha's support file after startup.
+      await unlink(path.join(dir, 'alpha', 'scripts', 'run.sh'));
+
+      const listed = await provider.list();
+      expect(listed.map((s) => s.name)).toEqual(['beta']);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('alpha'));
+
+      const listResp = await rpc(handler, { jsonrpc: '2.0', id: 20, method: 'skills/list', params: {} });
+      expect(listResp.error).toBeUndefined();
+      const wireSkills = (listResp.result as { skills: SkillWireEntry[] }).skills;
+      expect(wireSkills.map((s) => s.frontmatter.name)).toEqual(['beta']);
+      expect(JSON.stringify(listResp)).not.toContain(dir);
+
+      const getResp = await rpc(handler, {
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'skills/get',
+        params: { name: 'alpha' },
+      });
+      expect(getResp.error).toBeDefined();
+      expect(JSON.stringify(getResp)).not.toContain(dir);
+
+      const readResp = await readResource(handler, 'skill://alpha/scripts/run.sh');
+      expect(readResp.error).toBeDefined();
+      expect(JSON.stringify(readResp)).not.toContain(dir);
+    } finally {
+      warnSpy.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads binary support files as bytes with exact size/digest and returns blob instead of text', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'af-core-binary-skill-'));
+    try {
+      const binaryBytes = Buffer.from([0xff, 0xfe, 0x00, 0x01, 0x80, 0x81, 0xfe, 0xff]);
+      expect(binaryBytes.byteLength).toBe(8);
+      const expectedDigest = `sha256:${createHash('sha256').update(binaryBytes).digest('hex')}`;
+
+      await mkdir(path.join(dir, 'bintest', 'references'), { recursive: true });
+      await writeFile(
+        path.join(dir, 'bintest', 'SKILL.md'),
+        '---\nname: bintest\ndescription: Binary test skill\n---\n# Binary',
+        'utf8',
+      );
+      await writeFile(path.join(dir, 'bintest', 'references', 'data.bin'), binaryBytes);
+
+      const provider = await createSkillProvider({ directory: dir });
+      const handler = handlerWithSkills(provider);
+
+      const listResp = await rpc(handler, { jsonrpc: '2.0', id: 30, method: 'skills/list', params: {} });
+      const wireSkill = (listResp.result as { skills: SkillWireEntry[] }).skills[0]!;
+      const binResource = wireSkill.resources.find((r) => r.uri === 'skill://bintest/references/data.bin');
+      expect(binResource).toEqual({
+        uri: 'skill://bintest/references/data.bin',
+        digest: expectedDigest,
+        size: 8,
+      });
+
+      const readResp = await readResource(handler, 'skill://bintest/references/data.bin');
+      const content = (readResp.result as { contents: { uri: string; mimeType?: string; text?: string; blob?: string }[] })
+        .contents[0]!;
+      expect(content.text).toBeUndefined();
+      expect(content.blob).toBe(binaryBytes.toString('base64'));
+      expect(content.mimeType).toBe('application/octet-stream');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('logs non-ENOENT faults when loading SKILL.md while silently ignoring folders without SKILL.md', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'af-core-skill-fault-'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // Folder without SKILL.md -> ENOENT, silently ignored.
+      await mkdir(path.join(dir, 'empty-folder'), { recursive: true });
+
+      // Folder where SKILL.md is a directory -> EISDIR, logged.
+      await mkdir(path.join(dir, 'broken-folder', 'SKILL.md'), { recursive: true });
+
+      // Healthy skill.
+      await mkdir(path.join(dir, 'healthy'), { recursive: true });
+      await writeFile(
+        path.join(dir, 'healthy', 'SKILL.md'),
+        '---\nname: healthy\ndescription: Healthy skill\n---\n# Healthy',
+        'utf8',
+      );
+
+      const provider = await createSkillProvider({ directory: dir });
+      expect(provider.skills.map((s) => s.name)).toEqual(['healthy']);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('broken-folder'));
+    } finally {
+      warnSpy.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
