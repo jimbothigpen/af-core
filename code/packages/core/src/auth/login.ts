@@ -7,17 +7,20 @@
  *   break-glass off) is a pure config change.
  * - `clientIp` resolves a *trusted* client address for rate-limiting and audit
  *   logs. Proxy headers are honoured only when `TRUST_PROXY` is an integer hop
- *   count >= 1; otherwise `X-Forwarded-For` and `X-Real-IP` are ignored
- *   entirely (both are client-forgeable in front of a plain Node/Next server).
- * - `throttleLocalLogin` is the brute-force guard shared by every local-login
- *   route: it always includes the username in the bucket, uses a per-username
- *   `u:<username>` fallback plus a process-wide `'__no_ip_global__'` ceiling
- *   when no trusted IP is available, and uses a per-IP `g:<ip>` ceiling when
- *   a trusted IP is available.
+ *   count >= 1 or a comma-separated list of trusted proxy addresses/CIDR
+ *   networks; otherwise `X-Forwarded-For` is ignored and `X-Real-IP` is never
+ *   used (both are client-forgeable in front of a plain Node/Next server).
+ * - `throttleLocalLogin` and `throttleLocalLoginAsync` are the brute-force
+ *   guards shared by every local-login route: they always include the username
+ *   in the bucket, use `<ip>:<username>` plus a per-IP `g:<ip>` ceiling when a
+ *   trusted IP is available, and use only a per-username `u:<username>` bucket
+ *   (no common limit across usernames) when no trusted IP is available.
  *
- * The limiter is **per process**. A multi-replica deployment (N replicas) gets
- * up to N times the attempt budget; front it with a shared store when that
- * matters. The store is not pluggable yet — see `CHANGELOG.md`.
+ * `throttleLocalLogin` uses a **per-process** in-memory limiter by default (a
+ * multi-replica deployment gets up to N times the attempt budget).
+ * `throttleLocalLoginAsync` accepts a pluggable `AsyncRateLimiter` (such as a
+ * Redis-backed limiter from `@agent-fabric/core/cache`) so multi-replica
+ * deployments can share one store.
  */
 
 import { createHash } from 'node:crypto';
@@ -32,10 +35,6 @@ export const DEFAULT_LOCAL_LOGIN_RPM = 10;
 export const DEFAULT_LOCAL_LOGIN_WINDOW_MS = 60_000;
 /** Default global failed-attempt ceiling per client address per window. */
 export const DEFAULT_LOCAL_LOGIN_GLOBAL_RPM = 100;
-/** Default process-wide ceiling across usernames when no trusted IP is available. */
-export const DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM = DEFAULT_LOCAL_LOGIN_GLOBAL_RPM;
-/** Shared bucket key for the process-wide no-IP login ceiling. */
-export const NO_IP_GLOBAL_BUCKET_KEY = '__no_ip_global__';
 /** Upper bound on the username segment of a throttle bucket key. */
 export const MAX_BUCKET_USERNAME_CHARS = 64;
 
@@ -243,11 +242,6 @@ export interface LocalLoginThrottleOptions extends ClientIpOptions {
   rpm?: number;
   /** Global failed-attempt ceiling per client address across usernames; defaults to `LOCAL_LOGIN_GLOBAL_RPM` env or 100. */
   globalRpm?: number;
-  /**
-   * Process-wide ceiling across usernames when no trusted IP is available (`ip === null`);
-   * defaults to `LOCAL_LOGIN_UNKNOWN_IP_RPM`, `LOCAL_LOGIN_GLOBAL_RPM`, or 100. `<= 0` disables it.
-   */
-  unknownIpRpm?: number;
   /** Window in milliseconds; defaults to `LOCAL_LOGIN_WINDOW_MS` env or 60s. */
   windowMs?: number;
   /** Submitted username; required for a login attempt (see `reason`). */
@@ -262,7 +256,7 @@ export interface LocalLoginThrottle {
   allowed: boolean;
   /** Trusted client address, or `null` when none could be resolved. */
   ip: string | null;
-  /** Rate-limit bucket key (`<ip>:<username>`, `u:<username>`, or `g:<ip>`). */
+  /** Rate-limit bucket key (`<ip>:<username>` or `u:<username>`). */
   key: string;
   limit: number;
   /** Global ceiling per client address; present when the global check applies. */
@@ -297,11 +291,11 @@ function bucketUsername(username: string | null | undefined): string {
 /**
  * Applies the shared local-login throttle to a request.
  *
- * The bucket always contains the username. When no trusted IP is available the
- * per-username bucket is `u:<username>` and a process-wide `'__no_ip_global__'`
- * ceiling caps username-spray attempts before any password-hashing work runs.
- * When a trusted IP is available, a second `g:<ip>` check caps total attempts
- * across all usernames for that address per window.
+ * The bucket always contains the username. When no trusted IP is available only
+ * the per-username bucket `u:<username>` applies (no common limit across
+ * usernames). When a trusted IP is available, `<ip>:<username>` is checked and
+ * a second `g:<ip>` check caps total attempts across all usernames for that
+ * address per window.
  */
 export function throttleLocalLogin(req: Request, options: LocalLoginThrottleOptions = {}): LocalLoginThrottle {
   const env = options.env ?? process.env;
@@ -454,26 +448,7 @@ export function resetLocalLoginThrottle(key?: string): void {
   for (const limiter of defaultLimiters.values()) limiter.reset(key);
 }
 
-/**
- * Resolves `LOCAL_LOGIN_UNKNOWN_IP_RPM` from `env`, falling back to `fallback`
- * (defaults to {@link DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM}).
- */
-export function resolveUnknownIpRpm(
-  env: NodeJS.ProcessEnv = process.env,
-  fallback: number = DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
-): number {
-  const raw = env.LOCAL_LOGIN_UNKNOWN_IP_RPM;
-  if (raw !== undefined && raw.trim() !== '') {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return fallback;
-}
-
-export interface LocalLoginThrottlerOptions extends Omit<LocalLoginThrottleOptions, 'username'> {
-  /** Fallback for `LOCAL_LOGIN_UNKNOWN_IP_RPM` when neither `unknownIpRpm` nor the env var is set. */
-  defaultUnknownIpRpm?: number;
-}
+export type LocalLoginThrottlerOptions = Omit<LocalLoginThrottleOptions, 'username'>;
 
 export interface LocalLoginThrottler {
   check(
@@ -489,23 +464,17 @@ export interface LocalLoginThrottler {
 }
 
 /**
- * Creates a reusable per-account + per-IP/unknown-IP login throttler bound to
- * default options (e.g. a service-specific `defaultUnknownIpRpm`).
+ * Creates a reusable per-account + per-IP login throttler bound to default
+ * options.
  */
 export function createLocalLoginThrottler(defaults: LocalLoginThrottlerOptions = {}): LocalLoginThrottler {
-  const { defaultUnknownIpRpm, ...baseOptions } = defaults;
   const check: LocalLoginThrottler['check'] = (request, username, overrides = {}) => {
-    const env = overrides.env ?? baseOptions.env ?? process.env;
-    const unknownIpRpm =
-      overrides.unknownIpRpm ??
-      baseOptions.unknownIpRpm ??
-      resolveUnknownIpRpm(env, defaultUnknownIpRpm);
+    const env = overrides.env ?? defaults.env ?? process.env;
     return throttleLocalLogin(request, {
-      ...baseOptions,
+      ...defaults,
       ...overrides,
       env,
       username,
-      unknownIpRpm,
     });
   };
   return {

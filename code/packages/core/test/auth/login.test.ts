@@ -1,11 +1,11 @@
 import type { Redis } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as authIndex from '../../src/auth/index.js';
+import * as loginModule from '../../src/auth/login.js';
 import {
   DEFAULT_LOCAL_LOGIN_GLOBAL_RPM,
   DEFAULT_LOCAL_LOGIN_RPM,
-  DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
   MAX_BUCKET_USERNAME_CHARS,
-  NO_IP_GLOBAL_BUCKET_KEY,
   assertTrustProxy,
   clientIp,
   clientIpHash,
@@ -16,7 +16,6 @@ import {
   localLoginThrottleResponse,
   resolveClientAddress,
   resolveClientIp,
-  resolveUnknownIpRpm,
   resetLocalLoginThrottle,
   throttleLocalLogin,
   throttleLocalLoginAsync,
@@ -35,7 +34,7 @@ expect(result).toEqual(throttleLocalLogin(request(), { ...options, limiter: new 
 
   it('shares one budget across callers and isolates users without a trusted address', async () => {
     const limiter = createRateLimiter();
-    const first = { env: {}, limiter, rpm: 1, unknownIpRpm: 1, now: 1000 };
+    const first = { env: {}, limiter, rpm: 1, now: 1000 };
     const second = { ...first };
     expect((await throttleLocalLoginAsync(request(), { ...first, username: 'alice' })).allowed).toBe(true);
     expect((await throttleLocalLoginAsync(request(), { ...second, username: 'alice' })).allowed).toBe(false);
@@ -471,65 +470,48 @@ describe('throttleLocalLogin', () => {
     );
   });
 
-  it('CORE-028: enforces a process-wide no-IP ceiling across distinct usernames when clientIp is null', () => {
+  it('CORE-028: limits users without a known address per user name only', () => {
     const limiter = new RateLimiter(60_000);
-    // Spraying 25 distinct usernames with no trusted IP and unknownIpRpm=15 caps at 15.
-    const base = { env: {}, limiter, now: 1_000, rpm: 10, unknownIpRpm: 15 };
-    for (let i = 0; i < 15; i += 1) {
+    // Distinct usernames with no trusted IP are not capped by a common ceiling.
+    const base = { env: {}, limiter, now: 1_000, rpm: 2 };
+    for (let i = 0; i < 25; i += 1) {
       const ok = throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}` }), {
         ...base,
         username: `spray-${i}`,
         now: 1_000 + i,
       });
       expect(ok.ip).toBeNull();
+      expect(ok.key).toBe(`u:spray-${i}`);
       expect(ok.allowed).toBe(true);
       expect(ok.globalLimit).toBeUndefined();
     }
-    for (let i = 15; i < 25; i += 1) {
-      const denied = throttleLocalLogin(request({ 'x-forwarded-for': `203.0.113.${i + 1}` }), {
-        ...base,
-        username: `spray-${i}`,
-        now: 1_000 + i,
-      });
-      expect(denied.ip).toBeNull();
-      expect(denied.allowed).toBe(true);
-      expect(denied.globalLimit).toBeUndefined();
-    }
-    expect(limiter.check(NO_IP_GLOBAL_BUCKET_KEY, 15, 1_025).allowed).toBe(true);
 
-    // Also verifies default ceiling (DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM) & env override.
-    const envLimiter = new RateLimiter(60_000);
-    const envBase = { env: { LOCAL_LOGIN_UNKNOWN_IP_RPM: '3' }, limiter: envLimiter, now: 2_000 };
-    expect(throttleLocalLogin(request(), { ...envBase, username: 'u1' }).allowed).toBe(true);
-    expect(throttleLocalLogin(request(), { ...envBase, username: 'u2' }).allowed).toBe(true);
-    expect(throttleLocalLogin(request(), { ...envBase, username: 'u3' }).allowed).toBe(true);
-    const overEnv = throttleLocalLogin(request(), { ...envBase, username: 'u4' });
-    expect(overEnv.allowed).toBe(true);
-    expect(overEnv.globalLimit).toBeUndefined();
+    // Each individual username is still rate-limited by rpm.
+    expect(throttleLocalLogin(request(), { ...base, username: 'alice', now: 2_000 }).allowed).toBe(true);
+    expect(throttleLocalLogin(request(), { ...base, username: 'alice', now: 2_001 }).allowed).toBe(true);
+    const over = throttleLocalLogin(request(), { ...base, username: 'alice', now: 2_002 });
+    expect(over.ip).toBeNull();
+    expect(over.key).toBe('u:alice');
+    expect(over.allowed).toBe(false);
+    expect(over.globalLimit).toBeUndefined();
+    expect(over.retryAfter).toBeGreaterThanOrEqual(1);
 
-    const defaultLimiter = new RateLimiter(60_000);
-    for (let i = 0; i < DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM; i += 1) {
-      expect(
-        throttleLocalLogin(request(), { env: {}, limiter: defaultLimiter, username: `d-${i}`, now: 3_000 }).allowed,
-      ).toBe(true);
-    }
-    expect(
-      throttleLocalLogin(request(), { env: {}, limiter: defaultLimiter, username: 'd-over', now: 3_000 }).allowed,
-    ).toBe(true);
+    // Another user remains unaffected.
+    expect(throttleLocalLogin(request(), { ...base, username: 'bob', now: 2_003 }).allowed).toBe(true);
   });
 
-  it('CORE-034: already-throttled per-username attempts do not consume the shared no-IP global ceiling', () => {
+  it('CORE-034: already-throttled per-username attempts do not affect other usernames without a trusted IP', () => {
     const limiter = new RateLimiter(60_000);
-    const base = { env: {}, limiter, now: 4_000, rpm: 10, unknownIpRpm: 20 };
+    const base = { env: {}, limiter, now: 4_000, rpm: 10 };
 
-    // First 10 attempts for attacker-target pass per-user check and consume 10 global slots.
+    // First 10 attempts for attacker-target pass per-user check.
     for (let i = 0; i < 10; i += 1) {
       const ok = throttleLocalLogin(request(), { ...base, username: 'target-user', now: 4_000 + i });
       expect(ok.ip).toBeNull();
       expect(ok.allowed).toBe(true);
     }
 
-    // Next 10 attempts for the same username are denied by the per-user bucket and MUST NOT consume global slots.
+    // Next 10 attempts for the same username are denied by the per-user bucket.
     for (let i = 10; i < 20; i += 1) {
       const denied = throttleLocalLogin(request(), { ...base, username: 'target-user', now: 4_000 + i });
       expect(denied.allowed).toBe(false);
@@ -544,22 +526,23 @@ describe('throttleLocalLogin', () => {
   });
 });
 
-describe('resolveUnknownIpRpm & createLocalLoginThrottler', () => {
-  it('resolves LOCAL_LOGIN_UNKNOWN_IP_RPM with a configurable fallback', () => {
-    expect(resolveUnknownIpRpm({}, 20)).toBe(20);
-    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '' }, 20)).toBe(20);
-    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: 'bogus' }, 20)).toBe(20);
-    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '35' }, 20)).toBe(35);
-    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '0' }, 20)).toBe(20);
-    expect(resolveUnknownIpRpm({ LOCAL_LOGIN_UNKNOWN_IP_RPM: '-5' }, 20)).toBe(20);
-    expect(resolveUnknownIpRpm({})).toBe(DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM);
+describe('createLocalLoginThrottler & removed unknown-IP symbols', () => {
+  it('does not export removed unknown-IP limit symbols from login or auth index', () => {
+    const removed = [
+      'resolveUnknownIpRpm',
+      'DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM',
+      'NO_IP_GLOBAL_BUCKET_KEY',
+    ];
+    for (const name of removed) {
+      expect(Object.keys(loginModule)).not.toContain(name);
+      expect(Object.keys(authIndex)).not.toContain(name);
+    }
   });
 
-  it('creates a throttler with defaultUnknownIpRpm and returns 429 guard responses', async () => {
+  it('creates a throttler and returns 429 guard responses when per-user rpm is exceeded', async () => {
     const limiter = new RateLimiter(60_000);
     const throttler = createLocalLoginThrottler({
-      defaultUnknownIpRpm: 3,
-      rpm: 10,
+      rpm: 2,
       limiter,
       env: {},
       now: 5_000,
@@ -567,11 +550,14 @@ describe('resolveUnknownIpRpm & createLocalLoginThrottler', () => {
     const { guard } = throttler;
 
     expect(guard(request(), 'alice')).toBeNull();
-    expect(throttler.guard(request(), 'bob')).toBeNull();
-    expect(throttler.guard(request(), 'carol')).toBeNull();
+    expect(throttler.guard(request(), 'alice')).toBeNull();
 
-    const blocked = throttler.guard(request(), 'dave');
-    expect(blocked).toBeNull();
+    const blocked = throttler.guard(request(), 'alice');
+    expect(blocked?.status).toBe(429);
+    expect(await blocked?.json()).toEqual({ error: 'rate_limited' });
+
+    // Other usernames are unaffected when no trusted IP is present.
+    expect(throttler.guard(request(), 'bob')).toBeNull();
 
     const missing = throttler.guard(request(), '');
     expect(missing?.status).toBe(400);

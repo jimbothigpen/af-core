@@ -132,10 +132,8 @@ export type {
 export {
   DEFAULT_LOCAL_LOGIN_GLOBAL_RPM,
   DEFAULT_LOCAL_LOGIN_RPM,
-  DEFAULT_LOCAL_LOGIN_UNKNOWN_IP_RPM,
   DEFAULT_LOCAL_LOGIN_WINDOW_MS,
   MAX_BUCKET_USERNAME_CHARS,
-  NO_IP_GLOBAL_BUCKET_KEY,
   assertTrustProxy,
   clientIp,
   clientIpHash,
@@ -146,7 +144,6 @@ export {
   localLoginThrottleResponse,
   resolveClientAddress,
   resolveClientIp,
-  resolveUnknownIpRpm,
   resetLocalLoginThrottle,
   throttleLocalLogin,
   throttleLocalLoginAsync,

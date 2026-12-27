@@ -1,4 +1,4 @@
-import { createLocalLoginHandler, resolveUnknownIpRpm } from '@agent-fabric/core/auth';
+import { createLocalLoginHandler } from '@agent-fabric/core/auth';
 import {
   authenticateLocalUser,
   getLocalUserStore,
@@ -10,7 +10,6 @@ import { config, log } from '@/lib/server';
 export const dynamic = 'force-dynamic';
 
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
-const DEFAULT_TEMPLATE_UNKNOWN_IP_RPM = 20;
 
 export async function POST(request: Request): Promise<Response> {
   if (!isLocalLoginEnabled()) {
@@ -23,9 +22,6 @@ export async function POST(request: Request): Promise<Response> {
   const handler = createLocalLoginHandler({
     sessions: await getStoredSessionManager(),
     publicUrl: process.env.PUBLIC_URL ?? config.publicUrl,
-    throttle: {
-      unknownIpRpm: resolveUnknownIpRpm(process.env, DEFAULT_TEMPLATE_UNKNOWN_IP_RPM),
-    },
     verify: async ({ username, password, tenantId }) => {
       const store = await getLocalUserStore();
       return store ? authenticateLocalUser(store, { username, password, tenantId }, { tenantId }) : null;
