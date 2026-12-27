@@ -1,4 +1,9 @@
-import { isEncryptedSecret, decryptSecret, type EncryptionOptions } from '../config/crypto.js';
+import {
+  ENCRYPTED_PREFIX,
+  ENCRYPTED_V2_PREFIX,
+  decryptSecret,
+  type EncryptionOptions,
+} from '../config/crypto.js';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import {
   SecretStoreError,
@@ -953,7 +958,7 @@ export class OpenBaoSecretStore implements SecretStore {
       }
       return resolved;
     }
-    if (isEncryptedSecret(value)) {
+    if (value.startsWith(ENCRYPTED_PREFIX) || value.startsWith(ENCRYPTED_V2_PREFIX)) {
       try {
         return decryptSecret(value, this.encryptionOptions);
       } catch (error) {
