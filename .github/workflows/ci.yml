@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - 'batch-*'
+      - 'batch/**'
   pull_request:
 
 jobs:
