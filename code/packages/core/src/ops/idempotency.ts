@@ -327,7 +327,7 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
         maybePruneSqlite();
         const nowMs = Date.now();
         const expiresAtMs = nowMs + Math.ceil(ttlSeconds * 1000);
-        return claimTx(key, record.token, record.fingerprint, expiresAtMs, nowMs);
+        return claimTx.immediate(key, record.token, record.fingerprint, expiresAtMs, nowMs);
       });
     },
     async renew(key, token, ttlSeconds) {
