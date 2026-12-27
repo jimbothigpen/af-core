@@ -293,6 +293,7 @@ export interface UserInfoClaims extends Record<string, unknown> {
   name?: string;
   email?: string;
   preferred_username?: string;
+  email_verified?: unknown;
 }
 
 export interface ExchangeAndVerifyInput {
@@ -456,6 +457,10 @@ export function extractGroups(claims: Record<string, unknown>, groupsClaim = 'gr
  * only exposes groups at the UserInfo endpoint still yields the right
  * role/allowed-group outcome; `name`, `email`, and `preferred_username` are
  * filled only when the ID token does not already carry them.
+ *
+ * A boolean `email_verified` is taken only when it describes the merged email:
+ * with an email filled from UserInfo, or when the ID token has the same email
+ * and no `email_verified` of its own.
  */
 export function mergeUserInfoClaims(
   claims: IdTokenClaims,
@@ -478,6 +483,12 @@ export function mergeUserInfoClaims(
     if (typeof current === 'string' && current !== '') continue;
     const value = userInfo[field];
     if (typeof value === 'string' && value !== '') merged[field] = value;
+  }
+  if (typeof userInfo.email_verified === 'boolean' && typeof userInfo.email === 'string' && userInfo.email !== '') {
+    const emailFromUserInfo = typeof claims.email !== 'string' || claims.email === '';
+    if (emailFromUserInfo || (claims.email === userInfo.email && claims.email_verified === undefined)) {
+      merged.email_verified = userInfo.email_verified;
+    }
   }
   return merged;
 }
