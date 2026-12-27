@@ -337,7 +337,6 @@ export async function applyConfigDiffs(
   if (!applyDiff && config.setIfUnchanged) {
     const currentEntries = config.toPublicEntries();
     for (const diff of normalizedDiffs) {
-      if (diff.action === 'delete') continue;
       const current = currentEntries.find((item) => item.key === diff.key);
       const currentBefore = current
         ? (current.isSecret || diff.secret ? (current.updatedAt ?? '') : current.value)
