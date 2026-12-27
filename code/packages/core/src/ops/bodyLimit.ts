@@ -106,6 +106,7 @@ export async function readBodyWithLimit(
   if (request.body === null) {
     return new Uint8Array(0);
   }
+  if (request.bodyUsed) throw new TypeError('Request body was already read');
 
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];

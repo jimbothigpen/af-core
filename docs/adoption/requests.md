@@ -43,13 +43,13 @@ export async function handleCreateItem(request: Request): Promise<Response> {
   return json({ ok: true, item: input }, 201);
 }
 
-export async function readOptionalJsonOrRaw(request: Request) {
-  const maybeJson = await readJsonWithLimit<{ ping?: boolean }>(request, {
-    maxBytes: 64 * 1024,
-    allowEmpty: true,
-  });
-  const rawBytes = await readBodyWithLimit(request, { maxBytes: 64 * 1024 });
-  return { maybeJson, rawBytes };
+// A body can be read only once (a second read throws a TypeError): use exactly one of these functions per request.
+export async function readOptionalJson(request: Request) {
+  return readJsonWithLimit<{ ping?: boolean }>(request, { maxBytes: 64 * 1024, allowEmpty: true });
+}
+
+export async function readRawBytes(request: Request) {
+  return readBodyWithLimit(request, { maxBytes: 64 * 1024 });
 }
 ```
 
@@ -167,10 +167,11 @@ Services previously tracked request counts in per-process `Map` objects (allowin
 
 ### Core call that replaces it
 
-Use `createRateLimiter` from `@agent-fabric/core/cache`, `getEnvIntStrict` from `@agent-fabric/core/config`, and `PublicError` / `publicError` from `@agent-fabric/core/ops`:
+Use `createRateLimiter` from `@agent-fabric/core/cache`, `clientIp` from `@agent-fabric/core/auth`, `getEnvIntStrict` from `@agent-fabric/core/config`, and `PublicError` / `publicError` from `@agent-fabric/core/ops`:
 
 ```ts
 import type { Redis } from 'ioredis';
+import { clientIp } from '@agent-fabric/core/auth';
 import { createRateLimiter } from '@agent-fabric/core/cache';
 import { getEnvIntStrict } from '@agent-fabric/core/config';
 import { PublicError, json, publicError } from '@agent-fabric/core/ops';
@@ -191,7 +192,8 @@ export function createRateLimitedHandler(
 
   return async function handleRequest(request: Request, tenantId: string): Promise<Response> {
     try {
-      const clientKey = `${tenantId}:${request.headers.get('x-forwarded-for') ?? 'unknown'}`;
+      // Never read x-forwarded-for yourself: every caller can forge it and so escape the limit.
+      const clientKey = `${tenantId}:${clientIp(request, { env }) ?? 'unknown'}`;
       const decision = await limiter.check(clientKey, { limit, windowMs });
       if (!decision.allowed) {
         throw new PublicError(429, 'rate_limited', 'Too many requests', {
@@ -221,6 +223,7 @@ export function createRateLimitedHandler(
 | `createRateLimiter` | `maxKeys` | `10_000` | In-memory mode cap; evicts expired or oldest entries |
 | `createRateLimiter` | `now` | `Date.now` | Clock function in epoch milliseconds |
 | `createRateLimiter` | `log` | `console.warn` | Logger for Redis evaluation errors |
+| `clientIp` | `TRUST_PROXY` (`trustProxy`) | `0` (proxy headers ignored, result `null`) | Behind Traefik set `TRUST_PROXY=1`; without it all callers of a tenant share the key `unknown` |
 | `limiter.check` / `peek` | `limit`, `windowMs` | Required | Values `<= 0` or non-finite disable limiting (`{ allowed: true }`) |
 | `limiter.check` / `peek` | `onStoreError` | Limiter default (`'closed'`) | Per-call override for Redis error handling |
 
