@@ -933,7 +933,7 @@ describe('createAgentRunner usage accounting', () => {
 });
 
 describe('createAgentRunner publicError handling', () => {
-  const INTERNAL_DB_ERR = 'connect ECONNREFUSED 10.0.0.7:5432 user=svc_admin';
+  const INTERNAL_DB_ERR = 'connect ECONNREFUSED 192.0.2.7:5432 user=svc_admin';
 
   it('redacts internal tool errors from events, stream, and model messages while logging cause', async () => {
     const model = baseModel();

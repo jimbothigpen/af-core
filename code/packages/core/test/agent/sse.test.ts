@@ -134,7 +134,7 @@ describe('toSseResponse', () => {
     const logger = createLogger('test-sse', { sink: (line) => logs.push(line) });
     const onErrorCalls: unknown[] = [];
     async function* source(): AsyncGenerator<string> {
-      throw new Error('connect ECONNREFUSED 10.0.0.7:5432 user=svc_admin');
+      throw new Error('connect ECONNREFUSED 192.0.2.7:5432 user=svc_admin');
     }
     const text = await createSseResponse(source(), {
       heartbeatMs: 0,

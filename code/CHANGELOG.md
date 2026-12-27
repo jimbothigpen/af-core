@@ -4,6 +4,12 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: wrapped standalone SQLite writes in `withWriteLock` across `createDbConfigStore`, `SqlSecretStore.delete`, and `createSqlSessionStore` so writes survive another request's failing transaction. (`core-703`)
+- **Non-breaking**: wrapped standalone SQLite writes in `withWriteLock` across `eventLog.prune`, `createDbAuditStore`, and `createSqlIdempotencyStore` so writes survive another request's failing transaction. (`core-702`)
+- **Non-breaking**: exported per-part migration lists (`settingsMigrations`, `sessionMigrations`, `idempotencyMigrations`, `eventMigrations`, `eventWebhookMigrations`) from `@agent-fabric/core/db` for services with custom `users` tables. (`core-708`)
+- **Non-breaking**: unreadable saved role settings in `defineRoleCatalogue` now disable the role with an `error` message on `RoleSlot.error` and a warning log without the raw content, while keeping plain bare target text working. (`core-744`)
+- **Non-breaking**: `createReranker` now sets `maxTokens = Math.max(256, maxDocs * 24)` and reports `reason: 'truncated'` when `finishReason` is `'length'` or JSON output ends early. (`core-743`)
+
 - **Non-breaking**: `createMcpClient` `options.token` now accepts a sync or async function evaluated before each request, and retries once after HTTP `401` when the function returns a new key. (`core-739`)
 - **Non-breaking**: `createAgentRunner` and agent SSE helpers apply the `publicError` rule to model, tool, and stream errors (`PublicError` keeps its text; other errors become `Internal error` with a `requestId` while logging the cause and calling `onError`); the error text of a remote MCP tool from `loadMcpTools` still reaches the model. (`core-730`)
 - **Breaking (`@agent-fabric/core/net`)**: cross-origin redirects in `safeFetch` and `createGuardedFetch` now keep only `CROSS_ORIGIN_ALLOWED_HEADERS` (`accept`, `accept-language`, `accept-encoding`, `content-type`, `content-language`, `user-agent`, `cache-control`, `range`, `if-none-match`, `if-modified-since`), replacing `CROSS_ORIGIN_SECRET_HEADERS`. (`core-732`)
