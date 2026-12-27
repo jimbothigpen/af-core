@@ -30,9 +30,9 @@ class TransformerEmbedding extends BaseEmbedding<TransformerConfig> {
     return this.embed(chunks.map((c) => c.content));
   }
 
-  private async embed(texts: string[]): Promise<number[][]> {
+  private loadPipeline(): Promise<FeatureExtractionPipelineLike> {
     if (!this.pipelinePromise) {
-      this.pipelinePromise = (async () => {
+      const attempt = (async () => {
         if (this.config.pipelineLoader) {
           return this.config.pipelineLoader(this.config.model);
         }
@@ -46,10 +46,20 @@ class TransformerEmbedding extends BaseEmbedding<TransformerConfig> {
         return mod.pipeline('feature-extraction', this.config.model, {
           dtype: 'fp32',
         });
-      })();
+      })().catch((err: unknown) => {
+        if (this.pipelinePromise === attempt) {
+          this.pipelinePromise = null;
+        }
+        throw err;
+      });
+      this.pipelinePromise = attempt;
     }
 
-    const pipe = await this.pipelinePromise;
+    return this.pipelinePromise;
+  }
+
+  private async embed(texts: string[]): Promise<number[][]> {
+    const pipe = await this.loadPipeline();
     const output = await pipe(texts, { pooling: 'mean', normalize: true });
     return output.tolist() as number[][];
   }
