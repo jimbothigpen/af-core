@@ -103,6 +103,43 @@ describe('template/entrypoint.sh', () => {
       expect(result.status).toBe(0);
       expect(readProbe(out).value).toBe('inline');
     });
+
+    it(`runs under ${shell}: preserves *_CA_FILE and SSL_CERT_FILE paths while hydrating other *_FILE secrets`, () => {
+      if (shell === 'dash' && !hasDash()) return;
+      const dir = tempDir();
+      const dbCa = join(dir, 'db-ca.pem');
+      const redisCa = join(dir, 'redis-ca.pem');
+      const sslCert = join(dir, 'client-cert.pem');
+      const dbUrlFile = join(dir, 'database-url');
+      const envPrinter = join(dir, 'print-env.js');
+
+      writeFileSync(dbCa, '-----BEGIN CERTIFICATE-----\ndb\n-----END CERTIFICATE-----\n');
+      writeFileSync(redisCa, '-----BEGIN CERTIFICATE-----\nredis\n-----END CERTIFICATE-----\n');
+      writeFileSync(sslCert, '-----BEGIN CERTIFICATE-----\nclient\n-----END CERTIFICATE-----\n');
+      writeFileSync(dbUrlFile, 'postgres://user:pass@localhost:5432/app\n');
+      writeFileSync(envPrinter, 'process.stdout.write(JSON.stringify(process.env));\n');
+
+      const result = runEntrypoint(shell, {
+        env: {
+          DB_SSL_CA_FILE: dbCa,
+          REDIS_CA_FILE: redisCa,
+          SSL_CERT_FILE: sslCert,
+          DATABASE_URL_FILE: dbUrlFile,
+          NEXT_SERVER: envPrinter,
+        },
+      });
+
+      expect(result.status).toBe(0);
+      const env = JSON.parse(result.stdout) as Record<string, string | undefined>;
+      expect(env.DB_SSL_CA_FILE).toBe(dbCa);
+      expect(env.DB_SSL_CA).toBeUndefined();
+      expect(env.REDIS_CA_FILE).toBe(redisCa);
+      expect(env.REDIS_CA).toBeUndefined();
+      expect(env.SSL_CERT_FILE).toBe(sslCert);
+      expect(env.SSL_CERT).toBeUndefined();
+      expect(env.DATABASE_URL).toBe('postgres://user:pass@localhost:5432/app');
+      expect(env.DATABASE_URL_FILE).toBeUndefined();
+    });
   }
 
   it('fails closed when a secret file is unreadable', () => {
