@@ -1382,7 +1382,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     expect(JSON.stringify(loggedErrors)).toContain('database connection refused at db.example.test:5432');
   });
 
-  it('falls through to baseWebhookSender on empty, truncated, non-JSON, or null webhook bodies', async () => {
+  it('falls through on unreadable webhook bodies, and a store fault after delivery is no failed delivery', async () => {
     const { store } = await createSharedStore();
     const claim = vi.spyOn(store, 'claimDelivery');
     const receivedBodies: string[] = [];
@@ -1437,5 +1437,16 @@ describe('MCP Events webhooks (SEP-3415)', () => {
 
     expect(claim).not.toHaveBeenCalled();
     expect(receivedBodies).toEqual(malformedBodies);
+
+    // The event arrived: a store fault afterwards must not make the library send it again.
+    vi.spyOn(store, 'completeDelivery').mockRejectedValueOnce(new Error('store away'));
+    const outcome = await sender({
+      url: receiver.url,
+      headers: { [WEBHOOK_SUBSCRIPTION_ID_HEADER]: subscriptionId },
+      body: '{"eventId":"e1","cursor":"1"}',
+      trusted: true,
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(outcome).toMatchObject({ status: 200 });
   });
 });

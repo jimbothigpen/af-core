@@ -316,6 +316,7 @@ export {
 export type {
   AuditEntryInput,
   AuditLogRow,
+  AuditExtraColumns,
   AuditStore,
   WriteAuditLogOptions,
 } from './audit.js';

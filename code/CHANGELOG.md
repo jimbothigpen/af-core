@@ -9,7 +9,7 @@
 - **Non-breaking**: MCP server settings separate **All tools** from **Only selected tools** and reject saving an empty selection, preventing accidental permission widening. (`core-768`)
 - **Non-breaking**: Deduplicate MCP event webhook delivery across handlers sharing a claim-capable subscription store (`60s` claim), retry busy claims (`503`), and persist webhook subscription start cursors via `setStartCursor`. (`core-779`)
 - **Non-breaking**: Added suite icons for `af-agnt`, `af-orch`, `af-gtwy`, and `af-engn` in `SUITE_SERVICES` and `SERVICE_GLYPHS`. (`core-772`)
-- **Non-breaking**: Populate `ip`, `user_agent`, and `detail_json` in `writeAudit` and support `filter.ip` in `listAudit` when `auditMigrations` columns exist (checked once per database). (`core-753`)
+- **Non-breaking**: Populate `ip`, `user_agent`, and `detail_json` for every entry written through `createDbAuditStore` (`writeAudit`, `writeAuditLog`, API key and local user routes) via the new optional second argument of `AuditStore.insert`, and support `filter.ip` in `listAudit` when `auditMigrations` columns exist (checked once per database). (`core-753`)
 - **Non-breaking**: Fix unbounded lock state growth by removing freed/expired in-memory lock entries (preserving monotonic fencing tokens) and setting/renewing a 7-day TTL on Redis lock `:seq` keys. (`core-774`)
 - **Non-breaking**: Added `extended?: boolean` option to `revertTable` so reverting an extended table (`convertTable(..., { extended: true })`) restores original index names on PostgreSQL and SQLite. (`core-775`)
 

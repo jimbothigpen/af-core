@@ -12,12 +12,12 @@ import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
-import { redactSensitiveFields, redactText } from '../ops/logger.js';
 import {
   buildAuditLogRow,
   createAuditWriter,
   createInMemoryAuditStore,
   writeAuditLog,
+  type AuditExtraColumns,
   type AuditEntryInput,
   type AuditLogRow,
   type AuditStore,
@@ -35,6 +35,7 @@ export {
   createAuditWriter,
   createInMemoryAuditStore,
   writeAuditLog,
+  type AuditExtraColumns,
   type AuditEntryInput,
   type AuditLogRow,
   type AuditStore,
@@ -247,21 +248,6 @@ function resolveInsertTarget(
   };
 }
 
-function redactOptional(value: string | null | undefined): string | null {
-  if (value === undefined || value === null || value === '') return null;
-  return redactText(value);
-}
-
-function serializeDetailJson(detail: unknown): string | null {
-  if (detail === undefined || detail === null) return null;
-  const redacted = redactSensitiveFields(detail);
-  try {
-    return JSON.stringify(redacted);
-  } catch {
-    return null;
-  }
-}
-
 function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
   const actorObj = typeof input.actor === 'object' && input.actor !== null ? input.actor : null;
   return {
@@ -283,13 +269,13 @@ function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
  * on either PostgreSQL or SQLite via a {@link DbClient} or Drizzle handle.
  */
 export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreOptions = {}): AuditStore {
-  const { db, table } = resolveInsertTarget(target, options.backend);
   const idFactory = options.idFactory ?? (() => randomUUID());
-  const shouldLockSqlite = isDbClient(target) && target.backend === 'sqlite';
 
   return {
-    async insert(row: AuditLogRow) {
-      const write = () => db.insert(table).values({
+    async insert(row, columns) {
+      const extended = await hasAuditExtendedColumns(target, options.backend);
+      const { db, table } = resolveInsertTarget(target, options.backend, extended);
+      const values = {
         id: idFactory(),
         actor: row.actor,
         authMethod: row.authMethod,
@@ -300,56 +286,13 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
         detail: row.detail,
         tenantId: row.tenantId,
         createdAt: row.createdAt,
-      });
-      if (shouldLockSqlite) {
-        await withWriteLock(target, write);
-        return;
-      }
-      await write();
+        ...(extended ? columns : {}),
+      };
+      const write = () => db.insert(table).values(values);
+      if (isDbClient(target) && target.backend === 'sqlite') await withWriteLock(target, write);
+      else await write();
     },
   };
-}
-
-async function writeDbAuditRow(
-  target: DbAuditTarget,
-  input: MutationAuditInput,
-  options: MutationAuditOptions = {},
-): Promise<AuditLogRow> {
-  const entryInput = toAuditEntryInput(input);
-  const row = buildAuditLogRow(entryInput, options.now);
-  const extended = await hasAuditExtendedColumns(target, options.backend);
-  const { db, table } = resolveInsertTarget(target, options.backend, extended);
-  const idFactory = options.idFactory ?? (() => randomUUID());
-  const shouldLockSqlite = isDbClient(target) && target.backend === 'sqlite';
-
-  const baseValues = {
-    id: idFactory(),
-    actor: row.actor,
-    authMethod: row.authMethod,
-    resourceType: row.resourceType,
-    resourceId: row.resourceId,
-    action: row.action,
-    summary: row.summary,
-    detail: row.detail,
-    tenantId: row.tenantId,
-    createdAt: row.createdAt,
-  };
-
-  const write = () => (extended
-    ? db.insert(table as typeof pgSchema.auditLogsExtended).values({
-        ...baseValues,
-        ip: redactOptional(entryInput.ip),
-        userAgent: redactOptional(entryInput.userAgent),
-        detailJson: serializeDetailJson(entryInput.detail),
-      })
-    : db.insert(table).values(baseValues));
-
-  if (shouldLockSqlite) {
-    await withWriteLock(target, write);
-  } else {
-    await write();
-  }
-  return row;
 }
 
 /**
@@ -361,10 +304,8 @@ export async function writeMutationAudit(
   input: MutationAuditInput,
   options: MutationAuditOptions = {},
 ): Promise<AuditLogRow> {
-  if (isAuditStore(target)) {
-    return writeAuditLog(toAuditEntryInput(input), { store: target, now: options.now });
-  }
-  return writeDbAuditRow(target, input, options);
+  const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
+  return writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
 }
 
 /**
@@ -374,10 +315,8 @@ export function createMutationAuditor(
   target: MutationAuditTarget,
   options: MutationAuditOptions = {},
 ): (input: MutationAuditInput) => Promise<AuditLogRow> {
-  if (isAuditStore(target)) {
-    return (input) => writeAuditLog(toAuditEntryInput(input), { store: target, now: options.now });
-  }
-  return (input) => writeDbAuditRow(target, input, options);
+  const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
+  return (input) => writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
 }
 
 /**

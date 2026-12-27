@@ -426,13 +426,13 @@ export function createMcpEventsController(options: {
             try {
               response = await baseWebhookSender(request);
             } catch (error) {
-              await store.releaseDelivery?.(subscriptionId, eventId, deliveryOwner);
+              await store.releaseDelivery?.(subscriptionId, eventId, deliveryOwner).catch(() => undefined);
               throw error;
             }
             if ('status' in response && response.status >= 200 && response.status < 300) {
-              await store.completeDelivery?.(subscriptionId, eventId);
+              await store.completeDelivery?.(subscriptionId, eventId).catch(() => undefined); // logged; the event did arrive
             } else {
-              await store.releaseDelivery?.(subscriptionId, eventId, deliveryOwner);
+              await store.releaseDelivery?.(subscriptionId, eventId, deliveryOwner).catch(() => undefined);
             }
             return response;
           }

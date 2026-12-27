@@ -599,6 +599,16 @@ it('refuses update and delete on PostgreSQL while allowing inserts', async () =>
     ).rejects.toThrow(/append-only/i);
   });
 
+  it('fills the columns also through createDbAuditStore, as the core routes use it', async () => {
+    const c = (await createDbClient({ env: { DATA_DIR: dir } })) as SqliteDbClient;
+    client = c;
+    await runAdvisoryMigrations(c, { migrations: [...coreMigrations, ...auditMigrations] });
+    await writeAuditLog({ action: 'api_key.create', ip: '192.0.2.10', userAgent: 'Agent/1', detail: 'text' }, { store: createDbAuditStore(c) });
+    const listed = await listAudit(c, { filter: { ip: '192.0.2.10' } });
+    expect(listed.items).toHaveLength(1);
+    expect(listed.items[0]).toMatchObject({ userAgent: 'Agent/1', detailJson: '"text"' });
+  });
+
   it('rejects filter.ip on PostgreSQL without auditMigrations while keeping legacy behavior', async () => {
     const pgClient = await schema.createClient();
     await runAdvisoryMigrations(pgClient);

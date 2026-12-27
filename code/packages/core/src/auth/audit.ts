@@ -37,7 +37,14 @@ export interface AuditLogRow {
 
 /** Persistence contract; adapters for pg/SQLite live with the caller. */
 export interface AuditStore {
-  insert(row: AuditLogRow): Promise<void> | void;
+  insert(row: AuditLogRow, columns?: AuditExtraColumns): Promise<void> | void;
+}
+
+/** Redacted values for the columns added by `auditMigrations`; `row.detail` holds them too. */
+export interface AuditExtraColumns {
+  ip: string | null;
+  userAgent: string | null;
+  detailJson: string | null;
 }
 
 export interface WriteAuditLogOptions {
@@ -106,7 +113,12 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
 /** Writes one redacted audit row through the supplied store. */
 export async function writeAuditLog(input: AuditEntryInput, options: WriteAuditLogOptions): Promise<AuditLogRow> {
   const row = buildAuditLogRow(input, options.now);
-  await options.store.insert(row);
+  const detail = serializeDetail(input.detail);
+  await options.store.insert(row, {
+    ip: redactOptional(input.ip),
+    userAgent: redactOptional(input.userAgent),
+    detailJson: typeof input.detail === 'string' ? JSON.stringify(detail) : detail,
+  });
   return row;
 }
 

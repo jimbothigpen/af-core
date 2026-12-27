@@ -90,6 +90,7 @@ export {
   type AuditListFilter,
   type AuditLogRecord,
   type AuditLogRow,
+  type AuditExtraColumns,
   type AuditStore,
   type DbAuditStoreOptions,
   type DbAuditTarget,
