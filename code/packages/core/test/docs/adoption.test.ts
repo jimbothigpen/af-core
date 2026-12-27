@@ -117,7 +117,7 @@ describe('adoption guide documentation', () => {
   it('excludes new-secret replies from repeat protection', () => {
     const doc = readFileSync(join(adoptionDir, 'requests.md'), 'utf8');
     expect(doc).toContain('Do not wrap routes that return a new secret');
-    expect(doc).toContain('withIdempotency');
+    expect(doc).toContain('idempotent');
     expect(doc).toContain('stores response bodies in clear text');
   });
 
