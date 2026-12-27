@@ -196,13 +196,18 @@ describe('isSensitiveKey', () => {
       'passphrase',
       'encryptionKey',
       'encryption_key',
+      'signingKey',
+      'signing_key',
+      'signing-key',
+      'signingkey',
+      'jwtSigningKey',
       'dsn',
       'connectionString',
       'databaseUrl',
       'database_url',
     ])
       expect(isSensitiveKey(key)).toBe(true);
-    for (const key of ['user', 'email', 'route', 'status', 'version', 'durationMs', 'requestId', 'keyId', 'taskId'])
+    for (const key of ['user', 'email', 'route', 'status', 'version', 'durationMs', 'requestId', 'keyId', 'taskId', 'signingAlgorithm'])
       expect(isSensitiveKey(key)).toBe(false);
   });
 });
@@ -400,5 +405,47 @@ describe('redactText', () => {
       taskId: 'task-1',
       note: prose,
     });
+  });
+
+  it('redacts JSON with escaped quotes inside strings while keeping harmless text beside it', () => {
+    expect(redactText('{\\"password\\":\\"hunter2\\",\\"user\\":\\"ada\\"}')).toBe(
+      `{\\"password\\":\\"${REDACTED}\\",\\"user\\":\\"ada\\"}`,
+    );
+    const nested = JSON.stringify({ payload: JSON.stringify({ password: 'hunter2', user: 'ada' }) });
+    expect(redactText(nested)).toBe(`{"payload":"{\\"password\\":\\"${REDACTED}\\",\\"user\\":\\"ada\\"}"}`);
+    expect(redactText('{\\"password\\":\\"a\\\\\\"b\\",\\"user\\":\\"ada\\"}')).toBe(
+      `{\\"password\\":\\"${REDACTED}\\",\\"user\\":\\"ada\\"}`,
+    );
+  });
+
+  it('redacts session_id and signing_key in labelled and JSON forms while keeping harmless text', () => {
+    expect(redactText('session_id=sess_secret123, user=ada')).toBe(`session_id=${REDACTED}, user=ada`);
+    expect(redactText('session-id="sess-abc", route=/ok')).toBe(`session-id=${REDACTED}, route=/ok`);
+    expect(redactText('sessionid=xyz&other=1')).toBe(`sessionid=${REDACTED}&other=1`);
+    expect(redactText('signing_key=my_signing_secret, user=ada')).toBe(`signing_key=${REDACTED}, user=ada`);
+    expect(redactText('signingKey="sk_value", user=ada')).toBe(`signingKey=${REDACTED}, user=ada`);
+    expect(redactText('{"signingKey":"sk_value","user":"ada"}')).toBe(
+      `{"signingKey":"${REDACTED}","user":"ada"}`,
+    );
+    expect(redactText('{"signing_key":"sk_value","user":"ada"}')).toBe(
+      `{"signing_key":"${REDACTED}","user":"ada"}`,
+    );
+    expect(redactText('{\\"signing-key\\":\\"sk_value\\",\\"user\\":\\"ada\\"}')).toBe(
+      `{\\"signing-key\\":\\"${REDACTED}\\",\\"user\\":\\"ada\\"}`,
+    );
+  });
+
+  it('cleans a 100 kB line of quotes and backslashes in under 200 ms', () => {
+    const lines = [
+      '\\"'.repeat(50_000),
+      '\\'.repeat(50_000) + '"'.repeat(50_000),
+      '\\"password\\":\\"' + '\\"'.repeat(50_000),
+      '\\"password\\":\\"' + '\\'.repeat(100_000),
+    ];
+    for (const line of lines) {
+      const start = performance.now();
+      redactText(line);
+      expect(performance.now() - start).toBeLessThan(200);
+    }
   });
 });
