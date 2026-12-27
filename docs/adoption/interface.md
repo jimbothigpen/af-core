@@ -761,7 +761,7 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 ### Settings and defaults
 
 `af-verify` (`parseArgs` / `uiCheck`):
-- Default checks (`ALL_CHECK_NAMES`): `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http` (when `--url` is given).
+- Default checks (`ALL_CHECK_NAMES`): `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http` (when `--url` is given), `mcp-events` (when `--url` is given).
 - Opt-in checks (`OPT_IN_CHECK_NAMES`): `adapters`, `ui` (enabled via `--checks ui` or `--only ui`).
 - `--strict-ui-tokens` (`uiCheck` option `strictUiTokens`): defaults to `false` (raw Tailwind color classes and arbitrary-size classes emit warnings; `true` turns them into errors).
 - `--timeout`: defaults to `600` seconds per check.
@@ -769,7 +769,7 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 
 `af-verify gallery` (`captureSuiteGallery` / `runGalleryCommand`):
 - `--out`: defaults to `'gallery'`.
-- `--routes` (`DEFAULT_GALLERY_ROUTES`): defaults to `['/settings', '/users', '/states']`.
+- `--routes` (`DEFAULT_GALLERY_ROUTES`): defaults to `['/settings', '/users', '/states']`. On `af-template`, `/states` returns HTTP 404 unless `AF_STATES_PAGE=true` (or `ENABLE_STATES_PAGE=true`) is set on the service; pass `--routes` to omit `/states` when running without it.
 - `--viewports` (`DEFAULT_GALLERY_VIEWPORTS`): defaults to `[1440, 390]`.
 - `--themes` (`DEFAULT_GALLERY_THEMES`): defaults to `['light', 'dark']`.
 - `waitUntil`: defaults to `'networkidle'` in `captureSuiteGallery`.

@@ -240,6 +240,11 @@ export async function captureSuiteGallery(
               | undefined;
             const status = typeof response?.status === 'function' ? response.status() : undefined;
             if (status !== undefined && status >= 400) {
+              if (route === '/states' && status === 404) {
+                throw new Error(
+                  'gallery: /states returned HTTP 404. Set AF_STATES_PAGE=true (or ENABLE_STATES_PAGE=true) on the service to enable /states, or pass --routes to select other routes.',
+                );
+              }
               throw new Error(`gallery: ${route} returned HTTP ${status}`);
             }
             await page.evaluate((nextTheme: GalleryTheme) => {
