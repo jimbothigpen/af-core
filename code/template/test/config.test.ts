@@ -118,16 +118,16 @@ describe('session cookie Secure flag', () => {
     const cookie = await issueSessionCookie({
       NODE_ENV: 'production',
       PUBLIC_URL: undefined,
-      AUTH_COOKIE_SECURE: undefined,
+      AF_TEMPLATE_AUTH_COOKIE_SECURE: undefined,
     });
     expect(cookie).toMatch(/;\s*Secure\b/i);
   });
 
-  it('allows disabling Secure in production without PUBLIC_URL via AUTH_COOKIE_SECURE=false', async () => {
+  it('allows disabling Secure in production without PUBLIC_URL via AF_TEMPLATE_AUTH_COOKIE_SECURE=false', async () => {
     const cookie = await issueSessionCookie({
       NODE_ENV: 'production',
       PUBLIC_URL: undefined,
-      AUTH_COOKIE_SECURE: 'false',
+      AF_TEMPLATE_AUTH_COOKIE_SECURE: 'false',
     });
     expect(cookie).not.toMatch(/;\s*Secure\b/i);
   });
@@ -136,7 +136,7 @@ describe('session cookie Secure flag', () => {
     const cookie = await issueSessionCookie({
       NODE_ENV: 'production',
       PUBLIC_URL: 'http://internal.example.test:3000',
-      AUTH_COOKIE_SECURE: undefined,
+      AF_TEMPLATE_AUTH_COOKIE_SECURE: undefined,
     });
     expect(cookie).not.toMatch(/;\s*Secure\b/i);
   });
@@ -145,7 +145,7 @@ describe('session cookie Secure flag', () => {
     const cookie = await issueSessionCookie({
       NODE_ENV: 'development',
       PUBLIC_URL: undefined,
-      AUTH_COOKIE_SECURE: undefined,
+      AF_TEMPLATE_AUTH_COOKIE_SECURE: undefined,
     });
     expect(cookie).not.toMatch(/;\s*Secure\b/i);
   });
