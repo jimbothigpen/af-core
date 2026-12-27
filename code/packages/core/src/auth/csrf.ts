@@ -25,6 +25,12 @@ export interface CsrfConfig {
   prefersBearer?: boolean;
   /** API key headers bypassing CSRF without cookies; defaults to `['x-api-key']`. */
   apiKeyHeaders?: string[];
+  /**
+   * When `true`, `Sec-Fetch-Site: same-site` without an `Origin` header is
+   * allowed. Defaults to `false` so sister subdomains cannot write without an
+   * explicitly allowed `Origin`.
+   */
+  allowSameSite?: boolean;
 }
 
 export class CsrfError extends Error {
@@ -69,7 +75,11 @@ export function hasSessionCookie(request: Request, sessionCookieName: string): b
   return getCookie(request, sessionCookieName) !== undefined;
 }
 
-function isSameOrigin(request: Request, allowed: Set<string>): { allowed: boolean; reason?: string } {
+function isSameOrigin(
+  request: Request,
+  allowed: Set<string>,
+  allowSameSite = false,
+): { allowed: boolean; reason?: string } {
   const rawOrigin = request.headers.get('origin');
   if (isUnusableOrigin(rawOrigin)) {
     // `Origin: null` (sandboxed iframe, file://, some extensions) or a
@@ -86,7 +96,7 @@ function isSameOrigin(request: Request, allowed: Set<string>): { allowed: boolea
   // Sec-Fetch-Site when present.
   const secFetchSite = request.headers.get('sec-fetch-site');
   if (secFetchSite) {
-    if (secFetchSite === 'same-origin' || secFetchSite === 'same-site' || secFetchSite === 'none') {
+    if (secFetchSite === 'same-origin' || secFetchSite === 'none' || (allowSameSite && secFetchSite === 'same-site')) {
       return { allowed: true };
     }
     return { allowed: false, reason: `Sec-Fetch-Site ${secFetchSite} is not allowed` };
@@ -129,8 +139,9 @@ function buildAllowedOrigins(request: Request, config: CsrfConfig): Set<string> 
  * - Bearer and configured API key headers bypass CSRF without a session cookie.
  * - `prefersBearer: true` explicitly permits Bearer to bypass with a cookie.
  * - Safe methods (GET/HEAD/OPTIONS/TRACE) are allowed.
- * - Otherwise `Origin` and `Sec-Fetch-Site` must agree the request is
- *   same-origin/same-site.
+ * - Otherwise `Origin` must be in the allowlist, or (when `Origin` is absent)
+ *   `Sec-Fetch-Site` must be `same-origin` or `none` (or `same-site` when
+ *   `allowSameSite: true`).
  *
  * Bypasses check header presence, not credential validity; authentication must
  * still validate credentials. Configure `sessionCookieName` for precise cookie
@@ -154,7 +165,7 @@ export function assertCsrf(request: Request, config: CsrfConfig = {}): void {
   if (config.sessionCookieName && !hasSessionCookie(request, config.sessionCookieName)) return;
 
   const allowed = buildAllowedOrigins(request, config);
-  const result = isSameOrigin(request, allowed);
+  const result = isSameOrigin(request, allowed, config.allowSameSite === true);
   if (!result.allowed) {
     throw new CsrfError('csrf_rejected', result.reason ?? 'Cross-site request rejected');
   }

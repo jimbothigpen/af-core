@@ -46,6 +46,58 @@ describe('assertCsrf', () => {
     ).not.toThrow();
   });
 
+  it('rejects Sec-Fetch-Site: same-site without Origin with 403 by default', () => {
+    try {
+      assertCsrf(mutation({ 'sec-fetch-site': 'same-site', cookie: `${SESSION}=v1.a.b` }), config);
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(CsrfError);
+      expect((error as CsrfError).status).toBe(403);
+      expect((error as CsrfError).code).toBe('csrf_rejected');
+    }
+  });
+
+  it('allows Sec-Fetch-Site: same-site without Origin when allowSameSite is true', () => {
+    expect(() =>
+      assertCsrf(mutation({ 'sec-fetch-site': 'same-site', cookie: `${SESSION}=v1.a.b` }), {
+        ...config,
+        allowSameSite: true,
+      }),
+    ).not.toThrow();
+  });
+
+  it('allows an allowed Origin with Sec-Fetch-Site: same-site even when allowSameSite is false', () => {
+    expect(() =>
+      assertCsrf(
+        mutation({
+          origin: 'https://sister.af-rsch.example.test',
+          'sec-fetch-site': 'same-site',
+          cookie: `${SESSION}=v1.a.b`,
+        }),
+        {
+          ...config,
+          allowedOrigins: ['https://sister.af-rsch.example.test'],
+        },
+      ),
+    ).not.toThrow();
+  });
+
+  it('rejects a disallowed Origin with Sec-Fetch-Site: same-site even when allowSameSite is true', () => {
+    expect(() =>
+      assertCsrf(
+        mutation({
+          origin: 'https://sister.af-rsch.example.test',
+          'sec-fetch-site': 'same-site',
+          cookie: `${SESSION}=v1.a.b`,
+        }),
+        {
+          ...config,
+          allowSameSite: true,
+        },
+      ),
+    ).toThrow(CsrfError);
+  });
+
   it('rejects a cross-site Origin', () => {
     expect(() =>
       assertCsrf(mutation({ origin: 'https://evil.example.test', cookie: `${SESSION}=v1.a.b` }), config),
