@@ -96,6 +96,7 @@ interface FormState {
   authHeaderValue: string;
   timeoutMs: string;
   allowedTools: string[];
+  toolMode: 'all' | 'selected';
 }
 
 interface EditBaseline {
@@ -115,6 +116,7 @@ const emptyForm = (): FormState => ({
   authHeaderValue: '',
   timeoutMs: '30000',
   allowedTools: [],
+  toolMode: 'all',
 });
 
 export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServersPanelProps): ReactNode {
@@ -224,6 +226,7 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
       authHeaderValue: '',
       timeoutMs: String(server.timeoutMs),
       allowedTools: [...server.allowedTools],
+      toolMode: server.allowedTools.length === 0 ? 'all' : 'selected',
     });
     setTestResult(null);
     setTesting(false);
@@ -255,7 +258,7 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
       allowedGroups: form.allowedGroups.split(',').map((group) => group.trim()).filter(Boolean),
       authHeaderName: form.authHeaderName.trim(),
       timeoutMs: Number(form.timeoutMs) || 30000,
-      allowedTools: form.allowedTools,
+      allowedTools: form.toolMode === 'all' ? [] : form.allowedTools,
     };
     if (isAdmin) {
       input.scope = form.scope;
@@ -345,6 +348,10 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
     clearNotices();
     if (!form.name.trim() || !form.url.trim()) {
       setError('Name and URL are required.');
+      return;
+    }
+    if (form.toolMode === 'selected' && form.allowedTools.length === 0) {
+      setError('Select at least one tool or choose All tools.');
       return;
     }
     setBusy(true);
@@ -550,6 +557,32 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
                   Save server
                 </button>
               </div>
+              <fieldset className="space-y-2 sm:col-span-2" disabled={busy}>
+                <legend className="text-sm font-medium">Allowed tools</legend>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="toolMode"
+                    value="all"
+                    checked={form.toolMode === 'all'}
+                    onChange={() => setForm({ ...form, toolMode: 'all' })}
+                  />
+                  All tools
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="toolMode"
+                    value="selected"
+                    checked={form.toolMode === 'selected'}
+                    onChange={() => setForm({ ...form, toolMode: 'selected' })}
+                  />
+                  Only selected tools
+                </label>
+                <p className="text-xs text-af-dark-300 dark:text-af-light-300">
+                  Only selected tools requires at least one tick. Test the connection to discover tools.
+                </p>
+              </fieldset>
               {showToolsSection ? (
                 <div data-tools className="space-y-2 sm:col-span-2">
                   {testResult ? (
@@ -560,16 +593,16 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
                   {(testResult && testResult.tools.length > 0) || extraAllowedTools.length > 0 ? (
                     <div className="space-y-1.5">
                       <p className="text-xs text-af-dark-300 dark:text-af-light-300">
-                        Select tools to allow. Leave all unchecked to allow every tool.
+                        Select tools to allow. Ticking a tool chooses Only selected tools.
                       </p>
                       {(testResult?.tools ?? []).map((tool) => (
                         <label key={tool.name} className="flex items-start gap-2 text-sm">
                           <input
                             type="checkbox"
                             value={tool.name}
-                            checked={form.allowedTools.includes(tool.name)}
+                            checked={form.toolMode === 'selected' && form.allowedTools.includes(tool.name)}
                             onChange={(event) =>
-                              setForm({ ...form, allowedTools: toggleTool(form.allowedTools, tool.name, event.target.checked) })
+                              setForm({ ...form, toolMode: 'selected', allowedTools: toggleTool(form.toolMode === 'all' ? [] : form.allowedTools, tool.name, event.target.checked) })
                             }
                             disabled={busy}
                           />
@@ -585,9 +618,9 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
                           <input
                             type="checkbox"
                             value={toolName}
-                            checked={form.allowedTools.includes(toolName)}
+                            checked={form.toolMode === 'selected' && form.allowedTools.includes(toolName)}
                             onChange={(event) =>
-                              setForm({ ...form, allowedTools: toggleTool(form.allowedTools, toolName, event.target.checked) })
+                              setForm({ ...form, toolMode: 'selected', allowedTools: toggleTool(form.toolMode === 'all' ? [] : form.allowedTools, toolName, event.target.checked) })
                             }
                             disabled={busy}
                           />
