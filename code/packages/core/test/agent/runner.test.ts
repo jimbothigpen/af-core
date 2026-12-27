@@ -1073,3 +1073,87 @@ describe('createAgentRunner publicError handling', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 });
+
+describe('createAgentRunner audit and error budget hardening', () => {
+  it('catches and logs a synchronously throwing onAudit without failing the run', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'Final answer' }));
+    const logs: string[] = [];
+    const logger = createLogger('test-agent', { sink: (line) => logs.push(line) });
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      logger,
+      onAudit: () => {
+        throw new Error('audit sink exploded');
+      },
+    });
+
+    const result = await runner.run('hello');
+    expect(result.text).toBe('Final answer');
+    expect(result.finishReason).toBe('stop');
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain('audit sink exploded');
+  });
+
+  it('catches and logs a rejecting onAudit without failing the run', async () => {
+    const model = baseModel();
+    model.push(completion({ content: 'Final answer' }));
+    const logs: string[] = [];
+    const logger = createLogger('test-agent', { sink: (line) => logs.push(line) });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const runner = createAgentRunner({
+        modelRole: 'assistant',
+        resolveModel: () => model,
+        logger,
+        onAudit: async () => {
+          throw new Error('audit store rejected');
+        },
+      });
+
+      const result = await runner.run('hello');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(result.text).toBe('Final answer');
+      expect(result.finishReason).toBe('stop');
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain('audit store rejected');
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('bounds tool error text with maxToolResultChars so at most the limit reaches the model', async () => {
+    const model = baseModel();
+    model.push(
+      completion({ content: null, toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }] }),
+      completion({ content: 'ok' }),
+    );
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [
+        searchTool(() => {
+          throw new PublicError(400, 'huge_error', 'E'.repeat(500_000));
+        }),
+      ],
+      maxToolResultChars: 1_000,
+    });
+
+    const result = await runner.run('x');
+    const toolStep = result.steps.find((s) => s.type === 'tool')!;
+    expect(toolStep.toolResults?.[0]?.ok).toBe(false);
+    expect(toolStep.toolResults?.[0]?.error?.length).toBeLessThanOrEqual(1_000);
+    expect(toolStep.toolResults?.[0]?.error).toContain('truncated');
+
+    const toolMessage = model.requests[1]!.messages.find((m) => m.role === 'tool');
+    expect(typeof toolMessage?.content).toBe('string');
+    expect((toolMessage!.content as string).length).toBeLessThanOrEqual(1_000);
+    expect(toolMessage!.content).toContain('truncated');
+  });
+});
