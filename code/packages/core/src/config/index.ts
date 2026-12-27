@@ -1,6 +1,12 @@
 export { createDbConfigStore, type DbConfigStoreOptions } from './dbStore.js';
 
 export {
+  CORE_BOOL_ENV_VARS,
+  CORE_INT_ENV_VARS,
+  assertCoreEnv,
+} from './coreEnv.js';
+
+export {
   getEnvBool,
   getEnvBoolStrict,
   getEnvInt,
