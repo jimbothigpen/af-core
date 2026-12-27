@@ -14,6 +14,22 @@ describe('@agent-fabric/core/ui icon system', () => {
     }
   });
 
+  it('includes af-agnt, af-orch, af-gtwy, and af-engn with distinct service glyphs', () => {
+    const requiredServices = ['af-agnt', 'af-orch', 'af-gtwy', 'af-engn'] as const;
+    for (const service of requiredServices) {
+      expect(SUITE_SERVICES).toContain(service);
+      const glyph = SERVICE_GLYPHS[service];
+      expect(glyph).toBeTruthy();
+      expect(glyph).not.toBe(DEFAULT_GLYPH);
+      const svg = createIconSvg(service);
+      expect(svg.startsWith('<svg')).toBe(true);
+      expect(svg).toContain('viewBox="0 0 32 32"');
+      expect(svg).toContain(glyph);
+      expect(svg).toContain('#0a0a0a');
+      expect(svg).toContain('#38bdf8');
+    }
+  });
+
   it('renders an SVG badge with the service glyph and default palette', () => {
     const svg = createIconSvg('af-rsch');
     expect(svg.startsWith('<svg')).toBe(true);
