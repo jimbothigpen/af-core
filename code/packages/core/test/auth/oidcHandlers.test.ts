@@ -609,4 +609,130 @@ describe('createOidcHandlers', () => {
     expect(c1).toBe(c2);
     expect(c1).not.toBe(c3);
   });
+
+  it('returns 502 oidc_provider_error without provider address on token/key network fault, timeout, or 5xx, and 401 on invalid code', async () => {
+    let tokenMode: 'ok' | 'network' | 'timeout' | '500' = 'ok';
+    let jwksMode: 'ok' | 'network' | '500' = 'ok';
+    const baseProvider = createFakeProvider();
+
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${ISSUER}/token`) {
+        if (tokenMode === 'network') {
+          throw new Error(`connect ECONNREFUSED ${ISSUER}/token`);
+        }
+        if (tokenMode === 'timeout') {
+          throw new DOMException(`Timed out fetching ${ISSUER}/token`, 'TimeoutError');
+        }
+        if (tokenMode === '500') {
+          return json({ error: 'server_error' }, 500);
+        }
+      }
+      if (url === `${ISSUER}/jwks`) {
+        if (jwksMode === 'network') {
+          throw new Error(`connect ECONNREFUSED ${ISSUER}/jwks`);
+        }
+        if (jwksMode === '500') {
+          return json({ error: 'server_error' }, 500);
+        }
+      }
+      return baseProvider.fetchImpl(input, init);
+    }) as typeof fetch;
+
+    const client = createOidcClient({
+      issuer: ISSUER,
+      clientId: 'client-f26',
+      clientSecret: CLIENT_SECRET,
+      redirectUri: REDIRECT_URI,
+      fetch: fetchImpl,
+    });
+    const sessions = createSessionManager({ service: 'test-app', secret: SESSION_SECRET });
+    const loggedErrors: unknown[] = [];
+    const handlers = createOidcHandlers({
+      client,
+      sessions,
+      txSecret: 'test-tx-secret',
+      onError: (err, ctx) => {
+        if (ctx.step === 'callback') loggedErrors.push(err);
+      },
+    });
+
+    async function runCallback(overrideCode?: string): Promise<Response> {
+      const loginRes = await handlers.login(new Request('https://app.example.test/api/auth/login'));
+      const txCookie = extractCookiePair(loginRes.headers.getSetCookie()[0]!);
+      const { code, state } = baseProvider.authorize(loginRes.headers.get('location')!);
+      return handlers.callback(
+        new Request(
+          `https://app.example.test/api/auth/callback?code=${encodeURIComponent(overrideCode ?? code)}&state=${encodeURIComponent(state)}`,
+          { headers: { cookie: txCookie } },
+        ),
+      );
+    }
+
+    // 1. Token address away (network fault) -> 502 oidc_provider_error
+    tokenMode = 'network';
+    const tokenNetRes = await runCallback();
+    expect(tokenNetRes.status).toBe(502);
+    const tokenNetText = await tokenNetRes.text();
+    expect(tokenNetText).not.toContain(ISSUER);
+    expect(tokenNetText).not.toContain('ECONNREFUSED');
+    expect(JSON.parse(tokenNetText)).toEqual({
+      error: 'oidc_provider_error',
+      message: expect.any(String),
+    });
+
+    // 2. Token timeout -> 502 oidc_provider_error
+    tokenMode = 'timeout';
+    const tokenTimeoutRes = await runCallback();
+    expect(tokenTimeoutRes.status).toBe(502);
+    const tokenTimeoutText = await tokenTimeoutRes.text();
+    expect(tokenTimeoutText).not.toContain(ISSUER);
+    expect(JSON.parse(tokenTimeoutText)).toEqual({
+      error: 'oidc_provider_error',
+      message: expect.any(String),
+    });
+
+    // 3. Token 500 -> 502 oidc_provider_error
+    tokenMode = '500';
+    const token500Res = await runCallback();
+    expect(token500Res.status).toBe(502);
+    const token500Text = await token500Res.text();
+    expect(token500Text).not.toContain(ISSUER);
+    expect(JSON.parse(token500Text)).toEqual({
+      error: 'oidc_provider_error',
+      message: expect.any(String),
+    });
+
+    // 4. JWKS (key) 500 -> 502 oidc_provider_error (no provider address)
+    tokenMode = 'ok';
+    jwksMode = '500';
+    const jwks500Res = await runCallback();
+    expect(jwks500Res.status).toBe(502);
+    const jwks500Text = await jwks500Res.text();
+    expect(jwks500Text).not.toContain(ISSUER);
+    expect(JSON.parse(jwks500Text)).toEqual({
+      error: 'oidc_provider_error',
+      message: expect.any(String),
+    });
+
+    // 5. JWKS (key) network fault -> 502 oidc_provider_error (no provider address)
+    jwksMode = 'network';
+    const jwksNetRes = await runCallback();
+    expect(jwksNetRes.status).toBe(502);
+    const jwksNetText = await jwksNetRes.text();
+    expect(jwksNetText).not.toContain(ISSUER);
+    expect(JSON.parse(jwksNetText)).toEqual({
+      error: 'oidc_provider_error',
+      message: expect.any(String),
+    });
+
+    // 6. Invalid code -> 401 (no provider address)
+    jwksMode = 'ok';
+    const invalidCodeRes = await runCallback('invalid-code');
+    expect(invalidCodeRes.status).toBe(401);
+    const invalidCodeText = await invalidCodeRes.text();
+    expect(invalidCodeText).not.toContain(ISSUER);
+
+    expect(loggedErrors).toHaveLength(6);
+  });
 });
