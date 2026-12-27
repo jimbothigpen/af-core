@@ -1,4 +1,10 @@
 export {
+  catalogue,
+  internal,
+  type CatalogueEntry,
+  type InternalExport,
+} from './catalogue.js';
+export {
   coreEnv,
   defineServiceEnv,
   envExample,
