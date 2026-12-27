@@ -45,7 +45,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             service={{
               slug: config.service,
               name: config.service,
-              version: config.version,
+              version: user ? config.version : undefined,
             }}
             nav={NAV}
             user={user}
