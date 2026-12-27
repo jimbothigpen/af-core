@@ -389,9 +389,9 @@ describe('redactText', () => {
       `x-api-key: ${REDACTED}, host: example.com`,
     );
     expect(redactText('X-Api-Key: "secret-key-123"')).toBe(`X-Api-Key: ${REDACTED}`);
-    expect(redactText('webhook secret whsec_FAKE1234567890')).toBe(`webhook secret ${REDACTED}`);
-    expect(redactText('token is af_live_test-key-one')).toBe(`token is ${REDACTED}`);
-    expect(redactText('-----BEGIN PRIVATE KEY-----\nRkFLRUtFWQ==\n-----END PRIVATE KEY-----')).toBe(REDACTED);
+    expect(redactText('webhook secret whsec_FAKE1234567890')).toBe(`webhook secret ${REDACTED}`); // af-verify-scrub-ignore
+    expect(redactText('token is af_live_test-key-one')).toBe(`token is ${REDACTED}`); // af-verify-scrub-ignore
+    expect(redactText('-----BEGIN PRIVATE KEY-----\nRkFLRUtFWQ==\n-----END PRIVATE KEY-----')).toBe(REDACTED); // af-verify-scrub-ignore
     const prose = 'Please enter your password to continue.';
     expect(redactText(prose)).toBe(prose);
     expect(redactSensitiveFields({ requestId: 'req-1', keyId: 'key-1', taskId: 'task-1', note: prose })).toEqual({

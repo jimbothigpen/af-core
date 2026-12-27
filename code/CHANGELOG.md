@@ -210,6 +210,7 @@
 ### `af-template`
 
 - **Non-breaking**: `af-template` now omits the `http://localhost` `PUBLIC_URL` default in production (`NODE_ENV=production`), logs one startup warning when `PUBLIC_URL` is unset, defaults session cookies to `Secure` unless `AUTH_COOKIE_SECURE=false` is set, and returns HTTP `503` on OIDC routes when `PUBLIC_URL` is unset. (`core-759`)
+- **Non-breaking**: CI workflow now runs a Node `22`/`26` matrix with `postgres:18` and `redis:7` services for `npm test`, enforces at most 2 skipped tests in `@agent-fabric/core`, and runs workspace-wide `lint`. (`core-756`)
 - **Non-breaking**: advertise `example.created` in `/api/capabilities` and document real MCP event subscribers (`af-mcp-events`, `opencode`, Claude Code / `agy`) in `code/template/README.md` (`core-613`).
 - **Non-breaking**: added a copyable `template_example_create` MCP tool and tenant-scoped `example.created` event, committed atomically with the example row, with payload, isolation, and rollback tests (`core-612`).
 - **Non-breaking**: make copied template tests self-contained (removing repo-source Vitest aliases, adding `jsdom` devDependency, enforcing local relative-import boundaries, and relocating real-handler MCP verification cases to `@agent-fabric/verify`) (`core-625`).

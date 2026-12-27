@@ -150,3 +150,31 @@ describe('session cookie Secure flag', () => {
     expect(cookie).not.toMatch(/;\s*Secure\b/i);
   });
 });
+
+describe('OIDC routes without PUBLIC_URL in production', () => {
+  it('returns 503 from login and callback routes when PUBLIC_URL is unset in production', async () => {
+    vi.resetModules();
+    const dir = mkdtempSync(join(tmpdir(), 'af-template-oidc-'));
+    dirs.push(dir);
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('PUBLIC_URL', '');
+    vi.stubEnv('DATA_DIR', dir);
+    vi.stubEnv('DATABASE_URL', '');
+    vi.stubEnv('DB_BACKEND', 'sqlite');
+    vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
+    vi.stubEnv('OIDC_ENABLED', 'true');
+    vi.stubEnv('OIDC_ISSUER', 'https://idp.example.test');
+    vi.stubEnv('OIDC_CLIENT_ID', 'client-1');
+
+    const { GET: loginGet } = await import('../src/app/api/auth/oidc/login/route');
+    const { GET: callbackGet } = await import('../src/app/api/auth/oidc/callback/route');
+
+    const loginRes = await loginGet(new Request('http://localhost/api/auth/oidc/login'));
+    expect(loginRes.status).toBe(503);
+    expect(await loginRes.json()).toMatchObject({ error: 'service_unavailable' });
+
+    const callbackRes = await callbackGet(new Request('http://localhost/api/auth/oidc/callback?code=c&state=s'));
+    expect(callbackRes.status).toBe(503);
+    expect(await callbackRes.json()).toMatchObject({ error: 'service_unavailable' });
+  });
+});

@@ -434,9 +434,9 @@ in the past or `ownerActive: false` are rejected (`401`). For `af_live_*` keys,
 `grantMode` defaults to `'intersect'` so a local row never widens central grants.
 `createAfKeysClient` drops wildcard (`'*'`) `serviceGrants` entries with a warning
 unless `acceptWildcardGrants: true` is set, and `getEnvAfKeysClient` caches one
-client instance per configuration. Use `createDbApiKeyStore(client, { tenantId, service })`
+client instance per configuration. Use `createDbApiKeyStore(client, { tenantId?, service })`
 for Drizzle-backed `api_keys` persistence (`create`, `list`, `revoke`, `findByHash`,
-`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; `findByHash` enforces `users.is_active`). Failed `authenticateApiKey` results include a normalized `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'unknown' | 'unavailable'`) alongside `status` and `code`, and accepted central (`af_live_*`) results include `role` and `groups` from `af-keys` when present.
+`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; omitting `tenantId` searches all tenants in `findByHash` and updates the matched row in `touchLastUsed`, while `findByHash` enforces `users.is_active` and, when `user_id` is `null`, `local_users.is_active` by `created_by` in the same tenant). Failed `authenticateApiKey` results include a normalized `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'unknown' | 'unavailable'`) alongside `status` and `code`, and accepted central (`af_live_*`) results include `role` and `groups` from `af-keys` when present.
 
 ## Ops Errors and Body Limits
 
