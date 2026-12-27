@@ -181,15 +181,28 @@ describe('isSensitiveKey', () => {
       'set-cookie',
       'x-csrf-token',
       'refreshToken',
+      'refresh_token',
       'secret',
       'clientSecret',
+      'client_secret',
+      'accessToken',
+      'access_token',
+      'privateKey',
+      'private_key',
+      'private-key',
+      'private key',
+      'sessionId',
+      'session_id',
+      'passphrase',
+      'encryptionKey',
+      'encryption_key',
       'dsn',
       'connectionString',
       'databaseUrl',
       'database_url',
     ])
       expect(isSensitiveKey(key)).toBe(true);
-    for (const key of ['user', 'email', 'route', 'status', 'version', 'durationMs'])
+    for (const key of ['user', 'email', 'route', 'status', 'version', 'durationMs', 'requestId', 'keyId', 'taskId'])
       expect(isSensitiveKey(key)).toBe(false);
   });
 });
@@ -359,10 +372,32 @@ describe('redactText', () => {
     expect(redactText('enc:v1:iv:tag:cipher')).toBe(REDACTED);
   });
 
-  it('redacts labelled values (password=, passwd=, secret=, token=)', () => {
+  it('redacts labelled values (password=, passwd=, secret=, token=, api_key=)', () => {
     expect(redactText('password=hunter2, user=ada')).toBe(`password=${REDACTED}, user=ada`);
     expect(redactText('CLIENT_SECRET="my secret"')).toBe(`CLIENT_SECRET=${REDACTED}`);
     expect(redactText("accessToken='tok123'")).toBe(`accessToken=${REDACTED}`);
     expect(redactText('passwd=abc&other=1')).toBe(`passwd=${REDACTED}&other=1`);
+    expect(redactText('api_key=my_secret_123, user=ada')).toBe(`api_key=${REDACTED}, user=ada`);
+  });
+
+  it('redacts F28 secret forms in text while keeping non-secret IDs and ordinary password prose', () => {
+    expect(redactText('{"user":"ada","password":"hunter2","requestId":"req-1","keyId":"key-1"}')).toBe(
+      `{"user":"ada","password":"${REDACTED}","requestId":"req-1","keyId":"key-1"}`,
+    );
+    expect(redactText('x-api-key: secret-key-123, host: example.com')).toBe(
+      `x-api-key: ${REDACTED}, host: example.com`,
+    );
+    expect(redactText('X-Api-Key: "secret-key-123"')).toBe(`X-Api-Key: ${REDACTED}`);
+    expect(redactText('webhook secret whsec_FAKE1234567890')).toBe(`webhook secret ${REDACTED}`);
+    expect(redactText('token is af_live_test-key-one')).toBe(`token is ${REDACTED}`);
+    expect(redactText('-----BEGIN PRIVATE KEY-----\nRkFLRUtFWQ==\n-----END PRIVATE KEY-----')).toBe(REDACTED);
+    const prose = 'Please enter your password to continue.';
+    expect(redactText(prose)).toBe(prose);
+    expect(redactSensitiveFields({ requestId: 'req-1', keyId: 'key-1', taskId: 'task-1', note: prose })).toEqual({
+      requestId: 'req-1',
+      keyId: 'key-1',
+      taskId: 'task-1',
+      note: prose,
+    });
   });
 });
