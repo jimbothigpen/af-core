@@ -52,8 +52,8 @@ export interface McpCallToolResult {
 export interface McpClientOptions {
   /** Target MCP endpoint URL. */
   url: string;
-  /** Optional Bearer token sent in `Authorization`. */
-  token?: string;
+  /** Optional Bearer token or sync/async provider sent in `Authorization`. */
+  token?: string | (() => string | Promise<string>);
   /** Per-request timeout in milliseconds (default 30 000). */
   timeoutMs?: number;
   /** Maximum HTTP response body size in bytes (default 1 MiB). */
@@ -235,8 +235,11 @@ export function createMcpClient(options: McpClientOptions): McpClient {
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
   };
-  if (options.token !== undefined && options.token !== '') {
-    baseHeaders.authorization = `Bearer ${options.token}`;
+  const tokenOption = options.token;
+
+  async function resolveToken(): Promise<string | undefined> {
+    if (typeof tokenOption === 'function') return await tokenOption();
+    return tokenOption;
   }
 
   function normalizeProtocolError(error: unknown): unknown {
@@ -256,27 +259,51 @@ export function createMcpClient(options: McpClientOptions): McpClient {
   }
 
   async function policyFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    if (init?.method === 'GET') return new Response(null, { status: 405 });
     const message = typeof init?.body === 'string' ? parseJSONRPCMessage(JSON.parse(init.body)) : undefined;
     const method = message && 'method' in message ? message.method : '';
-    for (let attempt = 0; ; attempt += 1) {
+    let retried401 = false;
+    let overrideToken: string | undefined;
+    let hasOverrideToken = false;
+    for (let attempt = 0; ; ) {
+      const currentToken = hasOverrideToken ? overrideToken : await resolveToken();
+      hasOverrideToken = false;
       try {
-        return await policyFetchOnce(input, init);
+        return await policyFetchOnce(input, init, currentToken);
       } catch (error) {
         const signal = callSignals.getStore()?.signal;
+        if (
+          !retried401
+          && !signal?.aborted
+          && error instanceof HttpStatusError
+          && error.status === 401
+          && typeof tokenOption === 'function'
+        ) {
+          retried401 = true;
+          const nextToken = await tokenOption();
+          if (nextToken !== currentToken) {
+            overrideToken = nextToken;
+            hasOverrideToken = true;
+            continue;
+          }
+        }
         if (attempt >= retries || !isRetryableError(error, method, signal)) {
           if (error instanceof Error) exhaustedFetchErrors.add(error);
           throw error;
         }
+        attempt += 1;
         await sleep(error instanceof HttpStatusError && error.retryAfterMs !== undefined
-          ? error.retryAfterMs : Math.min(100 * 2 ** attempt, 2000), signal);
+          ? error.retryAfterMs : Math.min(100 * 2 ** (attempt - 1), 2000), signal);
       }
     }
   }
 
-  async function policyFetchOnce(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-    if (init?.method === 'GET') return new Response(null, { status: 405 });
+  async function policyFetchOnce(input: string | URL | Request, init?: RequestInit, token?: string): Promise<Response> {
     const context = callSignals.getStore();
     const headers = new Headers(baseHeaders);
+    if (token !== undefined && token !== '') {
+      headers.set('authorization', `Bearer ${token}`);
+    }
     new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
     const controller = new AbortController();
     const signals = [controller.signal, init?.signal, context?.signal].filter((value): value is AbortSignal => !!value);
