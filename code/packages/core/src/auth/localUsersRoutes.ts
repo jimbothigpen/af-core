@@ -771,6 +771,14 @@ function methodNotAllowed(allow: string): Response {
   });
 }
 
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Single Web-Standard router matching:
  * - `GET  <basePath>`
@@ -801,13 +809,21 @@ export function createLocalUsersRouter(options: LocalUsersRouterOptions): (reque
     }
 
     if (segments.length === 1) {
+      const userId = decodeSegment(segments[0]!);
+      if (userId === null) {
+        return jsonResponse({ error: 'not_found' }, 404);
+      }
       if (request.method !== 'PATCH') return methodNotAllowed('PATCH');
-      return handlers.update(request, decodeURIComponent(segments[0]!));
+      return handlers.update(request, userId);
     }
 
     if (segments.length === 2 && segments[1] === 'reset-password') {
+      const userId = decodeSegment(segments[0]!);
+      if (userId === null) {
+        return jsonResponse({ error: 'not_found' }, 404);
+      }
       if (request.method !== 'POST') return methodNotAllowed('POST');
-      return handlers.resetPassword(request, decodeURIComponent(segments[0]!));
+      return handlers.resetPassword(request, userId);
     }
 
     return jsonResponse({ error: 'not_found' }, 404);
