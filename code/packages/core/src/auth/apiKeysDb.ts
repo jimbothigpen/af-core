@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, isNull, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { DbClient } from '../db/client.js';
+import { withWriteLock } from '../db/transaction.js';
 import * as pgSchema from '../db/schema.pg.js';
 import * as sqliteSchema from '../db/schema.sqlite.js';
 import { normalizeTenantId } from './actor.js';
@@ -272,7 +273,7 @@ export function createDbApiKeyStore(
         tenantId: tenant,
         createdAt: now,
       };
-      const rows = await db.insert(table).values(values).returning();
+      const rows = await withWriteLock(client, () => db.insert(table).values(values).returning());
       const inserted = (rows[0] ?? values) as ApiKeyRow;
       return {
         key: generated.key,
@@ -298,11 +299,11 @@ export function createDbApiKeyStore(
 
     async revoke(id: string, at: Date = new Date()): Promise<PublicApiKeyRecord | null> {
       if (!id) return null;
-      const rows = await db
+      const rows = await withWriteLock(client, () => db
         .update(table)
         .set({ revokedAt: at })
         .where(and(eq(table.tenantId, tenant), eq(table.id, id), isNull(table.revokedAt)))
-        .returning();
+        .returning());
       return rows[0] ? toPublicRecord(rows[0] as ApiKeyRow) : null;
     },
 
@@ -332,10 +333,10 @@ export function createDbApiKeyStore(
 
     async touchLastUsed(id: string, at: Date = new Date()): Promise<void> {
       if (!id) return;
-      await db
+      await withWriteLock(client, () => db
         .update(table)
         .set({ lastUsedAt: at })
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id))));
     },
 
     tenantId: tenant,

@@ -12,6 +12,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { DbClient } from '../db/client.js';
 import * as pgSchema from '../db/schema.pg.js';
 import * as sqliteSchema from '../db/schema.sqlite.js';
+import { withWriteLock } from '../db/transaction.js';
 import { normalizeTenantId } from './actor.js';
 import {
   LocalUserConflictError,
@@ -160,12 +161,14 @@ export function createDbLocalUserStore(
   ): Promise<boolean> => {
     if (!id) return false;
     const tenant = scopeTenant(tenantId);
-    const rows = await db
-      .update(table)
-      .set({ passwordHash, updatedAt: new Date() })
-      .where(and(eq(table.tenantId, tenant), eq(table.id, id), eq(table.passwordHash, expectedPasswordHash)))
-      .returning({ id: table.id });
-    return rows.length > 0;
+    return withWriteLock(client, async () => {
+      const rows = await db
+        .update(table)
+        .set({ passwordHash, updatedAt: new Date() })
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id), eq(table.passwordHash, expectedPasswordHash)))
+        .returning({ id: table.id });
+      return rows.length > 0;
+    });
   };
 
   const setPassword: NonNullable<LocalUserStore['setPassword']> = async (
@@ -186,16 +189,18 @@ export function createDbLocalUserStore(
     }
     if (!id) return;
     const tenant = scopeTenant(tenantId);
-    const now = new Date();
-    await db
-      .update(table)
-      .set({
-        passwordHash,
-        passwordChangedAt: now,
-        sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
-        updatedAt: now,
-      })
-      .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+    await withWriteLock(client, async () => {
+      const now = new Date();
+      await db
+        .update(table)
+        .set({
+          passwordHash,
+          passwordChangedAt: now,
+          sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
+          updatedAt: now,
+        })
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+    });
   };
 
   return {
@@ -260,23 +265,25 @@ export function createDbLocalUserStore(
 
     async createUser(input: LocalUserCreateInput) {
       const values = buildNewUserValues(input);
-      const existing = await db
-        .select({ id: table.id })
-        .from(table)
-        .where(and(eq(table.tenantId, values.tenantId), sql`${foldedUsernameExpr} = ${foldAsciiLower(values.username)}`))
-        .limit(1);
-      if (existing.length > 0) {
-        throw new LocalUserConflictError(`Local user "${values.username}" already exists`);
-      }
-      try {
-        const rows = await db.insert(table).values(values).returning();
-        return toRecord(rows[0] ?? values);
-      } catch (error) {
-        if (isUniqueConstraintError(error)) {
+      return withWriteLock(client, async () => {
+        const existing = await db
+          .select({ id: table.id })
+          .from(table)
+          .where(and(eq(table.tenantId, values.tenantId), sql`${foldedUsernameExpr} = ${foldAsciiLower(values.username)}`))
+          .limit(1);
+        if (existing.length > 0) {
           throw new LocalUserConflictError(`Local user "${values.username}" already exists`);
         }
-        throw error;
-      }
+        try {
+          const rows = await db.insert(table).values(values).returning();
+          return toRecord(rows[0] ?? values);
+        } catch (error) {
+          if (isUniqueConstraintError(error)) {
+            throw new LocalUserConflictError(`Local user "${values.username}" already exists`);
+          }
+          throw error;
+        }
+      });
     },
 
     async createFirstUser(input: { username: string; passwordHash: string; role: 'admin' }) {
@@ -296,7 +303,7 @@ export function createDbLocalUserStore(
           return true;
         });
       }
-      return client.db.transaction(
+      return withWriteLock(client, () => client.db.transaction(
         (tx) => {
           const rows = tx
             .select({ total: count() })
@@ -310,42 +317,44 @@ export function createDbLocalUserStore(
           return true;
         },
         { behavior: 'immediate' },
-      );
+      ));
     },
 
     async updateUser(id: string, patch: LocalUserUpdateInput, tenantId?: string) {
       if (!id) return null;
       const tenant = scopeTenant(tenantId);
-      const existingRows = await db
-        .select()
-        .from(table)
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
-        .limit(1);
-      const existing = existingRows[0];
-      if (!existing) return null;
+      return withWriteLock(client, async () => {
+        const existingRows = await db
+          .select()
+          .from(table)
+          .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+          .limit(1);
+        const existing = existingRows[0];
+        if (!existing) return null;
 
-      const now = new Date();
-      const updates: Partial<typeof table.$inferInsert> = {
-        updatedAt: now,
-      };
-      if (patch.role !== undefined) updates.role = normalizeRole(patch.role);
-      if (patch.email !== undefined) updates.email = patch.email;
-      if (patch.displayName !== undefined) updates.displayName = patch.displayName;
-      if (patch.isActive !== undefined) updates.isActive = patch.isActive;
+        const now = new Date();
+        const updates: Partial<typeof table.$inferInsert> = {
+          updatedAt: now,
+        };
+        if (patch.role !== undefined) updates.role = normalizeRole(patch.role);
+        if (patch.email !== undefined) updates.email = patch.email;
+        if (patch.displayName !== undefined) updates.displayName = patch.displayName;
+        if (patch.isActive !== undefined) updates.isActive = patch.isActive;
 
-      const roleChanged = patch.role !== undefined && normalizeRole(patch.role) !== normalizeRole(existing.role);
-      const disabled = patch.isActive === false;
-      if (roleChanged || disabled) {
-        updates.sessionVersion = sql<number>`${table.sessionVersion} + 1` as unknown as number;
-        updates.passwordChangedAt = now;
-      }
+        const roleChanged = patch.role !== undefined && normalizeRole(patch.role) !== normalizeRole(existing.role);
+        const disabled = patch.isActive === false;
+        if (roleChanged || disabled) {
+          updates.sessionVersion = sql<number>`${table.sessionVersion} + 1` as unknown as number;
+          updates.passwordChangedAt = now;
+        }
 
-      const rows = await db
-        .update(table)
-        .set(updates)
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
-        .returning();
-      return rows[0] ? toRecord(rows[0]) : null;
+        const rows = await db
+          .update(table)
+          .set(updates)
+          .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+          .returning();
+        return rows[0] ? toRecord(rows[0]) : null;
+      });
     },
 
     setPassword,
@@ -355,36 +364,40 @@ export function createDbLocalUserStore(
     async setActive(id: string, isActive: boolean, tenantId?: string) {
       if (!id) return;
       const tenant = scopeTenant(tenantId);
-      const now = new Date();
-      await db
-        .update(table)
-        .set(
-          isActive
-            ? { isActive, updatedAt: now }
-            : {
-                isActive,
-                passwordChangedAt: now,
-                sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
-                updatedAt: now,
-              },
-        )
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+      await withWriteLock(client, async () => {
+        const now = new Date();
+        await db
+          .update(table)
+          .set(
+            isActive
+              ? { isActive, updatedAt: now }
+              : {
+                  isActive,
+                  passwordChangedAt: now,
+                  sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
+                  updatedAt: now,
+                },
+          )
+          .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+      });
     },
 
     async bumpSessionVersion(id: string, tenantId?: string) {
       if (!id) return undefined;
       const tenant = scopeTenant(tenantId);
-      const now = new Date();
-      const rows = await db
-        .update(table)
-        .set({
-          sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
-          updatedAt: now,
-        })
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
-        .returning({ sessionVersion: table.sessionVersion });
-      const next = rows[0]?.sessionVersion;
-      return typeof next === 'number' ? next : undefined;
+      return withWriteLock(client, async () => {
+        const now = new Date();
+        const rows = await db
+          .update(table)
+          .set({
+            sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
+            updatedAt: now,
+          })
+          .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+          .returning({ sessionVersion: table.sessionVersion });
+        const next = rows[0]?.sessionVersion;
+        return typeof next === 'number' ? next : undefined;
+      });
     },
   };
 }

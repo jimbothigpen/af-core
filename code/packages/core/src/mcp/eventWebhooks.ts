@@ -14,6 +14,7 @@ import type {
 } from '@modelcontextprotocol/server/ext/events';
 import type { DbClient } from '../db/client.js';
 import { resolveTenantId } from '../db/tenant.js';
+import { withWriteLock } from '../db/transaction.js';
 import type { ErrorLogger } from '../ops/errors.js';
 import { redactSensitiveFields } from '../ops/logger.js';
 import type { SecretStore } from '../secrets/types.js';
@@ -248,35 +249,37 @@ export function createSqlWebhookSubscriptionStore(
           ],
         );
       } else {
-        client.sqlite
-          .prepare(
-            `INSERT INTO af_event_webhooks (
-               id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO UPDATE SET
-               subject = excluded.subject,
-               key_id = excluded.key_id,
-               principal = excluded.principal,
-               name = excluded.name,
-               arguments = excluded.arguments,
-               url = excluded.url,
-               secret_key = excluded.secret_key,
-               expires_at = excluded.expires_at,
-               created_at = excluded.created_at`,
-          )
-          .run(
-            record.id,
-            tenantId,
-            subject,
-            keyId,
-            record.principal,
-            record.name,
-            argsJson,
-            record.url,
-            secretKey,
-            record.expiresAt,
-            record.createdAt,
-          );
+        await withWriteLock(client, () => {
+          client.sqlite
+            .prepare(
+              `INSERT INTO af_event_webhooks (
+                 id, tenant_id, subject, key_id, principal, name, arguments, url, secret_key, expires_at, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (id) DO UPDATE SET
+                 subject = excluded.subject,
+                 key_id = excluded.key_id,
+                 principal = excluded.principal,
+                 name = excluded.name,
+                 arguments = excluded.arguments,
+                 url = excluded.url,
+                 secret_key = excluded.secret_key,
+                 expires_at = excluded.expires_at,
+                 created_at = excluded.created_at`,
+            )
+            .run(
+              record.id,
+              tenantId,
+              subject,
+              keyId,
+              record.principal,
+              record.name,
+              argsJson,
+              record.url,
+              secretKey,
+              record.expiresAt,
+              record.createdAt,
+            );
+        });
       }
     },
 
@@ -303,7 +306,7 @@ export function createSqlWebhookSubscriptionStore(
             .run(subId);
           return existing.secret_key;
         });
-        secretKey = deleteTx(id);
+        secretKey = await withWriteLock(client, () => deleteTx(id));
       }
 
       if (secretKey === undefined) return false;
@@ -371,7 +374,7 @@ export function createSqlWebhookSubscriptionStore(
           }
           return rows.map((r) => r.secret_key);
         });
-        deletedKeys = pruneTx(beforeMs);
+        deletedKeys = await withWriteLock(client, () => pruneTx(beforeMs));
       }
 
       for (const key of deletedKeys) {

@@ -52,43 +52,39 @@ describe('createDbLocalUserStore (SQLite)', () => {
   it('keeps concurrent writes after another request rolls back', async () => {
     const client = await createMemorySqliteClient();
     const store = createDbLocalUserStore(client);
-    const user = await store.createUser({ username: 'existing', passwordHash: 'hash' });
-    let started!: () => void;
-    let release!: () => void;
-    const ready = new Promise<void>((resolve) => { started = resolve; });
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const transaction = withTransaction(client, async () => {
-      started();
-      await gate;
-      throw new Error('abort');
-    });
-    const failed = expect(transaction).rejects.toThrow('abort');
-    await ready;
-    let written = false;
-    const write = (async () => {
-      const first = await store.createFirstUser!({ username: 'admin', passwordHash: 'hash', role: 'admin' });
-      const created = await store.createUser({ username: 'independent', passwordHash: 'hash' });
-      await store.updateUser!(user.id, { displayName: 'Updated' });
-      await store.setPassword!(user.id, 'reset');
-      const cas = await store.compareAndSetPassword!(user.id, 'rehash', 'reset');
-      await store.setActive!(user.id, false);
-      const version = await store.bumpSessionVersion!(user.id);
-      written = true;
-      return { first, created, cas, version };
-    })();
-    void write.catch(() => {});
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(written).toBe(false);
-    } finally {
-      release();
-      await failed;
-    }
-    const result = await write;
-    expect(result.first).toBe(false);
-    expect(result.cas).toBe(true);
-    expect(result.version).toBe(4);
-    expect(await store.findById!(result.created.id)).not.toBeNull();
+    const duringRollback = async <T>(operation: () => T | Promise<T>): Promise<T> => {
+      let started!: () => void;
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => { started = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const transaction = withTransaction(client, async () => {
+        started();
+        await gate;
+        throw new Error('abort');
+      });
+      const failed = expect(transaction).rejects.toThrow('abort');
+      await ready;
+      let written = false;
+      const write = Promise.resolve().then(operation).then((result) => { written = true; return result; });
+      void write.catch(() => {});
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(written).toBe(false);
+      } finally {
+        release();
+        await failed;
+      }
+      return write;
+    };
+    expect(await duringRollback(() => store.createFirstUser!({
+      username: 'admin', passwordHash: 'hash', role: 'admin',
+    }))).toBe(true);
+    const user = await duringRollback(() => store.createUser({ username: 'independent', passwordHash: 'hash' }));
+    await duringRollback(() => store.updateUser!(user.id, { displayName: 'Updated' }));
+    await duringRollback(() => store.setPassword!(user.id, 'reset'));
+    expect(await duringRollback(() => store.compareAndSetPassword!(user.id, 'rehash', 'reset'))).toBe(true);
+    await duringRollback(() => store.setActive!(user.id, false));
+    expect(await duringRollback(() => store.bumpSessionVersion!(user.id))).toBe(4);
     expect(await store.findById!(user.id)).toMatchObject({
       displayName: 'Updated', passwordHash: 'rehash', isActive: false, sessionVersion: 4,
     });
