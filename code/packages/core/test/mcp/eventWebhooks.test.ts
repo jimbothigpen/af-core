@@ -13,6 +13,10 @@ import {
   verifyWebhookRequest,
   type WebhookSecrets,
 } from '@modelcontextprotocol/client/ext/events';
+import {
+  WEBHOOK_SUBSCRIPTION_ID_HEADER,
+  type WebhookSender,
+} from '@modelcontextprotocol/server/ext/events';
 import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
 import {
   createMcpHandler,
@@ -27,6 +31,22 @@ import {
 import { createSqlSecretStore } from '../../src/secrets/index.js';
 
 const ENDPOINT = 'http://localhost/api/mcp';
+
+const capturedWebhookSenders = vi.hoisted(() => [] as WebhookSender[]);
+vi.mock('@modelcontextprotocol/server/ext/events', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@modelcontextprotocol/server/ext/events')>();
+  return {
+    ...actual,
+    EventsExtension: class extends actual.EventsExtension {
+      constructor(options: ConstructorParameters<typeof actual.EventsExtension>[0]) {
+        super(options);
+        if (options?.webhookSender) {
+          capturedWebhookSenders.push(options.webhookSender);
+        }
+      }
+    },
+  };
+});
 
 type Handler = (request: Request) => Promise<Response>;
 
@@ -656,6 +676,84 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     });
   });
 
+  it.each(['concurrent', 'retry', 'expired claim'] as const)(
+    'delivers each event once across handlers: %s',
+    { timeout: 20_000 },
+    async (scenario) => {
+      const { store } = await createSharedStore();
+      const claim = vi.spyOn(store, 'claimDelivery');
+      const complete = vi.spyOn(store, 'completeDelivery');
+      const release = vi.spyOn(store, 'releaseDelivery');
+      const startCursor = vi.spyOn(store, 'setStartCursor');
+      const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+      const tracker = makeSecretTracker();
+      const accepted: string[] = [];
+      let attempts = 0;
+      let expiredAt = 0;
+      const receiver = await startLocalReceiver(async (request) => {
+        const verified = await verifyWebhookRequest(request, tracker.secrets);
+        if (verified.kind === 'verification' || verified.kind === 'rejected') return verified.response;
+        if (verified.kind === 'event') {
+          attempts += 1;
+          if (scenario === 'retry' && attempts === 1) return new Response(null, { status: 500 });
+          if (scenario === 'expired claim') expect(Date.now()).toBeGreaterThanOrEqual(expiredAt);
+          accepted.push(verified.event.eventId);
+        }
+        return new Response(null, { status: 200 });
+      });
+      cleanups.push(receiver.close);
+      const makeHandler = (checkIntervalMs: number) => createMcpHandler({
+        name: 'webhooks-shared-claims',
+        version: '1.0.0',
+        authenticate: () => makeAuth('alice', 'tenant-a'),
+        tools: [],
+        events: [makeOrderEvent(eventStore)],
+        eventOptions: {
+          checkIntervalMs,
+          webhooks: { store, isStillAllowed: () => true, trustedOrigins: [receiver.origin] },
+        },
+      });
+      const a = await connectV2(makeHandler(scenario === 'expired claim' ? 60_000 : 20), 'tok');
+      cleanups.push(a.close);
+      const b = await connectV2(makeHandler(20), 'tok');
+      cleanups.push(b.close);
+      const secret = generateWebhookSecret();
+      tracker.addPending(secret);
+      const params = {
+        name: 'order.created', arguments: {}, cursor: '0',
+        delivery: { mode: 'webhook', url: receiver.url, secret },
+      };
+      const sub = await a.client.request({ method: 'events/subscribe', params } as never, z.any());
+      tracker.bindSubscription(sub.id, secret);
+      const renewed = await b.client.request({ method: 'events/subscribe', params } as never, z.any());
+      cleanups.push(async () => {
+        for (const conn of [a, b]) {
+          await conn.client.request({ method: 'events/unsubscribe', params } as never, z.any()).catch(() => {});
+        }
+      });
+      expect(renewed.id).toBe(sub.id);
+      if (scenario === 'expired claim') {
+        expiredAt = Date.now() + 200;
+        expect(await store.claimDelivery(sub.id, 'shared-0', '1', 'departed-handler', 200)).toBe('claimed');
+      }
+      const count = scenario === 'concurrent' ? 20 : 1;
+      for (let i = 0; i < count; i += 1) {
+        eventStore.push({ id: `shared-${i}`, tenantId: 'tenant-a', orderId: `order-${i}` });
+      }
+      await waitFor(() => accepted.length >= count, 15_000);
+      await sleep(1500);
+      expect(accepted.sort()).toEqual(eventStore.map((event) => event.id).sort());
+      expect(startCursor).toHaveBeenCalledWith(sub.id, '0');
+      expect(claim.mock.calls.some((args) => args[3] !== 'departed-handler' && args[4] === 60_000)).toBe(true);
+      expect(complete).toHaveBeenCalledTimes(count);
+      if (scenario === 'expired claim') expect(attempts).toBe(1);
+      if (scenario === 'retry') {
+        expect(attempts).toBe(2);
+        expect(release).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   it('refuses private addresses when trustedOrigins is not configured', async () => {
     const { store } = await createSharedStore();
     const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
@@ -1282,5 +1380,62 @@ describe('MCP Events webhooks (SEP-3415)', () => {
 
     expect(loggedErrors.length).toBeGreaterThan(0);
     expect(JSON.stringify(loggedErrors)).toContain('database connection refused at db.example.test:5432');
+  });
+
+  it('falls through to baseWebhookSender on empty, truncated, non-JSON, or null webhook bodies', async () => {
+    const { store } = await createSharedStore();
+    const claim = vi.spyOn(store, 'claimDelivery');
+    const receivedBodies: string[] = [];
+    const receiver = await startLocalReceiver(async (request) => {
+      receivedBodies.push(await request.text());
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const subscriptionId = 'sub-malformed-body-test';
+    await store.put({
+      id: subscriptionId,
+      principal: JSON.stringify(['tenant-a', 'alice']),
+      name: 'order.created',
+      arguments: {},
+      url: receiver.url,
+      secret: generateWebhookSecret(),
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const senderCountBefore = capturedWebhookSenders.length;
+    createMcpHandler({
+      name: 'webhooks-malformed-body',
+      version: '1.0.0',
+      authenticate: () => makeAuth('alice', 'tenant-a'),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          isStillAllowed: () => true,
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent([])],
+    });
+    expect(capturedWebhookSenders.length).toBeGreaterThan(senderCountBefore);
+    const sender = capturedWebhookSenders.at(-1)!;
+
+    const malformedBodies = ['', '{"eventId":', 'not-json', 'null'];
+    for (const body of malformedBodies) {
+      const outcome = await sender({
+        url: receiver.url,
+        headers: { [WEBHOOK_SUBSCRIPTION_ID_HEADER]: subscriptionId },
+        body,
+        trusted: true,
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect(outcome).toMatchObject({ status: 200 });
+    }
+
+    expect(claim).not.toHaveBeenCalled();
+    expect(receivedBodies).toEqual(malformedBodies);
   });
 });
