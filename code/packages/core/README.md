@@ -337,7 +337,7 @@ support:
 - `enabled` (`boolean | () => boolean`, defaulting to `MCP_ENABLED`, `true` when unset)
 - `scopeMatcher` (`McpScopeMatcher | McpScopeMatcherOptions`, defaulting to exact match plus `admin`/`*` wildcard; `createScopeMatcher({ aliases, adminScopes })` adds scope aliases)
 - `rateLimit` (`{ limiter?, limit, windowMs, key? }`, enforced after authentication)
-- `maxBodyBytes` (`413` on overflow) and `allowedOrigins` (`403` when `Origin` is present and unlisted)
+- `maxBodyBytes` (default 4 MiB; `0` or `Infinity` disables; `413` on overflow) and `allowedOrigins` (default `PUBLIC_URL` origin or request origin; `'any'` disables; `403` when `Origin` is present and unlisted)
 - `listTtlMs` (non-negative integer `tools/list` private cache hint TTL in ms, defaulting to `60000`)
 - `maxSubscriptions` (non-negative integer maximum number of open subscriptions/listen streams of one handler in one process, counted over all callers — not per session; defaults to `@modelcontextprotocol/server`'s default)
 - `events` (optional array of `defineMcpEvent({ name, description, inputSchema, payloadSchema, scopes, check })` definitions for SEP-3415 events on protocol `2026-07-28`, with `[tenantId, subject]` principal binding, scope-filtered `events/list`, and audited `forbidden` refusals)
@@ -346,6 +346,33 @@ support:
 - `errorMapper` (defaults to `publicError` instead of leaking internal error details)
 - resilient `onAudit` (audit hook failures are logged without failing the tool response)
 - `maxOutputChars` (default `24_000`, minimum `MIN_OUTPUT_BUDGET_CHARS = 200`) applied to tool results, error messages, and descriptions
+
+`createMcpHandler` and `createLazyMcpGatewayHandler` apply the `publicError` rule when
+`authenticate` throws: a `PublicError` keeps its status; other errors are logged
+and return `503 authentication_unavailable` with `Retry-After: 5`. Returning `null`
+still answers `401`. Lazy gateways skip downstream tools or `formerNames` with
+empty, reserved (`mcp_describe_tool`, `mcp_call_tool`), or duplicate names, logging
+once per name per handler while keeping other tools working. Eager
+`createMcpHandler` tool-name validation remains strict.
+
+**Breaking (`0.4.0`)**: Both handler constructors throw a `TypeError` naming the
+invalid option when these supplied values fail validation:
+
+- `maxOutputChars`: integer >= `200`.
+- `maxBodyBytes`: positive integer; `0` or `Infinity` disables the body limit.
+- `rateLimit.limit` / `rateLimit.windowMs`: positive integers. Omit `rateLimit` to disable it; do not pass zero fields.
+- `allowedOrigins`: `'any'` or an array whose entries are `'*'` or origin URLs with scheme and host (non-opaque origins). Use `['*']`, not a bare `'*'`.
+
+`maxBodyBytes` defaults to 4 MiB (`4 * 1024 * 1024`) across the handler and protocol
+body checks. By default, requests carrying `Origin` must match the origin of
+`PUBLIC_URL` when configured, otherwise the request URL's origin. Requests without
+`Origin` are unaffected. `allowedOrigins: 'any'` disables this check, while `['*']`
+allows any valid origin and `[]` rejects every supplied origin.
+
+`af-template` `/api/mcp` explicitly sets `allowedOrigins` from the `PUBLIC_URL`
+origin (falling back to configured public URL) and limits authenticated callers to
+120 requests/minute by default. Set `MCP_RATE_LIMIT_RPM` to change that limit or
+`0` to disable it. The core handler has no rate limit unless `rateLimit` is set.
 
 `applyOutputBudget` and `paginate(items, { cursor, maxChars })` throw `RangeError`
 when `maxChars` is below `200`, and `applyOutputBudget` guarantees valid JSON

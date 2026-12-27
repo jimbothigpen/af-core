@@ -2,7 +2,7 @@
 
 This guide shows how to move a service's MCP server endpoint, outbound MCP client, and custom `SkillProvider` onto `@agent-fabric/core/mcp`.
 
-All symbol names, options, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.3.3).
+All symbol names, options, and defaults below match the Unreleased changes for `af-core` batch-68 (based on `@agent-fabric/core` 0.3.3; breaking changes target 0.4.0).
 
 > **Note:** MCP Events (`events` and `eventOptions` on `createMcpHandler`) are covered separately in the MCP Events guide (`core-616`).
 
@@ -110,15 +110,15 @@ export async function createExampleMcpPostHandler(store: ApiKeyStore) {
 | `name` | Required | Server name reported in `initialize` |
 | `version` | Required | Server version reported in `initialize` |
 | `enabled` (`MCP_ENABLED`) | `true` (`getEnvBool('MCP_ENABLED', true)`) | Accepts `boolean` or `() => boolean`; disabled endpoints answer `404` (`mcp_disabled`) |
-| `authenticate` | Required | Returns `McpAuthContext`, `McpAuthRejection`, or `null` (`401` + `WWW-Authenticate`); thrown errors answer `401` |
+| `authenticate` | Required | Returns `McpAuthContext`, `McpAuthRejection`, or `null` (`401` + `WWW-Authenticate`); thrown `PublicError` keeps its status; other thrown errors log and return `503 authentication_unavailable` with `Retry-After: 5` |
 | `tools` | Required | Array of `McpToolDefinition`; `inputSchema` must use `z.object(...).strict()` |
 | `toolPrefix` | `undefined` | When set, every tool `name` must start with `<toolPrefix>_` (empty string throws) |
 | `scopeMatcher` | `defaultScopeMatcher` | Exact match plus `admin` and `*` super-scopes; accepts a function or `{ aliases?, adminScopes? }` |
 | `rateLimit` | `undefined` | Disabled unless set; `{ limiter?, limit, windowMs, key? }` (`limiter` defaults to in-memory `createRateLimiter()`; `key` defaults to `mcp:<tenantId>:<subject ?? 'anonymous'>`) |
-| `maxBodyBytes` | `undefined` | No body limit unless set; exceeding returns `413` |
+| `maxBodyBytes` | 4 MiB (`4 * 1024 * 1024`) | Positive integer; `0` or `Infinity` disables both handler and protocol body limits; exceeding returns `413` |
 | `listTtlMs` (`DEFAULT_MCP_LIST_TTL_MS`) | `60_000` | Private `tools/list` cache hint TTL in ms (non-negative integer) |
 | `maxSubscriptions` | `@modelcontextprotocol/server` default | Max open subscriptions/listen streams per handler in one process |
-| `allowedOrigins` | `undefined` | No `Origin` check unless set; unlisted `Origin` headers answer `403` (`forbidden_origin`); `'*'` allows any valid origin |
+| `allowedOrigins` | `PUBLIC_URL` origin, otherwise request URL origin | Unlisted `Origin` headers answer `403` (`forbidden_origin`); absent `Origin` is unaffected. Set `'any'` to disable checking, `['*']` to allow any valid origin, or an array of origin URLs with scheme and host to allow specific origins |
 | `errorMapper` | `publicError(error, { logger })` | Maps uncaught request/tool errors to safe HTTP responses |
 | `logger` | `createLogger('af-core-mcp')` | Used for audit hook failures and default error mapping |
 | `skills` | `undefined` | Optional `SEP-2640` `SkillProvider` |
@@ -126,10 +126,27 @@ export async function createExampleMcpPostHandler(store: ApiKeyStore) {
 | `onAudit` | `undefined` | Called with `McpToolAuditEvent` per tool invocation or denial; errors are logged and swallowed |
 | `protectedResourceMetadata` | Env-based (`AF_OAUTH_AUTHORIZATION_SERVER`, `PUBLIC_URL`) | Set to `false` to always emit plain `Bearer` on `401`; otherwise formats RFC 9728 `resource_metadata` when configured |
 
+### Template defaults and constructor validation
+
+`af-template` `/api/mcp` sets `allowedOrigins` from the origin of `PUBLIC_URL`
+(falling back to the configured public URL). It rate limits authenticated callers
+to 120 requests/minute by default; `MCP_RATE_LIMIT_RPM` changes this value and `0`
+disables it. Core handlers themselves have no rate limit unless `rateLimit` is set.
+The sample above explicitly overrides the body limit to 1 MiB, origin allow-list,
+and rate limit to 60 requests/minute.
+
+**Breaking (`0.4.0`)**: `createMcpHandler` and `createLazyMcpGatewayHandler` validate
+supplied options at construction and throw a `TypeError` naming an invalid option:
+`maxOutputChars` must be an integer >= `200`; `maxBodyBytes` must be a positive
+integer, `0`, or `Infinity`; `rateLimit.limit` and `rateLimit.windowMs` must be
+positive integers; `allowedOrigins` must be `'any'` or an array of `'*'` / origin
+URLs with scheme and host (non-opaque origins). Omit `rateLimit` rather than setting
+its fields to zero, and use `['*']` rather than a bare `'*'`.
+
 ### What changes for users
 
 - Only `POST` is accepted on the MCP route; `GET`, `DELETE`, and other methods answer `405` with `Allow: POST`.
-- Failed authentication answers `401` with `WWW-Authenticate: Bearer` (including `resource_metadata` when `AF_OAUTH_AUTHORIZATION_SERVER` or `protectedResourceMetadata` is configured); `403`, `429`, and `503` `McpAuthRejection` responses pass through with `Retry-After` on `429`/`503`.
+- Rejected authentication (`null`) answers `401` with `WWW-Authenticate: Bearer` (including `resource_metadata` when `AF_OAUTH_AUTHORIZATION_SERVER` or `protectedResourceMetadata` is configured); `403`, `429`, and `503` `McpAuthRejection` responses pass through with `Retry-After` on `429`/`503`. A thrown `PublicError` keeps its status; other thrown authentication errors log and return `503 authentication_unavailable` with `Retry-After: 5`.
 - Tool inputs must match strict Zod object schemas, outputs exceeding `maxOutputChars` are truncated into a valid JSON envelope (`{ truncated: true, note, preview }`), and per-tool scopes are enforced before execution.
 - `createMcpHandler` serves both MCP `2026-07-28` and legacy `2025-11-25` Streamable HTTP at the same URL.
 
