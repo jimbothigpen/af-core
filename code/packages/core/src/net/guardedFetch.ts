@@ -120,11 +120,19 @@ function requestOnce(target: ResolvedTarget, source: Request, signal: AbortSigna
 }
 
 export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fetch {
-  const allowedPorts = [...(options.allowedPorts ?? [80, 443])];
-  const allowedHosts = options.allowedHosts && [...options.allowedHosts];
   if (options.connectTimeoutMs !== undefined && (!Number.isFinite(options.connectTimeoutMs) || options.connectTimeoutMs < 0)) {
     throw new RangeError('connectTimeoutMs must be a non-negative finite number');
   }
+  return createGuardedFetchWithConnectTimeout(options, () => options.connectTimeoutMs);
+}
+
+/** @internal */
+export function createGuardedFetchWithConnectTimeout(
+  options: GuardedFetchOptions,
+  connectTimeout: (remaining: number) => number | undefined,
+): typeof fetch {
+  const allowedPorts = [...(options.allowedPorts ?? [80, 443])];
+  const allowedHosts = options.allowedHosts && [...options.allowedHosts];
   return async (input, init) => {
     let request = new Request(input, init);
     let redirected = false;
@@ -149,7 +157,7 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
       request.signal.throwIfAborted();
       const replay = request.body ? request.clone() : request;
       const response = await requestAcrossTargets(
-        targets, request.signal, () => options.connectTimeoutMs,
+        targets, request.signal, (index) => connectTimeout(targets.length - index),
         (target, signal, connected) => requestOnce(target, request, signal, connected),
       ).catch((error: unknown) => {
         if (replay !== request) void replay.body?.cancel().catch(() => {});
