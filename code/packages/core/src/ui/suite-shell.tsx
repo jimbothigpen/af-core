@@ -431,6 +431,7 @@ export function SuiteShell({
     if (loggingOut) return;
     setLoggingOut(true);
     setLogoutError(null);
+    let signedOut = false;
     try {
       if (onLogout) {
         await onLogout();
@@ -441,6 +442,7 @@ export function SuiteShell({
           credentials: 'same-origin',
         });
         if (res.ok) {
+          signedOut = true;
           setMobileMenuOpen(false);
           if (onLogoutComplete) {
             await onLogoutComplete();
@@ -455,7 +457,8 @@ export function SuiteShell({
           setLogoutError('Sign-out failed, still signed in, try again.');
         }
       }
-    } catch {
+    } catch (error) {
+      if (signedOut) throw error; // a fault of onLogoutComplete, not of the sign-out
       setLogoutError('Sign-out failed, still signed in, try again.');
     } finally {
       setLoggingOut(false);

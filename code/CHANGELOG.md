@@ -4,7 +4,7 @@
 
 ### `@agent-fabric/core`
 
-- **Breaking (`0.4.0`)**: `getEnvBool` and `getEnvInt` reject malformed non-empty settings with value-redacted, setting-named errors; local-login throttlers (`LOCAL_LOGIN_RPM`, `LOCAL_LOGIN_WINDOW_MS`, `LOCAL_LOGIN_GLOBAL_RPM`) now use `getEnvInt`. (`core-719`)
+- **Breaking (`0.4.0`)**: `getEnvBool` and `getEnvInt` reject malformed non-empty settings with value-redacted, setting-named errors; local-login throttlers (`LOCAL_LOGIN_RPM`, `LOCAL_LOGIN_WINDOW_MS`, `LOCAL_LOGIN_GLOBAL_RPM`) now use `getEnvInt`, so `0` disables the limit instead of meaning the default. (`core-719`)
 - **Non-breaking**: `GuardedFetchOptions` and `WebhookSettings` accept `allowedHosts` and `env` so `createGuardedFetch` and `isDeliverableUrl` honor `OUTBOUND_ALLOWED_HOSTS` and `OUTBOUND_ALLOW_PRIVATE` (explicit `egress` wins over `env`). (`core-734`)
 - **Non-breaking**: `SecretOnceDialog` sets `copied` only after `onCopy` or `navigator.clipboard.writeText` succeeds; on failure or missing clipboard, it selects the text and shows a `role="alert"` manual-copy message. (`core-762`)
 - **Non-breaking**: `SuiteShell` shows a `role="alert"` message next to Sign out on non-2xx or network fault without changing or reloading the page. (`core-763`)

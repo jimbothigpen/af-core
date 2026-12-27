@@ -130,6 +130,7 @@ function requestOnce(target: ResolvedTarget, source: Request, connectTimeoutMs?:
 
 export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fetch {
   const allowedPorts = [...(options.allowedPorts ?? [80, 443])];
+  const allowedHosts = options.allowedHosts && [...options.allowedHosts];
   if (options.connectTimeoutMs !== undefined && (!Number.isFinite(options.connectTimeoutMs) || options.connectTimeoutMs < 0)) {
     throw new RangeError('connectTimeoutMs must be a non-negative finite number');
   }
@@ -148,7 +149,7 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
         request.signal.addEventListener('abort', abort, { once: true });
         void resolveTarget(url, {
           egress: options.egress,
-          allowedHosts: options.allowedHosts,
+          allowedHosts,
           env: options.env,
         }).then(resolve, reject).finally(() => {
           request.signal.removeEventListener('abort', abort);

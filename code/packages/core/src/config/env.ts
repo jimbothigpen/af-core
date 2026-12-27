@@ -33,21 +33,23 @@ export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env)
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
 
+/** Parses a boolean env var. Unset or empty gives the fallback; anything unreadable throws, naming the setting. */
 export function getEnvBool(name: string, fallback = false, env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = getEnvOrFile(name, env);
-  if (raw === undefined || raw === '') return fallback;
+  if (raw === undefined || raw.trim() === '') return fallback;
   const normalized = raw.trim().toLowerCase();
   if (TRUE_VALUES.has(normalized)) return true;
   if (FALSE_VALUES.has(normalized)) return false;
   throw new Error(`Invalid boolean for ${name}: expected 1/0, true/false, yes/no or on/off`);
 }
 
+/** Parses a whole-number env var. Unset or empty gives the fallback; anything unreadable throws, naming the setting. */
 export function getEnvInt(name: string, fallback: number, env: NodeJS.ProcessEnv = process.env): number {
   const raw = getEnvOrFile(name, env);
   if (raw === undefined || raw.trim() === '') return fallback;
   const trimmed = raw.trim();
   const parsed = Number(trimmed);
-  if (!/^[+-]?\d+$/.test(trimmed) || !Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+  if (!/^[+-]?\d+$/.test(trimmed) || !Number.isFinite(parsed)) {
     throw new Error(`Invalid integer for ${name}: expected a whole number`);
   }
   return parsed;

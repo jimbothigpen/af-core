@@ -362,10 +362,7 @@ export function SecretOnceDialog({
       ) {
         await navigator.clipboard.writeText(secret);
       } else {
-        setCopied(false);
-        setCopyFailed(true);
-        selectElementText(secretRef.current);
-        return;
+        throw new Error('no clipboard');
       }
       setCopyFailed(false);
       setCopied(true);

@@ -85,7 +85,7 @@ describe('getEnvBool', () => {
     expect(getEnvBool('FLAG', true, { FLAG: '' })).toBe(true);
   });
 
-  it.each(['disabled', 'maybe', '  '])('rejects %j without exposing the value', (value) => {
+  it.each(['disabled', 'maybe'])('rejects %j without exposing the value', (value) => {
     expect(() => getEnvBool('LOCAL_LOGIN_ENABLED', true, { LOCAL_LOGIN_ENABLED: value })).toThrow(
       'Invalid boolean for LOCAL_LOGIN_ENABLED: expected 1/0, true/false, yes/no or on/off',
     );
@@ -118,6 +118,7 @@ describe('getEnvInt', () => {
     expect(getEnvInt('N', 5, {})).toBe(5);
     expect(getEnvInt('N', 5, { N: '' })).toBe(5);
     expect(getEnvInt('N', 5, { N: '  ' })).toBe(5);
+    expect(getEnvBool('N', true, { N: '  ' })).toBe(true);
   });
 
   it.each([
