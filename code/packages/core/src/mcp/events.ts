@@ -40,6 +40,9 @@ export const DEFAULT_EVENT_CHECK_INTERVAL_MS = 2_000;
 export const DEFAULT_EVENT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_EVENT_RECHECK_AUTH_MS = 60_000;
 export const DEFAULT_EVENT_WEBHOOK_TTL_MS = 3_600_000;
+const WEBHOOK_RESUME_TIMEOUT_MS = 30_000;
+/** Longest delay a Node.js timer takes; a longer one fires at once. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const WEBHOOK_PRUNE_INTERVAL_MS = 3_600_000;
 
 /** Arguments passed to `eventOptions.webhooks.isStillAllowed` before each delivery. */
@@ -169,7 +172,7 @@ export interface McpEventsController {
   runWithAuth<T>(auth: McpAuthContext, fn: () => Promise<T>, request?: Request, internal?: boolean): Promise<T>;
   installEventsAuthMiddleware(server: McpServer, auth: McpAuthContext): void;
   getInternalAuth(request: Request): McpAuthContext | undefined;
-  startWebhookResume(handler: (request: Request) => Promise<Response>): void;
+  startWebhookResume(handler: (request: Request) => Promise<Response>, isEnabled: () => boolean): void;
 }
 
 function hasSubject(auth: McpAuthContext | undefined): auth is McpAuthContext & { subject: string } {
@@ -219,6 +222,7 @@ interface StoredAuthRequest {
 }
 
 interface StoredSubscription extends StoredAuthRequest {
+  webhook: boolean;
   lastAuthCheckAt: number;
 }
 
@@ -238,7 +242,7 @@ export function createMcpEventsController(options: {
   const authStorage = new AsyncLocalStorage<StoredAuthRequest>();
   const subscriptions = new Map<string, StoredSubscription>();
   const eventsByName = new Map<string, McpEventDefinition<unknown, unknown>>();
-  const internalRequests = new WeakSet<Request>();
+  /** Requests made by core itself for a takeover. Nobody outside can add one. */
   const internalAuths = new WeakMap<Request, McpAuthContext>();
 
   async function auditForbidden(
@@ -341,21 +345,20 @@ export function createMcpEventsController(options: {
       get: (id) => guard('get', () => store.get(id)),
       put: (record) => guard('put', async () => {
         const storedCtx = authStorage.getStore();
+        if (storedCtx?.internal) {
+          // A takeover writes nothing: the row may have been renewed, given a new secret or deleted meanwhile.
+          if (!(await store.get(record.id))) throw new Error('Webhook subscription ended during its takeover');
+          return;
+        }
         const storedAuth = storedCtx?.auth;
-        const recordWithMeta = record as SqlWebhookSubscriptionRecord;
-        let keyId = recordWithMeta.keyId;
-        const needExisting = (storedAuth === undefined && keyId === undefined) || Boolean(storedCtx?.internal);
-        const existing = needExisting
-          ? await store.get(record.id) as SqlWebhookSubscriptionRecord | undefined
-          : undefined;
+        let keyId = (record as SqlWebhookSubscriptionRecord).keyId;
         if (storedAuth !== undefined) {
           keyId = storedAuth.keyId;
         } else if (keyId === undefined) {
-          keyId = existing?.keyId;
+          keyId = (await store.get(record.id) as SqlWebhookSubscriptionRecord | undefined)?.keyId;
         }
-        const expiresAt = storedCtx?.internal && existing ? existing.expiresAt : record.expiresAt;
         // A renewal without a key id must not keep the id of the earlier key.
-        return store.put({ ...record, expiresAt, keyId } as SqlWebhookSubscriptionRecord);
+        return store.put({ ...record, keyId } as SqlWebhookSubscriptionRecord);
       }),
       delete: (id) => guard('delete', () => store.delete(id)),
       async *listByName(name) {
@@ -602,6 +605,7 @@ export function createMcpEventsController(options: {
             auth: authorized,
             headers,
             requestUrl,
+            webhook: ctx.mode === 'webhook',
             lastAuthCheckAt: Date.now(),
           });
           return;
@@ -612,6 +616,7 @@ export function createMcpEventsController(options: {
             auth: { ...auth, tenantId },
             headers,
             requestUrl,
+            webhook: false,
             lastAuthCheckAt: Date.now(),
           });
         }
@@ -686,13 +691,12 @@ export function createMcpEventsController(options: {
   async function resumeSubscription(
     handler: (request: Request) => Promise<Response>,
     event: McpEventDefinition<unknown, unknown>,
-    rawRecord: WebhookSubscriptionRecord,
+    record: WebhookSubscriptionRecord,
   ): Promise<void> {
     if (!webhooks || !guardedStore) return;
-    if (rawRecord.expiresAt <= Date.now()) return;
-    if (subscriptions.has(rawRecord.id)) return;
+    if (record.expiresAt <= Date.now()) return;
+    if (subscriptions.has(record.id)) return;
 
-    const record = rawRecord;
     const { tenantId, subject, keyId } = extractWebhookSubscriptionMeta(record);
 
     let allowed: boolean;
@@ -750,7 +754,6 @@ export function createMcpEventsController(options: {
         },
       }),
     });
-    internalRequests.add(request);
     internalAuths.set(request, internalAuth);
 
     const response = await handler(request);
@@ -771,15 +774,41 @@ export function createMcpEventsController(options: {
     }
   }
 
-  async function runResumeRound(handler: (request: Request) => Promise<Response>): Promise<void> {
-    if (!webhooks || !guardedStore || resuming) return;
+  /** One subscription that hangs must not hold up the others or the later rounds. */
+  async function withinResumeTimeout(run: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        run,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Webhook takeover timed out after ${WEBHOOK_RESUME_TIMEOUT_MS} ms`)),
+            WEBHOOK_RESUME_TIMEOUT_MS,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function runResumeRound(
+    handler: (request: Request) => Promise<Response>,
+    isEnabled: () => boolean,
+  ): Promise<void> {
+    if (!webhooks || !guardedStore || resuming || !isEnabled()) return;
     resuming = true;
+    const known = [...subscriptions].filter(([, entry]) => entry.webhook).map(([id]) => id);
+    const stored = new Set<string>();
+    let listedAll = true;
     try {
       for (const event of options.events) {
         try {
           for await (const record of guardedStore.listByName(event.name)) {
+            stored.add(record.id);
             try {
-              await resumeSubscription(handler, event, record);
+              await withinResumeTimeout(resumeSubscription(handler, event, record));
             } catch (err) {
               logResumeFault('MCP webhook resume failed', {
                 event: event.name,
@@ -789,11 +818,16 @@ export function createMcpEventsController(options: {
             }
           }
         } catch (err) {
+          listedAll = false;
           logResumeFault('MCP webhook resume listByName failed', {
             event: event.name,
             error: redactSensitiveFields(err),
           });
         }
+      }
+      if (listedAll) {
+        // Ended by another process: forget it, so that a new subscription with the same id is taken over again.
+        for (const id of known) if (!stored.has(id)) subscriptions.delete(id);
       }
     } finally {
       resuming = false;
@@ -807,18 +841,18 @@ export function createMcpEventsController(options: {
       for (const name of ['content-length', 'content-type', 'content-encoding', 'transfer-encoding']) headers.delete(name);
       return authStorage.run({ auth, headers, requestUrl: request?.url ?? 'http://localhost/mcp', internal }, fn);
     },
-    getInternalAuth: (request) => (internalRequests.has(request) ? internalAuths.get(request) : undefined),
-    startWebhookResume: (handler) => {
+    getInternalAuth: (request) => internalAuths.get(request),
+    startWebhookResume: (handler, isEnabled) => {
       if (resumeStarted || !webhooks || webhooks.resume === false || !guardedStore) return;
       resumeStarted = true;
       const ttlMs = webhooks.ttlMs ?? DEFAULT_EVENT_WEBHOOK_TTL_MS;
-      const intervalMs = Math.max(1, Math.floor(ttlMs / 4));
+      const intervalMs = Math.min(Math.max(1, Math.floor(ttlMs / 4)), MAX_TIMER_DELAY_MS);
       const initialTimer = setTimeout(() => {
-        void runResumeRound(handler);
+        void runResumeRound(handler, isEnabled);
       }, 200);
       initialTimer.unref?.();
       const intervalTimer = setInterval(() => {
-        void runResumeRound(handler);
+        void runResumeRound(handler, isEnabled);
       }, intervalMs);
       intervalTimer.unref?.();
     },
@@ -864,6 +898,7 @@ export function createMcpEventsController(options: {
             auth: authorized,
             headers: stored?.headers ?? new Headers(),
             requestUrl: stored?.requestUrl ?? 'http://localhost/mcp',
+            webhook: true,
             lastAuthCheckAt: Date.now(),
           });
         }

@@ -1633,6 +1633,136 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     expect(deliveredEvents).toHaveLength(0);
   });
 
+  it('does not bring back a subscription that ends during its takeover, and logs it', async () => {
+    const { store } = await createSharedStore();
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const tracker = makeSecretTracker();
+    const deliveredEvents: unknown[] = [];
+
+    const receiver = await startLocalReceiver(async (request) => {
+      const verified = await verifyWebhookRequest(request, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        deliveredEvents.push(verified.event.data);
+      }
+      return new Response(null, { status: 200 });
+    });
+    cleanups.push(receiver.close);
+
+    const errors: string[] = [];
+    let stoppedA = false;
+    const handlerA = createMcpHandler({
+      name: 'webhooks-ends-a',
+      version: '1.0.0',
+      authenticate: () => ({ ...makeAuth('alice', 'tenant-a'), keyId: 'key-ends' }),
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          isStillAllowed: () => {
+            if (stoppedA) throw new Error('handler A stopped');
+            return true;
+          },
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    const connA = await connectV2(handlerA, 'tok');
+    cleanups.push(connA.close);
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+
+    const sub = await connA.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+
+    stoppedA = true;
+    eventStore.push({ id: 'evt-rev-1', tenantId: 'tenant-a', orderId: 'ord-rev-1' });
+
+    createMcpHandler({
+      name: 'webhooks-ends-b',
+      version: '1.0.0',
+      logger: { error: (message: string) => void errors.push(message) } as never,
+      authenticate: () => null,
+      tools: [],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          ttlMs: 60_000,
+          isStillAllowed: async () => {
+            await store.delete(sub.id); // the owner ends it just now
+            return true;
+          },
+          trustedOrigins: [receiver.origin],
+        },
+      },
+      events: [makeOrderEvent(eventStore)],
+    });
+
+    await waitFor(() => errors.includes('MCP webhook resume failed'), 2_000);
+    expect(await store.get(sub.id)).toBeUndefined();
+    expect(deliveredEvents).toHaveLength(0);
+  });
+
+  it('goes on with later rounds when one permission check never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
+    cleanups.push(() => void vi.useRealTimers());
+    const { store } = await createSharedStore();
+    const now = Date.now();
+    const record = (id: string) => ({
+      id,
+      principal: 'tenant-a:alice',
+      name: 'order.created',
+      arguments: {},
+      url: 'https://receiver.example.test/hook',
+      secret: generateWebhookSecret(),
+      expiresAt: now + 3_600_000,
+      createdAt: now,
+      keyId: id,
+    }) as never;
+    await store.put(record('sub_hangs'));
+    const asked: Array<string | undefined> = [];
+    createMcpHandler({
+      name: 'webhooks-hang',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+      eventOptions: {
+        webhooks: {
+          store,
+          ttlMs: 400_000,
+          isStillAllowed: ({ keyId }) => {
+            asked.push(keyId);
+            return new Promise<boolean>(() => undefined);
+          },
+        },
+      },
+      events: [makeOrderEvent([])],
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(100_000);
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+  });
+
   it('does not resume stored subscriptions when webhooks.resume is false', async () => {
     const { store } = await createSharedStore();
     const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];

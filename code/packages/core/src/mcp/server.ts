@@ -960,7 +960,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       return await mapError(error, request);
     }
   };
-  eventsController?.startWebhookResume(mcpHandler);
+  eventsController?.startWebhookResume(mcpHandler, () => isMcpEnabled(options.enabled));
   return mcpHandler;
 }
 
