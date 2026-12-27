@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Non-breaking**: Add `docs/adoption/upgrade-0.4.md` (linked from `docs/ADOPTION.md`) and align `docs/adoption/{settings-data,mcp,mcp-events}.md` with `0.4.0`. (`core-810`, `core-816`, `core-818`, `core-819`)
+
 ## 0.4.0 — 2026-12-27
 
 ### `@agent-fabric/core`
