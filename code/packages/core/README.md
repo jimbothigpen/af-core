@@ -378,11 +378,45 @@ origin (falling back to configured public URL) and limits authenticated callers 
 when `maxChars` is below `200`, and `applyOutputBudget` guarantees valid JSON
 when truncating structured results.
 
+### Skills (`createSkillProvider`)
+
+`SkillProvider` filters the skill index, catalog, and resource listings and authorizes
+reads using the handler's `scopeMatcher`. Direct `index(scopes?, scopeMatcher?)`,
+`list(scopes?, scopeMatcher?)`, and `get(uriOrName, scopes?, scopeMatcher?)` calls
+accept a matcher too; the default is `defaultScopeMatcher` (exact match plus
+`admin` / `*`). `SkillRegisterContext` carries `scopes`, `scopeMatcher`, `auth`,
+`tenantId`, and `onAudit`. Unauthorized `skills/get` and `resources/read` requests
+return `Unknown skill "<name>"`; registered handlers audit the missing scopes
+without exposing them to the caller.
+
+Directory-backed manifests compute exact `size` / `sha256` from raw bytes.
+Resource reads return UTF-8 `text` for text MIME types and base64 `blob` for
+non-text types. `skills/list` omits unreadable skills with skill-named warnings
+rather than failing the entire list. Filesystem read errors sent to clients do
+not expose server paths; discovery logs non-`ENOENT` failures on `SKILL.md` and
+support directories. See the [MCP adoption guide](../../../docs/adoption/mcp.md)
+for custom provider signatures and scope/audit requirements.
+
+The template authenticates central keys with `afKeys: getEnvAfKeysClient()` on
+`/api/mcp` alongside local service keys. Its `/api/auth/login` route uses
+`throttleLocalLoginAsync` with `createRateLimiter` backed by configured Redis
+(shared replica counters), otherwise in-memory counters.
+
+Adoption samples use default `MCP_ENABLED` parsing and Redis-backed rate limiting;
+model samples use `defineRoleCatalogue` (saved settings before environment) and
+`createGuardedFetch` via `ProviderRuntimeContext.fetchImpl` for discovery and inference.
+Do not wrap routes returning new secrets with `withIdempotency`: replay storage
+retains response bodies even when the response has `Cache-Control: no-store`.
+Internal MCP, config, and ops object checks reuse `isPlainObject` from
+`auth/util.js`; no public exports change.
+
+
 ## UI Components
 
 `@agent-fabric/core/ui` exports:
 
 - Primitives: `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, and `RequestState` (alongside `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`). `PageLayout` no longer applies a double outer margin.
+- Form accessibility: `FormField` links its label to a single child element's `id` (generating one when absent), merges existing `aria-describedby` with the displayed hint or error ID, and sets `aria-invalid` when an error is present. Errors replace hints and retain `role="alert"`; custom child components must forward these props to their control. `ConfigAssistantPanel` announces errors with `role="alert"` and applied results with `role="status"`.
 - Dialogs: keyboard-accessible native `<dialog>` `Dialog` and `SecretOnceDialog`; `ConfirmDialog` is built on `Dialog`.
 - Settings: `SettingsPage` (`?section=id` query routing, responsive section nav, and read-only locked sections).
 - Local users & UI panels: `LocalUsersPanel` requires `localEnabled`, `isAdmin`, and `canChangeOwnPassword`, and distinguishes `no-access`, `error`, and `empty` states; `AuthenticationSection` wraps authentication settings; `ApiKeysPanel` / `apiKeysApi` provide API key listing (`{ items }`, `prefix`), creation (`{ key, ...item }`, once-shown secret), and revocation; `AuditPanel` / `auditApi` provide tenant-scoped audit log listing with actor/action/time filters and cursor pagination; `ProvidersPanel` manages shared model providers and chat/embedding models using `SettingsSchema` fields with unchanged-secret omission; `McpServersPanel` manages external MCP servers, connection tests, tool selection, and write-only auth headers; `ModelRolesPanel({ api, categoryLabels })` provides category-grouped per-role AI model configuration (`provider::model, model`), enabled/fail-open switches, env provenance badges, and per-role tests (`api.save(roles, { changed })` reports only modified role keys and reloads after save); `<AuthGate sessionUrl="/api/auth/session" capabilitiesUrl="/api/auth/capabilities" loginPath="/login">` gates protected pages (`useSession()` exposes `{ user, loading, error, capabilities, refresh }`) and `LoginScreen` reads `return_to` via `safeReturnPath`.

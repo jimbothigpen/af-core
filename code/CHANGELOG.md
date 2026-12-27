@@ -4,6 +4,15 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: `SkillProvider` uses the handler's `scopeMatcher` for skill filtering and authorization, defaulting to `defaultScopeMatcher` (exact match plus `admin` / `*`). (`core-736`)
+- **Non-breaking**: `SkillProvider` reads file bytes for exact `size` / `sha256` manifests, serves non-text MIME types as base64 `blob`, omits unreadable skills from `skills/list` with skill-named logs, sanitizes filesystem read errors, and logs non-`ENOENT` faults on `SKILL.md` / support directories. (`core-737`)
+- **Non-breaking**: `SkillProvider` masks unauthorized `skills/get` and `resources/read` requests as `Unknown skill` while auditing missing scopes via `onAudit`; MCP handlers pass audit and tenant context to `skills.register`. (`core-738`)
+- **Non-breaking**: Deduplicated `isRecord` / `isPlainRecord` in `code/packages/core/src/mcp/{client,skills}.ts` by reusing `isPlainObject` from `../auth/util.js`. (`core-777f`)
+- **Non-breaking**: `FormField` links child `id`, hint/error `aria-describedby`, and `aria-invalid`; `ConfigAssistantPanel` announces errors with `role="alert"` and applied results with `role="status"`. (`core-770`)
+- **Non-breaking**: Deduplicated `isPlainObject` / `isPlainRecord` in `code/packages/core/src/config/{crypto,manager}.ts` and `ops/{logger,openapi}.ts` by reusing `isPlainObject` from `../auth/util.js`. (`core-777e`)
+- **Non-breaking**: Updated adoption guides (`mcp.md`, `outgoing-models.md`, `requests.md`) to use default `MCP_ENABLED` parsing, Redis-backed rate limiting, `defineRoleCatalogue`, guarded model-provider fetch, and exclude new-secret replies from `withIdempotency`. (`core-776`)
+- **Non-breaking**: `af-template` `/api/mcp` accepts central `af-keys` via `getEnvAfKeysClient()`; `/api/auth/login` uses `throttleLocalLoginAsync` with `createRateLimiter`, backed by Redis when configured. (`core-760`)
+
 - **Non-breaking**: `ApiKeysPanel` / `apiKeysApi().list()` and `LocalUsersPanel` report `Unexpected reply from the API keys list` / `Unexpected reply from the local users list` instead of an empty state when list replies lack the expected array. (`core-767`)
 - **Non-breaking**: Deduplicated `isPlainRecord` in `code/packages/core/src/secrets/` (`local.ts`, `openbao.ts`, `sql.ts`) by reusing `isPlainObject` from `../auth/util.js`. (`core-777c`)
 - **Non-breaking**: Deduplicated internal `errorMessage` helper into `code/packages/core/src/ops/error-message.ts` across `agent/runner.ts`, `ai/fallback.ts`, `cache/client.ts`, and `ops/health.ts` without changing public exports. (`core-777d`)

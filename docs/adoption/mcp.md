@@ -137,6 +137,8 @@ disables it. Core handlers themselves have no rate limit unless `rateLimit` is s
 The sample above explicitly overrides the body limit to 1 MiB, origin allow-list,
 and rate limit to 60 requests/minute.
 
+The template passes `afKeys: getEnvAfKeysClient()` to `authenticateApiKey`, accepting central `af_live_*` keys when `af-keys` is configured alongside local service keys. Its `/api/auth/login` route awaits `throttleLocalLoginAsync` using `createRateLimiter` and a Redis client from `createRedisClientFromEnv`; configured Redis shares login counters across replicas, otherwise counters remain per process.
+
 **Breaking (`0.4.0`)**: `createMcpHandler` and `createLazyMcpGatewayHandler` validate
 supplied options at construction and throw a `TypeError` naming an invalid option:
 `maxOutputChars` must be an integer >= `200`; `maxBodyBytes` must be a positive
@@ -350,13 +352,18 @@ export function createCustomSkillProvider(entry: SkillCatalogEntry, body: string
 }
 ```
 
-This sample shows every skill to every caller. If skills need scopes, filter in `index`, `list`, `get` and all handlers: the scopes are in `context?.scopes`, otherwise in `extra.http?.authInfo?.scopes`.
+This sample shows every skill to every caller. For scoped skills, prefer `createSkillProvider` rather than copying this unscoped example. Custom providers must filter `index`, `list`, `get`, resource listings, and all read handlers: resolve scopes from `context?.scopes`, otherwise `extra.http?.authInfo?.scopes`, and use `context?.scopeMatcher ?? defaultScopeMatcher` from `@agent-fabric/core/mcp` instead of raw array membership. The handler supplies its resolved matcher, so aliases and custom admin scopes apply to skills just as they do to tools; the default matcher allows exact matches and the `admin` / `*` super-scopes. Each required skill scope must pass the matcher (with `context?.auth` when available).
+
+For unauthorized `skills/get` and `resources/read`, the built-in provider returns `Unknown skill "<name>"`, matching an unknown skill rather than exposing its required scopes. It records the missing scope(s) through `context?.onAudit` with `tool` set to `skills/get` or `resources/read`, `ok: false`, caller identity, and tenant ID. MCP handlers pass `scopeMatcher`, `auth`, `tenantId`, and `onAudit` to `skills.register`; custom providers should preserve the same masking and audit behavior. Direct `provider.get(...)` has no audit hook; auditing is supplied by registration context.
+
+Directory-backed skill manifests calculate `size` and `sha256` from raw file bytes, not decoded/re-encoded text. Resource reads return UTF-8 `text` for text MIME types (including JSON/XML variants) and base64 `blob` for non-text types such as PNG or PDF. An unreadable skill is omitted from `skills/list` with a warning naming that skill, without failing healthy entries. Filesystem read errors omit absolute server paths from client replies; directory discovery logs non-`ENOENT` failures reading `SKILL.md` or support directories, while missing optional files/directories are skipped.
 
 ### Settings and defaults
 
-| Symbol / Wire Behaviour | Value / Change (`core-334`) | Notes |
+| Symbol / Wire Behaviour | Value / Change | Notes |
 | --- | --- | --- |
-| `SkillProvider.register(server, context?)` | `server: McpServer` (`@modelcontextprotocol/server` 2.6) | Use `extra?.http?.authInfo?.scopes` when `context?.scopes` is omitted |
+| `SkillProvider.register(server, context?)` | `server: McpServer` (`@modelcontextprotocol/server` 2.6); `context: SkillRegisterContext` | Context supports `scopes`, `scopeMatcher`, `auth`, `tenantId`, and `onAudit`; scopes fall back to `extra?.http?.authInfo?.scopes` |
+| `index(scopes?, scopeMatcher?)`, `list(scopes?, scopeMatcher?)`, `get(uriOrName, scopes?, scopeMatcher?)` | Matcher defaults to `defaultScopeMatcher` | Direct calls support the same scope matching; registered handlers also receive auth and audit context |
 | `server.server.setRequestHandler` | `(method, { params: zodSchema }, handler)` | Replacing `<zod schema>` first-arg 1.x calls prevents `500` errors on every request |
 | `ResourceTemplate` / `ProtocolError` | Imported from `@modelcontextprotocol/server` | Replaces `@modelcontextprotocol/sdk` `ResourceTemplate`, `McpError`, and `ErrorCode` |
 | `createSkillProvider(options)` | `{ skills?: SkillDefinition[], directory?: string }` | Built-in provider; no migration required |
