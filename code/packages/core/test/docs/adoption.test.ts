@@ -93,6 +93,34 @@ function compileSamples(samples: readonly CodeSample[]): string[] {
 }
 
 describe('adoption guide documentation', () => {
+  it('uses the MCP environment default and a Redis-backed limiter', () => {
+    const doc = readFileSync(join(adoptionDir, 'mcp.md'), 'utf8');
+    const sample = extractTypeScriptSamples(join(adoptionDir, 'mcp.md'), 'mcp')[0]!.code;
+    expect(sample).not.toMatch(/enabled\s*:/);
+    expect(sample).toContain('createRateLimiter({ client: redis })');
+    expect(doc).toContain('Without Redis, the limiter counts per process');
+    expect(doc).toContain('[MCP Events guide](mcp-events.md)');
+  });
+
+  it('shows saved-setting role precedence and a guarded model provider', () => {
+    const doc = readFileSync(join(adoptionDir, 'outgoing-models.md'), 'utf8');
+    const samples = extractTypeScriptSamples(join(adoptionDir, 'outgoing-models.md'), 'models');
+    const code = samples.map((sample) => sample.code).join('\n');
+    expect(code).toContain('defineRoleCatalogue(');
+    expect(code).not.toContain('defineServiceRoles');
+    expect(doc).toContain('Saved settings win over environment variables');
+    expect(code).toContain('createProviderInstance(');
+    expect(code).toContain('fetchImpl: createGuardedFetch(');
+    expect(doc).toContain('plain global `fetch`');
+  });
+
+  it('excludes new-secret replies from repeat protection', () => {
+    const doc = readFileSync(join(adoptionDir, 'requests.md'), 'utf8');
+    expect(doc).toContain('Do not wrap routes that return a new secret');
+    expect(doc).toContain('withIdempotency');
+    expect(doc).toContain('stores response bodies in clear text');
+  });
+
   it('has docs/ADOPTION.md linking to every page in docs/adoption/', () => {
     const indexContent = readFileSync(adoptionIndexPath, 'utf8');
     const adoptionPages = readdirSync(adoptionDir)
