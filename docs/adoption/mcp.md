@@ -241,6 +241,7 @@ export async function callRemoteTool(
 - `listTools` automatically paginates through `nextCursor` (detecting duplicate cursors) up to `maxPages` and `maxTools`.
 - Tool failures (`isError: true`) throw `McpToolError` with `toolName`, `content`, and `structuredContent`, and malformed server replies throw `McpProtocolError`.
 - Expired sessions (`404`) or server protocol downgrades automatically trigger one re-negotiation and retry.
+- When using `loadMcpTools` with an `@modelcontextprotocol/client` `Client`, stopping an agent run forwards its `AbortSignal` to `client.callTool` as `{ signal }` so in-flight tool calls abort immediately.
 
 ### How to go back
 

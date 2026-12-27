@@ -88,9 +88,9 @@ export async function loadMcpTools(
       description: tool.description ?? `MCP tool ${tool.name}`,
       inputSchema: MCP_TOOL_INPUT_SCHEMA,
       ...(tool.inputSchema !== undefined ? { parametersJsonSchema: tool.inputSchema } : {}),
-      execute: async (args: Record<string, unknown>, _context: AgentToolContext) => {
+      execute: async (args: Record<string, unknown>, context: AgentToolContext) => {
         try {
-          const result = await client.callTool({ name: tool.name, arguments: args });
+          const result = await client.callTool({ name: tool.name, arguments: args }, { signal: context.signal });
           if (result.isError) {
             const message = extractText(result);
             const text = typeof message === 'string' && message !== '' ? message : `MCP tool ${tool.name} returned an error`;
