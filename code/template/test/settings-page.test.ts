@@ -21,6 +21,10 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/',
 }));
 
+vi.mock('next/navigation.js', () => ({
+  usePathname: () => '/',
+}));
+
 vi.mock('@/lib/auth', () => ({
   getCurrentPublicUser: vi.fn(async () => null),
   getCurrentSessionAuthMethod: vi.fn(async () => null),
@@ -138,7 +142,19 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
     expect(container.querySelector('[data-component="settings-page"]')).not.toBeNull();
 
     const navButtons = Array.from(container.querySelectorAll('nav[aria-label="Settings sections"] button'));
-    expect(navButtons.length).toBe(4);
+    expect(navButtons.map((button) => button.textContent?.replace('Locked', '').trim())).toEqual([
+      'Sign-in', 'API keys', 'Models', 'Providers', 'MCP servers', 'Audit log', 'Assistant',
+    ]);
+    expect(container.textContent).toContain('Signed in as Alice Admin (admin)');
+    for (const section of ['models', 'providers', 'mcp-servers']) {
+      const button = navButtons.find((entry) => entry.textContent?.startsWith(
+        section === 'models' ? 'Models' : section === 'providers' ? 'Providers' : 'MCP servers',
+      ));
+      act(() => button!.click());
+      expect(container.querySelector('[data-locked="true"]')?.textContent).toContain('not configured');
+      expect(container.querySelector('fieldset')?.disabled).toBe(true);
+    }
+    act(() => navButtons[0]!.click());
 
     // Default section: sign-in / authentication
     expect(container.querySelector('[data-section="authentication"]')).not.toBeNull();
@@ -155,7 +171,7 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
       }),
     );
     await flushMicrotasks();
-    expect(apiKeysContainer.textContent).toContain('API Keys');
+    expect(apiKeysContainer.textContent).toContain('API keys');
     expect(apiKeysContainer.querySelector('[data-section="authentication"]')).toBeNull();
 
     // Direct link to audit list section

@@ -5,6 +5,8 @@ import { parseArgs, usage } from '../src/args.js';
 import { main } from '../src/cli.js';
 import {
   SHELL_REFERENCE,
+  normalizeFontFamily,
+  parseCookieFile,
   shellCheck,
   runShellReferenceCommand,
   type ComputedStyleSnapshot,
@@ -95,10 +97,10 @@ function createMockPlaywright(
               }
               const capture = cloneCapture(refSlot);
               if (options?.navCount !== undefined && capture.navItems.length > 0) {
-                const baseItem = capture.navItems[0]!;
+                const [first, second] = capture.navItems;
                 capture.navItems = Array.from({ length: options.navCount }, (_, idx) => {
-                  const item = JSON.parse(JSON.stringify(baseItem)) as typeof baseItem;
-                  item.style.y = baseItem.style.y + idx * (baseItem.style.height + 4);
+                  const item = JSON.parse(JSON.stringify(idx === 0 ? first : (second ?? first))) as NonNullable<typeof first>;
+                  item.style.y = first!.style.y + idx * (first!.style.height + 4);
                   return item;
                 });
               }
@@ -349,6 +351,60 @@ describe('shellCheck comparison against reference', () => {
     expect(existsSync(join(shotDir, 'home-1440-dark-collapsed.png'))).toBe(true);
     expect(existsSync(join(shotDir, 'settings-390-light-open.png'))).toBe(true);
     expect(existsSync(join(shotDir, 'settings-390-dark-collapsed.png'))).toBe(true);
+  });
+
+  it('ignores what follows the texts of a service: its name, its title and the number of phone entries', async () => {
+    const pw = createMockPlaywright((capture, ctx) => {
+      for (const name of ['sidebar-brand', 'sidebar-brand-name', 'mobile-brand', 'page-title']) {
+        const style = capture.elements[name];
+        if (style) style.width += 37;
+      }
+      capture.elements['page-frame']!.height += 500;
+      if (ctx.viewport === 390) for (const item of capture.navItems) item.style.width -= 20;
+    });
+    const result = await shellCheck({ baseUrl: 'http://service.example.test', playwright: pw })({
+      cwd: makeTempDir('af-verify-shell-text-'), timeoutMs: 10000, verbose: false,
+    });
+    expect(result.ok, result.output).toBe(true);
+  });
+
+  it('compares the active entry with an active one', async () => {
+    const pw = createMockPlaywright((capture, ctx) => {
+      if (ctx.route !== '/settings' || ctx.viewport !== 1440) return;
+      const slot = SHELL_REFERENCE.slots[`/|1440|${ctx.theme}|${ctx.sidebar}`]!;
+      capture.navItems[0] = JSON.parse(JSON.stringify(slot.navItems.find((item) => item.active)));
+      if (ctx.theme === 'dark') capture.navItems[0]!.style.color = 'rgb(1, 2, 3)';
+    });
+    const result = await shellCheck({ baseUrl: 'http://service.example.test', playwright: pw })({
+      cwd: makeTempDir('af-verify-shell-active-'), timeoutMs: 10000, verbose: false,
+    });
+    expect(result.output).toContain('[/settings 1440px dark open] sidebar-nav-item[0]: color');
+    expect(result.output).not.toContain('1440px light');
+  });
+
+  it('fails with a plain reason when /settings shows the sign-in page', async () => {
+    const pw = createMockPlaywright((capture, ctx) => {
+      if (ctx.route === '/settings') capture.signInShown = true;
+    });
+    const result = await shellCheck({ baseUrl: 'http://service.example.test', playwright: pw })({
+      cwd: makeTempDir('af-verify-shell-signin-'), timeoutMs: 10000, verbose: false,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('--cookie-file');
+  });
+
+  it('reads HttpOnly cookies from a cookie file written by curl', () => {
+    const file = join(makeTempDir('af-verify-shell-jar-'), 'jar');
+    writeFileSync(file, '# Netscape HTTP Cookie File\n\n#HttpOnly_service.example.test\tFALSE\t/\tFALSE\t0\taf_session\tabc\n');
+    expect(parseCookieFile(file, 'http://service.example.test')).toEqual([
+      { name: 'af_session', value: 'abc', domain: 'service.example.test', path: '/', secure: false },
+    ]);
+  });
+
+  it('compares font families without the names a font loader adds', () => {
+    expect(normalizeFontFamily('Montserrat, "Montserrat Fallback", Montserrat, ui-sans-serif')).toBe('Montserrat, ui-sans-serif');
+    expect(normalizeFontFamily('__Montserrat_a1b2c3, __Montserrat_Fallback_a1b2c3, ui-sans-serif')).toBe('Montserrat, ui-sans-serif');
+    expect(normalizeFontFamily('Inter, ui-sans-serif')).not.toBe('Montserrat, ui-sans-serif');
   });
 
   it('passes for the template reference and fails shell-ref check when template differs', async () => {

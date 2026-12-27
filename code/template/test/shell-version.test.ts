@@ -5,11 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { mockGetCurrentPublicUser, mockToSuiteUser } = vi.hoisted(() => ({
-  mockGetCurrentPublicUser: vi.fn(async (): Promise<{ id: string } | null> => null),
-  mockToSuiteUser: vi.fn((user: { id: string } | null) =>
-    user ? { label: 'Alice Admin', role: 'admin' } : null,
-  ),
+const { mockGetCurrentPublicUser } = vi.hoisted(() => ({
+  mockGetCurrentPublicUser: vi.fn(async (): Promise<{ id: string; displayName?: string; role?: string } | null> => null),
 }));
 
 vi.mock('next/headers', () => ({
@@ -27,9 +24,12 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/',
 }));
 
+vi.mock('next/navigation.js', () => ({
+  usePathname: () => '/',
+}));
+
 vi.mock('@/lib/auth', () => ({
   getCurrentPublicUser: mockGetCurrentPublicUser,
-  toSuiteUser: mockToSuiteUser,
 }));
 
 vi.mock('@/lib/server', () => ({
@@ -42,7 +42,8 @@ vi.mock('@/lib/server', () => ({
   },
 }));
 
-import RootLayout from '../src/app/layout';
+import RootLayout, { metadata, viewport } from '../src/app/layout';
+import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
 
 const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
 
@@ -72,10 +73,6 @@ describe('shell version visibility', () => {
   beforeEach(() => {
     mockGetCurrentPublicUser.mockReset();
     mockGetCurrentPublicUser.mockResolvedValue(null);
-    mockToSuiteUser.mockReset();
-    mockToSuiteUser.mockImplementation((user: { id: string } | null) =>
-      user ? { label: 'Alice Admin', role: 'admin' } : null,
-    );
 
     fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -103,6 +100,18 @@ describe('shell version visibility', () => {
     globalThis.fetch = originalFetch;
   });
 
+  it('uses core metadata and viewport defaults', () => {
+    expect(metadata).toEqual(serviceMetadata('af-template', { description: 'Agent Fabric service' }));
+    expect(viewport).toEqual(serviceViewport());
+  });
+
+  it('renders canonical navigation icons and content frame', async () => {
+    const container = mount(await RootLayout({ children: createElement('div', null, 'body') }));
+    expect(container.querySelector('a[href="/"] svg[width="18"][height="18"]')).not.toBeNull();
+    expect(container.querySelector('a[href="/assistant"] svg[width="18"][height="18"]')).not.toBeNull();
+    expect(container.querySelector('[data-service-frame="true"][data-wide="false"]')).not.toBeNull();
+  });
+
   it('does not call /api/health or render version when signed out', async () => {
     const element = await RootLayout({
       children: createElement('main', null, 'signed out body'),
@@ -118,8 +127,8 @@ describe('shell version visibility', () => {
     expect(container.textContent).not.toContain('0.2.1');
   });
 
-  it('calls /api/health and renders version when signed in', async () => {
-    mockGetCurrentPublicUser.mockResolvedValue({ id: 'user-1' });
+  it('renders version and readable user without fetching health when signed in', async () => {
+    mockGetCurrentPublicUser.mockResolvedValue({ id: 'user-1', displayName: 'Alice Admin', role: 'admin' });
 
     const element = await RootLayout({
       children: createElement('main', null, 'signed in body'),
@@ -131,7 +140,8 @@ describe('shell version visibility', () => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
       return url.includes('/api/health');
     });
-    expect(healthCalls).toHaveLength(1);
+    expect(healthCalls).toHaveLength(0);
+    expect(container.textContent).toContain('Alice Admin');
     expect(container.textContent).toContain('v0.2.1');
   });
 });

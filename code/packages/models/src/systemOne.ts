@@ -41,16 +41,28 @@ export class SystemOneError extends Error {
   }
 }
 
-/** Single `noul` answer as returned by `POST /v1/systemone`. */
+/**
+ * Single answer as returned by `POST /v1/systemone`. Despite its name it covers
+ * `noul`, `choice` and `score` answers; `type` tells which fields are set. The
+ * fields are typed as the server documents them and are not checked at runtime.
+ */
 export interface SystemOneNoulAnswer {
   /** Answer kind (e.g. `noul`). */
   type?: string;
-  /** Noul score. */
+  /** `noul`: probability that the answer is true. */
   noul?: number;
   /** Probability score. */
   probability?: number;
-  /** Generic score. */
+  /** `score`: expected level index, can lie between two levels. */
   score?: number;
+  /** `choice`: the option with the highest probability. */
+  choice?: string;
+  /** `choice`: probability per option. `score`: probability per level index. */
+  probabilities?: Record<string, number>;
+  /** `score`: description of each level index, as sent in the question. */
+  legend?: Record<string, unknown>;
+  /** `choice` and `score`: confidence from 0 to 1. */
+  confidence?: number;
   /** Additional service-specific fields. */
   [key: string]: unknown;
 }
@@ -86,8 +98,8 @@ export interface SystemOneRequest {
   model?: string;
   /** Primary input text or prompt for the decision. */
   input?: string;
-  /** State text evaluated by the `questions` map (SystemOne `state` field). */
-  state?: string;
+  /** Text or object evaluated by the `questions` map (SystemOne `state` field). */
+  state?: string | object;
   /** Question map evaluated by SystemOne (`{ key: { type, instructions } }`). */
   questions?: Record<string, SystemOneQuestion>;
   /** Optional structured context passed to SystemOne. */
@@ -222,9 +234,13 @@ function validateRequest(request: SystemOneRequest): void {
     );
   }
 
-  if (request.state !== undefined && typeof request.state !== 'string') {
+  if (
+    request.state !== undefined &&
+    typeof request.state !== 'string' &&
+    !isRecord(request.state)
+  ) {
     throw new SystemOneError(
-      'Invalid SystemOne request: "state" must be a string when provided.',
+      'Invalid SystemOne request: "state" must be a string or an object when provided.',
       { code: 'INVALID_REQUEST' },
     );
   }

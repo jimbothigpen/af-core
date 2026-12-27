@@ -4,7 +4,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 
 const { mockUsePathname } = vi.hoisted(() => ({
   mockUsePathname: vi.fn<() => string | null>(() => '/'),
@@ -249,6 +250,34 @@ describe('ServiceShell', () => {
       </ThemeProvider>,
     );
     expect(secondContainer.querySelector('aside')?.getAttribute('data-collapsed')).toBe('true');
+  });
+
+  it('takes over a server page without an error when the sidebar was left collapsed', () => {
+    window.localStorage.setItem('af-suite-sidebar-collapsed', 'true');
+    const page = (
+      <ThemeProvider defaultMode="light">
+        <ServiceShell service={{ slug: 'af-agnt' }} nav={SAMPLE_NAV} session={null}>
+          <p>body</p>
+        </ServiceShell>
+      </ThemeProvider>
+    );
+    const html = renderToString(page);
+    expect(html).toContain('data-collapsed="false"');
+
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    const onRecoverableError = vi.fn();
+    let root!: Root;
+    act(() => {
+      root = hydrateRoot(container, page, { onRecoverableError });
+    });
+    mounted.push({ root, container });
+
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    const aside = container.querySelector('aside');
+    expect(aside?.getAttribute('data-collapsed')).toBe('true');
+    expect(aside?.className).not.toContain('transition-[width]');
   });
 
   it('never shows build or commit "unknown" and puts build/commit in the tooltip', () => {

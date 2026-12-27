@@ -523,6 +523,10 @@ export async function setupAudit(
 }
 ```
 
+Inside a transaction, use `createMutationAuditor`, not `writeAudit`. `writeAudit` never throws, so a failed audit insert is swallowed while PostgreSQL has already aborted the transaction, and the caller silently loses it. `createMutationAuditor` throws, so the transaction rolls back visibly.
+
+`af-verify --strict-adapters` only applies to the adapters check: always combine it with `--checks adapters` (for example `af-verify --checks adapters --strict-adapters`).
+
 ### Settings and options with defaults
 
 | Symbol | Option / Setting | Default | Notes |
