@@ -22,7 +22,6 @@ import {
   type ConfigDiff,
 } from '../../src/ui/config-assistant-panel.js';
 import { ConfigConflictError } from '../../src/config/index.js';
-import { BUILT_IN_SETTINGS_TAB_IDS, SettingsDialogue, defaultSettingsTabs } from '../../src/ui/settings-dialogue.js';
 
 function configWith(entries: ConfigAssistantEntry[]): ConfigAssistantConfig & {
   set: ReturnType<typeof vi.fn>;
@@ -192,34 +191,6 @@ describe('ConfigAssistantPanel (static render)', () => {
   it('omits the settings summary when there are no entries', () => {
     const html = renderToStaticMarkup(<ConfigAssistantPanel config={configWith([])} />);
     expect(html).not.toContain('Current settings');
-  });
-});
-
-describe('SettingsDialogue config assistant wiring', () => {
-  it('exposes configAssistant as a built-in tab id', () => {
-    expect(BUILT_IN_SETTINGS_TAB_IDS).toContain('configAssistant');
-  });
-
-  it('defaults the config assistant tab to a live panel', () => {
-    const tabs = defaultSettingsTabs();
-    const tab = tabs.find((entry) => entry.id === 'configAssistant');
-    expect(tab).toBeDefined();
-    const html = renderToStaticMarkup(<>{tab!.content}</>);
-    expect(html).toContain('data-panel="config-assistant"');
-  });
-
-  it('renders a supplied config assistant panel in the tab', () => {
-    const html = renderToStaticMarkup(
-      <SettingsDialogue
-        open
-        onClose={() => undefined}
-        defaultTabId="configAssistant"
-        configAssistant={<ConfigAssistantPanel config={configWith([])} title="Service Config Bot" />}
-      />,
-    );
-    expect(html).toContain('Config Assistant');
-    expect(html).toContain('Service Config Bot');
-    expect(html).toContain('data-panel="config-assistant"');
   });
 });
 

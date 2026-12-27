@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { act, isValidElement } from 'react';
+import { act } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import * as uiExports from '../../src/ui/index.js';
 import {
   AppShell,
   Button,
@@ -13,14 +14,12 @@ import {
   PageLayout,
   RequestState,
   Select,
-  SettingsDialogue,
   StatusPill,
   Switch,
   Tabs,
   Textarea,
   ThemeProvider,
   ThemeToggleButton,
-  defaultSettingsTabs,
   useTheme,
 } from '../../src/ui/index.js';
 
@@ -295,38 +294,8 @@ it('AppShell renders sidebar nav and a mobile bottom nav', () => {
     expect(html).not.toContain('aria-label="Sign out"');
   });
 
-  it('SettingsDialogue renders the built-in tabs by default', () => {
-    const html = renderToStaticMarkup(
-      <ThemeProvider>
-        <SettingsDialogue open onClose={() => undefined} />
-      </ThemeProvider>,
-    );
-    for (const label of ['Appearance', 'Config Assistant']) {
-      expect(html).toContain(label);
-    }
-    for (const removed of ['API Keys', 'Audit Log', 'Models &amp; Providers']) {
-      expect(html).not.toContain(removed);
-    }
-  });
-
-  it('SettingsDialogue renders custom tabs and honours the default tab', () => {
-    const tabs = [
-      { id: 'one', label: 'One', content: <p>first</p> },
-      { id: 'two', label: 'Two', content: <p>second</p> },
-    ];
-    const html = renderToStaticMarkup(
-      <SettingsDialogue open onClose={() => undefined} tabs={tabs} defaultTabId="two" />,
-    );
-    expect(html).toContain('One');
-    expect(html).toContain('second');
-    expect(html).not.toContain('first');
-  });
-
-  it('defaultSettingsTabs returns the two built-ins', () => {
-    const tabs = defaultSettingsTabs();
-    expect(tabs).toHaveLength(2);
-    expect(tabs.map((tab) => tab.id)).toEqual(['appearance', 'configAssistant']);
-    expect(tabs.every((tab) => isValidElement(tab.content))).toBe(true);
+  it('does not export deprecated dialogue symbols', () => {
+    expect(Object.keys(uiExports).filter((name) => name.includes('Dialogue'))).toEqual([]);
   });
 });
 

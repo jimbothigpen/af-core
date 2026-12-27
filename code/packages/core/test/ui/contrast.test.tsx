@@ -10,9 +10,7 @@ import {
   createGenerativeWidgetRegistry,
   type GenerativeWidget,
 } from '../../src/ui/generative-widget-registry.js';
-import { SettingsDialogue } from '../../src/ui/settings-dialogue.js';
 import { SplitWorkspace } from '../../src/ui/split-workspace.js';
-import { ThemeProvider } from '../../src/ui/theme-provider.js';
 
 import { afColors } from '../../src/tailwind/tokens.js';
 import { Button } from '../../src/ui/primitives.js';
@@ -95,17 +93,6 @@ function tagWith(html: string, marker: string): string {
 }
 
 describe('dark-mode contrast classes', () => {
-  it('SettingsDialogue dialog and built-in tabs set explicit text colours', () => {
-    const html = renderToStaticMarkup(
-      <ThemeProvider>
-        <SettingsDialogue open onClose={() => undefined} />
-      </ThemeProvider>,
-    );
-
-    expectClasses(tagWith(html, 'role="dialog"'), CONTRAST);
-    expectClasses(html, MUTED);
-  });
-
   it('ConfirmDialog container, title, body, and cancel button set explicit text colours', () => {
     const html = renderToStaticMarkup(
       <ConfirmDialog
