@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Redis } from 'ioredis';
 
@@ -6,11 +9,19 @@ import {
   temporaryDb,
   type TemporaryDb,
 } from '../../src/testing/index.js';
-import { withTransaction } from '../../src/db/index.js';
+import {
+  createDbClient,
+  withTransaction,
+  withWriteLock,
+  runAdvisoryMigrations,
+  type DbClient,
+  type TransactionClient,
+} from '../../src/db/index.js';
 import {
   createRedisIdempotencyStore,
   createSqlIdempotencyStore,
   idempotent,
+  idempotentInTransaction,
   publicError,
   type IdempotencyStore,
 } from '../../src/ops/index.js';
@@ -96,6 +107,223 @@ function tests(makeStore: () => IdempotencyStore) {
   });
 }
 
+async function insertRow(tx: TransactionClient, id: string): Promise<void> {
+  if (tx.backend === 'postgres') await tx.client.query('INSERT INTO app_rows (id) VALUES ($1)', [id]);
+  else tx.sqlite.prepare('INSERT INTO app_rows (id) VALUES (?)').run(id);
+}
+
+async function count(client: DbClient, table: 'app_rows' | 'af_idempotency', column: 'id' | 'key', value: string): Promise<number> {
+  if (client.backend === 'postgres') {
+    const result = await client.pool.query(`SELECT count(*)::int AS n FROM ${table} WHERE ${column} = $1`, [value]);
+    return result.rows[0].n;
+  }
+  return withWriteLock(client, () =>
+    (client.sqlite.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${column} = ?`).get(value) as { n: number }).n);
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function transactionTests(db: () => DbClient) {
+  beforeAll(async () => {
+    const client = db();
+    if (client.backend === 'postgres') await client.pool.query('CREATE TABLE app_rows (id text)');
+    else client.sqlite.exec('CREATE TABLE app_rows (id text)');
+  });
+
+  const options = () => ({ key: randomUUID(), ttlSeconds: 60, fingerprint: 'body-a' });
+  const rows = (id: string) => count(db(), 'app_rows', 'id', id);
+  const records = (key: string) => count(db(), 'af_idempotency', 'key', key);
+  const write = (opts: ReturnType<typeof options>, reply = 'created') =>
+    withTransaction(db(), (tx) => idempotentInTransaction(tx, opts, async () => {
+      await insertRow(tx, opts.key);
+      return { reply };
+    }));
+
+  it('leaves no record and no row when fn fails', async () => {
+    const opts = options();
+    await expect(withTransaction(db(), (tx) => idempotentInTransaction(tx, opts, async () => {
+      await insertRow(tx, opts.key);
+      throw new Error('fn boom');
+    }))).rejects.toThrow('fn boom');
+    expect(await records(opts.key)).toBe(0);
+    expect(await rows(opts.key)).toBe(0);
+    expect(await write(opts)).toEqual({ reply: 'created' });
+    expect(await rows(opts.key)).toBe(1);
+  });
+
+  it('leaves no record and no row when the caller catches the failure and commits', async () => {
+    const opts = options();
+    await withTransaction(db(), async (tx) => {
+      await insertRow(tx, `before-${opts.key}`);
+      await expect(idempotentInTransaction(tx, opts, async () => {
+        await insertRow(tx, opts.key);
+        throw new Error('fn boom');
+      })).rejects.toThrow('fn boom');
+    });
+    expect(await rows(`before-${opts.key}`)).toBe(1);
+    expect(await records(opts.key)).toBe(0);
+    expect(await rows(opts.key)).toBe(0);
+  });
+
+  it('drops record and row when the caller transaction fails later', async () => {
+    const opts = options();
+    await expect(withTransaction(db(), async (tx) => {
+      await idempotentInTransaction(tx, opts, () => insertRow(tx, opts.key).then(() => 'ok'));
+      throw new Error('later boom');
+    })).rejects.toThrow('later boom');
+    expect(await records(opts.key)).toBe(0);
+    expect(await rows(opts.key)).toBe(0);
+  });
+
+  it('returns the stored reply on repeat without writing again', async () => {
+    const opts = options();
+    expect(await write(opts, 'first')).toEqual({ reply: 'first' });
+    expect(await write(opts, 'second')).toEqual({ reply: 'first' });
+    expect(await rows(opts.key)).toBe(1);
+    expect(await records(opts.key)).toBe(1);
+  });
+
+  it('rejects other content with 409', async () => {
+    const opts = options();
+    await write(opts);
+    await expect(write({ ...opts, fingerprint: 'body-b' })).rejects.toMatchObject({
+      status: 409,
+      code: 'idempotency_conflict',
+    });
+    expect(await rows(opts.key)).toBe(1);
+  });
+
+  async function race(firstFails: boolean) {
+    const opts = options();
+    const started = deferred();
+    const gate = deferred();
+    const first = withTransaction(db(), (tx) => idempotentInTransaction(tx, opts, async () => {
+      await insertRow(tx, opts.key);
+      started.resolve();
+      await gate.promise;
+      if (firstFails) throw new Error('first boom');
+      return { reply: 'first' };
+    }));
+    const firstOutcome = first.catch((error: Error) => error.message);
+    await started.promise;
+    let settled = false;
+    const second = write(opts, 'second').finally(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(settled).toBe(false);
+    gate.resolve();
+    expect(await firstOutcome).toEqual(firstFails ? 'first boom' : { reply: 'first' });
+    expect(await second).toEqual({ reply: firstFails ? 'second' : 'first' });
+    expect(await rows(opts.key)).toBe(1);
+  }
+
+  it('lets a parallel call wait for the first and replay its reply', async () => { await race(false); });
+
+  it('lets a parallel call write once when the first fails', async () => { await race(true); });
+
+  it('returns a key found by lookup without writing', async () => {
+    const opts = options();
+    const fn = vi.fn(async () => ({ reply: 'new' }));
+    const lookup = vi.fn(async (_key: string) => ({ fingerprint: 'body-a', reply: { reply: 'old' } }));
+    const call = (fingerprint: string) => withTransaction(db(), (tx) =>
+      idempotentInTransaction(tx, { ...opts, fingerprint, lookup }, fn));
+    expect(await call('body-a')).toEqual({ reply: 'old' });
+    await expect(call('body-b')).rejects.toMatchObject({ status: 409, code: 'idempotency_conflict' });
+    expect(lookup).toHaveBeenCalledWith(opts.key);
+    expect(fn).not.toHaveBeenCalled();
+    expect(await records(opts.key)).toBe(0);
+  });
+
+  it('runs fn when lookup finds nothing and does not ask it again for a stored key', async () => {
+    const opts = options();
+    const lookup = vi.fn(async () => null);
+    const call = () => withTransaction(db(), (tx) =>
+      idempotentInTransaction(tx, { ...opts, lookup }, () => 'fresh'));
+    expect(await call()).toBe('fresh');
+    expect(await call()).toBe('fresh');
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays an HTTP reply', async () => {
+    const opts = options();
+    const call = () => withTransaction(db(), (tx) => idempotentInTransaction(tx, opts, () =>
+      new Response('made', { status: 201, headers: { 'x-result': 'created' } })));
+    expect(await (await call()).text()).toBe('made');
+    const replay = await call();
+    expect(replay.status).toBe(201);
+    expect(replay.headers.get('x-result')).toBe('created');
+    expect(await replay.text()).toBe('made');
+  });
+
+  it('writes nothing for a transient Response', async () => {
+    for (const status of [500, 408, 429]) {
+      const opts = options();
+      const response = await withTransaction(db(), (tx) => idempotentInTransaction(tx, opts, async () => {
+        await insertRow(tx, opts.key);
+        return new Response('later', { status });
+      }));
+      expect(response.status).toBe(status);
+      expect(await records(opts.key)).toBe(0);
+      expect(await rows(opts.key)).toBe(0);
+    }
+  });
+
+  it('writes nothing when the reply cannot be stored', async () => {
+    const opts = options();
+    await expect(withTransaction(db(), (tx) => idempotentInTransaction(tx, opts, async () => {
+      await insertRow(tx, opts.key);
+      return 1n;
+    }))).rejects.toThrow(TypeError);
+    expect(await records(opts.key)).toBe(0);
+    expect(await rows(opts.key)).toBe(0);
+  });
+
+  it('respects a key held by idempotent() and replays its reply', async () => {
+    const opts = options();
+    const store = createSqlIdempotencyStore(db());
+    await store.claim(opts.key, { token: 'other', fingerprint: 'body-a' }, 60);
+    await expect(write(opts)).rejects.toMatchObject({ status: 409, code: 'idempotency_in_progress', retryAfter: 1 });
+    await store.release(opts.key, 'other');
+    await idempotent({ ...opts, store }, async () => ({ reply: 'plain' }));
+    expect(await write(opts)).toEqual({ reply: 'plain' });
+    expect(await rows(opts.key)).toBe(0);
+  });
+
+  it('runs again after the TTL', async () => {
+    const opts = { ...options(), ttlSeconds: 0.05 };
+    await write(opts, 'old');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await write(opts, 'new')).toEqual({ reply: 'new' });
+  });
+
+  it('removes expired records', async () => {
+    const stale = { ...options(), ttlSeconds: 0.01 };
+    await write(stale);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 120_000 });
+    try {
+      await write(options());
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await records(stale.key)).toBe(0);
+  });
+
+  it('rejects an invalid TTL, a plain client and an ended transaction', async () => {
+    const fn = vi.fn();
+    await expect(withTransaction(db(), (tx) =>
+      idempotentInTransaction(tx, { ...options(), ttlSeconds: 0 }, fn))).rejects.toThrow(RangeError);
+    await expect(idempotentInTransaction(db() as unknown as TransactionClient, options(), fn))
+      .rejects.toThrow(TypeError);
+    const ended = await withTransaction(db(), (tx) => tx);
+    await expect(idempotentInTransaction(ended, options(), fn)).rejects.toThrow('already ended');
+    expect(fn).not.toHaveBeenCalled();
+  });
+}
+
 describe.skipIf(!redisUrl)('idempotency Redis', () => {
   let client: Redis;
   beforeAll(() => { client = new Redis(redisUrl!); });
@@ -114,6 +342,26 @@ describe('idempotency SQLite', () => {
     await temp.cleanup();
   });
   tests(() => store);
+  transactionTests(() => temp.client);
+
+  it('serializes two clients of one database file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'idempotency-'));
+    const path = join(dir, 'db.sqlite');
+    const a = await createDbClient({ backend: 'sqlite', sqlitePath: path, env: {} });
+    const b = await createDbClient({ backend: 'sqlite', sqlitePath: path, env: {} });
+    try {
+      await runAdvisoryMigrations(a, { env: {} });
+      const opts = { key: randomUUID(), ttlSeconds: 60, fingerprint: 'body-a' };
+      const call = (client: DbClient) => withTransaction(client, (tx) =>
+        idempotentInTransaction(tx, opts, () => randomUUID()));
+      const [first, second] = await Promise.all([call(a), call(b)]);
+      expect(second).toBe(first);
+    } finally {
+      await a.close();
+      await b.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it('renews short lease while fn runs and uses Retry-After: 1', async () => {
     const opts = { store, key: randomUUID(), ttlSeconds: 86_400, leaseSeconds: 0.09, fingerprint: 'body-lease' };
@@ -240,4 +488,52 @@ describe.skipIf(!databaseUrl)('idempotency PostgreSQL', () => {
     await temp.cleanup();
   });
   tests(() => store);
+  transactionTests(() => temp.client);
+
+  async function held(run: (opts: { key: string; ttlSeconds: number; fingerprint: string }) => Promise<void>) {
+    const opts = { key: randomUUID(), ttlSeconds: 60, fingerprint: 'body-a' };
+    const started = deferred();
+    const gate = deferred();
+    const first = withTransaction(temp.client, (tx) => idempotentInTransaction(tx, opts, async () => {
+      started.resolve();
+      await gate.promise;
+      return 'first';
+    }));
+    await started.promise;
+    try {
+      await run(opts);
+    } finally {
+      gate.resolve();
+      await first;
+    }
+  }
+
+  it('answers 409 with Retry-After when the wait hits lock_timeout, and the transaction stays usable', async () => {
+    await held(async (opts) => {
+      await withTransaction(temp.client, async (tx) => {
+        if (tx.backend !== 'postgres') throw new Error('expected postgres');
+        await tx.client.query("SET LOCAL lock_timeout = '100ms'");
+        const error = await idempotentInTransaction(tx, opts, () => 'dup').catch((err: unknown) => err);
+        const response = publicError(error);
+        expect(response.status).toBe(409);
+        expect(response.headers.get('retry-after')).toBe('1');
+        expect((await tx.client.query('SELECT 1 AS one')).rows[0].one).toBe(1);
+      });
+    });
+  });
+
+  it('answers 409 with Retry-After when a repeatable read snapshot predates the first commit', async () => {
+    const opts = { key: randomUUID(), ttlSeconds: 60, fingerprint: 'body-a' };
+    await expect(withTransaction(temp.client, async (tx) => {
+      if (tx.backend !== 'postgres') throw new Error('expected postgres');
+      await tx.client.query('SELECT 1');
+      const other = await (temp.client as Extract<DbClient, { backend: 'postgres' }>).pool.query(
+        `INSERT INTO af_idempotency (key, token, fingerprint, reply, expires_at)
+         VALUES ($1, 'other', 'body-a', '{"kind":"json","value":"first"}', now() + interval '1 minute')`,
+        [opts.key],
+      );
+      expect(other.rowCount).toBe(1);
+      return idempotentInTransaction(tx, opts, () => 'dup');
+    }, { isolation: 'repeatable read' })).rejects.toMatchObject({ status: 409, retryAfter: 1 });
+  });
 });
