@@ -314,6 +314,49 @@ const jsx = (tag: RegExp, attribute?: { name: string; value: string }): Detector
       literalText(property.initializer) === attribute.value);
   });
 
+/** Name of the variable or property that a value is stored in. */
+function holderName(node: ts.Node): string {
+  const t = getTs();
+  for (let current = node.parent; current; current = current.parent) {
+    if (t.isVariableDeclaration(current) || t.isPropertyDeclaration(current) || t.isPropertyAssignment(current) || t.isParameter(current)) {
+      return current.name.getText();
+    }
+    if (t.isBinaryExpression(current)) {
+      const operator = current.operatorToken.kind;
+      if (operator >= t.SyntaxKind.FirstAssignment && operator <= t.SyntaxKind.LastAssignment) return current.left.getText().split('.').pop()!;
+    } else if (!t.isParenthesizedExpression(current) && !t.isConditionalExpression(current) && !t.isCallExpression(current) &&
+      !t.isAsExpression(current) && !t.isSatisfiesExpression(current) && !t.isNonNullExpression(current)) {
+      break;
+    }
+  }
+  return '';
+}
+
+/**
+ * Name and text of the named function around a node, so that a callback such as
+ * in `useEffect` belongs to it; without a named one, of the outermost function.
+ */
+function surroundingFunction(node: ts.Node): string {
+  const t = getTs();
+  let found = '';
+  for (let current = node.parent; current; current = current.parent) {
+    if (!t.isFunctionLike(current)) continue;
+    const name = current.name?.getText() ?? (t.isArrowFunction(current) || t.isFunctionExpression(current) ? holderName(current) : '');
+    found = `${name} ${current.getText()}`;
+    if (name) break;
+  }
+  return found;
+}
+
+const registersResources = nodes((node) =>
+  getTs().isCallExpression(node) && /^(?:registerResource|resource|setRequestHandler)$/.test(callee(node)?.split('.').pop() ?? ''));
+const skillUris = strings(/^skill:\/\//);
+const passwordInputs = jsx(/^input$/, { name: 'type', value: 'password' });
+const loginSigns: readonly Detector[] = [
+  strings(/\/login/),
+  ...['name', 'autoComplete'].map((name) => jsx(/^input$/, { name, value: 'username' })),
+];
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'drizzle-kit migrate': strings(/drizzle-kit\s+migrate/),
@@ -378,14 +421,15 @@ const DETECTORS: Readonly<Record<string, Detector>> = {
   'rate-limiter-flexible (memory)': packages(['rate-limiter-flexible'], 'RateLimiterMemory'),
   'rate-limiter-flexible (Redis)': packages(['rate-limiter-flexible'], 'RateLimiterRedis'),
   'Map<string, number[]> rate limiters': nodes((node) =>
-    callee(node) === 'Map' && (node as ts.NewExpression).typeArguments?.map((type) => type.getText()).join(',') === 'string,number[]'),
+    callee(node) === 'Map' && (node as ts.NewExpression).typeArguments?.map((type) => type.getText()).join(',') === 'string,number[]' &&
+    /hit|rate|limit|bucket|window|attempt|request/i.test(holderName(node))),
   'raw @modelcontextprotocol/server wiring': packages(['@modelcontextprotocol/server', '@modelcontextprotocol/sdk/server']),
   'raw @modelcontextprotocol/client wiring': packages(['@modelcontextprotocol/client', '@modelcontextprotocol/sdk/client']),
   'custom JSON-RPC fetch': nodes((node) => {
     const t = getTs();
     return t.isPropertyAssignment(node) && node.name.getText().replace(/["']/g, '') === 'jsonrpc';
   }),
-  'custom skill:// resource handlers': strings(/^skill:\/\//),
+  'custom skill:// resource handlers': (scan) => (registersResources(scan).length > 0 ? skillUris(scan) : []),
   'gray-matter frontmatter parsing': packages(['gray-matter']),
   'WWW-Authenticate header formatting': strings(/^www-authenticate$/i),
   'NextResponse.json error wrappers': nodes((node) => (answeredStatus(node) ?? 0) >= 400),
@@ -436,13 +480,17 @@ const DETECTORS: Readonly<Record<string, Detector>> = {
   'custom HTML tables': jsx(/^table$/),
   'custom modal/dialog components': jsx(/^\w+$/, { name: 'role', value: 'dialog' }),
   'window.confirm': calls(/^(?:window\.)?confirm$/),
-  'custom login forms': jsx(/^input$/, { name: 'type', value: 'password' }),
+  'custom login forms': (scan) => (loginSigns.some((sign) => sign(scan).length > 0) ? passwordInputs(scan) : []),
   'custom Button/Input/Card/Tabs components': nodes((node) => {
     const t = getTs();
     return (t.isFunctionDeclaration(node) || t.isVariableDeclaration(node)) && /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
       /^(?:Button|Input|Card|Tabs)$/.test(node.name?.getText() ?? '');
   }),
-  'custom localStorage theme providers': calls(/localStorage\.setItem$|^\.setItem$/),
+  'custom localStorage theme providers': nodes((node) => {
+    if (!/localStorage\.setItem$|^\.setItem$/.test(callee(node) ?? '')) return false;
+    const key = (node as ts.CallExpression).arguments?.[0]?.getText() ?? '';
+    return /theme/i.test(`${key} ${surroundingFunction(node)}`);
+  }),
   'hand-drawn service SVGs': jsx(/^svg$/),
   'custom tailwind.config colors and font tokens': nodes((node) => {
     const t = getTs();
