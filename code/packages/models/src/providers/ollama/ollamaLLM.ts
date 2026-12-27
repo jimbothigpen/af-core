@@ -158,7 +158,9 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
     };
   }
 
-  private resolveSignal(input: GenerateTextInput): AbortSignal | undefined {
+  private resolveSignal(
+    input: Pick<GenerateTextInput, 'signal' | 'options'>,
+  ): AbortSignal | undefined {
     const baseSignal =
       input.signal ?? input.options?.signal ?? this.config.options?.signal;
     const timeoutMs =
@@ -192,7 +194,7 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
     });
   }
 
-  private resolveModelAndFormat(input: GenerateTextInput): {
+  private resolveModelAndFormat(input: Pick<GenerateTextInput, 'options'>): {
     model: string;
     format?: string | Record<string, unknown>;
   } {
@@ -221,12 +223,21 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
     };
   }
 
-  async generateText(input: GenerateTextInput): Promise<GenerateTextOutput> {
+  private prepareChat(input: Pick<GenerateTextInput, 'signal' | 'options'>): {
+    signal?: AbortSignal;
+    model: string;
+    format?: string | Record<string, unknown>;
+  } {
     const signal = this.resolveSignal(input);
     if (signal?.aborted) {
       throw signal.reason ?? new DOMException('Aborted', 'AbortError');
     }
     const { model, format } = this.resolveModelAndFormat(input);
+    return { signal, model, format };
+  }
+
+  async generateText(input: GenerateTextInput): Promise<GenerateTextOutput> {
+    const { signal, model, format } = this.prepareChat(input);
     const ollamaTools = toOllamaTools(input.tools);
 
     const res = await this.getClient(signal).chat({
@@ -262,11 +273,7 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
   async *streamText(
     input: GenerateTextInput,
   ): AsyncGenerator<StreamTextOutput> {
-    const signal = this.resolveSignal(input);
-    if (signal?.aborted) {
-      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
-    }
-    const { model, format } = this.resolveModelAndFormat(input);
+    const { signal, model, format } = this.prepareChat(input);
     const ollamaTools = toOllamaTools(input.tools);
 
     const stream = await this.getClient(signal).chat({
@@ -322,27 +329,16 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
   }
 
   async generateObject<T>(input: GenerateObjectInput): Promise<T> {
-    const response = await this.ollamaClient.chat({
-      model: this.config.model,
+    const { signal, model } = this.prepareChat(input);
+
+    const response = await this.getClient(signal).chat({
+      model,
       messages: this.convertToOllamaMessages(input.messages),
       format: z.toJSONSchema(input.schema),
-      ...(reasoningModels.find((m) => this.config.model.includes(m))
+      ...(reasoningModels.find((m) => model.includes(m))
         ? { think: false }
         : {}),
-      options: {
-        top_p: input.options?.topP ?? this.config.options?.topP,
-        temperature:
-          input.options?.temperature ?? this.config.options?.temperature ?? 0.7,
-        num_predict: input.options?.maxTokens ?? this.config.options?.maxTokens,
-        frequency_penalty:
-          input.options?.frequencyPenalty ??
-          this.config.options?.frequencyPenalty,
-        presence_penalty:
-          input.options?.presencePenalty ??
-          this.config.options?.presencePenalty,
-        stop:
-          input.options?.stopSequences ?? this.config.options?.stopSequences,
-      },
+      options: this.buildChatOptions(input.options),
     });
 
     try {
@@ -359,41 +355,41 @@ class OllamaLLM extends BaseLLM<OllamaLLMConfig> {
   }
 
   async *streamObject<T>(input: GenerateObjectInput): AsyncGenerator<T> {
+    const { signal, model } = this.prepareChat(input);
     let recievedObj = '';
 
-    const stream = await this.ollamaClient.chat({
-      model: this.config.model,
+    const stream = await this.getClient(signal).chat({
+      model,
       messages: this.convertToOllamaMessages(input.messages),
       format: z.toJSONSchema(input.schema),
       stream: true,
-      ...(reasoningModels.find((m) => this.config.model.includes(m))
+      ...(reasoningModels.find((m) => model.includes(m))
         ? { think: false }
         : {}),
-      options: {
-        top_p: input.options?.topP ?? this.config.options?.topP,
-        temperature:
-          input.options?.temperature ?? this.config.options?.temperature ?? 0.7,
-        num_predict: input.options?.maxTokens ?? this.config.options?.maxTokens,
-        frequency_penalty:
-          input.options?.frequencyPenalty ??
-          this.config.options?.frequencyPenalty,
-        presence_penalty:
-          input.options?.presencePenalty ??
-          this.config.options?.presencePenalty,
-        stop:
-          input.options?.stopSequences ?? this.config.options?.stopSequences,
-      },
+      options: this.buildChatOptions(input.options),
     });
 
-    for await (const chunk of stream) {
-      recievedObj += chunk.message.content;
+    const onAbort = (): void => {
+      stream.abort();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
-      try {
-        yield parse(recievedObj) as T;
-      } catch (err) {
-        console.log('Error parsing partial object from Ollama:', err);
-        yield {} as T;
+    try {
+      for await (const chunk of stream) {
+        if (signal?.aborted) {
+          throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+        }
+        recievedObj += chunk.message.content;
+
+        try {
+          yield parse(recievedObj) as T;
+        } catch (err) {
+          console.log('Error parsing partial object from Ollama:', err);
+          yield {} as T;
+        }
       }
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 }

@@ -1036,3 +1036,191 @@ describe('OpenAILLM stream completion with local HTTP server', () => {
     );
   });
 });
+
+describe('OllamaLLM generateObject and streamObject with local HTTP server', () => {
+  async function withOllamaServer(
+    handler: (
+      req: import('node:http').IncomingMessage,
+      res: import('node:http').ServerResponse,
+    ) => void,
+    fn: (baseUrl: string) => Promise<void>,
+  ): Promise<void> {
+    const { createServer } = await import('node:http');
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer(handler);
+    server.on('connection', (sock) => {
+      sockets.add(sock);
+      sock.on('close', () => sockets.delete(sock));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = server.address() as import('node:net').AddressInfo;
+    try {
+      await fn(`http://127.0.0.1:${addr.port}`);
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  const readJsonBody = async (
+    req: import('node:http').IncomingMessage,
+  ): Promise<Record<string, any>> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  };
+
+  it('does not send a request when signal is already aborted', async () => {
+    let requestCount = 0;
+    await withOllamaServer(
+      (_req, res) => {
+        requestCount += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: 'llama3.2',
+            created_at: '2026-01-01T00:00:00Z',
+            message: { role: 'assistant', content: '{"answer":"ok"}' },
+            done: true,
+          }),
+        );
+      },
+      async (baseUrl) => {
+        const llm = new OllamaLLM({
+          baseURL: baseUrl,
+          model: 'llama3.2',
+        });
+        const schema = z.object({ answer: z.string() });
+
+        const genController = new AbortController();
+        genController.abort(new Error('cancelled generateObject'));
+        await expect(
+          llm.generateObject({
+            schema,
+            messages: [{ role: 'user', content: 'hi' }],
+            signal: genController.signal,
+          }),
+        ).rejects.toThrow(/cancelled generateObject/);
+
+        const streamController = new AbortController();
+        streamController.abort(new Error('cancelled streamObject'));
+        await expect(
+          (async () => {
+            for await (const _chunk of llm.streamObject({
+              schema,
+              messages: [{ role: 'user', content: 'hi' }],
+              signal: streamController.signal,
+            })) {
+              // drain
+            }
+          })(),
+        ).rejects.toThrow(/cancelled streamObject/);
+
+        expect(requestCount).toBe(0);
+      },
+    );
+  });
+
+  it('sends chosen model and num_ctx in generateObject and streamObject', async () => {
+    const capturedBodies: Array<Record<string, any>> = [];
+    await withOllamaServer(
+      async (req, res) => {
+        const body = await readJsonBody(req);
+        capturedBodies.push(body);
+        const payload = JSON.stringify({
+          model: body.model,
+          created_at: '2026-01-01T00:00:00Z',
+          message: { role: 'assistant', content: '{"answer":"ok"}' },
+          done: true,
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(body.stream ? `${payload}\n` : payload);
+      },
+      async (baseUrl) => {
+        const llm = new OllamaLLM({
+          baseURL: baseUrl,
+          model: 'default-model',
+          numCtx: 8192,
+        });
+        const schema = z.object({ answer: z.string() });
+
+        const genResult = await llm.generateObject<{ answer: string }>({
+          schema,
+          messages: [{ role: 'user', content: 'hi' }],
+          options: { model: 'chosen-model', numCtx: 16384 } as Record<
+            string,
+            unknown
+          >,
+        });
+        expect(genResult).toEqual({ answer: 'ok' });
+
+        const streamed: Array<{ answer?: string }> = [];
+        for await (const chunk of llm.streamObject<{ answer?: string }>({
+          schema,
+          messages: [{ role: 'user', content: 'hi' }],
+          options: { model: 'chosen-model' },
+        })) {
+          streamed.push(chunk);
+        }
+        expect(streamed.at(-1)).toEqual({ answer: 'ok' });
+
+        expect(capturedBodies).toHaveLength(2);
+        expect(capturedBodies[0]?.model).toBe('chosen-model');
+        expect(capturedBodies[0]?.options?.num_ctx).toBe(16384);
+        expect(capturedBodies[1]?.model).toBe('chosen-model');
+        expect(capturedBodies[1]?.options?.num_ctx).toBe(8192);
+      },
+    );
+  });
+
+  it('ends a hanging answer when timeoutMs expires in generateObject and streamObject', async () => {
+    await withOllamaServer(
+      async (req, res) => {
+        const body = await readJsonBody(req);
+        if (body.stream) {
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+          res.write(
+            `${JSON.stringify({
+              model: body.model,
+              created_at: '2026-01-01T00:00:00Z',
+              message: { role: 'assistant', content: '{"ans' },
+              done: false,
+            })}\n`,
+          );
+        }
+        // Leave the response open to simulate a hanging Ollama answer.
+      },
+      async (baseUrl) => {
+        const llm = new OllamaLLM({
+          baseURL: baseUrl,
+          model: 'llama3.2',
+        });
+        const schema = z.object({ answer: z.string() });
+
+        await expect(
+          llm.generateObject({
+            schema,
+            messages: [{ role: 'user', content: 'hi' }],
+            options: { timeoutMs: 50 },
+          }),
+        ).rejects.toThrow();
+
+        await expect(
+          (async () => {
+            for await (const _chunk of llm.streamObject({
+              schema,
+              messages: [{ role: 'user', content: 'hi' }],
+              options: { timeoutMs: 50 },
+            })) {
+              // drain
+            }
+          })(),
+        ).rejects.toThrow();
+      },
+    );
+  });
+});
