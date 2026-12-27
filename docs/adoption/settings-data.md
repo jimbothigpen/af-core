@@ -429,12 +429,12 @@ Always return the result: on PostgreSQL it is a Promise that the runner waits fo
 
 | Migration list | Tables touched |
 | --- | --- |
-| `coreMigrations` | `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs`, `local_users`, `af_idempotency`, `af_events`, `af_event_marks`, `af_event_webhooks`, `af_event_cursors` |
+| `coreMigrations` | `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs`, `local_users`, `af_idempotency`, `af_events`, `af_event_marks`, `af_event_webhooks`, `af_event_webhook_deliveries`, `af_event_cursors` |
 | `settingsMigrations` | `app_config` |
 | `sessionMigrations` | `user_sessions` |
 | `idempotencyMigrations` | `af_idempotency` |
 | `eventMigrations` | `af_events`, `af_event_marks`, `af_event_cursors` |
-| `eventWebhookMigrations` | `af_event_webhooks` |
+| `eventWebhookMigrations` | `af_event_webhooks`, `af_event_webhook_deliveries` |
 | `usersMigrations` | `users` |
 | `apiKeysMigrations` | `api_keys` |
 | `auditMigrations` | `audit_logs` |

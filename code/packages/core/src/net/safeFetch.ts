@@ -621,17 +621,7 @@ function requestOnce(
 
     signal?.addEventListener('abort', onAbort, { once: true });
     request.on('socket', (socket) => {
-      if (!socket.connecting) {
-        onRequestSent?.();
-        return;
-      }
-      const connectEvent = target.url.protocol === 'https:' ? 'secureConnect' : 'connect';
-      socket.once(connectEvent, () => {
-        onRequestSent?.();
-      });
-    });
-    request.once('finish', () => {
-      onRequestSent?.();
+      socket.once(target.url.protocol === 'https:' ? 'secureConnect' : 'connect', () => onRequestSent?.());
     });
     request.on('error', (err) => finish(() => reject(err)));
     request.setTimeout(timeoutMs, () => {
@@ -658,6 +648,14 @@ async function requestAcrossTargets(
     }
     let requestSent = false;
     const remainingMs = Math.max(1, deadline - Date.now());
+    const left = targets.length - index;
+    // An address that never answers may use only its share of the time, so that the next one gets a turn.
+    const silent = new AbortController();
+    const connectTimer = left > 1
+      ? setTimeout(() => {
+          if (!requestSent) silent.abort(new SafeFetchError('timeout', 'Connection timed out'));
+        }, remainingMs / left)
+      : undefined;
     try {
       return await requestOnce(
         targets[index]!,
@@ -666,7 +664,7 @@ async function requestAcrossTargets(
         body,
         maxBytes,
         remainingMs,
-        signal,
+        AbortSignal.any([signal, silent.signal]),
         onResponseChunk,
         () => {
           requestSent = true;
@@ -675,12 +673,14 @@ async function requestAcrossTargets(
     } catch (error) {
       const canRetry =
         !requestSent &&
-        index + 1 < targets.length &&
+        left > 1 &&
         !signal.aborted &&
-        isRetryableConnectError(error);
+        (silent.signal.aborted || isRetryableConnectError(error));
       if (!canRetry) {
         throw error;
       }
+    } finally {
+      clearTimeout(connectTimer);
     }
   }
   throw new SafeFetchError('dns_failed', 'No resolved addresses available');

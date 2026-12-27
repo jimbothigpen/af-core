@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { blockedAddressRanges, metadataHosts, parseIpLiteral } from '../../src/net/index.js';
@@ -595,6 +596,58 @@ describe('safeFetch (X10)', () => {
       code: 'ECONNREFUSED',
       message: expect.stringContaining('127.0.0.1'),
     });
+  });
+
+  it('gives the next address a turn when the first never answers, also with a body (F40)', async () => {
+    const seen: string[] = [];
+    const silent = createNetServer((socket) => {
+      seen.push(socket.localAddress!);
+      socket.on('error', () => {}).resume();
+    });
+    const port = await new Promise<number>((resolve) => {
+      silent.listen(0, '0.0.0.0', () => resolve((silent.address() as AddressInfo).port));
+    });
+    try {
+      // TLS never completes here, so no request is sent.
+      await expect(
+        safeFetch(`https://silent.example.test:${port}/`, {
+          method: 'POST',
+          body: 'x',
+          timeoutMs: 600,
+          env: {},
+          allowedHosts: ['silent.example.test'],
+          allowedPorts: [port],
+          resolve: async () => [
+            { address: '127.0.0.1', family: 4 },
+            { address: '127.0.0.2', family: 4 },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: 'timeout' });
+      expect(seen).toEqual(['127.0.0.1', '127.0.0.2']);
+    } finally {
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
+    }
+  });
+
+  it('tries the next address with a request body when the first refuses (F40)', async () => {
+    let received = '';
+    const port = await listenPort((req, res) => {
+      req.on('data', (chunk) => { received += chunk; });
+      req.on('end', () => res.end('ok'));
+    });
+    const response = await safeFetch(`http://multi-body.example.test:${port}/`, {
+      method: 'POST',
+      body: 'hello',
+      env: {},
+      allowedHosts: ['multi-body.example.test'],
+      allowedPorts: [port],
+      resolve: async () => [
+        { address: '127.0.0.2', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ],
+    });
+    expect(response.status).toBe(200);
+    expect(received).toBe('hello');
   });
 
   it('does not try a second address after the request was sent (F40)', async () => {

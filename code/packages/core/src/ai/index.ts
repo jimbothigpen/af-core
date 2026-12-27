@@ -21,6 +21,8 @@ export {
   parseCustomHeaders,
   resolveProviderConfig,
   resolveProviderKey,
+  StreamIncompleteError,
+  watchForDone,
 } from './client.js';
 export type {
   AiClient,

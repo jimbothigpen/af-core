@@ -421,7 +421,7 @@ export function buildWebhookEnabledMcpHandler(options: {
 
 - Webhook delivery is **off by default** until `eventOptions.webhooks` is configured.
 - The secret store must be able to encrypt (OpenBao, or `APP_ENCRYPTION_KEY` / `APP_ENCRYPTION_KEY_FILE` set); without it every subscription is refused with `"Webhook subscriptions are unavailable"`.
-- Subscription metadata lives in `af_event_webhooks` while signing secrets are encrypted in `SecretStore`, and expired subscriptions are pruned automatically via `pruneExpired`.
+- Subscription metadata lives in `af_event_webhooks` while signing secrets are encrypted in `SecretStore`, and expired subscriptions are pruned automatically via `pruneExpired`. `af_event_webhook_deliveries` records which events were delivered; `pruneExpired` removes its rows after 24 hours, except the newest delivered one per subscription.
 - Before every non-control webhook delivery, `isStillAllowed({ tenantId, subject, keyId, event })` is checked: returning `false` deletes the subscription, audits the denial, and returns `410`; throwing aborts the attempt so delivery can be retried later.
 - Only `https://` public addresses are allowed as webhook targets unless an exact origin is listed in `trustedOrigins`.
 

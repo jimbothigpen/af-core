@@ -370,6 +370,7 @@ describe('redactText', () => {
     expect(redactText('ghr_FAKE1234567890')).toBe(REDACTED);
     expect(redactText('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig_123')).toBe(REDACTED);
     expect(redactText('enc:v1:iv:tag:cipher')).toBe(REDACTED);
+    expect(redactText('enc:v2:iv:tag:cipher')).toBe(REDACTED);
   });
 
   it('redacts labelled values (password=, passwd=, secret=, token=, api_key=)', () => {

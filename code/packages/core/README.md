@@ -27,7 +27,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
 - `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), `sendWebhook` / `isDeliverableUrl`, URL validation (`assertPublicUrl`), and response size caps.
 - `@agent-fabric/core/cache` — Redis/Sentinel config and fail-open `createCache` / pub-sub helpers.
-- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`).
+- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`). Only a missing file or key (`ENOENT`, `NoSuchKey`) reads as `null`; a missing bucket or an unreadable folder throws.
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/testing` — opt-in `fakeOidcProvider`, `fakeAfKeys`, and `temporaryDb` service-test helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).

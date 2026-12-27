@@ -76,7 +76,7 @@ Bridge entry points (`core-402`):
   - `MAX_RERANK_DOCS = 16`, `MAX_RERANK_DOC_CHARS = 450`, `RERANK_SKIP_THRESHOLD = 3`, `RERANK_TIMEOUT_MS = 35_000`.
   - Fail-open contract: never throws; returns original order with `reranked: false` and `reason` (e.g. `'busy'` when the time budget is spent, `'timeout'`, `'circuit_open'`, `'failed'`, `'no_targets'`). **No `degraded` field** on `RerankResult`.
 - `@agent-fabric/models` (`RerankerClient`, `RerankerClientOptions`, `RerankRequest`, `RerankCallOptions`):
-  - Calls `POST /rerank` with the same document caps and fail-open contract.
+  - Calls `POST /rerank` with the same document caps and fail-open contract. An answer without a single valid score counts as failed; documents without a score come last, in input order.
 - **Time-budget & queue contract:**
   - **Per-target FIFO queue (`concurrency = 1`)** to prevent GPU thrashing under concurrent searches.
   - **Dual time limits**: per-target request timeout (`limitMs`, starting *when the target is acquired*, not while queued, with transport grace) vs total caller budget (`budgetMs`, including queue wait). Total budget expiry returns `reranked: false, reason: 'busy'` **without cooling any target**.

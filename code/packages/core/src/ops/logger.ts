@@ -58,7 +58,7 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /^whsec_[A-Za-z0-9_-]{6,}$/,
   /^sk-[A-Za-z0-9_-]{8,}$/,
   /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
-  /^enc:v1:/,
+  /^enc:v[12]:/,
   /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
 ];
 
@@ -157,7 +157,7 @@ const WHOLE = new RegExp(
   `${START}(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}` +
     '|whsec_[A-Za-z0-9_-]{6,}|af_live_[A-Za-z0-9_-]{8,}' +
     // A JSON web token, and core's encrypted-value form.
-    '|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|enc:v1:[A-Za-z0-9+/=_:-]+)',
+    '|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|enc:v[12]:[A-Za-z0-9+/=_:-]+)',
   'g',
 );
 
@@ -193,7 +193,7 @@ const URL_PASSWORD = /((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^:\s
 
 /**
  * Redacts secrets inside a free-text string: PEM private key blocks, URL
- * passwords, bearer credentials, prefixed API keys, GitHub/JWT/whsec/af_live/enc:v1 tokens,
+ * passwords, bearer credentials, prefixed API keys, GitHub/JWT/whsec/af_live/enc:v1/enc:v2 tokens,
  * header secrets (`x-api-key:`), JSON-labelled secrets (`"password":"..."`),
  * and labelled secrets (`password=`, `token=`, `secret=`, `api_key=`).
  */

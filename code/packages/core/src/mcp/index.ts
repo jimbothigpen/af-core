@@ -88,7 +88,6 @@ export type {
 export { createSqlWebhookSubscriptionStore } from './eventWebhooks.js';
 export type {
   DeliveryClaimStatus,
-  SqlWebhookDeliveryStore,
   SqlWebhookSubscriptionRecord,
   SqlWebhookSubscriptionStore,
   SqlWebhookSubscriptionStoreOptions,

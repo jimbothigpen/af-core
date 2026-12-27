@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import { Stream } from 'openai/core/streaming';
+import { StreamIncompleteError, watchForDone } from '@agent-fabric/core/ai';
 import { zodTextFormat, zodResponseFormat } from 'openai/helpers/zod';
 import type {
   ChatCompletionAssistantMessageParam,
@@ -82,30 +83,7 @@ export class InvalidToolArgumentsError extends Error {
   }
 }
 
-/** Error thrown when an SSE stream ends without a finish reason or `[DONE]` sentinel. */
-export class StreamIncompleteError extends Error {
-  readonly code = 'stream_incomplete';
-
-  constructor(message = 'Stream ended without finish reason or [DONE]') {
-    super(message);
-    this.name = 'StreamIncompleteError';
-  }
-}
-
-/** Passes an SSE body on unchanged and calls `onDone` at its `[DONE]` line, which the SDK does not report. */
-function watchForDone(response: Response, onDone: () => void): Response {
-  const decoder = new TextDecoder();
-  let tail = '';
-  const watcher = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      tail += decoder.decode(chunk, { stream: true });
-      if (/(^|[\r\n])data: ?\[DONE\]/.test(tail)) onDone();
-      tail = tail.slice(-16);
-      controller.enqueue(chunk);
-    },
-  });
-  return new Response(response.body?.pipeThrough(watcher), response);
-}
+export { StreamIncompleteError };
 
 export type OpenAITokenUsage = {
   promptTokens?: number;

@@ -357,7 +357,7 @@ export class StreamIncompleteError extends Error {
 }
 
 /** Passes an SSE body on unchanged and calls `onDone` at its `[DONE]` line, which the SDK does not report. */
-function watchForDone(response: Response, onDone: () => void): Response {
+export function watchForDone(response: Response, onDone: () => void): Response {
   const decoder = new TextDecoder();
   let tail = '';
   const watcher = new TransformStream<Uint8Array, Uint8Array>({

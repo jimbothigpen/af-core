@@ -534,6 +534,31 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
 
       expect(remainingIds).toEqual([{ subscription_id: subActive.id, event_id: 'a-2' }]);
     });
+
+    it('keeps the restart point of a waiting event and gives up undelivered events after a day', async () => {
+      const hour = 60 * 60 * 1000;
+      let nowMs = 1_800_000_000_000;
+      const secrets = createSqlSecretStore(client, { key: encryptionKey });
+      const store = createSqlWebhookSubscriptionStore({ client, secrets, now: () => nowMs });
+      const id = 'sub-restart-point';
+      const claim = async (event: string, done: boolean) => {
+        await store.claimDelivery(id, event, `c-${event}`, 'w', 1_000);
+        if (done) await store.completeDelivery(id, event);
+      };
+      await claim('1', true);
+      nowMs += hour;
+      await claim('2', true);
+      nowMs += 20 * hour;
+      await claim('3', false);
+      nowMs += hour;
+      await claim('4', true);
+      nowMs += 10 * hour;
+      await store.pruneExpired();
+      expect(await store.restartCursor(id)).toBe('c-2');
+      nowMs += 15 * hour;
+      await store.pruneExpired();
+      expect(await store.restartCursor(id)).toBe('c-4');
+    });
   });
 }
 

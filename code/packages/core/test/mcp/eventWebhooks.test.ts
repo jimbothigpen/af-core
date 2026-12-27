@@ -1219,6 +1219,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     cleanups.push(receiver.close);
 
     const faultyStore: SqlWebhookSubscriptionStore = {
+      ...store,
       get: async () => {
         throw new Error('database connection refused at db.example.test:5432');
       },

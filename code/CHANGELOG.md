@@ -4,7 +4,7 @@
 
 ### `@agent-fabric/core`
 
-- **Non-breaking**: added `0010_event_webhook_deliveries` migration (`af_event_webhook_deliveries` table and `af_event_webhooks.start_cursor`) and `SqlWebhookDeliveryStore` methods (`claimDelivery`, `completeDelivery`, `releaseDelivery`, `setStartCursor`, `restartCursor`) in `createSqlWebhookSubscriptionStore`. (`core-778`)
+- **Non-breaking**: added `0010_event_webhook_deliveries` migration (`af_event_webhook_deliveries` table and `af_event_webhooks.start_cursor`) and the methods (`claimDelivery`, `completeDelivery`, `releaseDelivery`, `setStartCursor`, `restartCursor`) of `createSqlWebhookSubscriptionStore`. (`core-778`)
 - **Non-breaking**: `S3StorageProvider.getObject` now treats only `NoSuchKey` as missing (`null`) and rethrows `NoSuchBucket` and bare 404s; `LocalStorageProvider.getObject` and `deleteObject` treat only `ENOENT` as missing and rethrow `EACCES`/`ENOTDIR`. (`core-752`)
 - **Non-breaking**: `isSensitiveKey` and `redactText` in `@agent-fabric/core/ops` now redact separator-normalized secret field names (`privateKey`, `sessionId`, `passphrase`, `encryptionKey`, `clientSecret`, `accessToken`, `refreshToken`) and additional text secret forms (`api_key=...`, JSON-labelled secrets, `x-api-key:`, `whsec_...`, `af_live_...`, PEM private key blocks) while preserving non-secret IDs and prose. (`core-751`)
 - **Non-breaking**: `safeFetch` now tries each validated resolved address in turn on retryable connection faults (`ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`, `ENETDOWN`, `EHOSTDOWN`, `EADDRNOTAVAIL`, `ETIMEDOUT`) within the shared `timeoutMs` deadline, stopping immediately without retrying once the request is sent. (`core-733`)

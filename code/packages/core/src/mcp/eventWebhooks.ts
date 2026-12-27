@@ -44,27 +44,6 @@ export interface SqlWebhookSubscriptionStore extends WebhookSubscriptionStore {
   /** Deletes expired subscriptions (`expiresAt <= beforeMs`), their secrets, and stale delivery rows. */
   pruneExpired(beforeMs?: number): Promise<number>;
   /** Atomically claims an event delivery for `owner` with `ttlMs`; takes over expired claims. */
-  claimDelivery?(
-    subscriptionId: string,
-    eventId: string,
-    cursor: string | null,
-    owner: string,
-    ttlMs: number,
-  ): Promise<DeliveryClaimStatus>;
-  /** Marks a claimed delivery as delivered at the current time. */
-  completeDelivery?(subscriptionId: string, eventId: string): Promise<void>;
-  /** Releases an uncompleted claim held by `owner`. */
-  releaseDelivery?(subscriptionId: string, eventId: string, owner: string): Promise<void>;
-  /** Sets `start_cursor` on the subscription only when it is currently empty. */
-  setStartCursor?(id: string, cursor: string): Promise<void>;
-  /**
-   * Returns the cursor of the newest delivered event claimed before the oldest
-   * undelivered event, or `start_cursor` if none qualifies.
-   */
-  restartCursor?(id: string): Promise<string | null>;
-}
-
-export interface SqlWebhookDeliveryStore extends SqlWebhookSubscriptionStore {
   claimDelivery(
     subscriptionId: string,
     eventId: string,
@@ -72,11 +51,30 @@ export interface SqlWebhookDeliveryStore extends SqlWebhookSubscriptionStore {
     owner: string,
     ttlMs: number,
   ): Promise<DeliveryClaimStatus>;
+  /** Marks a claimed delivery as delivered at the current time. */
   completeDelivery(subscriptionId: string, eventId: string): Promise<void>;
+  /** Releases an uncompleted claim held by `owner`. */
   releaseDelivery(subscriptionId: string, eventId: string, owner: string): Promise<void>;
+  /** Sets `start_cursor` on the subscription only when it is currently empty. */
   setStartCursor(id: string, cursor: string): Promise<void>;
+  /**
+   * Returns the cursor of the newest delivered event claimed before the oldest
+   * undelivered event, or `start_cursor` if none qualifies.
+   */
   restartCursor(id: string): Promise<string | null>;
 }
+
+/**
+ * Deletes delivery rows older than the cutoff. Of the old delivered rows the newest of each subscription
+ * stays: `restartCursor` may need it. An undelivered row that old was given up by the sender long ago.
+ */
+const pruneDeliveriesSql = (cutoff: string): string =>
+  `DELETE FROM af_event_webhook_deliveries AS d
+   WHERE (d.delivered_at IS NULL AND d.created_at < ${cutoff})
+      OR (d.delivered_at < ${cutoff} AND EXISTS (
+        SELECT 1 FROM af_event_webhook_deliveries AS n
+        WHERE n.subscription_id = d.subscription_id AND n.delivered_at < ${cutoff}
+          AND (n.created_at, n.delivered_at, n.event_id) > (d.created_at, d.delivered_at, d.event_id)))`;
 
 interface StoredSecretPayload {
   secret: string;
@@ -209,7 +207,7 @@ function hydrateRecord(
  */
 export function createSqlWebhookSubscriptionStore(
   options: SqlWebhookSubscriptionStoreOptions,
-): SqlWebhookDeliveryStore {
+): SqlWebhookSubscriptionStore {
   const { client, secrets } = options;
   const now = options.now ?? Date.now;
 
@@ -414,27 +412,7 @@ export function createSqlWebhookSubscriptionStore(
         );
         deletedKeys = rows.map((r) => r.secret_key);
 
-        await client.pool.query(
-          `WITH ranked AS (
-             SELECT
-               subscription_id,
-               event_id,
-               delivered_at,
-               ROW_NUMBER() OVER (
-                 PARTITION BY subscription_id
-                 ORDER BY created_at DESC, delivered_at DESC, event_id DESC
-               ) AS rn
-             FROM af_event_webhook_deliveries
-             WHERE delivered_at IS NOT NULL
-           )
-           DELETE FROM af_event_webhook_deliveries d
-           USING ranked r
-           WHERE d.subscription_id = r.subscription_id
-             AND d.event_id = r.event_id
-             AND r.rn > 1
-             AND r.delivered_at < $1`,
-          [deliveryCutoff],
-        );
+        await client.pool.query(pruneDeliveriesSql('$1'), [deliveryCutoff]);
       } else {
         const pruneTx = client.sqlite.transaction((cutoff: number, delCutoff: number) => {
           const rows = client.sqlite
@@ -453,25 +431,7 @@ export function createSqlWebhookSubscriptionStore(
               .prepare('DELETE FROM af_event_webhooks WHERE expires_at <= ?')
               .run(cutoff);
           }
-          client.sqlite
-            .prepare(
-              `DELETE FROM af_event_webhook_deliveries
-               WHERE rowid IN (
-                 SELECT rowid FROM (
-                   SELECT
-                     rowid,
-                     delivered_at,
-                     ROW_NUMBER() OVER (
-                       PARTITION BY subscription_id
-                       ORDER BY created_at DESC, delivered_at DESC, event_id DESC
-                     ) AS rn
-                   FROM af_event_webhook_deliveries
-                   WHERE delivered_at IS NOT NULL
-                 )
-                 WHERE rn > 1 AND delivered_at < ?
-               )`,
-            )
-            .run(delCutoff);
+          client.sqlite.prepare(pruneDeliveriesSql('@cutoff')).run({ cutoff: delCutoff });
           return rows.map((r) => r.secret_key);
         });
         deletedKeys = await withWriteLock(client, () => pruneTx(beforeMs, deliveryCutoff));
