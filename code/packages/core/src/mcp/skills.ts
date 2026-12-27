@@ -15,7 +15,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { open, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 // js-yaml 4.3.3 ships no type declarations and @types/js-yaml is not a dependency; the
 // bindings are typed locally below (`yamlLoad`).
@@ -118,7 +118,7 @@ export interface SkillProviderOptions {
 
 type SkillSource =
   | { kind: 'memory'; body: string; files: Map<string, SkillFile> }
-  | { kind: 'fs'; root: string; files: Set<string> };
+  | { kind: 'fs'; root: string; files: Map<string, string | undefined> };
 
 interface LoadedSkill {
   name: string;
@@ -195,12 +195,41 @@ function isTextMimeType(mimeType: string): boolean {
   );
 }
 
-function isValidUtf8(bytes: Uint8Array): boolean {
+const MIME_PROBE_BYTES = 65_536;
+
+function isValidUtf8(bytes: Uint8Array, truncatedAtBoundary = false): boolean {
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncatedAtBoundary });
     return true;
   } catch {
     return false;
+  }
+}
+
+function mimeTypeFromProbe(filePath: string, probe: Uint8Array, truncatedAtBoundary: boolean): string {
+  const known = MIME_BY_EXTENSION[path.extname(filePath).toLowerCase()];
+  if (known !== undefined) return known;
+  return isValidUtf8(probe, truncatedAtBoundary) ? 'text/plain' : 'application/octet-stream';
+}
+
+async function probeFileMimeType(absolutePath: string, relativePath: string): Promise<string> {
+  const known = MIME_BY_EXTENSION[path.extname(relativePath).toLowerCase()];
+  if (known !== undefined) return known;
+  let handle;
+  try {
+    handle = await open(absolutePath, 'r');
+    const buffer = Buffer.allocUnsafe(MIME_PROBE_BYTES);
+    let offset = 0;
+    while (offset < MIME_PROBE_BYTES) {
+      const { bytesRead } = await handle.read(buffer, offset, MIME_PROBE_BYTES - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return mimeTypeFromProbe(relativePath, buffer.subarray(0, offset), offset === MIME_PROBE_BYTES);
+  } catch {
+    return mimeTypeForPath(relativePath);
+  } finally {
+    await handle?.close();
   }
 }
 
@@ -487,11 +516,14 @@ export async function loadSkillsFromDirectory(
     }
     const relativeFiles: string[] = [];
     for (const dir of SKILL_SUPPORT_DIRS) await collectSupportFiles(skillRoot, dir, relativeFiles);
-    const files: SkillFile[] = relativeFiles.map((relative) => ({
-      path: toPosix(relative),
-      content: '',
-      mimeType: mimeTypeForPath(relative),
-    }));
+    const files: SkillFile[] = [];
+    for (const relative of relativeFiles) {
+      files.push({
+        path: toPosix(relative),
+        content: '',
+        mimeType: await probeFileMimeType(path.join(skillRoot, relative), relative),
+      });
+    }
     const metadata = parseSkillMetadata(body, entry.name);
     skills.push({
       root: skillRoot,
@@ -534,13 +566,13 @@ function buildMemorySkill(definition: SkillDefinition): LoadedSkill {
 
 function buildFsSkill(root: string, definition: SkillDefinition): LoadedSkill {
   assertSkillName(definition.name);
-  const files = new Set<string>();
+  const files = new Map<string, string | undefined>();
   for (const file of definition.files ?? []) {
     const relative = resolveSkillSegments(file.path).join('/');
     if (!isSupportPath(relative)) {
       throw new Error(`Skill file ${JSON.stringify(file.path)} must live under scripts/ or references/`);
     }
-    files.add(relative);
+    files.set(relative, file.mimeType ?? MIME_BY_EXTENSION[path.extname(relative).toLowerCase()]);
   }
   return {
     name: definition.name,
@@ -553,7 +585,7 @@ function buildFsSkill(root: string, definition: SkillDefinition): LoadedSkill {
 }
 
 function skillFileList(skill: LoadedSkill): string[] {
-  return skill.source.kind === 'memory' ? [...skill.source.files.keys()] : [...skill.source.files];
+  return [...skill.source.files.keys()];
 }
 
 interface SkillFileBytes {
@@ -600,7 +632,16 @@ async function readSkillFileBytes(skill: LoadedSkill, relative: string): Promise
   }
   try {
     const bytes = await readFile(absolute);
-    return { path: relative, bytes, mimeType: mimeTypeForPath(relative, bytes) };
+    let mimeType = skill.source.files.get(relative);
+    if (mimeType === undefined) {
+      mimeType = mimeTypeFromProbe(
+        relative,
+        bytes.subarray(0, MIME_PROBE_BYTES),
+        bytes.byteLength >= MIME_PROBE_BYTES,
+      );
+      skill.source.files.set(relative, mimeType);
+    }
+    return { path: relative, bytes, mimeType };
   } catch (error) {
     throw sanitizeFsReadError(skill.name, relative, error);
   }
@@ -610,14 +651,21 @@ async function resolveSupportMimeType(skill: LoadedSkill, relative: string): Pro
   if (skill.source.kind === 'memory') {
     return skill.source.files.get(relative)?.mimeType ?? mimeTypeForPath(relative);
   }
+  const cached = skill.source.files.get(relative);
+  if (cached !== undefined) return cached;
   const known = MIME_BY_EXTENSION[path.extname(relative).toLowerCase()];
-  if (known !== undefined) return known;
-  try {
-    const file = await readSkillFileBytes(skill, relative);
-    return file ? file.mimeType : mimeTypeForPath(relative);
-  } catch {
+  if (known !== undefined) {
+    skill.source.files.set(relative, known);
+    return known;
+  }
+  const absolute = path.resolve(skill.source.root, relative);
+  const contained = path.relative(skill.source.root, absolute);
+  if (contained.startsWith('..') || path.isAbsolute(contained)) {
     return mimeTypeForPath(relative);
   }
+  const detected = await probeFileMimeType(absolute, relative);
+  skill.source.files.set(relative, detected);
+  return detected;
 }
 
 function textResult(uri: string, text: string, mimeType: string): ReadResourceResult {
