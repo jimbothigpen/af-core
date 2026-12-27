@@ -120,6 +120,18 @@ describe('key generation', () => {
   it('rejects an empty service name', () => {
     expect(() => generateApiKey('   ')).toThrow();
   });
+
+  it('gives keys for long service names distinct prefixes with 6 random characters (F46)', () => {
+    const first = generateApiKey('af-template');
+    const second = generateApiKey('af-template');
+    expect(first.prefix).toMatch(/^af-template_live_[A-Za-z0-9_-]{6}$/);
+    expect(second.prefix).toMatch(/^af-template_live_[A-Za-z0-9_-]{6}$/);
+    expect(first.key.startsWith(first.prefix)).toBe(true);
+    expect(second.key.startsWith(second.prefix)).toBe(true);
+    expect(first.prefix).not.toBe(second.prefix);
+    expect(keyPrefix(first.key)).toBe(first.prefix);
+    expect(keyPrefix(first.key, 16)).toBe(first.prefix);
+  });
 });
 
 describe('RateLimiter', () => {
@@ -458,6 +470,37 @@ describe('authenticateApiKey — service-local keys', () => {
       .toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
     expect(await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store: active }))
       .toMatchObject({ ok: true, keyId: 'k1' });
+  });
+
+  it('authenticates a long-name key stored with the legacy 16-char prefix via findByPrefix (F46)', async () => {
+    const generated = generateApiKey('af-template');
+    const legacyPrefix = generated.key.slice(0, 16);
+    expect(legacyPrefix).toBe('af-template_live');
+
+    const oldRecord: ApiKeyRecord = {
+      id: 'k-old',
+      name: 'legacy',
+      keyHash: generated.hash,
+      keyPrefix: legacyPrefix,
+      grants: ['template:read'],
+    };
+    const byPrefix = new Map<string, ApiKeyRecord[]>([[legacyPrefix, [oldRecord]]]);
+    const store: ApiKeyStore = {
+      findByPrefix(prefix) {
+        return byPrefix.get(prefix) ?? [];
+      },
+    };
+
+    const result = await authenticateApiKey(bearerRequest(generated.key), {
+      service: 'af-template',
+      store,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      authMethod: 'api_key',
+      keyId: 'k-old',
+      grants: ['template:read'],
+    });
   });
 });
 
