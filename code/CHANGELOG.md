@@ -7,7 +7,7 @@
 ### `@agent-fabric/core`
 
 - **Non-breaking**: Add `createTextFilter` in `@agent-fabric/core/db`: a case-folded, parameterized search filter for PostgreSQL and SQLite. (`core-911`)
-- **Non-breaking**: Add `fullTextMigrations` and `searchFullText` in `@agent-fabric/core/db`. (`core-912`)
+- **Non-breaking**: Add `fullTextMigrations` and `searchFullText` in `@agent-fabric/core/db`; use `pg_trgm` `<%` / `word_similarity` and return plain-text `excerpt` + `parts` instead of HTML `<b>`. (`core-912`, `core-932`)
 - **Non-breaking**: Add `SearchField` and `useSearchParam` in `@agent-fabric/core/ui`. (`core-913`)
 - **Non-breaking**: Add `idempotentInTransaction` in `@agent-fabric/core/ops`. (`core-915`)
 - **Non-breaking**: Add the `control` option (`pause`, `redirect`, `stop`, `resume`) to `createAgentRunner`. (`core-916`)
@@ -28,7 +28,8 @@
 ### `@agent-fabric/verify`
 
 - **Non-breaking**: Add `--strict-contract` and `--report`. (`core-924`)
-- **Non-breaking**: Add `--alignment` (`--report <file>`) against the catalogue. (`core-926`)
+- **Non-breaking**: Add `--alignment` (`--report <file>`) against the catalogue, skipping browser-only `fetch()`, `*-test`/`*-tests` directories, and narrowed false-positive detectors. (`core-926`, `core-929`, `core-930`)
+- **Non-breaking**: Ignore unknown env names in README docs and test scripts in `*-test`/`*-tests` under `--strict-contract` `env-read`/`env-docs`. (`core-931`)
 - **Non-breaking**: Drop duplicate `#HttpOnly_` cookie parsing in `http.ts` (PM fix, `core-924`).
 
 ### `af-template`
