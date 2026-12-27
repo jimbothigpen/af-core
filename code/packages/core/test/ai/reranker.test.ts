@@ -6,6 +6,8 @@ import {
   RERANK_SKIP_THRESHOLD,
   createReranker,
 } from '../../src/ai/reranker.js';
+import type { ChatCompletionResult, ChatModel, ChatRequest } from '../../src/ai/client.js';
+import { getTokenCount } from '../../src/ai/text.js';
 import { FakeChatModel, completion } from './fakes.js';
 
 const QUERY = 'best pizza';
@@ -257,5 +259,101 @@ describe('createReranker', () => {
       expect(res.reason).toBe('failed');
       expect(res.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
     }
+  });
+
+  describe('maxTokens and truncation handling', () => {
+    function createTokenLimitedModel(docCount: number): {
+      model: ChatModel;
+      requests: ChatRequest[];
+    } {
+      const requests: ChatRequest[] = [];
+      const fullContent = JSON.stringify({
+        scores: Array.from({ length: docCount }, (_, index) => ({
+          index,
+          score: Number(((index + 1) / (docCount + 1)).toFixed(4)),
+        })),
+      });
+
+      const model: ChatModel = {
+        model: 'token-limited-rerank',
+        async complete(request: ChatRequest): Promise<ChatCompletionResult> {
+          requests.push(request);
+          const maxTokens = request.maxTokens;
+          if (maxTokens !== undefined && getTokenCount(fullContent) > maxTokens) {
+            let cut = fullContent;
+            while (cut.length > 0 && getTokenCount(cut) > maxTokens) {
+              cut = cut.slice(0, Math.max(0, cut.length - 16));
+            }
+            return completion({ content: cut, finishReason: 'length' });
+          }
+          return completion({ content: fullContent, finishReason: 'stop' });
+        },
+      };
+
+      return { model, requests };
+    }
+
+    it.each([
+      { count: 8, expectedMaxTokens: 256 },
+      { count: 16, expectedMaxTokens: 384 },
+      { count: 50, expectedMaxTokens: 1200 },
+    ])(
+      'sorts $count documents when the model honours maxTokens',
+      async ({ count, expectedMaxTokens }) => {
+        const { model, requests } = createTokenLimitedModel(count);
+        const reranker = createReranker(model);
+        const res = await reranker.rerank({
+          query: QUERY,
+          documents: docs(count),
+          ...(count > MAX_RERANK_DOCS ? { maxDocs: count } : {}),
+        });
+
+        expect(requests[0]?.maxTokens).toBe(expectedMaxTokens);
+        expect(res.reranked).toBe(true);
+        expect(res.failOpen).toBe(false);
+        expect(res.reason).toBeUndefined();
+        expect(res.results.map((r) => r.index)).toEqual(
+          Array.from({ length: count }, (_, i) => count - 1 - i),
+        );
+      },
+    );
+
+    it('returns reason truncated when finishReason is length', async () => {
+      const model = new FakeChatModel('rerank', [
+        completion({ content: '{"scores":[{"index":0,"score":0.5', finishReason: 'length' }),
+        completion({ content: '{"scores":[]}', finishReason: 'length' }),
+      ]);
+      const reranker = createReranker(model);
+
+      for (let i = 0; i < 2; i += 1) {
+        const res = await reranker.rerank({ query: QUERY, documents: docs(4) });
+        expect(res.reranked).toBe(false);
+        expect(res.failOpen).toBe(true);
+        expect(res.reason).toBe('truncated');
+        expect(res.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+      }
+    });
+
+    it('returns reason truncated when JSON ends early even without finishReason length', async () => {
+      const cutPayloads = [
+        '{"scores":[{"index":0,"score":0.9}',
+        '{"scores":[{"index":0,"score":0.9},{"index":1,"sc',
+        '{"scores":[{"index":0,"score":0.',
+        '{"scores":[',
+        '```json\n{"scores":[{"index":0,"score":0.9}',
+      ];
+
+      for (const content of cutPayloads) {
+        const model = new FakeChatModel('rerank', [
+          completion({ content, finishReason: 'stop' }),
+        ]);
+        const reranker = createReranker(model);
+        const res = await reranker.rerank({ query: QUERY, documents: docs(4) });
+        expect(res.reranked).toBe(false);
+        expect(res.failOpen).toBe(true);
+        expect(res.reason).toBe('truncated');
+        expect(res.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+      }
+    });
   });
 });
