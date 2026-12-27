@@ -225,8 +225,67 @@ export function createConfigInvalidation(
         invokeHandler(message);
       };
 
+      const { isFirst, remove } = registerChannelListener(subscriber, channel, listener);
+
+      let stopped = false;
+      let subscribed = !isFirst;
+      let inFlight = false;
       let hasBeenReady = subscriber.status === 'ready';
+      let hadOutage =
+        subscriber.status === 'reconnecting' ||
+        subscriber.status === 'close' ||
+        subscriber.status === 'end';
+      let loggedOutage = false;
+
+      const markOutage = () => {
+        if (!subscribed) hadOutage = true;
+      };
+
+      const detachOutageListeners = () => {
+        if (!isFirst) return;
+        subscriber.removeListener('close', markOutage);
+        subscriber.removeListener('reconnecting', markOutage);
+      };
+
+      const attemptSubscribe = () => {
+        if (stopped || subscribed || inFlight) return;
+        inFlight = true;
+        void Promise.resolve(subscriber.subscribe(channel)).then(
+          () => {
+            inFlight = false;
+            if (stopped) {
+              if (!channelSubscriptions.get(subscriber)?.has(channel)) {
+                void subscriber.unsubscribe(channel).catch(() => undefined);
+              }
+              return;
+            }
+            subscribed = true;
+            hasBeenReady = true;
+            loggedOutage = false;
+            detachOutageListeners();
+            if (hadOutage) {
+              hadOutage = false;
+              invokeHandler(JSON.stringify({ reconnect: true }));
+            }
+          },
+          (error: unknown) => {
+            inFlight = false;
+            if (stopped) return;
+            hadOutage = true;
+            if (!loggedOutage) {
+              loggedOutage = true;
+              log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
+            }
+          },
+        );
+      };
+
       const onReady = () => {
+        if (stopped) return;
+        if (!subscribed) {
+          attemptSubscribe();
+          return;
+        }
         if (!hasBeenReady) {
           hasBeenReady = true;
           return;
@@ -234,23 +293,22 @@ export function createConfigInvalidation(
         invokeHandler(JSON.stringify({ reconnect: true }));
       };
 
-      const { isFirst, remove } = registerChannelListener(subscriber, channel, listener);
       subscriber.on('ready', onReady);
+      if (isFirst) {
+        subscriber.on('close', markOutage);
+        subscriber.on('reconnecting', markOutage);
+      }
+
       const cleanup = () => {
+        if (stopped) return;
+        stopped = true;
         subscriber.removeListener('ready', onReady);
+        detachOutageListeners();
         remove();
       };
+
       if (isFirst) {
-        try {
-          await subscriber.subscribe(channel);
-          if (subscriber.status === 'ready') {
-            hasBeenReady = true;
-          }
-        } catch (error) {
-          cleanup();
-          log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
-          throw error;
-        }
+        attemptSubscribe();
       }
       return cleanup;
     },
