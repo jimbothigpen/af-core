@@ -2,7 +2,21 @@
 
 This guide shows how to move a service's pages, theme, settings, tables, sign-in flow, and verification checks onto the shared `@agent-fabric/core` UI primitives and `af-template` conventions.
 
-All symbol names, props, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.4.0, `@agent-fabric/verify` 0.4.0, `af-template` 0.2.1).
+All symbol names, props, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.4.2, `@agent-fabric/verify` 0.4.2, `af-template` 0.2.1).
+
+---
+
+## Overview
+
+A service supplies only: its name, icon, version, menu entries, and the session. Everything else comes from core:
+
+- Page frame, content width, and margins (`ServiceShell`, `wide?: boolean` for tables and boards).
+- Theme, font, and colours (`ServiceDocument`, `serviceTailwindConfig`, `@agent-fabric/core/styles.css`).
+- Settings order and sections (`standardSettingsSections`).
+- Sign-out, user label, and sidebar collapse state (stored in the browser).
+- Metadata and browser theme colour (`serviceMetadata`, `serviceViewport`).
+
+`af-verify --strict-ui` and `af-verify --checks shell` fail the build when a service departs from this. Sections 8 and 9 cover the `0.4.2` pieces; sections 1-7 describe the older `SuiteShell` path.
 
 ---
 
@@ -762,7 +776,7 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 
 `af-verify` (`parseArgs` / `uiCheck`):
 - Default checks (`ALL_CHECK_NAMES`): `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http` (when `--url` is given), `mcp-events` (when `--url` is given).
-- Opt-in checks (`OPT_IN_CHECK_NAMES`): `adapters`, `ui` (enabled via `--checks ui` or `--only ui`).
+- Opt-in checks (`OPT_IN_CHECK_NAMES`): `adapters`, `ui`, `shell` (enabled via `--checks <name>` or `--only <name>`). See sections 8-9 for `--strict-ui`, `--report-unused`, and `shell`.
 - `--strict-ui-tokens` (`uiCheck` option `strictUiTokens`): defaults to `false` (raw Tailwind color classes and arbitrary-size classes emit warnings; `true` turns them into errors).
 - `--timeout`: defaults to `600` seconds per check.
 - `uiCheck` always fails if `src/app/layout.tsx` (or `app/layout.tsx`) does not render `<SuiteShell`, or if `src/app` / `src/components` imports `Sidebar` directly, passes `AppShell` free slots (`sidebarHeader`, `sidebarFooter`, `topbar`, `header`), or defines a custom `AppChrome` / `Sidebar`.
@@ -781,3 +795,124 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 ### How to go back
 
 - Omit `--checks ui` (or pass `--skip ui` if enabled) or omit `--strict-ui-tokens` to downgrade token findings back to warnings while finishing a migration.
+
+---
+
+## 8. Service Document, Shell, Metadata, Tailwind, and Settings (`0.4.2`)
+
+### Core replacement
+
+Root layout (server component):
+
+```tsx
+import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
+import { ServiceDocument } from '@agent-fabric/core/next/document';
+import '@agent-fabric/core/styles.css';
+
+export const metadata = serviceMetadata('af-example', { title: 'Example', description: 'Example service' });
+export const viewport = serviceViewport();
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return <ServiceDocument>{children}</ServiceDocument>;
+}
+```
+
+- `ServiceDocument` (`@agent-fabric/core/next/document`, server-safe) renders `<html lang="en">`, `<body className="font-sans">`, and a `ThemeProvider` (system theme, user choice persisted). Pass `fontClassName` (for example `montserrat.variable`) for the suite font.
+- `serviceMetadata(slug, { title?, description? })` returns the Next.js `Metadata` (title defaults to `slug`, `/icon.svg` and `/icons/icon-192.png` icons, `/manifest.json`). `serviceViewport()` returns the suite `themeColor`.
+
+Page chrome (client component):
+
+```tsx
+import { ServiceShell } from '@agent-fabric/core/next';
+
+export function TicketsPage({ session }: { session: { authenticated: boolean; user: { name: string } } }) {
+  return (
+<ServiceShell
+  service={{ slug: 'af-example', name: 'Example', version: '1.2.3', build: '2026-12-27', commit: 'abc1234' }}
+  nav={[
+    { id: 'home', label: 'Home', href: '/', icon: 'home' },
+    { id: 'tickets', label: 'Tickets', href: '/tickets', icon: 'list' },
+  ]}
+  session={session}
+  wide
+  title="Tickets"
+>
+  <p>Tickets</p>
+</ServiceShell>
+  );
+}
+```
+
+- `nav` items are `{ id, label, href, icon }`; `icon` is required and must be a canonical name from `navIcons` (`NavIconName`, from `@agent-fabric/core/icons`).
+- `Assistant` is always placed last; `Settings` is added by the shell, so leave it out of `nav`.
+- The canonical content frame is fixed; `wide?: boolean` only switches to the full-width frame for tables and boards. `title`, `description`, and `actions` render the canonical `PageHeader`.
+- `build` and `commit` appear only in the brand tooltip and never as `unknown`; if missing they are left out.
+- Sidebar collapse is stored in the browser (`af-suite-sidebar-collapsed`). The user label falls back through `userLabel` (name, user name, email, shortened id, then `Signed in`). `logoutUrl` defaults to `/api/auth/logout`.
+- `ServiceShell` imports `ThemeProvider` from `@agent-fabric/core/ui` (external in the build), so it shares one theme context with `ServiceDocument`.
+
+Tailwind (`tailwind.config.mjs`):
+
+```js
+import { serviceTailwindConfig } from '@agent-fabric/core/tailwind';
+
+export default serviceTailwindConfig({ content: ['./content/**/*.mdx'] });
+```
+
+`serviceTailwindConfig({ content? })` applies `afPreset` (`light` and `dark` colour scales), `darkMode` on class or `data-theme="dark"`, content globs including `./src/**/*.{ts,tsx}` and core's built `ui` and `next` files, and `@tailwindcss/typography` when installed. `@agent-fabric/core/styles.css` also sets 16px inputs on mobile (no iOS zoom) and thin scrollbars.
+
+Settings page:
+
+```tsx
+import { standardSettingsSections } from '@agent-fabric/core/ui';
+
+const sections = standardSettingsSections({
+  authentication: { unavailable: 'Managed by the identity provider.' },
+  apiKeys: { unavailable: 'API keys are not enabled.' },
+  audit: { unavailable: 'Audit log is not enabled for this service.' },
+  own: [{ id: 'tickets', title: 'Tickets', render: () => <p>Ticket settings</p> }],
+});
+```
+
+- Fixed ids, titles, and order: `auth` (Sign-in), `api-keys` (API keys), `models` (Models), `providers` (Providers), `mcp-servers` (MCP servers), `audit` (Audit log), your `own` sections, then `assistant` (Assistant).
+- Pass `{ unavailable: 'reason' }` instead of props to keep the section visible but locked with that reason.
+- `models`, `providers`, and `audit` are admin-only: they appear only when `authentication.isAdmin` is `true`.
+
+### What changes for users
+
+- Every service has the same frame, width, theme, font, settings order, sign-out, and sidebar behaviour.
+
+### How to go back
+
+- Keep your own layout and `SuiteShell` (sections 1-2) and do not enable `--strict-ui` or `--checks shell`.
+
+---
+
+## 9. `af-verify` Strict UI and Shell Checks (`0.4.2`)
+
+### `--strict-ui`
+
+```bash
+# Enforce the suite UI contract (rules 1-6 and 8-12)
+af-verify --checks ui --strict-ui
+
+# Also require approvedBy on every ui.exceptions entry
+af-verify --checks ui --strict-ui --strict-adapters
+
+# List unused core screens, settings sections, handlers, and helpers (never fails)
+af-verify --checks ui --report-unused
+```
+
+- `--strict-ui` checks layout metadata, `ServiceShell`, `ServiceDocument`, `standardSettingsSections`, the client directive, raw HTML elements, Tailwind config, `globals.css`, page max width, unused exceptions, and core minor-version drift.
+- Exceptions go in `af-verify.json` under `ui.exceptions`. With `--strict-adapters`, each entry needs a non-empty `approvedBy`.
+- `--report-unused` only prints; it does not change the exit code.
+
+### `--checks shell`
+
+```bash
+af-verify --checks shell --url http://localhost:3000 --cookie-file cookies.txt --shell-shot shots/
+af-verify --only shell --url http://localhost:3000 --cookie-file cookies.txt
+```
+
+- Opens the running service in a browser and compares the computed styles of sidebar, content frame, and page title against the reference shipped with `af-template` (`SHELL_REFERENCE`), for each route, viewport, theme, and sidebar state.
+- `--cookie-file <file>` supplies the signed-in session; `--shell-shot <dir>` saves screenshots.
+- `af-verify shell-ref --url <base-url> [--cookie-file <file>] [--write]` captures a new reference from a running `af-template`; `--write` updates the reference in `packages/verify/src/shell.ts`. Use it only when the template shell changes on purpose.

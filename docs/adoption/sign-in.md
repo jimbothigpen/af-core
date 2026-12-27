@@ -208,6 +208,9 @@ The `BOOTSTRAP_ADMIN_*` variables above are example wiring, not names read by co
 
 The local-user router serves GET/POST at its base path, PATCH `/:id`, POST `/:id/reset-password`, and POST `/password` for self-service password changes. Admin routes require an admin actor. `LOCAL_LOGIN_ENABLED=false` disables these routes as well as login.
 
+> [!WARNING]
+> The Redis user needs the `eval` right (ACL `+eval`). The sign-in rate limiter runs Lua scripts on Redis; without `eval`, every sign-in attempt ends in `429`.
+
 ### Settings and options with defaults
 
 | Symbol / Env | Option / Setting | Default | Notes |
@@ -293,6 +296,7 @@ Handler contracts:
 - Default session data includes `sub`, `tenantId`, `roles`, `groups`, `authMethod: 'oidc'`, and available email/name. An object returned by `onUser` replaces this data rather than merging it; `null`/`false` denies sign-in, while `undefined` uses defaults.
 - `login` accepts GET/HEAD, `callback` GET, and `logout` POST; other methods return `405`. Logout destroys only the application session, not the provider session or tokens; success redirects with `303` when `afterLogout` is set, otherwise returns `204`.
 - Callback errors normally return JSON with their error status (including `400 invalid_state`, `403` access denials, and provider/service failures). Setting `paths.error`, as above, instead returns a `302` redirect with an `error` query parameter, without the error status or `Retry-After`.
+- User name: the session shows `name`, then `preferred_username`, then `email`, so providers that omit `name` still show a readable name. `email_verified` is read from UserInfo only when it describes the merged email (filled from UserInfo, or equal to the ID-token email that has no `email_verified` of its own).
 - UserInfo failures normally fall back to verified ID-token claims. If group rules apply and the ID token lacks a groups claim, a failed UserInfo request instead raises `503 oidc_unavailable` with `Retry-After: 5` (or the configured error-page redirect).
 
 ### What changes for users
