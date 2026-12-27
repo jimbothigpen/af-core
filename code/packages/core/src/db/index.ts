@@ -166,3 +166,14 @@ export {
   type ReadEventsResult,
   type ToCheckOptions,
 } from './eventLog.js';
+
+export {
+  DEFAULT_TEXT_FILTER_MAX_CHARS,
+  DEFAULT_TEXT_FILTER_MAX_WORDS,
+  TextFilterError,
+  createTextFilter,
+  foldCase,
+  foldReplacements,
+  type CreateTextFilterOptions,
+  type TextFilterResult,
+} from './textSearch.js';

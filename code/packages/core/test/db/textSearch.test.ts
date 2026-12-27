@@ -82,10 +82,10 @@ describe('createTextFilter unit validation', () => {
     const qualified = createTextFilter({
       backend: 'postgres',
       columns: ['u.display_name', 'u.email'],
-      query: 'alice',
+      query: 'bob',
     });
     expect(qualified).not.toBeNull();
-    expect(qualified?.params).toEqual(['alice', 'alice']);
+    expect(qualified?.params).toEqual(['bob', 'bob']);
   });
 
   it('enforces maxChars and maxWords defaults and custom options', () => {
@@ -110,14 +110,14 @@ describe('createTextFilter unit validation', () => {
     const filter = createTextFilter({
       backend: 'postgres',
       columns: ['name', 'email'],
-      query: 'alice',
+      query: 'bob',
       paramOffset: 1,
     });
     expect(filter).not.toBeNull();
     expect(filter?.sql).toContain('$2');
     expect(filter?.sql).toContain('$3');
     expect(filter?.sql).not.toContain('$1');
-    expect(filter?.params).toEqual(['alice', 'alice']);
+    expect(filter?.params).toEqual(['bob', 'bob']);
   });
 });
 
@@ -154,7 +154,7 @@ const SEED_ROWS: PersonRow[] = [
   {
     id: '4',
     tenant_id: 't1',
-    display_name: 'İzmir Şehir',
+    display_name: 'İzmir Şehir Çarşı ĞÜÇÖ',
     email: 'izmir@turkish.example.test',
     notes: 'a_b_c and path\\to\\file',
   },
@@ -236,6 +236,7 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     if (skip) return;
     if (backend === 'sqlite') {
       client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
+      if (client.backend !== 'sqlite') throw new Error('expected sqlite client');
       client.sqlite.exec(`
         CREATE TABLE people_search_test (
           id TEXT PRIMARY KEY,
@@ -295,8 +296,8 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     expect(await runSearch(client, 't1', 'müller')).toEqual(['1']);
     expect(await runSearch(client, 't1', 'οδος αθηνας')).toEqual(['3']);
     expect(await runSearch(client, 't1', 'ΟΔΟΣ')).toEqual(['3']);
-    expect(await runSearch(client, 't1', 'İZMİR şehir')).toEqual(['4']);
-    expect(await runSearch(client, 't1', 'ŞEHİR')).toEqual(['4']);
+    expect(await runSearch(client, 't1', 'İzMiR şehir çarşı ğüçö')).toEqual(['4']);
+    expect(await runSearch(client, 't1', 'ŞeHiR ğüçö')).toEqual(['4']);
   });
 
   it.skipIf(Boolean(skip))('treats %, _, and \\ as plain characters', async () => {
