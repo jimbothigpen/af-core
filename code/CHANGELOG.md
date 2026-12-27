@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking**: `assertCsrf` checks every request that carries the session cookie, also with an `Authorization: Bearer` or API key header (`prefersBearer` defaults to `false`). Without the cookie, Bearer and the headers in `apiKeyHeaders` (default `x-api-key`) skip the check. (`core-303`)
 - **Non-breaking (documentation only)**: aligned overview exports, options, file names, and Unreleased default descriptions with implemented code; removed planned dynamic tool APIs. (`core-629`)
 - **Non-breaking**: added adoption guide start page `docs/ADOPTION.md`, TypeScript sample compilation test `code/packages/core/test/docs/adoption.test.ts`, and `mcp-events.md` sample corrections (`core-607`).
 - **Non-breaking**: `readBodyWithLimit`, `readJsonWithLimit` and `parseJsonBody` throw a `TypeError` when the request body was already read, instead of returning an empty body (`core-626`).
