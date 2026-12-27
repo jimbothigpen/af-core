@@ -26,6 +26,7 @@ import {
 import type { DbBackend, DbClient, SqliteDbClient } from './client.js';
 import { decodeCursor, encodeCursor, InvalidCursorError } from './cursor.js';
 import type { Migration } from './migrate.js';
+import type { TransactionClient } from './transaction.js';
 import { withWriteLock } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
 import * as sqliteSchema from './schema.sqlite.js';
@@ -50,7 +51,7 @@ export type DrizzleAuditDb =
   | BetterSQLite3Database<Record<string, unknown>>;
 
 /** Accepted database targets for {@link createDbAuditStore}. */
-export type DbAuditTarget = DbClient | DrizzleAuditDb;
+export type DbAuditTarget = DbClient | TransactionClient | DrizzleAuditDb;
 
 /** Accepted persistence targets for {@link writeMutationAudit}. */
 export type MutationAuditTarget = AuditStore | DbAuditTarget;
@@ -155,7 +156,7 @@ export const auditAppendOnly: Migration = {
   ],
 };
 
-function isDbClient(target: unknown): target is DbClient {
+function isDbClient(target: unknown): target is DbClient | TransactionClient {
   return (
     typeof target === 'object' &&
     target !== null &&
@@ -264,12 +265,12 @@ function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
   };
 }
 
-function resolveSqliteWriteLockClient(
+function resolveWriteLockClient(
   target: DbAuditTarget,
   backendOverride?: DbBackend,
-): SqliteDbClient | null {
+): DbClient | TransactionClient | null {
   if (isDbClient(target)) {
-    return target.backend === 'sqlite' ? target : null;
+    return target;
   }
   if (detectBackend(target, backendOverride) !== 'sqlite') {
     return null;
@@ -312,7 +313,7 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
         ...(extended ? columns : {}),
       };
       const write = () => db.insert(table).values(values);
-      const lockClient = resolveSqliteWriteLockClient(target, options.backend);
+      const lockClient = resolveWriteLockClient(target, options.backend);
       if (lockClient) await withWriteLock(lockClient, write);
       else await write();
     },

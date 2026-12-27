@@ -56,9 +56,9 @@ each underlying connection, including across built package entry points (`db`,
 until an open transaction finishes, so its rollback cannot discard them. Route
 standalone writes through `withWriteLock`; raw writes that bypass the lock can
 still become part of another request's open transaction. Work left running
-after a transaction ends opens its own transaction or lock instead of joining
-the ended one, and passing an ended `tx` handle to `withTransaction` throws
-`'The transaction has already ended'`. Use `encodeCursor` / `decodeCursor` for
+after a transaction ends must use the root client (opening its own transaction
+or lock) instead of `tx` or `tx.db`; passing an ended `tx` handle to
+`withTransaction` or `withWriteLock` throws `'The transaction has already ended'`. Use `encodeCursor` / `decodeCursor` for
 pagination cursors; invalid cursors throw `InvalidCursorError`.
 
 `pendingMigrations(client, migrations)` returns unapplied migration IDs without
