@@ -48,6 +48,12 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isBrokenPipeError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED';
+}
+
 /**
  * Parses and validates `af-mcp-events` CLI arguments.
  * Rejects unknown flags (including `--key` / `--token`) and positional args.
@@ -213,13 +219,47 @@ export async function runEventCli(argv: readonly string[]): Promise<number> {
   const controller = new AbortController();
   let refused = false;
   let terminatedBySignal = false;
+  let closedPipe = false;
+  let writeFailed = false;
 
   const onSignal = () => {
     terminatedBySignal = true;
     controller.abort();
   };
+  const onStdoutError = (err: unknown) => {
+    if (isBrokenPipeError(err)) {
+      closedPipe = true;
+      controller.abort();
+      return;
+    }
+    writeFailed = true;
+    process.stderr.write(`af-mcp-events: ${formatError(err)}\n`);
+    controller.abort(err);
+  };
   process.on('SIGTERM', onSignal);
   process.on('SIGINT', onSignal);
+  process.stdout.on('error', onStdoutError);
+
+  const writeStdoutLine = (line: string): Promise<void> => {
+    if (closedPipe || controller.signal.aborted || process.stdout.destroyed || process.stdout.writableEnded) {
+      closedPipe = true;
+      controller.abort();
+      return Promise.reject(new Error('stdout closed'));
+    }
+    return new Promise<void>((resolve, reject) => {
+      process.stdout.write(line, (err) => {
+        if (!err) {
+          resolve();
+          return;
+        }
+        if (isBrokenPipeError(err)) {
+          closedPipe = true;
+          controller.abort();
+        }
+        reject(err);
+      });
+    });
+  };
 
   const cursorStore = options.cursorFile
     ? createFileCursorStore({
@@ -238,9 +278,7 @@ export async function runEventCli(argv: readonly string[]): Promise<number> {
       ...(headers !== undefined ? { headers } : {}),
       ...(cursorStore !== undefined ? { cursorStore } : {}),
       signal: controller.signal,
-      onEvent: (ev) => {
-        process.stdout.write(`${JSON.stringify(ev)}\n`);
-      },
+      onEvent: (ev) => writeStdoutLine(`${JSON.stringify(ev)}\n`),
       onGap: (cursor) => {
         process.stderr.write(`af-mcp-events: event gap at cursor ${cursor ?? 'null'}\n`);
       },
@@ -255,9 +293,13 @@ export async function runEventCli(argv: readonly string[]): Promise<number> {
   } finally {
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
+    process.stdout.off('error', onStdoutError);
   }
 
-  if (refused && !terminatedBySignal) {
+  if (closedPipe) {
+    return 0;
+  }
+  if ((refused || writeFailed) && !terminatedBySignal) {
     return 1;
   }
   return 0;

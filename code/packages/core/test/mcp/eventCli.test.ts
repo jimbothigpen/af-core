@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -484,5 +484,104 @@ describe('af-mcp-events CLI', () => {
     const ev = JSON.parse(cli.stdoutLines()[0]!) as { eventId: string; data: { message: string } };
     expect(ev.eventId).toBe('e-recover');
     expect(ev.data).toEqual({ message: 'after-exhausted' });
+  }, 15_000);
+
+  it('exits 0 with empty stderr on EPIPE and does not store cursor for an unwritten event', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'af-mcp-events-epipe-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const cursorFile = join(dir, 'cursor.json');
+
+    const store: Array<{ id: string; channel: string; message: string }> = [];
+    let subscribed = false;
+    const server = await startHttpServer(
+      makeEventHandler({
+        store,
+        tokens: { 'secret-k1': { subject: 'svc-a', scopes: ['events:ops'] } },
+        onCheck: () => {
+          subscribed = true;
+        },
+      }),
+    );
+    cleanups.push(() => server.close());
+
+    const first = spawnCli(
+      [
+        '--url',
+        server.url,
+        '--event',
+        'ops.incident',
+        '--args',
+        JSON.stringify({ channel: 'prod' }),
+        '--cursor-file',
+        cursorFile,
+      ],
+      { AF_MCP_KEY: 'secret-k1' },
+    );
+
+    const pushTimer = setInterval(() => {
+      if (subscribed && store.length === 0) {
+        store.push({ id: 'e1', channel: 'prod', message: 'before-close' });
+      }
+    }, 50);
+    cleanups.push(async () => clearInterval(pushTimer));
+
+    await waitFor(
+      () => first.stdoutLines().length >= 1,
+      5_000,
+      () => `exit=${first.child.exitCode} sig=${first.child.signalCode} stderr=${first.stderrText()}`,
+    );
+    clearInterval(pushTimer);
+
+    let cursorSaved = false;
+    await waitFor(
+      () => {
+        void readFile(cursorFile, 'utf8')
+          .then((raw) => {
+            const parsed = JSON.parse(raw) as { cursor: string | null };
+            if (parsed.cursor === '1') cursorSaved = true;
+          })
+          .catch(() => {});
+        return cursorSaved;
+      },
+      5_000,
+      () => `cursorFile not updated`,
+    );
+
+    first.child.stdout.destroy();
+    store.push({ id: 'e2', channel: 'prod', message: 'after-close' });
+
+    const [code1, sig1] = await first.closed;
+    expect(sig1, first.stderrText()).toBeNull();
+    expect(code1, first.stderrText()).toBe(0);
+    expect(first.stderrText()).toBe('');
+
+    const second = spawnCli(
+      [
+        '--url',
+        server.url,
+        '--event',
+        'ops.incident',
+        '--args',
+        JSON.stringify({ channel: 'prod' }),
+        '--cursor-file',
+        cursorFile,
+      ],
+      { AF_MCP_KEY: 'secret-k1' },
+    );
+
+    await waitFor(
+      () => second.stdoutLines().length >= 1,
+      5_000,
+      () => `exit=${second.child.exitCode} sig=${second.child.signalCode} stderr=${second.stderrText()}`,
+    );
+    second.child.kill('SIGTERM');
+    const [code2, sig2] = await second.closed;
+    expect(sig2, second.stderrText()).toBeNull();
+    expect(code2, second.stderrText()).toBe(0);
+
+    expect(second.stdoutLines()).toHaveLength(1);
+    const ev2 = JSON.parse(second.stdoutLines()[0]!) as { eventId: string; data: { message: string } };
+    expect(ev2.eventId).toBe('e2');
+    expect(ev2.data).toEqual({ message: 'after-close' });
   }, 15_000);
 });
