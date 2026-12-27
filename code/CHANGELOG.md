@@ -5,7 +5,7 @@
 ### `@agent-fabric/core`
 
 - **Breaking (`assertCsrf`)**: reject `Sec-Fetch-Site: same-site` without an `Origin` header by default; pass `allowSameSite: true` in `CsrfConfig` to restore the previous behaviour. (`core-710`)
-- **Non-breaking**: fix `getTokenCount` and `splitText` blocking on long unbroken strings by encoding in surrogate-safe pieces while keeping exact counts for ordinary prose and preserving all characters. (`core-709`)
+- **Non-breaking**: fix `getTokenCount` and `splitText` blocking on long unbroken strings by cutting only runs of more than 64 letters, signs or blanks; other text keeps its exact count, words stay whole, and no character is lost. (`core-709`)
 - **Non-breaking**: `createApiKeyRoutes` now leaves `api_keys.user_id` as `null` by default for `local` users too (recording `actor.subject` in `created_by`), preventing 503 foreign-key failures when `userId` is omitted. (`core-711`)
 - **Non-breaking**: narrow central API key `scopes` by the local row in `intersect` mode, return `keyId` from `apiKeyAuthToMcp`, and fail closed on missing `keyId` in the `mcp-events.md` `isStillAllowed` guide sample. (`core-707`)
 - **Non-breaking (`af-template`)**: fix `code/template/entrypoint.sh` to preserve `*_CA_FILE` and `SSL_CERT_FILE` path variables instead of hydrating and unsetting them. (`core-706`)

@@ -1,3 +1,4 @@
+import { getEncoding } from 'js-tiktoken';
 import { describe, expect, it } from 'vitest';
 
 import { getTokenCount, splitText } from '../../src/ai/index.js';
@@ -100,5 +101,27 @@ describe('getTokenCount and splitText', () => {
     expect(chunks.join('')).toBe(repeated);
     expect(countElapsedMs).toBeLessThan(2000);
     expect(splitElapsedMs).toBeLessThan(2000);
+  });
+
+  it('counts prose around a long URL exactly and keeps words whole when it splits', () => {
+    const prose = 'the quick brown fox considers several alternatives before jumping over the lazy dog '.repeat(40);
+    const url = `https://example.org/${'aB3dE5gH'.repeat(70)}`;
+    const text = `${prose}${url} ${prose}`;
+    const exact = getEncoding('cl100k_base').encode(text).length;
+    expect(getTokenCount(text)).toBe(exact);
+
+    const chunks = splitText(prose, 200, 0);
+    expect(chunks.join('')).toBe(prose);
+    expect(chunks.length).toBe(Math.ceil(getTokenCount(prose) / 200));
+    for (const [i, chunk] of chunks.slice(0, -1).entries()) {
+      expect(/\w$/.test(chunk) && /^\w/.test(chunks[i + 1]!)).toBe(false);
+    }
+  });
+
+  it('stays fast for many long words and for long runs of white space', () => {
+    const start = performance.now();
+    getTokenCount(`${'a'.repeat(490)} `.repeat(400));
+    getTokenCount(' '.repeat(200_000));
+    expect(performance.now() - start).toBeLessThan(4000);
   });
 });

@@ -1,9 +1,9 @@
 import { getEncoding, type Tiktoken } from 'js-tiktoken';
 
 const splitRegex = /(?<=\. |\n|! |\? |; |:\s|\d+\.\s|- |\* )/g;
-const MAX_UNBROKEN_CHARS = 500;
-const MAX_PIECE_CHARS = 16;
-const LONG_UNBROKEN_RUN_RE = /\S{501,}/;
+/** A run of one kind of character is encoded in pieces of this size: the encoder's time grows with its square. */
+const PIECE_CHARS = 32;
+const LONG_RUN_RE = /\p{L}{65,}|[^\s\p{L}\p{N}]{65,}|\s{65,}/gu;
 
 let cachedEncoder: Tiktoken | null = null;
 
@@ -22,33 +22,30 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
-/**
- * Splits `text` into pieces of at most `maxChars` UTF-16 code units (capped at
- * 500), never cutting between the two halves of a surrogate pair.
- */
-function splitIntoSafePieces(text: string, maxChars = MAX_PIECE_CHARS): string[] {
-  if (text.length === 0) return [];
-  const limit = Math.min(MAX_UNBROKEN_CHARS, Math.max(1, maxChars));
-  if (text.length <= limit) return [text];
-
+function cutIntoPieces(text: string): string[] {
+  const chars = Array.from(text);
   const pieces: string[] = [];
-  let start = 0;
-
-  while (start < text.length) {
-    let end = Math.min(text.length, start + limit);
-    if (
-      end < text.length &&
-      end - 1 > start &&
-      isHighSurrogate(text.charCodeAt(end - 1)) &&
-      isLowSurrogate(text.charCodeAt(end))
-    ) {
-      end--;
-    }
-    pieces.push(text.slice(start, end));
-    start = end;
+  for (let i = 0; i < chars.length; i += PIECE_CHARS) {
+    pieces.push(chars.slice(i, i + PIECE_CHARS).join(''));
   }
-
   return pieces;
+}
+
+/** Cuts only the long runs of `text` into short pieces, never inside a surrogate pair; the rest stays whole. */
+function splitLongRuns(text: string): string[] {
+  const pieces: string[] = [];
+  let last = 0;
+  for (const match of text.matchAll(LONG_RUN_RE)) {
+    if (match.index > last) pieces.push(text.slice(last, match.index));
+    for (const piece of cutIntoPieces(match[0])) pieces.push(piece);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) pieces.push(text.slice(last));
+  return pieces;
+}
+
+function countTokens(enc: Tiktoken, text: string): number {
+  return splitLongRuns(text).reduce((total, piece) => total + enc.encode(piece).length, 0);
 }
 
 function getCodePointBoundaries(text: string, start: number): number[] {
@@ -111,15 +108,7 @@ function splitPieceByTokens(
 export function getTokenCount(text: string): number {
   if (text.length === 0) return 0;
   try {
-    const enc = getEncoder();
-    if (!LONG_UNBROKEN_RUN_RE.test(text)) {
-      return enc.encode(text).length;
-    }
-    let total = 0;
-    for (const piece of splitIntoSafePieces(text, MAX_PIECE_CHARS)) {
-      total += enc.encode(piece).length;
-    }
-    return total;
+    return countTokens(getEncoder(), text);
   } catch {
     return Math.ceil(text.length / 4);
   }
@@ -132,7 +121,8 @@ function splitOversizedSegment(
   if (maxTokens <= 0) {
     return [{ text: segment, tokens: getTokenCount(segment) }];
   }
-  const pieces = splitIntoSafePieces(segment, MAX_PIECE_CHARS);
+  // Cut before white space, as the encoder does, so that words stay whole and the counts add up.
+  const pieces = segment.split(/(?<=\S)(?=\s)/).flatMap((word) => (word.length > 64 ? cutIntoPieces(word) : [word]));
   try {
     const enc = getEncoder();
     const parts: SegmentWithCount[] = [];
@@ -142,10 +132,13 @@ function splitOversizedSegment(
     return parts.filter((part) => part.text.length > 0);
   } catch {
     const approxChars = Math.max(1, maxTokens * 4);
-    return pieces
-      .flatMap((piece) => splitIntoSafePieces(piece, approxChars))
-      .filter(Boolean)
-      .map((part) => ({ text: part, tokens: Math.ceil(part.length / 4) }));
+    const chars = Array.from(segment);
+    const parts: SegmentWithCount[] = [];
+    for (let i = 0; i < chars.length; i += approxChars) {
+      const part = chars.slice(i, i + approxChars).join('');
+      parts.push({ text: part, tokens: Math.ceil(part.length / 4) });
+    }
+    return parts;
   }
 }
 
