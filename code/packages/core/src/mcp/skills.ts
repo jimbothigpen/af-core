@@ -153,7 +153,39 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   '.csv': 'text/csv',
   '.html': 'text/html',
   '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
+  '.zip': 'application/zip',
+  '.gz': 'application/gzip',
+  '.tar': 'application/x-tar',
+  '.wasm': 'application/wasm',
+  '.bin': 'application/octet-stream',
 };
+
+const TEXT_APPLICATION_TYPES = new Set([
+  'application/json',
+  'application/yaml',
+  'application/x-yaml',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
+]);
+
+function isTextMimeType(mimeType: string): boolean {
+  const base = mimeType.split(';', 1)[0]!.trim().toLowerCase();
+  return (
+    base.startsWith('text/') ||
+    TEXT_APPLICATION_TYPES.has(base) ||
+    base.endsWith('+json') ||
+    base.endsWith('+xml')
+  );
+}
 
 /** Resolves a MIME type from a file path, defaulting to `text/plain`. */
 export function mimeTypeForPath(filePath: string): string {
@@ -388,7 +420,13 @@ async function collectSupportFiles(root: string, dir: string, out: string[]): Pr
   let entries;
   try {
     entries = await readdir(path.join(root, dir), { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT') {
+      console.warn(
+        `Failed to read support directory ${JSON.stringify(dir)} in ${JSON.stringify(path.basename(root))}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     return;
   }
   for (const entry of entries) {
@@ -416,8 +454,15 @@ export async function loadSkillsFromDirectory(
     const skillRoot = path.join(root, entry.name);
     let body: string;
     try {
-      body = await readFile(path.join(skillRoot, SKILL_ENTRY_FILE), 'utf8');
-    } catch {
+      const raw = await readFile(path.join(skillRoot, SKILL_ENTRY_FILE));
+      body = raw.toString('utf8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT') {
+        console.warn(
+          `Skipping skill directory ${JSON.stringify(entry.name)}: failed to read ${SKILL_ENTRY_FILE}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       continue;
     }
     const relativeFiles: string[] = [];
@@ -491,24 +536,63 @@ function skillFileList(skill: LoadedSkill): string[] {
   return skill.source.kind === 'memory' ? [...skill.source.files.keys()] : [...skill.source.files];
 }
 
-async function readSkillEntry(skill: LoadedSkill): Promise<string> {
-  if (skill.source.kind === 'memory') return skill.source.body;
-  return readFile(path.join(skill.source.root, SKILL_ENTRY_FILE), 'utf8');
+interface SkillFileBytes {
+  path: string;
+  bytes: Buffer;
+  mimeType: string;
 }
 
-async function readSkillFile(skill: LoadedSkill, relative: string): Promise<SkillFile | undefined> {
-  if (skill.source.kind === 'memory') return skill.source.files.get(relative);
+function sanitizeFsReadError(skillName: string, relative: string, error: unknown): Error {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT') {
+    return new Error(`Skill resource ${JSON.stringify(relative)} not found`);
+  }
+  return new Error(
+    `Skill ${JSON.stringify(skillName)} resource ${JSON.stringify(relative)} could not be read${code ? ` (${code})` : ''}`,
+  );
+}
+
+async function readSkillEntryBytes(skill: LoadedSkill): Promise<Buffer> {
+  if (skill.source.kind === 'memory') return Buffer.from(skill.source.body, 'utf8');
+  try {
+    return await readFile(path.join(skill.source.root, SKILL_ENTRY_FILE));
+  } catch (error) {
+    throw sanitizeFsReadError(skill.name, SKILL_ENTRY_FILE, error);
+  }
+}
+
+async function readSkillFileBytes(skill: LoadedSkill, relative: string): Promise<SkillFileBytes | undefined> {
+  if (skill.source.kind === 'memory') {
+    const file = skill.source.files.get(relative);
+    if (!file) return undefined;
+    return {
+      path: relative,
+      bytes: Buffer.from(file.content, 'utf8'),
+      mimeType: file.mimeType ?? mimeTypeForPath(relative),
+    };
+  }
   if (!skill.source.files.has(relative)) return undefined;
   const absolute = path.resolve(skill.source.root, relative);
   const contained = path.relative(skill.source.root, absolute);
   if (contained.startsWith('..') || path.isAbsolute(contained)) {
     throw new Error(`Path traversal rejected for skill ${JSON.stringify(skill.name)}`);
   }
-  return { path: relative, content: await readFile(absolute, 'utf8'), mimeType: mimeTypeForPath(relative) };
+  try {
+    return { path: relative, bytes: await readFile(absolute), mimeType: mimeTypeForPath(relative) };
+  } catch (error) {
+    throw sanitizeFsReadError(skill.name, relative, error);
+  }
 }
 
 function textResult(uri: string, text: string, mimeType: string): ReadResourceResult {
   return { contents: [{ uri, mimeType, text }] };
+}
+
+function resourceResult(uri: string, bytes: Buffer, mimeType: string): ReadResourceResult {
+  if (isTextMimeType(mimeType)) {
+    return textResult(uri, bytes.toString('utf8'), mimeType);
+  }
+  return { contents: [{ uri, mimeType, blob: bytes.toString('base64') }] };
 }
 
 function missingSkillScopes(
@@ -531,8 +615,7 @@ function isSkillAuthorized(
   return missingSkillScopes(skill, callerScopes, scopeMatcher, auth).length === 0;
 }
 
-function digestFile(content: string): { size: number; sha256: string } {
-  const bytes = Buffer.from(content, 'utf8');
+function digestBytes(bytes: Buffer): { size: number; sha256: string } {
   return {
     size: bytes.byteLength,
     sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -541,8 +624,8 @@ function digestFile(content: string): { size: number; sha256: string } {
 
 async function buildCatalogEntry(skill: LoadedSkill): Promise<SkillCatalogEntry> {
   const files: SkillManifestFile[] = [];
-  const bodyContent = await readSkillEntry(skill);
-  const bodyDigest = digestFile(bodyContent);
+  const bodyBytes = await readSkillEntryBytes(skill);
+  const bodyDigest = digestBytes(bodyBytes);
   files.push({
     path: SKILL_ENTRY_FILE,
     uri: skill.uri,
@@ -552,13 +635,13 @@ async function buildCatalogEntry(skill: LoadedSkill): Promise<SkillCatalogEntry>
   });
 
   for (const relative of skillFileList(skill)) {
-    const file = await readSkillFile(skill, relative);
+    const file = await readSkillFileBytes(skill, relative);
     if (!file) continue;
-    const digest = digestFile(file.content);
+    const digest = digestBytes(file.bytes);
     files.push({
       path: relative,
       uri: `skill://${skill.name}/${relative}`,
-      mimeType: file.mimeType ?? mimeTypeForPath(relative),
+      mimeType: file.mimeType,
       size: digest.size,
       sha256: digest.sha256,
     });
@@ -654,8 +737,23 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
-  ): Promise<SkillCatalogEntry[]> =>
-    Promise.all(authorizedSkills(scopes, scopeMatcher, auth).map(buildCatalogEntry));
+  ): Promise<SkillCatalogEntry[]> => {
+    const skills = authorizedSkills(scopes, scopeMatcher, auth);
+    const results = await Promise.allSettled(skills.map(buildCatalogEntry));
+    const entriesOut: SkillCatalogEntry[] = [];
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i]!;
+      if (result.status === 'fulfilled') {
+        entriesOut.push(result.value);
+      } else {
+        const skill = skills[i]!;
+        console.warn(
+          `skills/list omits unreadable skill ${JSON.stringify(skill.name)}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+        );
+      }
+    }
+    return entriesOut;
+  };
 
   const getCatalogEntry = async (
     uriOrName: string,
@@ -734,14 +832,14 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
 
     const relative = resolveSkillSegments(rawFile).join('/');
     if (relative === SKILL_ENTRY_FILE) {
-      return textResult(uri.toString(), await readSkillEntry(skill), 'text/markdown');
+      return resourceResult(uri.toString(), await readSkillEntryBytes(skill), 'text/markdown');
     }
     if (!isSupportPath(relative)) {
       throw new Error(`Skill resource ${JSON.stringify(relative)} must live under scripts/ or references/`);
     }
-    const file = await readSkillFile(skill, relative);
+    const file = await readSkillFileBytes(skill, relative);
     if (!file) throw new Error(`Skill resource ${JSON.stringify(relative)} not found`);
-    return textResult(uri.toString(), file.content, file.mimeType ?? mimeTypeForPath(relative));
+    return resourceResult(uri.toString(), file.bytes, file.mimeType);
   };
 
   return {
