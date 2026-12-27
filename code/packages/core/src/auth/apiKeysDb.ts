@@ -194,20 +194,23 @@ function resolveQueryTarget(client: DbClient): {
   db: NodePgDatabase<typeof pgSchema>;
   table: typeof pgSchema.apiKeysExtended;
   usersTable: typeof pgSchema.usersExtended;
+  localUsersTable: typeof pgSchema.localUsers;
 } {
   if (client.backend === 'postgres') {
     return {
       db: client.db,
       table: pgSchema.apiKeysExtended,
       usersTable: pgSchema.usersExtended,
+      localUsersTable: pgSchema.localUsers,
     };
   }
   // BetterSQLite3Database and NodePgDatabase share identical Drizzle query-builder
-  // methods and column shapes for `api_keys` and `users`, and SQLite builders are thenable.
+  // methods and column shapes for `api_keys`, `users`, and `local_users`, and SQLite builders are thenable.
   return {
     db: client.db as unknown as NodePgDatabase<typeof pgSchema>,
     table: sqliteSchema.apiKeysExtended as unknown as typeof pgSchema.apiKeysExtended,
     usersTable: sqliteSchema.usersExtended as unknown as typeof pgSchema.usersExtended,
+    localUsersTable: sqliteSchema.localUsers as unknown as typeof pgSchema.localUsers,
   };
 }
 
@@ -230,13 +233,14 @@ export function createDbApiKeyStore(
   client: DbClient,
   options: DbApiKeyStoreOptions,
 ): DbApiKeyStore {
+  const hasExplicitTenant = typeof options.tenantId === 'string' && options.tenantId.trim() !== '';
   const tenant = normalizeTenantId(options.tenantId);
   const idFactory = options.idFactory ?? (() => randomUUID());
   const defaultService = assertValidKeyService(options.service);
   const hasher = options.hasher ?? hashApiKey;
   const defaultHashKind = options.hashKind ?? (options.hasher ? null : 'sha256');
   const defaultPrefixLength = options.prefixLength ?? DEFAULT_KEY_PREFIX_LENGTH;
-  const { db, table, usersTable } = resolveQueryTarget(client);
+  const { db, table, usersTable, localUsersTable } = resolveQueryTarget(client);
 
   return {
     async create(input: CreateDbApiKeyInput): Promise<CreatedApiKey> {
@@ -309,15 +313,28 @@ export function createDbApiKeyStore(
 
     async findByHash(hash: string): Promise<DbApiKeyRecord | null> {
       if (!hash) return null;
+      const whereClause = hasExplicitTenant
+        ? and(eq(table.tenantId, tenant), eq(table.keyHash, hash))
+        : eq(table.keyHash, hash);
       const rows = await db
         .select({
           key: table,
           matchedUserId: usersTable.id,
           userActive: usersTable.isActive,
+          matchedLocalUserId: localUsersTable.id,
+          localUserActive: localUsersTable.isActive,
         })
         .from(table)
         .leftJoin(usersTable, eq(table.userId, usersTable.id))
-        .where(and(eq(table.tenantId, tenant), eq(table.keyHash, hash)))
+        .leftJoin(
+          localUsersTable,
+          and(
+            isNull(table.userId),
+            eq(table.createdBy, localUsersTable.id),
+            eq(table.tenantId, localUsersTable.tenantId),
+          ),
+        )
+        .where(whereClause)
         .limit(1);
       const hit = rows[0];
       if (!hit) return null;
@@ -327,16 +344,21 @@ export function createDbApiKeyStore(
       const record = toDbApiKeyRecord(hit.key as ApiKeyRow);
       if (hit.matchedUserId !== null) {
         record.ownerActive = Boolean(hit.userActive);
+      } else if (hit.key.userId === null && hit.matchedLocalUserId !== null) {
+        record.ownerActive = Boolean(hit.localUserActive);
       }
       return record;
     },
 
     async touchLastUsed(id: string, at: Date = new Date()): Promise<void> {
       if (!id) return;
+      const whereClause = hasExplicitTenant
+        ? and(eq(table.tenantId, tenant), eq(table.id, id))
+        : eq(table.id, id);
       await withWriteLock(client, () => db
         .update(table)
         .set({ lastUsedAt: at })
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id))));
+        .where(whereClause));
     },
 
     tenantId: tenant,
