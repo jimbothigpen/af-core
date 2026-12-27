@@ -628,4 +628,165 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
     expect(JSON.parse(provider.index(undefined)).map((s: { name: string }) => s.name)).toEqual(['public-skill']);
     await expect(provider.get('admin-skill', undefined)).rejects.toThrow(/Missing required scope/i);
   });
+
+  it('grants admin and * access to scoped skills and denies keys without the scope', async () => {
+    const provider = await createSkillProvider({
+      skills: [
+        {
+          name: 'svc-skill',
+          description: 'Requires svc:read',
+          body: '---\nname: svc-skill\ndescription: Requires svc:read\n---\n# Service',
+          scopes: ['svc:read'],
+        },
+      ],
+    });
+
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: (request) => {
+        const auth = request.headers.get('authorization');
+        if (auth === 'Bearer admin-key') return { subject: 'admin', scopes: ['admin'], authMethod: 'api_key' };
+        if (auth === 'Bearer star-key') return { subject: 'star', scopes: ['*'], authMethod: 'api_key' };
+        if (auth === 'Bearer other-key') return { subject: 'other', scopes: ['other:read'], authMethod: 'api_key' };
+        return { subject: 'empty', scopes: [], authMethod: 'api_key' };
+      },
+      tools: [
+        {
+          name: 'svc_tool',
+          description: 'Service tool',
+          inputSchema: z.object({}).strict(),
+          annotations: { readOnlyHint: true, destructiveHint: false },
+          scopes: ['svc:read'],
+          handler: () => ({ ok: true }),
+        },
+      ],
+      skills: provider,
+    });
+
+    for (const token of ['admin-key', 'star-key']) {
+      const listResp = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'skills/list', params: {} }, token);
+      expect((listResp.result as { skills: SkillWireEntry[] }).skills.map((s) => s.frontmatter.name)).toEqual([
+        'svc-skill',
+      ]);
+
+      const getResp = await rpc(
+        handler,
+        { jsonrpc: '2.0', id: 2, method: 'skills/get', params: { name: 'svc-skill' } },
+        token,
+      );
+      expect((getResp.result as { skill: SkillWireEntry }).skill.frontmatter.name).toBe('svc-skill');
+
+      const indexContent = firstContent(
+        await rpc(handler, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: SKILL_INDEX_URI } }, token),
+      );
+      expect(JSON.parse(indexContent.text).map((s: { name: string }) => s.name)).toEqual(['svc-skill']);
+
+      const bodyContent = firstContent(
+        await rpc(
+          handler,
+          { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'skill://svc-skill/SKILL.md' } },
+          token,
+        ),
+      );
+      expect(bodyContent.text).toContain('# Service');
+    }
+
+    for (const token of ['other-key', 'empty-key']) {
+      const listResp = await rpc(handler, { jsonrpc: '2.0', id: 5, method: 'skills/list', params: {} }, token);
+      expect((listResp.result as { skills: SkillWireEntry[] }).skills).toEqual([]);
+
+      const getResp = await rpc(
+        handler,
+        { jsonrpc: '2.0', id: 6, method: 'skills/get', params: { name: 'svc-skill' } },
+        token,
+      );
+      expect(getResp.error?.message).toMatch(/Missing required scope\(s\).*svc:read/);
+
+      const indexContent = firstContent(
+        await rpc(handler, { jsonrpc: '2.0', id: 7, method: 'resources/read', params: { uri: SKILL_INDEX_URI } }, token),
+      );
+      expect(JSON.parse(indexContent.text)).toEqual([]);
+
+      const readResp = await rpc(
+        handler,
+        { jsonrpc: '2.0', id: 8, method: 'resources/read', params: { uri: 'skill://svc-skill/SKILL.md' } },
+        token,
+      );
+      expect(readResp.error?.message).toMatch(/Missing required scope\(s\).*svc:read/);
+    }
+
+    // Direct provider calls without an explicit matcher also use defaultScopeMatcher.
+    expect(JSON.parse(provider.index(['admin'])).map((s: { name: string }) => s.name)).toEqual(['svc-skill']);
+    expect((await provider.list(['*'])).map((s) => s.name)).toEqual(['svc-skill']);
+    expect((await provider.get('svc-skill', ['admin'])).name).toBe('svc-skill');
+    expect(provider.index(['other:read'])).toBe('[]');
+  });
+
+  it('uses the handler scopeMatcher (function or options) for skill discovery and reads', async () => {
+    const provider = await createSkillProvider({
+      skills: [
+        {
+          name: 'svc-skill',
+          description: 'Requires svc:read',
+          body: '---\nname: svc-skill\ndescription: Requires svc:read\n---\n# Service',
+          scopes: ['svc:read'],
+        },
+      ],
+    });
+
+    const customMatcherHandler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: (request) => {
+        const auth = request.headers.get('authorization');
+        if (auth === 'Bearer vip-key') return { subject: 'vip', scopes: [], authMethod: 'api_key' };
+        if (auth === 'Bearer admin-key') return { subject: 'admin', scopes: ['admin'], authMethod: 'api_key' };
+        return { subject: 'other', scopes: ['other:read'], authMethod: 'api_key' };
+      },
+      scopeMatcher: (granted, required, auth) =>
+        auth?.subject === 'vip' || granted.includes(required),
+      tools: [],
+      skills: provider,
+    });
+
+    const vipList = await rpc(customMatcherHandler, { jsonrpc: '2.0', id: 1, method: 'skills/list', params: {} }, 'vip-key');
+    expect((vipList.result as { skills: SkillWireEntry[] }).skills.map((s) => s.frontmatter.name)).toEqual([
+      'svc-skill',
+    ]);
+    const vipGet = await rpc(
+      customMatcherHandler,
+      { jsonrpc: '2.0', id: 2, method: 'skills/get', params: { name: 'svc-skill' } },
+      'vip-key',
+    );
+    expect((vipGet.result as { skill: SkillWireEntry }).skill.frontmatter.name).toBe('svc-skill');
+
+    // Custom matcher does not treat 'admin' as a wildcard, so admin-key is denied.
+    const adminList = await rpc(
+      customMatcherHandler,
+      { jsonrpc: '2.0', id: 3, method: 'skills/list', params: {} },
+      'admin-key',
+    );
+    expect((adminList.result as { skills: SkillWireEntry[] }).skills).toEqual([]);
+    const adminRead = await rpc(
+      customMatcherHandler,
+      { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'skill://svc-skill/SKILL.md' } },
+      'admin-key',
+    );
+    expect(adminRead.error?.message).toMatch(/Missing required scope\(s\).*svc:read/);
+
+    // Alias-based scopeMatcher options are also resolved and passed through.
+    const aliasHandler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      authenticate: () => ({ subject: 'bundle-user', scopes: ['svc:bundle'], authMethod: 'api_key' }),
+      scopeMatcher: { aliases: { 'svc:bundle': ['svc:read'] } },
+      tools: [],
+      skills: provider,
+    });
+    const aliasList = await rpc(aliasHandler, { jsonrpc: '2.0', id: 5, method: 'skills/list', params: {} });
+    expect((aliasList.result as { skills: SkillWireEntry[] }).skills.map((s) => s.frontmatter.name)).toEqual([
+      'svc-skill',
+    ]);
+  });
 });
