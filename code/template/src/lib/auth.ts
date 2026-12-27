@@ -33,12 +33,10 @@ import {
   throttleLocalLogin,
   toPublicLocalUser,
   type LocalSessionActor,
-  type LocalUserRecord,
   type LocalUserStore,
   type LoginCapabilities,
   type PublicLocalUser,
 } from '@agent-fabric/core/auth';
-import type { SuiteUser } from '@agent-fabric/core/ui';
 import { TEMPLATE_SCOPES } from './capabilities';
 import { config, getDb, log, migrate } from './server';
 
@@ -193,7 +191,7 @@ export async function getAuthenticatedPublicUser(
   if (payload?.data?.authMethod === 'oidc') {
     return {
       id: payload.sub,
-      username: payload.sub,
+      username: typeof payload.data.email === 'string' ? payload.data.email : '',
       role: Array.isArray(payload.data.roles) && payload.data.roles.includes('admin') ? 'admin' : 'user',
       isActive: true,
       tenantId: payload.tenantId,
@@ -248,13 +246,6 @@ export async function getCurrentSessionAuthMethod(
   } catch {
     return null;
   }
-}
-
-/** Maps a {@link PublicLocalUser} (or `null`) to the `SuiteShell` user badge shape. */
-export function toSuiteUser(user: Pick<LocalUserRecord, 'username' | 'displayName' | 'role'> | null): SuiteUser | null {
-  if (!user) return null;
-  const label = user.displayName?.trim() || user.username;
-  return { label, role: user.role };
 }
 
 let oidcConfigWarned = false;

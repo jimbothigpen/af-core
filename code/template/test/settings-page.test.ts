@@ -21,6 +21,10 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/',
 }));
 
+vi.mock('next/navigation.js', () => ({
+  usePathname: () => '/',
+}));
+
 vi.mock('@/lib/auth', () => ({
   getCurrentPublicUser: vi.fn(async () => null),
   getCurrentSessionAuthMethod: vi.fn(async () => null),
@@ -167,7 +171,7 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
       }),
     );
     await flushMicrotasks();
-    expect(apiKeysContainer.textContent).toContain('API Keys');
+    expect(apiKeysContainer.textContent).toContain('API keys');
     expect(apiKeysContainer.querySelector('[data-section="authentication"]')).toBeNull();
 
     // Direct link to audit list section

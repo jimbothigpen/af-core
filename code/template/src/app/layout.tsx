@@ -1,9 +1,10 @@
 import type { Metadata, Viewport } from 'next';
 import { cookies } from 'next/headers';
 import { Montserrat } from 'next/font/google';
-import { ThemeProvider, type SuiteUser } from '@agent-fabric/core/ui';
-import { TemplateShell } from '@/components/TemplateShell';
-import { getCurrentPublicUser, toSuiteUser } from '@/lib/auth';
+import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
+import { ServiceShell, type ServiceShellNavItem } from '@agent-fabric/core/next';
+import { ServiceDocument } from '@agent-fabric/core/next/document';
+import { getCurrentPublicUser } from '@/lib/auth';
 import { config } from '@/lib/server';
 import './globals.css';
 
@@ -15,46 +16,29 @@ const montserrat = Montserrat({
   display: 'swap',
 });
 
-export const metadata: Metadata = {
-  title: config.service,
+export const metadata: Metadata = serviceMetadata(config.service, {
   description: 'Agent Fabric service',
-  icons: { icon: '/icon.svg' },
-};
+});
 
-export const viewport: Viewport = { themeColor: '#0a0a0a' };
+export const viewport: Viewport = serviceViewport();
 
-const NAV = [
-  { id: 'home', label: 'Home', href: '/' },
-  { id: 'assistant', label: 'Assistant', href: '/assistant' },
+const NAV: readonly ServiceShellNavItem[] = [
+  { id: 'home', label: 'Home', href: '/', icon: 'home' },
+  { id: 'assistant', label: 'Assistant', href: '/assistant', icon: 'assistant' },
 ];
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  let user: SuiteUser | null = null;
-  try {
-    const cookieStore = await cookies();
-    user = toSuiteUser(await getCurrentPublicUser(cookieStore));
-  } catch {
-    user = null;
-  }
+  const user = await cookies().then(getCurrentPublicUser).catch(() => null);
 
   return (
-    <html lang="en" className={montserrat.variable} suppressHydrationWarning>
-      <body className="font-sans">
-        <ThemeProvider>
-          <TemplateShell
-            service={{
-              slug: config.service,
-              name: config.service,
-              version: user ? config.version : undefined,
-            }}
-            nav={NAV}
-            user={user}
-            health={user ? undefined : null}
-          >
-            {children}
-          </TemplateShell>
-        </ThemeProvider>
-      </body>
-    </html>
+    <ServiceDocument fontClassName={montserrat.variable}>
+      <ServiceShell
+        service={{ slug: config.service, version: user ? config.version : undefined }}
+        nav={NAV}
+        session={user}
+      >
+        {children}
+      </ServiceShell>
+    </ServiceDocument>
   );
 }
