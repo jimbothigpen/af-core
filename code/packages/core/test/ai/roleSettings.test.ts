@@ -324,8 +324,8 @@ describe('defineRoleCatalogue', () => {
       expect(slot.enabled).toBe(false);
       expect(slot.targets).toEqual([]);
       expect(slot.error).toBeTruthy();
-      expect(catalogue.resolveRole('writer')).toBeUndefined();
       expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(catalogue.resolveRole('writer')).toBeUndefined();
       expect(warnSpy.mock.calls[0]?.[0]).not.toContain('{"enabled":tru');
     } finally {
       warnSpy.mockRestore();
@@ -359,8 +359,8 @@ describe('defineRoleCatalogue', () => {
         expect(typeof slot.error).toBe('string');
         expect(slot.error!.length).toBeGreaterThan(0);
         expect(slot.error).not.toContain(String(value).trim() || '__nonempty__');
-        expect(catalogue.resolveRole('assistant')).toBeUndefined();
         expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(catalogue.resolveRole('assistant')).toBeUndefined();
         if (typeof value === 'string' && value.trim().length > 0) {
           expect(warnSpy.mock.calls[0]?.[0]).not.toContain(value);
         } else {

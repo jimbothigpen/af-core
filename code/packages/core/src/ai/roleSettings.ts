@@ -27,6 +27,7 @@ export interface RoleSlot {
   enabled: boolean;
   targets: RoleSlotTarget[];
   failOpen: boolean;
+  error?: string;
 }
 
 export interface RoleCatalogueEntry<Key extends string = string> {
@@ -112,9 +113,25 @@ export function formatTargets(targets: readonly RoleSlotTarget[]): string {
     .join(', ');
 }
 
-function parseSavedSlot(raw: string, defaultFailOpen: boolean, settingKey: string): RoleSlot | null {
+function invalidSavedSlot(defaultFailOpen: boolean, settingKey: string): RoleSlot {
+  console.warn(`Invalid saved role setting for "${settingKey}"; role disabled`);
+  return {
+    enabled: false,
+    targets: [],
+    failOpen: defaultFailOpen,
+    error: `Saved role setting for "${settingKey}" could not be read; role is disabled.`,
+  };
+}
+
+function parseSavedSlot(raw: unknown, defaultFailOpen: boolean, settingKey: string): RoleSlot {
+  if (typeof raw !== 'string') {
+    return invalidSavedSlot(defaultFailOpen, settingKey);
+  }
   const trimmed = raw.trim();
-  if (trimmed.startsWith('{')) {
+  if (trimmed === '') {
+    return invalidSavedSlot(defaultFailOpen, settingKey);
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed) as Partial<RoleSlot> | null;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -128,14 +145,24 @@ function parseSavedSlot(raw: string, defaultFailOpen: boolean, settingKey: strin
         };
       }
     } catch {
-      // Fall through to warning + null below.
+      // Fall through to invalidSavedSlot below.
     }
-    console.warn(`Ignoring invalid saved role setting for "${settingKey}"`);
-    return null;
+    return invalidSavedSlot(defaultFailOpen, settingKey);
+  }
+  try {
+    JSON.parse(trimmed);
+    // Valid JSON primitives (numbers, booleans, null, quoted strings) are not valid role settings.
+    return invalidSavedSlot(defaultFailOpen, settingKey);
+  } catch {
+    // Not JSON — treat as plain old bare target text ('provider::model, model').
+  }
+  const targets = parseTargets(trimmed);
+  if (targets.length === 0) {
+    return invalidSavedSlot(defaultFailOpen, settingKey);
   }
   return {
     enabled: true,
-    targets: parseTargets(trimmed),
+    targets,
     failOpen: defaultFailOpen,
   };
 }
@@ -286,9 +313,7 @@ export function defineRoleCatalogue<Key extends string>(
 
   const readSavedRaw = (key: Key): string | undefined => {
     if (!options.settings) return undefined;
-    const primary = options.settings.get(getSettingKey(key));
-    if (primary !== undefined && primary.trim() !== '') return primary;
-    return undefined;
+    return options.settings.get(getSettingKey(key));
   };
 
   const resolvedCache = new Map<Key, { signature: string; model: ChatModel | undefined }>();
@@ -311,8 +336,7 @@ export function defineRoleCatalogue<Key extends string>(
 
       const savedRaw = readSavedRaw(key);
       if (savedRaw !== undefined) {
-        const parsed = parseSavedSlot(savedRaw, defaultFailOpen, getSettingKey(key));
-        if (parsed !== null) return parsed;
+        return parseSavedSlot(savedRaw, defaultFailOpen, getSettingKey(key));
       }
 
       const envRaw = getEnvOrFile(roleEnvVar(service, key), env);
