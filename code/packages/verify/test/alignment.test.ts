@@ -1,0 +1,342 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { catalogue } from '@agent-fabric/core/contract';
+import { parseArgs } from '../src/args.js';
+import { main } from '../src/cli.js';
+import {
+  alignmentCheck,
+  checkAlignment,
+  compareAlignmentReports,
+  type AlignmentReport,
+  type AlignmentState,
+  type CatalogueEntry,
+} from '../src/alignment.js';
+import type { RunCommandOptions } from '../src/exec.js';
+
+const runOptions: RunCommandOptions = { cwd: process.cwd(), timeoutMs: 20_000, verbose: false };
+const corePackage = fileURLToPath(new URL('../../core', import.meta.url));
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+function write(dir: string, files: Record<string, string>): void {
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), content);
+  }
+}
+
+function tempDir(files: Record<string, string> = {}): string {
+  const dir = mkdtempSync(join(tmpdir(), 'af-verify-al-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  write(dir, files);
+  return dir;
+}
+
+function entry(id: string, over: Partial<CatalogueEntry> = {}): CatalogueEntry {
+  return {
+    id,
+    area: 'db',
+    title: id,
+    exports: { '@agent-fabric/core/db': [`use_${id}`] },
+    appliesWhen: `The service needs ${id}.`,
+    replaces: [],
+    required: false,
+    ...over,
+  };
+}
+
+const client = entry('client', { replaces: ['pg'] });
+const paging = entry('paging', { replaces: ['custom base64 JSON cursor helpers'] });
+const health = entry('health', {
+  area: 'ops',
+  exports: { '@agent-fabric/core/ops': ['createHealthHandler'] },
+  replaces: ['custom /health and /ready route handlers'],
+  required: true,
+});
+
+const service = (files: Record<string, string> = {}): string =>
+  tempDir({ 'package.json': JSON.stringify({ name: 'af-xyz' }), ...files });
+const config = (alignment: object): Record<string, string> => ({ 'af-verify.json': JSON.stringify({ alignment }) });
+const useClient = { 'src/db.ts': `import { use_client } from '@agent-fabric/core/db';\nuse_client();` };
+const approved = { reason: 'needs streaming', coreLacks: 'no streaming cursor', approvedBy: 'operator 2026-12-27' };
+
+function state(report: AlignmentReport, id: string): AlignmentState {
+  return report.entries.find((item) => item.id === id)!.state;
+}
+
+describe('state used', () => {
+  it('finds named, aliased, namespace, re-exported and dynamic imports', () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const dir = service({
+      'src/x.tsx': `
+        import { use_a, use_b as other } from '@agent-fabric/core/db';
+        import * as db from '@agent-fabric/core/db';
+        export { use_d } from '@agent-fabric/core/db';
+        db.use_c();
+        export async function load() {
+          const { use_e } = await import('@agent-fabric/core/db');
+          return import('@agent-fabric/core/db').then((m) => m.use_f);
+        }`,
+    });
+    const report = checkAlignment(dir, names.map((id) => entry(id)));
+    expect(report.entries.map((item) => item.state)).toEqual(names.map(() => 'used'));
+    expect(report.errors).toEqual([]);
+  });
+
+  it('does not count type imports, comments, other packages or tests', () => {
+    const dir = service({
+      'src/x.ts': `
+        import type { use_client } from '@agent-fabric/core/db';
+        import { use_paging } from './mine';
+        // import { use_client } from '@agent-fabric/core/db';`,
+      'test/x.test.ts': `import { use_client } from '@agent-fabric/core/db';`,
+    });
+    const report = checkAlignment(dir, [client, paging]);
+    expect(report.entries.map((item) => item.state)).toEqual(['unanswered', 'unanswered']);
+  });
+
+  it('counts tests and scripts for what is made for them', () => {
+    const dir = service({
+      'test/x.test.ts': `import { use_helpers } from '@agent-fabric/core/testing';`,
+      'scripts/icons.mjs': `import { use_icons } from '@agent-fabric/core/icons';`,
+    });
+    const report = checkAlignment(dir, [
+      entry('helpers', { area: 'testing', exports: { '@agent-fabric/core/testing': ['use_helpers'] } }),
+      entry('icons', { area: 'ui', exports: { '@agent-fabric/core/icons': ['use_icons'] } }),
+    ]);
+    expect(report.entries.map((item) => item.state)).toEqual(['used', 'used']);
+  });
+});
+
+describe('state own version', () => {
+  it('is an error also when core is used elsewhere, and names the place', () => {
+    const dir = service({ ...useClient, 'src/legacy.ts': `import { Pool } from 'pg';\nnew Pool();` });
+    const report = checkAlignment(dir, [client]);
+    expect(state(report, 'client')).toBe('own');
+    expect(report.errors).toHaveLength(1);
+    expect(report.errors[0]).toContain('src/legacy.ts:1');
+  });
+
+  it('leaves type imports alone', () => {
+    const dir = service({ ...useClient, 'src/t.ts': `import type { Pool } from 'pg';` });
+    expect(state(checkAlignment(dir, [client]), 'client')).toBe('used');
+  });
+
+  it('accepts an approved exception', () => {
+    const dir = service({ 'src/legacy.ts': `import pg from 'pg';`, ...config({ exceptions: [{ id: 'client', ...approved }] }) });
+    const report = checkAlignment(dir, [client]);
+    expect(state(report, 'client')).toBe('excepted');
+    expect(report.entries[0]!.coreLacks).toBe('no streaming cursor');
+    expect(report.errors).toEqual([]);
+  });
+
+  it.each(['reason', 'coreLacks', 'approvedBy'])('refuses an exception without %s', (field) => {
+    const dir = service({
+      'src/legacy.ts': `import pg from 'pg';`,
+      ...config({ exceptions: [{ id: 'client', ...approved, [field]: ' ' }] }),
+    });
+    expect(checkAlignment(dir, [client]).errors.join('\n')).toContain(field);
+  });
+
+  it('finds an own route that does not go through core', () => {
+    const own = service({ 'src/app/api/health/route.ts': `export const GET = () => new Response('ok');` });
+    expect(state(checkAlignment(own, [health]), 'health')).toBe('own');
+    const cores = service({
+      'src/app/api/health/route.ts': `import { handler } from '../../../lib/server';\nexport const GET = handler;`,
+      'src/lib/server.ts': `import { createHealthHandler } from '@agent-fabric/core/ops';\nexport const handler = createHealthHandler();`,
+    });
+    expect(state(checkAlignment(cores, [health]), 'health')).toBe('used');
+  });
+
+  it('can be declared for what the source cannot show', () => {
+    const dir = service(config({ exceptions: [{ id: 'paging', ...approved }] }));
+    const report = checkAlignment(dir, [paging]);
+    expect(state(report, 'paging')).toBe('excepted');
+    expect(report.entries[0]!.notSearched).toEqual(['custom base64 JSON cursor helpers']);
+    expect(report.errors).toEqual([]);
+  });
+});
+
+describe('state no place', () => {
+  it('needs a reason for every entry that is not used', () => {
+    const report = checkAlignment(service(), [client]);
+    expect(state(report, 'client')).toBe('unanswered');
+    expect(report.errors[0]).toContain('The service needs client.');
+    const answered = checkAlignment(service(config({ noPlace: { client: 'stores no rows' } })), [client]);
+    expect(state(answered, 'client')).toBe('no-place');
+    expect(answered.errors).toEqual([]);
+  });
+
+  it('is not allowed for required entries, which an approved exception can answer', () => {
+    const refused = checkAlignment(service(config({ noPlace: { health: 'no' } })), [health]);
+    expect(refused.errors.join('\n')).toContain('required');
+    expect(state(refused, 'health')).toBe('unanswered');
+    const excepted = checkAlignment(service(config({ exceptions: [{ id: 'health', ...approved }] })), [health]);
+    expect(excepted.errors).toEqual([]);
+  });
+
+  it('is asked again for an entry added by a newer core', () => {
+    const dir = service(config({ noPlace: { client: 'stores no rows' } }));
+    expect(checkAlignment(dir, [client]).errors).toEqual([]);
+    const report = checkAlignment(dir, [client, entry('added')]);
+    expect(report.errors).toHaveLength(1);
+    expect(report.errors[0]).toContain('added');
+  });
+});
+
+describe('wrong use of af-verify.json', () => {
+  const errorsOf = (files: Record<string, string>, entries = [client, paging]): string =>
+    checkAlignment(service(files), entries).errors.join('\n');
+  const none = { noPlace: { client: 'none', paging: 'none' } };
+
+  it('refuses noPlace for an entry in use or with an own version', () => {
+    expect(errorsOf({ ...useClient, ...config(none) })).toContain('noPlace "client" is in use');
+    expect(errorsOf({ 'src/a.ts': `import 'pg';`, ...config(none) })).toContain('own version');
+  });
+
+  it('refuses unknown ids in every list', () => {
+    const text = errorsOf(config({
+      ...none,
+      noPlace: { ...none.noPlace, gone: 'x' },
+      exceptions: [{ id: 'other', ...approved }],
+      sameRules: { third: 'a.go' },
+    }));
+    for (const id of ['gone', 'other', 'third']) expect(text).toContain(`unknown id "${id}"`);
+  });
+
+  it('refuses empty reasons, unknown keys, wrong shapes and double answers', () => {
+    expect(errorsOf(config({ noPlace: { client: '', paging: 'none' } }))).toContain('noPlace.client');
+    expect(errorsOf(config({ ...none, noplace: {} }))).toContain('noplace');
+    expect(errorsOf(config({ noPlace: ['client'] }))).toContain('noPlace must be an object');
+    expect(errorsOf({ 'af-verify.json': '{' })).toContain('invalid af-verify.json');
+    expect(errorsOf(config({ ...none, exceptions: [{ id: 'client', ...approved }] }))).toContain('both');
+  });
+
+  it('refuses an exception that nothing needs', () => {
+    const files = { ...useClient, ...config({ noPlace: { paging: 'none' }, exceptions: [{ id: 'client', ...approved }] }) };
+    expect(errorsOf(files)).toContain('exception for "client"');
+  });
+});
+
+describe('services in Go or Python', () => {
+  const answers = config({ sameRules: { health: 'server/health.go' }, noPlace: { client: 'stores no rows' } });
+
+  it('answers with own code that keeps the rules', () => {
+    const dir = tempDir({ 'go.mod': 'module example.test/af-schd\n', 'server/health.go': 'package server\n', ...answers });
+    const report = checkAlignment(dir, [client, health]);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'health')).toBe('same-rules');
+    expect(report.service).toBe('af-schd');
+  });
+
+  it('wants an existing Go or Python file inside the service', () => {
+    for (const file of ['server/missing.go', 'src/own.ts', '../outside.go']) {
+      const dir = tempDir({ 'src/own.ts': '', ...config({ sameRules: { health: file } }) });
+      expect(checkAlignment(dir, [health]).errors.join('\n')).toContain('sameRules.health');
+    }
+  });
+});
+
+/** A service whose installed core offers the given entries. */
+function withCore(entries: CatalogueEntry[], files: Record<string, string> = {}): string {
+  return service({
+    'node_modules/@agent-fabric/core/package.json': JSON.stringify({
+      name: '@agent-fabric/core', version: '9.0.0', type: 'module',
+      exports: { './contract': { import: './contract.js', default: './contract.js' } },
+    }),
+    'node_modules/@agent-fabric/core/contract.js': `export const catalogue = ${JSON.stringify(entries)};`,
+    ...files,
+  });
+}
+
+describe('report', () => {
+  it('prints a table by area and writes JSON, also when it fails', async () => {
+    const dir = withCore([client, health], useClient);
+    const file = join(tempDir(), 'out/xyz.json');
+    const result = await alignmentCheck(dir, { reportFile: file })(runOptions);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('| area | used | own | excepted | no place | same rules | unanswered |');
+    expect(result.output).toContain('| db | 1 | 0 | 0 | 0 | 0 | 0 |');
+    expect(result.output).toContain('| ops | 0 | 0 | 0 | 0 | 0 | 1 |');
+    const report = JSON.parse(readFileSync(file, 'utf8')) as AlignmentReport;
+    expect(report).toMatchObject({ kind: 'af-alignment-report', service: 'af-xyz', coreVersion: '9.0.0' });
+    expect(report.entries.map((item) => [item.id, item.state])).toEqual([['client', 'used'], ['health', 'unanswered']]);
+  });
+
+  it('lists what two or more services keep for themselves as candidates for core', () => {
+    const run = (name: string, files: Record<string, string>): AlignmentReport => ({
+      ...checkAlignment(service(files), [client, paging]),
+      service: name,
+    });
+    const own = { 'src/a.ts': `import 'pg';` };
+    const text = compareAlignmentReports([
+      run('af-one', { ...own, ...config({ noPlace: { paging: 'none' } }) }),
+      run('af-two', { ...own, ...config({ exceptions: [{ id: 'client', ...approved }, { id: 'paging', ...approved }] }) }),
+    ]);
+    expect(text).toContain('| area | entry | af-one | af-two |');
+    expect(text).toContain('| db | client | own | excepted |');
+    const candidates = text.slice(text.indexOf('candidates for core'));
+    expect(candidates).toContain('client: af-one, af-two');
+    expect(candidates).toContain('no streaming cursor');
+    expect(candidates).not.toContain('paging');
+  });
+});
+
+describe('command line', () => {
+  const quiet = () => {
+    const out: string[] = [];
+    for (const stream of [process.stdout, process.stderr]) {
+      vi.spyOn(stream, 'write').mockImplementation((chunk) => (out.push(String(chunk)), true));
+    }
+    return out;
+  };
+
+  it('takes a file after --report only with --alignment', () => {
+    expect(parseArgs(['--alignment', '--report', 'a.json', 'svc']).options).toMatchObject({
+      alignment: true, alignmentReport: 'a.json', dir: 'svc', report: false,
+    });
+    expect(parseArgs(['--report', 'svc']).options).toMatchObject({ report: true, dir: 'svc' });
+    expect(parseArgs(['--alignment', '--strict-contract', '--report', 'a.json']).options.report).toBe(true);
+    expect(parseArgs(['--alignment', '--report']).errors).toEqual(['--report requires a value']);
+  });
+
+  it('runs, writes the report and compares saved reports', async () => {
+    const out = quiet();
+    const dir = withCore([client], useClient);
+    const reports = ['one', 'two'].map((name) => join(tempDir(), `${name}.json`));
+    for (const file of reports) {
+      expect(await main(['--only', 'alignment', '--alignment', '--report', file, dir])).toBe(0);
+    }
+    expect(await main(['--report-compare', ...reports])).toBe(0);
+    expect(out.join('')).toContain('candidates for core');
+  });
+
+  it('runs without package.json for a Go service', async () => {
+    const out = quiet();
+    const dir = tempDir(config({ noPlace: Object.fromEntries(catalogue.map((item) => [item.id, 'none'])) }));
+    expect(await main(['--alignment', dir])).toBe(1);
+    expect(out.join('')).toContain('noPlace "env-readers" is a required entry');
+  });
+
+  it('judges every entry of the real catalogue', async () => {
+    const dir = service();
+    mkdirSync(join(dir, 'node_modules/@agent-fabric'), { recursive: true });
+    symlinkSync(corePackage, join(dir, 'node_modules/@agent-fabric/core'), 'dir');
+    const unanswered = checkAlignment(dir, catalogue);
+    expect(unanswered.errors).toHaveLength(catalogue.length);
+    write(dir, config({
+      noPlace: Object.fromEntries(catalogue.filter((item) => !item.required).map((item) => [item.id, 'test fixture'])),
+      exceptions: catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved })),
+    }));
+    const result = await alignmentCheck(dir)(runOptions);
+    expect(result.output).not.toContain('FAIL');
+    expect(result.ok).toBe(true);
+  });
+});
