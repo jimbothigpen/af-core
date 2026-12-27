@@ -8,13 +8,15 @@
  *   `AbortSignal`, `Retry-After` backoff).
  * - `runner.run(input)`: structured result + step trace + audit summary.
  * - `runner.stream(input)`: consistent event envelope with `toSseResponse()`.
+ * - `control` run option: pause, redirect or stop between two steps;
+ *   `runner.resume(checkpoint)` / `resumeStream(checkpoint)` go on later.
  * - `loadMcpTools`: adapt an MCP client's tools for the runner.
  *
  * Cross-service orchestration is out of scope and belongs to `af-orch`.
  */
 
 export { buildSystemPrompt, createAgentRunner, toToolDefinition } from './runner.js';
-export type { AgentRunOptions, AgentRunner } from './runner.js';
+export type { AgentRunOptions, AgentRunner, ResumableAgentRunner } from './runner.js';
 
 export {
   SSE_HEADERS,
@@ -41,12 +43,17 @@ export type { BriefFile, BriefLimits, ProxyFile, RunFileName, RunFilesJsonSchema
 
 export type {
   AgentAuditSummary,
+  AgentCheckpoint,
+  AgentControl,
+  AgentControlAnswer,
+  AgentControlStatus,
   AgentEvent,
   AgentFinishReason,
   AgentInput,
   AgentModelResolver,
   AgentRetryOptions,
   AgentRunResult,
+  AgentRunState,
   AgentRunnerConfig,
   AgentSkill,
   AgentStatus,
