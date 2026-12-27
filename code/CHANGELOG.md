@@ -4,6 +4,12 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking (`assertCsrf`)**: reject `Sec-Fetch-Site: same-site` without an `Origin` header by default; pass `allowSameSite: true` in `CsrfConfig` to restore the previous behaviour. (`core-710`)
+- **Non-breaking**: fix `getTokenCount` and `splitText` blocking on long unbroken strings by encoding in surrogate-safe pieces while keeping exact counts for ordinary prose and preserving all characters. (`core-709`)
+- **Non-breaking**: `createApiKeyRoutes` now leaves `api_keys.user_id` as `null` by default for `local` users too (recording `actor.subject` in `created_by`), preventing 503 foreign-key failures when `userId` is omitted. (`core-711`)
+- **Non-breaking**: narrow central API key `scopes` by the local row in `intersect` mode, return `keyId` from `apiKeyAuthToMcp`, and fail closed on missing `keyId` in the `mcp-events.md` `isStillAllowed` guide sample. (`core-707`)
+- **Non-breaking (`af-template`)**: fix `code/template/entrypoint.sh` to preserve `*_CA_FILE` and `SSL_CERT_FILE` path variables instead of hydrating and unsetting them. (`core-706`)
+
 - **Breaking**: `assertCsrf` checks every request that carries the session cookie, also with an `Authorization: Bearer` or API key header (`prefersBearer` defaults to `false`). Without the cookie, Bearer and the headers in `apiKeyHeaders` (default `x-api-key`) skip the check. (`core-303`)
 - **Non-breaking (documentation only)**: aligned overview exports, options, file names, and Unreleased default descriptions with implemented code; removed planned dynamic tool APIs. (`core-629`)
 - **Non-breaking**: added adoption guide start page `docs/ADOPTION.md`, TypeScript sample compilation test `code/packages/core/test/docs/adoption.test.ts`, and `mcp-events.md` sample corrections (`core-607`).

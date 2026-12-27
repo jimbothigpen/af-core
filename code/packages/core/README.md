@@ -360,7 +360,7 @@ const capabilities = createLoginCapabilitiesHandler({ store });
 
 ### API Key & Audit Routes (`@agent-fabric/core/auth`)
 
-- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, mapResponse, onError, userId })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks.
+- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, mapResponse, onError, userId })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.
 - `createAuditRoutes({ client, authenticate, canRead, mapResponse, onError })`: Web-Standard `GET` handler/router (default `basePath: '/api/audit'`) supporting `cursor`, `limit`, `actor`, `action`, `from`, and `to` filters with keyset pagination (`{ items, nextCursor }`).
 
 ### Testing services (`@agent-fabric/core/testing`)
