@@ -426,4 +426,137 @@ describe('createMcpClient', () => {
     const client = createMcpClient({ url: server.url, egress: 'private' });
     await expect(client.listTools()).resolves.toEqual({ tools: [] });
   });
+
+  it('asks a token function before every request', async () => {
+    const seenAuth: Array<string | null> = [];
+    const server = await startServer(async (request) => {
+      seenAuth.push(request.headers.get('authorization'));
+      const { id, method } = (await request.json()) as { id: number; method: string };
+      return Response.json({
+        jsonrpc: '2.0',
+        id,
+        result: method === 'tools/list' ? { tools: [] } : { content: [{ type: 'text', text: 'ok' }] },
+      });
+    });
+    closers.push(server.close);
+
+    let tokenCalls = 0;
+    const client = createMcpClient({
+      url: server.url,
+      egress: 'private',
+      token: async () => {
+        tokenCalls += 1;
+        return `token-${tokenCalls}`;
+      },
+    });
+
+    await expect(client.listTools()).resolves.toEqual({ tools: [] });
+    const callsAfterFirst = tokenCalls;
+    expect(callsAfterFirst).toBeGreaterThanOrEqual(2);
+
+    await expect(client.callTool({ name: 'ping' })).resolves.toEqual({
+      content: [{ type: 'text', text: 'ok' }],
+    });
+    expect(tokenCalls).toBe(callsAfterFirst + 1);
+    expect(seenAuth).toEqual([`Bearer token-${callsAfterFirst}`, `Bearer token-${tokenCalls}`]);
+  });
+
+  it('uses the updated key when token changes between two calls', async () => {
+    let activeToken = 'key-v1';
+    const seenAuth: Array<string | null> = [];
+    const server = await startServer(async (request) => {
+      const auth = request.headers.get('authorization');
+      seenAuth.push(auth);
+      if (auth !== `Bearer ${activeToken}`) {
+        return new Response('', { status: 401 });
+      }
+      const { id, method } = (await request.json()) as { id: number; method: string };
+      return Response.json({
+        jsonrpc: '2.0',
+        id,
+        result: method === 'tools/list' ? { tools: [] } : { content: [{ type: 'text', text: 'ok' }] },
+      });
+    });
+    closers.push(server.close);
+
+    let clientToken = 'key-v1';
+    const client = createMcpClient({
+      url: server.url,
+      egress: 'private',
+      token: () => clientToken,
+    });
+
+    await expect(client.listTools()).resolves.toEqual({ tools: [] });
+
+    activeToken = 'key-v2';
+    clientToken = 'key-v2';
+    await expect(client.callTool({ name: 'ping' })).resolves.toEqual({
+      content: [{ type: 'text', text: 'ok' }],
+    });
+    expect(seenAuth).toEqual(['Bearer key-v1', 'Bearer key-v2']);
+  });
+
+  it('repeats a call once after 401 when the token function returns a new key', async () => {
+    const seenAuth: Array<string | null> = [];
+    let currentToken = 'stale-key';
+    const server = await startServer(async (request) => {
+      const auth = request.headers.get('authorization');
+      seenAuth.push(auth);
+      if (auth !== 'Bearer fresh-key') {
+        currentToken = 'fresh-key';
+        return new Response('', { status: 401 });
+      }
+      const { id } = (await request.json()) as { id: number };
+      return Response.json({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: 'ok' }] },
+      });
+    });
+    closers.push(server.close);
+
+    const client = createMcpClient({
+      url: server.url,
+      egress: 'private',
+      token: async () => currentToken,
+    });
+
+    await expect(client.callTool({ name: 'ping' })).resolves.toEqual({
+      content: [{ type: 'text', text: 'ok' }],
+    });
+    expect(seenAuth).toEqual(['Bearer stale-key', 'Bearer fresh-key']);
+
+    // If the repeated request also returns 401, do not repeat a second time.
+    seenAuth.length = 0;
+    const always401Client = createMcpClient({
+      url: server.url,
+      egress: 'private',
+      token: () => `wrong-${seenAuth.length + 1}`,
+    });
+    await expect(always401Client.callTool({ name: 'ping' })).rejects.toThrow('HTTP 401');
+    expect(seenAuth).toEqual(['Bearer wrong-1', 'Bearer wrong-2']);
+  });
+
+  it('does not repeat after 401 when the token function returns the same key', async () => {
+    const seenAuth: Array<string | null> = [];
+    const server = await startServer(async (request) => {
+      seenAuth.push(request.headers.get('authorization'));
+      return new Response('', { status: 401 });
+    });
+    closers.push(server.close);
+
+    let tokenCalls = 0;
+    const client = createMcpClient({
+      url: server.url,
+      egress: 'private',
+      token: () => {
+        tokenCalls += 1;
+        return 'same-key';
+      },
+    });
+
+    await expect(client.callTool({ name: 'ping' })).rejects.toThrow('HTTP 401');
+    expect(seenAuth).toEqual(['Bearer same-key']);
+    expect(tokenCalls).toBeGreaterThanOrEqual(2);
+  });
 });
