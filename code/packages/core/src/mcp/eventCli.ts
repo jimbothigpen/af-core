@@ -316,6 +316,7 @@ if (invokedDirectly) {
   runEventCli(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;
+      if (process.stdout.writableLength > 0) process.exit(); // output nobody reads would keep the process alive
     })
     .catch((error) => {
       process.stderr.write(`af-mcp-events: fatal: ${formatError(error)}\n`);

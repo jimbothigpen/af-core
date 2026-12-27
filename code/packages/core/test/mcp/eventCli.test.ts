@@ -486,6 +486,34 @@ describe('af-mcp-events CLI', () => {
     expect(ev.data).toEqual({ message: 'after-exhausted' });
   }, 15_000);
 
+  it('stops on SIGTERM while its reader stands still', async () => {
+    const store: Array<{ id: string; channel: string; message: string }> = [];
+    let subscribed = false;
+    const server = await startHttpServer(
+      makeEventHandler({
+        store,
+        tokens: { 'secret-k1': { subject: 'svc-a', scopes: ['events:ops'] } },
+        onCheck: () => {
+          subscribed = true;
+        },
+      }),
+    );
+    cleanups.push(() => server.close());
+    const cli = spawnCli(
+      ['--url', server.url, '--event', 'ops.incident', '--args', JSON.stringify({ channel: 'prod' })],
+      { AF_MCP_KEY: 'secret-k1' },
+    );
+    await waitFor(() => subscribed, 5_000, () => cli.stderrText());
+    cli.child.stdout.pause();
+    store.push({ id: 'big', channel: 'prod', message: 'x'.repeat(2_000_000) });
+    await waitFor(() => cli.child.stdout.readableLength > 0, 5_000, () => cli.stderrText());
+
+    const exited = new Promise<number | null>((resolve) => cli.child.once('exit', resolve));
+    cli.child.kill('SIGTERM');
+    expect(await exited).toBe(0);
+    cli.child.stdout.resume();
+  }, 15_000);
+
   it('exits 0 with empty stderr on EPIPE and does not store cursor for an unwritten event', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'af-mcp-events-epipe-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
