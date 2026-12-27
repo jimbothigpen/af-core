@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { PublicError } from '../../src/ops/errors.js';
-import { createScopeMatcher, createMcpHandler, type McpAuthContext, type McpToolAuditEvent } from '../../src/mcp/server.js';
+import {
+  createScopeMatcher,
+  createMcpHandler,
+  createLazyMcpGatewayHandler,
+  type McpAuthContext,
+  type McpToolAuditEvent,
+} from '../../src/mcp/server.js';
 
 const ENDPOINT = 'http://localhost/api/mcp';
 
@@ -106,10 +112,12 @@ describe('createMcpHandler transport contract', () => {
     expect(status).toBe(401);
   });
 
-  it('treats a throwing authenticator as unauthenticated', async () => {
+  it('returns 503 authentication_unavailable with Retry-After 5 and logs when authenticate throws', async () => {
+    const logger = { error: vi.fn() };
     const handler = createMcpHandler({
       name: 'af-test',
       version: '1.0.0',
+      logger,
       authenticate: () => {
         throw new Error('introspection down');
       },
@@ -122,8 +130,55 @@ describe('createMcpHandler transport contract', () => {
         body: '{}',
       }),
     );
-    expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    await expect(response.json()).resolves.toMatchObject({ error: 'authentication_unavailable' });
+    expect(logger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps PublicError status when authenticate throws a PublicError', async () => {
+    const logger = { error: vi.fn() };
+    const handler = createMcpHandler({
+      name: 'af-test',
+      version: '1.0.0',
+      logger,
+      authenticate: () => {
+        throw new PublicError(403, 'tenant_blocked', 'Tenant blocked');
+      },
+      tools: [],
+    });
+    const response = await handler(
+      new Request(ENDPOINT, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: '{}',
+      }),
+    );
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'tenant_blocked',
+      message: 'Tenant blocked',
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty tool names at construction time on createMcpHandler', () => {
+    expect(() =>
+      createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        tools: [
+          {
+            name: '',
+            description: 'Empty name',
+            inputSchema: z.object({}).strict(),
+            annotations: { readOnlyHint: true, destructiveHint: false },
+            handler: () => ({}),
+          },
+        ],
+      }),
+    ).toThrow(/MCP tool name/);
   });
 
   it('answers GET and DELETE with 405 + Allow: POST', async () => {
@@ -628,5 +683,57 @@ describe('createMcpHandler hardening options (core-312)', () => {
     const listed = (listRes.body.result as { tools: Array<{ name: string; description: string }> }).tools;
     const longTool = listed.find((t) => t.name === 'long_err')!;
     expect(longTool.description.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('createLazyMcpGatewayHandler bad downstream tool names', () => {
+  it('leaves out empty, invalid, and duplicate tool names, logs once per name, and serves the rest', async () => {
+    const logger = { error: vi.fn() };
+    const gateway = createLazyMcpGatewayHandler({
+      name: 'af-gateway',
+      version: '1.0.0',
+      authenticate: authFromHeader,
+      logger,
+      catalog: () => [
+        { name: '', description: 'empty', inputSchema: { type: 'object' } },
+        { name: 'mcp_call_tool', description: 'reserved', inputSchema: { type: 'object' } },
+        { name: 'alpha', description: 'first alpha', inputSchema: { type: 'object' } },
+        { name: 'alpha', description: 'duplicate alpha', inputSchema: { type: 'object' } },
+        { name: 'beta', description: 'beta tool', inputSchema: { type: 'object' } },
+      ],
+      dispatch: (name, args) => ({ called: name, args }),
+    });
+
+    const list1 = await rpc(gateway, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    expect(list1.status).toBe(200);
+    const tools1 = (list1.body.result as { tools: Array<{ name: string; description: string }> }).tools;
+    expect(tools1.map((t) => t.name)).toEqual(['alpha', 'beta']);
+    expect(tools1[0]?.description).toBe('first alpha');
+
+    // Second request: bad names are still skipped and not logged a second time.
+    const list2 = await rpc(gateway, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    expect(list2.status).toBe(200);
+    const tools2 = (list2.body.result as { tools: Array<{ name: string }> }).tools;
+    expect(tools2.map((t) => t.name)).toEqual(['alpha', 'beta']);
+
+    const callAlpha = await rpc(gateway, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'alpha', arguments: { x: 1 } },
+    });
+    expect(callAlpha.status).toBe(200);
+    expect(toolText(callAlpha.body)).toBe('{"called":"alpha","args":{"x":1}}');
+
+    const callBeta = await rpc(gateway, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'beta', arguments: {} },
+    });
+    expect(callBeta.status).toBe(200);
+    expect(toolText(callBeta.body)).toBe('{"called":"beta","args":{}}');
+
+    expect(logger.error).toHaveBeenCalledTimes(3);
   });
 });
