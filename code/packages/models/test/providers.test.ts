@@ -863,7 +863,7 @@ describe('OpenAILLM stream completion with local HTTP server', () => {
           model: 'm',
           baseURL: baseUrl,
         });
-        const chunks: Array<{ contentChunk: string; done: boolean }> = [];
+        const chunks: Array<{ contentChunk: string; done?: boolean }> = [];
         let caught: unknown;
         try {
           for await (const chunk of llm.streamText({
@@ -909,7 +909,7 @@ describe('OpenAILLM stream completion with local HTTP server', () => {
         });
         const chunks: Array<{
           contentChunk: string;
-          done: boolean;
+          done?: boolean;
           finishReason?: string | null;
         }> = [];
         for await (const chunk of llm.streamText({
@@ -948,7 +948,7 @@ describe('OpenAILLM stream completion with local HTTP server', () => {
           model: 'm',
           baseURL: baseUrl,
         });
-        const chunks: Array<{ contentChunk: string; done: boolean }> = [];
+        const chunks: Array<{ contentChunk: string; done?: boolean }> = [];
         for await (const chunk of llm.streamText({
           messages: [{ role: 'user', content: 'hi' }],
         })) {

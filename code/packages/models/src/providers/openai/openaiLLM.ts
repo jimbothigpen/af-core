@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { Stream } from 'openai/core/streaming';
 import { zodTextFormat, zodResponseFormat } from 'openai/helpers/zod';
 import type {
   ChatCompletionAssistantMessageParam,
@@ -79,6 +80,31 @@ export class InvalidToolArgumentsError extends Error {
     this.toolName = options?.toolName;
     this.rawArguments = options?.rawArguments ?? '';
   }
+}
+
+/** Error thrown when an SSE stream ends without a finish reason or `[DONE]` sentinel. */
+export class StreamIncompleteError extends Error {
+  readonly code = 'stream_incomplete';
+
+  constructor(message = 'Stream ended without finish reason or [DONE]') {
+    super(message);
+    this.name = 'StreamIncompleteError';
+  }
+}
+
+/** Passes an SSE body on unchanged and calls `onDone` at its `[DONE]` line, which the SDK does not report. */
+function watchForDone(response: Response, onDone: () => void): Response {
+  const decoder = new TextDecoder();
+  let tail = '';
+  const watcher = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      tail += decoder.decode(chunk, { stream: true });
+      if (/(^|[\r\n])data: ?\[DONE\]/.test(tail)) onDone();
+      tail = tail.slice(-16);
+      controller.enqueue(chunk);
+    },
+  });
+  return new Response(response.body?.pipeThrough(watcher), response);
 }
 
 export type OpenAITokenUsage = {
@@ -429,25 +455,43 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
       input,
       this.config.options,
     );
-    let stream: any;
+    const stop = new AbortController();
+    const baseSignal = requestOptions?.signal;
+    const callOptions = {
+      ...requestOptions,
+      signal: baseSignal
+        ? AbortSignal.any([baseSignal, stop.signal])
+        : stop.signal,
+    };
+    let rawResponse: Response;
     try {
-      stream = await this.openAIClient.chat.completions.create(
-        {
-          ...basePayload,
-          ...extraParams,
-        } as any,
-        requestOptions,
-      );
+      rawResponse = await this.openAIClient.chat.completions
+        .create(
+          {
+            ...basePayload,
+            ...extraParams,
+          } as any,
+          callOptions,
+        )
+        .asResponse();
     } catch (err) {
       if (Object.keys(extraParams).length > 0 && isUnsupportedParamError(err)) {
-        stream = await this.openAIClient.chat.completions.create(
-          basePayload as any,
-          requestOptions,
-        );
+        rawResponse = await this.openAIClient.chat.completions
+          .create(basePayload as any, callOptions)
+          .asResponse();
       } else {
         throw err;
       }
     }
+    let complete = false;
+    const response = watchForDone(rawResponse, () => {
+      complete = true;
+    });
+    const stream = Stream.fromSSEResponse<OpenAI.ChatCompletionChunk>(
+      response,
+      stop,
+      this.openAIClient,
+    );
 
     const recievedToolCalls: Record<
       number,
@@ -469,6 +513,9 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
       const choice = chunk.choices?.[0];
       const chunkUsage = normalizeUsage(chunk.usage);
       if (choice) {
+        if (choice.finish_reason) {
+          complete = true;
+        }
         const delta = choice.delta as any;
         const toolCalls = delta.tool_calls;
         const reasoningDelta: string =
@@ -568,6 +615,11 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
           },
         };
       }
+    }
+
+    baseSignal?.throwIfAborted();
+    if (!complete) {
+      throw new StreamIncompleteError();
     }
 
     validateAccumulatedToolCalls();
