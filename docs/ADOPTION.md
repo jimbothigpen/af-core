@@ -1,0 +1,28 @@
+# Adoption Guide (`@agent-fabric/core`)
+
+This is the starting point for adopting `@agent-fabric/core`, `@agent-fabric/models`, `@agent-fabric/verify`, and `af-template` across Agent Fabric services.
+
+Each guide in [docs/adoption/](./adoption) follows the same structure: the old per-service pattern it replaces, the shared core replacement with a compiling TypeScript sample, settings and options with their defaults, what changes for users, and how to roll back if needed.
+
+## Order of work
+
+Adopt the shared modules in this order so each layer builds on the previous one:
+
+1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
+   Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
+2. **Sessions, Local Users, Single Sign-On, Roles, and Keys** — [docs/adoption/sign-in.md](./adoption/sign-in.md)
+   Move session cookies/stores, local password auth, OIDC SSO, role derivation, and API key authentication onto `@agent-fabric/core/auth`.
+3. **Request Bodies, Errors, and Limits** — [docs/adoption/requests.md](./adoption/requests.md)
+   Standardize bounded request body parsing (`parseJsonBody`), public error formatting (`PublicError` / `publicError`), and route rate limiting.
+4. **Outgoing Requests, Redis, Fallback Engine, and Models** — [docs/adoption/outgoing-models.md](./adoption/outgoing-models.md)
+   Route outbound HTTP through SSRF-safe fetch (`safeFetch` / `createGuardedFetch`), standardize Redis clients/caching/locks, and adopt `@agent-fabric/models`.
+5. **MCP Server, MCP Client, and Own Skill Provider** — [docs/adoption/mcp.md](./adoption/mcp.md)
+   Host MCP endpoints with `createMcpHandler`, call remote MCP servers with `createMcpClient`, and implement custom `SkillProvider`s.
+6. **MCP Events (Offering, Receiving, and Web Address Delivery)** — [docs/adoption/mcp-events.md](./adoption/mcp-events.md)
+   Emit transactional SEP-3415 events (`createEventLog`, `defineMcpEvent`), consume events (`subscribeMcpEvents`, `af-mcp-events`), and enable webhook delivery (`eventOptions.webhooks`).
+7. **Interface (`@agent-fabric/core/ui`, `af-template`, `af-verify`)** — [docs/adoption/interface.md](./adoption/interface.md)
+   Adopt `SuiteShell`, theme, settings panels, tables, sign-in UI, `af-template` conventions, and `af-verify` checks.
+
+## Verification
+
+All TypeScript samples in `docs/ADOPTION.md` and `docs/adoption/*.md` are typechecked against the built `@agent-fabric/core` and `@agent-fabric/models` packages by [adoption.test.ts](../code/packages/core/test/docs/adoption.test.ts).
