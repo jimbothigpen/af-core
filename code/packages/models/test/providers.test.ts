@@ -862,6 +862,63 @@ describe('providers metadata & helpers', () => {
     );
     await expect(ollama.discover({ timeoutMs: 30 })).rejects.toThrow();
   });
+
+  it('aborts hanging loadChatModel and loadEmbeddingModel after discovery limit for LM Studio and Ollama', async () => {
+    const { createServer } = await import('node:http');
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer((_req, _res) => {
+      // Leave the response open to simulate a hanging model server.
+    });
+    server.on('connection', (sock) => {
+      sockets.add(sock);
+      sock.on('close', () => sockets.delete(sock));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = server.address() as import('node:net').AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const lmstudio = createProviderInstance(
+        LMStudioProvider,
+        'lm-hang',
+        'LM Studio',
+        { baseURL: baseUrl },
+      );
+      const lmDiscover = lmstudio.discover.bind(lmstudio);
+      vi.spyOn(lmstudio, 'discover').mockImplementation((opts) =>
+        lmDiscover({ timeoutMs: 200, ...opts }),
+      );
+
+      const ollama = createProviderInstance(
+        OllamaProvider,
+        'ol-hang',
+        'Ollama',
+        { baseURL: baseUrl },
+      );
+      const ollamaDiscover = ollama.discover.bind(ollama);
+      vi.spyOn(ollama, 'discover').mockImplementation((opts) =>
+        ollamaDiscover({ timeoutMs: 200, ...opts }),
+      );
+
+      await expect(lmstudio.loadChatModel('any-model')).rejects.toThrow(
+        /timed out after 200ms/i,
+      );
+      await expect(lmstudio.loadEmbeddingModel('any-model')).rejects.toThrow(
+        /timed out after 200ms/i,
+      );
+      await expect(ollama.loadChatModel('any-model')).rejects.toThrow(
+        /timed out after 200ms/i,
+      );
+      await expect(ollama.loadEmbeddingModel('any-model')).rejects.toThrow(
+        /timed out after 200ms/i,
+      );
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 describe('OpenAILLM stream completion with local HTTP server', () => {
