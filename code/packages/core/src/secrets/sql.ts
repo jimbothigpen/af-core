@@ -1,3 +1,4 @@
+import { isPlainObject } from '../auth/util.js';
 import {
   ENCRYPTED_PREFIX,
   ENCRYPTED_V2_PREFIX,
@@ -66,10 +67,6 @@ export interface SqlSecretStoreOptions extends EncryptionOptions {
   lockKey?: string;
   /** Maximum number of versions to retain per secret key (defaults to `10`; `0` keeps all versions). */
   keepVersions?: number;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function assertValidSecretKey(key: string): void {
@@ -304,7 +301,7 @@ export class SqlSecretStore implements SecretStore {
         cause: error,
       });
     }
-    if (!isPlainRecord(parsed)) {
+    if (!isPlainObject(parsed)) {
       throw new SecretStoreError('request_failed', 'Secret JSON value must be an object');
     }
     return parsed;
