@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Non-breaking**: Add `docs/adoption/upgrade-0.4.md` (linked from `docs/ADOPTION.md`) and align `docs/adoption/{settings-data,mcp,mcp-events}.md` with `0.4.0`. (`core-810`, `core-816`, `core-818`, `core-819`)
+- **Non-breaking**: Align `docs/{ARCHITECTURE,CHARTER,MODELS}.md`, `code/packages/models/README.md`, and `docs/adoption/{outgoing-models,sign-in,upgrade-0.4}.md` with `0.4.0` (`core-813`, `core-814`, `core-815`, `core-817`, `core-820`).
 
 ## 0.4.0 — 2026-12-27
 
