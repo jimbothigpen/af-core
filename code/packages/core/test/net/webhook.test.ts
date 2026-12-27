@@ -1,8 +1,9 @@
 import { createHmac } from 'node:crypto';
+import dns from 'node:dns/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { isDeliverableUrl, sendWebhook } from '../../src/net/index.js';
+import { isDeliverableUrl, SafeFetchError, sendWebhook } from '../../src/net/index.js';
 
 const servers: Server[] = [];
 async function serve(handler: Parameters<typeof createServer>[1]) {
@@ -145,5 +146,34 @@ try {
   if (prevPrivate === undefined) delete process.env.OUTBOUND_ALLOW_PRIVATE;
   else process.env.OUTBOUND_ALLOW_PRIVATE = prevPrivate;
 }
+});
+
+it('throws SafeFetchError with code dns_failed when name lookup fails', async () => {
+  const lookup = vi.spyOn(dns, 'lookup').mockRejectedValue(Object.assign(new Error('dns down'), { code: 'EAI_AGAIN' }));
+  try {
+    await expect(isDeliverableUrl('https://hooks.example.test/webhook')).rejects.toSatisfy(
+      (err: unknown) => err instanceof SafeFetchError && err.code === 'dns_failed',
+    );
+  } finally {
+    lookup.mockRestore();
+  }
+});
+
+it('returns false when name lookup resolves to a private address', async () => {
+  const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '10.0.0.1', family: 4 }] as never);
+  try {
+    expect(await isDeliverableUrl('https://hooks.example.test/webhook')).toBe(false);
+  } finally {
+    lookup.mockRestore();
+  }
+});
+
+it('returns true when name lookup resolves to a public address', async () => {
+  const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
+  try {
+    expect(await isDeliverableUrl('https://hooks.example.test/webhook')).toBe(true);
+  } finally {
+    lookup.mockRestore();
+  }
 });
 });
