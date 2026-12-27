@@ -2,7 +2,7 @@
 
 This guide shows how to move a service's pages, theme, settings, tables, sign-in flow, and verification checks onto the shared `@agent-fabric/core` UI primitives and `af-template` conventions.
 
-All symbol names, props, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.3.3, `@agent-fabric/verify` 0.3.3, `af-template` 0.2.1).
+All symbol names, props, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.4.0, `@agent-fabric/verify` 0.4.0, `af-template` 0.2.1).
 
 ---
 

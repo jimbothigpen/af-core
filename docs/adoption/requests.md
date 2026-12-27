@@ -2,7 +2,7 @@
 
 This guide shows how to replace per-service request body parsing, error formatting, and request rate limiting with `@agent-fabric/core`.
 
-All symbol names, options, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.3.3).
+All symbol names, options, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.4.0).
 
 ---
 
