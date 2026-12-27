@@ -364,4 +364,89 @@ describe('apiKeyRoutes', () => {
       await db.cleanup();
     }
   });
+
+  it('allows a local user without a users row to create, list, and revoke a key with default options, and keeps userId option working', async () => {
+    const store = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });
+    const localActor = createActor({
+      subject: 'local-user-1',
+      authMethod: 'local',
+      tenantId: 'acme',
+      scopes: ['read:items'],
+    });
+    const router = createApiKeyRoutes({
+      store,
+      authenticate: () => localActor,
+      allowedScopes: ['read:items'],
+    });
+
+    const createRes = await router(
+      jsonReq('/api/keys', 'POST', { name: 'local-default-key', scopes: ['read:items'] }),
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: string; userId: string | null };
+    expect(created.userId).toBe('local-user-1');
+
+    const records = await store.list();
+    expect(records).toHaveLength(1);
+    expect(records[0]?.userId).toBeNull();
+    expect(records[0]?.createdBy).toBe('local-user-1');
+
+    const listRes = await router(jsonReq('/api/keys', 'GET'));
+    expect(listRes.status).toBe(200);
+    const listed = (await listRes.json()) as { items: Array<{ id: string }> };
+    expect(listed.items.map((i) => i.id)).toEqual([created.id]);
+
+    expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
+
+    // Explicit userId resolver option keeps working
+    const customRouter = createApiKeyRoutes({
+      store,
+      authenticate: () => localActor,
+      allowedScopes: ['read:items'],
+      userId: () => user1Id,
+    });
+    const customRes = await customRouter(
+      jsonReq('/api/keys', 'POST', { name: 'local-custom-user-id', scopes: ['read:items'] }),
+    );
+    expect(customRes.status).toBe(201);
+    const customCreated = (await customRes.json()) as { id: string };
+    const allRecords = await store.list();
+    const customRecord = allRecords.find((r) => r.id === customCreated.id);
+    expect(customRecord?.userId).toBe(user1Id);
+    expect(customRecord?.createdBy).toBe('local-user-1');
+  });
+
+  it.skipIf(!pgUrl)('allows a local user without a users row to create a key with default options on PostgreSQL', async () => {
+    const { temporaryDb } = await import('../../src/testing/db.js');
+    const db = await temporaryDb('postgres', { databaseUrl: pgUrl, migrations: MIGRATIONS });
+    try {
+      const store = createDbApiKeyStore(db.client, { tenantId: 'acme', service: 'wiki' });
+      const actor = createActor({
+        subject: 'local-pg-1',
+        authMethod: 'local',
+        tenantId: 'acme',
+        scopes: ['read:items'],
+      });
+      const router = createApiKeyRoutes({ store, authenticate: () => actor });
+
+      const createRes = await router(jsonReq('/api/keys', 'POST', { name: 'pg-local', scopes: ['read:items'] }));
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as { id: string; userId: string | null };
+      expect(created.userId).toBe('local-pg-1');
+
+      const records = await store.list();
+      expect(records).toHaveLength(1);
+      expect(records[0]?.userId).toBeNull();
+      expect(records[0]?.createdBy).toBe('local-pg-1');
+
+      const listRes = await router(jsonReq('/api/keys', 'GET'));
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as { items: Array<{ id: string }> };
+      expect(listed.items.map((i) => i.id)).toEqual([created.id]);
+
+      expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
+    } finally {
+      await db.cleanup();
+    }
+  });
 });
