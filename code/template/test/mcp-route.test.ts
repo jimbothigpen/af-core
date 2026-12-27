@@ -1,15 +1,16 @@
 import { createInMemoryApiKeyStore, generateApiKey } from '@agent-fabric/core/auth';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import pkg from '../package.json';
 import { DELETE, GET, PATCH, POST, PUT, setApiKeyStore } from '../src/app/api/mcp/route';
 
-function mcpInitializeRequest(token: string): Request {
+function mcpInitializeRequest(token: string, extraHeaders: Record<string, string> = {}): Request {
   return new Request('http://localhost:3000/api/mcp', {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
+      ...extraHeaders,
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
@@ -90,5 +91,82 @@ describe('/api/mcp POST authentication and version', () => {
     const response = await POST(mcpInitializeRequest('invalid-key'));
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toContain('Bearer');
+  });
+});
+
+describe('/api/mcp origin and rate limit defaults', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('rejects foreign Origin with 403 and allows PUBLIC_URL Origin and no Origin', async () => {
+    vi.stubEnv('PUBLIC_URL', 'https://public.example.com/subpath');
+    vi.resetModules();
+    const route = await import('../src/app/api/mcp/route');
+    const generated = generateApiKey('af-template');
+    route.setApiKeyStore(
+      createInMemoryApiKeyStore([
+        {
+          id: 'origin-key',
+          keyHash: generated.hash,
+          keyPrefix: generated.prefix,
+          grants: ['*'],
+        },
+      ]),
+    );
+
+    const foreign = await route.POST(mcpInitializeRequest(generated.key, { origin: 'https://evil.example' }));
+    expect(foreign.status).toBe(403);
+
+    const own = await route.POST(mcpInitializeRequest(generated.key, { origin: 'https://public.example.com' }));
+    expect(own.status).toBe(200);
+
+    const noOrigin = await route.POST(mcpInitializeRequest(generated.key));
+    expect(noOrigin.status).toBe(200);
+  });
+
+  it('enforces default 120 rpm rate limit per caller and disables it when MCP_RATE_LIMIT_RPM=0', async () => {
+    vi.stubEnv('MCP_RATE_LIMIT_RPM', '');
+    vi.resetModules();
+    const limitedRoute = await import('../src/app/api/mcp/route');
+    const generated = generateApiKey('af-template');
+    limitedRoute.setApiKeyStore(
+      createInMemoryApiKeyStore([
+        {
+          id: 'default-rpm-key',
+          keyHash: generated.hash,
+          keyPrefix: generated.prefix,
+          grants: ['*'],
+        },
+      ]),
+    );
+
+    for (let i = 0; i < 120; i++) {
+      const res = await limitedRoute.POST(mcpInitializeRequest(generated.key));
+      expect(res.status).toBe(200);
+    }
+    const overLimit = await limitedRoute.POST(mcpInitializeRequest(generated.key));
+    expect(overLimit.status).toBe(429);
+    expect(Number(overLimit.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+
+    vi.stubEnv('MCP_RATE_LIMIT_RPM', '0');
+    vi.resetModules();
+    const unlimitedRoute = await import('../src/app/api/mcp/route');
+    unlimitedRoute.setApiKeyStore(
+      createInMemoryApiKeyStore([
+        {
+          id: 'unlimited-rpm-key',
+          keyHash: generated.hash,
+          keyPrefix: generated.prefix,
+          grants: ['*'],
+        },
+      ]),
+    );
+
+    for (let i = 0; i < 121; i++) {
+      const res = await unlimitedRoute.POST(mcpInitializeRequest(generated.key));
+      expect(res.status).toBe(200);
+    }
   });
 });

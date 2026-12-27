@@ -26,7 +26,7 @@ import type { CallToolResult, ToolAnnotations, Tool } from '@modelcontextprotoco
 import { z } from 'zod';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js';
-import { getEnvBool } from '../config/env.js';
+import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { readBodyWithLimit } from '../ops/bodyLimit.js';
 import { apiError, publicError, type ErrorLogger } from '../ops/errors.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
@@ -176,7 +176,7 @@ export interface LazyMcpGatewayOptions {
   scopeMatcher?: McpScopeMatcher | McpScopeMatcherOptions;
   /** Optional request rate limit enforced after authentication. */
   rateLimit?: McpRateLimitOptions;
-  /** Optional maximum request body size in bytes (`413` on overflow). */
+  /** Maximum request body size in bytes (`413` on overflow). Defaults to 4 MiB; `0` or `Infinity` disables the limit. */
   maxBodyBytes?: number;
   /** Private `tools/list` cache hint TTL in milliseconds. Defaults to `60000` (`DEFAULT_MCP_LIST_TTL_MS`). */
   listTtlMs?: number;
@@ -190,8 +190,11 @@ export interface LazyMcpGatewayOptions {
   eventOptions?: McpEventOptions;
   /** Optional SEP-3415 event definitions offered on protocol `2026-07-28`. */
   events?: readonly McpEventDefinition<unknown, unknown>[];
-  /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
-  allowedOrigins?: readonly string[];
+  /**
+   * Allow-list of `Origin` header values (`403` when present and unlisted), or `'any'` to disable the check.
+   * Defaults to the origin of `PUBLIC_URL` when set, else the request's own origin.
+   */
+  allowedOrigins?: readonly string[] | 'any';
   /** Maps uncaught request/tool errors to safe responses; defaults to `publicError`. */
   errorMapper?: McpErrorMapper;
   /** Optional logger for audit hook failures and default error mapping. */
@@ -246,7 +249,7 @@ export interface McpHandlerOptions {
   scopeMatcher?: McpScopeMatcher | McpScopeMatcherOptions;
   /** Optional request rate limit enforced after authentication. */
   rateLimit?: McpRateLimitOptions;
-  /** Optional maximum request body size in bytes (`413` on overflow). */
+  /** Maximum request body size in bytes (`413` on overflow). Defaults to 4 MiB; `0` or `Infinity` disables the limit. */
   maxBodyBytes?: number;
   /** Private `tools/list` cache hint TTL in milliseconds. Defaults to `60000` (`DEFAULT_MCP_LIST_TTL_MS`). */
   listTtlMs?: number;
@@ -260,8 +263,11 @@ export interface McpHandlerOptions {
   eventOptions?: McpEventOptions;
   /** Optional SEP-3415 event definitions offered on protocol `2026-07-28`. */
   events?: readonly McpEventDefinition<unknown, unknown>[];
-  /** Optional allow-list of `Origin` header values (`403` when present and unlisted). */
-  allowedOrigins?: readonly string[];
+  /**
+   * Allow-list of `Origin` header values (`403` when present and unlisted), or `'any'` to disable the check.
+   * Defaults to the origin of `PUBLIC_URL` when set, else the request's own origin.
+   */
+  allowedOrigins?: readonly string[] | 'any';
   /** Maps uncaught request/tool errors to safe responses; defaults to `publicError`. */
   errorMapper?: McpErrorMapper;
   /** Optional logger for audit hook failures and default error mapping. */
@@ -292,6 +298,7 @@ interface EngineTool extends LazyMcpCatalogTool {
 const META_DESCRIBE = 'mcp_describe_tool';
 const META_CALL = 'mcp_call_tool';
 const RESERVED = new Set([META_DESCRIBE, META_CALL]);
+const DEFAULT_MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 function isStrictObjectSchema(schema: unknown): schema is z.ZodObject<z.ZodRawShape> {
   if (typeof schema !== 'object' || schema === null) return false;
@@ -424,7 +431,22 @@ function isMcpEnabled(enabled?: boolean | (() => boolean)): boolean {
   return getEnvBool('MCP_ENABLED', true);
 }
 
-function checkAllowedOrigin(request: Request, allowedOrigins: readonly string[]): Response | null {
+function resolveDefaultAllowedOrigin(request: Request): string | null {
+  const publicUrl = getEnvOrFile('PUBLIC_URL')?.trim();
+  const candidate = publicUrl || request.url;
+  try {
+    const origin = new URL(candidate).origin;
+    return origin && origin !== 'null' ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function checkAllowedOrigin(
+  request: Request,
+  allowedOrigins: readonly string[] | 'any' | undefined,
+): Response | null {
+  if (allowedOrigins === 'any') return null;
   const rawOrigin = request.headers.get('origin');
   if (rawOrigin === null) return null;
   let origin: string | null = null;
@@ -435,6 +457,12 @@ function checkAllowedOrigin(request: Request, allowedOrigins: readonly string[])
   }
   if (!origin || origin === 'null') {
     return apiError(403, 'forbidden_origin', 'Origin is not allowed');
+  }
+  if (allowedOrigins === undefined) {
+    const defaultOrigin = resolveDefaultAllowedOrigin(request);
+    return defaultOrigin && origin === defaultOrigin
+      ? null
+      : apiError(403, 'forbidden_origin', 'Origin is not allowed');
   }
   const allowed = new Set<string>();
   let allowAll = false;
@@ -653,8 +681,9 @@ function assertPositiveIntegerOption(
 }
 
 function assertAllowedOriginsOption(allowedOrigins: unknown): void {
+  if (allowedOrigins === 'any') return;
   if (!Array.isArray(allowedOrigins)) {
-    throw new TypeError('MCP option "allowedOrigins" must be an array');
+    throw new TypeError('MCP option "allowedOrigins" must be an array or "any"');
   }
   for (const entry of allowedOrigins) {
     if (typeof entry !== 'string') {
@@ -691,7 +720,11 @@ function validateGatewayOptions(options: LazyMcpGatewayOptions): void {
     }
   }
 
-  if (options.maxBodyBytes !== undefined) {
+  if (
+    options.maxBodyBytes !== undefined
+    && options.maxBodyBytes !== 0
+    && options.maxBodyBytes !== Number.POSITIVE_INFINITY
+  ) {
     assertPositiveIntegerOption('maxBodyBytes', options.maxBodyBytes);
   }
 
@@ -991,17 +1024,15 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     });
 
     return server;
-  }, { maxSubscriptions: options.maxSubscriptions });
+  }, { maxSubscriptions: options.maxSubscriptions, maxBodyBytes: options.maxBodyBytes });
 
   const mcpHandler: McpHandler = async function mcpHandler(request: Request): Promise<Response> {
     if (!isMcpEnabled(options.enabled)) {
       return apiError(404, 'mcp_disabled', 'MCP endpoint is disabled');
     }
 
-    if (options.allowedOrigins !== undefined) {
-      const originDenied = checkAllowedOrigin(request, options.allowedOrigins);
-      if (originDenied) return originDenied;
-    }
+    const originDenied = checkAllowedOrigin(request, options.allowedOrigins);
+    if (originDenied) return originDenied;
 
     if (request.method !== 'POST') return methodNotAllowed();
 
@@ -1044,9 +1075,14 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
         }
       }
 
+      const maxBodyBytes = options.maxBodyBytes === undefined
+        ? DEFAULT_MCP_MAX_BODY_BYTES
+        : (options.maxBodyBytes === 0 || options.maxBodyBytes === Number.POSITIVE_INFINITY
+          ? undefined
+          : options.maxBodyBytes);
       let effectiveRequest = request;
-      if (options.maxBodyBytes !== undefined) {
-        const bytes = await readBodyWithLimit(request, { maxBytes: options.maxBodyBytes });
+      if (maxBodyBytes !== undefined) {
+        const bytes = await readBodyWithLimit(request, { maxBytes: maxBodyBytes });
         effectiveRequest = new Request(request.url, {
           method: request.method,
           headers: request.headers,

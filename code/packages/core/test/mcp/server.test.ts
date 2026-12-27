@@ -581,6 +581,107 @@ describe('createMcpHandler hardening options (core-312)', () => {
     expect(allowed.status).toBe(200);
   });
 
+  describe('default maxBodyBytes and allowedOrigins', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    function pingRequest(headers: Record<string, string> = {}, body?: string, url = ENDPOINT): Request {
+      return new Request(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          authorization: 'Bearer read-token',
+          ...headers,
+        },
+        body: body ?? JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      });
+    }
+
+    it('rejects a 5 MiB body with 413 by default and allows it when maxBodyBytes is 0 or Infinity', async () => {
+      const fiveMibBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'ping',
+        params: { pad: 'x'.repeat(5 * 1024 * 1024) },
+      });
+
+      const defaultHandler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        tools: [],
+      });
+      const denied = await defaultHandler(pingRequest({}, fiveMibBody));
+      expect(denied.status).toBe(413);
+      await expect(denied.json()).resolves.toMatchObject({ error: 'payload_too_large' });
+
+      const zeroHandler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        maxBodyBytes: 0,
+        tools: [],
+      });
+      const allowedZero = await zeroHandler(pingRequest({}, fiveMibBody));
+      expect(allowedZero.status).toBe(200);
+
+      const infinityHandler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        maxBodyBytes: Number.POSITIVE_INFINITY,
+        tools: [],
+      });
+      const allowedInfinity = await infinityHandler(pingRequest({}, fiveMibBody));
+      expect(allowedInfinity.status).toBe(200);
+    });
+
+    it('rejects foreign Origin with 403 by default, allows own Origin and no Origin, and honours PUBLIC_URL', async () => {
+      vi.stubEnv('PUBLIC_URL', '');
+      const handler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        tools: [],
+      });
+
+      const foreign = await handler(pingRequest({ origin: 'https://evil.example' }));
+      expect(foreign.status).toBe(403);
+      await expect(foreign.json()).resolves.toMatchObject({ error: 'forbidden_origin' });
+
+      const ownOrigin = await handler(pingRequest({ origin: 'http://localhost' }));
+      expect(ownOrigin.status).toBe(200);
+
+      const noOrigin = await handler(pingRequest());
+      expect(noOrigin.status).toBe(200);
+
+      vi.stubEnv('PUBLIC_URL', 'https://public.example.com/base');
+      const publicOrigin = await handler(pingRequest({ origin: 'https://public.example.com' }));
+      expect(publicOrigin.status).toBe(200);
+
+      const requestOriginWhenPublicSet = await handler(pingRequest({ origin: 'http://localhost' }));
+      expect(requestOriginWhenPublicSet.status).toBe(403);
+    });
+
+    it('allows any Origin when allowedOrigins is "any"', async () => {
+      const handler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        allowedOrigins: 'any',
+        tools: [],
+      });
+
+      const foreign = await handler(pingRequest({ origin: 'https://evil.example' }));
+      expect(foreign.status).toBe(200);
+
+      const noOrigin = await handler(pingRequest());
+      expect(noOrigin.status).toBe(200);
+    });
+  });
+
   it('logs a failing audit hook after success and keeps the tool result', async () => {
     const logger = { error: vi.fn() };
     const handler = createMcpHandler({
@@ -774,7 +875,7 @@ describe('MCP handler option validation (core-728 / F55)', () => {
       },
     );
 
-    it.each([-1, 0, Number.NaN, 1.5])(
+    it.each([-1, Number.NEGATIVE_INFINITY, Number.NaN, 1.5])(
       'throws TypeError with option name for invalid maxBodyBytes=%s',
       (maxBodyBytes) => {
         expect(() => build({ maxBodyBytes })).toThrow(TypeError);
@@ -829,7 +930,10 @@ describe('MCP handler option validation (core-728 / F55)', () => {
         }),
       ).not.toThrow();
 
+      expect(() => build({ maxBodyBytes: 0 })).not.toThrow();
+      expect(() => build({ maxBodyBytes: Number.POSITIVE_INFINITY })).not.toThrow();
       expect(() => build({ allowedOrigins: [] })).not.toThrow();
+      expect(() => build({ allowedOrigins: 'any' })).not.toThrow();
     });
   });
 });
