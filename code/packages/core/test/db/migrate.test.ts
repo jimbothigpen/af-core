@@ -769,3 +769,72 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     },
   );
 }
+
+describe.skipIf(!getTestDatabaseUrl())(
+  'runAdvisoryMigrations (PostgreSQL statement_timeout)',
+  () => {
+    let schema: PgTestSchema | undefined;
+
+    afterEach(async () => {
+      await schema?.drop();
+      schema = undefined;
+    });
+
+    it('waits for the advisory lock beyond statement_timeout and resets statement_timeout on the pool connection', async () => {
+      schema = await createPgTestSchema(getTestDatabaseUrl()!, 'migrate_stmt_timeout');
+      const client1 = await schema.createClient({ env: {} });
+      const client2 = await schema.createClient({
+        env: {
+          DB_STATEMENT_TIMEOUT_MS: '200',
+          DB_POOL_MAX: '1',
+        },
+      });
+
+      const initialShow = await client2.pool.query<{ statement_timeout: string }>('SHOW statement_timeout');
+      expect(initialShow.rows[0]?.statement_timeout).toBe('200ms');
+
+      let signalLockAcquired!: () => void;
+      const lockAcquired = new Promise<void>((resolve) => {
+        signalLockAcquired = resolve;
+      });
+
+      const migrations: Migration[] = [
+        {
+          id: '0001_slow_migration',
+          pg: [],
+          sqlite: [],
+          async run() {
+            signalLockAcquired();
+            await new Promise((r) => setTimeout(r, 1000));
+          },
+        },
+      ];
+
+      const runner1 = runAdvisoryMigrations(client1, {
+        lockKey: 'af_core_stmt_timeout_test',
+        migrations,
+      });
+
+      await lockAcquired;
+
+      const runner2 = runAdvisoryMigrations(client2, {
+        lockKey: 'af_core_stmt_timeout_test',
+        migrations,
+      });
+
+      const [res1, res2] = await Promise.all([runner1, runner2]);
+
+      expect(res1).toEqual({
+        applied: ['0001_slow_migration'],
+        skipped: [],
+      });
+      expect(res2).toEqual({
+        applied: [],
+        skipped: ['0001_slow_migration'],
+      });
+
+      const afterShow = await client2.pool.query<{ statement_timeout: string }>('SHOW statement_timeout');
+      expect(afterShow.rows[0]?.statement_timeout).toBe('200ms');
+    });
+  },
+);
