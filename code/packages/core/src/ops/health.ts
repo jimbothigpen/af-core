@@ -1,3 +1,4 @@
+import { errorMessage } from './error-message.js';
 import { jsonResponse } from './response.js';
 import { CORE_VERSION, resolveVersion } from './version.js';
 
@@ -86,10 +87,6 @@ function toChecks(
 ): ReadyCheck[] {
   if (Array.isArray(checks)) return checks;
   return Object.entries(checks).map(([name, check]) => ({ name, check }));
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 async function runCheckWithTimeout(

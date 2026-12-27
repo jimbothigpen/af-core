@@ -27,6 +27,7 @@ import type {
 import { getErrorStatus, getRetryAfterMs } from '../ai/retryAfter.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { applyOutputBudget } from '../mcp/budget.js';
+import { errorMessage } from '../ops/error-message.js';
 import { createLogger, redactSensitiveFields } from '../ops/logger.js';
 import { resolvePublicAgentError, toSseResponse, type ToSseResponseOptions } from './sse.js';
 import type {
@@ -94,10 +95,6 @@ function addUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage | undefi
     ...(completionTokens !== undefined ? { completionTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
   };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function safeJsonParse(raw: string | undefined): unknown {
