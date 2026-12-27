@@ -9,6 +9,7 @@
 - **Non-breaking**: Share transaction context, `txStates`, and SQLite write locks across built core entry points (`@agent-fabric/core/transaction-state.v2`), so independent store writes wait for concurrent transactions instead of being lost on rollback. (`core-784`)
 - **Non-breaking**: `withTransaction` and `withWriteLock` treat an ended transaction's async context as inactive, and calling `withTransaction` with an ended `tx` handle throws `'The transaction has already ended'`. (`core-785`)
 - **Non-breaking**: A webhook renewal without a cursor that reaches a process which does not watch the subscription takes it over first, so events since the last delivery are not lost; when the takeover fails, the renewal is refused and can be repeated. (`core-786`)
+- **Non-breaking**: A webhook renewal with a new key at another process takes the stored subscription over with that key, so waiting events are not lost when the earlier key was revoked. (`core-804`)
 - **Non-breaking**: Use `.immediate()` transactions on SQLite read-then-write webhook delivery and idempotency claims to prevent `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT` errors across concurrent processes. (`core-787`)
 - **Non-breaking**: Validate `OPENAI_TIMEOUT_MS` with `getEnvInt` (`>= 1`) and `assertCoreEnv` instead of silently parsing `'30s'` as `30` ms. (`core-788`)
 - **Non-breaking**: `createGuardedFetch` and `sendWebhook` try each validated address in order on connection failures without replaying requests after connection; `connectTimeoutMs` applies per address. (`core-789`)

@@ -818,7 +818,10 @@ export function createMcpEventsController(options: {
       const { record } = renewal;
       if (!record) throw error;
       try {
-        await withinResumeTimeout(resumeSubscription(mcpHandler, event, record));
+        // The caller of this renewal owns the subscription, perhaps with a new key: the old one, which may be
+        // revoked, must not decide about the takeover or about the deliveries that follow it.
+        await guardedStore?.put(record);
+        await withinResumeTimeout(resumeSubscription(mcpHandler, event, { ...record, keyId: stored.auth.keyId } as SqlWebhookSubscriptionRecord));
       } catch (err) {
         logResumeFault('MCP webhook takeover before a renewal failed', {
           event: event.name,

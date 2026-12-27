@@ -754,7 +754,7 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     },
   );
 
-  it.each(['at once', 'after a failed takeover'] as const)(
+  it.each(['at once', 'after a failed takeover', 'with a new key after the old one was revoked'] as const)(
     'delivers what happened before a renewal without a cursor at another process: %s',
     async (scenario) => {
       const { store } = await createSharedStore();
@@ -770,18 +770,21 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         return new Response(null, { status: 200 });
       });
       cleanups.push(receiver.close);
-      const connect = async (checkIntervalMs: number, isStillAllowed: () => boolean) => {
+      const newKey = scenario === 'with a new key after the old one was revoked';
+      const connect = async (checkIntervalMs: number, keyId: string, isStillAllowed: (keyId?: string) => boolean) => {
         const conn = await connectV2(createMcpHandler({
           name: 'webhooks-renewal-takeover',
           version: '1.0.0',
           logger: { error: (message: string) => void errors.push(message) } as never,
-          authenticate: () => makeAuth('alice', 'tenant-a'),
+          authenticate: () => ({ ...makeAuth('alice', 'tenant-a'), keyId }),
           tools: [],
           events: [makeOrderEvent(eventStore)],
           eventOptions: {
             checkIntervalMs,
             // Without the takeover rounds only the renewal can bring the events back.
-            webhooks: { store, resume: false, isStillAllowed, trustedOrigins: [receiver.origin] },
+            webhooks: {
+              store, resume: false, isStillAllowed: (info) => isStillAllowed(info.keyId), trustedOrigins: [receiver.origin],
+            },
           },
         }), 'tok');
         cleanups.push(conn.close);
@@ -793,14 +796,14 @@ describe('MCP Events webhooks (SEP-3415)', () => {
         name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url, secret },
       };
       // The first process never looks for events again, as if it had died.
-      const a = await connect(60_000, () => true);
+      const a = await connect(60_000, 'key-1', () => true);
       const sub = await a.client.request({ method: 'events/subscribe', params } as never, z.any());
       tracker.bindSubscription(sub.id, secret);
       for (const id of ['gap-1', 'gap-2']) eventStore.push({ id, tenantId: 'tenant-a', orderId: id });
 
-      const b = await connect(20, () => {
+      const b = await connect(20, newKey ? 'key-2' : 'key-1', (keyId) => {
         if (unavailable) throw new Error('permission service away');
-        return true;
+        return keyId === (newKey ? 'key-2' : 'key-1');
       });
       const renew = () => b.client.request({ method: 'events/subscribe', params } as never, z.any());
       if (unavailable) {
