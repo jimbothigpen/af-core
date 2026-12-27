@@ -592,10 +592,36 @@ describe('UI primitives: Button, form fields, Tabs, RequestState, PageLayout', (
     expect(input?.getAttribute('aria-invalid')).toBeNull();
   });
 
+  it.each([
+    { hint: 'Helpful hint' },
+    { error: 'Invalid value' },
+  ])('FormField leaves a wrapped input alone with htmlFor and %o', (feedback) => {
+    const container = mount(
+      <FormField label="Wrapped input" htmlFor="x" {...feedback}>
+        <div>
+          <input id="x" />
+        </div>
+      </FormField>,
+    );
+    const input = container.querySelector('input');
+    const wrapper = input!.parentElement!;
+    const label = container.querySelector('label');
+
+    expect(container.querySelectorAll('[id="x"]')).toHaveLength(1);
+    expect(label?.htmlFor).toBe('x');
+    expect(label?.control).toBe(input);
+    expect(wrapper.hasAttribute('id')).toBe(false);
+    expect(wrapper.hasAttribute('aria-describedby')).toBe(false);
+    expect(wrapper.hasAttribute('aria-invalid')).toBe(false);
+    expect(input?.hasAttribute('aria-describedby')).toBe(false);
+    expect(input?.hasAttribute('aria-invalid')).toBe(false);
+    expect(container.querySelector('p')?.textContent).toBe(feedback.error ?? feedback.hint);
+  });
+
   it('FormField links error via aria-describedby and sets aria-invalid on its child', () => {
     const container = mount(
       <FormField label="API Key" htmlFor="api-key-input" hint="Optional" error="Key is required">
-        <input type="text" />
+        <input id="api-key-input" type="text" />
       </FormField>,
     );
     const label = container.querySelector('label');
