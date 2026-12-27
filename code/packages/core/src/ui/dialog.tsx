@@ -308,6 +308,16 @@ export interface SecretOnceDialogProps {
   onConfirm(): void;
 }
 
+function selectElementText(el: HTMLElement | null): void {
+  if (!el || typeof window === 'undefined' || typeof document === 'undefined') return;
+  const selection = window.getSelection?.();
+  if (!selection || typeof document.createRange !== 'function') return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 /**
  * Displays a newly created secret or API key once with a copy button and a
  * confirm button. Unmounts its content when closed so the secret is gone from
@@ -325,13 +335,19 @@ export function SecretOnceDialog({
   onConfirm,
 }: SecretOnceDialogProps): ReactNode {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const secretRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    if (!open) setCopied(false);
+    if (!open) {
+      setCopied(false);
+      setCopyFailed(false);
+    }
   }, [open]);
 
   const handleClose = useCallback((): void => {
     setCopied(false);
+    setCopyFailed(false);
     onConfirm();
   }, [onConfirm]);
 
@@ -340,12 +356,24 @@ export function SecretOnceDialog({
     try {
       if (onCopy) {
         await onCopy(secret);
-      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      } else if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.clipboard?.writeText === 'function'
+      ) {
         await navigator.clipboard.writeText(secret);
+      } else {
+        setCopied(false);
+        setCopyFailed(true);
+        selectElementText(secretRef.current);
+        return;
       }
+      setCopyFailed(false);
       setCopied(true);
     } catch {
       // Clipboard access may be unavailable; keep the dialog open so the user can copy manually.
+      setCopied(false);
+      setCopyFailed(true);
+      selectElementText(secretRef.current);
     }
   };
 
@@ -368,12 +396,18 @@ export function SecretOnceDialog({
         )}
       >
         <code
+          ref={secretRef}
           data-secret-once="true"
           className="block select-all break-all font-mono text-xs text-af-dark-primary dark:text-af-light-primary"
         >
           {secret}
         </code>
       </div>
+      {copyFailed ? (
+        <p role="alert" className="mt-2 text-xs text-af-status-error">
+          Clipboard is unavailable. Please copy the key above manually.
+        </p>
+      ) : null}
       <div className="mt-5 flex justify-end gap-2">
         <Button variant="secondary" onClick={handleCopy}>
           {copied ? copiedLabel : copyLabel}
