@@ -2,8 +2,7 @@
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { useTheme } from '../../src/ui/index.js';
 import { ServiceDocument } from '../../src/next/document.js';
 
-const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
+const packageRoot = resolve(import.meta.dirname, '../..');
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
 function ThemeProbe() {
@@ -87,7 +86,7 @@ describe('@agent-fabric/core/next/document ServiceDocument', () => {
     const docElement = ServiceDocument({
       fontClassName: 'montserrat-var',
       children: <ThemeProbe />,
-    }) as React.ReactElement<{ children: React.ReactElement }>;
+    }) as React.ReactElement<{ children: React.ReactElement<{ children: React.ReactElement }> }>;
     const bodyElement = docElement.props.children;
     const themeProviderElement = bodyElement.props.children;
 

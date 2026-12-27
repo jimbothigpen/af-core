@@ -67,6 +67,11 @@
       "import": "./dist/next/index.js",
       "default": "./dist/next/index.js"
     },
+    "./next/document": {
+      "types": "./dist/next/document.d.ts",
+      "import": "./dist/next/document.js",
+      "default": "./dist/next/document.js"
+    },
     "./tailwind": {
       "types": "./dist/tailwind/index.d.ts",
       "import": "./dist/tailwind/index.js",
