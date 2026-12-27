@@ -43,7 +43,8 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: node scripts/release.mjs check
       - run: npm ci
-      - run: npm test --if-present
+      # Some tests load the built packages.
       - run: npm run build --if-present
+      - run: npm test --if-present
       - name: Publish unpublished workspace package versions
         run: node scripts/release.mjs publish
