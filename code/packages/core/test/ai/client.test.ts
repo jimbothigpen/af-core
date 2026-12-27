@@ -293,3 +293,128 @@ describe('OpenAI-compatible adapters', () => {
     expect(res2.usage?.totalTokens).toBeUndefined();
   });
 });
+
+describe('stream completion with local HTTP server', () => {
+  async function withSseServer(
+    handler: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void,
+    fn: (baseUrl: string) => Promise<void>,
+  ): Promise<void> {
+    const { createServer } = await import('node:http');
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer(handler);
+    server.on('connection', (sock) => {
+      sockets.add(sock);
+      sock.on('close', () => sockets.delete(sock));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as import('node:net').AddressInfo;
+    try {
+      await fn(`http://127.0.0.1:${addr.port}/v1`);
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  it('throws stream_incomplete after yielded text when closed without finish_reason or [DONE]', async () => {
+    await withSseServer(
+      (_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write('data: {"choices":[{"delta":{"content":"The dose is 5"},"finish_reason":null}]}\n\n');
+        res.end();
+      },
+      async (baseUrl) => {
+        const client = createOpenAiClient({ baseUrl, apiKey: 'key' });
+        const model = new OpenAiChatModel(client, 'm');
+        const chunks: Array<{ contentDelta?: string; finishReason?: string }> = [];
+        let caught: unknown;
+        try {
+          for await (const chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+            chunks.push(chunk);
+          }
+        } catch (err) {
+          caught = err;
+        }
+        expect(chunks).toEqual([{ contentDelta: 'The dose is 5' }]);
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as { code?: string }).code).toBe('stream_incomplete');
+      },
+    );
+  });
+
+  it('succeeds when finish_reason is present without [DONE]', async () => {
+    await withSseServer(
+      (_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write('data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n');
+        res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+        res.end();
+      },
+      async (baseUrl) => {
+        const client = createOpenAiClient({ baseUrl, apiKey: 'key' });
+        const model = new OpenAiChatModel(client, 'm');
+        const chunks = [];
+        for await (const chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+          chunks.push(chunk);
+        }
+        expect(chunks).toEqual([{ contentDelta: 'Hello' }, { finishReason: 'stop' }]);
+      },
+    );
+  });
+
+  it('succeeds when [DONE] is present without finish_reason', async () => {
+    await withSseServer(
+      (_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write('data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n');
+        res.write('data: [DONE]\n\n');
+        res.end();
+      },
+      async (baseUrl) => {
+        const client = createOpenAiClient({ baseUrl, apiKey: 'key' });
+        const model = new OpenAiChatModel(client, 'm');
+        const chunks = [];
+        for await (const chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+          chunks.push(chunk);
+        }
+        expect(chunks).toEqual([{ contentDelta: 'Hello' }]);
+      },
+    );
+  });
+
+  it('does not fall back to another model once text was given out', async () => {
+    const { FallbackLLM } = await import('../../src/ai/fallback.js');
+    await withSseServer(
+      (_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write('data: {"choices":[{"delta":{"content":"The dose is 5"},"finish_reason":null}]}\n\n');
+        res.end();
+      },
+      async (baseUrl) => {
+        const client = createOpenAiClient({ baseUrl, apiKey: 'key' });
+        const primary = new OpenAiChatModel(client, 'm1');
+        const backupStream = vi.fn(async function* () {
+          yield { contentDelta: 'backup', finishReason: 'stop' };
+        });
+        const backup = {
+          model: 'm2',
+          complete: vi.fn(),
+          stream: backupStream,
+        };
+        const llm = new FallbackLLM({ targets: [{ model: primary }, { model: backup }] });
+        const chunks: Array<{ contentDelta?: string }> = [];
+        let caught: unknown;
+        try {
+          for await (const chunk of llm.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+            chunks.push(chunk);
+          }
+        } catch (err) {
+          caught = err;
+        }
+        expect(chunks).toEqual([{ contentDelta: 'The dose is 5' }]);
+        expect((caught as { code?: string }).code).toBe('stream_incomplete');
+        expect(backupStream).not.toHaveBeenCalled();
+      },
+    );
+  });
+});
