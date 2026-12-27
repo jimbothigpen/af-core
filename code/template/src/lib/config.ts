@@ -7,7 +7,10 @@
 
 import { getEnvBool, getEnvInt, getEnvOrFile } from '@agent-fabric/core/config';
 import { resolveBackend } from '@agent-fabric/core/db';
+import { createLogger } from '@agent-fabric/core/ops';
 import pkg from '../../package.json';
+
+const MISSING_PUBLIC_URL_WARNED_KEY = Symbol.for('af-template.missingPublicUrlWarned');
 
 function trimSlash(value: string): string {
   return value.replace(/\/+$/, '');
@@ -19,8 +22,8 @@ export interface ServiceConfig {
   version: string;
   port: number;
   hostname: string;
-  /** Public base URL (no trailing slash) used for cookies/OIDC redirects. */
-  publicUrl: string;
+  /** Public base URL (no trailing slash) used for cookies/OIDC redirects; undefined in production when `PUBLIC_URL` is unset. */
+  publicUrl?: string;
   dataDir: string;
   isProduction: boolean;
   /** True when infra-managed config must not be mutated from the UI. */
@@ -47,7 +50,19 @@ export interface ServiceConfig {
 
 /** Reads the normalized env contract for a service (defaults to `af-template`). */
 export function loadServiceConfig(service = 'af-template', version = pkg.version): ServiceConfig {
-  const publicUrlRaw = getEnvOrFile('PUBLIC_URL') ?? `http://localhost:${getEnvInt('PORT', 3000)}`;
+  const isProduction = getEnvOrFile('NODE_ENV') === 'production';
+  const configuredPublicUrl = getEnvOrFile('PUBLIC_URL')?.trim() || undefined;
+  if (isProduction && !configuredPublicUrl) {
+    const shared = globalThis as typeof globalThis & { [MISSING_PUBLIC_URL_WARNED_KEY]?: boolean };
+    if (!shared[MISSING_PUBLIC_URL_WARNED_KEY]) {
+      shared[MISSING_PUBLIC_URL_WARNED_KEY] = true;
+      createLogger(service).warn(
+        'PUBLIC_URL is not set in production; session cookies default to Secure unless AUTH_COOKIE_SECURE=false',
+        { envVar: 'PUBLIC_URL' },
+      );
+    }
+  }
+  const publicUrlRaw = configuredPublicUrl ?? (isProduction ? undefined : `http://localhost:${getEnvInt('PORT', 3000)}`);
   const databaseUrl = getEnvOrFile('DATABASE_URL');
   const dbBackend = resolveBackend(process.env, { databaseUrl });
 
@@ -56,9 +71,9 @@ export function loadServiceConfig(service = 'af-template', version = pkg.version
     version,
     port: getEnvInt('PORT', 3000),
     hostname: getEnvOrFile('HOSTNAME') ?? '0.0.0.0',
-    publicUrl: trimSlash(publicUrlRaw),
+    publicUrl: publicUrlRaw ? trimSlash(publicUrlRaw) : undefined,
     dataDir: getEnvOrFile('DATA_DIR') ?? '/data',
-    isProduction: getEnvOrFile('NODE_ENV') === 'production',
+    isProduction,
     infraConfigLocked: getEnvBool('INFRA_CONFIG_LOCKED', false),
     dbBackend,
     databaseUrl,

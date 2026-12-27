@@ -61,11 +61,22 @@ export function resolveSessionSecret(env: NodeJS.ProcessEnv = process.env): stri
   return bag[DEV_SESSION_SECRET_KEY];
 }
 
+function resolveCookieSecure(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
+  const raw = getEnvOrFile('AUTH_COOKIE_SECURE', env);
+  if (raw === undefined || raw.trim() === '') return undefined;
+  return getEnvBool('AUTH_COOKIE_SECURE', true, env);
+}
+
+function resolveEffectivePublicUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.PUBLIC_URL?.trim() || config.publicUrl;
+}
+
 export async function getStoredSessionManager(env: NodeJS.ProcessEnv = process.env): Promise<AsyncSessionManager> {
   await migrate();
   return createSessionManager({
     service: config.service,
-    publicUrl: env.PUBLIC_URL ?? config.publicUrl,
+    publicUrl: resolveEffectivePublicUrl(env),
+    secure: resolveCookieSecure(env),
     secret: resolveSessionSecret(env),
     store: createSqlSessionStore(await getDb()),
     env,
@@ -90,11 +101,15 @@ export async function getApiKeyStore(tenantId?: string): Promise<DbApiKeyStore> 
 }
 
 export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.env) {
-  const publicUrl = env.PUBLIC_URL ?? config.publicUrl;
+  const publicUrl = resolveEffectivePublicUrl(env);
+  const redirectUri = publicUrl
+    ? `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback`
+    : '/api/auth/oidc/callback';
   return createOidcHandlers({
-    client: { env, redirectUri: `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback` },
+    client: { env, redirectUri },
     sessions: await getStoredSessionManager(env),
     publicUrl,
+    secure: resolveCookieSecure(env),
     env,
     txSecret: resolveSessionSecret(env),
     paths: { error: '/login' },
@@ -275,7 +290,7 @@ export async function handleLogoutRequest(
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Response> {
-  const publicUrl = env.PUBLIC_URL ?? config.publicUrl;
+  const publicUrl = resolveEffectivePublicUrl(env);
   const sessionManager = await getStoredSessionManager(env);
   let store: LocalUserStore | null = null;
   try {
@@ -289,6 +304,7 @@ export async function handleLogoutRequest(
   const handler = createLogoutHandler({
     service: config.service,
     publicUrl,
+    secure: resolveCookieSecure(env),
     sessionManager,
     ...(store
       ? {
