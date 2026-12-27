@@ -1,3 +1,4 @@
+import { isPlainObject } from '../auth/util.js';
 import {
   ENCRYPTED_PREFIX,
   ENCRYPTED_V2_PREFIX,
@@ -39,10 +40,6 @@ export interface LocalSecretStoreOptions {
   allowInsecureDevKey?: boolean;
   /** Encrypt values stored via `set()` in the mutable store (defaults to `true`). */
   encryptAtRest?: boolean;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -194,7 +191,7 @@ export class LocalSecretStore implements SecretStore {
         cause: error,
       });
     }
-    if (!isPlainRecord(parsed)) {
+    if (!isPlainObject(parsed)) {
       throw new SecretStoreError('request_failed', 'Secret JSON value must be an object');
     }
     return parsed;

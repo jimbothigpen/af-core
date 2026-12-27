@@ -1,3 +1,4 @@
+import { isPlainObject } from '../auth/util.js';
 import {
   ENCRYPTED_PREFIX,
   ENCRYPTED_V2_PREFIX,
@@ -261,10 +262,6 @@ function isCasConflictResponse(status: number, json: OpenBaoResponseEnvelope | n
   );
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function stringifyFieldValue(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value === 'string') return value;
@@ -507,7 +504,7 @@ export class OpenBaoSecretStore implements SecretStore {
     if (!bodyText) return null;
     try {
       const parsed: unknown = JSON.parse(bodyText);
-      return isPlainRecord(parsed) ? (parsed as OpenBaoResponseEnvelope) : null;
+      return isPlainObject(parsed) ? (parsed as OpenBaoResponseEnvelope) : null;
     } catch {
       return null;
     }
@@ -562,7 +559,7 @@ export class OpenBaoSecretStore implements SecretStore {
     }
 
     const json = this.parseJsonEnvelope(response.bodyText);
-    if (!isPlainRecord(json?.auth) || typeof json.auth.client_token !== 'string' || !json.auth.client_token) {
+    if (!isPlainObject(json?.auth) || typeof json.auth.client_token !== 'string' || !json.auth.client_token) {
       throw new SecretStoreProtocolError('login', response.status);
     }
     return this.applyAuthPayload(json.auth);
@@ -576,7 +573,7 @@ export class OpenBaoSecretStore implements SecretStore {
       return null;
     }
     const json = this.parseJsonEnvelope(response.bodyText);
-    if (!isPlainRecord(json?.auth)) {
+    if (!isPlainObject(json?.auth)) {
       throw new SecretStoreProtocolError('renew', response.status);
     }
     return this.applyAuthPayload(json.auth, token);
@@ -721,7 +718,7 @@ export class OpenBaoSecretStore implements SecretStore {
     const json = this.parseJsonEnvelope(response.bodyText);
     const data = json?.data?.data;
     const version = json?.data?.metadata?.version;
-    if (!isPlainRecord(data) || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
+    if (!isPlainObject(data) || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
       throw new SecretStoreProtocolError('read', response.status);
     }
     return { data, version };
