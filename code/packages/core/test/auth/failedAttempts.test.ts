@@ -114,7 +114,7 @@ describe('createFailedAttemptLimiter', () => {
       trustProxy: 1,
     });
 
-    const plainKey = 'af_live_super_secret_plaintext_key_12345';
+    const plainKey = 'af_live_super_secret_plaintext_key_12345'; // af-verify-scrub-ignore
     const expectedHash = createHash('sha256').update(plainKey, 'utf8').digest('hex');
 
     await failed.recordFailure(req('203.0.113.80'), plainKey);

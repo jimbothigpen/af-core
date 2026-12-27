@@ -188,7 +188,7 @@ const HEADER_SECRET = new RegExp(
   'gi',
 );
 
-/** Redacts the password portion of `scheme://user:password@host` inside free text. */
+/** Redacts the password portion of `scheme://user:password@host` inside free text. (af-verify-scrub-ignore) */
 const URL_PASSWORD = /((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^:\s/@"']*:)([^\s/@"']+)(@)/g;
 
 /**

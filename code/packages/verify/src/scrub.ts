@@ -11,7 +11,7 @@
  * metadata (maintainer emails, resolved URLs) that is not authored here.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import type { Dirent } from 'node:fs';
 import { basename, join, relative } from 'node:path';
@@ -108,6 +108,12 @@ function escapeRe(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const PLACEHOLDER_RE = /(?:xxx|example|<[^>]+>|your-)/i;
+
+function isPlaceholder(match: string): boolean {
+  return PLACEHOLDER_RE.test(match);
+}
+
 const PATTERNS: Pattern[] = [
   {
     name: 'private-lan-ip',
@@ -143,7 +149,18 @@ const PATTERNS: Pattern[] = [
   },
   {
     name: 'credential',
-    re: /\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16})\b/g,
+    re: /\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|af_live_[A-Za-z0-9_-]{8,}|(?:[a-z][a-z0-9-]*_)+live_(?=[A-Za-z0-9_-]*[0-9A-Z]|[A-Za-z0-9_-]{12,})[A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9_-]{8,})\b/g,
+    allow: (match) => isPlaceholder(match),
+  },
+  {
+    name: 'private-key',
+    re: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g,
+    allow: (match) => isPlaceholder(match),
+  },
+  {
+    name: 'url-credentials',
+    re: /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@[^\s"'`)\]]+/g,
+    allow: (match) => isPlaceholder(match) || /@(?:localhost|127\.0\.0\.1)(?:[:/?#]|$)/i.test(match),
   },
   {
     // Email addresses are PII unless they are the public author or a reserved example domain.
@@ -202,6 +219,15 @@ export function scanForSecrets(dirs: readonly string[]): ScrubFinding[] {
   const findings: ScrubFinding[] = [];
   for (const dir of dirs) {
     if (SKIP_DIRS.has(basename(dir))) continue;
+    try {
+      if (!statSync(dir).isDirectory()) {
+        throw new Error(`not a directory`);
+      }
+      accessSync(dir, constants.R_OK);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`cannot read scrub directory "${dir}": ${message}`);
+    }
     const ignored = spawnSync('git', ['check-ignore', '--quiet', '.'], { cwd: dir });
     if (ignored.status === 0) continue;
     const files: string[] = [];
@@ -233,7 +259,19 @@ export function scanForSecrets(dirs: readonly string[]): ScrubFinding[] {
 export function scrubCheck(dirs: readonly string[]): CheckFn {
   return () => {
     const started = Date.now();
-    const findings = scanForSecrets(dirs);
+    let findings: ScrubFinding[];
+    try {
+      findings = scanForSecrets(dirs);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        name: 'scrub',
+        ok: false,
+        detail: message,
+        output: message,
+        durationMs: Date.now() - started,
+      };
+    }
     const output = findings
       .map((finding) => `${finding.file}:${finding.line}: ${finding.kind}: ${finding.match}`)
       .join('\n');

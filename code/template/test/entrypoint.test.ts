@@ -75,7 +75,7 @@ describe('template/entrypoint.sh', () => {
           const secret = join(dir, 'secret');
           const probe = join(dir, 'probe.js');
           const out = join(dir, 'out.json');
-          const pem = ['-----BEGIN PRIVATE KEY-----', 'dGVzdA==', '-----END PRIVATE KEY-----'].join(lineBreak);
+          const pem = ['-----BEGIN PRIVATE KEY-----', 'dGVzdA==', '-----END PRIVATE KEY-----'].join(lineBreak); // af-verify-scrub-ignore
           writeFileSync(secret, pem + trailing);
           writeFileSync(probe, PROBE);
 
@@ -116,7 +116,7 @@ describe('template/entrypoint.sh', () => {
       writeFileSync(dbCa, '-----BEGIN CERTIFICATE-----\ndb\n-----END CERTIFICATE-----\n');
       writeFileSync(redisCa, '-----BEGIN CERTIFICATE-----\nredis\n-----END CERTIFICATE-----\n');
       writeFileSync(sslCert, '-----BEGIN CERTIFICATE-----\nclient\n-----END CERTIFICATE-----\n');
-      writeFileSync(dbUrlFile, 'postgres://user:pass@localhost:5432/app\n');
+      writeFileSync(dbUrlFile, 'postgres://user:pass@localhost:5432/app\n'); // af-verify-scrub-ignore
       writeFileSync(envPrinter, 'process.stdout.write(JSON.stringify(process.env));\n');
 
       const result = runEntrypoint(shell, {
@@ -137,7 +137,7 @@ describe('template/entrypoint.sh', () => {
       expect(env.REDIS_CA).toBeUndefined();
       expect(env.SSL_CERT_FILE).toBe(sslCert);
       expect(env.SSL_CERT).toBeUndefined();
-      expect(env.DATABASE_URL).toBe('postgres://user:pass@localhost:5432/app');
+      expect(env.DATABASE_URL).toBe('postgres://user:pass@localhost:5432/app'); // af-verify-scrub-ignore
       expect(env.DATABASE_URL_FILE).toBeUndefined();
     });
   }

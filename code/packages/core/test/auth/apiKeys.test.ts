@@ -385,9 +385,9 @@ describe('authenticateApiKey — service-local keys', () => {
   });
 
   it.each([
-    { service: 'af-mmry', prefix: 'af_mmry_live_', key: 'af_mmry_live_samplekey1234567890' },
-    { service: 'af-wiki', prefix: 'af_wiki_live_', key: 'af_wiki_live_samplekey1234567890' },
-    { service: 'af-fntn', prefix: 'fntn_live_', key: 'fntn_live_samplekey1234567890' },
+    { service: 'af-mmry', prefix: 'af_mmry_live_', key: 'af_mmry_live_samplekey1234567890' }, // af-verify-scrub-ignore
+    { service: 'af-wiki', prefix: 'af_wiki_live_', key: 'af_wiki_live_samplekey1234567890' }, // af-verify-scrub-ignore
+    { service: 'af-fntn', prefix: 'fntn_live_', key: 'fntn_live_samplekey1234567890' }, // af-verify-scrub-ignore
   ])('accepts sample local key for $service via localKeyPrefixes', async ({ service, prefix, key }) => {
     const store = createInMemoryApiKeyStore([recordFor(key, { grants: ['read'] })]);
     const rejected = await authenticateApiKey(bearerRequest(key), { service, store });
@@ -404,8 +404,8 @@ describe('authenticateApiKey — service-local keys', () => {
   it('accepts af-msgs HMAC local key using hashers in order and findByHash', async () => {
     const pepper = 'msgs-test-pepper';
     const hmac = hmacSha256(pepper);
-    const msgsKey = 'msgs_live_samplehmackey1234567890';
-    const shaKey = 'msgs_live_samplesha256key12345678';
+    const msgsKey = 'msgs_live_samplehmackey1234567890'; // af-verify-scrub-ignore
+    const shaKey = 'msgs_live_samplesha256key12345678'; // af-verify-scrub-ignore
     const byHash = new Map<string, ApiKeyRecord>([
       [hmac(msgsKey), { id: 'k-hmac', keyHash: hmac(msgsKey), keyPrefix: keyPrefix(msgsKey), grants: ['msgs:send'] }],
       [sha256(shaKey), { id: 'k-sha', keyHash: sha256(shaKey), keyPrefix: keyPrefix(shaKey), grants: ['msgs:read'] }],
@@ -492,8 +492,8 @@ describe('apiKeyAuthToMcp', () => {
 
 describe('createInMemoryApiKeyStore', () => {
   it('returns all seeded records that share a prefix from findByPrefix', async () => {
-    const key1 = 'rsch_live_sharedprefix_key_one';
-    const key2 = 'rsch_live_sharedprefix_key_two';
+    const key1 = 'rsch_live_sharedprefix_key_one'; // af-verify-scrub-ignore
+    const key2 = 'rsch_live_sharedprefix_key_two'; // af-verify-scrub-ignore
     const rec1 = recordFor(key1, { id: 'k1' });
     const rec2 = recordFor(key2, { id: 'k2' });
     expect(rec1.keyPrefix).toBe(rec2.keyPrefix);
@@ -506,7 +506,7 @@ describe('createInMemoryApiKeyStore', () => {
   });
 
   it('intersects wildcard and admin grants symmetrically via defaultScopeMatcher', async () => {
-    const token = 'af_live_intersect_wildcard';
+    const token = 'af_live_intersect_wildcard'; // af-verify-scrub-ignore
     const makeCentral = (grants: string[]) => ({
       async introspect() {
         return { active: true as const, subject: 'u1', grants, scopes: grants };
@@ -549,7 +549,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   }
 
   it('accepts an active central key and merges additive local grants', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const central = afKeys({ active: true, grants: ['central'], subject: 'svc-1' });
     const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['local'] })]);
     const result = await authenticateApiKey(bearerRequest(centralToken), {
@@ -567,7 +567,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('defaults grantMode to intersect so a local row never widens a central key (CORE-5)', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const central = afKeys({ active: true, grants: ['rsch:read'] });
     const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:read', 'rsch:write'] })]);
     const result = await authenticateApiKey(bearerRequest(centralToken), {
@@ -580,7 +580,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('intersect keeps only grants present in both central and local (CORE-5)', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const central = afKeys({ active: true, grants: ['rsch:read', 'rsch:write'] });
     const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:read'] })]);
     const result = await authenticateApiKey(bearerRequest(centralToken), {
@@ -594,7 +594,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('intersect with no local row yields the central grants (CORE-5)', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const central = afKeys({ active: true, grants: ['rsch:read', 'rsch:write'] });
     const result = await authenticateApiKey(bearerRequest(centralToken), {
       service: 'rsch',
@@ -606,7 +606,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('intersect with local grants wholly outside central yields empty grants, still authenticated (CORE-5)', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const central = afKeys({ active: true, grants: ['rsch:read'] });
     const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['other:admin'] })]);
     const result = await authenticateApiKey(bearerRequest(centralToken), {
@@ -620,7 +620,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('intersect narrows scopes by the local row as well as grants for MCP (F05)', async () => {
-    const centralToken = 'af_live_centralkey_scopes';
+    const centralToken = 'af_live_centralkey_scopes'; // af-verify-scrub-ignore
     const central = afKeys({
       active: true,
       subject: 'svc-1',
@@ -651,7 +651,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('central kill-switch and inactive key still deny under intersect (CORE-5)', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['rsch:read'] })]);
     const killSwitch = await authenticateApiKey(bearerRequest(centralToken), {
       service: 'rsch',
@@ -677,7 +677,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
 
   it('central kill-switch overrides local grants', async () => {
     const central = afKeys({ active: false, killSwitch: true, grants: ['admin'] });
-    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), {
+    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), { // af-verify-scrub-ignore
       service: 'rsch',
       afKeys: central,
     });
@@ -689,7 +689,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('central revocation denies even with a valid local record', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const store = createInMemoryApiKeyStore([recordFor(centralToken, { grants: ['admin'] })]);
     const central = afKeys({ active: false });
     const result = await authenticateApiKey(bearerRequest(centralToken), {
@@ -703,7 +703,7 @@ describe('authenticateApiKey — af_live_* introspection', () => {
 
   it('maps a throttled introspection to 429 rate_limited (CORE-2)', async () => {
     const central = afKeys({ active: false, throttled: true });
-    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), {
+    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), { // af-verify-scrub-ignore
       service: 'rsch',
       afKeys: central,
     });
@@ -716,13 +716,13 @@ describe('authenticateApiKey — af_live_* introspection', () => {
   });
 
   it('rejects af_live_* keys when no introspector is configured', async () => {
-    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), { service: 'rsch' });
+    const result = await authenticateApiKey(bearerRequest('af_live_centralkey12345'), { service: 'rsch' }); // af-verify-scrub-ignore
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe('central_keys_disabled');
   });
 
   it('rejects a locally-revoked key even when central introspection is active', async () => {
-    const centralToken = 'af_live_centralkey12345';
+    const centralToken = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const store = createInMemoryApiKeyStore([recordFor(centralToken, { revokedAt: new Date(0) })]);
     const result = await authenticateApiKey(bearerRequest(centralToken), {
       service: 'rsch',
@@ -746,25 +746,25 @@ describe('createAfKeysClient', () => {
   it('introspects with the bearer token and caches within the TTL', async () => {
     const { impl, calls } = fakeFetch({ active: true, grants: ['read'] });
     const client = createAfKeysClient({ url: 'https://keys.example.test/', introspectToken: 'introspect-secret', ttlMs: 1_000, fetch: impl });
-    const first = await client.introspect('af_live_abc12345', { now: 0 });
-    const second = await client.introspect('af_live_abc12345', { now: 500 });
+    const first = await client.introspect('af_live_abc12345', { now: 0 }); // af-verify-scrub-ignore
+    const second = await client.introspect('af_live_abc12345', { now: 500 }); // af-verify-scrub-ignore
     expect(first.active).toBe(true);
     expect(second).toEqual(first);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe('https://keys.example.test/api/keys/introspect');
     const headers = new Headers(calls[0]?.init?.headers);
     expect(headers.get('authorization')).toBe('Bearer introspect-secret');
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ token: 'af_live_abc12345' });
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ token: 'af_live_abc12345' }); // af-verify-scrub-ignore
   });
 
   it('does not cache unknown keys by default (CORE-2)', async () => {
     const { impl, calls } = fakeFetch({ active: false });
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', maxEntries: 2, fetch: impl });
-    for (const key of ['af_live_unknown1', 'af_live_unknown2', 'af_live_unknown3']) {
+    for (const key of ['af_live_unknown1', 'af_live_unknown2', 'af_live_unknown3']) { // af-verify-scrub-ignore
       expect((await client.introspect(key, { now: 0 })).active).toBe(false);
     }
     expect(calls).toHaveLength(3);
-    await client.introspect('af_live_unknown1', { now: 1 });
+    await client.introspect('af_live_unknown1', { now: 1 }); // af-verify-scrub-ignore
     expect(calls).toHaveLength(4);
   });
 
@@ -825,16 +825,16 @@ describe('createAfKeysClient', () => {
   it('refetches after the TTL expires or when forced', async () => {
     const { impl, calls } = fakeFetch({ active: true });
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', ttlMs: 1_000, fetch: impl });
-    await client.introspect('af_live_abc12345', { now: 0 });
-    await client.introspect('af_live_abc12345', { now: 2_000 });
-    await client.introspect('af_live_abc12345', { now: 2_100, force: true });
+    await client.introspect('af_live_abc12345', { now: 0 }); // af-verify-scrub-ignore
+    await client.introspect('af_live_abc12345', { now: 2_000 }); // af-verify-scrub-ignore
+    await client.introspect('af_live_abc12345', { now: 2_100, force: true }); // af-verify-scrub-ignore
     expect(calls).toHaveLength(3);
   });
 
   it('fails closed on a non-2xx introspection response', async () => {
     const { impl } = fakeFetch({ error: 'nope' }, 500);
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
-    const result = await client.introspect('af_live_abc12345');
+    const result = await client.introspect('af_live_abc12345'); // af-verify-scrub-ignore
     expect(result.active).toBe(false);
   });
 
@@ -843,7 +843,7 @@ describe('createAfKeysClient', () => {
       throw new TypeError('fetch failed');
     }) as typeof fetch;
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', fetch: impl });
-    await expect(client.introspect('af_live_abc12345')).resolves.toMatchObject({
+    await expect(client.introspect('af_live_abc12345')).resolves.toMatchObject({ // af-verify-scrub-ignore
       status: 'unavailable',
       active: false,
       unavailable: { reason: 'network' },
@@ -864,7 +864,7 @@ describe('createAfKeysClient', () => {
       timeoutMs: 10,
       fetch: impl,
     });
-    const result = await client.introspect('af_live_abc12345');
+    const result = await client.introspect('af_live_abc12345'); // af-verify-scrub-ignore
     expect(receivedSignal).toBeInstanceOf(AbortSignal);
     expect(receivedSignal?.aborted).toBe(true);
     expect(result.active).toBe(false);
@@ -882,8 +882,8 @@ describe('createAfKeysClient', () => {
     }) as typeof fetch;
     // maxRetries: 0 isolates caching from the one-retry behavior (f0242874).
     const client = createAfKeysClient({ url: 'https://keys.example.test', introspectToken: 't', maxRetries: 0, fetch: impl });
-    expect((await client.introspect('af_live_abc12345', { now: 0 })).active).toBe(false);
-    expect((await client.introspect('af_live_abc12345', { now: 1 })).active).toBe(true);
+    expect((await client.introspect('af_live_abc12345', { now: 0 })).active).toBe(false); // af-verify-scrub-ignore
+    expect((await client.introspect('af_live_abc12345', { now: 1 })).active).toBe(true); // af-verify-scrub-ignore
     expect(calls).toBe(2);
   });
 
@@ -893,13 +893,13 @@ describe('createAfKeysClient', () => {
       introspectToken: 't',
       fetch: fakeFetch({ active: true, revoked: true }).impl,
     });
-    expect((await revoked.introspect('af_live_x1234567')).active).toBe(false);
+    expect((await revoked.introspect('af_live_x1234567')).active).toBe(false); // af-verify-scrub-ignore
     const disabled = createAfKeysClient({
       url: 'https://keys.example.test',
       introspectToken: 't',
       fetch: fakeFetch({ active: true, disabled: true }).impl,
     });
-    const result = await disabled.introspect('af_live_x1234567');
+    const result = await disabled.introspect('af_live_x1234567'); // af-verify-scrub-ignore
     expect(result.active).toBe(false);
     expect(result.killSwitch).toBe(true);
   });
@@ -931,7 +931,7 @@ describe('createAfKeysClient', () => {
 
 describe('core-331: refusal reasons and central role/groups', () => {
   it('reports every refusal reason while preserving status and code', async () => {
-    const centralKey = 'af_live_centralkey12345';
+    const centralKey = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const localKey = generateApiKey('rsch').key;
     const nowMs = 1_700_000_000_000;
 
@@ -1036,7 +1036,7 @@ describe('core-331: refusal reasons and central role/groups', () => {
   });
 
   it('carries role and groups from af-keys reply when present and omits them when absent', async () => {
-    const centralKey = 'af_live_centralkey12345';
+    const centralKey = 'af_live_centralkey12345'; // af-verify-scrub-ignore
     const withRoleAndGroups = createAfKeysClient({
       url: 'https://keys.example.test',
       introspectToken: 't',

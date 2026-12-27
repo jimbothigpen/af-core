@@ -362,7 +362,7 @@ describe('ConfirmDialog', () => {
 
 describe('SecretOnceDialog', () => {
   it('shows the secret once with copy and confirm buttons, handles Escape and focus return, and removes secret after closing', async () => {
-    const secretValue = 'af_live_secret_key_987654321';
+    const secretValue = 'af_live_secret_key_987654321'; // af-verify-scrub-ignore
     const onCopy = vi.fn();
 
     function Harness() {
@@ -434,7 +434,7 @@ describe('SecretOnceDialog', () => {
   });
 
   it('closes on Escape and removes secret from DOM even if caller only toggles open', () => {
-    const secretValue = 'af_live_secret_only_open_toggle';
+    const secretValue = 'af_live_secret_only_open_toggle'; // af-verify-scrub-ignore
 
     function Harness() {
       const [open, setOpen] = useState(true);

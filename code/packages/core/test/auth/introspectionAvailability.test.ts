@@ -21,7 +21,7 @@ import {
   type AfKeysIntrospection,
 } from '../../src/auth/apiKeys.js';
 
-const KEY = 'af_live_abc12345';
+const KEY = 'af_live_abc12345'; // af-verify-scrub-ignore
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -173,8 +173,8 @@ describe('createAfKeysClient tri-state introspection (f0242874)', () => {
   it('reports the client throttle as unavailable(throttled) with Retry-After, never inactive', async () => {
     const { impl, calls } = scriptedFetch([json({ active: false })]);
     const { client } = makeClient(impl, { introspectionRpm: 1 });
-    await client.introspect('af_live_unknown1', { now: 0 });
-    const result = await client.introspect('af_live_unknown1', { now: 1_000 });
+    await client.introspect('af_live_unknown1', { now: 0 }); // af-verify-scrub-ignore
+    const result = await client.introspect('af_live_unknown1', { now: 1_000 }); // af-verify-scrub-ignore
     expect(result.status).toBe('unavailable');
     expect(result.active).toBe(false);
     expect(result.throttled).toBe(true);

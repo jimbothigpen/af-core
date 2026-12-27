@@ -91,7 +91,7 @@ describe('createLogger', () => {
   it('redacts secret-looking values in non-sensitive keys', () => {
     const { lines, sink } = capture();
     const log = createLogger('af-fntn', { sink, now: fixedNow });
-    log.info('keys', { sample: 'af_live_abcdefgh12345', other: 'sk-1234567890abcdef', tok: 'eyJa.b.c' });
+    log.info('keys', { sample: 'af_live_abcdefgh12345', other: 'sk-1234567890abcdef', tok: 'eyJa.b.c' }); // af-verify-scrub-ignore
     const record = JSON.parse(lines[0]!) as Record<string, unknown>;
     expect(record.sample).toBe(REDACTED);
     expect(record.other).toBe(REDACTED);
@@ -103,7 +103,7 @@ describe('createLogger', () => {
     const log = createLogger('af-schd', { sink, now: fixedNow });
     const cyclic: Record<string, unknown> = { name: 'loop' };
     cyclic.self = cyclic;
-    log.error('boom', { error: new Error('failed with af_live_secretvalue123'), cyclic, when: new Date(0) });
+    log.error('boom', { error: new Error('failed with af_live_secretvalue123'), cyclic, when: new Date(0) }); // af-verify-scrub-ignore
     const record = JSON.parse(lines[0]!) as Record<string, any>;
     expect(record.error.name).toBe('Error');
     expect(record.error.message).toContain(REDACTED);
@@ -126,10 +126,10 @@ describe('createLogger', () => {
     const { lines, sink } = capture();
     const log = createLogger('af-db', { sink, now: fixedNow });
     log.info('connect', {
-      dsn: 'postgres://u:p@host/db',
-      connectionString: 'postgres://u:p@host/db',
-      databaseUrl: 'postgres://u:p@host/db',
-      database_url: 'postgres://u:p@host/db',
+      dsn: 'postgres://u:p@host/db', // af-verify-scrub-ignore
+      connectionString: 'postgres://u:p@host/db', // af-verify-scrub-ignore
+      databaseUrl: 'postgres://u:p@host/db', // af-verify-scrub-ignore
+      database_url: 'postgres://u:p@host/db', // af-verify-scrub-ignore
       note: 'connecting to postgres://admin:s3cr3t@db.example.com:5432/app',
     });
     const record = JSON.parse(lines[0]!) as Record<string, unknown>;
@@ -209,9 +209,9 @@ describe('isSensitiveKey', () => {
 
 describe('redactSensitiveText', () => {
   it('masks bearer tokens and api keys inside free text', () => {
-    const out = redactSensitiveText('Authorization: Bearer abc.def.ghi key=af_live_abcdefgh12345 sk-1234567890');
+    const out = redactSensitiveText('Authorization: Bearer abc.def.ghi key=af_live_abcdefgh12345 sk-1234567890'); // af-verify-scrub-ignore
     expect(out).not.toContain('abc.def.ghi');
-    expect(out).not.toContain('af_live_abcdefgh12345');
+    expect(out).not.toContain('af_live_abcdefgh12345'); // af-verify-scrub-ignore
     expect(out).not.toContain('sk-1234567890');
     expect(out).toContain(REDACTED);
   });
@@ -238,7 +238,7 @@ describe('redactSensitiveText whole tokens', () => {
 
   it.each([
     ['sk-FAKE1234567890'],
-    ['af_live_FAKE12345678'],
+    ['af_live_FAKE12345678'], // af-verify-scrub-ignore
     ['live_FAKE12345678'],
     ['AF_live_FAKE12345678'],
     ['ghp_FAKE1234567890'],
@@ -284,7 +284,7 @@ describe('redactSensitiveText whole tokens', () => {
 });
 
 describe('redactSensitiveFields', () => {
-  it.each(['sk-my-master-key', 'af_live_test-key-one', 'Bearer xyz'])(
+  it.each(['sk-my-master-key', 'af_live_test-key-one', 'Bearer xyz'])( // af-verify-scrub-ignore
     'redacts whole field value %s',
     (value) => {
       expect(redactSensitiveFields({ note: value })).toEqual({ note: REDACTED });
@@ -311,7 +311,7 @@ describe('redactText', () => {
   });
 
   it('redacts quoted key material after a PEM header without footer', () => {
-    expect(redactText('x -----BEGIN PRIVATE KEY-----\n> MIIEvQIBADANBgkqhkiG9w0BAQ')).toBe(`x ${REDACTED}`);
+    expect(redactText('x -----BEGIN PRIVATE KEY-----\n> MIIEvQIBADANBgkqhkiG9w0BAQ')).toBe(`x ${REDACTED}`); // af-verify-scrub-ignore
   });
 
   it('redacts a short GitHub fine-grained token', () => {
@@ -341,7 +341,7 @@ describe('redactText', () => {
   });
 
   it('redacts PEM blocks including Proc-Type/DEK-Info without footer', () => {
-    const partial = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,1234\nRkFLRUtFWUJPRFk=';
+    const partial = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,1234\nRkFLRUtFWUJPRFk='; // af-verify-scrub-ignore
     expect(redactText(partial)).toBe(REDACTED);
   });
 
@@ -349,7 +349,7 @@ describe('redactText', () => {
     expect(redactText('Authorization: Bearer short')).toBe(`Authorization: Bearer ${REDACTED}`);
     expect(redactText('Bearer abc.def.ghi')).toBe(`Bearer ${REDACTED}`);
     expect(redactText('Created key with Bearer sk-secret-token-value')).toBe(`Created key with Bearer ${REDACTED}`);
-    expect(redactText('Bearer af_live_abcdefgh12345')).toBe(`Bearer ${REDACTED}`);
+    expect(redactText('Bearer af_live_abcdefgh12345')).toBe(`Bearer ${REDACTED}`); // af-verify-scrub-ignore
     expect(redactText('Bearer abcdefghijklmnopqrst')).toBe(`Bearer ${REDACTED}`);
     expect(redactText('Bearer tok12345678')).toBe(`Bearer ${REDACTED}`);
     for (const prose of ['bearer of news', 'the bearer token.', 'bearer tokens expire', 'flagbearer a-b']) {
