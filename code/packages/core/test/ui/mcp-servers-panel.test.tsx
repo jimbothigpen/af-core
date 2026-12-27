@@ -103,6 +103,49 @@ describe('McpServersPanel', () => {
     expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 
+  it('refuses to save after the last allowed tool is unchecked', async () => {
+    const { container, api, onChanged } = await mount(makeApi([{ ...server, allowedTools: ['search'] }]));
+    await click(container, 'Edit');
+    await click(container, 'Test connection');
+    await act(async () => container.querySelector<HTMLInputElement>('input[value="search"]')!.click());
+    await click(container, 'Save server');
+    expect(api.update).not.toHaveBeenCalled();
+    expect(api.create).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Select at least one tool or choose All tools.');
+    expect(container.querySelector('form')).not.toBeNull();
+  });
+
+  it('stores an empty list only when All tools is chosen explicitly for a restricted server', async () => {
+    const { container, api } = await mount(makeApi([{ ...server, allowedTools: ['search'] }]));
+    await click(container, 'Edit');
+    const allTools = container.querySelector<HTMLInputElement>('input[type="radio"][value="all"]');
+    expect(allTools).not.toBeNull();
+    await act(async () => allTools!.click());
+    await click(container, 'Save server');
+    expect(api.update).toHaveBeenCalledWith('s1', expect.objectContaining({ allowedTools: [] }));
+  });
+
+  it('shows an existing empty allowed list as All tools before testing the connection', async () => {
+    const { container } = await mount();
+    await click(container, 'Edit');
+    expect(container.querySelector<HTMLInputElement>('input[type="radio"][value="all"]')?.checked).toBe(true);
+    expect(container.querySelector<HTMLInputElement>('input[type="radio"][value="selected"]')?.checked).toBe(false);
+  });
+
+  it('refuses to create with Only selected tools and no ticks', async () => {
+    const { container, api } = await mount();
+    await click(container, 'Add server');
+    await input(container, 'name', 'Restricted');
+    await input(container, 'url', 'https://mcp.example.test');
+    const selected = container.querySelector<HTMLInputElement>('input[type="radio"][value="selected"]');
+    expect(selected).not.toBeNull();
+    await act(async () => selected!.click());
+    await click(container, 'Save server');
+    expect(api.create).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Select at least one tool or choose All tools.');
+  });
+
   it('tests a saved id and preserves the header when editing without a new value', async () => {
     const { container, api, onChanged } = await mount();
     await click(container, 'Test');
