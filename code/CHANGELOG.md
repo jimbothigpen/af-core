@@ -4,6 +4,9 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: `isDeliverableUrl` throws `SafeFetchError` (`code: 'dns_failed'`) when DNS lookup fails instead of returning `false`. (`core-735`)
+- **Non-breaking**: added `assertCoreEnv(env)` (`CORE_BOOL_ENV_VARS`, `CORE_INT_ENV_VARS`) to `@agent-fabric/core/config` and wired it first in `af-template` `runBoot()` so mistyped core boolean or integer settings fail startup with one error naming all invalid variables. (`core-720`)
+- **Non-breaking**: completed built-in OpenAPI route descriptions in `buildCoreRoutes` (`events` and `mcpProtocolVersions` on `/api/capabilities`, `400`/`404` on `POST /api/mcp`, `503` on local-user routes, `405` on `DELETE /api/keys/{id}`). (`core-742`)
 - **Non-breaking**: a configuration change made while a service starts, before its Redis subscription is confirmed, is no longer missed.
 - **Non-breaking**: improve filled primary, danger, and sign-in button text contrast to WCAG AA (`bg-af-accent-filled` `#0369a1` / `bg-af-status-danger` `#b91c1c`) in light and dark themes, preserving link, border, and icon colours. (`core-764`)
 - **Non-breaking**: `createLocalUsersRouter` returns `404` (`not_found`) instead of throwing `URIError` on malformed percent-encoded user IDs. (`core-717`)
@@ -209,6 +212,7 @@
 
 ### `@agent-fabric/verify`
 
+- **Non-breaking**: `af-verify gallery` throws a clear message naming `AF_STATES_PAGE=true` / `ENABLE_STATES_PAGE=true` and `--routes` when `/states` returns HTTP 404. (`core-758`)
 - **Non-breaking**: `scrub` now detects `af_live_` keys, service `<name>_live_` keys, `whsec_` webhook secrets, PEM private key headers, and `user:password@` URL credentials (with placeholder and loopback exemptions), and fails with exit code 1 when a `--scrub-dir` directory is missing or unreadable. (`core-757`)
 - **Non-breaking**: added `mcp-events` check to validate `server/discover`, legacy `initialize`, event schemas/names (`thing.happened`), and `capabilities.events` vs `events/list` agreement (`core-348`).
 - **Non-breaking**: added the `af-verify gallery` subcommand (defaulting to `/settings`, `/users`, `/states` at `1440px`/`390px` in `light`/`dark`, failing on HTTP `>= 400` or invalid flags), updated `ui` to scan CSS per declaration (ignoring `url(#...)` and `rgb(var(--...))`, flagging multi-line and named colours), and required a non-empty `reason` on `af-verify.json` `ui.exceptions`. (`core-605`)
@@ -220,6 +224,7 @@
 
 ### `af-template`
 
+- **Non-breaking**: hid service version, database backend, and runtime mode on the template start page (`/`) and shell header when no user session is active, while keeping `/` public. (`core-761`)
 - **Non-breaking**: `af-template` now omits the `http://localhost` `PUBLIC_URL` default in production (`NODE_ENV=production`), logs one startup warning when `PUBLIC_URL` is unset, defaults session cookies to `Secure` unless `AUTH_COOKIE_SECURE=false` is set, and returns HTTP `503` on OIDC routes when `PUBLIC_URL` is unset. (`core-759`)
 - **Non-breaking**: CI workflow now runs a Node `22`/`26` matrix with `postgres:18` and `redis:7` services for `npm test`, enforces at most 2 skipped tests in `@agent-fabric/core`, and runs workspace-wide `lint`. (`core-756`)
 - **Non-breaking**: advertise `example.created` in `/api/capabilities` and document real MCP event subscribers (`af-mcp-events`, `opencode`, Claude Code / `agy`) in `code/template/README.md` (`core-613`).
