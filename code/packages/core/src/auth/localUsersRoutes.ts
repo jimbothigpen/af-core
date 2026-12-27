@@ -9,6 +9,8 @@
  */
 
 import type { AsyncRateLimiter, OnStoreError } from '../cache/rateLimit.js';
+import { paginateList } from '../contract/http.js';
+import { isPublicError } from '../ops/publicErrorMark.js';
 import { BodyTooLargeError, InvalidJsonError, readJsonWithLimit } from '../ops/bodyLimit.js';
 import { jsonResponse } from '../ops/response.js';
 import { DEFAULT_TENANT_ID, createActor, normalizeTenantId, type Actor } from './actor.js';
@@ -398,7 +400,7 @@ async function guardRequest(
 ): Promise<{ actor: Actor; tenantId: string } | Response> {
   const env = options.env ?? process.env;
   if (!isLocalLoginEnabled(env)) {
-    return jsonResponse({ error: 'Local login is disabled' }, 403);
+    return jsonResponse({ error: 'local_login_disabled', message: 'Local login is disabled' }, 403);
   }
   if (opts.mutate && options.csrf !== false) {
     try {
@@ -437,7 +439,10 @@ async function guardRequest(
   return { actor, tenantId };
 }
 
-/** `GET /api/auth/local-users` — lists tenant-scoped local users (admin only). */
+/**
+ * `GET /api/auth/local-users` — lists tenant-scoped local users (admin only).
+ * Optional `limit` and `cursor` page the list; without `limit` it is complete.
+ */
 export async function handleListLocalUsers(
   request: Request,
   options: LocalUsersRouteOptions,
@@ -448,7 +453,14 @@ export async function handleListLocalUsers(
     return jsonResponse({ error: 'not_supported', message: 'Store does not support listing users' }, 501);
   }
   const users = await options.store.listUsers(guard.tenantId);
-  return jsonResponse({ users: users.map(toPublicLocalUser) }, 200);
+  try {
+    const page = paginateList(users.map(toPublicLocalUser), new URL(request.url).searchParams);
+    // `users` is the older name of `items`.
+    return jsonResponse({ users: page.items, ...page }, 200);
+  } catch (error) {
+    if (!isPublicError(error)) throw error;
+    return jsonResponse({ error: error.code, message: error.message }, error.status);
+  }
 }
 
 /** `POST /api/auth/local-users` — creates a tenant-scoped local user (admin only). */

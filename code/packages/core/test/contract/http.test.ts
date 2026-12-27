@@ -186,7 +186,7 @@ describe('httpContract', () => {
     await expectContract(await oidc.logout(req('/api/auth/oidc/logout', 'POST')), 'oidcLogout', 'POST');
   });
 
-  const admin = createActor({ subject: '00000000-0000-4000-8000-000000000001', roles: ['admin'] });
+  const admin = createActor({ subject: '00000000-0000-4000-8000-000000000001', authMethod: 'oidc', roles: ['admin'] });
 
   async function expectPages(router: (r: Request) => Promise<Response>, path: string): Promise<void> {
     const page = async (query: string) => {
@@ -359,8 +359,9 @@ describe('errorCodes and defineErrorCodes', () => {
       const source = readFileSync(join(root, file), 'utf8');
       for (const pattern of patterns) for (const match of source.matchAll(pattern)) found.add(match[1]!);
     }
-    // Not an HTTP answer: an SDK stream error.
+    // Not HTTP answers: an SDK stream error and MCP tool output.
     found.delete('stream_incomplete');
+    found.delete('unserializable_output');
     expect(found.size).toBeGreaterThan(40);
     expect([...found].filter((code) => !(code in errorCodes)).sort()).toEqual([]);
   });
