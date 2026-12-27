@@ -81,11 +81,11 @@ function createMockPlaywright(
             async evaluate<T, Arg>(fn: (arg: Arg) => T, arg?: Arg): Promise<T> {
               // Detect sidebar state toggle calls vs capture calls
               if (arg && typeof arg === 'object' && 'sidebar' in (arg as Record<string, unknown>)) {
-                currentSidebar = (arg as { sidebar: ShellSidebarState }).sidebar;
+                currentSidebar = (arg as unknown as { sidebar: ShellSidebarState }).sidebar;
                 return undefined as T;
               }
               if (typeof arg === 'string' && (arg === 'light' || arg === 'dark')) {
-                currentTheme = arg;
+                currentTheme = arg as ShellTheme;
                 return undefined as T;
               }
               const key = `${currentRoute}|${currentViewport}|${currentTheme}|${currentSidebar}`;
@@ -126,7 +126,9 @@ function createMockPlaywright(
             return {
               async addCookies(cookies) {
                 if (options?.capturedCookies) {
-                  options.capturedCookies.push(...(cookies as Array<Record<string, unknown>>));
+                  options.capturedCookies.push(
+                    ...(cookies as unknown as Array<Record<string, unknown>>),
+                  );
                 }
               },
               async newPage() {
