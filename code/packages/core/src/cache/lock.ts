@@ -33,12 +33,14 @@ export interface CreateLockOptions {
 }
 
 const DEFAULT_LOCK_PREFIX = 'af:lock:';
+const SEQ_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 const REDIS_ACQUIRE_LUA = `
 if redis.call('EXISTS', KEYS[1]) == 1 then
   return nil
 end
 local token = redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], tonumber(ARGV[2]))
 redis.call('SET', KEYS[1], tostring(token), 'PX', ARGV[1])
 return token
 `;
@@ -72,6 +74,7 @@ interface MemoryLockEntry {
 class MemoryLock implements Lock {
   private readonly entries = new Map<string, MemoryLockEntry>();
   private readonly clock: () => number;
+  private lastToken = 0;
 
   constructor(clock: () => number = Date.now) {
     this.clock = clock;
@@ -80,12 +83,13 @@ class MemoryLock implements Lock {
   async acquire(key: string, ttlMs: number): Promise<LockHandle | null> {
     assertValidTtl(ttlMs);
     const now = this.clock();
+    this.pruneExpired(now);
     const existing = this.entries.get(key);
     if (existing && existing.expiresAt > now) {
       return null;
     }
 
-    const token = (existing?.token ?? 0) + 1;
+    const token = ++this.lastToken;
     this.entries.set(key, { token, expiresAt: now + ttlMs });
     let released = false;
 
@@ -98,6 +102,9 @@ class MemoryLock implements Lock {
         const currentNow = this.clock();
         if (!current || current.token !== token || current.expiresAt <= currentNow) {
           released = true;
+          if (current && current.token === token) {
+            this.entries.delete(key);
+          }
           return false;
         }
         current.expiresAt = currentNow + nextTtlMs;
@@ -107,14 +114,22 @@ class MemoryLock implements Lock {
         if (released) return false;
         released = true;
         const current = this.entries.get(key);
-        if (!current || current.token !== token || current.expiresAt <= this.clock()) {
+        if (!current || current.token !== token) {
           return false;
         }
-        // Preserve token so the next acquire receives a strictly larger fencing token.
-        current.expiresAt = 0;
-        return true;
+        const active = current.expiresAt > this.clock();
+        this.entries.delete(key);
+        return active;
       },
     };
+  }
+
+  private pruneExpired(now: number): void {
+    for (const [entryKey, entry] of this.entries) {
+      if (entry.expiresAt <= now) {
+        this.entries.delete(entryKey);
+      }
+    }
   }
 }
 
@@ -150,6 +165,7 @@ class RedisLock implements Lock {
         lockKey,
         seqKey,
         String(ttlInt),
+        String(SEQ_TTL_SECONDS),
       );
       if (rawToken === null || rawToken === undefined) {
         return null;

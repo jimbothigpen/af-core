@@ -115,6 +115,37 @@ function registerSharedLockTests(
 
 registerSharedLockTests('memory', () => createLock({ onStoreError: 'closed' }));
 
+describe('Lock (memory cleanup)', () => {
+  it('leaves an empty map after acquiring and releasing 1,000 different lock names', async () => {
+    const lock = createLock({ onStoreError: 'closed' });
+    for (let i = 0; i < 1_000; i += 1) {
+      const handle = await lock.acquire(`many-${i}`, 5_000);
+      expect(handle).not.toBeNull();
+      expect(await handle!.release()).toBe(true);
+    }
+
+    const entries = (lock as unknown as { entries: Map<string, unknown> }).entries;
+    expect(entries.size).toBe(0);
+  });
+
+  it('prunes expired entries so 1,000 expired lock names leave an empty map', async () => {
+    let now = 1_000;
+    const lock = createLock({ onStoreError: 'closed', now: () => now });
+    for (let i = 0; i < 1_000; i += 1) {
+      const handle = await lock.acquire(`expired-${i}`, 50);
+      expect(handle).not.toBeNull();
+    }
+
+    now += 100;
+    const finalHandle = await lock.acquire('final-key', 5_000);
+    expect(finalHandle).not.toBeNull();
+    expect(await finalHandle!.release()).toBe(true);
+
+    const entries = (lock as unknown as { entries: Map<string, unknown> }).entries;
+    expect(entries.size).toBe(0);
+  });
+});
+
 describe.skipIf(!testRedisUrl)('Lock (redis integration)', () => {
   let redisA: Redis;
   let redisB: Redis;
@@ -150,6 +181,30 @@ describe.skipIf(!testRedisUrl)('Lock (redis integration)', () => {
     expect(hB).not.toBeNull();
     expect(hB!.token).toBeGreaterThan(hA!.token);
     expect(await hB!.release()).toBe(true);
+  });
+
+  it('sets a 7-day expiry on the :seq key, renews it on each lock, and keeps fencing numbers rising', async () => {
+    const lock = createLock({ client: redisA, keyPrefix: prefix, onStoreError: 'closed' });
+    const key = `seq-ttl-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const seqKey = `${prefix}${key}:seq`;
+    const sevenDaysSec = 7 * 24 * 60 * 60;
+
+    const h1 = await lock.acquire(key, 5_000);
+    expect(h1).not.toBeNull();
+    const ttl1 = await redisA.ttl(seqKey);
+    expect(ttl1).toBeGreaterThan(sevenDaysSec - 60);
+    expect(ttl1).toBeLessThanOrEqual(sevenDaysSec);
+    expect(await h1!.release()).toBe(true);
+
+    await redisA.expire(seqKey, 100);
+
+    const h2 = await lock.acquire(key, 5_000);
+    expect(h2).not.toBeNull();
+    expect(h2!.token).toBeGreaterThan(h1!.token);
+    const ttl2 = await redisA.ttl(seqKey);
+    expect(ttl2).toBeGreaterThan(sevenDaysSec - 60);
+    expect(ttl2).toBeLessThanOrEqual(sevenDaysSec);
+    expect(await h2!.release()).toBe(true);
   });
 });
 
@@ -246,6 +301,26 @@ describe.skipIf(!testDbUrl)('Lock (postgres advisory lock integration)', () => {
     } finally {
       await termPool.end();
     }
+  });
+});
+
+describe('Lock (redis :seq expiry unit)', () => {
+  it('passes a 7-day expiry for the :seq key to the acquire Lua script', async () => {
+    const evalSpy = vi.fn().mockResolvedValue(1);
+    const fakeRedis = { eval: evalSpy } as unknown as Redis;
+
+    const lock = createLock({ client: fakeRedis, keyPrefix: 'af:lock:', onStoreError: 'closed' });
+    const handle = await lock.acquire('my-key', 5_000);
+    expect(handle).not.toBeNull();
+    expect(evalSpy).toHaveBeenCalledTimes(1);
+
+    const [script, numKeys, lockKey, seqKey, ttlMsArg, seqTtlSecArg] = evalSpy.mock.calls[0]!;
+    expect(numKeys).toBe(2);
+    expect(lockKey).toBe('af:lock:my-key');
+    expect(seqKey).toBe('af:lock:my-key:seq');
+    expect(ttlMsArg).toBe('5000');
+    expect(seqTtlSecArg).toBe(String(7 * 24 * 60 * 60));
+    expect(String(script)).toContain("redis.call('EXPIRE', KEYS[2]");
   });
 });
 
