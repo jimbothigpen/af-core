@@ -4,6 +4,11 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: added `0010_event_webhook_deliveries` migration (`af_event_webhook_deliveries` table and `af_event_webhooks.start_cursor`) and `SqlWebhookDeliveryStore` methods (`claimDelivery`, `completeDelivery`, `releaseDelivery`, `setStartCursor`, `restartCursor`) in `createSqlWebhookSubscriptionStore`. (`core-778`)
+- **Non-breaking**: `S3StorageProvider.getObject` now treats only `NoSuchKey` as missing (`null`) and rethrows `NoSuchBucket` and bare 404s; `LocalStorageProvider.getObject` and `deleteObject` treat only `ENOENT` as missing and rethrow `EACCES`/`ENOTDIR`. (`core-752`)
+- **Non-breaking**: `isSensitiveKey` and `redactText` in `@agent-fabric/core/ops` now redact separator-normalized secret field names (`privateKey`, `sessionId`, `passphrase`, `encryptionKey`, `clientSecret`, `accessToken`, `refreshToken`) and additional text secret forms (`api_key=...`, JSON-labelled secrets, `x-api-key:`, `whsec_...`, `af_live_...`, PEM private key blocks) while preserving non-secret IDs and prose. (`core-751`)
+- **Non-breaking**: `safeFetch` now tries each validated resolved address in turn on retryable connection faults (`ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`, `ENETDOWN`, `EHOSTDOWN`, `EADDRNOTAVAIL`, `ETIMEDOUT`) within the shared `timeoutMs` deadline, stopping immediately without retrying once the request is sent. (`core-733`)
+
 - **Non-breaking**: `createAgentRunner` now catches and logs synchronous/async `onAudit` faults without failing completed runs, and applies `maxToolResultChars` output budgeting to tool error strings. (`core-731`)
 - **Non-breaking**: wrapped standalone SQLite writes in `withWriteLock` across `createDbApiKeyStore`, `createDbLocalUserStore`, and `createSqlWebhookSubscriptionStore` so writes survive another request's failing transaction. (`core-704`)
 - **Non-breaking**: `OpenAiChatModel.stream()` now throws `StreamIncompleteError` (`code: 'stream_incomplete'`) when an SSE stream ends without `finish_reason` or `[DONE]`, and `FallbackLLM` does not fall back once chunks have been emitted. (`core-745`)
@@ -177,6 +182,8 @@
 
 ### `@agent-fabric/models`
 
+- **Non-breaking**: `OpenAILLM.streamText` now throws `StreamIncompleteError` (`code: 'stream_incomplete'`) when an SSE stream ends without `finish_reason` or `[DONE]`, using public `asResponse()` and `Stream.fromSSEResponse`. (`core-746`)
+- **Non-breaking**: `RerankerClient` now fails open when no response entry has a valid index and finite score, sorts unscored documents after scored documents in input order (including with negative scores), and caps HTTP error reasons at 100 characters while omitting HTML error pages. (`core-748`)
 - **Breaking**: added bounded `provider.discover({ timeoutMs = 8000, signal })`, moved Gemini discovery API key to `x-goog-api-key` header, ran `Provider.parseAndValidate` before persisting in `addProvider` / `updateProvider`, and reported provider discovery failures via `status: 'error'` and `error` fields instead of a synthetic model entry. (`core-404`)
 - **Breaking**: `OllamaLLM` supports cancellation via `AbortSignal`, reports `usage` from `prompt_eval_count` / `eval_count` and `finishReason` from `done_reason`, generates random tool call IDs, and rejects explicit `toolChoice` values other than `'auto'`. (`core-402`)
 - **Non-breaking**: `StreamTextOutput` tool calls add optional `index` and `argumentsDelta` fields for streamed tool call assembly. (`core-402`)
