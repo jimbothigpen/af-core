@@ -42,7 +42,8 @@ vi.mock('@/lib/server', () => ({
   },
 }));
 
-import RootLayout from '../src/app/layout';
+import RootLayout, { metadata, viewport } from '../src/app/layout';
+import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
 
 const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
 
@@ -101,6 +102,18 @@ describe('shell version visibility', () => {
       container.remove();
     }
     globalThis.fetch = originalFetch;
+  });
+
+  it('uses core metadata and viewport defaults', () => {
+    expect(metadata).toEqual(serviceMetadata('af-template', { description: 'Agent Fabric service' }));
+    expect(viewport).toEqual(serviceViewport());
+  });
+
+  it('renders canonical navigation icons and content frame', async () => {
+    const container = mount(await RootLayout({ children: createElement('div', null, 'body') }));
+    expect(container.querySelector('a[href="/"] svg[width="18"][height="18"]')).not.toBeNull();
+    expect(container.querySelector('a[href="/assistant"] svg[width="18"][height="18"]')).not.toBeNull();
+    expect(container.querySelector('[data-service-frame="true"][data-wide="false"]')).not.toBeNull();
   });
 
   it('does not call /api/health or render version when signed out', async () => {
