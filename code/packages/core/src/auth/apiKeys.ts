@@ -73,9 +73,25 @@ export function hmacSha256(pepper: string): ApiKeyHasher {
   return (key: string) => createHmac('sha256', pepper).update(key, 'utf8').digest('hex');
 }
 
+const LIVE_KEY_SEPARATOR = '_live_';
+const DEFAULT_KEY_PREFIX_RANDOM_CHARS = 6;
+
+function defaultKeyPrefixLength(key: string): number {
+  const sepIndex = key.indexOf(LIVE_KEY_SEPARATOR);
+  if (sepIndex === -1) return DEFAULT_KEY_PREFIX_LENGTH;
+  return Math.max(
+    DEFAULT_KEY_PREFIX_LENGTH,
+    sepIndex + LIVE_KEY_SEPARATOR.length + DEFAULT_KEY_PREFIX_RANDOM_CHARS,
+  );
+}
+
 /** Short, non-secret prefix used to index a key without exposing its hash. */
-export function keyPrefix(key: string, length = DEFAULT_KEY_PREFIX_LENGTH): string {
-  return key.slice(0, Math.min(length, key.length));
+export function keyPrefix(key: string, length?: number): string {
+  const targetLength =
+    length === undefined || length === DEFAULT_KEY_PREFIX_LENGTH
+      ? defaultKeyPrefixLength(key)
+      : length;
+  return key.slice(0, Math.min(targetLength, key.length));
 }
 
 /** Generates a new `<service>_live_<random>` key. */
@@ -87,7 +103,7 @@ export function generateApiKey(
   if (!normalizedService) throw new Error('API key service name must be non-empty');
   const random = randomBytes(options.bytes ?? 32).toString('base64url');
   const key = `${normalizedService}_live_${random}`;
-  return { key, prefix: keyPrefix(key, options.prefixLength ?? DEFAULT_KEY_PREFIX_LENGTH), hash: hashApiKey(key) };
+  return { key, prefix: keyPrefix(key, options.prefixLength), hash: hashApiKey(key) };
 }
 
 /** Structural record returned by an API key store. */
@@ -1231,6 +1247,19 @@ function isOwnerInactive(record: ApiKeyRecord): boolean {
   return record.ownerActive === false;
 }
 
+function matchHashedRecord(
+  records: readonly ApiKeyRecord[],
+  token: string,
+  hashers: readonly ApiKeyHasher[],
+): ApiKeyRecord | undefined {
+  for (const hasher of hashers) {
+    const digest = hasher(token);
+    const candidate = records.find((record) => timingSafeEqualString(record.keyHash, digest));
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
 async function findLocalRecord(
   store: ApiKeyStore,
   token: string,
@@ -1245,11 +1274,15 @@ async function findLocalRecord(
     return undefined;
   }
   if (store.findByPrefix) {
-    const records = (await store.findByPrefix(keyPrefix(token))) ?? [];
-    for (const hasher of hashers) {
-      const digest = hasher(token);
-      const candidate = records.find((record) => timingSafeEqualString(record.keyHash, digest));
-      if (candidate) return candidate;
+    const primaryPrefix = keyPrefix(token);
+    const records = (await store.findByPrefix(primaryPrefix)) ?? [];
+    const matched = matchHashedRecord(records, token, hashers);
+    if (matched) return matched;
+
+    const legacyPrefix = token.slice(0, Math.min(DEFAULT_KEY_PREFIX_LENGTH, token.length));
+    if (legacyPrefix !== primaryPrefix) {
+      const legacyRecords = (await store.findByPrefix(legacyPrefix)) ?? [];
+      return matchHashedRecord(legacyRecords, token, hashers);
     }
   }
   return undefined;
