@@ -919,7 +919,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       ...(eventsController ? { extensions: [eventsController.extension] } : {}),
     });
     eventsController?.installEventsAuthMiddleware(server, { ...auth, tenantId });
-    options.skills?.register(server, { scopes: auth.scopes });
+    options.skills?.register(server, { scopes: auth.scopes, scopeMatcher, auth });
     const lowLevel = server.server;
     lowLevel.registerCapabilities({ tools: { listChanged: true } });
 

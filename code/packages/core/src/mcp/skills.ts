@@ -24,6 +24,7 @@ import { JSON_SCHEMA, load as rawYamlLoad } from 'js-yaml';
 import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { ResourceTemplate, ProtocolErrorCode, ProtocolError, type ReadResourceResult, type Resource } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { defaultScopeMatcher, type McpAuthContext, type McpScopeMatcher } from './server.js';
 
 export const SKILL_INDEX_URI = 'skill://index.json';
 export const SKILL_ENTRY_FILE = 'SKILL.md';
@@ -96,6 +97,8 @@ export interface SkillWireEntry {
 /** Optional per-request registration context for {@link SkillProvider.register}. */
 export interface SkillRegisterContext {
   scopes?: readonly string[];
+  scopeMatcher?: McpScopeMatcher;
+  auth?: McpAuthContext;
 }
 
 export interface SkillProviderOptions {
@@ -122,11 +125,11 @@ export interface SkillProvider {
   /** Loaded skills in registration order. */
   readonly skills: readonly SkillIndexEntry[];
   /** Compact JSON index (array of `{ name, description, uri }`). */
-  index(scopes?: readonly string[]): string;
+  index(scopes?: readonly string[], scopeMatcher?: McpScopeMatcher): string;
   /** Lists authorized skill catalog entries (`SEP-2640` `skills/list`). */
-  list(scopes?: readonly string[]): Promise<SkillCatalogEntry[]>;
+  list(scopes?: readonly string[], scopeMatcher?: McpScopeMatcher): Promise<SkillCatalogEntry[]>;
   /** Gets a single skill catalog entry by `skill://` URI or name (`SEP-2640` `skills/get`). */
-  get(uriOrName: string, scopes?: readonly string[]): Promise<SkillCatalogEntry>;
+  get(uriOrName: string, scopes?: readonly string[], scopeMatcher?: McpScopeMatcher): Promise<SkillCatalogEntry>;
   /** Registers `skill://index.json`, `skill://<name>/...`, `skills/list`, `skills/get`, and the `SEP-2640` capability. */
   register(server: McpServer, context?: SkillRegisterContext): void;
 }
@@ -508,14 +511,24 @@ function textResult(uri: string, text: string, mimeType: string): ReadResourceRe
   return { contents: [{ uri, mimeType, text }] };
 }
 
-function missingSkillScopes(skill: LoadedSkill, callerScopes?: readonly string[]): string[] {
+function missingSkillScopes(
+  skill: LoadedSkill,
+  callerScopes?: readonly string[],
+  scopeMatcher: McpScopeMatcher = defaultScopeMatcher,
+  auth?: McpAuthContext,
+): string[] {
   if (skill.scopes.length === 0) return [];
   const granted = callerScopes ?? [];
-  return skill.scopes.filter((scope) => !granted.includes(scope));
+  return skill.scopes.filter((scope) => !scopeMatcher(granted, scope, auth));
 }
 
-function isSkillAuthorized(skill: LoadedSkill, callerScopes?: readonly string[]): boolean {
-  return missingSkillScopes(skill, callerScopes).length === 0;
+function isSkillAuthorized(
+  skill: LoadedSkill,
+  callerScopes?: readonly string[],
+  scopeMatcher: McpScopeMatcher = defaultScopeMatcher,
+  auth?: McpAuthContext,
+): boolean {
+  return missingSkillScopes(skill, callerScopes, scopeMatcher, auth).length === 0;
 }
 
 function digestFile(content: string): { size: number; sha256: string } {
@@ -625,16 +638,31 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
   const entries: SkillIndexEntry[] = loaded.map(toIndexEntry);
   const byName = new Map(loaded.map((skill) => [skill.name, skill]));
 
-  const authorizedSkills = (scopes?: readonly string[]): LoadedSkill[] =>
-    loaded.filter((skill) => isSkillAuthorized(skill, scopes));
+  const authorizedSkills = (
+    scopes?: readonly string[],
+    scopeMatcher?: McpScopeMatcher,
+    auth?: McpAuthContext,
+  ): LoadedSkill[] => loaded.filter((skill) => isSkillAuthorized(skill, scopes, scopeMatcher, auth));
 
-  const indexForScopes = (scopes?: readonly string[]): string =>
-    JSON.stringify(authorizedSkills(scopes).map(toIndexEntry));
+  const indexForScopes = (
+    scopes?: readonly string[],
+    scopeMatcher?: McpScopeMatcher,
+    auth?: McpAuthContext,
+  ): string => JSON.stringify(authorizedSkills(scopes, scopeMatcher, auth).map(toIndexEntry));
 
-  const listCatalog = async (scopes?: readonly string[]): Promise<SkillCatalogEntry[]> =>
-    Promise.all(authorizedSkills(scopes).map(buildCatalogEntry));
+  const listCatalog = async (
+    scopes?: readonly string[],
+    scopeMatcher?: McpScopeMatcher,
+    auth?: McpAuthContext,
+  ): Promise<SkillCatalogEntry[]> =>
+    Promise.all(authorizedSkills(scopes, scopeMatcher, auth).map(buildCatalogEntry));
 
-  const getCatalogEntry = async (uriOrName: string, scopes?: readonly string[]): Promise<SkillCatalogEntry> => {
+  const getCatalogEntry = async (
+    uriOrName: string,
+    scopes?: readonly string[],
+    scopeMatcher?: McpScopeMatcher,
+    auth?: McpAuthContext,
+  ): Promise<SkillCatalogEntry> => {
     const name = resolveSkillNameParam(uriOrName);
     if (!SKILL_NAME_PATTERN.test(name)) {
       throw skillError(`Invalid skill name ${JSON.stringify(name)}`);
@@ -643,7 +671,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     if (!skill) {
       throw skillError(`Unknown skill ${JSON.stringify(name)}`);
     }
-    const missing = missingSkillScopes(skill, scopes);
+    const missing = missingSkillScopes(skill, scopes, scopeMatcher, auth);
     if (missing.length > 0) {
       throw skillError(
         `Missing required scope(s) for skill ${JSON.stringify(name)}: ${missing.join(', ')}`,
@@ -659,9 +687,13 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     console.warn(`skills/list omits an ineligible skill: ${error instanceof Error ? error.message : String(error)}`);
   };
 
-  const listResources = (scopes?: readonly string[]): Resource[] => {
+  const listResources = (
+    scopes?: readonly string[],
+    scopeMatcher?: McpScopeMatcher,
+    auth?: McpAuthContext,
+  ): Resource[] => {
     const resources: Resource[] = [];
-    for (const skill of authorizedSkills(scopes)) {
+    for (const skill of authorizedSkills(scopes, scopeMatcher, auth)) {
       resources.push({
         uri: skill.uri,
         name: `${skill.name}/${SKILL_ENTRY_FILE}`,
@@ -683,9 +715,11 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     uri: URL,
     variables?: Record<string, string>,
     scopes?: readonly string[],
+    scopeMatcher?: McpScopeMatcher,
+    auth?: McpAuthContext,
   ): Promise<ReadResourceResult> => {
     if (uri.toString() === SKILL_INDEX_URI) {
-      return textResult(SKILL_INDEX_URI, indexForScopes(scopes), 'application/json');
+      return textResult(SKILL_INDEX_URI, indexForScopes(scopes, scopeMatcher, auth), 'application/json');
     }
     const name = variables?.name ?? uri.host;
     const rawFile = variables?.file ?? uri.pathname.replace(/^\//, '');
@@ -693,7 +727,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     const skill = byName.get(name);
     if (!skill) throw new Error(`Unknown skill ${JSON.stringify(name)}`);
 
-    const missing = missingSkillScopes(skill, scopes);
+    const missing = missingSkillScopes(skill, scopes, scopeMatcher, auth);
     if (missing.length > 0) {
       throw new Error(`Missing required scope(s) for skill ${JSON.stringify(name)}: ${missing.join(', ')}`);
     }
@@ -712,12 +746,15 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
 
   return {
     skills: entries,
-    index: (scopes?: readonly string[]) => indexForScopes(scopes),
-    list: listCatalog,
-    get: getCatalogEntry,
+    index: (scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) => indexForScopes(scopes, scopeMatcher),
+    list: (scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) => listCatalog(scopes, scopeMatcher),
+    get: (uriOrName: string, scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) =>
+      getCatalogEntry(uriOrName, scopes, scopeMatcher),
     register(server: McpServer, context?: SkillRegisterContext): void {
       const resolveScopes = (extra?: ServerContext): readonly string[] | undefined =>
         context?.scopes ?? extra?.http?.authInfo?.scopes;
+      const scopeMatcher = context?.scopeMatcher ?? defaultScopeMatcher;
+      const auth = context?.auth;
 
       server.server.registerCapabilities({
         extensions: {
@@ -733,11 +770,12 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
           description: 'Compact index of available skills ({ name, description, uri }).',
           mimeType: 'application/json',
         },
-        async (_uri, extra) => textResult(SKILL_INDEX_URI, indexForScopes(resolveScopes(extra)), 'application/json'),
+        async (_uri, extra) =>
+          textResult(SKILL_INDEX_URI, indexForScopes(resolveScopes(extra), scopeMatcher, auth), 'application/json'),
       );
 
       const template = new ResourceTemplate('skill://{name}/{+file}', {
-        list: (extra) => ({ resources: listResources(resolveScopes(extra)) }),
+        list: (extra) => ({ resources: listResources(resolveScopes(extra), scopeMatcher, auth) }),
       });
 
       server.registerResource(
@@ -747,7 +785,8 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
           title: 'Skill',
           description: 'Skill body and supporting scripts/references (SEP-2640).',
         },
-        async (uri, variables, extra) => read(uri, variables as Record<string, string>, resolveScopes(extra)),
+        async (uri, variables, extra) =>
+          read(uri, variables as Record<string, string>, resolveScopes(extra), scopeMatcher, auth),
       );
 
       // Wire methods return the SEP-2640 Final shape. Skills that cannot be served
@@ -755,7 +794,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       // listing (a partial listing is allowed) and rejected by skills/get.
       server.server.setRequestHandler('skills/list', { params: SkillsListParamsSchema }, async (_rpc, extra) => {
         const skills: SkillWireEntry[] = [];
-        for (const entry of await listCatalog(resolveScopes(extra))) {
+        for (const entry of await listCatalog(resolveScopes(extra), scopeMatcher, auth)) {
           try {
             skills.push(toSkillWireEntry(entry));
           } catch (error) {
@@ -770,7 +809,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
         if (!target) {
           throw skillError('Missing required parameter: uri');
         }
-        const entry = await getCatalogEntry(target, resolveScopes(extra));
+        const entry = await getCatalogEntry(target, resolveScopes(extra), scopeMatcher, auth);
         try {
           return { resultType: 'complete' as const, skill: toSkillWireEntry(entry) };
         } catch (error) {
