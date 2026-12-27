@@ -307,6 +307,20 @@ describe.skipIf(!pgUrl)('withTransaction (postgres)', () => {
     ]);
   });
 
+  it('runs write callbacks immediately without acquiring a pool client', async () => {
+    const connect = vi.spyOn(client.pool, 'connect');
+    let called = false;
+    const result = withWriteLock(client, () => {
+      called = true;
+      return 'value';
+    });
+    expect(called).toBe(true);
+    await expect(result).resolves.toBe('value');
+    expect(connect).not.toHaveBeenCalled();
+    connect.mockRestore();
+    await expect(withWriteLock(client, () => { throw new Error('callback failed'); })).rejects.toThrow('callback failed');
+  });
+
   it('supports isolation option', async () => {
     await withTransaction(
       client,
