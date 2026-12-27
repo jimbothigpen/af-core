@@ -635,4 +635,77 @@ describe('UI primitives: Button, form fields, Tabs, RequestState, PageLayout', (
     expect(alert?.textContent).toBe('Key is required');
     expect(input?.getAttribute('aria-describedby')).toContain(alert!.id);
   });
+
+  it('FormField with htmlFor links a plain input, select, textarea, or core Input/Select/Textarea without id', () => {
+    const container = mount(
+      <>
+        <FormField label="Plain input" htmlFor="plain-in" error="Bad input">
+          <input type="text" />
+        </FormField>
+        <FormField label="Plain select" htmlFor="plain-sel" hint="Pick one">
+          <select>
+            <option value="a">A</option>
+          </select>
+        </FormField>
+        <FormField label="Plain textarea" htmlFor="plain-ta" error="Too short">
+          <textarea />
+        </FormField>
+        <FormField label="Core input" htmlFor="core-in" error="Bad core input">
+          <Input />
+        </FormField>
+        <FormField label="Core select" htmlFor="core-sel" hint="Pick core">
+          <Select options={[{ value: 'a', label: 'A' }]} />
+        </FormField>
+        <FormField label="Core textarea" htmlFor="core-ta" error="Bad core notes">
+          <Textarea />
+        </FormField>
+        <FormField label="Wrapped input" htmlFor="wrapped-in" error="Bad wrapped">
+          <div>
+            <input id="wrapped-in" />
+          </div>
+        </FormField>
+      </>,
+    );
+
+    for (const id of ['plain-in', 'plain-sel', 'plain-ta', 'core-in', 'core-sel', 'core-ta', 'wrapped-in']) {
+      expect(container.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
+    }
+
+    const plainInput = container.querySelector('#plain-in') as HTMLInputElement | null;
+    expect(plainInput?.tagName).toBe('INPUT');
+    expect(plainInput?.getAttribute('aria-invalid')).toBe('true');
+    expect(plainInput?.getAttribute('aria-describedby')).toContain('plain-in-error');
+
+    const plainSelect = container.querySelector('#plain-sel') as HTMLSelectElement | null;
+    expect(plainSelect?.tagName).toBe('SELECT');
+    expect(plainSelect?.getAttribute('aria-invalid')).toBeNull();
+    expect(plainSelect?.getAttribute('aria-describedby')).toContain('plain-sel-hint');
+
+    const plainTextarea = container.querySelector('#plain-ta') as HTMLTextAreaElement | null;
+    expect(plainTextarea?.tagName).toBe('TEXTAREA');
+    expect(plainTextarea?.getAttribute('aria-invalid')).toBe('true');
+    expect(plainTextarea?.getAttribute('aria-describedby')).toContain('plain-ta-error');
+
+    const coreInput = container.querySelector('#core-in') as HTMLInputElement | null;
+    expect(coreInput?.tagName).toBe('INPUT');
+    expect(coreInput?.getAttribute('aria-invalid')).toBe('true');
+    expect(coreInput?.getAttribute('aria-describedby')).toContain('core-in-error');
+
+    const coreSelect = container.querySelector('#core-sel') as HTMLSelectElement | null;
+    expect(coreSelect?.tagName).toBe('SELECT');
+    expect(coreSelect?.getAttribute('aria-invalid')).toBeNull();
+    expect(coreSelect?.getAttribute('aria-describedby')).toContain('core-sel-hint');
+
+    const coreTextarea = container.querySelector('#core-ta') as HTMLTextAreaElement | null;
+    expect(coreTextarea?.tagName).toBe('TEXTAREA');
+    expect(coreTextarea?.getAttribute('aria-invalid')).toBe('true');
+    expect(coreTextarea?.getAttribute('aria-describedby')).toContain('core-ta-error');
+
+    const wrappedInput = container.querySelector('#wrapped-in') as HTMLInputElement | null;
+    const wrapper = wrappedInput?.parentElement;
+    expect(wrapper?.tagName).toBe('DIV');
+    expect(wrapper?.hasAttribute('id')).toBe(false);
+    expect(wrapper?.hasAttribute('aria-describedby')).toBe(false);
+    expect(wrapper?.hasAttribute('aria-invalid')).toBe(false);
+  });
 });
