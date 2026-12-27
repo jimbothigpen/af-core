@@ -6,6 +6,7 @@
  */
 
 import type { z } from 'zod';
+import type { ErrorLogger } from '../ops/errors.js';
 import type {
   ChatMessage,
   ChatModel,
@@ -165,6 +166,14 @@ export interface AgentRetryOptions {
   retryableStatuses?: readonly number[];
 }
 
+/** Context passed to {@link AgentRunnerConfig.onError} for unexpected failures. */
+export interface AgentErrorContext {
+  source: 'model' | 'tool' | 'stream';
+  requestId: string;
+  toolName?: string;
+  toolCallId?: string;
+}
+
 /** Standard runner configuration. */
 export interface AgentRunnerConfig {
   /** Role name resolved through `@agent-fabric/core/ai` (e.g. `assistant`). */
@@ -200,6 +209,10 @@ export interface AgentRunnerConfig {
   sleep?: (ms: number) => Promise<void>;
   /** Optional audit sink; receives the final summary. */
   onAudit?: (summary: AgentAuditSummary) => void;
+  /** Optional logger for unexpected (non-`PublicError`) failures. */
+  logger?: ErrorLogger;
+  /** Optional error hook; receives unexpected (non-`PublicError`) failures. */
+  onError?: (error: unknown, context?: AgentErrorContext) => void;
 }
 
 export type { ChatMessage, ChatModel, ChatToolCall, ChatToolDefinition, TokenUsage };

@@ -6,8 +6,11 @@
  * or per-type (`addEventListener('text_delta', …)`).
  */
 
+import { randomUUID } from 'node:crypto';
+import type { ErrorLogger } from '../ops/errors.js';
+import { createLogger, redactSensitiveFields, type Logger } from '../ops/logger.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
-import type { AgentEvent } from './types.js';
+import type { AgentErrorContext, AgentEvent } from './types.js';
 
 /** A single Server-Sent Event frame payload. */
 export interface SseEvent {
@@ -25,20 +28,74 @@ export interface CreateSseResponseOptions {
   signal?: AbortSignal;
   /** Additional or overriding response headers. */
   headers?: HeadersInit;
+  /** Logger for unexpected (non-`PublicError`) stream failures. */
+  logger?: ErrorLogger;
+  /** Optional error hook for unexpected (non-`PublicError`) stream failures. */
+  onError?: (error: unknown, context?: AgentErrorContext) => void;
+}
+
+/** Options for {@link toSseResponse}. */
+export interface ToSseResponseOptions {
+  /** Logger for unexpected (non-`PublicError`) stream failures. */
+  logger?: ErrorLogger;
+  /** Optional error hook for unexpected (non-`PublicError`) stream failures. */
+  onError?: (error: unknown, context?: AgentErrorContext) => void;
 }
 
 const DEFAULT_HEARTBEAT_MS = 15_000;
 const HEARTBEAT_FRAME = new TextEncoder().encode(': heartbeat\n\n');
 
-function stripFieldLineBreaks(value: string): string {
-  return value.replace(/[\r\n]+/g, '');
+let defaultAgentLogger: Logger | undefined;
+
+function getDefaultAgentLogger(): Logger {
+  defaultAgentLogger ??= createLogger('af-core');
+  return defaultAgentLogger;
 }
 
-function getPublicErrorText(err: unknown): string {
+/**
+ * Applies the `publicError` rule to an agent/stream/tool error:
+ * `PublicError` keeps its message; all other errors become `'Internal error'`
+ * with a `requestId` while logging the redacted cause and notifying `onError`.
+ */
+export function resolvePublicAgentError(
+  err: unknown,
+  options?: {
+    logger?: ErrorLogger;
+    onError?: (error: unknown, context?: AgentErrorContext) => void;
+    context?: Omit<AgentErrorContext, 'requestId'>;
+    logMessage?: string;
+  },
+): { message: string; requestId?: string } {
   if (err instanceof Error && isPublicError(err)) {
-    return err.message;
+    return { message: err.message };
   }
-  return 'Internal error';
+  const requestId = randomUUID();
+  const source = options?.context?.source ?? 'stream';
+  const logger = options?.logger ?? getDefaultAgentLogger();
+  logger.error(options?.logMessage ?? 'Agent error', {
+    requestId,
+    source,
+    ...(options?.context?.toolName !== undefined ? { toolName: options.context.toolName } : {}),
+    ...(options?.context?.toolCallId !== undefined ? { toolCallId: options.context.toolCallId } : {}),
+    error: redactSensitiveFields(err),
+  });
+  if (options?.onError) {
+    try {
+      options.onError(err, {
+        source,
+        requestId,
+        ...(options?.context?.toolName !== undefined ? { toolName: options.context.toolName } : {}),
+        ...(options?.context?.toolCallId !== undefined ? { toolCallId: options.context.toolCallId } : {}),
+      });
+    } catch {
+      // A failing onError hook must not alter error handling.
+    }
+  }
+  return { message: `Internal error (requestId: ${requestId})`, requestId };
+}
+
+function stripFieldLineBreaks(value: string): string {
+  return value.replace(/[\r\n]+/g, '');
 }
 
 /** Formats a single SSE frame, splitting multiline `data` into multiple `data:` lines. */
@@ -171,8 +228,14 @@ export function createSseResponse(
       } catch (error) {
         if (closed) return;
         cleanup();
+        const { message } = resolvePublicAgentError(error, {
+          logger: options?.logger,
+          onError: options?.onError,
+          context: { source: 'stream' },
+          logMessage: 'SSE stream error',
+        });
         controller.enqueue(
-          encoder.encode(formatSseEvent({ event: 'error', data: getPublicErrorText(error) })),
+          encoder.encode(formatSseEvent({ event: 'error', data: message })),
         );
         controller.close();
       }
@@ -194,7 +257,10 @@ export function createSseResponse(
  * The returned body is a `ReadableStream<Uint8Array>` that enqueues each SSE
  * frame and closes when the source completes or errors.
  */
-export function toSseResponse(events: AsyncIterable<AgentEvent>): Response {
+export function toSseResponse(
+  events: AsyncIterable<AgentEvent>,
+  options?: ToSseResponseOptions,
+): Response {
   const mapped: AsyncIterable<SseEvent> = {
     [Symbol.asyncIterator]() {
       const iterator = events[Symbol.asyncIterator]();
@@ -215,7 +281,12 @@ export function toSseResponse(events: AsyncIterable<AgentEvent>): Response {
             };
           } catch (error) {
             failed = true;
-            const message = error instanceof Error ? error.message : String(error);
+            const { message } = resolvePublicAgentError(error, {
+              logger: options?.logger,
+              onError: options?.onError,
+              context: { source: 'stream' },
+              logMessage: 'Agent SSE stream error',
+            });
             const errorEvent: AgentEvent = {
               type: 'error',
               error: message,
@@ -235,7 +306,11 @@ export function toSseResponse(events: AsyncIterable<AgentEvent>): Response {
     },
   };
 
-  return createSseResponse(mapped, { heartbeatMs: 0 });
+  return createSseResponse(mapped, {
+    heartbeatMs: 0,
+    logger: options?.logger,
+    onError: options?.onError,
+  });
 }
 
 /** Parses an SSE `Response` body into agent events. */

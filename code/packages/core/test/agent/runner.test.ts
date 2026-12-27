@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatRequest } from '../../src/ai/client.js';
 import type { AgentRunOptions } from '../../src/agent/runner.js';
+import { PublicError } from '../../src/ops/errors.js';
+import { createLogger } from '../../src/ops/logger.js';
 import { z } from 'zod';
 import { buildSystemPrompt, createAgentRunner, toToolDefinition } from '../../src/agent/runner.js';
 import type { AgentEvent, AgentTool } from '../../src/agent/types.js';
@@ -927,5 +929,129 @@ describe('createAgentRunner usage accounting', () => {
     expect(result.audit.promptTokens).toBeUndefined();
     expect(result.audit.completionTokens).toBeUndefined();
     expect(result.audit.totalTokens).toBeUndefined();
+  });
+});
+
+describe('createAgentRunner publicError handling', () => {
+  const INTERNAL_DB_ERR = 'connect ECONNREFUSED 10.0.0.7:5432 user=svc_admin';
+
+  it('redacts internal tool errors from events, stream, and model messages while logging cause', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }],
+      }),
+      completion({ content: 'handled gracefully' }),
+    );
+    const logs: string[] = [];
+    const logger = createLogger('test-agent', { sink: (line) => logs.push(line) });
+    const onErrorCalls: Array<{ error: unknown; context: unknown }> = [];
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [
+        searchTool(() => {
+          throw new Error(INTERNAL_DB_ERR);
+        }),
+      ],
+      logger,
+      onError: (error, context) => {
+        onErrorCalls.push({ error, context });
+      },
+    });
+
+    const events: AgentEvent[] = [];
+    for await (const event of runner.stream('go')) {
+      events.push(event);
+    }
+
+    expect(JSON.stringify(events)).not.toContain(INTERNAL_DB_ERR);
+    const toolResult = events.find((e) => e.type === 'tool_result') as Extract<AgentEvent, { type: 'tool_result' }>;
+    expect(toolResult.ok).toBe(false);
+    expect(toolResult.error).toContain('Internal error');
+
+    const secondReqMessages = JSON.stringify(model.requests[1]!.messages);
+    expect(secondReqMessages).not.toContain(INTERNAL_DB_ERR);
+    expect(secondReqMessages).toContain('Internal error');
+
+    expect(logs).toHaveLength(1);
+    const logRecord = JSON.parse(logs[0]!) as { requestId?: string };
+    expect(logRecord.requestId).toBeTruthy();
+    expect(logs[0]).toContain(INTERNAL_DB_ERR);
+    expect(toolResult.error).toContain(logRecord.requestId!);
+    expect(onErrorCalls).toHaveLength(1);
+    expect((onErrorCalls[0]!.error as Error).message).toBe(INTERNAL_DB_ERR);
+  });
+
+  it('redacts internal model errors from events and SSE stream while logging cause', async () => {
+    const model = baseModel();
+    model.push(new Error(INTERNAL_DB_ERR));
+    const logs: string[] = [];
+    const logger = createLogger('test-agent', { sink: (line) => logs.push(line) });
+    const onErrorCalls: Array<{ error: unknown; context: unknown }> = [];
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      logger,
+      onError: (error, context) => {
+        onErrorCalls.push({ error, context });
+      },
+    });
+
+    const sseText = await runner.stream('go').toSseResponse().text();
+    expect(sseText).not.toContain(INTERNAL_DB_ERR);
+    expect(sseText).toContain('event: error');
+    expect(sseText).toContain('Internal error');
+
+    expect(logs).toHaveLength(1);
+    const logRecord = JSON.parse(logs[0]!) as { requestId?: string };
+    expect(logRecord.requestId).toBeTruthy();
+    expect(logs[0]).toContain(INTERNAL_DB_ERR);
+    expect(sseText).toContain(logRecord.requestId!);
+    expect(onErrorCalls).toHaveLength(1);
+    expect((onErrorCalls[0]!.error as Error).message).toBe(INTERNAL_DB_ERR);
+  });
+
+  it('keeps PublicError message for tool and model errors without logging internal error', async () => {
+    const model = baseModel();
+    model.push(
+      completion({
+        content: null,
+        toolCalls: [{ id: 'c1', name: 'search', arguments: '{"query":"q"}' }],
+      }),
+      new PublicError(503, 'model_busy', 'Model quota exceeded'),
+    );
+    const logs: string[] = [];
+    const logger = createLogger('test-agent', { sink: (line) => logs.push(line) });
+    const onErrorCalls: unknown[] = [];
+    const runner = createAgentRunner({
+      modelRole: 'assistant',
+      resolveModel: () => model,
+      tools: [
+        searchTool(() => {
+          throw new PublicError(400, 'bad_query', 'Query must include a date range');
+        }),
+      ],
+      logger,
+      retry: { maxRetries: 0 },
+      onError: (error) => {
+        onErrorCalls.push(error);
+      },
+    });
+
+    const events: AgentEvent[] = [];
+    for await (const event of runner.stream('go')) {
+      events.push(event);
+    }
+
+    const toolResult = events.find((e) => e.type === 'tool_result') as Extract<AgentEvent, { type: 'tool_result' }>;
+    expect(toolResult.error).toBe('Query must include a date range');
+    expect(JSON.stringify(model.requests[1]!.messages)).toContain('Query must include a date range');
+
+    const errorEvent = events.find((e) => e.type === 'error') as Extract<AgentEvent, { type: 'error' }>;
+    expect(errorEvent.error).toBe('Model quota exceeded');
+    expect(logs).toHaveLength(0);
+    expect(onErrorCalls).toHaveLength(0);
   });
 });
