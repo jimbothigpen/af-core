@@ -630,6 +630,104 @@ describe('SEP-2640 skill provider (filesystem)', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('reads an unknown-extension file at most once across repeated resources/list calls', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'af-core-cached-mime-skill-'));
+    try {
+      await mkdir(path.join(dir, 'cachedtype', 'references'), { recursive: true });
+      await writeFile(
+        path.join(dir, 'cachedtype', 'SKILL.md'),
+        '---\nname: cachedtype\ndescription: Cached mime test skill\n---\n# Cached mime',
+        'utf8',
+      );
+      const customPath = path.join(dir, 'cachedtype', 'references', 'notes.custom');
+      await writeFile(customPath, 'hello UTF-8 ✓\n', 'utf8');
+
+      const provider = await createSkillProvider({ directory: dir });
+      const handler = handlerWithSkills(provider);
+
+      const firstList = await listResources(handler);
+      expect(firstList.find((r) => r.uri === 'skill://cachedtype/references/notes.custom')?.mimeType).toBe('text/plain');
+
+      // Replace the file on disk with binary bytes; a second resources/list must not re-read it.
+      await writeFile(customPath, Buffer.from([0xff, 0xfe, 0x00, 0x01]));
+
+      const secondList = await listResources(handler);
+      expect(secondList.find((r) => r.uri === 'skill://cachedtype/references/notes.custom')?.mimeType).toBe('text/plain');
+
+      const catalogList = await provider.list();
+      expect(catalogList[0]!.files.find((f) => f.path === 'references/notes.custom')?.mimeType).toBe('text/plain');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses only the first 64 kB to classify unknown-extension files, handles cut UTF-8 at the border, and keeps that type on read', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'af-core-64k-probe-skill-'));
+    try {
+      const PROBE_SIZE = 64 * 1024;
+      await mkdir(path.join(dir, 'probetest', 'references'), { recursive: true });
+      await writeFile(
+        path.join(dir, 'probetest', 'SKILL.md'),
+        '---\nname: probetest\ndescription: 64 kB probe test skill\n---\n# Probe',
+        'utf8',
+      );
+
+      // 1. Valid ASCII for 64 kB followed by invalid UTF-8 bytes -> counts as text/plain on list and read.
+      const after64k = Buffer.concat([
+        Buffer.alloc(PROBE_SIZE, 0x61), // 'a' * 65536
+        Buffer.from([0xff, 0xfe, 0x00, 0x01]),
+      ]);
+      await writeFile(path.join(dir, 'probetest', 'references', 'after64k.custom'), after64k);
+
+      // 2. 2-byte UTF-8 char ('é' = 0xc3 0xa9) split across the 64 kB border.
+      const cut2Byte = Buffer.concat([
+        Buffer.alloc(PROBE_SIZE - 1, 0x61),
+        Buffer.from('é', 'utf8'),
+      ]);
+      await writeFile(path.join(dir, 'probetest', 'references', 'cut2.custom'), cut2Byte);
+
+      // 3. 4-byte UTF-8 char ('😀' = 0xf0 0x9f 0x98 0x80) split across the 64 kB border.
+      const cut4Byte = Buffer.concat([
+        Buffer.alloc(PROBE_SIZE - 2, 0x61),
+        Buffer.from('😀', 'utf8'),
+      ]);
+      await writeFile(path.join(dir, 'probetest', 'references', 'cut4.custom'), cut4Byte);
+
+      // 4. Short file (< 64 kB) ending in an incomplete UTF-8 byte -> application/octet-stream.
+      await writeFile(
+        path.join(dir, 'probetest', 'references', 'shortbad.custom'),
+        Buffer.from([0x61, 0x62, 0xc3]),
+      );
+
+      const provider = await createSkillProvider({ directory: dir });
+      const handler = handlerWithSkills(provider);
+
+      const resources = await listResources(handler);
+      expect(resources.find((r) => r.uri === 'skill://probetest/references/after64k.custom')?.mimeType).toBe('text/plain');
+      expect(resources.find((r) => r.uri === 'skill://probetest/references/cut2.custom')?.mimeType).toBe('text/plain');
+      expect(resources.find((r) => r.uri === 'skill://probetest/references/cut4.custom')?.mimeType).toBe('text/plain');
+      expect(resources.find((r) => r.uri === 'skill://probetest/references/shortbad.custom')?.mimeType).toBe(
+        'application/octet-stream',
+      );
+
+      // Reading after64k.custom must use the same kept text/plain type (not re-classify as binary).
+      const readAfter64k = await readResource(handler, 'skill://probetest/references/after64k.custom');
+      const after64kContent = (
+        readAfter64k.result as { contents: { uri: string; mimeType?: string; text?: string; blob?: string }[] }
+      ).contents[0]!;
+      expect(after64kContent.mimeType).toBe('text/plain');
+      expect(after64kContent.blob).toBeUndefined();
+      expect(after64kContent.text).toBeDefined();
+
+      // Reading cut2.custom returns the full UTF-8 text intact.
+      const readCut2 = firstContent(await readResource(handler, 'skill://probetest/references/cut2.custom'));
+      expect(readCut2.mimeType).toBe('text/plain');
+      expect(readCut2.text.endsWith('é')).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope filtering', () => {
