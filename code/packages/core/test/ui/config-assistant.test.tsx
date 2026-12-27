@@ -428,6 +428,53 @@ describe('ConfigAssistantPanel safety and validation (core-507)', () => {
     expect(container.textContent).toContain('409');
   });
 
+  it.each([false, true])('refuses deletion after a proposed value changes (secret: %s)', async (isSecret) => {
+    const key = isSecret ? 'openai.apiKey' : 'search.limit';
+    let currentEntries = [
+      { key, value: isSecret ? '********' : '10', isSecret, updatedAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    const config = {
+      toPublicEntries: () => currentEntries,
+      setIfUnchanged: vi.fn(async () => undefined),
+      delete: vi.fn(async () => { currentEntries = []; }),
+    };
+    const { runner } = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't-delete',
+        name: CONFIG_DIFF_TOOL,
+        arguments: { diffs: [{ key, action: 'delete' }] },
+      },
+    ]);
+    const container = mountPanel({ config, runner, schema });
+    await submitPrompt(container, 'Delete the setting');
+    currentEntries = [
+      { key, value: isSecret ? '********' : '25', isSecret, updatedAt: '2026-01-02T00:00:00.000Z' },
+    ];
+
+    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Apply')!;
+    await act(async () => {
+      applyBtn.click();
+    });
+
+    expect(config.delete).not.toHaveBeenCalled();
+    expect(config.toPublicEntries()).toHaveLength(1);
+    expect(config.setIfUnchanged).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(`409 Conflict: setting "${key}" changed since proposal`);
+  });
+
+  it('deletes a proposed value that has not changed', async () => {
+    const config = {
+      ...configWith([{ key: 'search.limit', value: '10', isSecret: false }]),
+      setIfUnchanged: vi.fn(async () => undefined),
+    };
+    const diffs: ConfigDiff[] = [{ key: 'search.limit', before: '10', after: '', action: 'delete' }];
+
+    await expect(applyConfigDiffs(config, diffs)).resolves.toEqual(diffs);
+    expect(config.delete).toHaveBeenCalledWith('search.limit');
+    expect(config.setIfUnchanged).not.toHaveBeenCalled();
+  });
+
   it('does not show the hand-over button when onEscalate is not provided, and shows it with a handler', async () => {
     const escalationEvent: AgentEvent = {
       type: 'tool_call',
