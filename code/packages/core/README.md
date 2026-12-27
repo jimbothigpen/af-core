@@ -591,7 +591,8 @@ when DNS lookup fails, in which case it throws `SafeFetchError` with
 `X-AF-Timestamp` (Unix seconds) and `X-AF-Signature` (`sha256=<hex>` HMAC-SHA256
 over `${timestamp}.${body}`), with configurable `headerNames` (`signature`,
 `timestamp`), `redirect: 'error'` redirect refusal, and `timeoutMs` defaulting to
-`10_000` ms (10s) via `AbortSignal.timeout`. An explicit `timeoutMs` overrides
+`10_000` ms (10s) via `AbortSignal.timeout`, sharing the remaining time across
+resolved addresses when an earlier address does not answer. An explicit `timeoutMs` overrides
 this default. `WebhookSettings` configures `egress`, `allowedHosts`, `env`, and `allowedPorts`.
 
 ## OTel
