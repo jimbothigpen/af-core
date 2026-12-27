@@ -49,6 +49,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             }}
             nav={NAV}
             user={user}
+            health={user ? undefined : null}
           >
             {children}
           </TemplateShell>
