@@ -629,18 +629,25 @@ async function auditSkillScopeRefusal(
   tenantId?: string,
 ): Promise<void> {
   if (!onAudit) return;
-  await onAudit({
-    tool,
-    subject: auth?.subject,
-    authMethod: auth?.authMethod,
-    tenantId: tenantId ?? auth?.tenantId ?? 'default',
-    scopes: [...(callerScopes ?? auth?.scopes ?? [])],
-    ok: false,
-    durationMs: 0,
-    outputChars: 0,
-    truncated: false,
-    error: `Missing required scope(s) for skill ${JSON.stringify(skillName)}: ${missingScopes.join(', ')}`,
-  });
+  try {
+    await onAudit({
+      tool,
+      subject: auth?.subject,
+      authMethod: auth?.authMethod,
+      tenantId: tenantId ?? auth?.tenantId ?? 'default',
+      scopes: [...(callerScopes ?? auth?.scopes ?? [])],
+      ok: false,
+      durationMs: 0,
+      outputChars: 0,
+      truncated: false,
+      error: `Missing required scope(s) for skill ${JSON.stringify(skillName)}: ${missingScopes.join(', ')}`,
+    });
+  } catch (error) {
+    console.warn(
+      'MCP skill audit hook failed:',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 function digestBytes(bytes: Buffer): { size: number; sha256: string } {

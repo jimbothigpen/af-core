@@ -1028,4 +1028,52 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
       'resources/read',
     ]);
   });
+
+  it('masks hidden skills as Unknown skill even when direct onAudit throws', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const provider = await createSkillProvider({
+        skills: [
+          {
+            name: 'payroll-secret',
+            description: 'Payroll skill',
+            body: '---\nname: payroll-secret\ndescription: Payroll skill\n---\n# Payroll',
+            scopes: ['payroll:read'],
+          },
+        ],
+      });
+
+      let skillsGetHandler: ((rpc: { uri?: string; name?: string }, extra: unknown) => Promise<unknown>) | undefined;
+      const fakeServer = {
+        server: {
+          registerCapabilities: () => {},
+          setRequestHandler: (
+            method: string,
+            _schema: unknown,
+            cb: (rpc: { uri?: string; name?: string }, extra: unknown) => Promise<unknown>,
+          ) => {
+            if (method === 'skills/get') skillsGetHandler = cb;
+          },
+        },
+        registerResource: () => {},
+        registerTool: () => {},
+      };
+
+      provider.register(fakeServer as unknown as Parameters<typeof provider.register>[0], {
+        scopes: ['other:read'],
+        onAudit: async () => {
+          throw new Error('ECONNRESET postgres://internal-db:5432');
+        },
+      });
+
+      expect(skillsGetHandler).toBeDefined();
+      await expect(
+        skillsGetHandler!({ uri: 'skill://payroll-secret/SKILL.md' }, {}),
+      ).rejects.toThrow('Unknown skill "payroll-secret"');
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
