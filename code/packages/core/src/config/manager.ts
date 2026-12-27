@@ -1,3 +1,4 @@
+import { isPlainObject } from '../auth/util.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { getEnvBool, getEnvOrFile } from './env.js';
 import {
@@ -95,10 +96,6 @@ export class ConfigConflictError extends Error {
     this.name = 'ConfigConflictError';
     this.key = key;
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function findMatchingArrayItem(

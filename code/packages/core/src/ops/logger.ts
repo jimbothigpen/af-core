@@ -7,6 +7,8 @@
  * redacted before the line is written so logs are safe to ship off-box.
  */
 
+import { isPlainObject } from '../auth/util.js';
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'] as const;
@@ -100,10 +102,6 @@ function normalizeLevel(value: LogLevel | string | undefined, fallback: LogLevel
   if (typeof value !== 'string') return fallback;
   const normalized = value.trim().toLowerCase() as LogLevel;
   return normalized in LEVEL_WEIGHT ? normalized : fallback;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** True when a field name should be redacted based on its word segments. */
