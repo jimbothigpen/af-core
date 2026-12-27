@@ -798,6 +798,8 @@ describe('createLazyMcpGatewayHandler bad downstream tool names', () => {
       catalog: () => [
         { name: '', description: 'empty', inputSchema: { type: 'object' } },
         { name: 'mcp_call_tool', description: 'reserved', inputSchema: { type: 'object' } },
+        { name: 'bad name!', description: 'spaces', inputSchema: { type: 'object' } },
+        { name: 'x'.repeat(129), description: 'too long', inputSchema: { type: 'object' } },
         { name: 'alpha', description: 'first alpha', inputSchema: { type: 'object' } },
         { name: 'alpha', description: 'duplicate alpha', inputSchema: { type: 'object' } },
         { name: 'beta', description: 'beta tool', inputSchema: { type: 'object' } },
@@ -835,7 +837,16 @@ describe('createLazyMcpGatewayHandler bad downstream tool names', () => {
     expect(callBeta.status).toBe(200);
     expect(toolText(callBeta.body)).toBe('{"called":"beta","args":{}}');
 
-    expect(logger.error).toHaveBeenCalledTimes(3);
+    expect(logger.error).toHaveBeenCalledTimes(5);
+  });
+
+  it('stops the start for an own tool with a name clients refuse', () => {
+    for (const name of ['', 'bad name!', 'x'.repeat(129)]) {
+      const tool = { name, description: 'd', inputSchema: z.object({}).strict(), handler: () => ({}) };
+      expect(() =>
+        createMcpHandler({ name: 'af-test', version: '1.0.0', authenticate: authFromHeader, tools: [tool as never] }),
+      ).toThrow(/MCP tool name/);
+    }
   });
 });
 

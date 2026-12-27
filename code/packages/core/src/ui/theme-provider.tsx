@@ -42,6 +42,15 @@ function readStoredMode(fallback: ThemeMode): ThemeMode {
   }
 }
 
+/** Blocked or full storage is no fault: the theme then lives in memory. */
+function storeMode(mode: ThemeMode): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, mode);
+  } catch {
+    // Nothing to do.
+  }
+}
+
 function applyTheme(resolved: ResolvedTheme, darkMode: 'class' | 'data-attribute'): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -101,9 +110,7 @@ export function ThemeProvider({
   const setMode = useCallback(
     (next: ThemeMode) => {
       setModeState(next);
-      try {
-        if (persist && typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, next);
-      } catch {}
+      if (persist) storeMode(next);
     },
     [persist],
   );
@@ -112,9 +119,7 @@ export function ThemeProvider({
     setModeState((current) => {
       const currentResolved: ResolvedTheme = current === 'system' ? systemTheme() : current;
       const next: ThemeMode = currentResolved === 'dark' ? 'light' : 'dark';
-      try {
-        if (persist && typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, next);
-      } catch {}
+      if (persist) storeMode(next);
       return next;
     });
   }, [persist]);

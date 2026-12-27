@@ -2,7 +2,7 @@
 
 This guide shows how to move a service's MCP server endpoint, outbound MCP client, and custom `SkillProvider` onto `@agent-fabric/core/mcp`.
 
-All symbol names, options, and defaults below match the Unreleased changes for `af-core` batch-68 (based on `@agent-fabric/core` 0.3.3; breaking changes target 0.4.0).
+All symbol names, options, and defaults below match `@agent-fabric/core` 0.4.0.
 
 > **Note:** MCP Events (`events` and `eventOptions` on `createMcpHandler`) are covered separately in the MCP Events guide (`core-616`).
 
@@ -111,7 +111,7 @@ export async function createExampleMcpPostHandler(store: ApiKeyStore) {
 | `version` | Required | Server version reported in `initialize` |
 | `enabled` (`MCP_ENABLED`) | `true` (`getEnvBool('MCP_ENABLED', true)`) | Accepts `boolean` or `() => boolean`; disabled endpoints answer `404` (`mcp_disabled`) |
 | `authenticate` | Required | Returns `McpAuthContext`, `McpAuthRejection`, or `null` (`401` + `WWW-Authenticate`); thrown `PublicError` keeps its status; other thrown errors log and return `503 authentication_unavailable` with `Retry-After: 5` |
-| `tools` | Required | Array of `McpToolDefinition`; `inputSchema` must use `z.object(...).strict()` |
+| `tools` | Required | Array of `McpToolDefinition`; names have 1 to 128 letters, digits, `_`, `-` or `.`; `inputSchema` must use `z.object(...).strict()` |
 | `toolPrefix` | `undefined` | When set, every tool `name` must start with `<toolPrefix>_` (empty string throws) |
 | `scopeMatcher` | `defaultScopeMatcher` | Exact match plus `admin` and `*` super-scopes; accepts a function or `{ aliases?, adminScopes? }` |
 | `rateLimit` | `undefined` | Disabled unless set; `{ limiter?, limit, windowMs, key? }` (`limiter` defaults to in-memory `createRateLimiter()`; `key` defaults to `mcp:<tenantId>:<subject ?? 'anonymous'>`) |

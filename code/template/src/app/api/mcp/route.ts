@@ -1,6 +1,5 @@
 import { createMcpHandler, type McpAuthenticate, type McpToolDefinition } from '@agent-fabric/core/mcp';
 import { apiKeyAuthToMcp, authenticateApiKey, type ApiKeyStore } from '@agent-fabric/core/auth';
-import { getEnvInt, getEnvOrFile } from '@agent-fabric/core/config';
 import { z } from 'zod';
 import { ECHO_TOOL_NAME, MCP_TOOL_PREFIX } from '@/lib/capabilities';
 import { exampleCreatedEvent, exampleCreateTool } from '@/lib/examples';
@@ -27,19 +26,6 @@ const echo: McpToolDefinition = {
   handler: (args) => ({ message: args.message, service: config.service }),
 };
 
-function resolvePublicOrigin(): string[] | undefined {
-  const raw = getEnvOrFile('PUBLIC_URL')?.trim() || config.publicUrl;
-  if (!raw) return undefined;
-  try {
-    const origin = new URL(raw).origin;
-    return origin && origin !== 'null' ? [origin] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-const rateLimitRpm = getEnvInt('MCP_RATE_LIMIT_RPM', 120);
-
 const handler = createMcpHandler({
   name: config.service,
   version: config.version,
@@ -47,8 +33,8 @@ const handler = createMcpHandler({
   toolPrefix: MCP_TOOL_PREFIX,
   tools: [echo, exampleCreateTool],
   events: [exampleCreatedEvent],
-  allowedOrigins: resolvePublicOrigin(),
-  rateLimit: rateLimitRpm > 0 ? { limit: rateLimitRpm, windowMs: 60_000 } : undefined,
+  allowedOrigins: config.publicUrl ? [config.publicUrl] : undefined,
+  rateLimit: config.mcpRateLimitRpm > 0 ? { limit: config.mcpRateLimitRpm, windowMs: 60_000 } : undefined,
   onAudit: (event) => log.info('mcp tool call', { ...event }),
 });
 

@@ -299,6 +299,8 @@ const META_DESCRIBE = 'mcp_describe_tool';
 const META_CALL = 'mcp_call_tool';
 const RESERVED = new Set([META_DESCRIBE, META_CALL]);
 const DEFAULT_MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** Tool names the MCP specification allows. Model services refuse a whole request for one other name. */
+const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
 
 function isStrictObjectSchema(schema: unknown): schema is z.ZodObject<z.ZodRawShape> {
   if (typeof schema !== 'object' || schema === null) return false;
@@ -762,7 +764,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   const logger = options.logger ?? getDefaultMcpLogger();
   const loggedBadToolNames = new Set<string>();
   const logBadToolName = (name: unknown, reason: string): void => {
-    const key = typeof name === 'string' ? name : String(name);
+    const key = String(name).slice(0, 200);
     if (loggedBadToolNames.has(key)) return;
     loggedBadToolNames.add(key);
     logger.error('Skipping MCP tool with invalid or duplicate name', { name: key, reason });
@@ -810,6 +812,10 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     for (const tool of catalog) {
       if (typeof tool.name !== 'string' || !tool.name) {
         logBadToolName(tool.name, 'empty');
+        continue;
+      }
+      if (!TOOL_NAME_PATTERN.test(tool.name)) {
+        logBadToolName(tool.name, 'invalid');
         continue;
       }
       if (RESERVED.has(tool.name)) {
@@ -1155,6 +1161,11 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     if (toolPrefix !== undefined && !tool.name.startsWith(`${toolPrefix}_`)) {
       throw new Error(
         `MCP tool name ${JSON.stringify(tool.name)} must start with ${JSON.stringify(`${toolPrefix}_`)} (toolPrefix ${JSON.stringify(toolPrefix)})`,
+      );
+    }
+    if (!TOOL_NAME_PATTERN.test(tool.name)) {
+      throw new Error(
+        `Invalid MCP tool name ${JSON.stringify(tool.name)}: use 1 to 128 letters, digits, "_", "-" or "."`,
       );
     }
     if (tools.has(tool.name)) throw new Error(`Duplicate MCP tool name ${JSON.stringify(tool.name)}`);

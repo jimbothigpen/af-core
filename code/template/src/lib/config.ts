@@ -42,6 +42,8 @@ export interface ServiceConfig {
     clientSecret?: string;
     scopes: string;
   };
+  /** MCP calls a minute per caller; `0` turns the limit off. */
+  mcpRateLimitRpm: number;
   ai: {
     baseUrl?: string;
     apiKey?: string;
@@ -87,6 +89,7 @@ export function loadServiceConfig(service = 'af-template', version = pkg.version
       clientSecret: getEnvOrFile('OIDC_CLIENT_SECRET'),
       scopes: getEnvOrFile('OIDC_SCOPES') ?? 'openid profile email',
     },
+    mcpRateLimitRpm: getEnvInt('MCP_RATE_LIMIT_RPM', 120),
     ai: {
       baseUrl: getEnvOrFile('OPENAI_BASE_URL'),
       apiKey: getEnvOrFile('OPENAI_API_KEY'),
