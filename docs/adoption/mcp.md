@@ -120,7 +120,7 @@ The sample omits `enabled` so core reads `MCP_ENABLED`, including its `_FILE` fo
 | `maxBodyBytes` | 4 MiB (`4 * 1024 * 1024`) | Positive integer; `0` or `Infinity` disables both handler and protocol body limits; exceeding returns `413` |
 | `listTtlMs` (`DEFAULT_MCP_LIST_TTL_MS`) | `60_000` | Private `tools/list` cache hint TTL in ms (non-negative integer) |
 | `maxSubscriptions` | `@modelcontextprotocol/server` default | Max open subscriptions/listen streams per handler in one process |
-| `allowedOrigins` | `PUBLIC_URL` origin, otherwise request URL origin | Unlisted `Origin` headers answer `403` (`forbidden_origin`); absent `Origin` is unaffected. Set `'any'` to disable checking, `['*']` to allow any valid origin, or an array of origin URLs with scheme and host to allow specific origins |
+| `allowedOrigins` | `PUBLIC_URL` origin, otherwise request URL origin | Unlisted `Origin` headers answer `403` (`forbidden_origin`); absent `Origin` is unaffected. In production, set `PUBLIC_URL` (or `allowedOrigins`) because otherwise the default `Origin` check falls back to the request `Host` header, accepting any host name that points to the service. Set `'any'` to disable checking, `['*']` to allow any valid origin, or an array of origin URLs with scheme and host to allow specific origins |
 | `errorMapper` | `publicError(error, { logger })` | Maps uncaught request/tool errors to safe HTTP responses |
 | `logger` | `createLogger('af-core-mcp')` | Used for audit hook failures and default error mapping |
 | `skills` | `undefined` | Optional `SEP-2640` `SkillProvider` |
