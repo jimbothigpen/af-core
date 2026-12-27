@@ -22,6 +22,16 @@ const shared: Options = {
   external,
 };
 
+const externalizeCoreUiPlugin = {
+  name: 'externalize-core-ui',
+  setup(build: { onResolve: (opts: { filter: RegExp }, cb: () => { path: string; external: boolean }) => void }) {
+    build.onResolve({ filter: /^\.\.\/ui\/index\.js$/ }, () => ({
+      path: '@agent-fabric/core/ui',
+      external: true,
+    }));
+  },
+};
+
 export default defineConfig([
   {
     ...shared,
@@ -60,17 +70,7 @@ export default defineConfig([
     entry: {
       'next/document': 'src/next/document.tsx',
     },
-    esbuildPlugins: [
-      {
-        name: 'externalize-core-ui',
-        setup(build) {
-          build.onResolve({ filter: /^\.\.\/ui\/index\.js$/ }, () => ({
-            path: '@agent-fabric/core/ui',
-            external: true,
-          }));
-        },
-      },
-    ],
+    esbuildPlugins: [externalizeCoreUiPlugin],
   },
   {
     ...shared,
@@ -79,8 +79,16 @@ export default defineConfig([
     // `scripts/add-use-client.mjs` re-adds the client boundary after tsup completes.
     entry: {
       'ui/index': 'src/ui/index.ts',
+    },
+  },
+  {
+    ...shared,
+    // Keep `@agent-fabric/core/ui` external in `next/index` too so `ServiceShell`
+    // shares the same `ThemeProvider` context as `ServiceDocument`.
+    entry: {
       'next/index': 'src/next/index.tsx',
     },
+    esbuildPlugins: [externalizeCoreUiPlugin],
   },
   {
     ...shared,
