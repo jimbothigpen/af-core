@@ -341,7 +341,7 @@ function FormView({ widget, context }: { widget: FormWidget; context: Generative
           )}
         </label>
       ))}
-      <button type="submit" className="rounded-af bg-af-accent-500 px-3 py-1.5 text-xs font-medium text-white">
+      <button type="submit" className="rounded-af bg-af-accent-filled px-3 py-1.5 text-xs font-medium text-white">
         {widget.submitLabel ?? 'Submit'}
       </button>
     </form>
@@ -357,7 +357,7 @@ function ConfirmView({ widget, context }: { widget: ConfirmWidget; context: Gene
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="mt-2 rounded-af bg-af-accent-500 px-3 py-1.5 text-xs font-medium text-white"
+        className="mt-2 rounded-af bg-af-accent-filled px-3 py-1.5 text-xs font-medium text-white"
       >
         {widget.confirmLabel ?? 'Review'}
       </button>

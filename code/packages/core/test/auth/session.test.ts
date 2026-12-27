@@ -1,4 +1,4 @@
-import type { SessionStore } from '../../src/auth/sessionStore.js';
+import type { SessionRecord, SessionStore } from '../../src/auth/sessionStore.js';
 import { randomUUID } from 'node:crypto';
 import BetterSqlite from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -751,6 +751,25 @@ describe('core-309 session store, rotation, idle timeout, and secret validation'
       expect((await smEvery.get(reqEvery()))?.sub).toBe(userId);
     }
     expect(writes).toBe(6);
+  });
+
+  it('core-716: an idle timeout shorter than touchIntervalMs does not end a session in use', async () => {
+    let nowMs = Date.parse('2026-01-02T03:04:05.000Z');
+    const at = () => new Date(nowMs);
+    let record: SessionRecord | null = null;
+    const store = {
+      create: async () => undefined,
+      get: async () => record,
+      touch: async (_idHash: string, now: Date) => (record = { ...record!, lastAccessedAt: now }),
+      revoke: async () => (record = null),
+    } as unknown as SessionStore;
+    const manager = createSessionManager({ service: 'af-test', secret: 'x'.repeat(40), store, idleTimeoutSeconds: 30, now: at })!;
+    record = { sub: 'u', tenantId: 'default', createdAt: at(), expiresAt: new Date(nowMs + 3_600_000), lastAccessedAt: at(), data: {} } as SessionRecord;
+    const request = new Request('https://x.test/', { headers: { cookie: `${manager.cookieName}=abc` } });
+    for (let i = 0; i < 6; i += 1) {
+      nowMs += 20_000;
+      expect(await manager.get(request)).not.toBeNull();
+    }
   });
 
   it('core-716: idle timeout ends at most touchIntervalMs earlier, never later', async () => {

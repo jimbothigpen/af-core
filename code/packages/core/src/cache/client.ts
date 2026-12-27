@@ -231,20 +231,7 @@ export function createConfigInvalidation(
       let stopped = false;
       let subscribed = false;
       let inFlight = false;
-      let hadOutage =
-        subscriber.status === 'reconnecting' ||
-        subscriber.status === 'close' ||
-        subscriber.status === 'end';
       let loggedOutage = false;
-
-      const markOutage = () => {
-        if (!subscribed) hadOutage = true;
-      };
-
-      const detachOutageListeners = () => {
-        subscriber.removeListener('close', markOutage);
-        subscriber.removeListener('reconnecting', markOutage);
-      };
 
       const attemptSubscribe = () => {
         if (stopped || subscribed || inFlight) return;
@@ -260,16 +247,12 @@ export function createConfigInvalidation(
             }
             subscribed = true;
             loggedOutage = false;
-            detachOutageListeners();
-            if (hadOutage) {
-              hadOutage = false;
-              invokeHandler(JSON.stringify({ reconnect: true }));
-            }
+            // Changes made before this moment were not received: reload once.
+            invokeHandler(JSON.stringify({ reconnect: true }));
           },
           (error: unknown) => {
             inFlight = false;
             if (stopped) return;
-            hadOutage = true;
             if (!loggedOutage) {
               loggedOutage = true;
               log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
@@ -288,14 +271,11 @@ export function createConfigInvalidation(
       };
 
       subscriber.on('ready', onReady);
-      subscriber.on('close', markOutage);
-      subscriber.on('reconnecting', markOutage);
 
       const cleanup = () => {
         if (stopped) return;
         stopped = true;
         subscriber.removeListener('ready', onReady);
-        detachOutageListeners();
         remove();
       };
 

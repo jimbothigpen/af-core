@@ -4,12 +4,12 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: a configuration change made while a service starts, before its Redis subscription is confirmed, is no longer missed.
 - **Non-breaking**: improve filled primary, danger, and sign-in button text contrast to WCAG AA (`bg-af-accent-filled` `#0369a1` / `bg-af-status-danger` `#b91c1c`) in light and dark themes, preserving link, border, and icon colours. (`core-764`)
 - **Non-breaking**: `createLocalUsersRouter` returns `404` (`not_found`) instead of throwing `URIError` on malformed percent-encoded user IDs. (`core-717`)
 - **Non-breaking**: `createSessionManager` throttles `store.touch()` writes via `touchIntervalMs` (default `60_000` ms, `0` writes on every `get()`). (`core-716`)
 - **Non-breaking**: `loadMcpTools` `extractText` formats non-text MCP tool content parts (`[image mimeType, N bytes]`, `[audio ...]`, `[resource uri]`, `[type]`). (`core-740`)
 - **Non-breaking**: `af-mcp-events` exits `0` with empty stderr on stdout `EPIPE`/`ERR_STREAM_DESTROYED` without advancing the cursor for an unwritten event. (`core-741`)
-
 - **Breaking (`0.4.0`)**: `getEnvBool` and `getEnvInt` reject malformed non-empty settings with value-redacted, setting-named errors; local-login throttlers (`LOCAL_LOGIN_RPM`, `LOCAL_LOGIN_WINDOW_MS`, `LOCAL_LOGIN_GLOBAL_RPM`) now use `getEnvInt`, so `0` disables the limit instead of meaning the default. (`core-719`)
 - **Non-breaking**: `GuardedFetchOptions` and `WebhookSettings` accept `allowedHosts` and `env` so `createGuardedFetch` and `isDeliverableUrl` honor `OUTBOUND_ALLOWED_HOSTS` and `OUTBOUND_ALLOW_PRIVATE` (explicit `egress` wins over `env`). (`core-734`)
 - **Non-breaking**: `SecretOnceDialog` sets `copied` only after `onCopy` or `navigator.clipboard.writeText` succeeds; on failure or missing clipboard, it selects the text and shows a `role="alert"` manual-copy message. (`core-762`)

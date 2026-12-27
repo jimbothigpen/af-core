@@ -39,6 +39,20 @@ describe('createConfigInvalidation (unit)', () => {
   });
 });
 
+it('sees a change made between load and the confirmed subscription', async () => {
+  let confirm!: (count: number) => void;
+  const listeners = { on: () => undefined, removeListener: () => undefined };
+  const sub = { ...listeners, status: 'ready', subscribe: () => new Promise((resolve) => (confirm = resolve)), unsubscribe: async () => 1 };
+  const store = memoryStore([{ key: 'theme', value: 'light' }]);
+  const manager = new ConfigManager({ store, redis: createConfigInvalidation(null, sub as unknown as Redis) });
+  await manager.load();
+  await manager.subscribe();
+  await store.upsert({ key: 'theme', value: 'dark', isSecret: false, updatedAt: new Date() });
+  confirm(1);
+  await vi.waitFor(() => expect(manager.get('theme')).toBe('dark'));
+  manager.unsubscribe();
+});
+
 describe.skipIf(!testRedisUrl)('ConfigManager Redis invalidation (integration)', () => {
   let pub1: Redis;
   let sub1: Redis;

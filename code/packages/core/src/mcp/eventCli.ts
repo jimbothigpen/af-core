@@ -241,13 +241,17 @@ export async function runEventCli(argv: readonly string[]): Promise<number> {
   process.stdout.on('error', onStdoutError);
 
   const writeStdoutLine = (line: string): Promise<void> => {
-    if (closedPipe || controller.signal.aborted || process.stdout.destroyed || process.stdout.writableEnded) {
+    if (closedPipe || process.stdout.destroyed || process.stdout.writableEnded) {
       closedPipe = true;
       controller.abort();
       return Promise.reject(new Error('stdout closed'));
     }
     return new Promise<void>((resolve, reject) => {
+      // A reader that stands still must not hold up SIGTERM.
+      const onAbort = () => reject(new Error('stopped'));
+      controller.signal.addEventListener('abort', onAbort, { once: true });
       process.stdout.write(line, (err) => {
+        controller.signal.removeEventListener('abort', onAbort);
         if (!err) {
           resolve();
           return;

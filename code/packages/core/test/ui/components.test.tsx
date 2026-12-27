@@ -209,7 +209,7 @@ for (const className of [
 'bg-af-accent-filled',
 'text-white',
 'font-medium',
-'hover:bg-af-accent-filled',
+'hover:brightness-90',
 'disabled:opacity-60',
 ]) {
 expect(sso).toContain(className);

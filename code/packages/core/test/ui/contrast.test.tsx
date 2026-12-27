@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppShell } from '../../src/ui/app-shell.js';
@@ -57,6 +58,13 @@ const filledButtons = [
 ];
 
 describe('filled button WCAG AA contrast', () => {
+  it('no component puts light text on the bright accent or error colour', () => {
+    const dir = new URL('../../src/ui/', import.meta.url);
+    const bright = /["'`][^"'`]*(?<![\w:-])bg-af-(?:accent-[56]00|status-error)(?![\w/-])[^"'`]*text-(?:white|af-light-primary)/;
+    const found = readdirSync(dir).filter((name) => name.endsWith('.tsx') && bright.test(readFileSync(new URL(name, dir), 'utf8')));
+    expect(found).toEqual([]);
+  });
+
   for (const theme of ['light', 'dark'] as const) {
     for (const hover of [false, true]) {
       for (const { name, html } of filledButtons) {

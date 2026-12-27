@@ -82,7 +82,7 @@ const INPUT_CLASS =
   'w-full rounded-af border border-af-light-300 bg-af-light-primary px-3 py-1.5 text-sm text-af-dark-primary dark:border-af-dark-300 dark:bg-af-dark-primary dark:text-af-light-primary';
 
 const BTN_PRIMARY =
-  'rounded-af bg-af-accent-500 px-3 py-1.5 text-sm font-medium text-white hover:bg-af-accent-600 disabled:opacity-60';
+  'rounded-af bg-af-accent-filled px-3 py-1.5 text-sm font-medium text-white hover:brightness-90 disabled:opacity-60';
 
 const BTN_SECONDARY =
   'rounded-af border border-af-light-300 px-2.5 py-1 text-xs font-medium text-af-dark-primary hover:border-af-accent-500 disabled:opacity-50 dark:border-af-dark-300 dark:text-af-light-primary';
@@ -900,7 +900,7 @@ export function AuthenticationSection({
               ) : !currentUserId && localEnabled ? (
                 <a
                   href={loginHref}
-                  className="rounded-af bg-af-accent-500 px-3 py-1.5 text-xs font-medium text-af-light-primary hover:bg-af-accent-600"
+                  className="rounded-af bg-af-accent-filled px-3 py-1.5 text-xs font-medium text-af-light-primary hover:brightness-90"
                 >
                   Sign in
                 </a>

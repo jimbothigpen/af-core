@@ -271,7 +271,7 @@ export function AssistantChat({
           <button
             type="submit"
             disabled={input.trim() === ''}
-            className="rounded-af bg-af-accent-500 px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
+            className="rounded-af bg-af-accent-filled px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
           >
             Send
           </button>

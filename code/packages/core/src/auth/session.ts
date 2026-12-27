@@ -285,7 +285,7 @@ export interface SessionOptions extends SessionCookieOptions {
   idleTimeoutSeconds?: number;
   /**
    * Minimum interval in milliseconds between `store.touch` writes on `get()`.
-   * Defaults to `60000` (1 minute). Set to `0` to write on every `get()`.
+   * Defaults to `60000` (1 minute), and is never more than half of the idle timeout. Set to `0` to write on every `get()`.
    */
   touchIntervalMs?: number;
   now?: () => Date;
@@ -357,10 +357,8 @@ export function createSessionManager(options: SessionOptions): SessionManager | 
       options.idleTimeoutSeconds !== undefined && options.idleTimeoutSeconds > 0
         ? options.idleTimeoutSeconds * 1000
         : undefined;
-    const touchIntervalMs =
-      typeof options.touchIntervalMs === 'number' && Number.isFinite(options.touchIntervalMs)
-        ? Math.max(0, options.touchIntervalMs)
-        : 60_000;
+    // At most half the idle time, so that a short idle timeout does not end a session in use.
+    const touchIntervalMs = Math.min(options.touchIntervalMs ?? 60_000, idleMs === undefined ? Infinity : idleMs / 2);
 
     return {
       cookieName,
@@ -375,8 +373,7 @@ export function createSessionManager(options: SessionOptions): SessionManager | 
           await store.revoke(idHash);
           return null;
         }
-        const shouldTouch =
-          touchIntervalMs === 0 || now.getTime() - record.lastAccessedAt.getTime() >= touchIntervalMs;
+        const shouldTouch = now.getTime() - record.lastAccessedAt.getTime() >= touchIntervalMs;
         const active = shouldTouch ? await store.touch(idHash, now) : record;
         if (!active) return null;
         return {
