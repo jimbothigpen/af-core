@@ -35,16 +35,31 @@ const SENSITIVE_SEGMENTS = new Set([
   'salt',
   'sessionid',
   'privatekey',
+  'passphrase',
   'dsn',
 ]);
+
+const COMPACT_SENSITIVE_KEYS = [
+  'apikey',
+  'connectionstring',
+  'databaseurl',
+  'privatekey',
+  'sessionid',
+  'passphrase',
+  'encryptionkey',
+  'clientsecret',
+  'accesstoken',
+  'refreshtoken',
+] as const;
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /^bearer\s+/i,
   /^(?:[a-z0-9]+_)*live_[A-Za-z0-9_-]{8,}$/,
+  /^whsec_[A-Za-z0-9_-]{6,}$/,
   /^sk-[A-Za-z0-9_-]{8,}$/,
   /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
   /^enc:v1:/,
-  /^-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
 ];
 
 export const REDACTED = '[REDACTED]';
@@ -94,7 +109,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** True when a field name should be redacted based on its word segments. */
 export function isSensitiveKey(key: string): boolean {
   const compact = key.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
-  if (compact.includes('apikey') || compact.includes('connectionstring') || compact.includes('databaseurl')) {
+  if (COMPACT_SENSITIVE_KEYS.some((needle) => compact.includes(needle))) {
     return true;
   }
   const segments = key
@@ -140,19 +155,35 @@ const PREFIXED = new RegExp(`${START}(?:(?:sk|pk)-|(?:[A-Za-z0-9]+_)*live_)([A-Z
 
 const WHOLE = new RegExp(
   `${START}(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}` +
+    '|whsec_[A-Za-z0-9_-]{6,}|af_live_[A-Za-z0-9_-]{8,}' +
     // A JSON web token, and core's encrypted-value form.
     '|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|enc:v1:[A-Za-z0-9+/=_:-]+)',
   'g',
 );
 
 /**
- * `password=`, `token=`, `secret=`, also as the last part of a longer name
+ * `password=`, `token=`, `secret=`, `api_key=`, also as the last part of a longer name
  * (`CLIENT_SECRET=`, `accessToken=`): the `=` makes it a labelled value. An
  * unquoted value ends at white space, at the next `name=` or before closing punctuation.
  */
 const LABELLED = new RegExp(
-  '((?:password|passwd|secret|token)[ \\t]*=[ \\t]*)(?!=)' +
+  '((?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|encryption[_-]?key)[ \\t]*=[ \\t]*)(?!=)' +
     `("[^"\\n]*"|'[^'\\n]*'|\\[REDACTED\\]` +
+    `|(?:(?![,;&][\\w.-]+=)[^\\s"'])*(?:(?![,;&][\\w.-]+=)[^\\s"',;&.)\\]}]))`,
+  'gi',
+);
+
+/** JSON-style `"password":"..."` and similar quoted secret fields inside free text. */
+const JSON_LABELLED = new RegExp(
+  `(["'](?:[\\w-]*?(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|encryption[_-]?key|session[_-]?id))["'][ \\t]*:[ \\t]*)` +
+    `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*')`,
+  'gi',
+);
+
+/** Header-style `x-api-key: ...` inside free text. */
+const HEADER_SECRET = new RegExp(
+  `((?:x-api-key)[ \\t]*:[ \\t]*)` +
+    `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\\[REDACTED\\]` +
     `|(?:(?![,;&][\\w.-]+=)[^\\s"'])*(?:(?![,;&][\\w.-]+=)[^\\s"',;&.)\\]}]))`,
   'gi',
 );
@@ -162,8 +193,9 @@ const URL_PASSWORD = /((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^:\s
 
 /**
  * Redacts secrets inside a free-text string: PEM private key blocks, URL
- * passwords, bearer credentials, prefixed API keys, GitHub/JWT/enc:v1 tokens,
- * and labelled secrets (`password=`, `token=`, `secret=`).
+ * passwords, bearer credentials, prefixed API keys, GitHub/JWT/whsec/af_live/enc:v1 tokens,
+ * header secrets (`x-api-key:`), JSON-labelled secrets (`"password":"..."`),
+ * and labelled secrets (`password=`, `token=`, `secret=`, `api_key=`).
  */
 export function redactText(text: string): string {
   return text
@@ -173,6 +205,11 @@ export function redactText(text: string): string {
     .replace(BEARER, (_all, word: string) => `${word} ${REDACTED}`)
     .replace(PREFIXED, (all, body: string) => (generated(body) ? REDACTED : all))
     .replace(WHOLE, REDACTED)
+    .replace(JSON_LABELLED, (_all, label: string, quoted: string) => {
+      const quote = quoted[0]!;
+      return `${label}${quote}${REDACTED}${quote}`;
+    })
+    .replace(HEADER_SECRET, (_all, label: string) => `${label}${REDACTED}`)
     .replace(LABELLED, (_all, label: string) => `${label}${REDACTED}`);
 }
 
