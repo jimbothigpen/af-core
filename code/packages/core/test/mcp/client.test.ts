@@ -759,6 +759,19 @@ describe('createMcpClient live messages', () => {
     expect(server.calls).toHaveLength(1);
   });
 
+  it('does not lose an error thrown by onMessage when the result is already there', async () => {
+    const server = await liveServer((live) => {
+      live.res.write([
+        { method: 'notifications/progress', params: { progressToken: live.token, progress: 1 } },
+        { id: live.id, result: DONE },
+      ].map((payload) => `data: ${JSON.stringify({ jsonrpc: '2.0', ...payload })}\n\n`).join(''));
+    });
+    const failure = new Error('consumer failed');
+    await expect(clientFor(server).callTool({ name: 'work' }, undefined, {
+      onMessage: () => { throw failure; },
+    })).rejects.toBe(failure);
+  });
+
   it('rejects when an async onMessage rejects', async () => {
     const server = await liveServer((live) => live.progress(1));
     const failure = new Error('consumer failed later');
@@ -871,7 +884,7 @@ describe('createMcpClient live messages', () => {
         method: req.method, headers: req.headers as Record<string, string>, body: body as BodyInit | undefined,
       }));
       res.writeHead(response.status, Object.fromEntries(response.headers));
-      for await (const chunk of response.body ?? []) res.write(chunk);
+      for await (const chunk of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
       res.end();
     });
     await new Promise<void>((resolve) => http1.listen(0, '127.0.0.1', resolve));
