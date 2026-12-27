@@ -4,7 +4,16 @@ import { act } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
-import { SettingsPage, type SettingsSection } from '../../src/ui/index.js';
+import {
+  SettingsPage,
+  standardSettingsSections,
+  type AuditApi,
+  type AuthenticationSectionProps,
+  type McpServersApi,
+  type ModelRolesApi,
+  type ProvidersPanelApi,
+  type SettingsSection,
+} from '../../src/ui/index.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
@@ -190,5 +199,108 @@ describe('SettingsPage', () => {
     expect(onRecoverableError).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Security settings content');
     expect(container.textContent).not.toContain('General settings content');
+  });
+});
+
+function standardAuth(isAdmin: boolean): AuthenticationSectionProps {
+  return {
+    localEnabled: true,
+    isAdmin,
+    oidcEnabled: false,
+    currentUserId: 'user-1',
+    canChangeOwnPassword: false,
+  };
+}
+
+describe('standardSettingsSections', () => {
+  it('returns every section with fixed ids, titles and order', () => {
+    const sections = standardSettingsSections({
+      authentication: standardAuth(true),
+      apiKeys: { scopes: [] },
+      modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
+      providers: { api: {} as ProvidersPanelApi, types: [] },
+      mcpServers: { api: {} as McpServersApi, isAdmin: true },
+      audit: { api: {} as AuditApi },
+      own: [{ id: 'service', title: 'Service', render: () => null }],
+      assistant: { config: { toPublicEntries: () => [], isLocked: true } },
+    });
+
+    expect(sections.map((section) => section.id)).toEqual([
+      'auth',
+      'api-keys',
+      'models',
+      'providers',
+      'mcp-servers',
+      'audit',
+      'service',
+      'assistant',
+    ]);
+    expect(sections.map((section) => section.title)).toEqual([
+      'Sign-in',
+      'API keys',
+      'Models',
+      'Providers',
+      'MCP servers',
+      'Audit log',
+      'Service',
+      'Assistant',
+    ]);
+  });
+
+  it('leaves out parts that are not passed', () => {
+    const sections = standardSettingsSections({ authentication: standardAuth(true) });
+
+    expect(sections.map((section) => section.id)).toEqual(['auth', 'assistant']);
+  });
+
+  it('shows an unavailable part locked with its reason', () => {
+    const reason = 'Model roles are not configured for this service.';
+    const sections = standardSettingsSections({
+      authentication: standardAuth(true),
+      modelRoles: { unavailable: reason },
+    });
+
+    const models = sections.find((section) => section.id === 'models');
+    expect(models?.title).toBe('Models');
+    expect(models?.canEdit).toBe(false);
+    expect(models?.lockedReason).toBe(reason);
+
+    window.history.replaceState(null, '', '/settings?section=models');
+    const container = mount(<SettingsPage sections={sections} />);
+    expect(container.textContent).toContain(reason);
+    expect(container.querySelector('[data-locked="true"]')?.textContent).toContain(reason);
+    expect(container.querySelector('fieldset')?.disabled).toBe(true);
+  });
+
+  it('leaves out admin-only sections for non-admin viewers', () => {
+    const sections = standardSettingsSections({
+      authentication: standardAuth(false),
+      apiKeys: { scopes: [] },
+      modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
+      providers: { api: {} as ProvidersPanelApi, types: [] },
+      mcpServers: { api: {} as McpServersApi, isAdmin: false },
+      audit: { api: {} as AuditApi },
+      own: [{ id: 'service', title: 'Service', render: () => null }],
+      assistant: { config: { toPublicEntries: () => [], isLocked: true } },
+    });
+
+    expect(sections.map((section) => section.id)).toEqual([
+      'auth',
+      'api-keys',
+      'mcp-servers',
+      'service',
+      'assistant',
+    ]);
+  });
+
+  it('treats an unavailable authentication part as non-admin', () => {
+    const sections = standardSettingsSections({
+      authentication: { unavailable: 'Sign-in is not configured.' },
+      modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
+      providers: { api: {} as ProvidersPanelApi, types: [] },
+      audit: { api: {} as AuditApi },
+    });
+
+    expect(sections.map((section) => section.id)).toEqual(['auth', 'assistant']);
   });
 });
