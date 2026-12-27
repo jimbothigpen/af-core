@@ -31,7 +31,7 @@ async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Pro
   return { status: response.status, headers: response.headers, body };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 

@@ -9,6 +9,7 @@
  */
 
 import type { CheckFn, CheckResult } from './exec.js';
+import { isRecord } from './http.js';
 
 export interface McpEventsCheckOptions {
   baseUrl: string;
@@ -66,10 +67,6 @@ function modernRequest(id: number, method: string, headers: Record<string, strin
       },
     }),
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function rpcResult(body: unknown): Record<string, unknown> | undefined {
