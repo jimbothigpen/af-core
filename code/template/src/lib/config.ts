@@ -6,9 +6,30 @@
  */
 
 import { getEnvBool, getEnvInt, getEnvOrFile } from '@agent-fabric/core/config';
+import { defineServiceEnv, type EnvTable } from '@agent-fabric/core/contract';
 import { resolveBackend } from '@agent-fabric/core/db';
 import { createLogger } from '@agent-fabric/core/ops';
 import pkg from '../../package.json';
+
+export const templateEnvTable = {
+  AF_TEMPLATE_STATES_PAGE: {
+    type: 'bool',
+    default: false,
+    secret: false,
+    description: 'Serve the /states reference gallery page',
+  },
+  AF_TEMPLATE_AUTH_COOKIE_SECURE: {
+    type: 'bool',
+    secret: false,
+    description:
+      'Override the Secure attribute on session cookies (set false for plain HTTP behind a local proxy in production)',
+  },
+} as const satisfies EnvTable;
+
+/** Reads `af-template`-specific settings via `defineServiceEnv`. */
+export function readTemplateEnv(env: NodeJS.ProcessEnv = process.env) {
+  return defineServiceEnv('af-template', templateEnvTable, { env }).values;
+}
 
 const MISSING_PUBLIC_URL_WARNED_KEY = Symbol.for('af-template.missingPublicUrlWarned');
 
@@ -59,7 +80,7 @@ export function loadServiceConfig(service = 'af-template', version = pkg.version
     if (!shared[MISSING_PUBLIC_URL_WARNED_KEY]) {
       shared[MISSING_PUBLIC_URL_WARNED_KEY] = true;
       createLogger(service).warn(
-        'PUBLIC_URL is not set in production; session cookies default to Secure unless AUTH_COOKIE_SECURE=false',
+        'PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false',
         { envVar: 'PUBLIC_URL' },
       );
     }

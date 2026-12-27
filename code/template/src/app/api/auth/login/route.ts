@@ -1,5 +1,7 @@
 import { createLocalLoginHandler, throttleLocalLoginAsync } from '@agent-fabric/core/auth';
 import { createRateLimiter, createRedisClientFromEnv, type AsyncRateLimiter } from '@agent-fabric/core/cache';
+import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
+import { apiError } from '@agent-fabric/core/ops';
 import {
   authenticateLocalUser,
   getLocalUserStore,
@@ -9,8 +11,6 @@ import {
 import { config, log } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
-
-const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
 
 let loginLimiter: AsyncRateLimiter | undefined;
 
@@ -30,15 +30,12 @@ function getLoginLimiter(): AsyncRateLimiter {
 
 export async function POST(request: Request): Promise<Response> {
   if (!isLocalLoginEnabled()) {
-    return Response.json(
-      { error: 'local_login_disabled', message: 'Local login is disabled' },
-      { status: 403, headers: NO_STORE_HEADERS },
-    );
+    return apiError(403, 'local_login_disabled', 'Local login is disabled');
   }
 
   const handler = createLocalLoginHandler({
     sessions: await getStoredSessionManager(),
-    publicUrl: process.env.PUBLIC_URL ?? config.publicUrl,
+    publicUrl: readCoreEnv('PUBLIC_URL') ?? config.publicUrl,
     throttle: (req, username) =>
       throttleLocalLoginAsync(req, {
         username,
@@ -59,9 +56,8 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 function methodNotAllowed(): Response {
-  return new Response(JSON.stringify({ error: 'method_not_allowed' }), {
-    status: 405,
-    headers: { allow: 'POST', 'content-type': 'application/json; charset=utf-8', ...NO_STORE_HEADERS },
+  return apiError(errorCodes.method_not_allowed.status, 'method_not_allowed', 'Method not allowed', {
+    headers: { allow: 'POST' },
   });
 }
 

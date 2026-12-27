@@ -1,4 +1,6 @@
 import { CsrfError, assertCsrf } from '@agent-fabric/core/auth';
+import { readCoreEnv } from '@agent-fabric/core/contract';
+import { apiError } from '@agent-fabric/core/ops';
 import { createLogoutHandler, handleLogoutRequest, sessionCookieName } from '@/lib/auth';
 import { config } from '@/lib/server';
 
@@ -12,16 +14,13 @@ const methodNotAllowedHandler = createLogoutHandler({
 export async function POST(request: Request): Promise<Response> {
   try {
     assertCsrf(request, {
-      publicUrl: process.env.PUBLIC_URL ?? config.publicUrl,
+      publicUrl: readCoreEnv('PUBLIC_URL') ?? config.publicUrl,
       sessionCookieName: sessionCookieName(config.service),
       prefersBearer: false,
     });
   } catch (error) {
     if (error instanceof CsrfError) {
-      return Response.json(
-        { error: error.code, message: error.message },
-        { status: 403, headers: { 'cache-control': 'no-store' } },
-      );
+      return apiError(403, error.code, error.message);
     }
     throw error;
   }

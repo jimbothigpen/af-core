@@ -5,6 +5,7 @@
  * one DB client / logger / config instance per process.
  */
 
+import { assertSecrets } from '@agent-fabric/core/config';
 import { apiKeysMigrations, coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
 import { createLogger } from '@agent-fabric/core/ops';
 import { loadServiceConfig } from './config';
@@ -35,6 +36,10 @@ let migrationsPromise: Promise<void> | undefined;
 export function migrate(): Promise<void> {
   migrationsPromise ??= (async () => {
     try {
+      assertSecrets([
+        { name: 'AUTH_SESSION_SECRET', value: config.sessionSecret, minLength: 32 },
+        { name: 'APP_ENCRYPTION_KEY', value: config.appEncryptionKey, optional: true },
+      ]);
       const db = await getDb();
       const { exampleMigrations } = await import('./examples');
       await runAdvisoryMigrations(db, {
