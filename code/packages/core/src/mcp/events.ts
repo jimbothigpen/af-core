@@ -11,7 +11,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { SqlWebhookSubscriptionStore } from './eventWebhooks.js';
+import type { SqlWebhookSubscriptionRecord, SqlWebhookSubscriptionStore } from './eventWebhooks.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import {
   EventsError,
@@ -342,23 +342,20 @@ export function createMcpEventsController(options: {
       put: (record) => guard('put', async () => {
         const storedCtx = authStorage.getStore();
         const storedAuth = storedCtx?.auth;
-        const recordWithMeta = record as WebhookSubscriptionRecord & { keyId?: string };
+        const recordWithMeta = record as SqlWebhookSubscriptionRecord;
         let keyId = recordWithMeta.keyId;
+        const needExisting = (storedAuth === undefined && keyId === undefined) || Boolean(storedCtx?.internal);
+        const existing = needExisting
+          ? await store.get(record.id) as SqlWebhookSubscriptionRecord | undefined
+          : undefined;
         if (storedAuth !== undefined) {
           keyId = storedAuth.keyId;
         } else if (keyId === undefined) {
-          const existing = await store.get(record.id) as { keyId?: string } | undefined;
           keyId = existing?.keyId;
         }
-        let expiresAt = record.expiresAt;
-        if (storedCtx?.internal) {
-          const existing = await store.get(record.id);
-          if (existing) {
-            expiresAt = existing.expiresAt;
-          }
-        }
+        const expiresAt = storedCtx?.internal && existing ? existing.expiresAt : record.expiresAt;
         // A renewal without a key id must not keep the id of the earlier key.
-        return store.put({ ...record, expiresAt, keyId } as WebhookSubscriptionRecord);
+        return store.put({ ...record, expiresAt, keyId } as SqlWebhookSubscriptionRecord);
       }),
       delete: (id) => guard('delete', () => store.delete(id)),
       async *listByName(name) {
@@ -381,6 +378,37 @@ export function createMcpEventsController(options: {
     }
   }
 
+  function extractWebhookSubscriptionMeta(
+    rawRecord: WebhookSubscriptionRecord,
+  ): { tenantId: string; subject: string; keyId: string | undefined } {
+    const record = rawRecord as SqlWebhookSubscriptionRecord;
+    const parsedPrincipal = parsePrincipalAuth(record.principal);
+    const tenantId = normalizeTenantId(record.tenantId ?? parsedPrincipal?.tenantId ?? DEFAULT_TENANT_ID);
+    const subject = record.subject ?? parsedPrincipal?.subject ?? '';
+    return { tenantId, subject, keyId: record.keyId };
+  }
+
+  async function revokeDisallowedWebhookSubscription(
+    store: DeliveryStore,
+    subscriptionId: string,
+    eventName: string,
+    meta: { tenantId: string; subject: string },
+  ): Promise<void> {
+    await store.delete(subscriptionId);
+    subscriptions.delete(subscriptionId);
+    await options.onAudit({
+      tool: eventName,
+      ...(meta.subject ? { subject: meta.subject } : {}),
+      tenantId: meta.tenantId,
+      scopes: [],
+      ok: false,
+      durationMs: 0,
+      outputChars: 0,
+      truncated: false,
+      error: 'Webhook subscription key or scope is no longer allowed',
+    });
+  }
+
   const baseWebhookSender = nodeWebhookSender();
   const deliveryOwner = randomUUID();
   function guardedWebhookSender(
@@ -394,35 +422,16 @@ export function createMcpEventsController(options: {
       }
       const subscriptionId = request.headers[WEBHOOK_SUBSCRIPTION_ID_HEADER];
       if (subscriptionId) {
-        const record = await store.get(subscriptionId) as (WebhookSubscriptionRecord & {
-          tenantId?: string;
-          subject?: string;
-          keyId?: string;
-        }) | undefined;
+        const record = await store.get(subscriptionId);
         if (!record) {
           return { status: 410, body: '' };
         }
-        const parsedPrincipal = parsePrincipalAuth(record.principal);
-        const tenantId = normalizeTenantId(record.tenantId ?? parsedPrincipal?.tenantId ?? DEFAULT_TENANT_ID);
-        const subject = record.subject ?? parsedPrincipal?.subject ?? '';
-        const keyId = record.keyId;
+        const { tenantId, subject, keyId } = extractWebhookSubscriptionMeta(record);
         const event = record.name;
 
         const allowed = await isStillAllowed({ tenantId, subject, keyId, event });
         if (!allowed) {
-          await store.delete(subscriptionId);
-          subscriptions.delete(subscriptionId);
-          await options.onAudit({
-            tool: event,
-            ...(subject ? { subject } : {}),
-            tenantId,
-            scopes: [],
-            ok: false,
-            durationMs: 0,
-            outputChars: 0,
-            truncated: false,
-            error: 'Webhook subscription key or scope is no longer allowed',
-          });
+          await revokeDisallowedWebhookSubscription(store, subscriptionId, event, { tenantId, subject });
           return { status: 410, body: '' };
         }
         if (store.claimDelivery && webhookControlType(request.body) === undefined) {
@@ -683,15 +692,8 @@ export function createMcpEventsController(options: {
     if (rawRecord.expiresAt <= Date.now()) return;
     if (subscriptions.has(rawRecord.id)) return;
 
-    const record = rawRecord as WebhookSubscriptionRecord & {
-      tenantId?: string;
-      subject?: string;
-      keyId?: string;
-    };
-    const parsedPrincipal = parsePrincipalAuth(record.principal);
-    const tenantId = normalizeTenantId(record.tenantId ?? parsedPrincipal?.tenantId ?? DEFAULT_TENANT_ID);
-    const subject = record.subject ?? parsedPrincipal?.subject ?? '';
-    const keyId = record.keyId;
+    const record = rawRecord;
+    const { tenantId, subject, keyId } = extractWebhookSubscriptionMeta(record);
 
     let allowed: boolean;
     try {
@@ -707,19 +709,7 @@ export function createMcpEventsController(options: {
     }
 
     if (!allowed) {
-      await guardedStore.delete(record.id);
-      subscriptions.delete(record.id);
-      await options.onAudit({
-        tool: event.name,
-        ...(subject ? { subject } : {}),
-        tenantId,
-        scopes: [],
-        ok: false,
-        durationMs: 0,
-        outputChars: 0,
-        truncated: false,
-        error: 'Webhook subscription key or scope is no longer allowed',
-      });
+      await revokeDisallowedWebhookSubscription(guardedStore, record.id, event.name, { tenantId, subject });
       return;
     }
 
