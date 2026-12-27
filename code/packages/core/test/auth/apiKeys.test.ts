@@ -1,6 +1,27 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import type { Redis } from 'ioredis';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import {
+  Client as ClientV2,
+  StreamableHTTPClientTransport as StreamableHTTPClientTransportV2,
+} from '@modelcontextprotocol/client';
+import {
+  EventsClientExtension,
+  generateWebhookSecret,
+  verifyWebhookRequest,
+  type WebhookSecrets,
+} from '@modelcontextprotocol/client/ext/events';
 import { createRateLimiter } from '../../src/cache/rateLimit.js';
+import { coreMigrations, createDbClient, runAdvisoryMigrations } from '../../src/db/index.js';
+import {
+  createMcpHandler,
+  createSqlWebhookSubscriptionStore,
+  defineMcpEvent,
+  type McpEventContext,
+} from '../../src/mcp/index.js';
+import { createSqlSecretStore } from '../../src/secrets/index.js';
 import {
   DEFAULT_LIMITER_MAX_KEYS,
   RateLimiter,
@@ -450,7 +471,22 @@ describe('apiKeyAuthToMcp', () => {
     const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
 
     expect(result.ok).toBe(true);
-    expect(apiKeyAuthToMcp(result)).toMatchObject({ subject: expectedSubject });
+    expect(apiKeyAuthToMcp(result)).toMatchObject({ subject: expectedSubject, keyId: 'k1' });
+  });
+
+  it('returns keyId in the MCP auth context', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { id: 'key-42', subject: 'svc-1' })]);
+    const result = await authenticateApiKey(bearerRequest(generated.key), { service: 'rsch', store });
+
+    expect(result.ok).toBe(true);
+    expect(apiKeyAuthToMcp(result)).toEqual({
+      subject: 'svc-1',
+      scopes: [],
+      authMethod: 'api_key',
+      tenantId: 'default',
+      keyId: 'key-42',
+    });
   });
 });
 
@@ -581,6 +617,37 @@ describe('authenticateApiKey — af_live_* introspection', () => {
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.grants).toEqual([]);
+  });
+
+  it('intersect narrows scopes by the local row as well as grants for MCP (F05)', async () => {
+    const centralToken = 'af_live_centralkey_scopes';
+    const central = afKeys({
+      active: true,
+      subject: 'svc-1',
+      grants: ['svc:read', 'svc:write'],
+      scopes: ['svc:read', 'svc:write'],
+    });
+    const store = createInMemoryApiKeyStore([
+      recordFor(centralToken, { id: 'k-local', grants: ['svc:read'] }),
+    ]);
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'svc',
+      store,
+      afKeys: central,
+      grantMode: 'intersect',
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.grants).toEqual(['svc:read']);
+      expect(result.scopes).toEqual(['svc:read']);
+      expect(apiKeyAuthToMcp(result)).toEqual({
+        subject: 'svc-1',
+        scopes: ['svc:read'],
+        authMethod: 'af_keys',
+        tenantId: 'default',
+        keyId: 'k-local',
+      });
+    }
   });
 
   it('central kill-switch and inactive key still deny under intersect (CORE-5)', async () => {
@@ -1035,5 +1102,179 @@ describe('core-331: refusal reasons and central role/groups', () => {
     const hmacResult = await authenticateApiKey(bearerRequest(hmacKey), { service: 'rsch', store, hashers });
     expect(shaResult).toMatchObject({ ok: true, keyId: 'k-sha' });
     expect(hmacResult).toMatchObject({ ok: true, keyId: 'k-hmac' });
+  });
+});
+
+describe('apiKeyAuthToMcp + guide isStillAllowed webhook revocation (F54)', () => {
+  const cleanups: Array<() => void | Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop()!;
+      await Promise.resolve(fn()).catch(() => {});
+    }
+  });
+
+  it('stops delivering events to a webhook once the API key is revoked', async () => {
+    const db = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
+    cleanups.push(() => db.close());
+    await runAdvisoryMigrations(db, { migrations: coreMigrations });
+    const secrets = createSqlSecretStore(db, { key: randomBytes(32).toString('base64') });
+    const webhookStore = createSqlWebhookSubscriptionStore({ client: db, secrets });
+
+    const generated = generateApiKey('rsch');
+    const keyRecord: ApiKeyRecord = recordFor(generated.key, {
+      id: 'k-revokable',
+      grants: ['events:read'],
+    });
+    const keyStore = createInMemoryApiKeyStore([keyRecord]);
+    const isKeyActive = ({ keyId }: { tenantId: string; keyId: string }) =>
+      keyId === keyRecord.id && !keyRecord.revokedAt;
+
+    const eventStore: Array<{ id: string; tenantId: string; item: string }> = [];
+    const delivered: Array<{ item: string }> = [];
+    const pendingSecrets = new Set<string>();
+    const secretsBySub = new Map<string, string[]>();
+    const webhookSecrets: WebhookSecrets = {
+      forSubscription: (id) => secretsBySub.get(id),
+      pending: () => [...pendingSecrets],
+    };
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        res.statusCode = 500;
+        res.end();
+        return;
+      }
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (Array.isArray(v)) {
+          for (const item of v) headers.append(k, item);
+        } else if (v !== undefined) {
+          headers.set(k, v);
+        }
+      }
+      const request = new Request(`http://127.0.0.1:${addr.port}${req.url ?? '/'}`, {
+        method: req.method ?? 'POST',
+        headers,
+        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : new Uint8Array(Buffer.concat(chunks)),
+      });
+      const verified = await verifyWebhookRequest(request, webhookSecrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        res.statusCode = verified.response.status;
+        verified.response.headers.forEach((v, k) => res.setHeader(k, v));
+        res.end(Buffer.from(await verified.response.arrayBuffer()));
+        return;
+      }
+      if (verified.kind === 'event') {
+        delivered.push(verified.event.data as { item: string });
+      }
+      res.statusCode = 204;
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    cleanups.push(() => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind receiver');
+    const receiverOrigin = `http://127.0.0.1:${addr.port}`;
+    const receiverUrl = `${receiverOrigin}/webhook`;
+
+    const orderEvent = defineMcpEvent({
+      name: 'item.created',
+      description: 'Item created',
+      inputSchema: z.object({}).strict(),
+      payloadSchema: z.object({ item: z.string() }).strict(),
+      scopes: ['events:read'],
+      check: (ctx: McpEventContext, _args, cursor) => {
+        const tenantEvents = eventStore.filter((e) => e.tenantId === ctx.tenantId);
+        const start = cursor === null ? tenantEvents.length : Number(cursor);
+        const slice = tenantEvents.slice(start);
+        return {
+          events: slice.map((item) => ({ eventId: item.id, data: { item: item.item } })),
+          cursor: String(start + slice.length),
+        };
+      },
+    });
+
+    const handler = createMcpHandler({
+      name: 'api-key-webhook-test',
+      version: '1.0.0',
+      authenticate: async (request) => {
+        const result = await authenticateApiKey(request, { service: 'rsch', store: keyStore });
+        return apiKeyAuthToMcp(result);
+      },
+      tools: [],
+      events: [orderEvent],
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store: webhookStore,
+          trustedOrigins: [receiverOrigin],
+          isStillAllowed: async ({ tenantId, keyId }) => {
+            if (!keyId) return false;
+            return isKeyActive({ tenantId, keyId });
+          },
+        },
+      },
+    });
+
+    const eventsExt = new EventsClientExtension({ pollIntervalFloorMs: 10 });
+    const client = new ClientV2(
+      { name: 'api-key-webhook-client', version: '1.0.0' },
+      { versionNegotiation: { mode: 'auto' }, extensions: [eventsExt] },
+    );
+    const transport = new StreamableHTTPClientTransportV2(new URL('http://localhost/api/mcp'), {
+      fetch: (input, init) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const headers = new Headers(req.headers);
+        headers.set('authorization', `Bearer ${generated.key}`);
+        return handler(new Request(req, { headers }));
+      },
+    });
+    await client.connect(transport);
+    cleanups.push(async () => {
+      await transport.terminateSession?.().catch(() => {});
+      await client.close();
+    });
+
+    const secret = generateWebhookSecret();
+    pendingSecrets.add(secret);
+    const sub = await client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'item.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiverUrl, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    pendingSecrets.delete(secret);
+    secretsBySub.set(sub.id, [secret]);
+
+    // Event 1 is delivered while key is active.
+    eventStore.push({ id: 'ev-1', tenantId: 'default', item: 'one' });
+    const deadline1 = Date.now() + 5_000;
+    while (delivered.length < 1 && Date.now() < deadline1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(delivered).toEqual([{ item: 'one' }]);
+
+    // Revoke the key; no further event should be delivered.
+    keyRecord.revokedAt = new Date();
+    eventStore.push({ id: 'ev-2', tenantId: 'default', item: 'two' });
+    const deadline2 = Date.now() + 5_000;
+    while ((await webhookStore.get(sub.id)) !== undefined && Date.now() < deadline2) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(await webhookStore.get(sub.id)).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(delivered).toEqual([{ item: 'one' }]);
   });
 });

@@ -1358,8 +1358,12 @@ export async function authenticateApiKey(
         return { ok: false, status: 401, code: 'owner_inactive', reason: 'owner_inactive', message: 'API key owner is inactive' };
       }
     }
-    const grants = combineGrants(central.grants, localRecord?.grants, options.grantMode ?? 'intersect');
-    const scopes = [...new Set(central.scopes ?? [])];
+    const grantMode = options.grantMode ?? 'intersect';
+    const grants = combineGrants(central.grants, localRecord?.grants, grantMode);
+    const scopes =
+      grantMode === 'intersect'
+        ? combineGrants(central.scopes, localRecord?.grants, 'intersect')
+        : [...new Set(central.scopes ?? [])];
     const rate = await checkApiKeyLimit(options, localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm);
     if (!rate.allowed) {
       return {
@@ -1481,9 +1485,15 @@ export function apiKeyAuthToMcp(
   result:
     | Extract<ApiKeyAuthResult, { ok: true }>
     | (Omit<Extract<ApiKeyAuthResult, { ok: false }>, 'reason'> & { reason?: ApiKeyRejectionReason }),
-): { subject?: string; scopes: string[]; authMethod: string; tenantId: string } | ApiKeyMcpRejection {
+): { subject?: string; scopes: string[]; authMethod: string; tenantId: string; keyId?: string } | ApiKeyMcpRejection {
   if (result.ok) {
-    return { subject: result.subject ?? result.keyId, scopes: [...result.scopes], authMethod: result.authMethod, tenantId: result.tenantId };
+    return {
+      subject: result.subject ?? result.keyId,
+      scopes: [...result.scopes],
+      authMethod: result.authMethod,
+      tenantId: result.tenantId,
+      ...(result.keyId !== undefined ? { keyId: result.keyId } : {}),
+    };
   }
   const reject: ApiKeyMcpRejection['reject'] = { status: result.status, code: result.code, message: result.message };
   if (result.retryAfter !== undefined) reject.retryAfter = result.retryAfter;

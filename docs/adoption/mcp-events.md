@@ -395,7 +395,7 @@ export function buildWebhookEnabledMcpHandler(options: {
         ttlMs: DEFAULT_EVENT_WEBHOOK_TTL_MS,
         trustedOrigins: ['https://webhooks.internal.example:8443'],
         isStillAllowed: async ({ tenantId, keyId }) => {
-          if (!keyId) return true;
+          if (!keyId) return false;
           return options.isKeyActive({ tenantId, keyId });
         },
       },
