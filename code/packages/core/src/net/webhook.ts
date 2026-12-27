@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { createGuardedFetch, type GuardedFetchOptions } from './guardedFetch.js';
 import { assertPublicUrl, resolveTarget, SafeFetchError } from './safeFetch.js';
 
-export type WebhookSettings = Pick<GuardedFetchOptions, 'egress' | 'allowedPorts'>;
+export type WebhookSettings = Pick<GuardedFetchOptions, 'egress' | 'allowedHosts' | 'env' | 'allowedPorts'>;
 
 export interface SendWebhookOptions extends WebhookSettings {
   url: string;
@@ -15,7 +15,11 @@ export interface SendWebhookOptions extends WebhookSettings {
 export async function isDeliverableUrl(url: string, settings: WebhookSettings = {}): Promise<boolean> {
   try {
     const target = assertPublicUrl(url, { allowedPorts: settings.allowedPorts });
-    await resolveTarget(target, { egress: settings.egress ?? 'public', env: {}, allowedHosts: [] });
+    await resolveTarget(target, {
+      egress: settings.egress,
+      allowedHosts: settings.allowedHosts,
+      env: settings.env,
+    });
     return true;
   } catch (error) {
     if (error instanceof SafeFetchError) return false;

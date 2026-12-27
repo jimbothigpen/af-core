@@ -257,4 +257,47 @@ describe('createGuardedFetch', () => {
     });
     expect(await sameOriginRes.json()).toEqual({ serviceKey: 'svc-secret', accept: 'application/json' });
   });
+
+  it('allows hosts in allowedHosts or OUTBOUND_ALLOWED_HOSTS and refuses hosts outside the list', async () => {
+    const { url } = await serve((_req, res) => res.end('ok'));
+    const port = Number(url.port);
+
+    const allowedByOption = createGuardedFetch({ allowedPorts: [port], allowedHosts: ['127.0.0.1'] });
+    expect(await (await allowedByOption(url)).text()).toBe('ok');
+
+    const refusedByOption = createGuardedFetch({ allowedPorts: [port], allowedHosts: ['other.example.test'] });
+    await expect(refusedByOption(url)).rejects.toMatchObject({ code: 'blocked_address' });
+
+    const allowedByEnv = createGuardedFetch({ allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` } });
+    expect(await (await allowedByEnv(url)).text()).toBe('ok');
+
+    const refusedByEnv = createGuardedFetch({ allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: 'other.example.test' } });
+    await expect(refusedByEnv(url)).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('reads OUTBOUND_ALLOWED_HOSTS and OUTBOUND_ALLOW_PRIVATE from process.env and lets explicit egress win', async () => {
+    const { url } = await serve((_req, res) => res.end('ok'));
+    const port = Number(url.port);
+    const prevAllowed = process.env.OUTBOUND_ALLOWED_HOSTS;
+    const prevPrivate = process.env.OUTBOUND_ALLOW_PRIVATE;
+    try {
+      delete process.env.OUTBOUND_ALLOWED_HOSTS;
+      delete process.env.OUTBOUND_ALLOW_PRIVATE;
+      await expect(createGuardedFetch({ allowedPorts: [port] })(url)).rejects.toMatchObject({ code: 'blocked_address' });
+
+      process.env.OUTBOUND_ALLOWED_HOSTS = '127.0.0.1';
+      expect(await (await createGuardedFetch({ allowedPorts: [port] })(url)).text()).toBe('ok');
+
+      delete process.env.OUTBOUND_ALLOWED_HOSTS;
+      process.env.OUTBOUND_ALLOW_PRIVATE = 'true';
+      expect(await (await createGuardedFetch({ allowedPorts: [port] })(url)).text()).toBe('ok');
+
+      await expect(createGuardedFetch({ allowedPorts: [port], egress: 'public' })(url)).rejects.toMatchObject({ code: 'blocked_address' });
+    } finally {
+      if (prevAllowed === undefined) delete process.env.OUTBOUND_ALLOWED_HOSTS;
+      else process.env.OUTBOUND_ALLOWED_HOSTS = prevAllowed;
+      if (prevPrivate === undefined) delete process.env.OUTBOUND_ALLOW_PRIVATE;
+      else process.env.OUTBOUND_ALLOW_PRIVATE = prevPrivate;
+    }
+  });
 });

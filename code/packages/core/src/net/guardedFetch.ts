@@ -13,6 +13,9 @@ const CROSS_ORIGIN_ALLOWED_HEADER_SET = new Set(CROSS_ORIGIN_ALLOWED_HEADERS);
 
 export interface GuardedFetchOptions {
   egress?: 'public' | 'private' | 'any';
+  /** Explicit host allow-list; defaults to `OUTBOUND_ALLOWED_HOSTS` (or `SCRAPER_ALLOWED_INTERNAL_HOSTS`). */
+  allowedHosts?: Iterable<string>;
+  env?: NodeJS.ProcessEnv;
   allowedPorts?: Iterable<number | string>;
   connectTimeoutMs?: number;
 }
@@ -143,7 +146,11 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
       const target = await new Promise<ResolvedTarget>((resolve, reject) => {
         const abort = () => reject(request.signal.reason);
         request.signal.addEventListener('abort', abort, { once: true });
-        void resolveTarget(url, { egress: options.egress ?? 'public', env: {}, allowedHosts: [] }).then(resolve, reject).finally(() => {
+        void resolveTarget(url, {
+          egress: options.egress,
+          allowedHosts: options.allowedHosts,
+          env: options.env,
+        }).then(resolve, reject).finally(() => {
           request.signal.removeEventListener('abort', abort);
         });
       });

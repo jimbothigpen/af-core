@@ -103,4 +103,47 @@ expect(await isDeliverableUrl('http://169.254.169.254/', { egress })).toBe(false
 }
 expect(await isDeliverableUrl('http://127.0.0.1/', { egress: 'private' })).toBe(true);
 });
+
+it('honors allowedHosts, OUTBOUND_ALLOWED_HOSTS, OUTBOUND_ALLOW_PRIVATE, and explicit egress for both isDeliverableUrl and sendWebhook', async () => {
+const target = await serve((_req, res) => res.end('ok'));
+const port = target.allowedPorts[0]!;
+
+expect(await isDeliverableUrl(target.url, { allowedPorts: [port], allowedHosts: ['127.0.0.1'] })).toBe(true);
+expect((await sendWebhook({ url: target.url, allowedPorts: [port], allowedHosts: ['127.0.0.1'], body: '{}', secret: 'secret' })).status).toBe(200);
+
+expect(await isDeliverableUrl(target.url, { allowedPorts: [port], allowedHosts: ['other.example.test'] })).toBe(false);
+await expect(sendWebhook({ url: target.url, allowedPorts: [port], allowedHosts: ['other.example.test'], body: '{}', secret: 'secret' })).rejects.toMatchObject({ code: 'blocked_address' });
+
+expect(await isDeliverableUrl(target.url, { allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` } })).toBe(true);
+expect((await sendWebhook({ url: target.url, allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` }, body: '{}', secret: 'secret' })).status).toBe(200);
+
+expect(await isDeliverableUrl(target.url, { allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'true' } })).toBe(true);
+expect((await sendWebhook({ url: target.url, allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'true' }, body: '{}', secret: 'secret' })).status).toBe(200);
+
+expect(await isDeliverableUrl(target.url, { allowedPorts: [port], egress: 'public', env: { OUTBOUND_ALLOW_PRIVATE: 'true' } })).toBe(false);
+await expect(sendWebhook({ url: target.url, allowedPorts: [port], egress: 'public', env: { OUTBOUND_ALLOW_PRIVATE: 'true' }, body: '{}', secret: 'secret' })).rejects.toMatchObject({ code: 'blocked_address' });
+
+const prevAllowed = process.env.OUTBOUND_ALLOWED_HOSTS;
+const prevPrivate = process.env.OUTBOUND_ALLOW_PRIVATE;
+try {
+  delete process.env.OUTBOUND_ALLOWED_HOSTS;
+  delete process.env.OUTBOUND_ALLOW_PRIVATE;
+  expect(await isDeliverableUrl(target.url, { allowedPorts: [port] })).toBe(false);
+  await expect(sendWebhook({ url: target.url, allowedPorts: [port], body: '{}', secret: 'secret' })).rejects.toMatchObject({ code: 'blocked_address' });
+
+  process.env.OUTBOUND_ALLOWED_HOSTS = '127.0.0.1';
+  expect(await isDeliverableUrl(target.url, { allowedPorts: [port] })).toBe(true);
+  expect((await sendWebhook({ url: target.url, allowedPorts: [port], body: '{}', secret: 'secret' })).status).toBe(200);
+
+  delete process.env.OUTBOUND_ALLOWED_HOSTS;
+  process.env.OUTBOUND_ALLOW_PRIVATE = 'true';
+  expect(await isDeliverableUrl(target.url, { allowedPorts: [port] })).toBe(true);
+  expect((await sendWebhook({ url: target.url, allowedPorts: [port], body: '{}', secret: 'secret' })).status).toBe(200);
+} finally {
+  if (prevAllowed === undefined) delete process.env.OUTBOUND_ALLOWED_HOSTS;
+  else process.env.OUTBOUND_ALLOWED_HOSTS = prevAllowed;
+  if (prevPrivate === undefined) delete process.env.OUTBOUND_ALLOW_PRIVATE;
+  else process.env.OUTBOUND_ALLOW_PRIVATE = prevPrivate;
+}
+});
 });
