@@ -8,8 +8,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import * as auth from '../../src/auth/index.js';
 import {
   auditAppendOnly,
+  auditMigrations,
   buildAuditLogRow,
   coreMigrations,
+  corePgTables,
   coreSqliteTables,
   createAuditWriter,
   createDbAuditStore,
@@ -394,6 +396,106 @@ expect(seen).toEqual(items);
     const persisted = await c.db.select().from(coreSqliteTables.auditLogs);
     expect(persisted.map((r) => r.id)).toEqual(['audit-concurrent-1']);
   });
+
+  it('rejects filter.ip on SQLite without auditMigrations while keeping legacy behavior', async () => {
+    const c = await setupSqlite();
+    await writeAudit(
+      c,
+      { actor: 'alice', action: 'session.create', ip: '192.0.2.10', userAgent: 'Agent/1', tenantId: 't1' },
+      { idFactory: () => 'no-mig-1' },
+    );
+
+    const listed = await listAudit(c, { tenantId: 't1' });
+    expect(listed.items).toHaveLength(1);
+    expect(listed.items[0]).not.toHaveProperty('ip');
+    expect(listed.items[0]).not.toHaveProperty('userAgent');
+    expect(listed.items[0]).not.toHaveProperty('detailJson');
+    expect(JSON.parse(listed.items[0]?.detail ?? '{}')).toEqual({ ip: '192.0.2.10', userAgent: 'Agent/1' });
+
+    await expect(listAudit(c, { tenantId: 't1', filter: { ip: '192.0.2.10' } })).rejects.toThrow(/auditMigrations/);
+  });
+
+  it('fills ip, user_agent, detail_json and filters by ip on SQLite with auditMigrations (checked once)', async () => {
+    const c = (await createDbClient({ env: { DATA_DIR: dir } })) as SqliteDbClient;
+    client = c;
+    await runAdvisoryMigrations(c, { migrations: [...coreMigrations, ...auditMigrations] });
+
+    const prepareSpy = vi.spyOn(c.sqlite, 'prepare');
+
+    await writeAudit(
+      c,
+      {
+        actor: 'alice',
+        action: 'session.create',
+        ip: '192.0.2.10',
+        userAgent: 'TestAgent/1.0',
+        detail: { label: 'ci', token: 'secret-tok' },
+        tenantId: 't1',
+      },
+      { idFactory: () => 'ext-1', now: () => new Date('2026-01-01T00:00:01.000Z') },
+    );
+    await writeAudit(
+      c,
+      {
+        actor: 'bob',
+        action: 'session.create',
+        ip: '198.51.100.20',
+        userAgent: 'TestAgent/2.0',
+        tenantId: 't1',
+      },
+      { idFactory: () => 'ext-2', now: () => new Date('2026-01-01T00:00:02.000Z') },
+    );
+    await writeAudit(
+      c,
+      {
+        actor: 'alice',
+        action: 'session.create',
+        ip: '192.0.2.10',
+        userAgent: 'TestAgent/1.0',
+        tenantId: 't2',
+      },
+      { idFactory: () => 'ext-other-tenant', now: () => new Date('2026-01-01T00:00:03.000Z') },
+    );
+
+    const rows = await c.db.select().from(coreSqliteTables.auditLogsExtended);
+    const r1 = rows.find((r) => r.id === 'ext-1');
+    const r2 = rows.find((r) => r.id === 'ext-2');
+    expect(r1).toMatchObject({
+      ip: '192.0.2.10',
+      userAgent: 'TestAgent/1.0',
+      detailJson: JSON.stringify({ label: 'ci', token: '[REDACTED]' }),
+    });
+    expect(JSON.parse(r1?.detail ?? '{}')).toMatchObject({
+      label: 'ci',
+      token: '[REDACTED]',
+      ip: '192.0.2.10',
+      userAgent: 'TestAgent/1.0',
+    });
+    expect(r2).toMatchObject({
+      ip: '198.51.100.20',
+      userAgent: 'TestAgent/2.0',
+      detailJson: null,
+    });
+    expect(JSON.parse(r2?.detail ?? '{}')).toEqual({
+      ip: '198.51.100.20',
+      userAgent: 'TestAgent/2.0',
+    });
+
+    const filtered = await listAudit(c, { tenantId: 't1', filter: { ip: '192.0.2.10' } });
+    expect(filtered.items.map((r) => r.id)).toEqual(['ext-1']);
+    expect(filtered.items[0]).toMatchObject({
+      id: 'ext-1',
+      ip: '192.0.2.10',
+      userAgent: 'TestAgent/1.0',
+      detailJson: JSON.stringify({ label: 'ci', token: '[REDACTED]' }),
+    });
+
+    const tableInfoCalls = prepareSpy.mock.calls.filter(([sqlText]) =>
+      String(sqlText).includes('PRAGMA table_info'),
+    );
+    expect(tableInfoCalls).toHaveLength(1);
+    prepareSpy.mockRestore();
+  });
 });
 
 describe('auditAppendOnly migration', () => {
@@ -495,5 +597,114 @@ it('refuses update and delete on PostgreSQL while allowing inserts', async () =>
     await expect(
       pgClient.pool.query(`DELETE FROM audit_logs WHERE id = $1`, [id]),
     ).rejects.toThrow(/append-only/i);
+  });
+
+  it('rejects filter.ip on PostgreSQL without auditMigrations while keeping legacy behavior', async () => {
+    const pgClient = await schema.createClient();
+    await runAdvisoryMigrations(pgClient);
+
+    const id = '00000000-0000-4000-8000-000000000010';
+    await writeAudit(
+      pgClient,
+      { actor: 'alice', action: 'session.create', ip: '192.0.2.10', userAgent: 'Agent/1', tenantId: 't1' },
+      { idFactory: () => id },
+    );
+
+    const listed = await listAudit(pgClient, { tenantId: 't1' });
+    expect(listed.items).toHaveLength(1);
+    expect(listed.items[0]).not.toHaveProperty('ip');
+    expect(listed.items[0]).not.toHaveProperty('userAgent');
+    expect(listed.items[0]).not.toHaveProperty('detailJson');
+    expect(JSON.parse(listed.items[0]?.detail ?? '{}')).toEqual({ ip: '192.0.2.10', userAgent: 'Agent/1' });
+
+    await expect(listAudit(pgClient, { tenantId: 't1', filter: { ip: '192.0.2.10' } })).rejects.toThrow(
+      /auditMigrations/,
+    );
+  });
+
+  it('fills ip, user_agent, detail_json and filters by ip on PostgreSQL with auditMigrations (checked once)', async () => {
+    const pgClient = await schema.createClient();
+    await runAdvisoryMigrations(pgClient, { migrations: [...coreMigrations, ...auditMigrations] });
+
+    const querySpy = vi.spyOn(pgClient.pool, 'query');
+
+    const id1 = '00000000-0000-4000-8000-000000000011';
+    const id2 = '00000000-0000-4000-8000-000000000012';
+    const idOther = '00000000-0000-4000-8000-000000000013';
+
+    await writeAudit(
+      pgClient,
+      {
+        actor: 'alice',
+        action: 'session.create',
+        ip: '192.0.2.10',
+        userAgent: 'TestAgent/1.0',
+        detail: { label: 'ci', token: 'secret-tok' },
+        tenantId: 't1',
+      },
+      { idFactory: () => id1, now: () => new Date('2026-01-01T00:00:01.000Z') },
+    );
+    await writeAudit(
+      pgClient,
+      {
+        actor: 'bob',
+        action: 'session.create',
+        ip: '198.51.100.20',
+        userAgent: 'TestAgent/2.0',
+        tenantId: 't1',
+      },
+      { idFactory: () => id2, now: () => new Date('2026-01-01T00:00:02.000Z') },
+    );
+    await writeAudit(
+      pgClient,
+      {
+        actor: 'alice',
+        action: 'session.create',
+        ip: '192.0.2.10',
+        userAgent: 'TestAgent/1.0',
+        tenantId: 't2',
+      },
+      { idFactory: () => idOther, now: () => new Date('2026-01-01T00:00:03.000Z') },
+    );
+
+    const rows = await pgClient.db.select().from(corePgTables.auditLogsExtended);
+    const r1 = rows.find((r) => r.id === id1);
+    const r2 = rows.find((r) => r.id === id2);
+    expect(r1).toMatchObject({
+      ip: '192.0.2.10',
+      userAgent: 'TestAgent/1.0',
+      detailJson: JSON.stringify({ label: 'ci', token: '[REDACTED]' }),
+    });
+    expect(JSON.parse(r1?.detail ?? '{}')).toMatchObject({
+      label: 'ci',
+      token: '[REDACTED]',
+      ip: '192.0.2.10',
+      userAgent: 'TestAgent/1.0',
+    });
+    expect(r2).toMatchObject({
+      ip: '198.51.100.20',
+      userAgent: 'TestAgent/2.0',
+      detailJson: null,
+    });
+    expect(JSON.parse(r2?.detail ?? '{}')).toEqual({
+      ip: '198.51.100.20',
+      userAgent: 'TestAgent/2.0',
+    });
+
+    const filtered = await listAudit(pgClient, { tenantId: 't1', filter: { ip: '192.0.2.10' } });
+    expect(filtered.items.map((r) => r.id)).toEqual([id1]);
+    expect(filtered.items[0]).toMatchObject({
+      id: id1,
+      ip: '192.0.2.10',
+      userAgent: 'TestAgent/1.0',
+      detailJson: JSON.stringify({ label: 'ci', token: '[REDACTED]' }),
+    });
+
+    const infoSchemaCalls = querySpy.mock.calls.filter(([arg]) => {
+      const text = typeof arg === 'string' ? arg : (arg as { text?: string })?.text ?? '';
+      return text.includes('information_schema.columns');
+    });
+    expect(infoSchemaCalls).toHaveLength(1);
+    querySpy.mockRestore();
   });
 });
