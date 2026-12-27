@@ -239,6 +239,12 @@ export function ThemeStatus() {
 - Configures `af-*` color tokens (`af-light-*`, `af-dark-*`, `af-accent-*`, `af-status-*`), `rounded-af`, and `font-sans`.
 - Pair with `darkMode: ['class', '[data-theme="dark"]']` in `tailwind.config.mjs`.
 
+### Buttons
+
+- Filled primary and sign-in buttons use `bg-af-accent-filled` (`#0369a1`) and filled danger buttons use `bg-af-status-danger` (`#b91c1c`) to meet `>= 4.5:1` WCAG AA contrast with white text in both light and dark themes (including hover).
+- The `af-accent-*` ramp and `status.error` remain unchanged for links, borders, and icons.
+- Rebuild Tailwind CSS in consuming services after updating `@agent-fabric/core` so the new utility classes are included.
+
 ### What changes for users
 
 - Theme preference (`light`, `dark`, `system`) is SSR-safe (no hydration mismatch), persists across reloads via `localStorage` (`af-theme`), and tracks OS `prefers-color-scheme` changes when set to `system`.

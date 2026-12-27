@@ -23,6 +23,10 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 - `toChatModel(provider, modelId, options?: CoreAdapterOptions): ChatModel` — Adapts a `BaseModelProvider` or `ActiveModelProvider` to the `@agent-fabric/core/ai` `ChatModel` interface (`complete` and `stream`), forwarding `options?.timeoutMs` and `options?.signal` alongside per-request `AbortSignal`s.
 - `toEmbedder(provider, modelId, options?: CoreAdapterOptions): EmbeddingModel` — Adapts a `BaseModelProvider` or `ActiveModelProvider` to the `@agent-fabric/core/ai` `EmbeddingModel` interface (`embed`), composing `options?.timeoutMs` and `options?.signal` with per-request cancellation.
 
+## `OllamaLLM`
+
+- `OllamaLLM.generateObject` and `OllamaLLM.streamObject` share request preparation with `generateText` and `streamText`, honouring `signal`, `options.timeoutMs`, `options.model`, and `numCtx` (default `32000`).
+
 ## Provider Discovery & Error Reporting
 
 - `provider.discover({ timeoutMs = 8000, signal })` bounds model discovery requests and supports `AbortSignal` cancellation.

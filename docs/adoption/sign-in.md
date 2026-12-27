@@ -101,6 +101,7 @@ export function createSessions(client: DbClient, redis: Redis | null, secret: st
 | `createSessionManager` | `store` | `undefined` (stateless) | With `store`, cookie holds a random ID and store persists its SHA-256 hash |
 | `createSessionManager` | `secrets` / `secret` | — | `[current, previous?]`; runs `assertSecrets` on `AUTH_SESSION_SECRET` |
 | `createSessionManager` | `idleTimeoutSeconds`, `maxAgeSeconds` | `undefined`, `604_800` (7d) | `idleTimeoutSeconds` requires `store` |
+| `createSessionManager` | `touchIntervalMs` | `60_000` (1m) | Minimum ms between `store.touch` writes; `0` = every `get()`; idle expiry may be earlier by at most `touchIntervalMs` |
 | `createSessionManager` | `publicUrl`, `secure`, `path`, `sameSite` | `secure: true` unless `publicUrl` starts with `http://`, `path: '/'`, `sameSite: 'lax'` | `clearSessionCookie` uses the same `path`, `sameSite`, and `secure` attributes |
 | `createSessionManager` | `allowLegacyTokens` / `SESSION_ALLOW_LEGACY_TOKENS` | `false` | Accepts `v1` tokens without `typ` claim for one-release migration |
 | `createSqlSessionStore` | `tenantId`, `now` | `'default'`, `() => new Date()` | Uses `user_sessions` table |
