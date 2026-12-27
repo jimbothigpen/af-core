@@ -9,6 +9,7 @@
 
 import { createHash, createPublicKey, randomBytes, verify as cryptoVerify, type JsonWebKey } from 'node:crypto';
 import { getEnvOrFile } from '../config/env.js';
+import { PublicError } from '../ops/errors.js';
 import { normalizeTenantId } from './actor.js';
 import { base64UrlDecode, base64UrlEncode, isPlainObject } from './util.js';
 
@@ -883,7 +884,19 @@ export function createOidcClient(options: OidcClientOptions = {}): OidcClient {
             warn('OIDC UserInfo subject does not match the ID token subject; discarding UserInfo claims'),
           );
         }
-      } catch {
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        warn(`OIDC UserInfo request failed: ${detail}`);
+        const hasGroupRule = Object.keys(config.roleMapping).length > 0 || config.allowedGroups.length > 0;
+        const hasGroupsClaim = claims[config.groupsClaim] !== undefined && claims[config.groupsClaim] !== null;
+        if (hasGroupRule && !hasGroupsClaim) {
+          throw new PublicError(
+            503,
+            'oidc_unavailable',
+            'OIDC UserInfo endpoint is unavailable and ID token has no groups claim',
+            { retryAfter: 5, cause: err },
+          );
+        }
         // Fail soft: the ID token is already verified and remains authoritative.
       }
       const identity = identityFromClaims(mergedClaims, {
