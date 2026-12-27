@@ -219,12 +219,70 @@ function readSslCaFile(path: string): string {
   }
 }
 
+const SSL_ADDRESS_PARAMS = ['sslmode', 'ssl', 'sslrootcert', 'sslcert', 'sslkey'] as const;
+
+function findSslAddressParams(connectionString: string): string[] {
+  const found = new Set<string>();
+  try {
+    const parsed = new URL(connectionString);
+    for (const key of parsed.searchParams.keys()) {
+      const lower = key.toLowerCase();
+      if ((SSL_ADDRESS_PARAMS as readonly string[]).includes(lower)) {
+        found.add(lower);
+      }
+    }
+    return [...found];
+  } catch {
+    // Fallback for libpq key=value connection strings (e.g. "host=localhost sslmode=disable")
+    const pattern = /(?:^|[?&\s])(sslmode|ssl|sslrootcert|sslcert|sslkey)\s*=/gi;
+    for (const match of connectionString.matchAll(pattern)) {
+      if (match[1]) {
+        found.add(match[1].toLowerCase());
+      }
+    }
+    return [...found];
+  }
+}
+
+function assertNoSslAddressConflict(
+  options: CreateDbClientOptions,
+  env: NodeJS.ProcessEnv,
+  mainConnectionString: string | undefined,
+  readConnectionString: string | undefined,
+): void {
+  const sslSource =
+    options.pool?.ssl !== undefined
+      ? 'pool.ssl'
+      : nonEmpty(getEnvOrFile('DB_SSL', env)) !== undefined
+        ? 'DB_SSL'
+        : undefined;
+  if (sslSource === undefined) return;
+
+  if (mainConnectionString !== undefined) {
+    const params = findSslAddressParams(mainConnectionString);
+    if (params.length > 0) {
+      const addrName = options.databaseUrl !== undefined ? 'databaseUrl' : 'DATABASE_URL';
+      throw new Error(`Cannot set ${sslSource} together with ${params.join(', ')} in ${addrName}`);
+    }
+  }
+
+  if (readConnectionString !== undefined) {
+    const params = findSslAddressParams(readConnectionString);
+    if (params.length > 0) {
+      const addrName = options.readUrl !== undefined ? 'readUrl' : 'DATABASE_READ_URL';
+      throw new Error(`Cannot set ${sslSource} together with ${params.join(', ')} in ${addrName}`);
+    }
+  }
+}
+
 function mapSslMode(mode: string, caPath: string | undefined, source: string): boolean | ConnectionOptions {
   switch (mode.trim().toLowerCase()) {
     case 'disable':
       return false;
     case 'require':
-      return { rejectUnauthorized: false };
+      return caPath
+        ? { rejectUnauthorized: true, ca: readSslCaFile(caPath), checkServerIdentity: () => undefined }
+        : { rejectUnauthorized: false };
     case 'verify-full':
       return { rejectUnauthorized: true, ...(caPath ? { ca: readSslCaFile(caPath) } : {}) };
     default:
@@ -273,6 +331,10 @@ function resolvePoolSettings(
 
 async function createPgClient(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): Promise<PgDbClient> {
   const address = resolvePgAddress(options, env);
+  const readConnectionString =
+    options.useReadReplica === false ? undefined : nonEmpty(options.readUrl ?? getEnvOrFile('DATABASE_READ_URL', env));
+  assertNoSslAddressConflict(options, env, address.connectionString, readConnectionString);
+
   const poolSettings = resolvePoolSettings(options, env);
   const { default: pg } = await import('pg');
   const { drizzle } = await import('drizzle-orm/node-postgres');
@@ -286,9 +348,6 @@ async function createPgClient(options: CreateDbClientOptions, env: NodeJS.Proces
   const pool = new pg.Pool({ ...address, ...poolSettings });
   pool.on('error', (error: Error) => handlePoolError(error, 'primary'));
   const db = drizzle(pool, { schema: pgSchema });
-
-  const readConnectionString =
-    options.useReadReplica === false ? undefined : nonEmpty(options.readUrl ?? getEnvOrFile('DATABASE_READ_URL', env));
 
   let readPool: Pool | null = null;
   let readDb: NodePgDatabase<typeof pgSchema> | null = null;
