@@ -43,4 +43,63 @@ describe('coreRoutes and OpenAPI canonical path merging', () => {
     expect(doc.paths['/api/keys/{id}']?.delete?.operationId).toBe('revokeApiKey');
     expect(doc.paths['/api/audit']?.get?.operationId).toBe('listAudit');
   });
+
+  it('documents capabilities events/mcpProtocolVersions, MCP 400/404, local users 503, and revokeApiKey 405', () => {
+    const routes = buildCoreRoutes();
+    const byId = new Map(routes.map((route) => [route.operationId, route]));
+
+    const capabilities = byId.get('getCapabilities');
+    expect(capabilities).toBeDefined();
+    const capSchema = capabilities?.responses[200]?.schema;
+    expect(capSchema).toBeDefined();
+    const parsed = capSchema!.safeParse({
+      service: 'test-svc',
+      version: '1.0.0',
+      runtimeFlags: { uiEnabled: true },
+      scopes: ['read'],
+      mcpTools: [],
+      events: [{ name: 'task.created', description: 'Task created', scopes: ['tasks:read'] }],
+      mcpProtocolVersions: ['2025-03-26'],
+      config: { schema: {}, uiHints: {} },
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      const data = parsed.data as Record<string, unknown>;
+      expect(data.events).toEqual([
+        { name: 'task.created', description: 'Task created', scopes: ['tasks:read'] },
+      ]);
+      expect(data.mcpProtocolVersions).toEqual(['2025-03-26']);
+    }
+
+    const doc = createOpenApiDocument({
+      title: 'Test Service',
+      version: '1.0.0',
+      includeCoreRoutes: true,
+    });
+    const capJsonSchema = (
+      doc.paths['/api/capabilities']?.get?.responses?.['200'] as {
+        content?: { 'application/json'?: { schema?: { properties?: Record<string, unknown> } } };
+      }
+    )?.content?.['application/json']?.schema;
+    expect(capJsonSchema?.properties).toHaveProperty('events');
+    expect(capJsonSchema?.properties).toHaveProperty('mcpProtocolVersions');
+
+    const mcp = byId.get('invokeMcp');
+    expect(Object.keys(mcp?.responses ?? {})).toEqual(
+      expect.arrayContaining(['200', '400', '401', '403', '404', '405', '413', '429', '503']),
+    );
+
+    for (const opId of [
+      'listLocalUsers',
+      'createLocalUser',
+      'changeOwnPassword',
+      'updateLocalUser',
+      'resetLocalUserPassword',
+    ]) {
+      expect(byId.get(opId)?.responses).toHaveProperty('503');
+    }
+
+    const revokeKey = byId.get('revokeApiKey');
+    expect(revokeKey?.responses).toHaveProperty('405');
+  });
 });
