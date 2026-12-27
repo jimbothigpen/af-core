@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { parseArgs } from '../src/args.js';
+import { parseArgs, usage } from '../src/args.js';
 import { main } from '../src/cli.js';
 import { buildGalleryHtml, captureSuiteGallery, DEFAULT_GALLERY_ROUTES, runGalleryCommand } from '../src/gallery.js';
 import { findUiViolations, uiCheck } from '../src/ui.js';
