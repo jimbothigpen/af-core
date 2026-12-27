@@ -101,8 +101,10 @@ in `finally` (while `convertTable` / `revertTable` use `PRAGMA legacy_alter_tabl
 so `REFERENCES <table>` clauses remain intact). Supported tables are `app_config`, `users`,
 `user_sessions`, `api_keys`, `audit_logs`, and `local_users`.
 
-`revertTable(tx, table, { backupName, coreBackupName })` restores the original
-backup and retains the converted table as `<table>_core` by default. Ready-made
+`revertTable(tx, table, { backupName, coreBackupName, extended })` restores the original
+backup and retains the converted table as `<table>_core` by default; pass
+`extended: true` when reverting an extended table (`convertTable(..., { extended: true })`)
+to restore original index names on PostgreSQL and SQLite. Ready-made
 value converters exported from `@agent-fabric/core/db` are `uuidToText`,
 `isoTextToTimestamp`, `toJsonText`, `toBoolean`, `booleanToInt`, and `intToBoolean`;
 call them from row converter functions for the source fields being mapped.
@@ -112,7 +114,9 @@ call them from row converter functions for the source fields being mapped.
 `writeAudit(target, input, { onAuditError, ...options })` accepts an `AuditStore`,
 `DbClient`, or Drizzle handle. Input supports an actor string or actor object
 (`subject`, `tenantId`, `authMethod`), `ip`, `userAgent`, and `detail`. Audit detail
-is cleaned with `redactText`; sensitive structured fields are redacted too.
+is cleaned with `redactText`; sensitive structured fields are redacted too. When
+`auditMigrations` columns (`ip`, `user_agent`, `detail_json`) exist (checked once
+per database), `writeAudit` populates them while keeping `detail` populated.
 The writer returns the audit row on success or `null` on failure, never throws,
 and calls `onAuditError(error, input)` on failure; errors from this callback are
 also contained.
@@ -121,7 +125,8 @@ also contained.
 returns `{ items, nextCursor }` from a `DbClient` or Drizzle handle. Queries are
 scoped to one tenant (`default` when omitted), ordered by `createdAt DESC, id DESC`,
 and use keyset cursor pagination. Filters support `actor`, `authMethod`,
-`resourceType`, `resourceId`, `action`, and inclusive `from` / `to` dates.
+`resourceType`, `resourceId`, `action`, `ip` (when `auditMigrations` columns exist),
+and inclusive `from` / `to` dates.
 The default limit is `50`, capped at `200` unless `maxLimit` overrides it.
 Pass the authenticated tenant explicitly in multi-tenant services.
 
@@ -531,9 +536,11 @@ error `statusMessage` before OTLP export. Use
 `@agent-fabric/core/cache` exports `createRateLimiter` (`AsyncRateLimiter`)
 and `createLock` (`Lock`), with in-memory storage by default, Redis shared
 counters/fenced locks, and PostgreSQL advisory locks. Configure store-error
-behavior with `onStoreError: 'open' | 'closed'`. A PostgreSQL advisory lock holds
-one pool connection for as long as the lock is held; size the pool for concurrent
-locks as well as other database work.
+behavior with `onStoreError: 'open' | 'closed'`. In-memory locks remove entries
+once released or expired (while preserving monotonic fencing tokens), and Redis
+locks apply and renew a 7-day expiry on `:seq` fencing keys. A PostgreSQL
+advisory lock holds one pool connection for as long as the lock is held; size
+the pool for concurrent locks as well as other database work.
 
 ## Redis Configuration and Pub/Sub
 

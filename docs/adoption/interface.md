@@ -178,6 +178,7 @@ export function AssistantWorkspace({
 
 - Every service displays the same brand block (canonical SVG icon, service name, version/build), collapsible desktop sidebar (`240px` / `72px`), mobile bottom navigation, user pill with optional role badge, single Settings link, theme toggle, and Sign out button when `user !== null`.
 - Duplicate `Settings` links in `nav` are automatically removed so Settings only appears once in the footer.
+- Assistant-generated forms (`GenerativeWidgetView` / `parseGenerativeWidgets`) do not allow `password` fields—forms containing them are refused with `"Field type password is not allowed."`, and every built-in form displays `"This form was made by the assistant. Do not enter passwords or keys."`.
 
 ### How to go back
 
@@ -436,6 +437,8 @@ export function FullSettingsExample({
 
 - Settings opens on `/settings` instead of a modal dialog, supports deep-linking via `?section=<id>` and browser back/forward navigation, and disables read-only sections consistently.
 - Every service shares identical user management, API key creation (`SecretOnceDialog`), audit filtering, provider/model-role editing, MCP server configuration, and config assistant diff confirmation (`ConfirmDialog`).
+- Settings assistant (`ConfigAssistantPanel`) deletion proposals compare the current value (or `updatedAt` for secret settings) before deleting and return `409 Conflict` if the setting changed since the proposal was created.
+- MCP server settings (`McpServersPanel`) separate **All tools** from **Only selected tools**; choosing **Only selected tools** requires at least one ticked tool before saving (preventing accidental permission widening), while an empty `allowedTools` list in storage still means all tools.
 
 ### How to go back
 
