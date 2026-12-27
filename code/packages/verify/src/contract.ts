@@ -110,6 +110,9 @@ const SKIP_DIRS = new Set([
 ]);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 const SKIP_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$|^(?:vitest|jest|playwright)\.config\./i;
+/** Test files and directories (including `*-test` / `*-tests`), matching `alignment.ts`. */
+const TEST_PATH_RE =
+  /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
 const ENV_EXAMPLE_RE = /^\.?env(?:\.[\w-]+)*\.(?:example|sample|template)$|^\.env\.(?:example|sample|template)$/i;
 const COMPOSE_RE = /^(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml$/i;
 const README_RE = /^readme(?:[.-][\w-]+)*\.md$/i;
@@ -324,6 +327,7 @@ function envReads(sources: readonly Source[], lookup: Lookup, names: Naming): Co
   const items: ContractItem[] = [];
 
   for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
     const aliases = new Set<string>();
     const isProcessEnv = (expression: ts.Expression): boolean => {
       const node = unwrap(expression);
@@ -517,7 +521,8 @@ function envDocs(dir: string, contract: CoreContract, names: Naming): ContractIt
     const file = relative(dir, path).replace(/\\/g, '/');
     const name = file.split('/').at(-1)!;
     const text = readFileSync(path, 'utf8');
-    const mentions = README_RE.test(name)
+    const isReadme = README_RE.test(name);
+    const mentions = isReadme
       ? readmeMentions(text, oldNames)
       : COMPOSE_RE.test(name) ? composeMentions(text) : envExampleMentions(text);
     const seen = new Set<string>();
@@ -525,6 +530,9 @@ function envDocs(dir: string, contract: CoreContract, names: Naming): ContractIt
       if (seen.has(mention.name)) continue;
       seen.add(mention.name);
       const message = names.refusal(mention.name);
+      const base = mention.name.endsWith('_FILE') ? mention.name.slice(0, -'_FILE'.length) : mention.name;
+      // Markdown guides name settings of other programs and tests; only report old names there.
+      if (isReadme && message && !oldNames.has(base)) continue;
       items.push({ rule: 'env-docs', subject: mention.name, file, line: mention.line, ...(message ? { message } : {}) });
     }
   }
