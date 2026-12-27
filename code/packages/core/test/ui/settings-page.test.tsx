@@ -248,9 +248,12 @@ describe('standardSettingsSections', () => {
   });
 
   it('leaves out parts that are not passed', () => {
-    const sections = standardSettingsSections({ authentication: standardAuth(true) });
+    const sections = standardSettingsSections({
+      authentication: standardAuth(true),
+      apiKeys: { scopes: [] },
+    });
 
-    expect(sections.map((section) => section.id)).toEqual(['auth', 'assistant']);
+    expect(sections.map((section) => section.id)).toEqual(['auth', 'api-keys']);
   });
 
   it('shows an unavailable part locked with its reason', () => {
@@ -301,6 +304,6 @@ describe('standardSettingsSections', () => {
       audit: { api: {} as AuditApi },
     });
 
-    expect(sections.map((section) => section.id)).toEqual(['auth', 'assistant']);
+    expect(sections.map((section) => section.id)).toEqual(['auth']);
   });
 });
