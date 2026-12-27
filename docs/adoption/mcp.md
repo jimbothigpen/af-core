@@ -1,0 +1,354 @@
+# Adoption Guide: MCP Server, MCP Client, and Own Skill Provider
+
+This guide shows how to move a service's MCP server endpoint, outbound MCP client, and custom `SkillProvider` onto `@agent-fabric/core/mcp`.
+
+All symbol names, options, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.3.3).
+
+> **Note:** MCP Events (`events` and `eventOptions` on `createMcpHandler`) are covered separately in the MCP Events guide (`core-616`).
+
+---
+
+## 1. MCP Server
+
+### Old code pattern in our services
+
+Services previously wired `@modelcontextprotocol/sdk` (`1.x`) `McpServer` and `StreamableHTTPServerTransport` directly inside Next.js route handlers, duplicated Bearer token checks, omitted `Allow: POST` on `405` responses, skipped strict Zod input validation or output budgeting, or lacked `toolPrefix`, `rateLimit`, `maxBodyBytes`, `allowedOrigins`, `onAudit`, and RFC 9728 `WWW-Authenticate` challenges.
+
+### Core call that replaces it
+
+Use `createMcpHandler` (or `createLazyMcpGatewayHandler` for dynamic downstream JSON-Schema catalogs) from `@agent-fabric/core/mcp`, paired with `createRateLimiter` (`@agent-fabric/core/cache`), `createLogger` / `publicError` (`@agent-fabric/core/ops`), and `authenticateApiKey` / `apiKeyAuthToMcp` (`@agent-fabric/core/auth`):
+
+```ts
+import {
+  DEFAULT_MAX_OUTPUT_CHARS,
+  DEFAULT_MCP_LIST_TTL_MS,
+  createMcpHandler,
+  createSkillProvider,
+  type McpAuthenticate,
+  type McpToolDefinition,
+} from '@agent-fabric/core/mcp';
+import { apiKeyAuthToMcp, authenticateApiKey, type ApiKeyStore } from '@agent-fabric/core/auth';
+import { createRateLimiter } from '@agent-fabric/core/cache';
+import { createLogger, publicError } from '@agent-fabric/core/ops';
+import { z } from 'zod';
+
+const logger = createLogger('af-example-mcp');
+
+const echoTool: McpToolDefinition = {
+  name: 'example_echo',
+  formerNames: ['echo'],
+  description: 'Echoes the supplied message.',
+  inputSchema: z.object({ message: z.string().min(1).max(500) }).strict(),
+  annotations: { readOnlyHint: true, destructiveHint: false },
+  scopes: ['example:read'],
+  handler: (args, context) => ({
+    message: args.message,
+    tenantId: context.tenantId,
+  }),
+};
+
+export async function createExampleMcpPostHandler(store: ApiKeyStore) {
+  const authenticate: McpAuthenticate = async (request) => {
+    const result = await authenticateApiKey(request, { service: 'af-example', store });
+    return apiKeyAuthToMcp(result);
+  };
+
+  const skills = await createSkillProvider({
+    skills: [
+      {
+        name: 'example-usage',
+        description: 'How to call example tools',
+        body: '---\nname: example-usage\ndescription: How to call example tools\n---\nCall `example_echo`.',
+      },
+    ],
+  });
+
+  const handler = createMcpHandler({
+    name: 'af-example',
+    version: '1.0.0',
+    enabled: () => process.env.MCP_ENABLED !== 'false',
+    authenticate,
+    tools: [echoTool],
+    toolPrefix: 'example',
+    scopeMatcher: {
+      aliases: { 'example:write': ['example:read'] },
+      adminScopes: ['admin', '*'],
+    },
+    rateLimit: {
+      limiter: createRateLimiter(),
+      limit: 60,
+      windowMs: 60_000,
+      key: (_request, auth) => `mcp:${auth.tenantId ?? 'default'}:${auth.subject ?? 'anonymous'}`,
+    },
+    maxBodyBytes: 1_048_576,
+    listTtlMs: DEFAULT_MCP_LIST_TTL_MS,
+    maxSubscriptions: 100,
+    allowedOrigins: ['https://app.example.com'],
+    errorMapper: (error) => publicError(error, { logger }),
+    logger,
+    skills,
+    maxOutputChars: DEFAULT_MAX_OUTPUT_CHARS,
+    onAudit: (event) => {
+      logger.info('mcp tool call', { ...event });
+    },
+    protectedResourceMetadata: {
+      resourceName: 'Example MCP',
+      scopesSupported: ['example:read'],
+    },
+  });
+
+  return async function POST(request: Request): Promise<Response> {
+    return handler(request);
+  };
+}
+```
+
+### Settings and defaults
+
+| Option / Env | Default | Notes |
+| --- | --- | --- |
+| `name` | Required | Server name reported in `initialize` |
+| `version` | Required | Server version reported in `initialize` |
+| `enabled` (`MCP_ENABLED`) | `true` (`getEnvBool('MCP_ENABLED', true)`) | Accepts `boolean` or `() => boolean`; disabled endpoints answer `404` (`mcp_disabled`) |
+| `authenticate` | Required | Returns `McpAuthContext`, `McpAuthRejection`, or `null` (`401` + `WWW-Authenticate`); thrown errors answer `401` |
+| `tools` | Required | Array of `McpToolDefinition`; `inputSchema` must use `z.object(...).strict()` |
+| `toolPrefix` | `undefined` | When set, every tool `name` must start with `<toolPrefix>_` (empty string throws) |
+| `scopeMatcher` | `defaultScopeMatcher` | Exact match plus `admin` and `*` super-scopes; accepts a function or `{ aliases?, adminScopes? }` |
+| `rateLimit` | `undefined` | Disabled unless set; `{ limiter?, limit, windowMs, key? }` (`limiter` defaults to in-memory `createRateLimiter()`; `key` defaults to `mcp:<tenantId>:<subject ?? 'anonymous'>`) |
+| `maxBodyBytes` | `undefined` | No body limit unless set; exceeding returns `413` |
+| `listTtlMs` (`DEFAULT_MCP_LIST_TTL_MS`) | `60_000` | Private `tools/list` cache hint TTL in ms (non-negative integer) |
+| `maxSubscriptions` | `@modelcontextprotocol/server` default | Max open subscriptions/listen streams per handler in one process |
+| `allowedOrigins` | `undefined` | No `Origin` check unless set; unlisted `Origin` headers answer `403` (`forbidden_origin`); `'*'` allows any valid origin |
+| `errorMapper` | `publicError(error, { logger })` | Maps uncaught request/tool errors to safe HTTP responses |
+| `logger` | `createLogger('af-core-mcp')` | Used for audit hook failures and default error mapping |
+| `skills` | `undefined` | Optional `SEP-2640` `SkillProvider` |
+| `maxOutputChars` (`DEFAULT_MAX_OUTPUT_CHARS`) | `24_000` | Tool output/error/description character budget (minimum `MIN_OUTPUT_BUDGET_CHARS` = `200`) |
+| `onAudit` | `undefined` | Called with `McpToolAuditEvent` per tool invocation or denial; errors are logged and swallowed |
+| `protectedResourceMetadata` | Env-based (`AF_OAUTH_AUTHORIZATION_SERVER`, `PUBLIC_URL`) | Set to `false` to always emit plain `Bearer` on `401`; otherwise formats RFC 9728 `resource_metadata` when configured |
+
+### What changes for users
+
+- Only `POST` is accepted on the MCP route; `GET`, `DELETE`, and other methods answer `405` with `Allow: POST`.
+- Failed authentication answers `401` with `WWW-Authenticate: Bearer` (including `resource_metadata` when `AF_OAUTH_AUTHORIZATION_SERVER` or `protectedResourceMetadata` is configured); `403`, `429`, and `503` `McpAuthRejection` responses pass through with `Retry-After` on `429`/`503`.
+- Tool inputs must match strict Zod object schemas, outputs exceeding `maxOutputChars` are truncated into a valid JSON envelope (`{ truncated: true, note, preview }`), and per-tool scopes are enforced before execution.
+- `createMcpHandler` serves both MCP `2026-07-28` and legacy `2025-11-25` Streamable HTTP at the same URL.
+
+### How to go back
+
+- Replace `createMcpHandler(...)` with a direct `@modelcontextprotocol/server` `createMcpHandler` (or `@modelcontextprotocol/sdk` transport) route handler and restore your local auth, body-limit, and error-handling wrappers.
+
+---
+
+## 2. MCP Client
+
+### Old code pattern in our services
+
+Services previously instantiated `Client` and `StreamableHTTPClientTransport` from `@modelcontextprotocol/sdk` with global `fetch`, bypassing `safeFetch` SSRF protections, response size limits, request timeouts, `tools/list` pagination caps, and automatic session re-negotiation on server restarts.
+
+### Core call that replaces it
+
+Use `createMcpClient`, `McpToolError`, and `McpProtocolError` from `@agent-fabric/core/mcp`:
+
+```ts
+import {
+  DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES,
+  DEFAULT_MCP_CLIENT_RETRIES,
+  DEFAULT_MCP_CLIENT_TIMEOUT_MS,
+  McpProtocolError,
+  McpToolError,
+  createMcpClient,
+} from '@agent-fabric/core/mcp';
+
+export async function callRemoteTool(
+  endpointUrl: string,
+  bearerToken: string,
+  signal?: AbortSignal,
+) {
+  const client = createMcpClient({
+    url: endpointUrl,
+    token: bearerToken,
+    timeoutMs: DEFAULT_MCP_CLIENT_TIMEOUT_MS,
+    maxResultBytes: DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES,
+    egress: 'public',
+    retries: DEFAULT_MCP_CLIENT_RETRIES,
+    maxPages: 100,
+    maxTools: 1000,
+    headers: { 'x-client-name': 'af-example' },
+  });
+
+  try {
+    const { tools } = await client.listTools();
+    const result = await client.callTool(
+      { name: 'example_echo', arguments: { message: 'hello' } },
+      undefined,
+      { signal },
+    );
+    return { tools, result };
+  } catch (error) {
+    if (error instanceof McpToolError) {
+      throw new Error(`Tool ${error.toolName} failed: ${error.message}`);
+    }
+    if (error instanceof McpProtocolError) {
+      throw new Error(`Invalid MCP response: ${error.message}`);
+    }
+    throw error;
+  }
+}
+```
+
+### Settings and defaults
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `url` | Required | Target Streamable HTTP MCP endpoint URL |
+| `token` | `undefined` | Optional Bearer token sent in `Authorization` |
+| `timeoutMs` (`DEFAULT_MCP_CLIENT_TIMEOUT_MS`) | `30_000` | Per-request timeout in ms |
+| `maxResultBytes` (`DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES`) | `1_048_576` (`1024 * 1024`) | Maximum HTTP response body size in bytes |
+| `egress` | `'public'` (`safeFetch` default) | `'public'`, `'private'`, or `'any'` forwarded to `safeFetch` |
+| `retries` (`DEFAULT_MCP_CLIENT_RETRIES`) | `0` | Retries on transient transport / `429` / `503` (and `502`/`504`/timeout on non-`tools/call`) |
+| `maxPages` | `100` | Maximum `tools/list` pagination pages (positive safe integer) |
+| `maxTools` | `1000` | Maximum total tools collected by `listTools` (positive safe integer) |
+| `headers` | `undefined` | Extra headers merged into every request |
+| `allowedPorts` | `[80, 443]` + `url` port | Forwarded to `safeFetch`. Setting it replaces the default, including the port of `url`: normally leave it out |
+| `allowedHosts` | `undefined` (`OUTBOUND_ALLOWED_HOSTS`) | Hosts that may be private; forwarded to `safeFetch`. Setting it, even to `[]`, replaces the environment value |
+
+### What changes for users
+
+- Outbound MCP requests run through `safeFetch`, blocking loopback, private, and metadata IPs unless `egress` or `allowedHosts` permits them.
+- `listTools` automatically paginates through `nextCursor` (detecting duplicate cursors) up to `maxPages` and `maxTools`.
+- Tool failures (`isError: true`) throw `McpToolError` with `toolName`, `content`, and `structuredContent`, and malformed server replies throw `McpProtocolError`.
+- Expired sessions (`404`) or server protocol downgrades automatically trigger one re-negotiation and retry.
+
+### How to go back
+
+- Replace `createMcpClient(...)` with `@modelcontextprotocol/client` (or `@modelcontextprotocol/sdk`) `Client` + `StreamableHTTPClientTransport` directly.
+
+---
+
+## 3. Own Skill Provider
+
+### Old code pattern in our services
+
+Providers created with `createSkillProvider(...)` from `@agent-fabric/core/mcp` need no change.
+
+However, services that implemented a **custom** `SkillProvider` against `@modelcontextprotocol/sdk` (`1.x`) passed Zod schemas directly to `server.server.setRequestHandler(<zod schema>, handler)` and imported `McpServer`, `ResourceTemplate`, `McpError`, and `ErrorCode` from `@modelcontextprotocol/sdk`. On `@agent-fabric/core` (`core-334`), `SkillProvider.register(server)` receives a `@modelcontextprotocol/server` (`2.6`) `McpServer`, so 1.x `setRequestHandler` calls cause every MCP request to return `500`.
+
+### Core call that replaces it
+
+Implement `SkillProvider` (`@agent-fabric/core/mcp`) using `McpServer`, `ResourceTemplate`, `ProtocolError`, and `ProtocolErrorCode` from `@modelcontextprotocol/server`, and pass the method string plus `{ params: schema }` to `server.server.setRequestHandler`:
+
+```ts
+import {
+  ProtocolError,
+  ProtocolErrorCode,
+  ResourceTemplate,
+  type McpServer,
+} from '@modelcontextprotocol/server';
+import {
+  SKILL_INDEX_URI,
+  SKILLS_EXTENSION_ID,
+  toSkillWireEntry,
+  type SkillCatalogEntry,
+  type SkillIndexEntry,
+  type SkillProvider,
+} from '@agent-fabric/core/mcp';
+import { z } from 'zod';
+
+const SkillsListParamsSchema = z.object({ cursor: z.string().optional() }).optional();
+const SkillsGetParamsSchema = z.object({
+  uri: z.string().min(1).optional(),
+  name: z.string().min(1).optional(),
+});
+
+/** `body` is the SKILL.md of `entry`; `entry.frontmatter` and `entry.files` (size, sha256) describe that same text. */
+export function createCustomSkillProvider(entry: SkillCatalogEntry, body: string): SkillProvider {
+  const indexEntries: SkillIndexEntry[] = [
+    { name: entry.name, description: entry.description, uri: entry.uri },
+  ];
+  const find = (uriOrName: string): SkillCatalogEntry => {
+    if (uriOrName !== entry.name && uriOrName !== entry.uri) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown skill: ${uriOrName}`);
+    }
+    return entry;
+  };
+
+  return {
+    skills: indexEntries,
+    index: () => JSON.stringify(indexEntries),
+    list: async () => [entry],
+    get: async (uriOrName) => find(uriOrName),
+    register(server: McpServer): void {
+      server.server.registerCapabilities({
+        extensions: { [SKILLS_EXTENSION_ID]: {} },
+      });
+
+      server.registerResource(
+        'skill-index',
+        SKILL_INDEX_URI,
+        {
+          title: 'Skill index',
+          description: 'Compact index of available skills.',
+          mimeType: 'application/json',
+        },
+        async () => ({
+          contents: [
+            { uri: SKILL_INDEX_URI, mimeType: 'application/json', text: JSON.stringify(indexEntries) },
+          ],
+        }),
+      );
+
+      const template = new ResourceTemplate('skill://{name}/{+file}', {
+        list: () => ({
+          resources: [
+            { uri: entry.uri, name: `${entry.name}/SKILL.md`, description: entry.description, mimeType: 'text/markdown' },
+          ],
+        }),
+      });
+
+      server.registerResource(
+        'skill',
+        template,
+        { title: 'Skill', description: 'Skill body (SEP-2640).' },
+        async (uri) => ({
+          contents: [{ uri: find(uri.toString()).uri, mimeType: 'text/markdown', text: body }],
+        }),
+      );
+
+      server.server.setRequestHandler('skills/list', { params: SkillsListParamsSchema }, async () => ({
+        resultType: 'complete' as const,
+        skills: [toSkillWireEntry(entry)],
+      }));
+
+      server.server.setRequestHandler('skills/get', { params: SkillsGetParamsSchema }, async (rpc) => {
+        const wanted = rpc.uri ?? rpc.name;
+        if (!wanted) {
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing required parameter: uri');
+        }
+        return { resultType: 'complete' as const, skill: toSkillWireEntry(find(wanted)) };
+      });
+    },
+  };
+}
+```
+
+This sample shows every skill to every caller. If skills need scopes, filter in `index`, `list`, `get` and all handlers: the scopes are in `context?.scopes`, otherwise in `extra.http?.authInfo?.scopes`.
+
+### Settings and defaults
+
+| Symbol / Wire Behaviour | Value / Change (`core-334`) | Notes |
+| --- | --- | --- |
+| `SkillProvider.register(server, context?)` | `server: McpServer` (`@modelcontextprotocol/server` 2.6) | Use `extra?.http?.authInfo?.scopes` when `context?.scopes` is omitted |
+| `server.server.setRequestHandler` | `(method, { params: zodSchema }, handler)` | Replacing `<zod schema>` first-arg 1.x calls prevents `500` errors on every request |
+| `ResourceTemplate` / `ProtocolError` | Imported from `@modelcontextprotocol/server` | Replaces `@modelcontextprotocol/sdk` `ResourceTemplate`, `McpError`, and `ErrorCode` |
+| `createSkillProvider(options)` | `{ skills?: SkillDefinition[], directory?: string }` | Built-in provider; no migration required |
+| Malformed params / unknown resource URIs | JSON-RPC `-32602` / `"Resource not found: <uri>"` | Unknown URIs include `data.uri`; `task` in `tools/call` is ignored rather than refused |
+
+### What changes for users
+
+- Built-in `createSkillProvider` users see no breaking change.
+- Custom `SkillProvider` implementations must be updated to `@modelcontextprotocol/server` 2.6 signatures; otherwise MCP endpoints fail with HTTP `500`.
+- Malformed requests now return JSON-RPC `-32602` (instead of `-32603`), and unknown resource URIs return `"Resource not found: <uri>"` with `data.uri`.
+
+### How to go back
+
+- Prefer switching to `createSkillProvider` from `@agent-fabric/core/mcp` instead of maintaining a custom `SkillProvider`. Reverting to `@modelcontextprotocol/sdk` 1.x `setRequestHandler(<schema>, ...)` requires downgrading `@agent-fabric/core` before `core-334`.
