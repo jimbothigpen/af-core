@@ -58,11 +58,16 @@ export async function fetchAndDeliver(
         secret: webhookSecret,
         timeoutMs: 10_000,
       });
+    } else {
+      throw new Error('Webhook target address was refused');
     }
 
     return payload;
   } catch (error) {
     if (error instanceof SafeFetchError) {
+      if (error.code === 'dns_failed') {
+        return new Response('try again', { status: 503 });
+      }
       throw new Error(`Blocked outbound request (${error.code}): ${error.message}`);
     }
     throw error;
