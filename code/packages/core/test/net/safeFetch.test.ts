@@ -649,6 +649,7 @@ describe('safeFetch credential headers across redirects (CORE-1)', () => {
       cookie: 'c=1',
       'proxy-authorization': 'Basic proxy',
       'x-trace': 'keep',
+      accept: 'application/json',
     };
     const response = await safeFetch(`${redirector}/start`, {
       env: {},
@@ -663,7 +664,8 @@ describe('safeFetch credential headers across redirects (CORE-1)', () => {
     expect(received['x-goog-api-key']).toBeUndefined();
     expect(received['api-key']).toBeUndefined();
     expect(received['proxy-authorization']).toBeUndefined();
-    expect(received['x-trace']).toBe('keep');
+    expect(received['x-trace']).toBeUndefined();
+    expect(received.accept).toBe('application/json');
     expect(headers.authorization).toBe('Bearer secret');
   });
 

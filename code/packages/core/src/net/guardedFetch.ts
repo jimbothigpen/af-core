@@ -4,11 +4,12 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
-  assertPublicUrl, assertRedirectAllowed, createPinnedLookup, CROSS_ORIGIN_SECRET_HEADERS, resolveTarget, SafeFetchError,
+  assertPublicUrl, assertRedirectAllowed, createPinnedLookup, CROSS_ORIGIN_ALLOWED_HEADERS, resolveTarget, SafeFetchError,
   type ResolvedTarget,
 } from './safeFetch.js';
 
 const MAX_REDIRECTS = 20;
+const CROSS_ORIGIN_ALLOWED_HEADER_SET = new Set(CROSS_ORIGIN_ALLOWED_HEADERS);
 
 export interface GuardedFetchOptions {
   egress?: 'public' | 'private' | 'any';
@@ -169,7 +170,11 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
       assertRedirectAllowed(url, next);
       const headers = new Headers(request.headers);
       if (next.origin !== url.origin) {
-        for (const name of CROSS_ORIGIN_SECRET_HEADERS) headers.delete(name);
+        for (const name of [...headers.keys()]) {
+          if (!CROSS_ORIGIN_ALLOWED_HEADER_SET.has(name.toLowerCase())) {
+            headers.delete(name);
+          }
+        }
       }
       const dropBody = response.status === 303 && !['GET', 'HEAD'].includes(request.method)
         || [301, 302].includes(response.status) && request.method === 'POST';
