@@ -434,8 +434,9 @@ function isMcpEnabled(enabled?: boolean | (() => boolean)): boolean {
   return getEnvBool('MCP_ENABLED', true);
 }
 
-function resolveDefaultAllowedOrigin(request: Request): string | null {
+function resolveDefaultAllowedOrigin(request: Request, onMissingPublicUrl?: () => void): string | null {
   const publicUrl = getEnvOrFile('PUBLIC_URL')?.trim();
+  if (!publicUrl) onMissingPublicUrl?.();
   const candidate = publicUrl || request.url;
   try {
     const origin = new URL(candidate).origin;
@@ -448,6 +449,7 @@ function resolveDefaultAllowedOrigin(request: Request): string | null {
 function checkAllowedOrigin(
   request: Request,
   allowedOrigins: readonly string[] | 'any' | undefined,
+  onMissingPublicUrl?: () => void,
 ): Response | null {
   if (allowedOrigins === 'any') return null;
   const rawOrigin = request.headers.get('origin');
@@ -462,7 +464,7 @@ function checkAllowedOrigin(
     return apiError(403, 'forbidden_origin', 'Origin is not allowed');
   }
   if (allowedOrigins === undefined) {
-    const defaultOrigin = resolveDefaultAllowedOrigin(request);
+    const defaultOrigin = resolveDefaultAllowedOrigin(request, onMissingPublicUrl);
     return defaultOrigin && origin === defaultOrigin
       ? null
       : apiError(403, 'forbidden_origin', 'Origin is not allowed');
@@ -770,6 +772,19 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   const scopeMatcher = resolveScopeMatcher(options.scopeMatcher);
   const limiter = options.rateLimit ? (options.rateLimit.limiter ?? createRateLimiter()) : undefined;
   const logger = options.logger ?? getDefaultMcpLogger();
+  let warnedMissingPublicUrl = false;
+  const warnMissingPublicUrl = (): void => {
+    if (warnedMissingPublicUrl) return;
+    warnedMissingPublicUrl = true;
+    const message =
+      'MCP Origin check has no PUBLIC_URL or allowedOrigins configured and is falling back to the request Host header; set PUBLIC_URL in production';
+    const warn = (logger as Partial<Logger>).warn;
+    if (typeof warn === 'function') {
+      warn.call(logger, message);
+    } else {
+      console.warn(message);
+    }
+  };
   const loggedBadToolNames = new Set<string>();
   const logBadToolName = (name: unknown, reason: string): void => {
     const key = String(name).slice(0, 200);
@@ -1051,7 +1066,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       return apiError(404, 'mcp_disabled', 'MCP endpoint is disabled');
     }
 
-    const originDenied = checkAllowedOrigin(request, options.allowedOrigins);
+    const originDenied = checkAllowedOrigin(request, options.allowedOrigins, warnMissingPublicUrl);
     if (originDenied) return originDenied;
 
     if (request.method !== 'POST') return methodNotAllowed();
