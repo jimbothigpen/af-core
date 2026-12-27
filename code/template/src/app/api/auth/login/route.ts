@@ -33,7 +33,7 @@ export async function POST(request: Request): Promise<Response> {
     onError: (error, context) => {
       log.warn('local login error', {
         step: context.step,
-        errorClass: error instanceof Error ? error.constructor.name : typeof error,
+        errorClass: error instanceof Error ? error.name : typeof error,
       });
     },
   });
