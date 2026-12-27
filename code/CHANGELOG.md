@@ -4,6 +4,11 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: `createOidcHandlers` returns `502` `oidc_provider_error` without leaking the provider address on OIDC callback 5xx provider faults. (`core-714`)
+- **Non-breaking**: `SqlSecretStore` adds `keepVersions` (default `10`; `0` keeps all versions) to bound stored secret versions and `destroy(name)` to permanently delete a secret and all its versions; `createSqlWebhookSubscriptionStore` calls `destroy()` when removing or pruning expired webhook secrets. (`core-726`)
+- **Non-breaking**: `runMigrations` / `runPgMigrations` disables `statement_timeout` (`SET statement_timeout = 0`) on the PostgreSQL migration connection and resets it before releasing. (`core-724`)
+- **Non-breaking**: `keyPrefix` and `generateApiKey` include at least 6 random characters after `_live_` for long service names, with legacy prefix lookup fallback in `findLocalRecord`. (`core-773`)
+
 - **Breaking (`0.4.0`)**: Assistant-generated forms no longer support `password` fields; forms containing them are refused with `"Field type password is not allowed."`, and every built-in form displays `"This form was made by the assistant. Do not enter passwords or keys."`. (`core-771`)
 - **Non-breaking**: Settings assistant deletion proposals now use the same current-value comparison and `409 Conflict` message as setting proposals. (`core-765`)
 - **Non-breaking**: MCP server settings separate **All tools** from **Only selected tools** and reject saving an empty selection, preventing accidental permission widening. (`core-768`)
@@ -205,6 +210,8 @@
 - Fixed: `authenticateApiKey` isolates synchronous and asynchronous `touchLastUsed` failures via optional `onTouchError` (defaulting to a secret-safe warning) without failing sign-in. (`core-109`)
 
 ### `@agent-fabric/models`
+
+- **Non-breaking**: `TransformerEmbedding` clears a rejected `pipelinePromise` so the next `embed` call retries loading the pipeline. (`core-749`)
 
 - **Non-breaking**: `OllamaLLM.generateObject` and `OllamaLLM.streamObject` now honour `signal`, `options.timeoutMs`, `options.model`, and `num_ctx` (`numCtx`) like `generateText`. (`core-747`)
 - **Non-breaking**: `OpenAILLM.streamText` now throws `StreamIncompleteError` (`code: 'stream_incomplete'`) when an SSE stream ends without `finish_reason` or `[DONE]`, using public `asResponse()` and `Stream.fromSSEResponse`. (`core-746`)

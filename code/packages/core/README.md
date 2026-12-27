@@ -211,8 +211,10 @@ authentication settings) for a persistent backend; setting only `DATA_DIR` or
 `LocalSecretStore` and `SqlSecretStore` expose `list(prefix)` with literal prefix
 matching (not SQL wildcard matching) and sorted full keys, including nested
 paths. Local listing covers mutable backing-store keys, not environment fallback
-values. `destroyAll` is an `OpenBaoSecretStore` method, not a local/SQL method or
-part of the shared `SecretStore` interface.
+values. `SqlSecretStore` accepts `keepVersions` (default `10`; `0` keeps all
+versions) and exposes `destroy(name)` to permanently delete a secret and all of
+its versions; `destroyAll` is an `OpenBaoSecretStore` method, not a local/SQL
+method or part of the shared `SecretStore` interface.
 
 `OpenBaoSecretStore` validates KV v2 login, renewal, read, write, list, and delete
 responses. Malformed success envelopes throw the exported
@@ -390,7 +392,7 @@ const capabilities = createLoginCapabilitiesHandler({ store });
 
 Opt-in test helpers (`fakeOidcProvider({ clientSecret?, ... })`, `fakeAfKeys({ now?, ... })`, `temporaryDb('sqlite' | 'postgres', { databaseUrl?, migrations? })`) for service tests without opening a server or loading test code into production exports. `fakeAfKeys` treats expired keys as inactive; `fakeOidcProvider` requires PKCE `S256` on `issueCode`/`/authorize`, verifies `code_verifier`, `redirect_uri`, and single-use codes on `/token`, and checks `clientSecret` when configured.
 
-Use `createOidcHandlers({ client, sessions, paths, tokenAuthMethod, access, isFirstUser, txSecret, env, onError, onUser })` to mount ready-made Web-Standard `login`, `callback`, and `logout` handlers with always-on PKCE (`S256`), `nonce`, `resolveOidcAccess` enforcement, and a short-lived `HttpOnly` `SameSite=Lax` browser-bound state cookie (`tokenAuthMethod` defaults to `'client_secret_basic'` and also supports `'client_secret_post'`). For multi-replica deployments, pass `txSecret` or set `AUTH_SESSION_SECRET` (`env`, required in `NODE_ENV=production`); `onError(error, { step })` observes every caught failure without leaking provider or database messages (`502 provider_unavailable` on `login`, `503 service_unavailable` on `callback`/`logout`, preserving `PublicError` from `onUser`), and `logout` redirects with `303` when `paths.afterLogout` is set. All redirect targets are sanitized with `safeReturnPath(value)`, which allows only same-site paths, returns the ASCII-encoded form, caps encoded length at `1024` characters, and falls back to `'/'` on `//` or `\\` in the path portion, control characters, or invalid encodings. `createOidcClient` caches one client instance per configuration and caches discovery documents for 1 hour (`DISCOVERY_CACHE_MS`).
+Use `createOidcHandlers({ client, sessions, paths, tokenAuthMethod, access, isFirstUser, txSecret, env, onError, onUser })` to mount ready-made Web-Standard `login`, `callback`, and `logout` handlers with always-on PKCE (`S256`), `nonce`, `resolveOidcAccess` enforcement, and a short-lived `HttpOnly` `SameSite=Lax` browser-bound state cookie (`tokenAuthMethod` defaults to `'client_secret_basic'` and also supports `'client_secret_post'`). For multi-replica deployments, pass `txSecret` or set `AUTH_SESSION_SECRET` (`env`, required in `NODE_ENV=production`); `onError(error, { step })` observes every caught failure without leaking provider or database messages (`502 provider_unavailable` on `login`, `502 oidc_provider_error` on `callback` provider faults, `503 service_unavailable` on `callback`/`logout`, preserving `PublicError` from `onUser`), and `logout` redirects with `303` when `paths.afterLogout` is set. All redirect targets are sanitized with `safeReturnPath(value)`, which allows only same-site paths, returns the ASCII-encoded form, caps encoded length at `1024` characters, and falls back to `'/'` on `//` or `\\` in the path portion, control characters, or invalid encodings. `createOidcClient` caches one client instance per configuration and caches discovery documents for 1 hour (`DISCOVERY_CACHE_MS`).
 
 ```ts
 // Provider redirect URI: https://app.example.com/api/auth/oidc/callback
