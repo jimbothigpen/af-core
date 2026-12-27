@@ -88,6 +88,16 @@ async function withSqliteLock<T>(sqlite: BetterSqliteDatabase, fn: () => Promise
   }
 }
 
+export async function withWriteLock<TResult>(
+  client: DbClient | TransactionClient,
+  fn: () => Promise<TResult> | TResult,
+): Promise<TResult> {
+  if (client.backend === 'postgres' || txStorage.getStore()?.has(getRootKey(client))) {
+    return fn();
+  }
+  return withSqliteLock(client.sqlite, async () => fn());
+}
+
 async function runInSavepoint<T>(
   state: ActiveTxState,
   fn: (tx: TransactionClient) => Promise<T> | T,
@@ -189,7 +199,7 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
   }
 
   return withSqliteLock(rootClient.sqlite, async () => {
-    rootClient.sqlite.exec('BEGIN');
+    rootClient.sqlite.exec('BEGIN IMMEDIATE');
     const txClient: SqliteTransactionClient = {
       backend: 'sqlite',
       db: rootClient.db,

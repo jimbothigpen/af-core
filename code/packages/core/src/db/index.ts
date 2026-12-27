@@ -101,6 +101,7 @@ export {
 
 export {
   withTransaction,
+  withWriteLock,
   type IsolationLevel,
   type PgTransactionClient,
   type SqliteTransactionClient,
