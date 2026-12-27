@@ -152,6 +152,39 @@ describe('LocalStorageProvider', () => {
     expect(await provider.getObject('nested/doc.txt')).toEqual(original);
     expect(fs.readdirSync(path.join(dir, 'nested'))).toEqual(['doc.txt']);
   });
+
+  it('returns null on ENOENT for getObject and ignores ENOENT for deleteObject, but throws on EACCES and ENOTDIR', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+
+    // ENOENT: missing file returns null / delete is a no-op
+    expect(await provider.getObject('missing/file.txt')).toBeNull();
+    await expect(provider.deleteObject('missing/file.txt')).resolves.toBeUndefined();
+
+    // ENOTDIR: parent path segment is a regular file, not a directory
+    await provider.putObject('not-a-dir', Buffer.from('file', 'utf8'));
+    await expect(provider.getObject('not-a-dir/child.txt')).rejects.toMatchObject({
+      code: 'ENOTDIR',
+    });
+    await expect(provider.deleteObject('not-a-dir/child.txt')).rejects.toMatchObject({
+      code: 'ENOTDIR',
+    });
+
+    // EACCES: unreadable folder
+    const lockedDir = path.join(dir, 'locked');
+    await provider.putObject('locked/secret.txt', Buffer.from('secret', 'utf8'));
+    fs.chmodSync(lockedDir, 0o000);
+    try {
+      await expect(provider.getObject('locked/secret.txt')).rejects.toMatchObject({
+        code: 'EACCES',
+      });
+      await expect(provider.deleteObject('locked/secret.txt')).rejects.toMatchObject({
+        code: 'EACCES',
+      });
+    } finally {
+      fs.chmodSync(lockedDir, 0o755);
+    }
+  });
 });
 
 describe('S3StorageProvider', () => {
@@ -222,11 +255,31 @@ describe('S3StorageProvider', () => {
     expect(sent.length).toBeGreaterThanOrEqual(5);
   });
 
-  it('returns null on 404 metadata error and rethrows unexpected errors', async () => {
+  it('returns null on NoSuchKey and rethrows NoSuchBucket, bare 404, and unexpected errors', async () => {
     const mockClient: S3ClientLike = {
       send: vi.fn(async (command: unknown) => {
-        if (command instanceof GetObjectCommand && command.input.Key === 'not-found') {
-          throw { $metadata: { httpStatusCode: 404 } };
+        if (command instanceof GetObjectCommand) {
+          if (command.input.Key === 'not-found') {
+            const err = new Error('NoSuchKey') as Error & {
+              name: string;
+              $metadata?: { httpStatusCode?: number };
+            };
+            err.name = 'NoSuchKey';
+            err.$metadata = { httpStatusCode: 404 };
+            throw err;
+          }
+          if (command.input.Key === 'wrong-bucket') {
+            const err = new Error('The specified bucket does not exist') as Error & {
+              name: string;
+              $metadata?: { httpStatusCode?: number };
+            };
+            err.name = 'NoSuchBucket';
+            err.$metadata = { httpStatusCode: 404 };
+            throw err;
+          }
+          if (command.input.Key === 'bare-404') {
+            throw { $metadata: { httpStatusCode: 404 } };
+          }
         }
         throw new Error('S3 network failure');
       }),
@@ -234,6 +287,12 @@ describe('S3StorageProvider', () => {
 
     const provider = new S3StorageProvider(baseCfg, { client: mockClient });
     expect(await provider.getObject('not-found')).toBeNull();
+    await expect(provider.getObject('wrong-bucket')).rejects.toMatchObject({
+      name: 'NoSuchBucket',
+    });
+    await expect(provider.getObject('bare-404')).rejects.toMatchObject({
+      $metadata: { httpStatusCode: 404 },
+    });
     await expect(provider.getObject('boom')).rejects.toThrow('S3 network failure');
 
     const health = await provider.healthCheck();
