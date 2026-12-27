@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   Client,
   StreamableHTTPClientTransport,
+  LOG_LEVEL_META_KEY,
   SdkError,
   SdkErrorCode,
   UnsupportedProtocolVersionError,
@@ -73,12 +74,58 @@ export interface McpClientOptions {
   allowedHosts?: Iterable<string>;
 }
 
+/** A partial message a tool server sent while the tool was working. */
+export type McpToolMessage =
+  | { type: 'progress'; params: { progress: number; total?: number; message?: string; [key: string]: unknown } }
+  | { type: 'log'; params: { level: string; logger?: string; data?: unknown; [key: string]: unknown } };
+
+/** One item of a streamed tool call: the messages as they come, then the result. */
+export type McpToolStreamEvent = McpToolMessage | { type: 'result'; result: McpCallToolResult };
+
+export type McpLogLevel =
+  'debug' | 'info' | 'notice' | 'warning' | 'error' | 'critical' | 'alert' | 'emergency';
+
+export interface McpCallToolOptions {
+  signal?: AbortSignal;
+  /**
+   * Gets progress and log messages as they come, and asks the server for progress. An error
+   * thrown here ends the call with that error. After the first message the call is not repeated.
+   */
+  onMessage?: (message: McpToolMessage) => void;
+  /**
+   * Log level asked of a server on protocol 2026-07-28 or later, which sends no log messages
+   * without one. Older servers decide themselves.
+   */
+  logLevel?: McpLogLevel;
+}
+
+export interface McpCallToolStreamOptions extends McpCallToolOptions {
+  /** Answer with an async sequence of messages that ends with the result. */
+  stream: true;
+}
+
 export interface McpClient {
   listTools(params?: Record<string, unknown>): Promise<{ tools: McpToolInfo[] }>;
   callTool(
     params: McpCallToolParams,
     resultSchema?: unknown,
     options?: { signal?: AbortSignal },
+  ): Promise<McpCallToolResult>;
+}
+
+/** The client made by `createMcpClient`: `McpClient` that can also stream a tool call. */
+export interface McpLiveClient extends McpClient {
+  callTool(params: McpCallToolParams, options: McpCallToolStreamOptions): AsyncIterable<McpToolStreamEvent>;
+  callTool(
+    params: McpCallToolParams,
+    resultSchema: unknown,
+    options: McpCallToolStreamOptions,
+  ): AsyncIterable<McpToolStreamEvent>;
+  callTool(params: McpCallToolParams, options: McpCallToolOptions): Promise<McpCallToolResult>;
+  callTool(
+    params: McpCallToolParams,
+    resultSchema?: unknown,
+    options?: McpCallToolOptions,
   ): Promise<McpCallToolResult>;
 }
 
@@ -184,6 +231,70 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Where the messages of one call go. */
+interface LiveCall {
+  onMessage(message: McpToolMessage): unknown;
+  /** True once a message was passed on: the call must not be repeated. */
+  delivered: boolean;
+}
+
+/** The progress or log message in a server notification, if it is one. */
+function toToolMessage(message: unknown, requestId: unknown): McpToolMessage | undefined {
+  if (!isPlainObject(message) || !isPlainObject(message.params)) return undefined;
+  if (message.method === 'notifications/progress') {
+    const { progressToken, ...params } = message.params;
+    if (progressToken !== requestId || typeof params.progress !== 'number') return undefined;
+    return { type: 'progress', params: params as { progress: number } };
+  }
+  if (message.method === 'notifications/message' && typeof message.params.level === 'string') {
+    return { type: 'log', params: message.params as { level: string } };
+  }
+  return undefined;
+}
+
+/**
+ * Turns a call that reports through a callback into an async sequence. The call starts with the
+ * first read; leaving the sequence early aborts it.
+ */
+async function* streamCall(
+  options: McpCallToolStreamOptions,
+  call: (options: McpCallToolOptions) => Promise<McpCallToolResult>,
+): AsyncGenerator<McpToolStreamEvent, void, undefined> {
+  const queue: McpToolMessage[] = [];
+  const left = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, left.signal]) : left.signal;
+  let wake = () => {};
+  let outcome: { result: McpCallToolResult } | { error: unknown } | undefined;
+  void call({
+    signal,
+    logLevel: options.logLevel,
+    onMessage: (message) => {
+      queue.push(message);
+      wake();
+      return options.onMessage?.(message);
+    },
+  }).then(
+    (result) => { outcome = { result }; wake(); },
+    (error: unknown) => { outcome = { error }; wake(); },
+  );
+  try {
+    for (;;) {
+      options.signal?.throwIfAborted();
+      const next = queue.shift();
+      if (next) {
+        yield next;
+        continue;
+      }
+      if (outcome) break;
+      await new Promise<void>((resolve) => { wake = resolve; });
+    }
+    if ('error' in outcome) throw outcome.error;
+    yield { type: 'result', result: outcome.result };
+  } finally {
+    left.abort();
+  }
+}
+
 function extractToolErrorMessage(toolName: string, result: McpCallToolResult): string {
   const text = (result.content ?? [])
     .filter((item) => item.type === 'text' && typeof item.text === 'string')
@@ -200,7 +311,7 @@ function extractToolErrorMessage(toolName: string, result: McpCallToolResult): s
 /**
  * Creates a Streamable HTTP MCP client backed by `safeFetch`.
  */
-export function createMcpClient(options: McpClientOptions): McpClient {
+export function createMcpClient(options: McpClientOptions): McpLiveClient {
   const timeoutMs = options.timeoutMs ?? DEFAULT_MCP_CLIENT_TIMEOUT_MS;
   const maxResultBytes = options.maxResultBytes ?? DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES;
   const retries = options.retries ?? DEFAULT_MCP_CLIENT_RETRIES;
@@ -221,6 +332,8 @@ export function createMcpClient(options: McpClientOptions): McpClient {
     answered?: boolean;
     /** False while the connection is being negotiated. */
     connected?: boolean;
+    /** Set when the caller wants the messages of this call. */
+    live?: LiveCall;
     stops: Set<() => void>;
   }
   const callSignals = new AsyncLocalStorage<RequestContext>();
@@ -427,7 +540,30 @@ export function createMcpClient(options: McpClientOptions): McpClient {
                 if (context) context.answered = true;
                 handler(message);
                 if (context) for (const stop of context.stops) stop();
-              } else handler(message);
+                return;
+              }
+              const context = callSignals.getStore();
+              const live = context?.live;
+              const toolMessage = live && context.id !== undefined ? toToolMessage(message, context.id) : undefined;
+              if (!context || !live || !toolMessage) {
+                handler(message);
+                return;
+              }
+              // Progress stays here: the SDK has nothing to do with it and fails on a late one.
+              if (toolMessage.type === 'log') handler(message);
+              if (context.done || context.signal?.aborted) return;
+              live.delivered = true;
+              const refuse = (error: unknown) => {
+                if (context.done) return;
+                context.fail(error);
+                for (const stop of context.stops) stop();
+              };
+              try {
+                const pending = live.onMessage(toolMessage);
+                if (pending instanceof Promise) pending.catch(refuse);
+              } catch (error) {
+                refuse(error);
+              }
             };
             if (receive) wrappedMessages.add(receive);
           },
@@ -435,7 +571,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
         transport.send = async (message, sendOptions) => {
           const parent = callSignals.getStore();
           if (isJSONRPCRequest(message)) {
-            const context: RequestContext = { signal: parent?.signal, fail: parent?.fail ?? (() => {}), id: message.id, connected: parent?.connected, stops: new Set() };
+            const context: RequestContext = { signal: parent?.signal, fail: parent?.fail ?? (() => {}), id: message.id, connected: parent?.connected, live: parent?.live, stops: new Set() };
             const stop = () => {
               context.done = true;
               for (const close of context.stops) close();
@@ -492,6 +628,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
     method: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
+    live?: LiveCall,
   ): Promise<T> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
@@ -500,7 +637,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
           let fail!: (error: unknown) => void;
           const failure = new Promise<never>((_, reject) => { fail = reject; });
           signal?.throwIfAborted();
-          const context: RequestContext = { signal, fail, stops: new Set() };
+          const context: RequestContext = { signal, fail, live, stops: new Set() };
           const onAbort = () => {
             fail(signal?.reason);
             for (const stop of context.stops) stop();
@@ -514,7 +651,8 @@ export function createMcpClient(options: McpClientOptions): McpClient {
                 signal?.throwIfAborted();
                 context.connected = true;
                 return await client.request({ method, params }, looseResultSchema, {
-                  signal, timeout: sdkTimeout,
+                  // `onprogress` makes the SDK send a progress token; the messages are read above.
+                  signal, timeout: sdkTimeout, ...(live ? { onprogress: () => {} } : {}),
                 }) as T;
               })(),
               failure,
@@ -529,6 +667,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
         try {
           result = await invoke();
         } catch (error) {
+          if (live?.delivered) throw error;
           // The server was restarted (404: session unknown) or replaced by an older version (400, -32000):
           // it has not run the request, so negotiate again and repeat it once.
           const hadSession = error instanceof HttpStatusError && error.status === 404
@@ -549,7 +688,7 @@ export function createMcpClient(options: McpClientOptions): McpClient {
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
         lastError = error;
-        if (attempt < retries && !(error instanceof Error && exhaustedFetchErrors.has(error))
+        if (attempt < retries && !live?.delivered && !(error instanceof Error && exhaustedFetchErrors.has(error))
           && isRetryableError(error, method, signal)) {
           const delayMs = error instanceof HttpStatusError && error.retryAfterMs !== undefined
             ? error.retryAfterMs
@@ -592,37 +731,87 @@ export function createMcpClient(options: McpClientOptions): McpClient {
       return { tools };
     },
 
-    async callTool(
-      params: McpCallToolParams,
-      resultSchemaOrOptions?: unknown,
-      callOptions?: { signal?: AbortSignal },
-    ): Promise<McpCallToolResult> {
-      const signal = callOptions?.signal
-        ?? (callOptions === undefined && isPlainObject(resultSchemaOrOptions) && 'signal' in resultSchemaOrOptions
-          ? (resultSchemaOrOptions as { signal?: AbortSignal }).signal
-          : undefined);
-      const result = await rpc<McpCallToolResult>(
+    callTool,
+  };
+
+  function callTool(params: McpCallToolParams, options: McpCallToolStreamOptions): AsyncIterable<McpToolStreamEvent>;
+  function callTool(
+    params: McpCallToolParams,
+    resultSchema: unknown,
+    options: McpCallToolStreamOptions,
+  ): AsyncIterable<McpToolStreamEvent>;
+  function callTool(params: McpCallToolParams, options: McpCallToolOptions): Promise<McpCallToolResult>;
+  function callTool(
+    params: McpCallToolParams,
+    resultSchema?: unknown,
+    options?: McpCallToolOptions,
+  ): Promise<McpCallToolResult>;
+  function callTool(
+    params: McpCallToolParams,
+    resultSchemaOrOptions?: unknown,
+    callOptions?: McpCallToolOptions | McpCallToolStreamOptions,
+  ): Promise<McpCallToolResult> | AsyncIterable<McpToolStreamEvent> {
+    // Options may stand in the second place; a result schema has none of these keys.
+    const given = callOptions
+      ?? (isPlainObject(resultSchemaOrOptions)
+        && ['signal', 'onMessage', 'stream', 'logLevel'].some((key) => key in resultSchemaOrOptions)
+        ? resultSchemaOrOptions as McpCallToolOptions
+        : {});
+    if ((given as Partial<McpCallToolStreamOptions>).stream === true) {
+      return streamCall(given as McpCallToolStreamOptions, (inner) => runTool(params, inner));
+    }
+    return runTool(params, given);
+  }
+
+  async function runTool(params: McpCallToolParams, callOptions: McpCallToolOptions): Promise<McpCallToolResult> {
+    const { signal, onMessage, logLevel } = callOptions;
+    let thrown: { error: unknown } | undefined;
+    // A consumer's own error reaches the caller as it is, not as a protocol error.
+    const live: LiveCall | undefined = onMessage && {
+      delivered: false,
+      onMessage(message) {
+        const keep = (error: unknown): never => {
+          thrown ??= { error };
+          throw error;
+        };
+        try {
+          const pending: unknown = onMessage(message);
+          return pending instanceof Promise ? pending.catch(keep) : pending;
+        } catch (error) {
+          return keep(error);
+        }
+      },
+    };
+    let result: McpCallToolResult;
+    try {
+      result = await rpc<McpCallToolResult>(
         'tools/call',
         {
           name: params.name,
           arguments: params.arguments ?? {},
+          ...(logLevel ? { _meta: { [LOG_LEVEL_META_KEY]: logLevel } } : {}),
         },
         signal,
+        live,
       );
+      if (thrown) throw thrown.error;
+    } catch (error) {
+      if (thrown && !signal?.aborted) throw thrown.error;
+      throw error;
+    }
 
-      if (result.content !== undefined && (!Array.isArray(result.content)
-        || result.content.some((item) => !isPlainObject(item) || typeof item.type !== 'string'))) {
-        throw new McpProtocolError('MCP tools/call content must be an array of content objects');
-      }
-      if (result.isError) {
-        throw new McpToolError(extractToolErrorMessage(params.name, result), {
-          toolName: params.name,
-          content: result.content,
-          structuredContent: result.structuredContent,
-        });
-      }
+    if (result.content !== undefined && (!Array.isArray(result.content)
+      || result.content.some((item) => !isPlainObject(item) || typeof item.type !== 'string'))) {
+      throw new McpProtocolError('MCP tools/call content must be an array of content objects');
+    }
+    if (result.isError) {
+      throw new McpToolError(extractToolErrorMessage(params.name, result), {
+        toolName: params.name,
+        content: result.content,
+        structuredContent: result.structuredContent,
+      });
+    }
 
-      return result;
-    },
-  };
+    return result;
+  }
 }
