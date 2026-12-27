@@ -408,6 +408,17 @@ interface FormFieldChildProps {
   'aria-invalid'?: boolean | 'true' | 'false' | 'grammar' | 'spelling';
 }
 
+function isDirectFormControl(type: unknown): boolean {
+  return (
+    type === 'input' ||
+    type === 'select' ||
+    type === 'textarea' ||
+    type === Input ||
+    type === Select ||
+    type === Textarea
+  );
+}
+
 export function FormField({
   label,
   htmlFor,
@@ -425,7 +436,10 @@ export function FormField({
     hint,
     childProps?.['aria-describedby'],
   );
-  const enhancedChild = childElement && (htmlFor === undefined || childProps?.id !== undefined)
+  const shouldEnhanceChild =
+    childElement !== null &&
+    (htmlFor === undefined || childProps?.id !== undefined || isDirectFormControl(childElement.type));
+  const enhancedChild = shouldEnhanceChild
     ? cloneElement(childElement, {
         id: childProps?.id ?? fieldId,
         'aria-describedby': describedBy,
