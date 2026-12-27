@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { encryptSecret } from '../../src/config/crypto.js';
 import {
   OpenBaoSecretStore,
   SecretStoreError,
@@ -39,6 +40,63 @@ function testStore(fetchImpl: typeof fetch): OpenBaoSecretStore {
 }
 
 describe('OpenBao checked envelopes and shared list contract', () => {
+  it('decrypts enc:v2 with the shared key ring', async () => {
+    const encryptionOptions = { env: {}, keys: [{ id: 'current', key: 'ab'.repeat(32) }], writeFormat: 'enc:v2' as const };
+    const store = new OpenBaoSecretStore({
+      addr: 'https://vault.example.test', token: 'test-token', mount: 'secret',
+      approleMount: 'approle', allowInsecureHttp: false, timeoutMs: 2000, encryptionOptions,
+    });
+    const encrypted = encryptSecret('secret-value', encryptionOptions);
+    expect(encrypted).toMatch(/^enc:v2:/);
+    expect(await store.resolveRef(encrypted)).toBe('secret-value');
+  });
+
+  it.each(['enc:v1', 'enc:v2'] as const)('fails closed for %s without a key', async (writeFormat) => {
+    const encrypted = encryptSecret('secret-value', {
+      env: {}, keys: [{ id: 'current', key: 'ab'.repeat(32) }], writeFormat,
+    });
+    const store = new OpenBaoSecretStore({
+      addr: 'https://vault.example.test', token: 'test-token', mount: 'secret',
+      approleMount: 'approle', allowInsecureHttp: false, timeoutMs: 2000,
+      encryptionOptions: { env: {} },
+    });
+    await expect(store.resolveRef(encrypted)).rejects.toMatchObject({
+      code: 'invalid_config', message: 'Failed to decrypt encrypted secret value',
+    });
+  });
+
+  it('omits one damaged record of three and logs only its name once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const store = testStore(async (input) => {
+        const url = new URL(String(input));
+        if (url.searchParams.has('list')) return Response.json({ data: { keys: ['alpha', 'broken', 'omega'] } });
+        if (url.pathname.endsWith('/broken')) return Response.json({ data: { data: 'private-broken-content' } });
+        return Response.json({ data: { data: { value: 'private-good-content' }, metadata: { version: 1 } } });
+      });
+      expect(await store.list()).toEqual(['alpha', 'omega']);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('OpenBao list skipped damaged record: broken');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reads all records with at most eight concurrent reads', async () => {
+    const keys = Array.from({ length: 25 }, (_, i) => `key-${i}`);
+    let active = 0;
+    let peak = 0;
+    const store = testStore(async (input) => {
+      if (new URL(String(input)).searchParams.has('list')) return Response.json({ data: { keys } });
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      active--;
+      return Response.json({ data: { data: { value: 'v' }, metadata: { version: 1 } } });
+    });
+    expect(await store.list()).toEqual([...keys].sort());
+    expect(peak).toBe(8);
+  });
+
   it.each(['', '{}', 'null', '[]', '{bad', '{"data":{"data":{}}}',
     '{"data":{"data":{},"metadata":{"version":0}}}'])('rejects malformed read %s without writing', async (body) => {
     let writes = 0;
