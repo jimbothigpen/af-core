@@ -651,6 +651,134 @@ describe('createDbClient (postgres pool options & errors)', () => {
     expect(warnSpy).toHaveBeenCalled();
     if (defaultClient.backend === 'postgres') await defaultClient.close();
   });
+
+  it('throws when DB_SSL or pool.ssl is set together with SSL params in the main or read address', async () => {
+    const { createPgClientMod, pools } = await setupPgMock();
+
+    for (const param of ['sslmode=disable', 'ssl=true', 'sslrootcert=/ca.pem', 'sslcert=/cert.pem', 'sslkey=/key.pem']) {
+      const paramName = param.split('=')[0]!;
+      await expect(
+        createPgClientMod({
+          env: {
+            DATABASE_URL: `postgres://u:p@localhost:5432/app?${param}`,
+            DB_SSL: 'verify-full',
+          },
+        }),
+      ).rejects.toThrow(new RegExp(`DB_SSL.*${paramName}|${paramName}.*DB_SSL`, 'i'));
+
+      await expect(
+        createPgClientMod({
+          env: {
+            DATABASE_URL: `postgres://u:p@localhost:5432/app?${param}`,
+          },
+          pool: { ssl: 'require' },
+        }),
+      ).rejects.toThrow(new RegExp(`pool\\.ssl.*${paramName}|${paramName}.*pool\\.ssl`, 'i'));
+
+      await expect(
+        createPgClientMod({
+          env: {
+            DATABASE_URL: 'postgres://u:p@localhost:5432/primary',
+            DATABASE_READ_URL: `postgres://u:p@localhost:5432/replica?${param}`,
+            DB_SSL: 'require',
+          },
+        }),
+      ).rejects.toThrow(new RegExp(`DB_SSL.*${paramName}|${paramName}.*DB_SSL`, 'i'));
+
+      await expect(
+        createPgClientMod({
+          env: {
+            DATABASE_URL: 'postgres://u:p@localhost:5432/primary',
+          },
+          readUrl: `postgres://u:p@localhost:5432/replica?${param}`,
+          pool: { ssl: false },
+        }),
+      ).rejects.toThrow(new RegExp(`pool\\.ssl.*${paramName}|${paramName}.*pool\\.ssl`, 'i'));
+    }
+
+    await expect(
+      createPgClientMod({
+        env: {
+          DATABASE_URL: 'host=localhost dbname=app sslmode=disable',
+          DB_SSL: 'require',
+        },
+      }),
+    ).rejects.toThrow(/DB_SSL.*sslmode|sslmode.*DB_SSL/i);
+
+    expect(pools).toHaveLength(0);
+  });
+
+  it('configures DB_SSL=require with DB_SSL_CA_FILE to verify CA without hostname check, and without CA as before', async () => {
+    const { createPgClientMod, poolConfigs } = await setupPgMock();
+    const caPath = join(dir, 'require-ca.pem');
+    const caPem = '---BEGIN CERTIFICATE---\nREQUIRE-CA\n---END CERTIFICATE---\n';
+    writeFileSync(caPath, caPem);
+
+    const withCa = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+        DB_SSL: 'require',
+        DB_SSL_CA_FILE: caPath,
+      },
+    });
+    const sslWithCa = poolConfigs[0]?.ssl as {
+      rejectUnauthorized?: boolean;
+      ca?: string;
+      checkServerIdentity?: (host: string, cert: unknown) => Error | undefined;
+    };
+    expect(sslWithCa).toMatchObject({
+      rejectUnauthorized: true,
+      ca: caPem,
+    });
+    expect(typeof sslWithCa.checkServerIdentity).toBe('function');
+    expect(sslWithCa.checkServerIdentity?.('wrong.example.test', {})).toBeUndefined();
+    if (withCa.backend === 'postgres') await withCa.close();
+
+    const poolOptWithCa = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+        DB_SSL_CA_FILE: caPath,
+      },
+      pool: { ssl: 'require' },
+    });
+    const poolSslWithCa = poolConfigs[1]?.ssl as typeof sslWithCa;
+    expect(poolSslWithCa).toMatchObject({
+      rejectUnauthorized: true,
+      ca: caPem,
+    });
+    expect(typeof poolSslWithCa.checkServerIdentity).toBe('function');
+    if (poolOptWithCa.backend === 'postgres') await poolOptWithCa.close();
+
+    const withoutCa = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+        DB_SSL: 'require',
+      },
+    });
+    expect(poolConfigs[2]?.ssl).toEqual({ rejectUnauthorized: false });
+    if (withoutCa.backend === 'postgres') await withoutCa.close();
+  });
+
+  it('allows sslmode in the address when neither DB_SSL nor pool.ssl is set', async () => {
+    const { createPgClientMod, poolConfigs } = await setupPgMock();
+
+    const pgClient = await createPgClientMod({
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/primary?sslmode=disable',
+        DATABASE_READ_URL: 'postgres://u:p@localhost:5432/replica?sslmode=require',
+      },
+    });
+    expect(poolConfigs).toHaveLength(2);
+    expect(poolConfigs[0]).toMatchObject({
+      connectionString: 'postgres://u:p@localhost:5432/primary?sslmode=disable',
+    });
+    expect(poolConfigs[0]).not.toHaveProperty('ssl');
+    expect(poolConfigs[1]).toMatchObject({
+      connectionString: 'postgres://u:p@localhost:5432/replica?sslmode=require',
+    });
+    expect(poolConfigs[1]).not.toHaveProperty('ssl');
+    if (pgClient.backend === 'postgres') await pgClient.close();
+  });
 });
 
 for (const backend of ['sqlite', 'postgres'] as const) {
