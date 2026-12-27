@@ -881,8 +881,12 @@ export class OpenBaoSecretStore implements SecretStore {
     await this.deleteAt(key, 'data');
   }
 
-  async destroyAll(key: string): Promise<void> {
+  async destroy(key: string): Promise<void> {
     await this.deleteAt(key, 'metadata');
+  }
+
+  async destroyAll(key: string): Promise<void> {
+    await this.destroy(key);
   }
 
   async deleteVersions(path: string, versions: number[]): Promise<void> {

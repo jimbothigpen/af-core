@@ -171,6 +171,28 @@ describe('OpenBao checked envelopes and shared list contract', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('destroy deletes the metadata path and treats a missing key as no fault', async () => {
+    const calls: Array<[string, string | undefined]> = [];
+    const store = testStore(async (input, init) => {
+      const pathname = new URL(String(input)).pathname;
+      calls.push([pathname, init?.method]);
+      if (pathname.endsWith('/missing')) {
+        return new Response(JSON.stringify({ errors: [] }), { status: 404 });
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    await store.destroy('app');
+    await store.destroy('bao:custom/db/creds');
+    await expect(store.destroy('missing')).resolves.toBeUndefined();
+
+    expect(calls).toEqual([
+      ['/v1/secret/metadata/app', 'DELETE'],
+      ['/v1/custom/metadata/db/creds', 'DELETE'],
+      ['/v1/secret/metadata/missing', 'DELETE'],
+    ]);
+  });
+
   it('matches core-212 full sorted recursive literal-prefix list cases and hides deleted keys', async () => {
     const keys = ['z/last', 'app/redis/url', 'app/db/pass', 'app/db/host',
       'app_other/key', 'pct%key/a', 'pctXkey/b'];
