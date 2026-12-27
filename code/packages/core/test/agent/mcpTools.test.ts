@@ -43,6 +43,54 @@ describe('loadMcpTools', () => {
     expect(output).toBe('{"tool":"lookup","args":{"q":"x"}}');
   });
 
+  it('formats image-only content as a placeholder with mimeType and byte size', async () => {
+    const data = Buffer.alloc(1234, 0xab).toString('base64');
+    const client = fakeClient({
+      callTool: async () => ({ content: [{ type: 'image', data, mimeType: 'image/png' }] }),
+    });
+    const tools = await loadMcpTools(client);
+    const output = await tools[0]!.execute({}, { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' });
+    expect(output).toBe('[image image/png, 1234 bytes]');
+  });
+
+  it('preserves text alongside image placeholders', async () => {
+    const data = Buffer.from('hello').toString('base64');
+    const client = fakeClient({
+      callTool: async () => ({
+        content: [
+          { type: 'text', text: 'See chart:' },
+          { type: 'image', data, mimeType: 'image/png' },
+        ],
+      }),
+    });
+    const tools = await loadMcpTools(client);
+    const output = await tools[0]!.execute({}, { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' });
+    expect(output).toBe('See chart:\n[image image/png, 5 bytes]');
+  });
+
+  it('formats audio content as a placeholder with mimeType and byte size', async () => {
+    const data = Buffer.alloc(256).toString('base64');
+    const client = fakeClient({
+      callTool: async () => ({ content: [{ type: 'audio', data, mimeType: 'audio/wav' }] }),
+    });
+    const tools = await loadMcpTools(client);
+    const output = await tools[0]!.execute({}, { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' });
+    expect(output).toBe('[audio audio/wav, 256 bytes]');
+  });
+
+  it('formats resource content as a placeholder with uri', async () => {
+    const client = fakeClient({
+      callTool: async () => ({
+        content: [
+          { type: 'resource', resource: { uri: 'file:///tmp/report.txt', mimeType: 'text/plain', text: 'hi' } },
+        ],
+      }),
+    });
+    const tools = await loadMcpTools(client);
+    const output = await tools[0]!.execute({}, { signal: new AbortController().signal, step: 0, toolCallId: 'c1', tenantId: 'default' });
+    expect(output).toBe('[resource file:///tmp/report.txt]');
+  });
+
   it('prefers structuredContent over text', async () => {
     const client = fakeClient({
       callTool: async () => ({ structuredContent: { answer: 42 }, content: [{ type: 'text', text: 'ignored' }] }),
