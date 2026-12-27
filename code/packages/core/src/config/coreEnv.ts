@@ -1,5 +1,13 @@
 import { getEnvBool, getEnvInt } from './env.js';
 
+export function getOpenAiTimeoutMs(env: NodeJS.ProcessEnv = process.env, fallback = 60_000): number {
+  const timeoutMs = getEnvInt('OPENAI_TIMEOUT_MS', fallback, env);
+  if (timeoutMs < 1) {
+    throw new Error('Invalid integer for OPENAI_TIMEOUT_MS: expected at least 1');
+  }
+  return timeoutMs;
+}
+
 /** Every boolean environment variable read by `@agent-fabric/core`. */
 export const CORE_BOOL_ENV_VARS = [
   'AUTH_OPEN_DEV_ALLOW_REMOTE',
@@ -53,7 +61,9 @@ export function assertCoreEnv(env: NodeJS.ProcessEnv = process.env): void {
   };
 
   checkAll(CORE_BOOL_ENV_VARS, (name) => getEnvBool(name, false, env));
-  checkAll(CORE_INT_ENV_VARS, (name) => getEnvInt(name, 0, env));
+  checkAll(CORE_INT_ENV_VARS, (name) =>
+    name === 'OPENAI_TIMEOUT_MS' ? getOpenAiTimeoutMs(env) : getEnvInt(name, 0, env),
+  );
 
   if (errors.length > 0) {
     throw new Error(`Invalid core environment settings: ${errors.join('; ')}`);
