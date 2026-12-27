@@ -1,7 +1,18 @@
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
-import { afterAll, describe, expect, it } from 'vitest';
-import { CROSS_ORIGIN_ALLOWED_HEADERS, createGuardedFetch } from '../../src/net/index.js';
+import dns from 'node:dns/promises';
+import http from 'node:http';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { CROSS_ORIGIN_ALLOWED_HEADERS, createGuardedFetch, sendWebhook } from '../../src/net/index.js';
+
+afterEach(() => vi.restoreAllMocks());
+
+function resolveLocalhost() {
+  return vi.spyOn(dns, 'lookup').mockResolvedValue([
+    { address: '::1', family: 6 },
+    { address: '127.0.0.1', family: 4 },
+  ] as never);
+}
 
 const servers: Server[] = [];
 const tcpServers: TcpServer[] = [];
@@ -41,6 +52,61 @@ afterAll(() => {
 });
 
 describe('createGuardedFetch', () => {
+  it.each(['GET', 'POST'])('tries the second checked localhost address for %s', async (method) => {
+    const { url, fetch } = await serve(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.end(`${req.method}:${Buffer.concat(chunks).toString()}`);
+    });
+    url.hostname = 'localhost';
+    const lookup = resolveLocalhost();
+    const response = await fetch(url, { method, body: method === 'POST' ? new Blob(['payload']) : undefined });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(`${method}:${method === 'POST' ? 'payload' : ''}`);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers a webhook body to the second checked localhost address', async () => {
+    const { url } = await serve(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.end(Buffer.concat(chunks));
+    });
+    url.hostname = 'localhost';
+    resolveLocalhost();
+    const response = await sendWebhook({ url: url.href, body: '{"event":"test"}', secret: 'test', egress: 'private', allowedPorts: [url.port] });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"event":"test"}');
+  });
+
+  it('does not retry errors after a connection was established', async () => {
+    const { url, fetch } = await serve((req) => req.socket.destroy());
+    url.hostname = 'localhost';
+    vi.spyOn(dns, 'lookup').mockResolvedValue([
+      { address: '127.0.0.1', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ] as never);
+    const request = vi.spyOn(http, 'request');
+    await expect(fetch(url, { method: 'POST', body: 'once' })).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the address loop immediately on caller abort', async () => {
+    const { url, fetch } = await serve((_req, res) => res.end('unexpected'));
+    url.hostname = 'localhost';
+    resolveLocalhost();
+    const controller = new AbortController();
+    const reason = new Error('caller stopped');
+    const original = http.request;
+    const request = vi.spyOn(http, 'request').mockImplementation(((...args: Parameters<typeof http.request>) => {
+      const outgoing = original(...args);
+      outgoing.once('error', () => controller.abort(reason));
+      return outgoing;
+    }) as typeof http.request);
+    await expect(fetch(url, { signal: controller.signal })).rejects.toBe(reason);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('uploads multipart FormData with Blob, Request and Headers', async () => {
     const { url, fetch } = await serve(async (req, res) => {
       const chunks = [];
