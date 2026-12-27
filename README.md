@@ -6,7 +6,7 @@ reference service template for the `af-*` suite.
 | Path | Contents |
 | --- | --- |
 | `code/` | npm workspace: `@agent-fabric/core`, `@agent-fabric/models`, `@agent-fabric/verify`, `af-template` |
-| `docs/` | Charter, architecture blueprint, Suite Chrome migration guide, release records |
+| `docs/` | Charter, architecture blueprint, adoption guides, models guide, Suite Chrome migration guide, release records |
 
 ## Install
 

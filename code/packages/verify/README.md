@@ -14,6 +14,7 @@ Requires Node.js `>=22.18.0`.
 
 ```bash
 npx af-verify [options] <serviceDir>
+npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewports <widths>] [--themes light,dark]
 ```
 
 ### Options
@@ -22,10 +23,13 @@ npx af-verify [options] <serviceDir>
 - `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http`, `mcp-events`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
 - `--checks <names>` — Enable opt-in checks (`adapters`, `ui`).
+- `--strict-adapters` — Fail the `adapters` check on R01-R25 copy findings instead of warning.
+- `--mode <mode>` — Service layout mode for adapter copy detection (`auto`, `next`, `single-package`, `non-next`; default `auto`).
 - `--strict-ui-tokens` — Fail the `ui` check on raw Tailwind color or arbitrary-size classes instead of warning.
 - `--scrub-dir <dir>` — Additional directory to scan with the public-repo scrub check (repeatable).
 - `--timeout <seconds>` — Per-check timeout in seconds (default `600`).
 - `-v, --verbose` — Print check output on success.
+- `-h, --help` — Show help.
 
 ## Checks
 
