@@ -161,6 +161,11 @@ describe('skill path helpers', () => {
     expect(mimeTypeForPath('a.sh')).toBe('text/x-shellscript');
     expect(mimeTypeForPath('a.json')).toBe('application/json');
     expect(mimeTypeForPath('a.unknownext')).toBe('text/plain');
+    expect(mimeTypeForPath('a.docx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x80, 0x81]))).toBe(
+      'application/octet-stream',
+    );
+    expect(mimeTypeForPath('a.unknownext', Buffer.from('hello UTF-8 ✓', 'utf8'))).toBe('text/plain');
+    expect(mimeTypeForPath('a.md', Buffer.from([0xff, 0xfe]))).toBe('text/markdown');
   });
 
   it.each(['5', 'null', 'false', '{ read: true }', '[skills:read, 5]'])('rejects invalid scope value %s', (value) => {

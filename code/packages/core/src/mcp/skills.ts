@@ -195,9 +195,25 @@ function isTextMimeType(mimeType: string): boolean {
   );
 }
 
-/** Resolves a MIME type from a file path, defaulting to `text/plain`. */
-export function mimeTypeForPath(filePath: string): string {
-  return MIME_BY_EXTENSION[path.extname(filePath).toLowerCase()] ?? 'text/plain';
+function isValidUtf8(bytes: Uint8Array): boolean {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves a MIME type from a file path, defaulting to `text/plain` when `bytes`
+ * are omitted or valid UTF-8, and `application/octet-stream` for non-UTF-8 bytes
+ * on an unknown extension.
+ */
+export function mimeTypeForPath(filePath: string, bytes?: Uint8Array): string {
+  const known = MIME_BY_EXTENSION[path.extname(filePath).toLowerCase()];
+  if (known !== undefined) return known;
+  if (bytes !== undefined && !isValidUtf8(bytes)) return 'application/octet-stream';
+  return 'text/plain';
 }
 
 function skillUri(name: string): string {
@@ -569,10 +585,11 @@ async function readSkillFileBytes(skill: LoadedSkill, relative: string): Promise
   if (skill.source.kind === 'memory') {
     const file = skill.source.files.get(relative);
     if (!file) return undefined;
+    const bytes = Buffer.from(file.content, 'utf8');
     return {
       path: relative,
-      bytes: Buffer.from(file.content, 'utf8'),
-      mimeType: file.mimeType ?? mimeTypeForPath(relative),
+      bytes,
+      mimeType: file.mimeType ?? mimeTypeForPath(relative, bytes),
     };
   }
   if (!skill.source.files.has(relative)) return undefined;
@@ -582,9 +599,24 @@ async function readSkillFileBytes(skill: LoadedSkill, relative: string): Promise
     throw new Error(`Path traversal rejected for skill ${JSON.stringify(skill.name)}`);
   }
   try {
-    return { path: relative, bytes: await readFile(absolute), mimeType: mimeTypeForPath(relative) };
+    const bytes = await readFile(absolute);
+    return { path: relative, bytes, mimeType: mimeTypeForPath(relative, bytes) };
   } catch (error) {
     throw sanitizeFsReadError(skill.name, relative, error);
+  }
+}
+
+async function resolveSupportMimeType(skill: LoadedSkill, relative: string): Promise<string> {
+  if (skill.source.kind === 'memory') {
+    return skill.source.files.get(relative)?.mimeType ?? mimeTypeForPath(relative);
+  }
+  const known = MIME_BY_EXTENSION[path.extname(relative).toLowerCase()];
+  if (known !== undefined) return known;
+  try {
+    const file = await readSkillFileBytes(skill, relative);
+    return file ? file.mimeType : mimeTypeForPath(relative);
+  } catch {
+    return mimeTypeForPath(relative);
   }
 }
 
@@ -821,11 +853,11 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     console.warn(`skills/list omits an ineligible skill: ${error instanceof Error ? error.message : String(error)}`);
   };
 
-  const listResources = (
+  const listResources = async (
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
-  ): Resource[] => {
+  ): Promise<Resource[]> => {
     const resources: Resource[] = [];
     for (const skill of authorizedSkills(scopes, scopeMatcher, auth)) {
       resources.push({
@@ -838,7 +870,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
         resources.push({
           uri: `skill://${skill.name}/${relative}`,
           name: `${skill.name}/${relative}`,
-          mimeType: mimeTypeForPath(relative),
+          mimeType: await resolveSupportMimeType(skill, relative),
         });
       }
     }
@@ -914,7 +946,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       );
 
       const template = new ResourceTemplate('skill://{name}/{+file}', {
-        list: (extra) => ({ resources: listResources(resolveScopes(extra), scopeMatcher, auth) }),
+        list: async (extra) => ({ resources: await listResources(resolveScopes(extra), scopeMatcher, auth) }),
       });
 
       server.registerResource(
