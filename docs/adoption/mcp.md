@@ -130,8 +130,9 @@ The sample omits `enabled` so core reads `MCP_ENABLED`, including its `_FILE` fo
 
 ### Template defaults and constructor validation
 
-`af-template` `/api/mcp` sets `allowedOrigins` from the origin of `PUBLIC_URL`
-(falling back to the configured public URL). It rate limits authenticated callers
+`af-template` `/api/mcp` sets `allowedOrigins` from `PUBLIC_URL`
+(falling back to `http://localhost:<PORT>` outside production, or `undefined` in
+production when `PUBLIC_URL` is unset). It rate limits authenticated callers
 to 120 requests/minute by default; `MCP_RATE_LIMIT_RPM` changes this value and `0`
 disables it. Core handlers themselves have no rate limit unless `rateLimit` is set.
 The sample above explicitly overrides the body limit to 1 MiB, origin allow-list,
@@ -144,7 +145,8 @@ supplied options at construction and throw a `TypeError` naming an invalid optio
 `maxOutputChars` must be an integer >= `200`; `maxBodyBytes` must be a positive
 integer, `0`, or `Infinity`; `rateLimit.limit` and `rateLimit.windowMs` must be
 positive integers; `allowedOrigins` must be `'any'` or an array of `'*'` / origin
-URLs with scheme and host (non-opaque origins). Omit `rateLimit` rather than setting
+URLs with scheme and host (non-opaque origins); `listTtlMs` and `maxSubscriptions`
+throw a `RangeError` if not non-negative integers. Omit `rateLimit` rather than setting
 its fields to zero, and use `['*']` rather than a bare `'*'`.
 
 ### What changes for users
@@ -222,7 +224,7 @@ export async function callRemoteTool(
 | Option | Default | Notes |
 | --- | --- | --- |
 | `url` | Required | Target Streamable HTTP MCP endpoint URL |
-| `token` | `undefined` | Optional Bearer token sent in `Authorization` |
+| `token` | `undefined` | Optional Bearer token or sync/async provider (`() => string \| Promise<string>`) sent in `Authorization`; a provider is re-invoked once on `401` and retried if the token changed |
 | `timeoutMs` (`DEFAULT_MCP_CLIENT_TIMEOUT_MS`) | `30_000` | Per-request timeout in ms |
 | `maxResultBytes` (`DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES`) | `1_048_576` (`1024 * 1024`) | Maximum HTTP response body size in bytes |
 | `egress` | `'public'` (`safeFetch` default) | `'public'`, `'private'`, or `'any'` forwarded to `safeFetch` |
@@ -252,7 +254,7 @@ export async function callRemoteTool(
 
 Providers created with `createSkillProvider(...)` from `@agent-fabric/core/mcp` need no change.
 
-However, services that implemented a **custom** `SkillProvider` against `@modelcontextprotocol/sdk` (`1.x`) passed Zod schemas directly to `server.server.setRequestHandler(<zod schema>, handler)` and imported `McpServer`, `ResourceTemplate`, `McpError`, and `ErrorCode` from `@modelcontextprotocol/sdk`. On `@agent-fabric/core` (`core-334`), `SkillProvider.register(server)` receives a `@modelcontextprotocol/server` (`2.6`) `McpServer`, so 1.x `setRequestHandler` calls cause every MCP request to return `500`.
+However, services that implemented a **custom** `SkillProvider` against `@modelcontextprotocol/sdk` (`1.x`) passed Zod schemas directly to `server.server.setRequestHandler(<zod schema>, handler)` and imported `McpServer`, `ResourceTemplate`, `McpError`, and `ErrorCode` from `@modelcontextprotocol/sdk`. On `@agent-fabric/core`, `SkillProvider.register(server)` receives a `@modelcontextprotocol/server` (`2.6`) `McpServer`, so 1.x `setRequestHandler` calls cause every MCP request to return `500`.
 
 ### Core call that replaces it
 
@@ -377,4 +379,4 @@ Directory-backed skill manifests calculate `size` and `sha256` from raw file byt
 
 ### How to go back
 
-- Prefer switching to `createSkillProvider` from `@agent-fabric/core/mcp` instead of maintaining a custom `SkillProvider`. Reverting to `@modelcontextprotocol/sdk` 1.x `setRequestHandler(<schema>, ...)` requires downgrading `@agent-fabric/core` before `core-334`.
+- Prefer switching to `createSkillProvider` from `@agent-fabric/core/mcp` instead of maintaining a custom `SkillProvider`. Reverting to `@modelcontextprotocol/sdk` 1.x `setRequestHandler(<schema>, ...)` is not supported on `0.4.0`.
