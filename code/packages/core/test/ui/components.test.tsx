@@ -9,6 +9,7 @@ import {
   AppShell,
   Button,
   ConfirmDialog,
+  FormField,
   Input,
   LoginScreen,
   PageLayout,
@@ -570,5 +571,42 @@ describe('UI primitives: Button, form fields, Tabs, RequestState, PageLayout', (
     expect(html).not.toContain('py-4');
     expect(html).not.toContain('md:px-6');
     expect(html).not.toContain('md:py-6');
+  });
+
+  it('FormField gives its child id and links hint via aria-describedby', () => {
+    const container = mount(
+      <FormField label="Username" hint="Letters and digits only">
+        <input type="text" aria-describedby="extra-help" />
+      </FormField>,
+    );
+    const label = container.querySelector('label');
+    const input = container.querySelector('input');
+    const hint = container.querySelector('p');
+
+    expect(input?.id).toBeTruthy();
+    expect(label?.getAttribute('for')).toBe(input?.id);
+    expect(hint?.id).toBeTruthy();
+    expect(hint?.textContent).toBe('Letters and digits only');
+    expect(input?.getAttribute('aria-describedby')).toContain('extra-help');
+    expect(input?.getAttribute('aria-describedby')).toContain(hint!.id);
+    expect(input?.getAttribute('aria-invalid')).toBeNull();
+  });
+
+  it('FormField links error via aria-describedby and sets aria-invalid on its child', () => {
+    const container = mount(
+      <FormField label="API Key" htmlFor="api-key-input" hint="Optional" error="Key is required">
+        <input type="text" />
+      </FormField>,
+    );
+    const label = container.querySelector('label');
+    const input = container.querySelector('input');
+    const alert = container.querySelector('[role="alert"]');
+
+    expect(input?.id).toBe('api-key-input');
+    expect(label?.getAttribute('for')).toBe('api-key-input');
+    expect(input?.getAttribute('aria-invalid')).toBe('true');
+    expect(alert?.id).toBeTruthy();
+    expect(alert?.textContent).toBe('Key is required');
+    expect(input?.getAttribute('aria-describedby')).toContain(alert!.id);
   });
 });

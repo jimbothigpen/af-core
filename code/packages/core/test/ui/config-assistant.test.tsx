@@ -533,4 +533,36 @@ describe('ConfigAssistantPanel safety and validation (core-507)', () => {
     expect(container.textContent).not.toContain('fast → accurate');
     expect(container.textContent).toContain('apiKey');
   });
+
+  it('announces errors with role="alert" and applied results with role="status"', async () => {
+    const errorConfig = configWith([]);
+    const errorRunner = runnerWithEvents([{ type: 'error', error: 'Model timeout', finishReason: 'error' }]).runner;
+    const errorContainer = mountPanel({ config: errorConfig, runner: errorRunner, schema });
+    await submitPrompt(errorContainer, 'Increase limit');
+
+    const alert = errorContainer.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('Model timeout');
+
+    const okConfig = configWith([{ key: 'search.limit', value: '10', isSecret: false }]);
+    const okRunner = runnerWithEvents([
+      {
+        type: 'tool_call',
+        id: 't-ok',
+        name: CONFIG_DIFF_TOOL,
+        arguments: { diffs: [{ key: 'search.limit', before: '10', after: '25' }] },
+      },
+    ]).runner;
+    const okContainer = mountPanel({ config: okConfig, runner: okRunner, schema });
+    await submitPrompt(okContainer, 'Raise limit to 25');
+
+    const applyBtn = Array.from(okContainer.querySelectorAll('button')).find((b) => b.textContent === 'Apply')!;
+    await act(async () => {
+      applyBtn.click();
+    });
+
+    const status = okContainer.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status?.textContent).toContain('Applied 1 change.');
+  });
 });
