@@ -762,4 +762,35 @@ describe('localUsersRoutes', () => {
     expect(deactivated?.isActive).toBe(false);
     expect(deactivated?.role).toBe('user');
   });
+
+  it('returns 404 for malformed percent-encoding in user address', async () => {
+    const { router, dbStore, setActor } = await setupRouter();
+    const admin = await dbStore.createUser({
+      username: 'admin-1',
+      passwordHash: await hashPassword('admin-password-1', FAST),
+      role: 'admin',
+    });
+    setActor({
+      ...createActor({ subject: admin.id, roles: ['admin'], authMethod: 'local' }),
+      issuedAtMs: Date.now(),
+    });
+
+    const getRes = await router(jsonReq('/api/auth/local-users/%E0%A4%A', 'GET'));
+    expect(getRes.status).toBe(404);
+    expect(await getRes.json()).toEqual({ error: 'not_found' });
+
+    const patchRes = await router(
+      jsonReq('/api/auth/local-users/%E0%A4%A', 'PATCH', { isActive: false }),
+    );
+    expect(patchRes.status).toBe(404);
+    expect(await patchRes.json()).toEqual({ error: 'not_found' });
+
+    const resetRes = await router(
+      jsonReq('/api/auth/local-users/%E0%A4%A/reset-password', 'POST', {
+        newPassword: 'new-password-1',
+      }),
+    );
+    expect(resetRes.status).toBe(404);
+    expect(await resetRes.json()).toEqual({ error: 'not_found' });
+  });
 });
