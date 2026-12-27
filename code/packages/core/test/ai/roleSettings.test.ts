@@ -296,7 +296,7 @@ describe('defineRoleCatalogue', () => {
     expect(res.content).toBe('reply:fast');
   });
 
-  it('works with a real ConfigManager and ignores damaged saved JSON with a warning', async () => {
+  it('works with a real ConfigManager and disables a role on damaged saved JSON with an error', async () => {
     const { ConfigManager, defineSettings } = await import('../../src/config/index.js');
     const schema = defineSettings({ 'ai.roles.writer': { type: 'string' } });
     const cfg = new ConfigManager({ schema, env: { AF_RSCH_ROLE_WRITER: 'env-model' } });
@@ -320,9 +320,74 @@ describe('defineRoleCatalogue', () => {
     await cfg.set('ai.roles.writer', '{"enabled":tru');
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      expect(catalogue.getSlot('writer').targets).toEqual([{ modelKey: 'env-model' }]);
+      const slot = catalogue.getSlot('writer');
+      expect(slot.enabled).toBe(false);
+      expect(slot.targets).toEqual([]);
+      expect(slot.error).toBeTruthy();
       expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(catalogue.resolveRole('writer')).toBeUndefined();
       expect(warnSpy.mock.calls[0]?.[0]).not.toContain('{"enabled":tru');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('disables role with error for unreadable saved values and keeps plain old target text working', () => {
+    const invalidValues: Array<{ label: string; value: string }> = [
+      { label: 'cut JSON with enabled false', value: '{"enabled":false,"targets":[' },
+      { label: 'cut JSON with enabled true', value: '{"enabled":true' },
+      { label: 'a number string', value: '123' },
+      { label: 'a raw number', value: 42 as unknown as string },
+      { label: 'an empty text', value: '' },
+      { label: 'whitespace-only text', value: '   ' },
+    ];
+
+    for (const { value } of invalidValues) {
+      const settingsStore = new Map<string, string>([['ai.roles.assistant', value]]);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const catalogue = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+          settings: { get: (k) => settingsStore.get(k) },
+          env: { AF_RSCH_ROLE_ASSISTANT: 'env-provider::env-model' },
+          createModel: (t) => makeFakeModel(t.modelKey),
+          defaultModel: makeFakeModel('default-model'),
+        });
+
+        const slot = catalogue.getSlot('assistant');
+        expect(slot.enabled).toBe(false);
+        expect(slot.targets).toEqual([]);
+        expect(typeof slot.error).toBe('string');
+        expect(slot.error!.length).toBeGreaterThan(0);
+        expect(slot.error).not.toContain(String(value).trim() || '__nonempty__');
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(catalogue.resolveRole('assistant')).toBeUndefined();
+        if (typeof value === 'string' && value.trim().length > 0) {
+          expect(warnSpy.mock.calls[0]?.[0]).not.toContain(value);
+        } else {
+          expect(warnSpy.mock.calls[0]?.[0]).not.toContain('42');
+        }
+      } finally {
+        warnSpy.mockRestore();
+      }
+    }
+
+    // Old plain form (bare target text) still works
+    const plainStore = new Map<string, string>([['ai.roles.writer', 'p1::m1, m2']]);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const catalogue = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+        settings: { get: (k) => plainStore.get(k) },
+        createModel: (t) => makeFakeModel(t.modelKey),
+      });
+      const slot = catalogue.getSlot('writer');
+      expect(slot).toEqual({
+        enabled: true,
+        targets: [{ providerId: 'p1', modelKey: 'm1' }, { modelKey: 'm2' }],
+        failOpen: false,
+      });
+      expect(slot.error).toBeUndefined();
+      expect(catalogue.resolveRole('writer')).toBeDefined();
+      expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
     }
