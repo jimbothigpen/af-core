@@ -1403,7 +1403,12 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             migrations: [...usersMigrations, ...apiKeysMigrations, ...auditMigrations],
           }),
         ).resolves.toMatchObject({
-          applied: ['0004_users_shared_columns', '0005_api_keys_shared_columns', '0006_audit_logs_shared_columns'],
+          applied: [
+            '0004_users_shared_columns',
+            '0005_api_keys_shared_columns',
+            '0006_audit_logs_shared_columns',
+            '0007_audit_logs_tenant_created_id_idx',
+          ],
         });
 
         if (client.backend === 'postgres') {

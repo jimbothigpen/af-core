@@ -779,6 +779,16 @@ export const auditMigrations: Migration[] = [
       ]);
     },
   },
+  {
+    id: '0007_audit_logs_tenant_created_id_idx',
+    targetTable: 'audit_logs',
+    pg: [
+      `CREATE INDEX IF NOT EXISTS audit_logs_tenant_created_id_idx ON audit_logs (tenant_id, created_at, id)`,
+    ],
+    sqlite: [
+      `CREATE INDEX IF NOT EXISTS audit_logs_tenant_created_id_idx ON audit_logs (tenant_id, created_at, id)`,
+    ],
+  },
 ];
 
 export interface MigrationResult {
