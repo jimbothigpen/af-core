@@ -853,3 +853,263 @@ describe('ConfigManager read during reload, getFresh, and custom invalidationCha
     await expect(mgr.set('mode', 'invalid')).rejects.toThrow(/choice/);
   });
 });
+
+describe('ConfigManager background reload retry and getFresh recovery', () => {
+  it('retries failed background reloads with 1, 2, 4 ... up to 60 s backoff until it succeeds', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let handler: ((message: string) => void) | undefined;
+      const redis = {
+        publish: vi.fn(),
+        subscribe: vi.fn(async (_channel: string, cb: (message: string) => void) => {
+          handler = cb;
+          return () => {};
+        }),
+      };
+
+      const rows = new Map<string, ConfigRow>([['feature', { key: 'feature', value: 'v1' }]]);
+      let loadCalls = 0;
+      let failuresRemaining = 0;
+      const store: ConfigStore = {
+        async loadAll() {
+          loadCalls += 1;
+          if (failuresRemaining > 0) {
+            failuresRemaining -= 1;
+            throw new Error('db fault');
+          }
+          return [...rows.values()];
+        },
+        async upsert(row) {
+          rows.set(row.key, row);
+        },
+        async remove(key) {
+          rows.delete(key);
+        },
+      };
+
+      const manager = new ConfigManager({ store, redis, env });
+      await manager.load();
+      await manager.subscribe();
+      expect(manager.get('feature')).toBe('v1');
+      expect(loadCalls).toBe(1);
+
+      // Update store, but fail twice before succeeding on the third attempt
+      rows.set('feature', { key: 'feature', value: 'v2' });
+      failuresRemaining = 2;
+
+      handler!('{}');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadCalls).toBe(2);
+      expect(manager.get('feature')).toBe('v1');
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // 1 s backoff before 2nd attempt
+      await vi.advanceTimersByTimeAsync(999);
+      expect(loadCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(loadCalls).toBe(3);
+      expect(manager.get('feature')).toBe('v1');
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+
+      // 2 s backoff before 3rd attempt (succeeds)
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(loadCalls).toBe(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(loadCalls).toBe(4);
+      expect(manager.get('feature')).toBe('v2');
+
+      // No further retries after success
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(loadCalls).toBe(4);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps retry backoff at 60 s and unrefs timers so they do not keep the process alive', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      let handler: ((message: string) => void) | undefined;
+      const redis = {
+        publish: vi.fn(),
+        subscribe: vi.fn(async (_channel: string, cb: (message: string) => void) => {
+          handler = cb;
+          return () => {};
+        }),
+      };
+
+      let loadCalls = 0;
+      let shouldFail = false;
+      const store: ConfigStore = {
+        async loadAll() {
+          loadCalls += 1;
+          if (shouldFail) throw new Error('db still down');
+          return [{ key: 'k', value: 'ok' }];
+        },
+        async upsert() {},
+        async remove() {},
+      };
+
+      const manager = new ConfigManager({ store, redis, env });
+      await manager.load();
+      await manager.subscribe();
+
+      shouldFail = true;
+      handler!('{}');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadCalls).toBe(2);
+
+      const expectedDelays = [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000];
+      for (const delay of expectedDelays) {
+        const prevCalls = loadCalls;
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(loadCalls).toBe(prevCalls);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(loadCalls).toBe(prevCalls + 1);
+      }
+
+      const retryTimerCalls = setTimeoutSpy.mock.calls.filter(
+        ([, ms]) => typeof ms === 'number' && expectedDelays.includes(ms),
+      );
+      expect(retryTimerCalls.length).toBeGreaterThanOrEqual(expectedDelays.length);
+      for (const result of setTimeoutSpy.mock.results) {
+        if (result.type === 'return' && result.value && typeof result.value === 'object') {
+          expect(typeof (result.value as NodeJS.Timeout).unref).toBe('function');
+        }
+      }
+
+      manager.unsubscribe();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('getFresh loads from the store at once while a reload is owed', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let handler: ((message: string) => void) | undefined;
+      const redis = {
+        publish: vi.fn(),
+        subscribe: vi.fn(async (_channel: string, cb: (message: string) => void) => {
+          handler = cb;
+          return () => {};
+        }),
+      };
+
+      const rows = new Map<string, ConfigRow>([['mode', { key: 'mode', value: 'v1' }]]);
+      let loadCalls = 0;
+      let failNext = false;
+      const store: ConfigStore = {
+        async loadAll() {
+          loadCalls += 1;
+          if (failNext) {
+            failNext = false;
+            throw new Error('transient fault');
+          }
+          return [...rows.values()];
+        },
+        async upsert(row) {
+          rows.set(row.key, row);
+        },
+        async remove(key) {
+          rows.delete(key);
+        },
+      };
+
+      const manager = new ConfigManager({ store, redis, env });
+      await manager.load();
+      await manager.subscribe();
+
+      rows.set('mode', { key: 'mode', value: 'v2' });
+      failNext = true;
+      handler!('{}');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadCalls).toBe(2);
+      expect(manager.get('mode')).toBe('v1');
+
+      // Store has recovered; getFresh loads at once without waiting for the 1 s retry timer
+      await expect(manager.getFresh('mode')).resolves.toBe('v2');
+      expect(loadCalls).toBe(3);
+      expect(manager.get('mode')).toBe('v2');
+
+      // Pending retry timer was cancelled by the successful reload
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(loadCalls).toBe(3);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops retrying after unsubscribe() including when unsubscribed mid-flight', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let handler: ((message: string) => void) | undefined;
+      const unsubRedis = vi.fn();
+      const redis = {
+        publish: vi.fn(),
+        subscribe: vi.fn(async (_channel: string, cb: (message: string) => void) => {
+          handler = cb;
+          return unsubRedis;
+        }),
+      };
+
+      let loadCalls = 0;
+      let shouldFail = false;
+      const store: ConfigStore = {
+        async loadAll() {
+          loadCalls += 1;
+          if (shouldFail) throw new Error('db down');
+          return [{ key: 'k', value: 'v1' }];
+        },
+        async upsert() {},
+        async remove() {},
+      };
+
+      const manager = new ConfigManager({ store, redis, env });
+      await manager.load();
+      await manager.subscribe();
+
+      shouldFail = true;
+      handler!('{}');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadCalls).toBe(2);
+
+      manager.unsubscribe();
+      expect(unsubRedis).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(loadCalls).toBe(2);
+
+      // Also verify unsubscribe() while a reload is in-flight prevents scheduling a retry on failure
+      let rejectInFlight!: (err: Error) => void;
+      store.loadAll = () => {
+        loadCalls += 1;
+        return new Promise((_resolve, reject) => {
+          rejectInFlight = reject;
+        });
+      };
+
+      await manager.subscribe();
+      handler!('{}');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadCalls).toBe(3);
+
+      manager.unsubscribe();
+      rejectInFlight(new Error('db failed after unsubscribe'));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(loadCalls).toBe(3);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
