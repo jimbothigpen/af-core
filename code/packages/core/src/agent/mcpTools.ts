@@ -23,16 +23,44 @@ export interface LoadMcpToolsOptions {
   onError?: (error: Error, toolName: string) => void;
 }
 
+function formatBinaryPart(
+  kind: 'image' | 'audio',
+  item: Record<string, unknown>,
+): string {
+  const mimeType = typeof item.mimeType === 'string' && item.mimeType !== '' ? item.mimeType : 'unknown';
+  const bytes = typeof item.data === 'string' ? Buffer.from(item.data, 'base64').byteLength : 0;
+  return `[${kind} ${mimeType}, ${bytes} bytes]`;
+}
+
+function formatContentPart(item: { type: string; text?: string; [key: string]: unknown }): string | null {
+  if (item.type === 'text') {
+    return typeof item.text === 'string' ? item.text : null;
+  }
+  if (item.type === 'image' || item.type === 'audio') {
+    return formatBinaryPart(item.type, item);
+  }
+  if (item.type === 'resource' || item.type === 'resource_link') {
+    const resource = item.resource as { uri?: unknown } | undefined;
+    const uri =
+      typeof resource?.uri === 'string' && resource.uri !== ''
+        ? resource.uri
+        : typeof item.uri === 'string' && item.uri !== ''
+          ? item.uri
+          : 'unknown';
+    return `[resource ${uri}]`;
+  }
+  return `[${item.type}]`;
+}
+
 function extractText(result: {
   content?: Array<{ type: string; text?: string; [key: string]: unknown }>;
   structuredContent?: unknown;
 }): unknown {
   if (result.structuredContent !== undefined) return result.structuredContent;
-  const text = (result.content ?? [])
-    .filter((item) => item.type === 'text' && typeof item.text === 'string')
-    .map((item) => item.text)
+  return (result.content ?? [])
+    .map(formatContentPart)
+    .filter((part): part is string => part !== null)
     .join('\n');
-  return text;
 }
 
 /**
