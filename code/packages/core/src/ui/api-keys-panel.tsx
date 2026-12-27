@@ -113,7 +113,8 @@ export function apiKeysApi(baseUrl = '/api/keys'): ApiKeysApi {
     async list(): Promise<readonly ApiKeyItem[]> {
       const data = await requestJson<ApiKeyItem[] | { items?: ApiKeyItem[] }>(normalizedBaseUrl);
       if (Array.isArray(data)) return data;
-      return Array.isArray(data?.items) ? data.items : [];
+      if (Array.isArray(data?.items)) return data.items;
+      throw new Error('Unexpected reply from the API keys list');
     },
 
     async create(input: CreateApiKeyInput): Promise<CreateApiKeyResult> {
@@ -233,6 +234,9 @@ export function ApiKeysPanel({
     try {
       const result = await apiRef.current.list();
       if (seq !== loadSeqRef.current) return;
+      if (!Array.isArray(result)) {
+        throw new Error('Unexpected reply from the API keys list');
+      }
       hasLoadedRef.current = true;
       setKeys([...result]);
     } catch (err) {

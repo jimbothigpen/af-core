@@ -529,4 +529,38 @@ describe('ApiKeysPanel', () => {
     expect(container.textContent).toContain('You no longer have access. Sign in again.');
     expect(container.textContent).toContain('Race Winner');
   });
+
+  it('reports an error instead of an empty list when the API keys reply is unexpected', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+
+    const fetchContainer = mount(<ApiKeysPanel scopes={SCOPES} />);
+    await flushAsync();
+
+    expect(fetchContainer.querySelector('[data-state="error"]')).not.toBeNull();
+    expect(fetchContainer.querySelector('[data-state="empty"]')).toBeNull();
+    expect(fetchContainer.textContent).toContain('Unexpected reply from the API keys list');
+    expect(fetchContainer.textContent).not.toContain('No API keys yet');
+
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue({} as unknown as ApiKeyItem[]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const customContainer = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    expect(customContainer.querySelector('[data-state="error"]')).not.toBeNull();
+    expect(customContainer.querySelector('[data-state="empty"]')).toBeNull();
+    expect(customContainer.textContent).toContain('Unexpected reply from the API keys list');
+    expect(customContainer.textContent).not.toContain('No API keys yet');
+  });
 });
