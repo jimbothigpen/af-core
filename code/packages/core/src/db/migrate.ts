@@ -811,6 +811,7 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
   const connection = acquired.client;
   let releaseError: boolean | Error | undefined;
   try {
+    await connection.query('SET statement_timeout = 0');
     await connection.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
     await connection.query('BEGIN');
     try {
@@ -871,6 +872,13 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
         throw unlockErr;
       }
     } finally {
+      if (!releaseError) {
+        try {
+          await connection.query('RESET statement_timeout');
+        } catch (resetErr) {
+          releaseError = resetErr instanceof Error ? resetErr : true;
+        }
+      }
       acquired.release(releaseError);
     }
   }
