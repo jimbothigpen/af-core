@@ -14,7 +14,7 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 
 - `@agent-fabric/models` — Full package surface including `ModelSlotRunner`, `RoleCircuitBreaker`, `resolveSlotRunner`, `toChatModel`, `toEmbedder` (`CoreAdapterOptions`), providers, registry, specialists, `scrubPii`, `SystemOneClient` (`POST /v1/systemone`), and the fail-open `RerankerClient` (`POST /rerank`).
 - `@agent-fabric/models/providers` — Provider adapters (`OpenAIProvider`, `AnthropicProvider`, `GeminiProvider`, `GroqProvider`, `OllamaProvider`, `LMStudioProvider`, `LemonadeProvider`, `TransformersProvider`), `createProviderInstance`, and `getModelProvidersUIConfigSection`.
-- `@agent-fabric/models/registry` — `ModelRegistry` and `createInMemoryRegistryCache` for model discovery and role routing.
+- `@agent-fabric/models/registry` — `ModelRegistry` and `createInMemoryRegistryCache` for provider management and model discovery.
 - `@agent-fabric/models/specialists` — `extractTextWithOcr`, `synthesizeSpeech`, `transcribeAudio`, `transcribeAudioWithStt`, and `sanitizeSpeechText`.
 - `@agent-fabric/models/pii-guard` — `scrubPii` outbound query redaction with strict response validation (`hadPii` boolean; when `hadPii` is true, a non-empty `redactedText` that differs from the input). It fails closed by default: an enabled `piiGuard` role slot with no usable target or with every target failed throws `PiiUnavailableError`. Set `failOpen: true` on the slot to return the input unredacted with `degraded: true` instead. A disabled slot returns the input unchanged.
 
@@ -30,7 +30,9 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 ## Provider Discovery & Error Reporting
 
 - `provider.discover({ timeoutMs = 8000, signal })` bounds model discovery requests and supports `AbortSignal` cancellation.
-- In `ModelRegistry`, failed or timed-out discovery returns empty `chatModels` / `embeddingModels` lists with `status: 'error'` and `error` set to the failure message (never a synthetic model entry), and `addProvider` / `updateProvider` run `Provider.parseAndValidate` before persisting settings.
+- In `ModelRegistry`, failed or timed-out discovery returns the provider's configured custom models (or empty `chatModels` / `embeddingModels` lists when none are configured) with `status: 'error'` and `error` set to the redacted failure message (truncated to 200 chars, never a synthetic model entry), and `addProvider` / `updateProvider` run `Provider.parseAndValidate` before persisting settings.
+
+See [docs/MODELS.md](../../docs/MODELS.md) for the shared `@agent-fabric/core/ai` contract and exported type inventory.
 
 ## License
 
