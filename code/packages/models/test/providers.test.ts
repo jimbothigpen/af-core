@@ -817,3 +817,222 @@ describe('providers metadata & helpers', () => {
     await expect(ollama.discover({ timeoutMs: 30 })).rejects.toThrow();
   });
 });
+
+describe('OpenAILLM stream completion with local HTTP server', () => {
+  async function withSseServer(
+    handler: (
+      req: import('node:http').IncomingMessage,
+      res: import('node:http').ServerResponse,
+    ) => void,
+    fn: (baseUrl: string) => Promise<void>,
+  ): Promise<void> {
+    const { createServer } = await import('node:http');
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer(handler);
+    server.on('connection', (sock) => {
+      sockets.add(sock);
+      sock.on('close', () => sockets.delete(sock));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = server.address() as import('node:net').AddressInfo;
+    try {
+      await fn(`http://127.0.0.1:${addr.port}/v1`);
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  it('throws stream_incomplete after yielded text when closed without finish_reason or [DONE]', async () => {
+    await withSseServer(
+      (_req, res) => {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+        });
+        res.write(
+          'data: {"choices":[{"delta":{"content":"The dose is 5"},"finish_reason":null}]}\n\n',
+        );
+        res.end();
+      },
+      async (baseUrl) => {
+        const llm = new OpenAILLM({
+          apiKey: 'key',
+          model: 'm',
+          baseURL: baseUrl,
+        });
+        const chunks: Array<{ contentChunk: string; done: boolean }> = [];
+        let caught: unknown;
+        try {
+          for await (const chunk of llm.streamText({
+            messages: [{ role: 'user', content: 'hi' }],
+          })) {
+            chunks.push({
+              contentChunk: chunk.contentChunk,
+              done: chunk.done,
+            });
+          }
+        } catch (err) {
+          caught = err;
+        }
+        expect(chunks).toEqual([
+          { contentChunk: 'The dose is 5', done: false },
+        ]);
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as { code?: string }).code).toBe('stream_incomplete');
+      },
+    );
+  });
+
+  it('succeeds when finish_reason is present without [DONE]', async () => {
+    await withSseServer(
+      (_req, res) => {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+        });
+        res.write(
+          'data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n',
+        );
+        res.write(
+          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        );
+        res.end();
+      },
+      async (baseUrl) => {
+        const llm = new OpenAILLM({
+          apiKey: 'key',
+          model: 'm',
+          baseURL: baseUrl,
+        });
+        const chunks: Array<{
+          contentChunk: string;
+          done: boolean;
+          finishReason?: string | null;
+        }> = [];
+        for await (const chunk of llm.streamText({
+          messages: [{ role: 'user', content: 'hi' }],
+        })) {
+          chunks.push({
+            contentChunk: chunk.contentChunk,
+            done: chunk.done,
+            finishReason: chunk.additionalInfo?.finishReason,
+          });
+        }
+        expect(chunks).toEqual([
+          { contentChunk: 'Hello', done: false, finishReason: null },
+          { contentChunk: '', done: true, finishReason: 'stop' },
+        ]);
+      },
+    );
+  });
+
+  it('succeeds when [DONE] is present without finish_reason', async () => {
+    await withSseServer(
+      (_req, res) => {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+        });
+        res.write(
+          'data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n',
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      },
+      async (baseUrl) => {
+        const llm = new OpenAILLM({
+          apiKey: 'key',
+          model: 'm',
+          baseURL: baseUrl,
+        });
+        const chunks: Array<{ contentChunk: string; done: boolean }> = [];
+        for await (const chunk of llm.streamText({
+          messages: [{ role: 'user', content: 'hi' }],
+        })) {
+          chunks.push({
+            contentChunk: chunk.contentChunk,
+            done: chunk.done,
+          });
+        }
+        expect(chunks).toEqual([{ contentChunk: 'Hello', done: false }]);
+      },
+    );
+  });
+
+  it('finds a [DONE] line that arrives in pieces, but not [DONE] inside the text', async () => {
+    for (const [end, complete] of [
+      [['data: [DO', 'NE]\n\n'], true],
+      [[], false],
+    ] as const) {
+      await withSseServer(
+        (_req, res) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write(
+            'data: {"choices":[{"delta":{"content":"\\ndata: [DONE]"},"finish_reason":null}]}\n\n',
+          );
+          void (async () => {
+            for (const part of end) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              res.write(part);
+            }
+            res.end();
+          })();
+        },
+        async (baseUrl) => {
+          const llm = new OpenAILLM({
+            apiKey: 'key',
+            model: 'm',
+            baseURL: baseUrl,
+          });
+          const read = async (): Promise<string> => {
+            let text = '';
+            for await (const chunk of llm.streamText({
+              messages: [{ role: 'user', content: 'hi' }],
+            })) {
+              text += chunk.contentChunk;
+            }
+            return text;
+          };
+          if (complete) expect(await read()).toBe('\ndata: [DONE]');
+          else
+            await expect(read()).rejects.toMatchObject({
+              code: 'stream_incomplete',
+            });
+        },
+      );
+    }
+  });
+
+  it('closes the request when the reader stops early', async () => {
+    let closed!: () => void;
+    const done = new Promise<void>((resolve) => {
+      closed = resolve;
+    });
+    await withSseServer(
+      (_req, res) => {
+        res.on('close', closed);
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(
+          'data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n',
+        );
+      },
+      async (baseUrl) => {
+        const llm = new OpenAILLM({
+          apiKey: 'key',
+          model: 'm',
+          baseURL: baseUrl,
+        });
+        for await (const chunk of llm.streamText({
+          messages: [{ role: 'user', content: 'hi' }],
+        })) {
+          expect(chunk.contentChunk).toBe('Hello');
+          break;
+        }
+        await done;
+      },
+    );
+  });
+});
