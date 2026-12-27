@@ -3,15 +3,12 @@
 import { useMemo } from 'react';
 import type { PublicLocalUser } from '@agent-fabric/core/auth';
 import {
-  ApiKeysPanel,
-  AuditPanel,
-  AuthenticationSection,
-  ConfigAssistantPanel,
   SettingsPage,
   auditApi,
+  standardSettingsSections,
+  userLabel,
   type ApiKeyScopeOption,
   type ConfigAssistantConfig,
-  type SettingsSection,
 } from '@agent-fabric/core/ui';
 
 export interface SettingsPanelProps {
@@ -24,10 +21,6 @@ export interface SettingsPanelProps {
   scopes?: readonly ApiKeyScopeOption[];
 }
 
-/**
- * Composes core settings sections (sign-in, API keys, admin-only audit log, assistant)
- * inside the shared `SettingsPage` with direct `?section=<id>` links.
- */
 export function SettingsPanel({
   service,
   version,
@@ -50,51 +43,23 @@ export function SettingsPanel({
     }),
     [service, version, localEnabled, oidcEnabled],
   );
-
-  const isAdmin = user?.role === 'admin';
-  const isOidcUser = authMethod === 'oidc' || Boolean(user?.readOnly);
-  const currentUserLabel = user
-    ? `Signed in as ${user.username} (${user.role})`
-    : undefined;
-
-  const sections = useMemo<SettingsSection[]>(
-    () => [
-      {
-        id: 'auth',
-        title: 'Sign-in',
-        render: () => (
-          <AuthenticationSection
-            localEnabled={localEnabled}
-            oidcEnabled={oidcEnabled}
-            isAdmin={isAdmin}
-            authMethod={isOidcUser ? 'oidc' : authMethod}
-            currentUserId={user?.id}
-            currentUserLabel={currentUserLabel}
-          />
-        ),
-      },
-      {
-        id: 'api-keys',
-        title: 'API Keys',
-        render: () => <ApiKeysPanel canManageAll={isAdmin} scopes={scopes} />,
-      },
-      ...(isAdmin
-        ? [
-            {
-              id: 'audit',
-              title: 'Audit Log',
-              render: () => <AuditPanel api={audit} />,
-            },
-          ]
-        : []),
-      {
-        id: 'assistant',
-        title: 'Assistant',
-        render: () => <ConfigAssistantPanel config={assistantConfig} service={service} />,
-      },
-    ],
-    [localEnabled, oidcEnabled, isAdmin, isOidcUser, user?.id, currentUserLabel, scopes, audit, assistantConfig, service],
-  );
+  const label = userLabel(user);
+  const sections = standardSettingsSections({
+    authentication: {
+      localEnabled,
+      oidcEnabled,
+      isAdmin: user?.role === 'admin',
+      authMethod: user?.readOnly ? 'oidc' : authMethod,
+      currentUserId: user?.id,
+      currentUserLabel: label ? `Signed in as ${label} (${user?.role})` : undefined,
+    },
+    apiKeys: { canManageAll: user?.role === 'admin', scopes },
+    modelRoles: { unavailable: 'Model roles are not configured for this service.' },
+    providers: { unavailable: 'Providers are not configured for this service.' },
+    mcpServers: { unavailable: 'MCP servers are not configured for this service.' },
+    audit: { api: audit },
+    assistant: { config: assistantConfig, service },
+  });
 
   return (
     <SettingsPage

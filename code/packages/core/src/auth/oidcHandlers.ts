@@ -185,12 +185,22 @@ function serializeTxCookie(
   return attrs.join('; ');
 }
 
+function isBlank(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+}
+
+/** Fills a missing session name from the identity: `name`, else `preferred_username`, else `email`. */
+function withSessionName(data: SessionData, identity: ExchangeAndVerifyResult): SessionData {
+  if (!isBlank(data.name)) return data;
+  const name = [identity.name, identity.preferredUsername, identity.email].find((value) => !isBlank(value));
+  return name === undefined ? data : { ...data, name };
+}
+
 function defaultSessionData(identity: ExchangeAndVerifyResult): SessionData {
   return {
     sub: identity.subject,
     tenantId: identity.tenantId,
     ...(identity.email ? { email: identity.email } : {}),
-    ...(identity.name ? { name: identity.name } : {}),
     roles: identity.roles,
     groups: identity.groups,
     authMethod: 'oidc',
@@ -371,7 +381,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
           sessionData = defaultSessionData(resolvedIdentity);
         }
 
-        const { setCookie } = await sessions.create(sessionData);
+        const { setCookie } = await sessions.create(withSessionName(sessionData, resolvedIdentity));
         return redirectResponse(safeReturnPath(tx.returnPath), [setCookie, clearTxCookie()]);
       } catch (err) {
         notifyRouteError(onError, err, 'callback');

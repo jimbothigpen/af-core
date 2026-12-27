@@ -20,7 +20,8 @@ import { scrubCheck } from './scrub.js';
 import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
 import { runGalleryCommand } from './gallery.js';
-import { uiCheck } from './ui.js';
+import { runShellReferenceCommand, shellCheck } from './shell.js';
+import { reportUnusedCoreParts, uiCheck } from './ui.js';
 
 interface NamedCheck {
   name: string;
@@ -68,9 +69,43 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
       check: adapterCheck(dir, { strictAdapters: options.strictAdapters, mode: options.mode }),
     });
   }
-  // Opt-in: `ui` is enabled with `--checks ui` (and `--only ui`).
-  if (options.checks.has('ui') || options.only?.has('ui')) {
-    checks.push({ name: 'ui', check: uiCheck(dir, { strictUiTokens: options.strictUiTokens }) });
+  // Opt-in: `ui` is enabled with `--checks ui`, `--only ui`, or `--strict-ui`.
+  if (
+    options.checks.has('ui') ||
+    options.only?.has('ui') ||
+    (options.strictUi && !options.only && !options.skip.has('ui'))
+  ) {
+    checks.push({
+      name: 'ui',
+      check: uiCheck(dir, {
+        strictUiTokens: options.strictUiTokens,
+        strictUi: options.strictUi,
+        strictAdapters: options.strictAdapters,
+      }),
+    });
+  }
+  // Opt-in: `shell` is enabled with `--checks shell` (and `--only shell`).
+  if (options.checks.has('shell') || options.only?.has('shell')) {
+    if (options.url) {
+      checks.push({
+        name: 'shell',
+        check: shellCheck({
+          baseUrl: options.url,
+          cookieFile: options.cookieFile,
+          shotDir: options.shellShot,
+        }),
+      });
+    } else if (options.checks.has('shell')) {
+      checks.push({
+        name: 'shell',
+        check: async () => ({
+          name: 'shell',
+          ok: false,
+          detail: '--checks shell requires --url <base-url>',
+          durationMs: 0,
+        }),
+      });
+    }
   }
 
   if (options.url) {
@@ -124,6 +159,7 @@ async function runCheckWithDeadline(entry: NamedCheck, baseOptions: RunCommandOp
 function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<string> {
   if (options.only) return options.only;
   const all = new Set<string>([...ALL_CHECK_NAMES, ...options.checks]);
+  if (options.strictUi) all.add('ui');
   for (const name of options.skip) all.delete(name);
   return all;
 }
@@ -144,6 +180,9 @@ function printResult(result: CheckResult, verbose: boolean): void {
 export async function main(argv: readonly string[]): Promise<number> {
   if (argv[0] === 'gallery') {
     return runGalleryCommand(argv.slice(1));
+  }
+  if (argv[0] === 'shell-ref') {
+    return runShellReferenceCommand(argv.slice(1));
   }
 
   const { options, errors } = parseArgs(argv);
@@ -178,6 +217,8 @@ export async function main(argv: readonly string[]): Promise<number> {
         process.stderr.write('af-verify: --only http requires --url <base-url>\n');
       } else if (name === 'mcp-events' && !options.url) {
         process.stderr.write('af-verify: --only mcp-events requires --url <base-url>\n');
+      } else if (name === 'shell' && !options.url) {
+        process.stderr.write('af-verify: --only shell requires --url <base-url>\n');
       } else if (name === 'tsc' && !existsSync(join(options.dir, 'tsconfig.json'))) {
         process.stderr.write(`af-verify: --only tsc requested, but no tsconfig.json in ${options.dir}\n`);
       } else {
@@ -203,6 +244,10 @@ export async function main(argv: readonly string[]): Promise<number> {
 
   const failed = results.filter((result) => !result.ok);
   const passed = results.length - failed.length;
+  if (options.reportUnused) {
+    const unusedReport = reportUnusedCoreParts(options.dir);
+    if (unusedReport) process.stdout.write(`\n${unusedReport}\n`);
+  }
   process.stdout.write(`\naf-verify: ${passed}/${results.length} checks passed\n`);
   return failed.length === 0 ? 0 : 1;
 }

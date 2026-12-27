@@ -10,8 +10,15 @@
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { ApiKeysPanel, type ApiKeysPanelProps } from './api-keys-panel.js';
+import { AuditPanel, type AuditListItem, type AuditPanelProps } from './audit-panel.js';
+import { ConfigAssistantPanel, type ConfigAssistantPanelProps } from './config-assistant-panel.js';
 import { cx } from './cx.js';
+import { AuthenticationSection, type AuthenticationSectionProps } from './local-users-panel.js';
+import { McpServersPanel, type McpServersPanelProps } from './mcp-servers-panel.js';
+import { ModelRolesPanel, type ModelRolesPanelProps } from './model-roles-panel.js';
 import { Card, EmptyState, PageHeader, PageLayout } from './primitives.js';
+import { ProvidersPanel, type ProvidersPanelProps } from './providers-panel.js';
 
 export interface SettingsSectionContext {
   canEdit: boolean;
@@ -24,6 +31,106 @@ export interface SettingsSection {
   render(context: SettingsSectionContext): ReactNode;
   canEdit?: boolean;
   lockedReason?: string;
+}
+
+/** A standard settings part, or a locked placeholder with the reason it is unavailable. */
+export type StandardSettingsPart<P> = P | { unavailable: string };
+
+export interface StandardSettingsSectionsInput {
+  authentication: StandardSettingsPart<AuthenticationSectionProps>;
+  apiKeys?: StandardSettingsPart<ApiKeysPanelProps>;
+  audit?: StandardSettingsPart<AuditPanelProps<AuditListItem>>;
+  modelRoles?: StandardSettingsPart<ModelRolesPanelProps>;
+  providers?: StandardSettingsPart<ProvidersPanelProps>;
+  mcpServers?: StandardSettingsPart<McpServersPanelProps>;
+  assistant?: StandardSettingsPart<ConfigAssistantPanelProps>;
+  /** Service-specific sections, rendered between the audit log and the assistant. */
+  own?: readonly SettingsSection[];
+}
+
+function unavailableReason(part: unknown): string | undefined {
+  if (typeof part !== 'object' || part === null) return undefined;
+  const value = (part as { unavailable?: unknown }).unavailable;
+  return typeof value === 'string' ? value : undefined;
+}
+
+function standardSection<P extends object>(
+  id: string,
+  title: string,
+  part: StandardSettingsPart<P> | undefined,
+  render: (props: P) => ReactNode,
+): SettingsSection | null {
+  if (!part) return null;
+  const reason = unavailableReason(part);
+  if (reason !== undefined) {
+    return { id, title, canEdit: false, lockedReason: reason, render: () => null };
+  }
+  return { id, title, render: () => render(part as P) };
+}
+
+/**
+ * Builds the fixed suite settings sections in suite order. Parts that are not
+ * passed are left out; a part passed as `{ unavailable: reason }` is rendered
+ * locked with that reason. Admin-only sections are left out unless
+ * `authentication.isAdmin` is true.
+ */
+export function standardSettingsSections({
+  authentication,
+  apiKeys,
+  audit,
+  modelRoles,
+  providers,
+  mcpServers,
+  assistant,
+  own = [],
+}: StandardSettingsSectionsInput): SettingsSection[] {
+  const isAdmin =
+    unavailableReason(authentication) === undefined &&
+    (authentication as AuthenticationSectionProps).isAdmin === true;
+
+  const sections: (SettingsSection | null)[] = [
+    standardSection<AuthenticationSectionProps>('auth', 'Sign-in', authentication, (props) => (
+      <AuthenticationSection {...props} />
+    )),
+    standardSection<ApiKeysPanelProps>('api-keys', 'API keys', apiKeys, (props) => (
+      <ApiKeysPanel {...props} />
+    )),
+  ];
+
+  if (isAdmin) {
+    sections.push(
+      standardSection<ModelRolesPanelProps>('models', 'Models', modelRoles, (props) => (
+        <ModelRolesPanel {...props} />
+      )),
+      standardSection<ProvidersPanelProps>('providers', 'Providers', providers, (props) => (
+        <ProvidersPanel {...props} />
+      )),
+    );
+  }
+
+  sections.push(
+    standardSection<McpServersPanelProps>('mcp-servers', 'MCP servers', mcpServers, (props) => (
+      <McpServersPanel {...props} />
+    )),
+  );
+
+  if (isAdmin) {
+    sections.push(
+      standardSection<AuditPanelProps<AuditListItem>>('audit', 'Audit log', audit, (props) => (
+        <AuditPanel {...props} />
+      )),
+    );
+  }
+
+  sections.push(...own);
+
+  sections.push(
+    standardSection<ConfigAssistantPanelProps>('assistant', 'Assistant', assistant, (props) => (
+      <ConfigAssistantPanel {...props} />
+    )),
+  );
+
+  return sections.filter((section): section is SettingsSection => section !== null);
 }
 
 export interface SettingsPageProps {

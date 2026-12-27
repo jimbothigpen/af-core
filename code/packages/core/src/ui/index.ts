@@ -96,8 +96,14 @@ export type {
   UpdateLocalUserPayload,
 } from './local-users-panel.js';
 
-export { SettingsPage } from './settings-page.js';
-export type { SettingsPageProps, SettingsSection, SettingsSectionContext } from './settings-page.js';
+export { SettingsPage, standardSettingsSections } from './settings-page.js';
+export type {
+  SettingsPageProps,
+  SettingsSection,
+  SettingsSectionContext,
+  StandardSettingsPart,
+  StandardSettingsSectionsInput,
+} from './settings-page.js';
 
 export { ProvidersPanel } from './providers-panel.js';
 export type { ProviderListItem, ProviderModelType, ProviderTypeDefinition, ProvidersPanelApi, ProvidersPanelProps } from './providers-panel.js';

@@ -12,6 +12,10 @@ export interface CliOptions {
   dir: string;
   /** Running service base URL for the HTTP contract checks. */
   url?: string;
+  /** Cookie file for authenticated browser checks (`--checks shell`). */
+  cookieFile?: string;
+  /** Directory to save `--checks shell` screenshots. */
+  shellShot?: string;
   /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,adapters,http,mcp-events`. */
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
@@ -24,6 +28,10 @@ export interface CliOptions {
   mode: ServiceMode;
   /** Fail `ui` check on raw Tailwind color or arbitrary-size classes. */
   strictUiTokens: boolean;
+  /** Fail `ui` check on all strict suite UI rules. */
+  strictUi: boolean;
+  /** Print unused `@agent-fabric/core` screens, settings sections, handlers, and helpers without failing. */
+  reportUnused: boolean;
   /** Extra directory to scrub in addition to the service dir. */
   scrubDirs: string[];
   verbose: boolean;
@@ -34,7 +42,7 @@ export interface CliOptions {
 
 export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'http', 'mcp-events'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
-export const OPT_IN_CHECK_NAMES = ['adapters', 'ui'] as const;
+export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
@@ -70,6 +78,8 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     strictAdapters: false,
     mode: 'auto',
     strictUiTokens: false,
+    strictUi: false,
+    reportUnused: false,
     scrubDirs: [],
     verbose: false,
     timeoutSeconds: 600,
@@ -94,6 +104,18 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         const res = takeOptionValue(argv, i, arg, errors);
         i = res.nextIndex;
         if (res.value !== undefined) options.url = res.value;
+        break;
+      }
+      case '--cookie-file': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.cookieFile = res.value;
+        break;
+      }
+      case '--shell-shot': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.shellShot = res.value;
         break;
       }
       case '--skip': {
@@ -144,6 +166,12 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
       case '--strict-ui-tokens':
         options.strictUiTokens = true;
         break;
+      case '--strict-ui':
+        options.strictUi = true;
+        break;
+      case '--report-unused':
+        options.reportUnused = true;
+        break;
       case '--scrub-dir': {
         const res = takeOptionValue(argv, i, arg, errors);
         i = res.nextIndex;
@@ -191,12 +219,16 @@ export function usage(): string {
     '',
     'Options:',
     '  --url <base-url>       Running service URL for the HTTP contract checks.',
+    '  --cookie-file <file>   Cookie file for authenticated browser checks (--checks shell).',
+    '  --shell-shot <dir>     Save --checks shell screenshots into <dir>.',
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,http,mcp-events).',
     '  --only <names>         Only run these checks (overrides --skip).',
-    '  --checks <names>       Enable opt-in checks (adapters, ui).',
+    '  --checks <names>       Enable opt-in checks (adapters, ui, shell).',
     '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning.',
     '  --mode <mode>          Service layout mode (auto, next, single-package, non-next).',
     '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes.',
+    '  --strict-ui            Enable strict suite UI contract checks (layout, components, tailwind, css).',
+    '  --report-unused        Print unused @agent-fabric/core screens, settings sections, and helpers without failing.',
     '  --scrub-dir <dir>      Extra directory to scrub (repeatable).',
     '  --timeout <seconds>    Per-check timeout (default 600).',
     '  -v, --verbose          Print command output on success.',

@@ -6,6 +6,9 @@ import {
   createOidcClient,
   createOidcHandlers,
   createSessionManager,
+  mergeUserInfoClaims,
+  type ExchangeAndVerifyResult,
+  type OidcOnUserResult,
   type OidcTokenAuthMethod,
 } from '../../src/auth/index.js';
 import { futureClaims, generateTestKey, pkceChallenge, signJwt } from './jwt-helpers.js';
@@ -38,6 +41,10 @@ function extractCookiePair(setCookieHeader: string): string {
 interface FakeProviderOptions {
   userInfoStatus?: number;
   nonceOverride?: string;
+  /** Replaces the default `email` / `name` claims of the ID token. */
+  idTokenProfile?: Record<string, unknown>;
+  /** Replaces the default `email` / `name` claims of the UserInfo response. */
+  userInfoProfile?: Record<string, unknown>;
   onTokenRequest?: (info: { headers: Headers; body: URLSearchParams }) => void;
 }
 
@@ -74,8 +81,7 @@ function createFakeProvider(options: FakeProviderOptions = {}) {
           iss: ISSUER,
           aud: CLIENT_ID,
           sub: 'oidc-user-123',
-          email: 'ada@example.test',
-          name: 'Ada Lovelace',
+          ...(options.idTokenProfile ?? { email: 'ada@example.test', name: 'Ada Lovelace' }),
           nonce: options.nonceOverride ?? record.nonce,
         }),
         key,
@@ -88,7 +94,10 @@ function createFakeProvider(options: FakeProviderOptions = {}) {
     }
     if (url === `${ISSUER}/userinfo`) {
       if (options.userInfoStatus !== undefined) return json({ error: 'down' }, options.userInfoStatus);
-      return json({ sub: 'oidc-user-123', email: 'ada@example.test', name: 'Ada Lovelace' });
+      return json({
+        sub: 'oidc-user-123',
+        ...(options.userInfoProfile ?? { email: 'ada@example.test', name: 'Ada Lovelace' }),
+      });
     }
     throw new Error(`Unexpected fetch URL: ${url}`);
   }) as typeof fetch;
@@ -734,5 +743,141 @@ describe('createOidcHandlers', () => {
     expect(invalidCodeText).not.toContain(ISSUER);
 
     expect(loggedErrors).toHaveLength(6);
+  });
+});
+
+async function signIn(
+  providerOpts: FakeProviderOptions,
+  onUser?: (identity: ExchangeAndVerifyResult) => OidcOnUserResult,
+) {
+  const provider = createFakeProvider(providerOpts);
+  const client = createOidcClient({
+    issuer: ISSUER,
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
+    redirectUri: REDIRECT_URI,
+    fetch: provider.fetchImpl,
+  });
+  const sessions = createSessionManager({ service: 'test-app', secret: SESSION_SECRET });
+  const handlers = createOidcHandlers({ client, sessions, txSecret: 'test-tx-secret', ...(onUser ? { onUser } : {}) });
+  const loginRes = await handlers.login(new Request('https://app.example.test/api/auth/login'));
+  const txCookie = extractCookiePair(loginRes.headers.getSetCookie()[0]!);
+  const { code, state } = provider.authorize(loginRes.headers.get('location')!);
+  const res = await handlers.callback(
+    new Request(
+      `https://app.example.test/api/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+      { headers: { cookie: txCookie } },
+    ),
+  );
+  expect(res.status).toBe(302);
+  const cookie = extractCookiePair(
+    res.headers.getSetCookie().find((c) => c.startsWith(`${sessions.cookieName}=`))!,
+  );
+  return sessions.get(new Request('https://app.example.test/api/me', { headers: { cookie } }));
+}
+
+describe('session name after OIDC sign-in', () => {
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ['name', { name: 'Ada Lovelace', preferred_username: 'ada', email: 'ada@example.test' }, 'Ada Lovelace'],
+    ['preferred_username', { preferred_username: 'ada', email: 'ada@example.test' }, 'ada'],
+    ['email', { email: 'ada@example.test' }, 'ada@example.test'],
+    ['preferred_username when name is blank', { name: ' ', preferred_username: 'ada' }, 'ada'],
+  ];
+
+  describe.each(cases)('taken from %s', (_source, profile, expected) => {
+    const providerOpts = { idTokenProfile: profile, userInfoProfile: profile };
+
+    it('without onUser', async () => {
+      const session = await signIn(providerOpts);
+      expect(session?.data?.name).toBe(expected);
+    });
+
+    it('when onUser returns no session data', async () => {
+      const session = await signIn(providerOpts, () => undefined);
+      expect(session?.data?.name).toBe(expected);
+    });
+
+    it.each([
+      ['no name', {}],
+      ['an undefined name', { name: undefined }],
+      ['a null name', { name: null }],
+      ['a blank name', { name: '' }],
+    ])('when onUser returns %s', async (_label, extra) => {
+      const returned = { sub: 'app-user-1', role: 'member', ...extra };
+      const session = await signIn(providerOpts, () => returned);
+      expect(session?.sub).toBe('app-user-1');
+      expect(session?.data).toMatchObject({ role: 'member', name: expected });
+      expect(returned).toEqual({ sub: 'app-user-1', role: 'member', ...extra });
+    });
+
+    it('keeps the name onUser returns', async () => {
+      const session = await signIn(providerOpts, () => ({ sub: 'app-user-1', name: 'Countess' }));
+      expect(session?.data?.name).toBe('Countess');
+    });
+  });
+
+  it('sets no name when the provider sends none of the three claims', async () => {
+    const providerOpts = { idTokenProfile: {}, userInfoProfile: {} };
+    expect((await signIn(providerOpts))?.data).not.toHaveProperty('name');
+    expect((await signIn(providerOpts, () => ({ sub: 'app-user-1' })))?.data ?? {}).not.toHaveProperty('name');
+  });
+});
+
+describe('email_verified from UserInfo', () => {
+  async function verifiedAfterSignIn(providerOpts: FakeProviderOptions) {
+    let claims: Record<string, unknown> = {};
+    await signIn(providerOpts, (identity) => {
+      claims = identity.claims;
+      return undefined;
+    });
+    return claims;
+  }
+
+  it('arrives together with an email from UserInfo', async () => {
+    const claims = await verifiedAfterSignIn({
+      idTokenProfile: {},
+      userInfoProfile: { email: 'ada@example.test', email_verified: true },
+    });
+    expect(claims).toMatchObject({ email: 'ada@example.test', email_verified: true });
+  });
+
+  it('arrives when UserInfo has the same email as the ID token', async () => {
+    const claims = await verifiedAfterSignIn({
+      idTokenProfile: { email: 'ada@example.test' },
+      userInfoProfile: { email: 'ada@example.test', email_verified: true },
+    });
+    expect(claims.email_verified).toBe(true);
+  });
+
+  it.each([
+    ['a different email', { email: 'other@example.test', email_verified: true }],
+    ['no email', { email_verified: true }],
+  ])('does not verify the ID token email when UserInfo has %s', async (_label, userInfoProfile) => {
+    const claims = await verifiedAfterSignIn({ idTokenProfile: { email: 'ada@example.test' }, userInfoProfile });
+    expect(claims.email).toBe('ada@example.test');
+    expect(claims).not.toHaveProperty('email_verified');
+  });
+
+  const base = { iss: ISSUER, sub: 'u1', aud: CLIENT_ID, exp: 2, iat: 1 };
+
+  it('keeps the value of the ID token', () => {
+    const merged = mergeUserInfoClaims(
+      { ...base, email: 'ada@example.test', email_verified: false },
+      { sub: 'u1', email: 'ada@example.test', email_verified: true },
+    );
+    expect(merged.email_verified).toBe(false);
+  });
+
+  it('takes the value belonging to an email from UserInfo over one the ID token sent without an email', () => {
+    const merged = mergeUserInfoClaims(
+      { ...base, email_verified: true },
+      { sub: 'u1', email: 'ada@example.test', email_verified: false },
+    );
+    expect(merged.email_verified).toBe(false);
+  });
+
+  it('ignores a value that is not a boolean', () => {
+    const merged = mergeUserInfoClaims(base, { sub: 'u1', email: 'ada@example.test', email_verified: 'false' });
+    expect(merged).not.toHaveProperty('email_verified');
   });
 });

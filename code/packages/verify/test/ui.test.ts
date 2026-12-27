@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { parseArgs } from '../src/args.js';
+import { parseArgs, usage } from '../src/args.js';
 import { main } from '../src/cli.js';
 import { buildGalleryHtml, captureSuiteGallery, DEFAULT_GALLERY_ROUTES, runGalleryCommand } from '../src/gallery.js';
 import { findUiViolations, uiCheck } from '../src/ui.js';
@@ -504,5 +504,425 @@ describe('Suite Chrome gallery', () => {
     expect(colorFindings.some((f) => f.message.includes('blue'))).toBe(true);
     expect(tokenFindings.some((f) => f.message.includes('--af-x'))).toBe(true);
     expect(tokenFindings.some((f) => f.message.includes('--af-y'))).toBe(true);
+  });
+});
+
+const STRICT_VALID_LAYOUT = `
+import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
+import { ServiceShell } from '@agent-fabric/core/next';
+import { ServiceDocument } from '@agent-fabric/core/next/document';
+
+export const metadata = serviceMetadata('af-test', { description: 'Test service' });
+export const viewport = serviceViewport();
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <ServiceDocument>
+      <ServiceShell
+        service={{ slug: 'af-test', name: 'af-test', version: '0.4.1' }}
+        nav={[{ id: 'home', label: 'Home', href: '/' }]}
+        session={null}
+      >
+        {children}
+      </ServiceShell>
+    </ServiceDocument>
+  );
+}
+`;
+
+const STRICT_VALID_TAILWIND = `
+import { serviceTailwindConfig } from '@agent-fabric/core/tailwind';
+
+export default serviceTailwindConfig({
+  content: ['./src/**/*.{ts,tsx}'],
+});
+`;
+
+const STRICT_VALID_CSS = `@import '@agent-fabric/core/styles.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+`;
+
+function writeStrictValidService(dir: string): void {
+  write(dir, 'package.json', JSON.stringify({
+    name: 'af-test',
+    version: '0.4.1',
+    dependencies: {
+      '@agent-fabric/core': '^0.4.1',
+      '@agent-fabric/models': '^0.4.0',
+    },
+    devDependencies: {
+      '@agent-fabric/verify': '^0.4.1',
+    },
+  }));
+  write(dir, 'tailwind.config.mjs', STRICT_VALID_TAILWIND);
+  write(dir, 'src/app/globals.css', STRICT_VALID_CSS);
+  write(dir, 'src/app/layout.tsx', STRICT_VALID_LAYOUT);
+}
+
+describe('af-verify --strict-ui and --report-unused', () => {
+  it('parses --strict-ui and --report-unused and lists them in usage', () => {
+    const { options, errors } = parseArgs(['--strict-ui', '--report-unused', './svc']);
+    expect(errors).toEqual([]);
+    expect((options as { strictUi?: boolean }).strictUi).toBe(true);
+    expect((options as { reportUnused?: boolean }).reportUnused).toBe(true);
+    expect(usage()).toContain('--strict-ui');
+    expect(usage()).toContain('--report-unused');
+  });
+
+  it('passes --strict-ui on a fully compliant service', async () => {
+    const dir = scratch();
+    writeStrictValidService(dir);
+    write(
+      dir,
+      'src/app/page.tsx',
+      `import { PageLayout, PageHeader, Button } from '@agent-fabric/core/ui';
+       export default function Home() {
+         return <PageLayout><PageHeader title="Home" /><Button>Go</Button></PageLayout>;
+       }\n`,
+    );
+
+    const res = await uiCheck(dir, { strictUi: true } as Parameters<typeof uiCheck>[1])(RUN_OPTIONS);
+    expect(res.ok).toBe(true);
+    expect(res.output).toBe('');
+  });
+
+  it('rule (1): rejects root layout without serviceMetadata or with own icons/manifest/themeColor under --strict-ui', () => {
+    const noMeta = scratch();
+    writeStrictValidService(noMeta);
+    write(
+      noMeta,
+      'src/app/layout.tsx',
+      `import { ServiceShell } from '@agent-fabric/core/next';
+       import { ServiceDocument } from '@agent-fabric/core/next/document';
+       export const metadata = { title: 'af-test', icons: { icon: '/icon.svg' }, manifest: '/manifest.json' };
+       export const viewport = { themeColor: '#000000' };
+       export default function RootLayout({ children }: { children: React.ReactNode }) {
+         return <ServiceDocument><ServiceShell service={{ slug: 'af-test', name: 'af-test' }} nav={[]} session={null}>{children}</ServiceShell></ServiceDocument>;
+       }\n`,
+    );
+
+    const findings = findUiViolations(noMeta, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const errors = findings.filter((f) => f.severity === 'error');
+    expect(errors.some((f) => f.message.includes('serviceMetadata'))).toBe(true);
+    expect(errors.some((f) => f.message.includes('icons'))).toBe(true);
+    expect(errors.some((f) => f.message.includes('manifest'))).toBe(true);
+    expect(errors.some((f) => f.message.includes('themeColor'))).toBe(true);
+    expect(errors.every((f) => f.file === 'src/app/layout.tsx' && typeof f.line === 'number')).toBe(true);
+  });
+
+  it('rule (2): rejects direct SuiteShell usage under --strict-ui and recommends ServiceShell', () => {
+    const dir = scratch();
+    writeStrictValidService(dir);
+    write(
+      dir,
+      'src/app/layout.tsx',
+      `import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
+       import { ServiceDocument } from '@agent-fabric/core/next/document';
+       import { SuiteShell } from '@agent-fabric/core/ui';
+       export const metadata = serviceMetadata('af-test');
+       export const viewport = serviceViewport();
+       export default function RootLayout({ children }: { children: React.ReactNode }) {
+         return <ServiceDocument><SuiteShell service={{ slug: 'af-test', name: 'af-test' }} nav={[]} user={null}>{children}</SuiteShell></ServiceDocument>;
+       }\n`,
+    );
+
+    const findings = findUiViolations(dir, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.message.includes('ServiceShell'));
+    expect(match).toBeDefined();
+    expect(match?.file).toBe('src/app/layout.tsx');
+    expect(match?.line).toBeGreaterThan(0);
+  });
+
+  it('rule (3): accepts SettingsPage with standardSettingsSections and rejects SettingsPage without it', () => {
+    const good = scratch();
+    writeStrictValidService(good);
+    write(
+      good,
+      'src/components/settings-panel.tsx',
+      `'use client';
+       import { SettingsPage, standardSettingsSections } from '@agent-fabric/core/ui';
+       export function SettingsPanel() {
+         const sections = standardSettingsSections({ authentication: { localEnabled: true, oidcEnabled: false, isAdmin: true } });
+         return <SettingsPage sections={sections} />;
+       }\n`,
+    );
+    expect(findUiViolations(good, { strictUi: true } as Parameters<typeof findUiViolations>[1])).toEqual([]);
+
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/components/settings-panel.tsx',
+      `'use client';
+       import { SettingsPage } from '@agent-fabric/core/ui';
+       export function SettingsPanel() {
+         return <SettingsPage sections={[]} />;
+       }\n`,
+    );
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.message.includes('standardSettingsSections'));
+    expect(match).toBeDefined();
+    expect(match?.file).toBe('src/components/settings-panel.tsx');
+    expect(match?.line).toBeGreaterThan(0);
+  });
+
+  it('rule (4): rejects lowercase imports from @agent-fabric/core/ui in files without use client', () => {
+    const good = scratch();
+    writeStrictValidService(good);
+    write(
+      good,
+      'src/components/client-comp.tsx',
+      `'use client';
+       import { userLabel } from '@agent-fabric/core/ui';
+       export function ClientComp() { return <span>{userLabel({ username: 'a' })}</span>; }\n`,
+    );
+    write(
+      good,
+      'src/app/page.tsx',
+      `import { PageLayout, type PageLayoutProps } from '@agent-fabric/core/ui';
+       export default function Page(_props: Partial<PageLayoutProps>) { return <PageLayout>ok</PageLayout>; }\n`,
+    );
+    expect(findUiViolations(good, { strictUi: true } as Parameters<typeof findUiViolations>[1])).toEqual([]);
+
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/app/page.tsx',
+      `import { userLabel } from '@agent-fabric/core/ui';
+       export default function Page() { return <span>{userLabel({ username: 'a' })}</span>; }\n`,
+    );
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.message.includes('userLabel'));
+    expect(match).toBeDefined();
+    expect(match?.file).toBe('src/app/page.tsx');
+    expect(match?.line).toBe(1);
+  });
+
+  it('rule (5): rejects raw form/table/dialog elements and window.confirm/alert under --strict-ui', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/components/raw-ui.tsx',
+      `'use client';
+       export function RawUi() {
+         const ok = () => window.confirm('sure?') || window.alert('hi');
+         return (
+           <div>
+             <button type="button" onClick={ok}>Click</button>
+             <input type="text" />
+             <select><option>a</option></select>
+             <textarea />
+             <table><tbody /></table>
+             <dialog />
+           </div>
+         );
+       }\n`,
+    );
+
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const msgs = findings.filter((f) => f.severity === 'error').map((f) => f.message).join('\n');
+    expect(msgs).toContain('Button');
+    expect(msgs).toContain('Input');
+    expect(msgs).toContain('Select');
+    expect(msgs).toContain('Textarea');
+    expect(msgs).toContain('DataTable');
+    expect(msgs).toContain('Dialog');
+    expect(msgs).toContain('ConfirmDialog');
+  });
+
+  it('rule (6): rejects unused exceptions and requires approvedBy when --strict-ui and --strict-adapters are both set', async () => {
+    const dir = scratch();
+    writeStrictValidService(dir);
+    write(dir, 'src/app/page.tsx', `export default function Page() { return <div className="bg-white">hi</div>; }\n`);
+    write(
+      dir,
+      'af-verify.json',
+      JSON.stringify({
+        ui: {
+          exceptions: [
+            { file: 'src/app/page.tsx', reason: 'Legacy migration' },
+            { file: 'src/app/unused.tsx', reason: 'No longer exists' },
+          ],
+        },
+      }),
+    );
+
+    const strictFindings = findUiViolations(dir, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    expect(strictFindings.some((f) => f.severity === 'error' && f.message.includes('src/app/unused.tsx'))).toBe(true);
+
+    const bothFindings = findUiViolations(dir, {
+      strictUi: true,
+      strictAdapters: true,
+    } as Parameters<typeof findUiViolations>[1]);
+    expect(bothFindings.some((f) => f.severity === 'error' && f.message.includes('approvedBy'))).toBe(true);
+
+    write(
+      dir,
+      'af-verify.json',
+      JSON.stringify({
+        ui: {
+          exceptions: [
+            { file: 'src/app/page.tsx', reason: 'Legacy migration', approvedBy: 'alice 2026-12-27' },
+          ],
+        },
+      }),
+    );
+    const approvedFindings = findUiViolations(dir, {
+      strictUi: true,
+      strictAdapters: true,
+    } as Parameters<typeof findUiViolations>[1]);
+    expect(approvedFindings.filter((f) => f.severity === 'error')).toEqual([]);
+  });
+
+  it('rule (7): --report-unused prints unused core parts without failing', async () => {
+    const dir = scratch();
+    writeStrictValidService(dir);
+    write(
+      dir,
+      'src/app/page.tsx',
+      `import { LoginScreen } from '@agent-fabric/core/ui';
+       export default function Page() { return <LoginScreen />; }\n`,
+    );
+
+    const out: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: unknown) => {
+      out.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    let code = -1;
+    try {
+      code = await main(['--only', 'ui', '--strict-ui', '--report-unused', dir]);
+    } finally {
+      process.stdout.write = origWrite;
+    }
+
+    const stdout = out.join('');
+    expect(code).toBe(0);
+    expect(stdout).not.toContain('LoginScreen');
+    expect(stdout).toContain('SettingsPage');
+    expect(stdout).toContain('auth');
+    expect(stdout).toContain('ops');
+    expect(stdout).toContain('mcp');
+    expect(stdout).toContain('db');
+    expect(stdout).toContain('cache');
+    expect(stdout).toContain('net');
+    expect(stdout).toContain('ai');
+  });
+
+  it('rule (8): rejects tailwind.config.* that is not serviceTailwindConfig', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'tailwind.config.mjs',
+      `import { afPreset } from '@agent-fabric/core/tailwind';
+       export default { content: ['./src/**/*.{ts,tsx}'], presets: [afPreset] };\n`,
+    );
+
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.message.includes('serviceTailwindConfig'));
+    expect(match).toBeDefined();
+    expect(match?.file).toBe('tailwind.config.mjs');
+    expect(match?.line).toBeGreaterThan(0);
+  });
+
+  it('rule (9): rejects globals.css with more than core styles.css import and Tailwind directives', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/app/globals.css',
+      `@import '@agent-fabric/core/styles.css';\n@tailwind base;\n@tailwind components;\n@tailwind utilities;\n.custom { padding: 4px; }\n`,
+    );
+
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.file === 'src/app/globals.css');
+    expect(match).toBeDefined();
+    expect(match?.line).toBe(5);
+  });
+
+  it('rule (10): rejects own html/body classes or ThemeProvider instead of ServiceDocument', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/app/layout.tsx',
+      `import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
+       import { ServiceShell } from '@agent-fabric/core/next';
+       import { ThemeProvider } from '@agent-fabric/core/ui';
+       export const metadata = serviceMetadata('af-test');
+       export const viewport = serviceViewport();
+       export default function RootLayout({ children }: { children: React.ReactNode }) {
+         return (
+           <html lang="en" className="my-html">
+             <body className="my-body">
+               <ThemeProvider defaultMode="dark">
+                 <ServiceShell service={{ slug: 'af-test', name: 'af-test' }} nav={[]} session={null}>{children}</ServiceShell>
+               </ThemeProvider>
+             </body>
+           </html>
+         );
+       }\n`,
+    );
+
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.message.includes('ServiceDocument'));
+    expect(match).toBeDefined();
+    expect(match?.file).toBe('src/app/layout.tsx');
+  });
+
+  it('rule (11): rejects max-width or side margins around whole content in a page or layout', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/app/page.tsx',
+      `export default function Page() {
+         return <main className="mx-auto max-w-4xl"><div>Hello</div></main>;
+       }\n`,
+    );
+
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.message.includes('PageLayout'));
+    expect(match).toBeDefined();
+    expect(match?.file).toBe('src/app/page.tsx');
+    expect(match?.line).toBe(2);
+  });
+
+  it('rule (12): warns when @agent-fabric/core, models, or verify is older than newest published minor version', () => {
+    const oldPkg = scratch();
+    writeStrictValidService(oldPkg);
+    write(
+      oldPkg,
+      'package.json',
+      JSON.stringify({
+        name: 'af-test',
+        version: '0.4.1',
+        dependencies: {
+          '@agent-fabric/core': '^0.3.2',
+          '@agent-fabric/models': '~0.3.0',
+        },
+        devDependencies: {
+          '@agent-fabric/verify': '^0.3.1',
+        },
+      }),
+    );
+
+    const findings = findUiViolations(oldPkg, {
+      strictUi: true,
+      publishedVersions: {
+        '@agent-fabric/core': '0.4.1',
+        '@agent-fabric/models': '0.4.0',
+        '@agent-fabric/verify': '0.4.1',
+      },
+    } as Parameters<typeof findUiViolations>[1]);
+    const warnings = findings.filter((f) => f.severity === 'warning' && f.file === 'package.json');
+    expect(warnings).toHaveLength(3);
   });
 });

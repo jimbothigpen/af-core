@@ -1,6 +1,16 @@
 import { defineConfig, type Options } from 'tsup';
 
-const external = ['better-sqlite3', 'pg', 'react', 'react-dom', 'react/jsx-runtime', 'react-dom/server'];
+const external = [
+  'better-sqlite3',
+  'pg',
+  'react',
+  'react-dom',
+  'react/jsx-runtime',
+  'react-dom/server',
+  'next',
+  'next/navigation',
+  'next/navigation.js',
+];
 
 const shared: Options = {
   format: ['esm'],
@@ -10,6 +20,16 @@ const shared: Options = {
   splitting: false,
   treeshake: true,
   external,
+};
+
+const externalizeCoreUiPlugin = {
+  name: 'externalize-core-ui',
+  setup(build: { onResolve: (opts: { filter: RegExp }, cb: () => { path: string; external: boolean }) => void }) {
+    build.onResolve({ filter: /^\.\.\/ui\/index\.js$/ }, () => ({
+      path: '@agent-fabric/core/ui',
+      external: true,
+    }));
+  },
 };
 
 export default defineConfig([
@@ -45,12 +65,30 @@ export default defineConfig([
   },
   {
     ...shared,
-    // `@agent-fabric/core/ui` ships React components used by Next.js App Router. esbuild
-    // strips module-level directives, so `scripts/add-use-client.mjs` re-adds
-    // the client boundary to the built entry after tsup completes.
+    // `@agent-fabric/core/next/document` is server-safe; keep `@agent-fabric/core/ui`
+    // external so `ThemeProvider` stays behind its `'use client'` module boundary.
+    entry: {
+      'next/document': 'src/next/document.tsx',
+    },
+    esbuildPlugins: [externalizeCoreUiPlugin],
+  },
+  {
+    ...shared,
+    // `@agent-fabric/core/ui` and `@agent-fabric/core/next` ship React client components
+    // used by Next.js App Router. esbuild strips module-level directives, so
+    // `scripts/add-use-client.mjs` re-adds the client boundary after tsup completes.
     entry: {
       'ui/index': 'src/ui/index.ts',
     },
+  },
+  {
+    ...shared,
+    // Keep `@agent-fabric/core/ui` external in `next/index` too so `ServiceShell`
+    // shares the same `ThemeProvider` context as `ServiceDocument`.
+    entry: {
+      'next/index': 'src/next/index.tsx',
+    },
+    esbuildPlugins: [externalizeCoreUiPlugin],
   },
   {
     ...shared,

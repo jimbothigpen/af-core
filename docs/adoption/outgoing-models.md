@@ -270,6 +270,30 @@ export function createGuardedModelProvider(apiKey: string) {
 
 Private model gateways need an explicit outbound host policy; do not switch to unrestricted global `fetch` to reach them.
 
+`SystemOneClient` and `askSystemOne` (`@agent-fabric/models`) take `state` as a string or an object. Answers are typed by `type`:
+
+```ts
+import { askSystemOne } from '@agent-fabric/models';
+
+const { answers } = await askSystemOne(
+  {
+    state: { ticket: { priority: 'high', open: true } },
+    questions: {
+      urgent: { type: 'noul', instructions: 'Is the ticket urgent?' },
+      team: { type: 'choice', instructions: 'Which team owns it?' },
+      risk: { type: 'score', instructions: 'How risky is it?' },
+    },
+  },
+  { baseUrl: process.env.SYSTEMONE_URL ?? '' },
+);
+
+answers.urgent; // noul: score = probability the answer is true
+answers.team; // choice: choice (best option), probabilities (per option), confidence
+answers.risk; // score: score (expected level index), probabilities, legend (level descriptions), confidence
+```
+
+The fields are typed as the server documents them and are not checked at runtime. An invalid `state` (neither string nor object) throws `Invalid SystemOne request`.
+
 ### Settings and defaults
 
 | Symbol / Env | Option / Setting | Default | Notes |
