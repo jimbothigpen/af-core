@@ -234,6 +234,52 @@ describe('providers metadata & helpers', () => {
     expect(loader).toHaveBeenCalledTimes(1);
   });
 
+  it('retries loading TransformerEmbedding after a failed load', async () => {
+    const loader = vi
+      .fn<() => Promise<(texts: string[]) => Promise<{ tolist(): unknown }>>>()
+      .mockRejectedValueOnce(new Error('load failed'))
+      .mockResolvedValueOnce(async (texts: string[]) => ({
+        tolist: () => texts.map((_, idx) => [idx + 0.5]),
+      }));
+    const embedder = new TransformerEmbedding({
+      model: 'Xenova/all-MiniLM-L6-v2',
+      pipelineLoader: loader,
+    });
+
+    await expect(embedder.embedText(['hello'])).rejects.toThrow('load failed');
+    expect(await embedder.embedText(['hello'])).toEqual([[0.5]]);
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares a single load attempt across concurrent TransformerEmbedding calls', async () => {
+    let resolveLoader!: (
+      pipe: (texts: string[]) => Promise<{ tolist(): unknown }>,
+    ) => void;
+    const loader = vi.fn(
+      () =>
+        new Promise<(texts: string[]) => Promise<{ tolist(): unknown }>>(
+          (resolve) => {
+            resolveLoader = resolve;
+          },
+        ),
+    );
+    const embedder = new TransformerEmbedding({
+      model: 'Xenova/all-MiniLM-L6-v2',
+      pipelineLoader: loader,
+    });
+
+    const first = embedder.embedText(['a']);
+    const second = embedder.embedChunks([{ content: 'b', metadata: {} }]);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    resolveLoader(async (texts: string[]) => ({
+      tolist: () => texts.map((t) => [t.length]),
+    }));
+
+    expect(await Promise.all([first, second])).toEqual([[[1]], [[1]]]);
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
   it('sends identical complete tool schemas and configurable numCtx in generateText and streamText', async () => {
     const capturedBodies: Array<Record<string, any>> = [];
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
