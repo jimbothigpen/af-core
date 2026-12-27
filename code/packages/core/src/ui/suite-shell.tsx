@@ -348,6 +348,27 @@ function SettingsControl({
 
 const SIDEBAR_EXPANDED = 'w-[240px]';
 const SIDEBAR_COLLAPSED = 'w-[72px]';
+const LOGOUT_REVOCATION_FAILED_MESSAGE =
+  'Signed out in this browser. The server could not end the session; it stays valid until it expires.';
+const LOGOUT_FAILED_MESSAGE = 'Sign-out failed, still signed in, try again.';
+
+async function resolveLogoutErrorMessage(res: Response): Promise<string> {
+  if (res.status === 503) {
+    try {
+      const body: unknown = await res.json();
+      if (
+        body &&
+        typeof body === 'object' &&
+        (body as Record<string, unknown>).error === 'session_revocation_failed'
+      ) {
+        return LOGOUT_REVOCATION_FAILED_MESSAGE;
+      }
+    } catch {
+      /* non-JSON or unreadable error body falls back to generic message */
+    }
+  }
+  return LOGOUT_FAILED_MESSAGE;
+}
 
 /** Locked application chrome shared across every Agent Fabric service. */
 export function SuiteShell({
@@ -454,12 +475,12 @@ export function SuiteShell({
             }
           }
         } else {
-          setLogoutError('Sign-out failed, still signed in, try again.');
+          setLogoutError(await resolveLogoutErrorMessage(res));
         }
       }
     } catch (error) {
       if (signedOut) throw error; // a fault of onLogoutComplete, not of the sign-out
-      setLogoutError('Sign-out failed, still signed in, try again.');
+      setLogoutError(LOGOUT_FAILED_MESSAGE);
     } finally {
       setLoggingOut(false);
     }

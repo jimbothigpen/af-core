@@ -417,7 +417,7 @@ async function defaultResolve(hostname: string): Promise<{ address: string; fami
 
 let warnedLegacyAlias = false;
 
-async function resolveTargets(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget[]> {
+export async function resolveTargets(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget[]> {
   const env = options.env ?? process.env;
   const legacy = getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', false, env);
   if (legacy && !warnedLegacyAlias) {
@@ -632,42 +632,33 @@ function requestOnce(
   });
 }
 
-async function requestAcrossTargets(
+export async function requestAcrossTargets<T>(
   targets: readonly ResolvedTarget[],
-  method: string,
-  headers: Record<string, string>,
-  body: string | Uint8Array | undefined,
-  maxBytes: number,
-  deadline: number,
   signal: AbortSignal,
-  onResponseChunk?: SafeFetchOptions['onResponseChunk'],
-): Promise<RawResponse> {
+  connectTimeout: (index: number) => number | undefined,
+  attempt: (target: ResolvedTarget, signal: AbortSignal, connected: () => void) => Promise<T>,
+): Promise<T> {
   for (let index = 0; index < targets.length; index += 1) {
     if (signal.aborted) {
       throw abortReason(signal);
     }
     let requestSent = false;
-    const remainingMs = Math.max(1, deadline - Date.now());
     const left = targets.length - index;
-    // An address that never answers may use only its share of the time, so that the next one gets a turn.
     const silent = new AbortController();
-    const connectTimer = left > 1
+    const timeoutMs = connectTimeout(index);
+    const connectTimer = timeoutMs !== undefined
       ? setTimeout(() => {
           if (!requestSent) silent.abort(new SafeFetchError('timeout', 'Connection timed out'));
-        }, remainingMs / left)
+        }, timeoutMs)
       : undefined;
+    connectTimer?.unref();
     try {
-      return await requestOnce(
+      return await attempt(
         targets[index]!,
-        method,
-        headers,
-        body,
-        maxBytes,
-        remainingMs,
         AbortSignal.any([signal, silent.signal]),
-        onResponseChunk,
         () => {
           requestSent = true;
+          clearTimeout(connectTimer);
         },
       );
     } catch (error) {
@@ -724,13 +715,12 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       const hopHeaders = crossOrigin ? filterCrossOriginHeaders(sourceHeaders) : { ...sourceHeaders };
       const response = await requestAcrossTargets(
         targets,
-        method,
-        hopHeaders,
-        body,
-        maxBytes,
-        deadline,
         signal,
-        options.onResponseChunk,
+        (index) => targets.length - index > 1 ? Math.max(1, deadline - Date.now()) / (targets.length - index) : undefined,
+        (target, attemptSignal, connected) => requestOnce(
+          target, method, hopHeaders, body, maxBytes, Math.max(1, deadline - Date.now()),
+          attemptSignal, options.onResponseChunk, connected,
+        ),
       );
       if (!REDIRECT_STATUSES.has(response.status)) {
         const nullBody = response.status === 204 || response.status === 205 || response.status === 304 || method === 'HEAD';

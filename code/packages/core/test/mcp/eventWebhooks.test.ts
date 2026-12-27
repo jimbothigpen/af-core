@@ -754,6 +754,71 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     },
   );
 
+  it.each(['at once', 'after a failed takeover'] as const)(
+    'delivers what happened before a renewal without a cursor at another process: %s',
+    async (scenario) => {
+      const { store } = await createSharedStore();
+      const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+      const tracker = makeSecretTracker();
+      const accepted: string[] = [];
+      const errors: string[] = [];
+      let unavailable = scenario === 'after a failed takeover';
+      const receiver = await startLocalReceiver(async (request) => {
+        const verified = await verifyWebhookRequest(request, tracker.secrets);
+        if (verified.kind === 'verification' || verified.kind === 'rejected') return verified.response;
+        if (verified.kind === 'event') accepted.push(verified.event.eventId);
+        return new Response(null, { status: 200 });
+      });
+      cleanups.push(receiver.close);
+      const connect = async (checkIntervalMs: number, isStillAllowed: () => boolean) => {
+        const conn = await connectV2(createMcpHandler({
+          name: 'webhooks-renewal-takeover',
+          version: '1.0.0',
+          logger: { error: (message: string) => void errors.push(message) } as never,
+          authenticate: () => makeAuth('alice', 'tenant-a'),
+          tools: [],
+          events: [makeOrderEvent(eventStore)],
+          eventOptions: {
+            checkIntervalMs,
+            // Without the takeover rounds only the renewal can bring the events back.
+            webhooks: { store, resume: false, isStillAllowed, trustedOrigins: [receiver.origin] },
+          },
+        }), 'tok');
+        cleanups.push(conn.close);
+        return conn;
+      };
+      const secret = generateWebhookSecret();
+      tracker.addPending(secret);
+      const params = {
+        name: 'order.created', arguments: {}, delivery: { mode: 'webhook', url: receiver.url, secret },
+      };
+      // The first process never looks for events again, as if it had died.
+      const a = await connect(60_000, () => true);
+      const sub = await a.client.request({ method: 'events/subscribe', params } as never, z.any());
+      tracker.bindSubscription(sub.id, secret);
+      for (const id of ['gap-1', 'gap-2']) eventStore.push({ id, tenantId: 'tenant-a', orderId: id });
+
+      const b = await connect(20, () => {
+        if (unavailable) throw new Error('permission service away');
+        return true;
+      });
+      const renew = () => b.client.request({ method: 'events/subscribe', params } as never, z.any());
+      if (unavailable) {
+        await expect(renew()).rejects.toThrow();
+        expect(errors).toContain('MCP webhook resume isStillAllowed failed');
+        expect(await store.get(sub.id)).toBeDefined();
+        unavailable = false;
+      }
+      const renewed = await renew();
+      cleanups.push(() => b.client.request({ method: 'events/unsubscribe', params } as never, z.any()));
+      expect(renewed.id).toBe(sub.id);
+      eventStore.push({ id: 'after', tenantId: 'tenant-a', orderId: 'after' });
+      await waitFor(() => accepted.length >= 3);
+      await sleep(200);
+      expect(accepted.sort()).toEqual(['after', 'gap-1', 'gap-2']);
+    },
+  );
+
   it('refuses private addresses when trustedOrigins is not configured', async () => {
     const { store } = await createSharedStore();
     const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];

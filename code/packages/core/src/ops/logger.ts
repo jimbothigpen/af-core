@@ -37,6 +37,7 @@ const SENSITIVE_SEGMENTS = new Set([
   'salt',
   'sessionid',
   'privatekey',
+  'signingkey',
   'passphrase',
   'dsn',
 ]);
@@ -46,6 +47,7 @@ const COMPACT_SENSITIVE_KEYS = [
   'connectionstring',
   'databaseurl',
   'privatekey',
+  'signingkey',
   'sessionid',
   'passphrase',
   'encryptionkey',
@@ -159,22 +161,25 @@ const WHOLE = new RegExp(
   'g',
 );
 
+const TEXT_SECRET_NAMES =
+  'password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|encryption[_-]?key|signing[_-]?key|session[_-]?id';
+
 /**
  * `password=`, `token=`, `secret=`, `api_key=`, also as the last part of a longer name
  * (`CLIENT_SECRET=`, `accessToken=`): the `=` makes it a labelled value. An
  * unquoted value ends at white space, at the next `name=` or before closing punctuation.
  */
 const LABELLED = new RegExp(
-  '((?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|encryption[_-]?key)[ \\t]*=[ \\t]*)(?!=)' +
+  `((?:${TEXT_SECRET_NAMES})[ \\t]*=[ \\t]*)(?!=)` +
     `("[^"\\n]*"|'[^'\\n]*'|\\[REDACTED\\]` +
     `|(?:(?![,;&][\\w.-]+=)[^\\s"'])*(?:(?![,;&][\\w.-]+=)[^\\s"',;&.)\\]}]))`,
   'gi',
 );
 
-/** JSON-style `"password":"..."` and similar quoted secret fields inside free text. */
+/** JSON-style `"password":"..."` (including escaped `\"` quotes) and similar quoted secret fields inside free text. */
 const JSON_LABELLED = new RegExp(
-  `(["'](?:[\\w-]*?(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|encryption[_-]?key|session[_-]?id))["'][ \\t]*:[ \\t]*)` +
-    `("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*')`,
+  String.raw`((?:\\"|["'])(?:[\w-]*?(?:${TEXT_SECRET_NAMES}))(?:\\"|["'])[ \t]*:[ \t]*)` +
+    String.raw`("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:\\\\\\"|\\[^"\n]|[^"\\\n])*\\")`,
   'gi',
 );
 
@@ -204,7 +209,7 @@ export function redactText(text: string): string {
     .replace(PREFIXED, (all, body: string) => (generated(body) ? REDACTED : all))
     .replace(WHOLE, REDACTED)
     .replace(JSON_LABELLED, (_all, label: string, quoted: string) => {
-      const quote = quoted[0]!;
+      const quote = quoted.startsWith('\\"') ? '\\"' : quoted[0]!;
       return `${label}${quote}${REDACTED}${quote}`;
     })
     .replace(HEADER_SECRET, (_all, label: string) => `${label}${REDACTED}`)

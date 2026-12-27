@@ -13,6 +13,7 @@ import {
   type SqliteDbClient,
   withTransaction,
   withWriteLock,
+  type TransactionClient,
 } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
@@ -167,6 +168,61 @@ describe('withTransaction (sqlite)', () => {
 
     const rows = client.sqlite.prepare('SELECT id, val FROM items').all();
     expect(rows).toEqual([{ id: '1', val: 'iso' }]);
+  });
+
+  it('runs a write started 60 ms later without await in its own transaction after another transaction rolls back', async () => {
+    let lateTx!: Promise<void>;
+    let lateLock!: Promise<void>;
+
+    await withTransaction(client, async () => {
+      lateTx = new Promise<void>((resolve, reject) => {
+        setTimeout(() => {
+          withTransaction(client, async (tx) => {
+            tx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('late-tx', 'keep');
+          }).then(resolve, reject);
+        }, 60);
+      });
+      lateLock = new Promise<void>((resolve, reject) => {
+        setTimeout(() => {
+          withWriteLock(client, () => {
+            client.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('late-lock', 'keep');
+          }).then(resolve, reject);
+        }, 60);
+      });
+    });
+
+    await expect(
+      withTransaction(client, async (tx) => {
+        tx.sqlite.prepare('INSERT INTO items (id, val) VALUES (?, ?)').run('rolled-back', 'discard');
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        throw new Error('abort');
+      }),
+    ).rejects.toThrow('abort');
+
+    await Promise.all([lateTx, lateLock]);
+
+    const rows = client.sqlite.prepare('SELECT id, val FROM items ORDER BY id').all();
+    expect(rows).toEqual([
+      { id: 'late-lock', val: 'keep' },
+      { id: 'late-tx', val: 'keep' },
+    ]);
+  });
+
+  it('throws when given a tx handle whose transaction has already ended', async () => {
+    let endedTx!: TransactionClient;
+    await withTransaction(client, async (tx) => {
+      endedTx = tx;
+    });
+
+    await expect(withTransaction(endedTx, async () => {})).rejects.toThrow(
+      'The transaction has already ended',
+    );
+
+    await withTransaction(client, async () => {
+      await expect(withTransaction(endedTx, async () => {})).rejects.toThrow(
+        'The transaction has already ended',
+      );
+    });
   });
 });
 

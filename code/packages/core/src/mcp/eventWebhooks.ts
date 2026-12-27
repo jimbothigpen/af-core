@@ -357,7 +357,7 @@ export function createSqlWebhookSubscriptionStore(
             .run(subId);
           return existing.secret_key;
         });
-        secretKey = await withWriteLock(client, () => deleteTx(id));
+        secretKey = await withWriteLock(client, () => deleteTx.immediate(id));
       }
 
       if (secretKey === undefined) return false;
@@ -442,7 +442,7 @@ export function createSqlWebhookSubscriptionStore(
           client.sqlite.prepare(pruneDeliveriesSql('@cutoff')).run({ cutoff: delCutoff });
           return rows.map((r) => r.secret_key);
         });
-        deletedKeys = await withWriteLock(client, () => pruneTx(beforeMs, deliveryCutoff));
+        deletedKeys = await withWriteLock(client, () => pruneTx.immediate(beforeMs, deliveryCutoff));
       }
 
       for (const key of deletedKeys) {
@@ -521,7 +521,7 @@ export function createSqlWebhookSubscriptionStore(
         }
         return 'busy';
       });
-      return withWriteLock(client, () => claimTx());
+      return withWriteLock(client, () => claimTx.immediate());
     },
 
     async completeDelivery(subscriptionId: string, eventId: string): Promise<void> {

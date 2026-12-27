@@ -680,6 +680,80 @@ describe('createMcpHandler hardening options (core-312)', () => {
       const noOrigin = await handler(pingRequest());
       expect(noOrigin.status).toBe(200);
     });
+
+    it('logs one PUBLIC_URL warning per handler when Origin is sent without PUBLIC_URL or allowedOrigins, and none when configured', async () => {
+      vi.stubEnv('PUBLIC_URL', '');
+
+      const logger1 = { error: vi.fn(), warn: vi.fn() };
+      const handler1 = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        logger: logger1,
+        tools: [],
+      });
+
+      // Request without Origin does not warn.
+      await handler1(pingRequest());
+      expect(logger1.warn).not.toHaveBeenCalled();
+
+      // Two requests with Origin warn exactly once for this handler, naming PUBLIC_URL.
+      await handler1(pingRequest({ origin: 'http://localhost' }));
+      await handler1(pingRequest({ origin: 'https://evil.example' }));
+      expect(logger1.warn).toHaveBeenCalledTimes(1);
+      expect(logger1.warn.mock.calls[0]?.[0]).toContain('PUBLIC_URL');
+
+      // A second handler instance logs its own single warning.
+      const logger2 = { error: vi.fn(), warn: vi.fn() };
+      const handler2 = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        logger: logger2,
+        tools: [],
+      });
+      await handler2(pingRequest({ origin: 'http://localhost' }));
+      expect(logger2.warn).toHaveBeenCalledTimes(1);
+
+      // No warning when PUBLIC_URL is set.
+      vi.stubEnv('PUBLIC_URL', 'https://public.example.com');
+      const loggerPublic = { error: vi.fn(), warn: vi.fn() };
+      const publicHandler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        logger: loggerPublic,
+        tools: [],
+      });
+      await publicHandler(pingRequest({ origin: 'https://public.example.com' }));
+      expect(loggerPublic.warn).not.toHaveBeenCalled();
+
+      // No warning when allowedOrigins is set (array or 'any').
+      vi.stubEnv('PUBLIC_URL', '');
+      const loggerList = { error: vi.fn(), warn: vi.fn() };
+      const listHandler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        allowedOrigins: ['https://app.example.com'],
+        logger: loggerList,
+        tools: [],
+      });
+      await listHandler(pingRequest({ origin: 'https://app.example.com' }));
+      expect(loggerList.warn).not.toHaveBeenCalled();
+
+      const loggerAny = { error: vi.fn(), warn: vi.fn() };
+      const anyHandler = createMcpHandler({
+        name: 'af-test',
+        version: '1.0.0',
+        authenticate: authFromHeader,
+        allowedOrigins: 'any',
+        logger: loggerAny,
+        tools: [],
+      });
+      await anyHandler(pingRequest({ origin: 'https://evil.example' }));
+      expect(loggerAny.warn).not.toHaveBeenCalled();
+    });
   });
 
   it('logs a failing audit hook after success and keeps the tool result', async () => {

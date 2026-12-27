@@ -51,12 +51,28 @@ export type TransactionClientFor<TClient extends DbClient | TransactionClient> =
 interface ActiveTxState {
   txClient: TransactionClient;
   savepointSeq: number;
+  active: boolean;
 }
 
-const txStorage = new AsyncLocalStorage<Map<object, ActiveTxState>>();
-const sqliteMutexes = new WeakMap<BetterSqliteDatabase, Promise<void>>();
-/** The locks that the current async call chain holds; `held` turns false on release, also for work it left running. */
-const lockStorage = new AsyncLocalStorage<Map<BetterSqliteDatabase, { held: boolean }>>();
+interface TransactionState {
+  txStorage: AsyncLocalStorage<Map<object, ActiveTxState>>;
+  txStates: WeakMap<TransactionClient, ActiveTxState>;
+  sqliteMutexes: WeakMap<BetterSqliteDatabase, Promise<void>>;
+  /** The locks that the current async call chain holds; `held` turns false on release, also for work it left running. */
+  lockStorage: AsyncLocalStorage<Map<BetterSqliteDatabase, { held: boolean }>>;
+}
+
+// Bump .v2 when the shared state shape changes; separately bundled entries must agree.
+const transactionStateKey = Symbol.for('@agent-fabric/core/transaction-state.v2');
+const sharedGlobal = globalThis as typeof globalThis & {
+  [transactionStateKey]?: TransactionState;
+};
+const { txStorage, txStates, sqliteMutexes, lockStorage } = sharedGlobal[transactionStateKey] ??= {
+  txStorage: new AsyncLocalStorage<Map<object, ActiveTxState>>(),
+  txStates: new WeakMap<TransactionClient, ActiveTxState>(),
+  sqliteMutexes: new WeakMap<BetterSqliteDatabase, Promise<void>>(),
+  lockStorage: new AsyncLocalStorage<Map<BetterSqliteDatabase, { held: boolean }>>(),
+};
 
 function resolveIsolationSql(isolation?: IsolationLevel): string | undefined {
   if (isolation === undefined) return undefined;
@@ -103,7 +119,11 @@ export async function withWriteLock<TResult>(
   client: DbClient | TransactionClient,
   fn: () => Promise<TResult> | TResult,
 ): Promise<TResult> {
-  if (client.backend === 'postgres' || txStorage.getStore()?.has(getRootKey(client)) || isTransactionClient(client)) {
+  if (
+    client.backend === 'postgres' ||
+    txStorage.getStore()?.get(getRootKey(client))?.active ||
+    isTransactionClient(client)
+  ) {
     return fn();
   }
   return withSqliteLock((client as SqliteDbClient).sqlite, async () => fn());
@@ -158,19 +178,32 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
   const isolationSql = resolveIsolationSql(options.isolation);
   const rootKey = getRootKey(client);
   const currentMap = txStorage.getStore();
-  const existingState = currentMap?.get(rootKey);
+  const rawState = currentMap?.get(rootKey);
+  const existingState = rawState?.active ? rawState : undefined;
+
+  if (isTransactionClient(client)) {
+    const txState = txStates.get(client);
+    if (txState) {
+      if (!txState.active) {
+        throw new Error('The transaction has already ended');
+      }
+      return runInSavepoint(
+        txState,
+        fn as (tx: TransactionClient) => Promise<TResult> | TResult,
+      );
+    }
+    if (existingState) {
+      return runInSavepoint(
+        existingState,
+        fn as (tx: TransactionClient) => Promise<TResult> | TResult,
+      );
+    }
+    throw new Error('The transaction has already ended');
+  }
 
   if (existingState) {
     return runInSavepoint(
       existingState,
-      fn as (tx: TransactionClient) => Promise<TResult> | TResult,
-    );
-  }
-
-  if (isTransactionClient(client)) {
-    const fallbackState: ActiveTxState = { txClient: client, savepointSeq: 0 };
-    return runInSavepoint(
-      fallbackState,
       fn as (tx: TransactionClient) => Promise<TResult> | TResult,
     );
   }
@@ -183,6 +216,7 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
     const poolClient = acquired.client;
     const beginSql = isolationSql ? `BEGIN ISOLATION LEVEL ${isolationSql}` : 'BEGIN';
     let releaseError: Error | undefined;
+    let state: ActiveTxState | undefined;
     try {
       await poolClient.query(beginSql);
       const txClient: PgTransactionClient = {
@@ -191,7 +225,9 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
         pool: rootClient.pool,
         client: poolClient,
       };
-      nextMap.set(rootKey, { txClient, savepointSeq: 0 });
+      state = { txClient, savepointSeq: 0, active: true };
+      txStates.set(txClient, state);
+      nextMap.set(rootKey, state);
       const result = await txStorage.run(nextMap, () =>
         fn(txClient as TransactionClientFor<TClient>),
       );
@@ -205,6 +241,7 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
       }
       throw error;
     } finally {
+      if (state) state.active = false;
       acquired.release(releaseError);
     }
   }
@@ -216,7 +253,9 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
       db: rootClient.db,
       sqlite: rootClient.sqlite,
     };
-    nextMap.set(rootKey, { txClient, savepointSeq: 0 });
+    const state: ActiveTxState = { txClient, savepointSeq: 0, active: true };
+    txStates.set(txClient, state);
+    nextMap.set(rootKey, state);
     try {
       const result = await txStorage.run(nextMap, () =>
         fn(txClient as TransactionClientFor<TClient>),
@@ -230,6 +269,8 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
         // Preserve the original callback error if rollback fails.
       }
       throw error;
+    } finally {
+      state.active = false;
     }
   });
 }

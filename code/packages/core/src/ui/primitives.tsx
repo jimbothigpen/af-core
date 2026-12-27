@@ -425,7 +425,7 @@ export function FormField({
     hint,
     childProps?.['aria-describedby'],
   );
-  const enhancedChild = childElement
+  const enhancedChild = childElement && (htmlFor === undefined || childProps?.id !== undefined)
     ? cloneElement(childElement, {
         id: childProps?.id ?? fieldId,
         'aria-describedby': describedBy,

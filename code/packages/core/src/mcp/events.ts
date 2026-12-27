@@ -219,6 +219,8 @@ interface StoredAuthRequest {
   headers: Headers;
   requestUrl: string;
   internal?: boolean;
+  /** Set for a webhook renewal without a cursor: the stored subscription that this process has to take over first. */
+  renewal?: { record?: WebhookSubscriptionRecord };
 }
 
 interface StoredSubscription extends StoredAuthRequest {
@@ -342,7 +344,17 @@ export function createMcpEventsController(options: {
         restartCursor: (...args: Parameters<SqlWebhookSubscriptionStore['restartCursor']>) =>
           guard('restartCursor', () => store.restartCursor!(...args)),
       } : {}),
-      get: (id) => guard('get', () => store.get(id)),
+      get: async (id) => {
+        const record = await guard('get', () => store.get(id));
+        const renewal = authStorage.getStore()?.renewal;
+        if (renewal && record && record.expiresAt > Date.now() && !subscriptions.has(id)) {
+          // Renewed here, watched elsewhere: going on would start "from now" and lose the events since the last
+          // delivery. The library reads the record before it changes anything, so the request can start again.
+          renewal.record = record;
+          throw new Error('Webhook subscriptions are unavailable');
+        }
+        return record;
+      },
       put: (record) => guard('put', async () => {
         const storedCtx = authStorage.getStore();
         if (storedCtx?.internal) {
@@ -685,6 +697,7 @@ export function createMcpEventsController(options: {
     }
   }
 
+  let mcpHandler: ((request: Request) => Promise<Response>) | undefined;
   let resumeStarted = false;
   let resuming = false;
 
@@ -793,6 +806,32 @@ export function createMcpEventsController(options: {
     }
   }
 
+  /** Runs a subscribe request without a cursor; a stored subscription that this process does not watch is taken over first. */
+  async function renewAfterTakeover<T>(event: McpEventDefinition<unknown, unknown>, run: () => Promise<T>): Promise<T> {
+    const stored = authStorage.getStore();
+    if (!stored || stored.internal || !mcpHandler) return run();
+    const renewal: NonNullable<StoredAuthRequest['renewal']> = {};
+    const attempt = () => authStorage.run({ ...stored, renewal }, run);
+    try {
+      return await attempt();
+    } catch (error) {
+      const { record } = renewal;
+      if (!record) throw error;
+      try {
+        await withinResumeTimeout(resumeSubscription(mcpHandler, event, record));
+      } catch (err) {
+        logResumeFault('MCP webhook takeover before a renewal failed', {
+          event: event.name,
+          subscriptionId: record.id,
+          error: redactSensitiveFields(err),
+        });
+        throw error;
+      }
+      // Without a takeover this is refused again: the receiver repeats its renewal, and nothing is lost.
+      return attempt();
+    }
+  }
+
   async function runResumeRound(
     handler: (request: Request) => Promise<Response>,
     isEnabled: () => boolean,
@@ -843,6 +882,7 @@ export function createMcpEventsController(options: {
     },
     getInternalAuth: (request) => internalAuths.get(request),
     startWebhookResume: (handler, isEnabled) => {
+      mcpHandler = handler;
       if (resumeStarted || !webhooks || webhooks.resume === false || !guardedStore) return;
       resumeStarted = true;
       const ttlMs = webhooks.ttlMs ?? DEFAULT_EVENT_WEBHOOK_TTL_MS;
@@ -886,9 +926,11 @@ export function createMcpEventsController(options: {
         const event = typeof name === 'string' ? eventsByName.get(name) : undefined;
         if (!event) return next(request, ctx);
         const authorized = await authorize(event, auth);
-        const result = await next(request, ctx);
-        // A renewal does not run onSubscribe, and it may reach another process than the first request.
         const mode = (params as { delivery?: { mode?: unknown } }).delivery?.mode;
+        const result = mode === 'webhook' && ((params as { cursor?: unknown }).cursor ?? null) === null
+          ? await renewAfterTakeover(event, () => next(request, ctx))
+          : await next(request, ctx);
+        // A renewal does not run onSubscribe, and it may reach another process than the first request.
         const id = (result as { id?: unknown } | undefined)?.id;
         if (mode === 'webhook' && typeof id === 'string') {
           const cursor = (result as { cursor?: unknown }).cursor;
