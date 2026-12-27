@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { scanForSecrets } from '../src/scrub.js';
+import { scanForSecrets, scrubCheck } from '../src/scrub.js';
+import { main as cliMain } from '../src/cli.js';
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'af-verify-scrub-'));
@@ -279,6 +280,108 @@ describe('af-verify scrub', () => {
       writeFileSync(join(dir, 'dist', 'Containerfile'), `ENV HOST=${secret}\n`);
       writeFileSync(join(dir, 'dist', 'entrypoint'), `HOST=${secret}\n`);
       expect(scanForSecrets([dir])).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('flags af_live_ keys, service keys, whsec_ secrets, private key headers, and user:password@ URLs', () => {
+    const dir = tempDir();
+    try {
+      const afKey = ['af', 'live', 'secretkey12345'].join('_');
+      const svcKey = ['rsch', 'live', 'secretkey12345'].join('_');
+      const prefixedSvcKey = ['af', 'wiki', 'live', 'secretkey12345'].join('_');
+      const whsec = ['whsec', 'secretvalue12345'].join('_');
+      const pemHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+      const rsaHeader = ['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ');
+      const dbUrl = ['postgres://admin', 's3cr3tPass@db.prod.test:5432/app'].join(':');
+
+      writeFileSync(
+        join(dir, 'secrets.ts'),
+        [
+          `const a = "${afKey}";`,
+          `const b = "${svcKey}";`,
+          `const c = "${prefixedSvcKey}";`,
+          `const d = "${whsec}";`,
+          `const e = "${pemHeader}";`,
+          `const f = "${rsaHeader}";`,
+          `const g = "${dbUrl}";`,
+          '',
+        ].join('\n'),
+      );
+
+      const findings = scanForSecrets([dir]);
+      const matches = findings.map((finding) => finding.match);
+      expect(matches).toContain(afKey);
+      expect(matches).toContain(svcKey);
+      expect(matches).toContain(prefixedSvcKey);
+      expect(matches).toContain(whsec);
+      expect(matches).toContain(pemHeader);
+      expect(matches).toContain(rsaHeader);
+      expect(matches).toContain(dbUrl);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows obvious placeholders (xxx, example, <...>, your-) for keys, secrets, headers, and URLs', () => {
+    const dir = tempDir();
+    try {
+      const samples = [
+        ['af', 'live', 'xxxxxxxxxxxx'].join('_'),
+        ['af', 'live', 'example12345'].join('_'),
+        ['af', 'live', '<token>'].join('_'),
+        ['af', 'live', 'your-key-here'].join('_'),
+        ['example', 'live', '1234567890'].join('_'),
+        ['svc', 'live', 'your-service-key'].join('_'),
+        ['svc', 'live', 'xxx_12345678'].join('_'),
+        ['<service>', 'live', '<key>'].join('_'),
+        ['whsec', 'xxxxxxxxxxxx'].join('_'),
+        ['whsec', 'example12345'].join('_'),
+        ['whsec', '<secret>'].join('_'),
+        ['whsec', 'your-webhook-secret'].join('_'),
+        ['postgres://your-user', 'your-pass@localhost:5432/db'].join(':'),
+        ['postgres://user', 'xxx@localhost:5432/db'].join(':'),
+        ['https://<user>', '<password>@localhost:8200'].join(':'),
+        ['https://user', 'pass@db.example.com:5432/app'].join(':'),
+        ['-----BEGIN', 'EXAMPLE', 'PRIVATE KEY-----'].join(' '),
+        ['-----BEGIN', '<TYPE>', 'PRIVATE KEY-----'].join(' '),
+      ];
+      writeFileSync(
+        join(dir, 'placeholders.md'),
+        samples.map((sample) => `example: \`${sample}\``).join('\n') + '\n',
+      );
+      expect(scanForSecrets([dir])).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when --scrub-dir does not exist or cannot be read', async () => {
+    const dir = tempDir();
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fixture', version: '0.0.0' }));
+      const missing = join(dir, 'no-such-dir');
+
+      expect(() => scanForSecrets([missing])).toThrow();
+      const checkResult = await scrubCheck([missing])({ cwd: dir, timeoutMs: 5000, verbose: false });
+      expect(checkResult.ok).toBe(false);
+
+      const exitCode = await cliMain(['--only', 'scrub', '--scrub-dir', missing, dir]);
+      expect(exitCode).toBe(1);
+
+      if (process.getuid?.() !== 0) {
+        const locked = join(dir, 'locked');
+        mkdirSync(locked);
+        chmodSync(locked, 0o000);
+        try {
+          expect(() => scanForSecrets([locked])).toThrow();
+          const lockedExit = await cliMain(['--only', 'scrub', '--scrub-dir', locked, dir]);
+          expect(lockedExit).toBe(1);
+        } finally {
+          chmodSync(locked, 0o755);
+        }
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
