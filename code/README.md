@@ -4,7 +4,7 @@ npm workspaces root for the public, deployment-agnostic `af-*` shared code:
 
 | Workspace | Package | Purpose |
 | --- | --- | --- |
-| `packages/core` | `@agent-fabric/core` | Shared libs: `db`, `config`, `secrets`, `auth`, `ops`, `net`, `cache`, `storage`, `otel`, `mcp`, `ai`, `agent`, `ui`, `icons`, `tailwind`, `styles.css` |
+| `packages/core` | `@agent-fabric/core` | Shared libs: `db`, `config`, `secrets`, `auth`, `ops`, `net`, `cache`, `storage`, `otel`, `mcp`, `ai`, `agent`, `ui`, `icons`, `tailwind`, `testing`, `styles.css` |
 | `packages/models` | `@agent-fabric/models` | Agent model providers, registry, multimodal specialists, PII guard |
 | `packages/verify` | `@agent-fabric/verify` | `af-verify` pre-release verification CLI |
 | `template` | `af-template` | Reference Next.js service (App Router, standalone) |
@@ -32,7 +32,7 @@ npm test
 ## `@agent-fabric/core` subpaths
 
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary, optional SQLite fallback) + `runAdvisoryMigrations`
-- `@agent-fabric/core/config` — `getEnvOrFile`, AES-256-GCM `enc:v1:` secrets, `ConfigManager`
+- `@agent-fabric/core/config` — `getEnvOrFile`, AES-256-GCM `enc:v1:` secrets, `ConfigManager` (`@agent-fabric/core/config/schema` for Zod schema helpers)
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 - `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local users, `<svc>_live_*` keys + `af_live_*` introspection, CSRF, audit
 - `@agent-fabric/core/ops` — `/api/health`, `/api/ready`, `/api/capabilities`, `/api/openapi.json`, UI gate, security headers, body limits, redacting JSON logger
@@ -47,6 +47,7 @@ npm test
 - `@agent-fabric/core/icons` — **server/build-time** SVG + PNG favicon/manifest generators (uses `node:zlib`; do not import into client bundles)
 - `@agent-fabric/core/tailwind` — design tokens + `afPreset`
 - `@agent-fabric/core/styles.css` — base surface, typography, and scrollbar CSS (theme-aware via `[data-theme]` / `.dark`).
+- `@agent-fabric/core/testing` — `fakeOidcProvider`, `fakeAfKeys`, and `temporaryDb` test helpers.
 ## `@agent-fabric/core/db`
 
 `createDbClient()` selects PostgreSQL whenever `DATABASE_URL` (or `DATABASE_URL_FILE`) is
@@ -68,7 +69,7 @@ docker build -f code/template/Dockerfile --secret id=npmrc,src=/path/to/.npmrc .
 ```
 
 The template exposes the normalized contract: `GET /api/health`, `GET /api/ready`,
-`POST /api/mcp` (bearer auth; `401` + `WWW-Authenticate: Bearer` without a token).
+`POST /api/mcp` (bearer auth; `401` + `WWW-Authenticate: Bearer` without a token). See [`template/README.md`](template/README.md) for quick start, auth, and MCP event details.
 
 ## `af-verify`
 
@@ -76,6 +77,8 @@ The template exposes the normalized contract: `GET /api/health`, `GET /api/ready
 node packages/verify/dist/cli.js [--url http://localhost:3000] [--skip tsc,eslint] [--checks ui,adapters] <serviceDir>
 node packages/verify/dist/cli.js --only scrub,tool-prefix <serviceDir>
 ```
+
+See [`packages/verify/README.md`](packages/verify/README.md) for all options and checks.
 
 Runs `tsc --noEmit`, `eslint`, `npm test`, `npm run build`, the public-repo scrub, the
 `tool-prefix` note, and (when `--url` is given) the HTTP/MCP contract checks. `--checks adapters` opts into the

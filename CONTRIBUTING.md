@@ -4,7 +4,7 @@ Thank you for contributing to Agent Fabric (`af-core`).
 
 ## Workspace Structure
 
-- `code/packages/core` — `@agent-fabric/core` shared runtime libraries (`db`, `config`, `auth`, `mcp`, `ops`, `ai`, `agent`, `ui`, `tailwind`, `icons`, `net`, `cache`, `storage`, `otel`, `secrets`)
+- `code/packages/core` — `@agent-fabric/core` shared runtime libraries (`db`, `config`, `auth`, `mcp`, `ops`, `ai`, `agent`, `ui`, `tailwind`, `icons`, `net`, `cache`, `storage`, `otel`, `secrets`, `testing`)
 - `code/packages/verify` — `@agent-fabric/verify` (`af-verify` pre-release verification CLI)
 - `code/packages/models` — `@agent-fabric/models` model providers, registry, specialists, and PII guard
 - `code/template` — `af-template` reference Next.js App Router service
@@ -28,7 +28,7 @@ npm run build
 npm run typecheck
 npm run lint --workspace=af-template
 npm test
-node packages/verify/dist/cli.js template --checks ui --skip http
+node packages/verify/dist/cli.js template --checks ui
 ```
 
 Check package contents with:

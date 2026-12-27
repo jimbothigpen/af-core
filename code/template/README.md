@@ -1,6 +1,24 @@
 # af-template
 
-Reference Agent Fabric service built on `@agent-fabric/core`, `@agent-fabric/models`, and `@agent-fabric/verify`.
+Reference Agent Fabric service built on `@agent-fabric/core` and `@agent-fabric/verify`.
+
+## Quick Start
+
+Copy `.env.example` to `.env` (or set env vars directly). `DATA_DIR` defaults to `/data`, so point it to a writable directory when running locally:
+
+```bash
+cp .env.example .env
+DATA_DIR=./.data npm run dev
+```
+
+For production (`NODE_ENV=production`), `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, run the standalone server instead of `next start` (`npm run start`):
+
+```bash
+npm run build
+AUTH_SESSION_SECRET="$(openssl rand -hex 32)" DATA_DIR=./.data node .next/standalone/server.js
+```
+
+Inside the `code/` monorepo, Next.js writes the standalone entrypoint to `.next/standalone/template/server.js`. `./entrypoint.sh` hydrates `*_FILE` secrets and locates either path automatically.
 
 ## Authentication
 
@@ -19,7 +37,7 @@ The start page (`/`) is public and omits the service version, database backend, 
 
 ## Development / Tests
 
-Run `npm run build` before `npm test` so `@agent-fabric/core` resolves through its built package exports. The template test suite is self-contained: `src/` and `test/` relative imports must stay inside the template directory. Real-handler MCP events verification tests live in `@agent-fabric/verify`, not in the copied service template.
+Run `npm run build` from `code/` (or `npm run build --workspace=@agent-fabric/core`) before `npm test` so `@agent-fabric/core` resolves through its built package exports. The template test suite is self-contained: `src/` and `test/` relative imports must stay inside the template directory. Real-handler MCP events verification tests live in `@agent-fabric/verify`, not in the copied service template.
 
 ## MCP Example Event
 
