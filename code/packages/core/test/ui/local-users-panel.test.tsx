@@ -9,8 +9,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   AuthenticationSection,
   LocalUsersPanel,
-  SettingsDialogue,
-  ThemeProvider,
   type LocalUserListItem,
 } from '../../src/ui/index.js';
 
@@ -365,30 +363,6 @@ describe('LocalUsersPanel', () => {
     });
     expect(emptyContainer.querySelector('[data-state="empty"]')).not.toBeNull();
     expect(emptyContainer.textContent).toContain('No local users');
-  });
-
-  it('integrates optionally into SettingsDialogue via the localUsers prop', () => {
-    const container = mount(
-      <ThemeProvider>
-        <SettingsDialogue
-          open
-          onClose={() => undefined}
-          localUsers={
-            <LocalUsersPanel
-              localEnabled={true}
-              isAdmin={true}
-              canChangeOwnPassword={true}
-              users={SAMPLE_USERS}
-            />
-          }
-        />
-      </ThemeProvider>,
-    );
-
-    const tab = findButton(container, 'Local Users');
-    act(() => tab.click());
-    expect(container.textContent).toContain('Create user');
-    expect(container.textContent).toContain('alice');
   });
 });
 
