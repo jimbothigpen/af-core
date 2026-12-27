@@ -49,4 +49,51 @@ describe('getTokenCount and splitText', () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((chunk) => chunk.length > 0)).toBe(true);
   });
+
+  it('keeps exact token counts for ordinary prose longer than 500 characters', () => {
+    const prose = Array.from(
+      { length: 20 },
+      (_, i) =>
+        `Paragraph ${i + 1}: The quick brown fox jumps over the lazy dog near the riverbank.\n`,
+    ).join('');
+
+    expect(prose.length).toBe(1551);
+    expect(getTokenCount(prose)).toBe(360);
+  });
+
+  it('returns every character of an emoji-only string without spaces from splitText with overlap 0', () => {
+    const emojis = '😀🚀🎉🔥✨'.repeat(120);
+    const chunks = splitText(emojis, 64, 0);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join('')).toBe(emojis);
+    for (const chunk of chunks) {
+      expect(chunk).not.toContain('\uFFFD');
+    }
+  });
+
+  it('preserves surrogate pairs across 500-char boundaries in getTokenCount and splitText', () => {
+    const straddling = 'a'.repeat(499) + '😀'.repeat(300);
+    const count = getTokenCount(straddling);
+    const chunks = splitText(straddling, 64, 0);
+
+    expect(count).toBeGreaterThan(0);
+    expect(chunks.join('')).toBe(straddling);
+    for (const chunk of chunks) {
+      expect(chunk).not.toContain('\uFFFD');
+    }
+  });
+
+  it('counts and splits 200,000 repeated characters in under 2 seconds', () => {
+    const repeated = 'a'.repeat(200_000);
+    const start = performance.now();
+    const count = getTokenCount(repeated);
+    const chunks = splitText(repeated, 512, 0);
+    const elapsedMs = performance.now() - start;
+
+    expect(count).toBeGreaterThan(0);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join('')).toBe(repeated);
+    expect(elapsedMs).toBeLessThan(2000);
+  });
 });
