@@ -93,6 +93,7 @@ export async function fetchAndDeliver(
 ### What changes for users
 
 - Requests to loopback, RFC1918 private ranges, link-local addresses, or cloud metadata hosts fail fast with `SafeFetchError` unless `egress: 'private'` (or `OUTBOUND_ALLOW_PRIVATE=true` / `allowedHosts`) is explicitly enabled; metadata and link-local destinations remain forbidden in every mode.
+- `createGuardedFetch` and `sendWebhook` try the validated addresses of each target in resolver order. Another address is tried only if the connection could not be established; requests are never retried after a connection is established, and `POST` bodies are preserved across connection failures. For `createGuardedFetch`, `connectTimeoutMs` applies separately to each address (unset by default); the caller's abort signal stops the entire address loop, while `sendWebhook`'s `timeoutMs` limits the whole delivery.
 - Redirects from `https://` to `http://` are rejected, cross-origin redirects strip credential headers (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`), and responses larger than `maxBytes` abort.
 - Webhook endpoints receive `X-AF-Signature` and `X-AF-Timestamp` headers for verification.
 
