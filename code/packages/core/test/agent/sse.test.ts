@@ -2,8 +2,10 @@ import { createAgentRunner } from '../../src/agent/runner.js';
 import type { ChatRequest } from '../../src/ai/client.js';
 import { completion } from '../ai/fakes.js';
 import { describe, expect, it } from 'vitest';
-import { SSE_HEADERS, encodeSseEvent, parseSse, readAgentSse, toSseResponse } from '../../src/agent/sse.js';
+import { SSE_HEADERS, createSseResponse, encodeSseEvent, parseSse, readAgentSse, toSseResponse } from '../../src/agent/sse.js';
 import type { AgentEvent } from '../../src/agent/types.js';
+import { PublicError } from '../../src/ops/errors.js';
+import { createLogger } from '../../src/ops/logger.js';
 
 const events: AgentEvent[] = [
   { type: 'status', status: 'started' },
@@ -90,14 +92,63 @@ describe('toSseResponse', () => {
     expect(text).toBe(events.map(encodeSseEvent).join(''));
   });
 
-  it('serializes an error frame when the source throws', async () => {
+  it('serializes an error frame with Internal error and requestId when the source throws', async () => {
+    const logs: string[] = [];
+    const logger = createLogger('test-sse', { sink: (line) => logs.push(line) });
+    const onErrorCalls: unknown[] = [];
     async function* source(): AsyncGenerator<AgentEvent> {
       yield { type: 'status', status: 'started' };
       throw new Error('mid-stream failure');
     }
-    const text = await toSseResponse(source()).text();
+    const text = await toSseResponse(source(), {
+      logger,
+      onError: (err) => onErrorCalls.push(err),
+    } as never).text();
     expect(text).toContain('event: status');
     expect(text).toContain('event: error');
-    expect(text).toContain('mid-stream failure');
+    expect(text).toContain('Internal error');
+    expect(text).not.toContain('mid-stream failure');
+    expect(logs).toHaveLength(1);
+    const logRecord = JSON.parse(logs[0]!) as { requestId?: string };
+    expect(logRecord.requestId).toBeTruthy();
+    expect(text).toContain(logRecord.requestId!);
+    expect(logs[0]).toContain('mid-stream failure');
+    expect(onErrorCalls).toHaveLength(1);
+  });
+
+  it('preserves PublicError text when toSseResponse source throws PublicError', async () => {
+    const logs: string[] = [];
+    const logger = createLogger('test-sse', { sink: (line) => logs.push(line) });
+    async function* source(): AsyncGenerator<AgentEvent> {
+      yield { type: 'status', status: 'started' };
+      throw new PublicError(429, 'rate_limited', 'Rate limit exceeded');
+    }
+    const text = await toSseResponse(source(), { logger } as never).text();
+    expect(text).toContain('event: error');
+    expect(text).toContain('Rate limit exceeded');
+    expect(logs).toHaveLength(0);
+  });
+
+  it('redacts internal errors in createSseResponse with requestId and logs cause', async () => {
+    const logs: string[] = [];
+    const logger = createLogger('test-sse', { sink: (line) => logs.push(line) });
+    const onErrorCalls: unknown[] = [];
+    async function* source(): AsyncGenerator<string> {
+      throw new Error('connect ECONNREFUSED 10.0.0.7:5432 user=svc_admin');
+    }
+    const text = await createSseResponse(source(), {
+      heartbeatMs: 0,
+      logger,
+      onError: (err) => onErrorCalls.push(err),
+    } as never).text();
+    expect(text).toContain('event: error');
+    expect(text).toContain('Internal error');
+    expect(text).not.toContain('ECONNREFUSED');
+    expect(logs).toHaveLength(1);
+    const logRecord = JSON.parse(logs[0]!) as { requestId?: string };
+    expect(logRecord.requestId).toBeTruthy();
+    expect(text).toContain(logRecord.requestId!);
+    expect(logs[0]).toContain('ECONNREFUSED');
+    expect(onErrorCalls).toHaveLength(1);
   });
 });
