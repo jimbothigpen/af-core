@@ -78,7 +78,8 @@ describe('coreEnv', () => {
   it('lists every variable the source of core and models reads', () => {
     const source = namesInSource();
     expect(source.size).toBeGreaterThan(80);
-    expect([...source].filter((name) => !(name in table)).sort()).toEqual([]);
+    const known = new Set([...Object.keys(table), ...Object.values(ENV_OLD_NAMES).flat()]);
+    expect([...source].filter((name) => !known.has(name)).sort()).toEqual([]);
   });
 
   it('lists nothing that the source does not read, unless it is declared for services', () => {
@@ -150,7 +151,7 @@ describe('old names', () => {
   });
 
   it('leaves names without an old name alone', () => {
-    expect(getEnvOrFile('constructor', {})).toBeUndefined();
+    expect(getEnvOrFile('constructor', Object.create(null) as NodeJS.ProcessEnv)).toBeUndefined();
     expect(getEnvOrFile('PUBLIC_URL', { PUBLIC_URL: '' })).toBe('');
   });
 
@@ -216,6 +217,10 @@ describe('database address parts', () => {
     const found = await poolOptions({ ...parts, ...extra }, options);
     expect(found.connectionString).toContain('db.example.test');
     expect(found.host).toBeUndefined();
+  });
+
+  it('treats an empty databaseUrl option as unset', async () => {
+    expect((await poolOptions(parts, { databaseUrl: '' })).host).toBe('pg.example.test');
   });
 
   it('ignores the parts with DB_BACKEND=sqlite or the backend option', () => {

@@ -7,6 +7,7 @@
  * credentials before cookies can explicitly opt into `prefersBearer: true`.
  */
 
+import { getEnvOrFile } from '../config/env.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { getCookie } from './util.js';
 
@@ -235,7 +236,7 @@ export function checkLoginCsrfAndMediaType(
   request: Request,
   options: LoginCsrfGuardOptions = {},
 ): Response | null {
-  const publicUrl = options.publicUrl ?? process.env.PUBLIC_URL;
+  const publicUrl = options.publicUrl ?? getEnvOrFile('PUBLIC_URL');
   const allowedOrigins = buildLoginAllowedOrigins(request, publicUrl, options.allowedOrigins);
   const headers: Record<string, string> = { 'cache-control': 'no-store', ...options.headers };
 

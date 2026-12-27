@@ -194,7 +194,7 @@ export function createLocalLoginHandler<TUser extends AuthUserLike = AuthUserLik
     }
 
     const guardFailure = checkLoginCsrfAndMediaType(request, {
-      publicUrl: options.publicUrl ?? env.PUBLIC_URL,
+      publicUrl: options.publicUrl ?? getEnvOrFile('PUBLIC_URL', env),
       allowedOrigins: options.allowedOrigins,
       ...options.csrf,
     });

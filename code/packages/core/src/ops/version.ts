@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import corePackageJson from '../../package.json' with { type: 'json' };
+import { getEnvOrFile } from '../config/env.js';
 
 export interface VersionInfo {
   version: string;
@@ -49,17 +50,18 @@ export const CORE_VERSION: string = nonEmptyString(corePackageJson?.version) ?? 
 
 /**
  * Resolves service `version`, `build`, and `commit` from environment variables
- * (`SERVICE_VERSION`, `BUILD_ID`, `GIT_COMMIT`), falling back to `package.json`,
- * and then `'unknown'`.
+ * (`SERVICE_VERSION` or `BUILD_VERSION`, `BUILD_ID` or `BUILD_TAG`, `GIT_COMMIT`),
+ * falling back to `package.json`, and then `'unknown'`.
  */
 export function resolveVersion(options: ResolveVersionOptions = {}): VersionInfo {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const packageJsonPath = options.packageJsonPath ?? path.join(cwd, 'package.json');
 
-  const envVersion = nonEmptyString(env.SERVICE_VERSION);
-  const envBuild = nonEmptyString(env.BUILD_ID);
-  const envCommit = nonEmptyString(env.GIT_COMMIT);
+  const read = (name: string): string | undefined => nonEmptyString(getEnvOrFile(name, env));
+  const envVersion = read('SERVICE_VERSION') ?? read('BUILD_VERSION');
+  const envBuild = read('BUILD_ID') ?? read('BUILD_TAG');
+  const envCommit = read('GIT_COMMIT');
 
   const pkg =
     envVersion === undefined || envBuild === undefined || envCommit === undefined
