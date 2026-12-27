@@ -169,6 +169,7 @@ export function buildExampleMcpHandler(
 - `events/list` only returns events for which the caller holds all required `scopes`, and unauthenticated or unauthorized `events/poll` / `events/subscribe` calls are rejected with `forbidden` and audited via `onAudit`.
 - Open push streams automatically re-run `authenticate` every `recheckAuthMs` (`60_000` ms) and terminate if the credential is revoked or the tenant/subject changes.
 - Unexpected errors thrown inside `check()` are logged via `logger` and retried at the next interval; clients receive a neutral `'Event check failed'` error.
+- **`check()` context after a takeover**: after a takeover by another process (`webhooks.resume`, see Section 3), the `ctx` passed to `check()` holds `subject`, `tenantId`, and `keyId` (when present on the subscription), but only the `scopes` of the event (`event.scopes`) and no `authMethod`, until the next subscription renewal. Do not make `check()` decide what to send based on further scopes or `authMethod`; use a separate event with its own `scopes` for that.
 
 ### How to go back
 
