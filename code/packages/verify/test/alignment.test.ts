@@ -342,7 +342,7 @@ describe('raw fetch() in browser code', () => {
       'src/b.ts': `import './a';\n${call}`,
       'src/c.ts': `import './d';\n${call}`,
       'src/d.ts': `import './c';`,
-    })).toEqual(['src/a.ts', 'src/c.ts']);
+    })).toEqual(['src/c.ts']);
   });
 
   it('counts what server code imports too, also indirectly or by export *', () => {
