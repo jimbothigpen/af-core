@@ -151,14 +151,25 @@ export class LocalStorageProvider implements BlobStorageProvider {
 
   async getObject(key: string): Promise<Buffer | null> {
     const target = this.resolvePath(key);
-    if (!fs.existsSync(target)) return null;
-    return fs.readFileSync(target);
+    try {
+      return fs.readFileSync(target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    }
   }
 
   async deleteObject(key: string): Promise<void> {
     const target = this.resolvePath(key);
-    if (fs.existsSync(target)) {
+    try {
       fs.unlinkSync(target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        return;
+      }
+      throw err;
     }
   }
 
@@ -234,8 +245,8 @@ export class S3StorageProvider implements BlobStorageProvider {
       const bytes = await res.Body.transformToByteArray();
       return Buffer.from(bytes);
     } catch (err: unknown) {
-      const errorObj = err as { name?: string; $metadata?: { httpStatusCode?: number } } | null;
-      if (errorObj?.name === 'NoSuchKey' || errorObj?.$metadata?.httpStatusCode === 404) {
+      const errorObj = err as { name?: string } | null;
+      if (errorObj?.name === 'NoSuchKey') {
         return null;
       }
       throw err;
