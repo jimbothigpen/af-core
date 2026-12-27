@@ -1,4 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { buildSync } from 'esbuild';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -7,6 +12,7 @@ import {
   type PgDbClient,
   type SqliteDbClient,
   withTransaction,
+  withWriteLock,
 } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
@@ -99,6 +105,57 @@ describe('withTransaction (sqlite)', () => {
     expect(rows).toEqual([]);
   });
 
+  it('keeps a concurrent locked write after another request rolls back', async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const transaction = withTransaction(client, async (tx) => {
+      tx.sqlite.prepare('INSERT INTO items VALUES (?, ?)').run('rolled-back', 'discard');
+      started();
+      await gate;
+      throw new Error('abort');
+    });
+    const failed = expect(transaction).rejects.toThrow('abort');
+    await ready;
+    let written = false;
+    const write = Promise.resolve().then(() => withWriteLock(client, () => {
+      written = true;
+      return client.sqlite.prepare('INSERT INTO items VALUES (?, ?)').run('independent', 'keep').changes;
+    }));
+    void write.catch(() => {});
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(written).toBe(false);
+    } finally {
+      release();
+      await failed;
+    }
+    expect(await write).toBe(1);
+    expect(client.sqlite.prepare('SELECT * FROM items').all()).toEqual([
+      { id: 'independent', val: 'keep' },
+    ]);
+  });
+
+  it('runs locked writes inside the same transaction with root and transaction clients', async () => {
+    await expect(withTransaction(client, async (tx) => {
+      expect(await withWriteLock(client, () => 'root')).toBe('root');
+      return withWriteLock(tx, () => {
+        tx.sqlite.prepare('INSERT INTO items VALUES (?, ?)').run('nested', 'value');
+        return 'tx';
+      });
+    })).resolves.toBe('tx');
+    expect(client.sqlite.prepare('SELECT * FROM items').all()).toEqual([
+      { id: 'nested', val: 'value' },
+    ]);
+  });
+
+  it('releases the write lock after a callback fails', async () => {
+    await expect(withWriteLock(client, () => { throw new Error('write failed'); })).rejects.toThrow('write failed');
+    await expect(withWriteLock(client, async () => 'next')).resolves.toBe('next');
+    await expect(withTransaction(client, () => 'transaction')).resolves.toBe('transaction');
+  });
+
   it('accepts valid isolation option', async () => {
     await withTransaction(
       client,
@@ -110,6 +167,74 @@ describe('withTransaction (sqlite)', () => {
 
     const rows = client.sqlite.prepare('SELECT id, val FROM items').all();
     expect(rows).toEqual([{ id: '1', val: 'iso' }]);
+  });
+});
+
+describe('withTransaction (sqlite file contention)', () => {
+  it('lets two clients read then write without a stale snapshot', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'core-tx-'));
+    const path = join(dir, 'shared.sqlite');
+    const setup = await createDbClient({ backend: 'sqlite', sqlitePath: path, assertHa: false });
+    if (setup.backend !== 'sqlite') throw new Error('Expected sqlite');
+    setup.sqlite.exec('CREATE TABLE items (id TEXT PRIMARY KEY)');
+    const bundled = buildSync({
+      entryPoints: [new URL('../../src/db/transaction.ts', import.meta.url).pathname],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      packages: 'external',
+      write: false,
+    }).outputFiles[0]!.text;
+    const workers: Worker[] = [];
+    const run = (id: string, hold: boolean) => {
+      const worker = new Worker(`
+        const { parentPort, workerData } = require('node:worker_threads');
+        const Database = require(workerData.sqliteModule);
+        const transaction = { exports: {} };
+        new Function('require', 'module', 'exports', workerData.bundled)(require, transaction, transaction.exports);
+        const sqlite = new Database(workerData.path);
+        sqlite.pragma('busy_timeout = 5000');
+        const client = { backend: 'sqlite', sqlite, path: workerData.path, db: {} };
+        parentPort.postMessage('starting');
+        transaction.exports.withTransaction(client, async () => {
+          sqlite.prepare('SELECT * FROM items').all();
+          if (workerData.hold) {
+            const gate = new Promise(resolve => parentPort.once('message', resolve));
+            parentPort.postMessage('read');
+            await gate;
+          }
+          sqlite.prepare('INSERT INTO items VALUES (?)').run(workerData.id);
+        }).then(() => parentPort.postMessage('done'), error => { throw error; })
+          .finally(() => sqlite.close());
+      `, { eval: true, workerData: {
+        path, id, hold, bundled,
+        sqliteModule: new URL('../../../../node_modules/better-sqlite3/lib/index.js', import.meta.url).pathname,
+      } });
+      workers.push(worker);
+      return worker;
+    };
+    const message = (worker: Worker, expected: string) => new Promise<void>((resolve, reject) => {
+      worker.on('message', (value) => { if (value === expected) resolve(); });
+      worker.on('error', reject);
+    });
+    try {
+      const first = run('first', true);
+      const firstDone = message(first, 'done');
+      await message(first, 'read');
+      const second = run('second', false);
+      const secondDone = message(second, 'done');
+      await message(second, 'starting');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      first.postMessage('release');
+      await Promise.all([firstDone, secondDone]);
+      expect(setup.sqlite.prepare('SELECT id FROM items ORDER BY id').all()).toEqual([
+        { id: 'first' }, { id: 'second' },
+      ]);
+    } finally {
+      await Promise.all(workers.map((worker) => worker.terminate()));
+      setup.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
