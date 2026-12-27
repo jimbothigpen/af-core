@@ -1,0 +1,263 @@
+# Adoption Guide: Outgoing Requests, Redis, Fallback Engine, and Models
+
+This guide shows how to move a service's outbound HTTP calls, Redis clients/caching/locking/rate-limiting, and LLM fallback and model bindings onto `@agent-fabric/core` and `@agent-fabric/models`.
+
+All symbol names, options, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.3.3, `@agent-fabric/models` 0.3.3).
+
+---
+
+## 1. Outgoing Requests
+
+### Old code pattern in our services
+
+Services called global `fetch(...)` directly for user-supplied URLs, third-party APIs, and webhook deliveries without DNS pinning, private/metadata IP blocking, response size caps, or cross-origin credential stripping, or maintained partial local `isPrivateIp` / `assertSafeUrl` helpers.
+
+### Core call that replaces it
+
+Use `safeFetch`, `createGuardedFetch`, `sendWebhook`, and `isDeliverableUrl` from `@agent-fabric/core/net`:
+
+```ts
+import {
+  createGuardedFetch,
+  isDeliverableUrl,
+  safeFetch,
+  SafeFetchError,
+  sendWebhook,
+} from '@agent-fabric/core/net';
+
+export async function fetchAndDeliver(
+  targetUrl: string,
+  webhookUrl: string,
+  webhookSecret: string,
+) {
+  try {
+    // 1. Buffered, SSRF-guarded request with DNS pinning and body/time caps
+    const response = await safeFetch(targetUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      maxRedirects: 5,
+      maxBytes: 512 * 1024,
+      timeoutMs: 15_000,
+    });
+    const payload = await response.json();
+
+    // 2. Standard `fetch`-compatible wrapper for SDKs or streaming responses
+    const guardedFetch = createGuardedFetch({
+      egress: 'public',
+      allowedPorts: [80, 443],
+      connectTimeoutMs: 5_000,
+    });
+    const streamRes = await guardedFetch(targetUrl, { method: 'HEAD' });
+
+    // 3. Signed webhook delivery (HMAC-SHA256)
+    const deliverable = await isDeliverableUrl(webhookUrl, { egress: 'public' });
+    if (deliverable) {
+      await sendWebhook({
+        url: webhookUrl,
+        body: JSON.stringify({ status: streamRes.status, data: payload }),
+        secret: webhookSecret,
+        timeoutMs: 10_000,
+      });
+    }
+
+    return payload;
+  } catch (error) {
+    if (error instanceof SafeFetchError) {
+      throw new Error(`Blocked outbound request (${error.code}): ${error.message}`);
+    }
+    throw error;
+  }
+}
+```
+
+### Settings and defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `safeFetch` | `method` | `'GET'` | HTTP/HTTPS only; no URL credentials |
+| `safeFetch` | `maxRedirects` (`DEFAULT_MAX_REDIRECTS`) | `5` | Rejects `https` to `http` downgrades; strips `CROSS_ORIGIN_SECRET_HEADERS` cross-origin |
+| `safeFetch` | `maxBytes` (`DEFAULT_MAX_BYTES`) | `524_288` (`512 * 1024`) | Aborts response if body exceeds 512 KiB |
+| `safeFetch` | `timeoutMs` (`DEFAULT_TIMEOUT_MS`) | `15_000` | Total request deadline in ms |
+| `safeFetch` | `egress` | `'public'` | `'public'`, `'private'`, or `'any'`; `OUTBOUND_ALLOW_PRIVATE=true` permits private ranges |
+| `safeFetch` | `allowedHosts` | `OUTBOUND_ALLOWED_HOSTS` | Also reads deprecated `SCRAPER_ALLOWED_INTERNAL_HOSTS`; metadata/link-local remain blocked |
+| `safeFetch` | `allowedPorts` | `[80, 443]` | Standard HTTP/HTTPS ports only unless overridden |
+| `createGuardedFetch` | `egress` / `allowedPorts` / `connectTimeoutMs` | `'public'` / `[80, 443]` / `undefined` | `typeof fetch` compatible; internal redirect cap is `20` |
+| `sendWebhook` | `timeoutMs` | `10_000` | Uses `createGuardedFetch` with `redirect: 'error'` |
+| `sendWebhook` | `headerNames` | `X-AF-Signature`, `X-AF-Timestamp` | `sha256=<hex>` HMAC over `${timestamp}.${body}` |
+
+### What changes for users
+
+- Requests to loopback, RFC1918 private ranges, link-local addresses, or cloud metadata hosts fail fast with `SafeFetchError` unless `egress: 'private'` (or `OUTBOUND_ALLOW_PRIVATE=true` / `allowedHosts`) is explicitly enabled; metadata and link-local destinations remain forbidden in every mode.
+- Redirects from `https://` to `http://` are rejected, cross-origin redirects strip credential headers (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`), and responses larger than `maxBytes` abort.
+- Webhook endpoints receive `X-AF-Signature` and `X-AF-Timestamp` headers for verification.
+
+### How to go back
+
+- Replace `safeFetch` or `createGuardedFetch(...)` with global `fetch` (plus an `AbortSignal.timeout(...)`) if a non-standard outbound transport is temporarily required, and replace `sendWebhook` with a direct `fetch` `POST`.
+
+---
+
+## 2. Redis
+
+### Old code pattern in our services
+
+Services instantiated `new Redis(process.env.REDIS_URL)` directly with custom retry/timeout options, omitted `enableReadyCheck: false` (breaking restricted ACL users), duplicated publisher/subscriber setup without `REDIS_SUBSCRIBER_OVERRIDES`, or implemented ad-hoc JSON caches, distributed locks, and rate limiters that failed when Redis was not configured.
+
+### Core call that replaces it
+
+Use `resolveRedisConfig`, `createRedisClients`, `createCache`, `createConfigInvalidation`, `createRateLimiter`, `createLock`, and `probeRedis` from `@agent-fabric/core/cache`:
+
+```ts
+import {
+  createCache,
+  createConfigInvalidation,
+  createLock,
+  createRateLimiter,
+  createRedisClients,
+  probeRedis,
+  resolveRedisConfig,
+} from '@agent-fabric/core/cache';
+
+export async function createRedisServices(env: NodeJS.ProcessEnv = process.env) {
+  const cfg = resolveRedisConfig(env);
+  const clients = createRedisClients(cfg);
+  const publisher = clients?.publisher ?? null;
+  const subscriber = clients?.subscriber ?? null;
+
+  const cache = createCache({ client: publisher, keyPrefix: cfg.keyPrefix });
+  const invalidation = createConfigInvalidation(publisher, subscriber);
+  const rateLimiter = createRateLimiter({
+    client: publisher,
+    onStoreError: 'open',
+  });
+  const lock = createLock({
+    client: publisher,
+    onStoreError: 'closed',
+  });
+
+  const cached = await cache.getOrSet('example:item:1', 60, async () => ({ ok: true }));
+  const decision = await rateLimiter.check('tenant:default:ip:127.0.0.1', {
+    limit: 60,
+    windowMs: 60_000,
+  });
+  const handle = await lock.acquire('example:job:sync', 30_000);
+  if (handle) {
+    try {
+      await handle.renew(30_000);
+    } finally {
+      await handle.release();
+    }
+  }
+  const health = await probeRedis(publisher);
+
+  return { publisher, subscriber, cache, invalidation, rateLimiter, lock, cached, decision, health };
+}
+```
+
+### Settings and defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `resolveRedisConfig` | `REDIS_BACKEND` | Auto (`sentinel`, `standalone`, or `memory`) | Picks `sentinel` if `REDIS_SENTINELS` set, `standalone` if `REDIS_URL` set, else `memory` |
+| `resolveRedisConfig` | `REDIS_DB` | `0` | Redis logical database index |
+| `resolveRedisConfig` | `REDIS_TLS` / `REDIS_CA_FILE` | `false` / `undefined` | Enables TLS and optional CA file |
+| `resolveRedisConfig` | `REDIS_MASTER_NAME` | `'mymaster'` | Sentinel master set name |
+| `resolveRedisConfig` | `REDIS_KEY_PREFIX` / `REDIS_ENABLE_CLIENT_KEY_PREFIX` | `'af:'` / `false` | `ioredis` client-level `keyPrefix` is off by default |
+| `buildRedisOptions` | `connectTimeout` / `commandTimeout` | `4000` ms / `3000` ms | `maxRetriesPerRequest: 1`, `enableReadyCheck: false`, backoff `Math.min(times * 250, 5000)` |
+| `REDIS_SUBSCRIBER_OVERRIDES` | `role: 'subscriber'` | `maxRetriesPerRequest: null`, `commandTimeout: undefined` | Applied automatically by `createRedisClients` |
+| `createCache` | `keyPrefix` | `'af:'` | Fails open (`null`) when `client` is `null` or Redis errors |
+| `createRateLimiter` | `keyPrefix` / `maxKeys` / `onStoreError` | `'af:rl:'` / `10_000` / `'closed'` | Falls back to in-memory map when `client` is `null` |
+| `createLock` | `keyPrefix` / `onStoreError` | `'af:lock:'` / `'closed'` | Supports Redis Lua locks (`client`) or Postgres advisory locks (`pg`) |
+
+### What changes for users
+
+- Services start cleanly in `memory` mode when `REDIS_URL` and `REDIS_SENTINELS` are unset: `createCache` bypasses Redis, and `createRateLimiter` uses an in-memory map capped at `10_000` keys.
+- Restricted Redis ACL users work out of the box because `enableReadyCheck` is `false`.
+- `createRateLimiter` and `createLock` default `onStoreError` to `'closed'` (fail-closed) unless `'open'` is explicitly passed.
+
+### How to go back
+
+- Instantiate `new Redis(process.env.REDIS_URL)` directly from `ioredis` instead of `createRedisClients` / `createRedisClientFromEnv`, and call `redis.get` / `redis.set` directly in place of `createCache`.
+
+---
+
+## 3. Fallback Engine and Models
+
+### Old code pattern in our services
+
+Services constructed `new OpenAI(...)` directly from raw `process.env.OPENAI_*` values, wrote custom retry loops on `429`/`503` without `Retry-After` or per-target circuit breaking, hardcoded model IDs instead of role bindings, or sent unbounded batches to shared-GPU embedding and reranker endpoints.
+
+### Core call that replaces it
+
+Use `createAiClient`, `defineServiceRoles`, `createFallbackLLM`, `createEmbedder`, and `createReranker` from `@agent-fabric/core/ai` (and `ModelRegistry` / `ModelSlotRunner` / `toChatModel` from `@agent-fabric/models` when using multi-provider configs or llama-server `/slots` probing):
+
+```ts
+import {
+  createAiClient,
+  createEmbedder,
+  createFallbackLLM,
+  createReranker,
+  defineServiceRoles,
+} from '@agent-fabric/core/ai';
+
+export async function runModelPipeline(env: NodeJS.ProcessEnv = process.env) {
+  const roles = defineServiceRoles('af-example', ['assistant', 'fallback', 'embedding', 'reranker'], {
+    env,
+    strict: true,
+  });
+
+  const ai = createAiClient({ env, maxRetries: 0 });
+
+  const llm = createFallbackLLM({
+    targets: [
+      { name: 'primary', model: ai.chat(roles.resolve('assistant')) },
+      { name: 'secondary', model: ai.chat(roles.resolve('fallback')) },
+    ],
+    saturationStatuses: [429, 503],
+    maxWaitMs: 0,
+  });
+
+  const completion = await llm.complete({
+    messages: [{ role: 'user', content: 'Summarize the latest status.' }],
+  });
+
+  const embedder = createEmbedder(ai.embedding(roles.resolve('embedding')));
+  const embedResult = await embedder.embed(['Document A', 'Document B'], {
+    batchSize: 16,
+    timeoutMs: 90_000,
+  });
+
+  const reranker = createReranker(ai.chat(roles.resolve('reranker')));
+  const rerankResult = await reranker.rerank({
+    query: 'status',
+    documents: ['Doc 1', 'Doc 2', 'Doc 3', 'Doc 4'],
+    timeoutMs: 35_000,
+  });
+
+  return { completion, embedResult, rerankResult };
+}
+```
+
+### Settings and defaults
+
+| Symbol / Env | Option / Setting | Default | Notes |
+| --- | --- | --- | --- |
+| `resolveProviderConfig` | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | `undefined` | Decrypts `enc:v1:...` keys automatically via `resolveProviderKey` |
+| `resolveProviderConfig` | `OPENAI_CUSTOM_HEADERS` | `{}` | JSON object of string header values |
+| `resolveProviderConfig` | `OPENAI_TIMEOUT_MS` (`DEFAULT_REQUEST_TIMEOUT_MS`) | `60_000` | Request timeout in ms |
+| `createOpenAiClient` | `maxRetries` | `0` | Disables SDK retries so `FallbackLLM` owns `Retry-After` backoff |
+| `defineServiceRoles` | `AF_<SVC>_ROLE_<ROLE>` / `strict` | `ai.roles.<role>` / `true` | Throws `RoleNotConfiguredError` when unbound if `strict !== false` |
+| `FallbackLLM` | `saturationStatuses` / `maxWaitMs` | `[429, 503]` / `0` | Cooldowns: `TRANSIENT_COOLDOWN_MS` (`5_000` ms), `HARD_COOLDOWN_MS` (`180_000` ms) after `HARD_FAILURE_THRESHOLD` (`3`) |
+| `createEmbedder` | `batchSize` (`EMBED_BATCH_SIZE`) / `timeoutMs` (`EMBED_TIMEOUT_MS`) | `16` / `90_000` | Fail-open: returns `null` vectors and `degraded: true` on batch failure |
+| `createReranker` | `maxDocs` (`MAX_RERANK_DOCS`) / `maxDocChars` (`MAX_RERANK_DOC_CHARS`) | `16` / `450` | `RERANK_TIMEOUT_MS` (`35_000` ms); skips when `<= RERANK_SKIP_THRESHOLD` (`3`) docs; fail-open |
+| `ModelSlotRunner` (`@agent-fabric/models`) | `enableSlotProbing` | `true` | Probes llama-server `/slots` and shares `TargetCircuitBreaker` cooldown logic |
+
+### What changes for users
+
+- Services fail fast at startup with `RoleNotConfiguredError` when a required `AF_<SVC>_ROLE_<ROLE>` binding is missing (unless `strict: false`).
+- Saturated providers (`429`/`503` or timeouts) automatically fail over to secondary targets and honor `Retry-After` cooldowns instead of retrying against an overloaded GPU.
+- Embedding and reranking calls are bounded and fail-open (`degraded: true` or original document order), so a busy shared GPU does not break user requests.
+
+### How to go back
+
+- Call `ai.chat(modelId)` (or `new OpenAI(...)`) directly without `createFallbackLLM`, and replace `defineServiceRoles` with direct environment or config lookups.
