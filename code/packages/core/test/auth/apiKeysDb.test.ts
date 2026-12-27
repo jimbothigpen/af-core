@@ -10,6 +10,7 @@ import {
   coreMigrations,
   createDbClient,
   runAdvisoryMigrations,
+  withTransaction,
   type DbClient,
 } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
@@ -123,7 +124,44 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         }
       });
 
-      it('does not store the plain key in the database', async () => {
+      it.skipIf(backend !== 'sqlite')('keeps concurrent writes after another request rolls back', async () => {
+  const store = createDbApiKeyStore(client, { service: 'svc' });
+  const existing = await store.create({ name: 'existing' });
+  let started!: () => void;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const transaction = withTransaction(client, async () => {
+    started();
+    await gate;
+    throw new Error('abort');
+  });
+  const failed = expect(transaction).rejects.toThrow('abort');
+  await ready;
+  let written = false;
+  const at = new Date('2026-01-15T12:00:00.000Z');
+  const write = Promise.all([
+    store.create({ name: 'independent' }),
+    store.touchLastUsed(existing.record.id, at),
+    store.revoke(existing.record.id, at),
+  ]).then((result) => { written = true; return result; });
+  void write.catch(() => {});
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(written).toBe(false);
+  } finally {
+    release();
+    await failed;
+  }
+  const [created] = await write;
+  expect(await store.findByHash(hashApiKey(created.key))).not.toBeNull();
+  expect(await store.findByHash(hashApiKey(existing.key))).toMatchObject({
+    lastUsedAt: at,
+    revokedAt: at,
+  });
+});
+
+it('does not store the plain key in the database', async () => {
         const store = createDbApiKeyStore(client, { service: 'svc' });
         const created = await store.create({ name: 'secret-check' });
 
