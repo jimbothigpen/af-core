@@ -55,7 +55,7 @@
 
 ### 2.2 `@agent-fabric/core/config`
 - **Secret-File Env Loader:**
-  - `getEnvOrFile(name)`, `getEnvBool(name, fallback)`, `getEnvInt(name, fallback)`: `<NAME>_FILE` takes precedence over `process.env[name]`, trimming trailing newlines.
+  - `getEnvOrFile(name)`, `getEnvBool(name, fallback)`, `getEnvInt(name, fallback)`: `<NAME>_FILE` takes precedence over `process.env[name]`, trimming trailing newlines. `getEnvBool` and `getEnvInt` throw on malformed non-empty values (naming the setting and expected form, never its value), while unset or empty values retain their `fallback` (whitespace-only integers also fall back, whereas whitespace-only booleans throw).
 - **AES-256-GCM Encryption:**
   - `encryptSecret` / `decryptSecret` / `encryptSecretsInObject` / `decryptSecretsInObject`.
   - Default wire format: `enc:v1:<iv_b64>:<tag_b64>:<cipher_b64>` (12-byte random IV, 16-byte auth tag). Optional `writeFormat: 'enc:v2'` includes a key id and supports an ordered `keys` ring; decryption also supports explicit legacy codecs.
