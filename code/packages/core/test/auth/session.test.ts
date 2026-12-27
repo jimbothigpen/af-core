@@ -268,7 +268,7 @@ describe('createLogoutHandler', () => {
     expect(authedAfter).toBeNull();
   });
 
-  it('CORE-025: logout reports revocation errors via onRevokeError and still clears the cookie', async () => {
+  it('CORE-025: logout reports revocation errors via onRevokeError, answers 503, and still clears the cookie', async () => {
     const sm = createSessionManager({ service: 'rsch', secret: SECRET });
     const cookie = sm.create({ sub: 'u1', authMethod: 'local' }).setCookie.split(';')[0]!;
     const onRevokeError = vi.fn();
@@ -289,9 +289,66 @@ describe('createLogoutHandler', () => {
     const res = await logout(
       new Request('http://localhost/api/auth/logout', { method: 'POST', headers: { cookie } }),
     );
-    expect(res.status).toBe(204);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({
+      error: 'session_revocation_failed',
+      message: 'Session revocation failed',
+    });
     expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
     expect(onRevokeError).toHaveBeenCalledTimes(1);
+  });
+
+  it('core-715: logs error by default and answers 503 session_revocation_failed when revocation throws, and 204 on normal sign-out', async () => {
+    const sm = createSessionManager({ service: 'rsch', secret: SECRET });
+    const cookie = sm.create({ sub: 'u1', authMethod: 'local' }).setCookie.split(';')[0]!;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const failingStore = {
+        findByUsername: () => null,
+        findById: () => {
+          throw new Error('db down');
+        },
+        createUser: () => {
+          throw new Error('unused');
+        },
+      };
+      const failingLogout = createLogoutHandler({
+        service: 'rsch',
+        revokeSession: { sessionManager: sm, store: failingStore },
+      });
+
+      const failRes = await failingLogout(
+        new Request('http://localhost/api/auth/logout', { method: 'POST', headers: { cookie } }),
+      );
+      expect(failRes.status).toBe(503);
+      expect(await failRes.json()).toEqual({
+        error: 'session_revocation_failed',
+        message: 'Session revocation failed',
+      });
+      expect(failRes.headers.get('set-cookie')).toContain('Max-Age=0');
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      const okStore = {
+        findByUsername: () => null,
+        findById: () => null,
+        createUser: () => {
+          throw new Error('unused');
+        },
+      };
+      const okLogout = createLogoutHandler({
+        service: 'rsch',
+        revokeSession: { sessionManager: sm, store: okStore },
+      });
+
+      const okRes = await okLogout(
+        new Request('http://localhost/api/auth/logout', { method: 'POST', headers: { cookie } }),
+      );
+      expect(okRes.status).toBe(204);
+      expect(okRes.headers.get('set-cookie')).toContain('Max-Age=0');
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('CORE-033: logout with an already-revoked or pre-password-reset cookie does not revoke a newer active session', async () => {

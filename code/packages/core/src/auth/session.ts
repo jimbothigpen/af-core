@@ -465,7 +465,7 @@ export interface LogoutSessionRevocationOptions {
   store: LocalUserStore;
   /** Environment variables forwarded when resolving local users; defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
-  /** Optional error hook invoked if server-side revocation throws; cookie clearing still returns `204`. */
+  /** Optional error hook invoked if server-side revocation throws; defaults to logging via `console.error`. */
   onRevokeError?: (err: unknown) => void;
 }
 
@@ -532,18 +532,19 @@ export function createLogoutHandler(
     options.sessionManager?.cookieName ||
     (options.service ? sessionCookieName(options.service) : '');
 
+  const buildClearCookieHeader = (): string =>
+    clearSessionCookie(options.service, {
+      cookieName: cookieName || undefined,
+      publicUrl: options.publicUrl,
+      secure: options.secure,
+      path: options.path,
+    });
+
   const clearCookieResponse = (setCookieHeader?: string): Response =>
     new Response(null, {
       status: 204,
       headers: {
-        'set-cookie':
-          setCookieHeader ??
-          clearSessionCookie(options.service, {
-            cookieName: cookieName || undefined,
-            publicUrl: options.publicUrl,
-            secure: options.secure,
-            path: options.path,
-          }),
+        'set-cookie': setCookieHeader ?? buildClearCookieHeader(),
       },
     });
 
@@ -571,7 +572,21 @@ export function createLogoutHandler(
           }
         }
       } catch (err) {
-        onRevokeError?.(err);
+        if (onRevokeError) {
+          onRevokeError(err);
+        } else {
+          console.error('logout session revocation failed', err);
+        }
+        return new Response(
+          JSON.stringify({ error: 'session_revocation_failed', message: 'Session revocation failed' }),
+          {
+            status: 503,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'set-cookie': buildClearCookieHeader(),
+            },
+          },
+        );
       }
     }
 
@@ -595,12 +610,7 @@ export function createLogoutHandler(
           status: 503,
           headers: {
             'content-type': 'application/json; charset=utf-8',
-            'set-cookie': clearSessionCookie(options.service, {
-              cookieName: cookieName || undefined,
-              publicUrl: options.publicUrl,
-              secure: options.secure,
-              path: options.path,
-            }),
+            'set-cookie': buildClearCookieHeader(),
           },
         },
       );
