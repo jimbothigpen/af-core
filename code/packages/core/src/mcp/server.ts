@@ -21,6 +21,7 @@
  *   without changing the enforced handler path.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { CallToolResult, ToolAnnotations, Tool } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -756,6 +757,13 @@ function validateGatewayOptions(options: LazyMcpGatewayOptions): void {
  * All authorization, budgeting, auditing, tenant, and cancellation behaviour
  * lives here so lazy mode cannot bypass it.
  */
+/**
+ * Keeps the requests of a call alive while its timers and promises run. In Node.js 22 a request
+ * that is garbage collected no longer passes on the abort of its caller, and an event stream or
+ * a tool call would go on after the client has left.
+ */
+const liveRequests = new AsyncLocalStorage<readonly Request[]>();
+
 function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
   validateGatewayOptions(options);
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
@@ -1104,14 +1112,13 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
       }
 
       const resolvedAuth = { ...auth, tenantId };
+      const serve = () => liveRequests.run(
+        [request, effectiveRequest],
+        () => serveProtocol(effectiveRequest, resolvedAuth),
+      );
       return eventsController
-        ? await eventsController.runWithAuth(
-          resolvedAuth,
-          () => serveProtocol(effectiveRequest, resolvedAuth),
-          effectiveRequest,
-          internalAuth !== undefined,
-        )
-        : await serveProtocol(effectiveRequest, resolvedAuth);
+        ? await eventsController.runWithAuth(resolvedAuth, serve, effectiveRequest, internalAuth !== undefined)
+        : await serve();
     } catch (error) {
       return await mapError(error, request);
     }

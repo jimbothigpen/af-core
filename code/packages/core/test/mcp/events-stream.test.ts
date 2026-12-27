@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { Client as ClientV2, StreamableHTTPClientTransport as StreamableHTTPClientTransportV2 } from '@modelcontextprotocol/client';
@@ -26,10 +28,9 @@ interface RecordedFrame {
 
 function handlerFetch(handler: Handler, token: string, frames?: RecordedFrame[]): typeof fetch {
   return async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const headers = new Headers(request.headers);
+    const headers = new Headers(init?.headers);
     headers.set('authorization', `Bearer ${token}`);
-    const response = await handler(new Request(request, { headers }));
+    const response = await handler(new Request(input, { ...init, headers }));
     if (!frames || !response.body) return response;
 
     const [branchForClient, branchForLog] = response.body.tee();
@@ -403,6 +404,46 @@ describe('MCP Events stream options and resilience', () => {
 
     expect(checkCount).toBe(countAtClose);
     expect(activeTimers.size).toBe(0);
+  });
+
+  it('stops a stream when the client goes away after a garbage collection', async () => {
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc') as () => void;
+    let checkCount = 0;
+    const handler = createMcpHandler({
+      name: 'events-gc-svc',
+      version: '1.0.0',
+      authenticate: makeAuth,
+      tools: [],
+      eventOptions: { checkIntervalMs: 20, heartbeatMs: 40 },
+      events: [
+        defineMcpEvent({
+          name: 'ops.incident',
+          description: 'Operational incident',
+          inputSchema: z.object({}).strict(),
+          payloadSchema: z.object({}).strict(),
+          scopes: ['events:ops'],
+          check: () => {
+            checkCount += 1;
+            return { events: [], cursor: '0' };
+          },
+        }),
+      ],
+    });
+    const client = await connectV2(handler, 'ops-a');
+    const sub = await client.events.subscribe({ name: 'ops.incident', arguments: {}, delivery: 'push' });
+    await vi.waitFor(() => expect(checkCount).toBeGreaterThanOrEqual(1));
+    for (let i = 0; i < 4; i += 1) {
+      collect();
+      await sleep(10);
+    }
+
+    await sub.cancel().catch(() => {});
+    await client.close();
+    await sleep(100);
+    const countAfterClose = checkCount;
+    await sleep(200);
+    expect(checkCount).toBe(countAfterClose);
   });
 
   it('raw events/poll with a failing check answers an error with Event check failed, not a result', async () => {

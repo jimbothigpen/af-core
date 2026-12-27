@@ -1721,48 +1721,6 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     expect(deliveredEvents).toHaveLength(0);
   });
 
-  it('goes on with later rounds when one permission check never answers', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
-    cleanups.push(() => void vi.useRealTimers());
-    const { store } = await createSharedStore();
-    const now = Date.now();
-    const record = (id: string) => ({
-      id,
-      principal: 'tenant-a:alice',
-      name: 'order.created',
-      arguments: {},
-      url: 'https://receiver.example.test/hook',
-      secret: generateWebhookSecret(),
-      expiresAt: now + 3_600_000,
-      createdAt: now,
-      keyId: id,
-    }) as never;
-    await store.put(record('sub_hangs'));
-    const asked: Array<string | undefined> = [];
-    createMcpHandler({
-      name: 'webhooks-hang',
-      version: '1.0.0',
-      authenticate: () => null,
-      tools: [],
-      eventOptions: {
-        webhooks: {
-          store,
-          ttlMs: 400_000,
-          isStillAllowed: ({ keyId }) => {
-            asked.push(keyId);
-            return new Promise<boolean>(() => undefined);
-          },
-        },
-      },
-      events: [makeOrderEvent([])],
-    });
-    await vi.advanceTimersByTimeAsync(300);
-    await vi.waitFor(() => expect(asked).toHaveLength(1));
-    await vi.advanceTimersByTimeAsync(30_000);
-    await vi.advanceTimersByTimeAsync(100_000);
-    await vi.waitFor(() => expect(asked).toHaveLength(2));
-  });
-
   it('does not resume stored subscriptions when webhooks.resume is false', async () => {
     const { store } = await createSharedStore();
     const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];

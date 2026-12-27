@@ -4,6 +4,7 @@
 
 ### `@agent-fabric/core`
 
+- **Non-breaking**: MCP event streams and tool calls stop when the client leaves, also on Node.js 22 after a garbage collection of the request. (`core-781`)
 - **Non-breaking**: `SkillProvider` uses the handler's `scopeMatcher` for skill filtering and authorization, defaulting to `defaultScopeMatcher` (exact match plus `admin` / `*`). (`core-736`)
 - **Non-breaking**: `SkillProvider` reads file bytes for exact `size` / `sha256` manifests, serves non-text MIME types as base64 `blob`, omits unreadable skills from `skills/list` with skill-named logs, sanitizes filesystem read errors, and logs non-`ENOENT` faults on `SKILL.md` / support directories. (`core-737`)
 - **Non-breaking**: `SkillProvider` masks unauthorized `skills/get` and `resources/read` requests as `Unknown skill` while auditing missing scopes via `onAudit`; MCP handlers pass audit and tenant context to `skills.register`. (`core-738`)
