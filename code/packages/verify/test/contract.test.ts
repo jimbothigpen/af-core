@@ -1,0 +1,465 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createMcpHandler, type McpToolDefinition } from '@agent-fabric/core/mcp';
+import { httpContract } from '@agent-fabric/core/contract';
+import { z } from 'zod';
+import { main } from '../src/cli.js';
+import { parseArgs } from '../src/args.js';
+import {
+  contractCheck,
+  formatContractComparison,
+  parseContractReports,
+  type ContractCheckOptions,
+} from '../src/contract.js';
+import type { RunCommandOptions } from '../src/exec.js';
+
+const runOptions: RunCommandOptions = { cwd: process.cwd(), timeoutMs: 20_000, verbose: false };
+const corePackage = fileURLToPath(new URL('../../core', import.meta.url));
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+/** A service directory that has this repository's core installed. */
+function service(files: Record<string, string> = {}): string {
+  const dir = mkdtempSync(join(tmpdir(), 'af-verify-fx-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'node_modules/@agent-fabric'), { recursive: true });
+  symlinkSync(corePackage, join(dir, 'node_modules/@agent-fabric/core'), 'dir');
+  for (const [file, content] of Object.entries({ 'package.json': JSON.stringify({ name: 'af-xyz' }), ...files })) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), content);
+  }
+  return dir;
+}
+
+async function run(dir: string, options: ContractCheckOptions = {}) {
+  return contractCheck(dir, { report: true, ...options })(runOptions);
+}
+
+/** `[kept, broken, excepted]` of one rule. */
+function row(output: string | undefined, rule: string): Array<number | null> {
+  const found = parseContractReports(output ?? '')[0]!.rows.find((entry) => entry.rule === rule)!;
+  return [found.kept, found.broken, found.excepted];
+}
+
+const exceptions = (...list: object[]): string => JSON.stringify({ contract: { exceptions: list } });
+const approved = { reason: 'needed by the worker', approvedBy: 'operator 2026-12-27' };
+
+describe('rule env-read', () => {
+  it('keeps names of coreEnv, defineServiceEnv, NODE_ENV and Next', async () => {
+    const dir = service({
+      'src/env.ts': `
+        import { defineServiceEnv, defineSettings, getEnvOrFile } from 'core';
+        const shared = { AF_XYZ_SHARED: { type: 'string' } };
+        export const settings = defineServiceEnv('af-xyz', { ...shared, AF_XYZ_LIMIT: { type: 'int' } }, { alsoKnown: ['AF_XYZ_MODE'] });
+        export const schema = defineSettings({ url: { type: 'string', env: 'PUBLIC_URL' } });
+        export function read(env: NodeJS.ProcessEnv = process.env) {
+          const { DATA_DIR } = env;
+          env.AF_XYZ_WRITTEN = 'writing is not reading';
+          return [env.PUBLIC_URL, process.env['AF_XYZ_LIMIT'], process.env.NODE_ENV, process.env.NEXT_RUNTIME,
+            process.env.PORT, getEnvOrFile('DATABASE_URL'), env.AF_XYZ_MODE, env.AF_XYZ_ROLE_CHAT, DATA_DIR];
+        }`,
+    });
+    const result = await run(dir);
+    expect(result.output).not.toContain('FAIL');
+    expect(result.ok).toBe(true);
+    expect(row(result.output, 'env-read')[1]).toBe(0);
+  });
+
+  it('finds unknown names, old names, names it cannot see and own schemas', async () => {
+    const dir = service({
+      'src/env.ts': `
+        const KEY = 'MY_KEY_NAME';
+        export function read(env: NodeJS.ProcessEnv, name: string) {
+          const { SOME_FLAG } = process.env;
+          getEnvBool('HELPER_FLAG');
+          defineSettings({ url: { type: 'string', env: 'SETTING_URL' } });
+          schema.parse(process.env);
+          return [env.LOG_LEVEL, process.env.DATABASE_HOST, process.env[KEY], process.env[name], SOME_FLAG];
+        }`,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    for (const name of ['SOME_FLAG', 'HELPER_FLAG', 'SETTING_URL', 'LOG_LEVEL', 'MY_KEY_NAME']) {
+      expect(result.output).toContain(`${name} is neither in coreEnv`);
+    }
+    expect(result.output).toContain('DATABASE_HOST is an old name; use DB_HOST');
+    expect(result.output).toContain('reads a name the source does not show');
+    expect(result.output).toContain('parsed by an own schema');
+    expect(result.output).toContain('FAIL env-read src/env.ts:');
+  });
+
+  it('leaves tests and tooling alone', async () => {
+    const dir = service({
+      'test/a.ts': 'process.env.ONLY_IN_TEST;',
+      'src/a.test.ts': 'process.env.ONLY_IN_TEST;',
+      'scripts/build.mjs': 'process.env.ONLY_IN_SCRIPT;',
+      'vitest.config.ts': 'process.env.ONLY_IN_CONFIG;',
+    });
+    expect((await run(dir)).ok).toBe(true);
+  });
+});
+
+describe('rule env-docs', () => {
+  it('keeps known names in .env.example, compose files and README', async () => {
+    const dir = service({
+      '.env.example': '# PUBLIC_URL=\nDATA_DIR=/data\nAF_XYZ_ROLE_CHAT=\nPORT=3000\n# AUTH_SESSION_SECRET_FILE=\n',
+      'README.md': 'Set `PUBLIC_URL` or `AUTH_SESSION_SECRET_FILE`; `AF_<SVC>_ROLE_<ROLE>` and `LOCAL_ADMIN_*` too.\n```sh\nDATA_DIR=./d NODE_ENV=production\n```\n',
+      'docker-compose.yml': [
+        'services:',
+        '  app:',
+        '    build: .',
+        '    environment:',
+        '    - PUBLIC_URL=https://xyz.example.test',
+        '    - DATABASE_URL=postgres://db/x?password=${POSTGRES_PASSWORD}',
+        '  db:',
+        '    image: docker.io/library/postgres:18',
+        '    environment:',
+        '      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}',
+      ].join('\n'),
+    });
+    const result = await run(dir);
+    expect(result.output).not.toContain('FAIL');
+    expect(row(result.output, 'env-docs')[0]).toBeGreaterThan(5);
+  });
+
+  it('finds unknown and old names in each of them', async () => {
+    const dir = service({
+      '.env.example': '# NEXTAUTH_URL=\n',
+      'README.md': 'The setting `LOG_LEVEL` is read. Formerly DATABASE_HOST.\n',
+      'deploy/compose.prod.yaml': 'x-env: &env\n  SHARED_NAME: 1\nservices:\n  app:\n    image: af-xyz:latest\n    environment:\n      <<: *env\n      APP_SECRET: "${OTHER_SECRET}"\n',
+    });
+    const output = (await run(dir)).output!;
+    expect(output).toContain('FAIL env-docs .env.example:1: NEXTAUTH_URL is an old name; use PUBLIC_URL');
+    expect(output).toContain('FAIL env-docs README.md:1: LOG_LEVEL is neither');
+    expect(output).toContain('DATABASE_HOST is an old name');
+    for (const name of ['SHARED_NAME', 'APP_SECRET', 'OTHER_SECRET']) expect(output).toContain(`${name} is neither`);
+  });
+});
+
+describe('rule error-response', () => {
+  it('keeps successes, redirects and core helpers', async () => {
+    const dir = service({
+      'src/route.ts': `
+        const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+        export const a = () => [new Response(null, { status: 204 }), Response.json({}), Response.json({}, { status: 201 }),
+          apiError(404, 'not_found', 'Not found'), reply({}, 201), new Response(upstream.body, { status: upstream.status })];`,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(true);
+    expect(row(result.output, 'error-response')[1]).toBe(0);
+  });
+
+  it('finds own error answers, also through a constant or an own helper', async () => {
+    const dir = service({
+      'src/route.ts': `
+        const DENIED = { status: 401 };
+        export const a = () => new Response('no', { status: 404 });
+        export const b = () => Response.json({ error: 'x' }, DENIED);
+        export const c = (ok: boolean) => NextResponse.json({}, { status: ok ? 200 : 503 });
+        function fail(message: string, status: number) { return Response.json({ message }, { status }); }
+        export const d = () => fail('no', 403);`,
+    });
+    const result = await run(dir);
+    expect(row(result.output, 'error-response')).toEqual([0, 4, 0]);
+    for (const status of [401, 403, 404, 503]) expect(result.output).toContain(`answers ${status} by itself`);
+  });
+});
+
+describe('exceptions', () => {
+  const source = { 'src/a.ts': 'process.env.LOG_LEVEL;', 'src/b.ts': 'process.env.LOG_LEVEL;' };
+
+  it('excepts by file, by rule and by rule with its name', async () => {
+    for (const entry of [{ rule: 'env-read' }, { rule: 'env-read:LOG_LEVEL' }]) {
+      const result = await run(service({ ...source, 'af-verify.json': exceptions({ ...entry, ...approved }) }));
+      expect(result.ok).toBe(true);
+      expect(row(result.output, 'env-read')).toEqual([0, 0, 2]);
+    }
+    const byFile = await run(service({ ...source, 'af-verify.json': exceptions({ file: './src/a.ts', ...approved }) }));
+    expect(row(byFile.output, 'env-read')).toEqual([0, 1, 1]);
+    expect(byFile.output).toContain('excepted env-read src/a.ts:1');
+  });
+
+  it('needs a reason, approvedBy, a known rule and a use', async () => {
+    const cases: Array<[object, string]> = [
+      [{ rule: 'env-read', approvedBy: 'x' }, 'requires a non-empty reason'],
+      [{ rule: 'env-read', reason: 'x' }, 'requires approvedBy'],
+      [approved, 'needs a file or a rule'],
+      [{ rule: 'env', ...approved }, 'unknown contract rule'],
+      [{ file: 'src/gone.ts', ...approved }, 'unused contract.exceptions entry for "src/gone.ts"'],
+      [{ rule: 'error-response', ...approved }, 'unused contract.exceptions entry'],
+    ];
+    for (const [entry, message] of cases) {
+      const result = await run(service({ 'af-verify.json': exceptions(entry) }));
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(message);
+    }
+  });
+
+  it('does not judge an exception for a probe that did not run', async () => {
+    const result = await run(service({ 'af-verify.json': exceptions({ rule: 'http-addresses:audit', ...approved }) }));
+    expect(result.ok).toBe(true);
+  });
+
+  it('fails with a clear message without core', async () => {
+    const dir = service();
+    rmSync(join(dir, 'node_modules'), { recursive: true });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('@agent-fabric/core');
+  });
+});
+
+interface Faults {
+  sessionStatus?: number;
+  unauthorized?: string;
+  noAudit?: boolean;
+  /** `GET /api/audit` has no handler. */
+  auditWithoutGet?: boolean;
+  unknown?: () => Response;
+  wrongMethod?: () => Response;
+  badBody?: () => Response;
+  errorForm?: 'message' | 'contract';
+  tool?: Partial<McpToolDefinition>;
+}
+
+const TOKEN = 'token-for-tests';
+const SESSION = 'xyz_session=signed-in';
+
+const fail = (status: number, error: string): Response => Response.json({ error, message: error }, { status });
+
+/** A service that answers as `httpContract` describes, unless a fault says otherwise. */
+function fakeService(faults: Faults = {}): { handle: (request: Request) => Promise<Response>; seen: string[] } {
+  const seen: string[] = [];
+  const mcp = createMcpHandler({
+    name: 'af-xyz',
+    version: '1.0.0',
+    errorForm: faults.errorForm ?? 'contract',
+    authenticate: async (request) =>
+      request.headers.get('authorization') === `Bearer ${TOKEN}` ? { subject: 'u', scopes: [], authMethod: 'api_key' } : null,
+    tools: [{
+      name: 'xyz_echo',
+      description: 'Returns the message.',
+      inputSchema: z.object({ message: z.string() }).strict(),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+      handler: (args) => args,
+      ...faults.tool,
+    } as McpToolDefinition],
+  });
+
+  const handle = async (request: Request): Promise<Response> => {
+    const url = new URL(request.url);
+    const session = request.headers.get('cookie') === SESSION;
+    seen.push(`${request.method} ${url.pathname}${session ? ' session' : ''}`);
+    const found = Object.entries(httpContract).find(([, route]) =>
+      new RegExp(`^${route.path.replace('{id}', '[^/]+')}$`).test(url.pathname) &&
+      (route.path.includes('{id}') || route.path === url.pathname));
+    // The literal path wins over `{id}`.
+    const literal = Object.entries(httpContract).find(([, route]) => route.path === url.pathname);
+    const [name, route] = literal ?? found ?? [];
+    if (!name || !route || (faults.noAudit && name === 'audit')) return faults.unknown?.() ?? fail(404, 'not_found');
+    const method = route.methods[request.method];
+    if (!method) return faults.wrongMethod?.() ?? new Response(null, { status: 405 });
+    if (name === 'mcp') {
+      if (faults.badBody && (await request.clone().text()).startsWith('{"af-verify"')) return faults.badBody();
+      return mcp(request);
+    }
+    if (faults.auditWithoutGet && name === 'audit') return fail(405, 'method_not_allowed');
+    if (method.right !== 'public' && !session) return fail(401, faults.unauthorized ?? 'unauthorized');
+
+    const body = method.right === 'public' && name !== 'login' ? '' : await request.text();
+    if (body.length > 1024 * 1024) return fail(413, 'payload_too_large');
+    if (name === 'login') return faults.badBody?.() ?? fail(400, 'invalid_request');
+    if (request.method !== 'GET' && name !== 'logout' && name !== 'oidcLogout') {
+      return /\{id\}/.test(route.path) ? fail(404, 'not_found') : (faults.badBody?.() ?? fail(400, 'validation_error'));
+    }
+    if (name === 'logout') return new Response(null, { status: 204 });
+    if (name === 'session') {
+      return Response.json({ authenticated: session, user: null }, { status: faults.sessionStatus ?? 200 });
+    }
+    if (name === 'authCapabilities') return Response.json({ local: true, oidc: false, bootstrap: false });
+    const answer = Object.fromEntries(method.fields.map((field) => [field, field === 'service' ? 'af-xyz' : null]));
+    return Response.json(answer);
+  };
+  return { handle, seen };
+}
+
+async function listen(handle: (request: Request) => Promise<Response>): Promise<string> {
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(chunk as Buffer));
+    req.on('end', async () => {
+      const response = await handle(new Request(`http://127.0.0.1${req.url}`, {
+        method: req.method,
+        headers: req.headers as Record<string, string>,
+        body: chunks.length ? Buffer.concat(chunks) : undefined,
+      }));
+      res.statusCode = response.status;
+      response.headers.forEach((value, key) => res.setHeader(key, value));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  cleanups.push(() => server.close());
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+
+async function probe(faults: Faults = {}, files: Record<string, string> = {}) {
+  const fake = fakeService(faults);
+  const dir = service({ 'cookies.txt': SESSION, ...files });
+  const result = await run(dir, {
+    baseUrl: await listen(fake.handle),
+    cookieFile: join(dir, 'cookies.txt'),
+    mcpToken: TOKEN,
+  });
+  return { result, seen: fake.seen };
+}
+
+const PROBE_RULES = ['http-addresses', 'http-unknown-address', 'http-wrong-method', 'http-bad-body', 'mcp-tools', 'mcp-refusal'];
+
+describe('probes of a running service', () => {
+  it('keeps a service that answers as described', async () => {
+    const { result, seen } = await probe();
+    expect(result.output).not.toContain('FAIL');
+    expect(result.ok).toBe(true);
+    for (const rule of PROBE_RULES) {
+      const [kept, broken] = row(result.output, rule);
+      expect(kept, rule).toBeGreaterThan(0);
+      expect(broken, rule).toBe(0);
+    }
+    // Nobody is signed out and nothing is deleted or changed by a signed-in request.
+    expect(seen).not.toContain('POST /api/auth/logout session');
+    expect(seen.filter((line) => /^(DELETE|PATCH) .* session$/.test(line) && !line.includes('af-verify-no-such-id'))).toEqual([]);
+  });
+
+  it('finds wrong answers of an address, with and without a session', async () => {
+    const session = await probe({ sessionStatus: 401 });
+    expect(session.result.output).toContain('GET /api/auth/session: answered 401');
+    const code = await probe({ unauthorized: 'authentication_required' });
+    expect(code.result.output).toContain('GET /api/audit without a session: answered 401 with the code "authentication_required", expected unauthorized');
+    const missing = await probe({ noAudit: true });
+    expect(missing.result.output).toContain('GET /api/audit with a session: answered 404 not_found');
+  });
+
+  it('does not take 405 for a method the address must have', async () => {
+    const { result } = await probe({ auditWithoutGet: true });
+    expect(result.output).toContain('GET /api/audit with a session: answered 405 method_not_allowed');
+  });
+
+  it('reads the session from a curl cookie jar and sends it to its host only', async () => {
+    const [name, value] = SESSION.split('=');
+    const jar = (domain: string): string =>
+      `# Netscape HTTP Cookie File\n#HttpOnly_${domain}\tFALSE\t/\tFALSE\t0\t${name}\t${value}\n`;
+    const dir = service({ 'own.txt': jar('127.0.0.1'), 'other.txt': jar('other.example.test') });
+    const baseUrl = await listen(fakeService().handle);
+    expect((await run(dir, { baseUrl, cookieFile: join(dir, 'own.txt') })).ok).toBe(true);
+    const other = await run(dir, { baseUrl, cookieFile: join(dir, 'other.txt') });
+    expect(other.output).toContain('the cookie file holds no cookie for this host');
+  });
+
+  it('excepts one address and no other', async () => {
+    const { result } = await probe({ noAudit: true }, {
+      'af-verify.json': exceptions({ rule: 'http-addresses:audit', ...approved }, { rule: 'http-wrong-method:audit', ...approved }),
+    });
+    expect(result.output).not.toContain('FAIL');
+    expect(row(result.output, 'http-addresses')[2]).toBe(2);
+  });
+
+  it('finds an HTML answer for an unknown address and a wrong method', async () => {
+    const { result } = await probe({
+      unknown: () => new Response('<html></html>', { status: 404 }),
+      wrongMethod: () => fail(404, 'not_found'),
+    });
+    expect(result.output).toContain('GET /api/af-verify-no-such-address: answered 404 without { error: <code> }');
+    expect(result.output).toContain('PUT /api/health: answered 404 not_found, expected 405');
+    expect(row(result.output, 'http-unknown-address')[1]).toBe(2);
+  });
+
+  it('finds bad bodies that are not refused', async () => {
+    const { result } = await probe({ badBody: () => fail(500, 'internal_error') });
+    expect(result.output).toContain('POST /api/auth/login with a malformed body: answered 500 internal_error, expected 400');
+    expect(result.output).toContain('POST /api/mcp with a malformed body');
+  });
+
+  it('finds tools and refusals that break the MCP contract', async () => {
+    const { result } = await probe({ errorForm: 'message', tool: { annotations: { readOnlyHint: true, destructiveHint: false } } });
+    expect(result.output).toContain('xyz_echo: annotations: set idempotentHint');
+    expect(result.output).toContain("the refusal is not { error, message }");
+    expect(row(result.output, 'mcp-tools')).toEqual([0, 1, 0]);
+    expect(row(result.output, 'mcp-refusal')).toEqual([0, 1, 0]);
+  });
+
+  it('says what it did not check without a cookie file and a token', async () => {
+    const result = await run(service(), { baseUrl: await listen(fakeService().handle) });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain('not checked: the addresses with a session');
+    expect(result.output).toContain('AF_VERIFY_MCP_TOKEN');
+    expect(row(result.output, 'mcp-tools')).toEqual([null, null, null]);
+  });
+
+  it('reports a service that does not answer', async () => {
+    const result = await run(service(), { baseUrl: 'http://127.0.0.1:1' });
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('GET /api/health: no answer');
+  });
+});
+
+describe('command line', () => {
+  async function capture(argv: string[]) {
+    const out: string[] = [];
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: unknown) => (out.push(String(chunk)), true)) as typeof process.stdout.write;
+    try {
+      return { code: await main(argv), stdout: out.join('') };
+    } finally {
+      process.stdout.write = write;
+    }
+  }
+
+  it('reads the new options', () => {
+    const { options, errors } = parseArgs(['--strict-contract', '--report', '--report-compare', 'a.txt', 'b.txt,c.txt']);
+    expect(errors).toEqual([]);
+    expect(options).toMatchObject({ strictContract: true, report: true, reportCompare: ['a.txt', 'b.txt', 'c.txt'] });
+    expect(parseArgs(['--report-compare']).errors).toEqual(['--report-compare requires a value']);
+    expect(parseArgs(['.']).options.strictContract).toBe(false);
+  });
+
+  it('runs the contract check only when asked', async () => {
+    const dir = service({ 'src/a.ts': 'process.env.LOG_LEVEL;' });
+    expect((await capture(['--only', 'scrub', '--strict-contract', dir])).stdout).not.toContain('contract');
+    expect((await capture(['--skip', 'tool-prefix', dir])).stdout).not.toContain('✓ contract');
+    const strict = await capture(['--strict-contract', '--skip', 'scrub,tool-prefix', dir]);
+    expect(strict.code).toBe(1);
+    expect(strict.stdout).toContain('FAIL env-read src/a.ts:1');
+  });
+
+  it('prints the table and compares saved outputs of several services', async () => {
+    const files: string[] = [];
+    for (const [name, source] of [['af-one', 'process.env.LOG_LEVEL;'], ['af-two', 'process.env.PUBLIC_URL;']] as const) {
+      const dir = service({ 'package.json': JSON.stringify({ name }), 'src/a.ts': source });
+      const { stdout } = await capture(['--report', '--skip', 'scrub,tool-prefix', dir]);
+      expect(stdout).toContain(`contract report: ${name}`);
+      writeFileSync(join(dir, 'report.txt'), stdout);
+      files.push(join(dir, 'report.txt'));
+    }
+    const compared = await capture(['--report-compare', ...files]);
+    expect(compared.code).toBe(0);
+    expect(compared.stdout).toContain('| rule | af-one | af-two |');
+    expect(compared.stdout).toContain('| env-read | 0/1/0 | 1/0/0 |');
+    expect(compared.stdout).toContain('| mcp-tools | - | - |');
+  });
+
+  it('shows a rule only one report has', () => {
+    const table = formatContractComparison([
+      { service: 'a', rows: [{ rule: 'env-read', kept: 1, broken: 0, excepted: 0 }] },
+      { service: 'b', rows: [] },
+    ]);
+    expect(table).toContain('| env-read | 1/0/0 | - |');
+  });
+});
