@@ -174,8 +174,6 @@ export async function callRemoteTool(
     maxPages: 100,
     maxTools: 1000,
     headers: { 'x-client-name': 'af-example' },
-    allowedPorts: [80, 443],
-    allowedHosts: [],
   });
 
   try {
@@ -211,8 +209,8 @@ export async function callRemoteTool(
 | `maxPages` | `100` | Maximum `tools/list` pagination pages (positive safe integer) |
 | `maxTools` | `1000` | Maximum total tools collected by `listTools` (positive safe integer) |
 | `headers` | `undefined` | Extra headers merged into every request |
-| `allowedPorts` | `[80, 443]` + `url` port | Extra allowed ports forwarded to `safeFetch` |
-| `allowedHosts` | `undefined` | Optional host allow-list forwarded to `safeFetch` |
+| `allowedPorts` | `[80, 443]` + `url` port | Forwarded to `safeFetch`. Setting it replaces the default, including the port of `url`: normally leave it out |
+| `allowedHosts` | `undefined` (`OUTBOUND_ALLOWED_HOSTS`) | Hosts that may be private; forwarded to `safeFetch`. Setting it, even to `[]`, replaces the environment value |
 
 ### What changes for users
 
@@ -245,15 +243,14 @@ import {
   ProtocolErrorCode,
   ResourceTemplate,
   type McpServer,
-  type ServerContext,
 } from '@modelcontextprotocol/server';
 import {
   SKILL_INDEX_URI,
   SKILLS_EXTENSION_ID,
+  toSkillWireEntry,
   type SkillCatalogEntry,
   type SkillIndexEntry,
   type SkillProvider,
-  type SkillRegisterContext,
 } from '@agent-fabric/core/mcp';
 import { z } from 'zod';
 
@@ -263,25 +260,24 @@ const SkillsGetParamsSchema = z.object({
   name: z.string().min(1).optional(),
 });
 
-export function createCustomSkillProvider(entry: SkillCatalogEntry): SkillProvider {
+/** `body` is the SKILL.md of `entry`; `entry.frontmatter` and `entry.files` (size, sha256) describe that same text. */
+export function createCustomSkillProvider(entry: SkillCatalogEntry, body: string): SkillProvider {
   const indexEntries: SkillIndexEntry[] = [
     { name: entry.name, description: entry.description, uri: entry.uri },
   ];
+  const find = (uriOrName: string): SkillCatalogEntry => {
+    if (uriOrName !== entry.name && uriOrName !== entry.uri) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown skill: ${uriOrName}`);
+    }
+    return entry;
+  };
 
   return {
     skills: indexEntries,
     index: () => JSON.stringify(indexEntries),
     list: async () => [entry],
-    get: async (uriOrName) => {
-      if (uriOrName !== entry.name && uriOrName !== entry.uri) {
-        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown skill: ${uriOrName}`);
-      }
-      return entry;
-    },
-    register(server: McpServer, context?: SkillRegisterContext): void {
-      const resolveScopes = (extra?: ServerContext): readonly string[] | undefined =>
-        context?.scopes ?? extra?.http?.authInfo?.scopes;
-
+    get: async (uriOrName) => find(uriOrName),
+    register(server: McpServer): void {
       server.server.registerCapabilities({
         extensions: { [SKILLS_EXTENSION_ID]: {} },
       });
@@ -302,15 +298,11 @@ export function createCustomSkillProvider(entry: SkillCatalogEntry): SkillProvid
       );
 
       const template = new ResourceTemplate('skill://{name}/{+file}', {
-        list: (extra) => {
-          const scopes = resolveScopes(extra);
-          void scopes;
-          return {
-            resources: [
-              { uri: entry.uri, name: `${entry.name}/SKILL.md`, description: entry.description, mimeType: 'text/markdown' },
-            ],
-          };
-        },
+        list: () => ({
+          resources: [
+            { uri: entry.uri, name: `${entry.name}/SKILL.md`, description: entry.description, mimeType: 'text/markdown' },
+          ],
+        }),
       });
 
       server.registerResource(
@@ -318,25 +310,28 @@ export function createCustomSkillProvider(entry: SkillCatalogEntry): SkillProvid
         template,
         { title: 'Skill', description: 'Skill body (SEP-2640).' },
         async (uri) => ({
-          contents: [{ uri: uri.toString(), mimeType: 'text/markdown', text: '# Skill\n' }],
+          contents: [{ uri: find(uri.toString()).uri, mimeType: 'text/markdown', text: body }],
         }),
       );
 
       server.server.setRequestHandler('skills/list', { params: SkillsListParamsSchema }, async () => ({
         resultType: 'complete' as const,
-        skills: [],
+        skills: [toSkillWireEntry(entry)],
       }));
 
       server.server.setRequestHandler('skills/get', { params: SkillsGetParamsSchema }, async (rpc) => {
-        if (!rpc.uri && !rpc.name) {
+        const wanted = rpc.uri ?? rpc.name;
+        if (!wanted) {
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing required parameter: uri');
         }
-        return { resultType: 'complete' as const, skill: { uri: entry.uri, frontmatter: {}, resources: [] } };
+        return { resultType: 'complete' as const, skill: toSkillWireEntry(find(wanted)) };
       });
     },
   };
 }
 ```
+
+This sample shows every skill to every caller. If skills need scopes, filter in `index`, `list`, `get` and all handlers: the scopes are in `context?.scopes`, otherwise in `extra.http?.authInfo?.scopes`.
 
 ### Settings and defaults
 
