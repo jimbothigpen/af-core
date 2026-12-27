@@ -656,6 +656,83 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     });
   });
 
+  it.each(['concurrent', 'retry', 'expired claim'] as const)(
+    'delivers each event once across handlers: %s',
+    { timeout: 20_000 },
+    async (scenario) => {
+      const { store } = await createSharedStore();
+      const claim = vi.spyOn(store, 'claimDelivery');
+      const complete = vi.spyOn(store, 'completeDelivery');
+      const release = vi.spyOn(store, 'releaseDelivery');
+      const startCursor = vi.spyOn(store, 'setStartCursor');
+      const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+      const tracker = makeSecretTracker();
+      const accepted: string[] = [];
+      let attempts = 0;
+      let expiredAt = 0;
+      const receiver = await startLocalReceiver(async (request) => {
+        const verified = await verifyWebhookRequest(request, tracker.secrets);
+        if (verified.kind === 'verification' || verified.kind === 'rejected') return verified.response;
+        if (verified.kind === 'event') {
+          attempts += 1;
+          if (scenario === 'retry' && attempts === 1) return new Response(null, { status: 500 });
+          if (scenario === 'expired claim') expect(Date.now()).toBeGreaterThanOrEqual(expiredAt);
+          accepted.push(verified.event.eventId);
+        }
+        return new Response(null, { status: 200 });
+      });
+      cleanups.push(receiver.close);
+      const makeHandler = (checkIntervalMs: number) => createMcpHandler({
+        name: 'webhooks-shared-claims',
+        version: '1.0.0',
+        authenticate: () => makeAuth('alice', 'tenant-a'),
+        tools: [],
+        events: [makeOrderEvent(eventStore)],
+        eventOptions: {
+          checkIntervalMs,
+          webhooks: { store, isStillAllowed: () => true, trustedOrigins: [receiver.origin] },
+        },
+      });
+      const a = await connectV2(makeHandler(scenario === 'expired claim' ? 60_000 : 20), 'tok');
+      cleanups.push(a.close);
+      const b = await connectV2(makeHandler(20), 'tok');
+      cleanups.push(b.close);
+      const secret = generateWebhookSecret();
+      tracker.addPending(secret);
+      const params = {
+        name: 'order.created', arguments: {}, cursor: '0',
+        delivery: { mode: 'webhook', url: receiver.url, secret },
+      };
+      const sub = await a.client.request({ method: 'events/subscribe', params } as never, z.any());
+      tracker.bindSubscription(sub.id, secret);
+      const renewed = await b.client.request({ method: 'events/subscribe', params } as never, z.any());
+      cleanups.push(async () => {
+        for (const conn of [a, b]) {
+          await conn.client.request({ method: 'events/unsubscribe', params } as never, z.any()).catch(() => {});
+        }
+      });
+      expect(renewed.id).toBe(sub.id);
+      if (scenario === 'expired claim') {
+        expiredAt = Date.now() + 200;
+        expect(await store.claimDelivery(sub.id, 'shared-0', '1', 'departed-handler', 200)).toBe('claimed');
+      }
+      const count = scenario === 'concurrent' ? 20 : 1;
+      for (let i = 0; i < count; i += 1) {
+        eventStore.push({ id: `shared-${i}`, tenantId: 'tenant-a', orderId: `order-${i}` });
+      }
+      await waitFor(() => accepted.length >= count, 15_000);
+      await sleep(1500);
+      expect(accepted.sort()).toEqual(eventStore.map((event) => event.id).sort());
+      expect(startCursor).toHaveBeenCalledWith(sub.id, '0');
+      expect(claim.mock.calls.some((args) => args[3] !== 'departed-handler' && args[4] === 60_000)).toBe(true);
+      expect(complete).toHaveBeenCalledTimes(count);
+      if (scenario === 'retry') {
+        expect(attempts).toBe(2);
+        expect(release).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   it('refuses private addresses when trustedOrigins is not configured', async () => {
     const { store } = await createSharedStore();
     const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
