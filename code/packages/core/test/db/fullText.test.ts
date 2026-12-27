@@ -18,6 +18,7 @@ if (!pgUrl) {
 async function getPgTrgmSchema(baseUrl: string): Promise<string | null> {
   const pool = new pg.Pool({ connectionString: baseUrl, max: 1 });
   try {
+    await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm').catch(() => {});
     const res = await pool.query<{ nspname: string }>(
       `SELECT n.nspname
        FROM pg_extension e
@@ -392,8 +393,51 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     expect(hit.parts.some((p) => p.match && p.text.toLowerCase() === 'invoice')).toBe(true);
     expect(hit.parts.some((p) => !p.match && p.text.includes('<img onerror=alert(1)>'))).toBe(true);
   });
+});
 
-  it.skipIf(Boolean(skip) || backend !== 'postgres')('strips U+0002 and U+0003 from stored text before cutting parts', async () => {
+describe.skipIf(!pgUrl)('fullText (postgres-only)', () => {
+  let client: DbClient;
+  let pgSchema: PgTestSchema | undefined;
+  let pgTrgmSchema: string | null = null;
+
+  const migrations = fullTextMigrations({
+    table: 'docs',
+    idColumn: 'id',
+    columns: ['title', 'body'],
+    language: 'english',
+  });
+
+  beforeAll(async () => {
+    pgTrgmSchema = await getPgTrgmSchema(pgUrl!);
+    pgSchema = await createPgTestSchema(pgUrl!, 'fulltext_pg');
+    const schemas = pgTrgmSchema ? [pgSchema.schemaName, pgTrgmSchema] : [pgSchema.schemaName];
+    client = await createDbClient({
+      assertHa: false,
+      backend: 'postgres',
+      databaseUrl: withSearchPath(pgSchema.databaseUrl, schemas),
+    });
+  });
+
+  beforeEach(async () => {
+    await execSql(client, 'DROP TABLE IF EXISTS "docs"');
+    await execSql(client, 'DROP TABLE IF EXISTS "af_migrations"');
+    await execSql(
+      client,
+      `CREATE TABLE "docs" (
+        "id" TEXT PRIMARY KEY,
+        "tenant_id" TEXT NOT NULL,
+        "title" TEXT NOT NULL,
+        "body" TEXT NOT NULL
+      )`,
+    );
+  });
+
+  afterAll(async () => {
+    if (client) await client.close();
+    if (pgSchema) await pgSchema.drop();
+  });
+
+  it('strips U+0002 and U+0003 from stored text before cutting parts', async () => {
     await runAdvisoryMigrations(client, { migrations });
 
     await execSql(
@@ -417,7 +461,7 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     expect(hit.parts.filter((p) => p.match).map((p) => p.text.toLowerCase())).toEqual(['invoice']);
   });
 
-  it.skipIf(Boolean(skip) || backend !== 'postgres')('finds a misspelt word in a long text when pg_trgm is installed', async (ctx) => {
+  it('finds a misspelt word in a long text when pg_trgm is installed', async (ctx) => {
     if (!pgTrgmSchema) {
       ctx.skip();
       return;
@@ -435,7 +479,7 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     expect(hits.map((h) => h.id)).toContain('typo-1');
   });
 
-  it.skipIf(Boolean(skip) || backend !== 'postgres')('uses indexes (no Seq Scan in EXPLAIN) on thousands of rows when pg_trgm is installed', async (ctx) => {
+  it('uses indexes (no Seq Scan in EXPLAIN) on thousands of rows when pg_trgm is installed', async (ctx) => {
     if (!pgTrgmSchema) {
       ctx.skip();
       return;
