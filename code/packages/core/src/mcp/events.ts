@@ -407,8 +407,16 @@ export function createMcpEventsController(options: {
           return { status: 410, body: '' };
         }
         if (store.claimDelivery && webhookControlType(request.body) === undefined) {
-          const message = JSON.parse(request.body) as { eventId?: unknown; cursor?: unknown };
-          if (typeof message.eventId === 'string') {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(request.body);
+          } catch {
+            parsed = undefined;
+          }
+          const message = typeof parsed === 'object' && parsed !== null
+            ? parsed as { eventId?: unknown; cursor?: unknown }
+            : undefined;
+          if (typeof message?.eventId === 'string') {
             const eventId = message.eventId;
             const cursor = typeof message.cursor === 'string' ? message.cursor : null;
             const claim = await store.claimDelivery(subscriptionId, eventId, cursor, deliveryOwner, 60_000);

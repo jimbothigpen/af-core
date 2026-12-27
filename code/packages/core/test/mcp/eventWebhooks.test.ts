@@ -40,7 +40,7 @@ vi.mock('@modelcontextprotocol/server/ext/events', async (importOriginal) => {
     EventsExtension: class extends actual.EventsExtension {
       constructor(options: ConstructorParameters<typeof actual.EventsExtension>[0]) {
         super(options);
-        if (options.webhookSender) {
+        if (options?.webhookSender) {
           capturedWebhookSenders.push(options.webhookSender);
         }
       }
