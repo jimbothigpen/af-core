@@ -4,6 +4,10 @@
 
 ### `@agent-fabric/core`
 
+- **Breaking (`0.4.0`)**: `getEnvBool` and `getEnvInt` reject malformed non-empty settings with value-redacted, setting-named errors; local-login throttlers (`LOCAL_LOGIN_RPM`, `LOCAL_LOGIN_WINDOW_MS`, `LOCAL_LOGIN_GLOBAL_RPM`) now use `getEnvInt`. (`core-719`)
+- **Non-breaking**: `GuardedFetchOptions` and `WebhookSettings` accept `allowedHosts` and `env` so `createGuardedFetch` and `isDeliverableUrl` honor `OUTBOUND_ALLOWED_HOSTS` and `OUTBOUND_ALLOW_PRIVATE` (explicit `egress` wins over `env`). (`core-734`)
+- **Non-breaking**: `SecretOnceDialog` sets `copied` only after `onCopy` or `navigator.clipboard.writeText` succeeds; on failure or missing clipboard, it selects the text and shows a `role="alert"` manual-copy message. (`core-762`)
+- **Non-breaking**: `SuiteShell` shows a `role="alert"` message next to Sign out on non-2xx or network fault without changing or reloading the page. (`core-763`)
 - **Breaking (test helper)**: `fakeAfKeys` now treats expired keys as inactive (accepting an optional `now` clock), and `fakeOidcProvider` now requires PKCE `S256` on `issueCode`/`/authorize`, verifies `code_verifier`, `redirect_uri`, and single-use codes on `/token`, and supports optional `clientSecret` authentication. (`core-755`)
 - **Non-breaking**: `createDbApiKeyStore.findByHash` now searches all tenants and `touchLastUsed` updates the matched row when `tenantId` is omitted, and populates `ownerActive` from `local_users.is_active` (matched by `created_by` in the same tenant) when `user_id` is `null`. (`core-712`)
 - **Non-breaking**: added `0010_event_webhook_deliveries` migration (`af_event_webhook_deliveries` table and `af_event_webhooks.start_cursor`) and the methods (`claimDelivery`, `completeDelivery`, `releaseDelivery`, `setStartCursor`, `restartCursor`) of `createSqlWebhookSubscriptionStore`. (`core-778`)

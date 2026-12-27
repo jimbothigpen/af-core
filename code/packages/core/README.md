@@ -189,7 +189,7 @@ Each entry supplies a setting name and its resolved value. Required values must 
 
 ### Strict environment parsing
 
-`getEnvIntStrict(name, { fallback, min, max }, env)` and `getEnvBoolStrict(name, { fallback }, env)` from `@agent-fabric/core/config` stop startup on a mistyped setting instead of silently using a default. Integers must be digits only, a safe integer, and inside the optional inclusive `min`/`max` bounds; booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored). An unset variable (or unset `_FILE`) returns `fallback`; a set-but-empty value, any other value, or an unreadable `_FILE` throws an error naming the setting. `getEnvInt` and `getEnvBool` keep their lenient fallback behaviour.
+`getEnvIntStrict(name, { fallback, min, max }, env)` and `getEnvBoolStrict(name, { fallback }, env)` from `@agent-fabric/core/config` stop startup on a mistyped setting instead of silently using a default. Integers must be digits only, a safe integer, and inside the optional inclusive `min`/`max` bounds; booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored). An unset variable (or unset `_FILE`) returns `fallback`; a set-but-empty value, any other value, or an unreadable `_FILE` throws an error naming the setting. `getEnvBool` accepts `1`/`0`, `true`/`false`, `yes`/`no`, or `on`/`off` (case-insensitive, surrounding whitespace ignored) and `getEnvInt` accepts signed whole numbers; malformed non-empty values throw errors naming the setting without its value, while unset/empty values keep their `fallback` (whitespace-only integers also fall back, whereas whitespace-only booleans throw).
 
 ## Secrets
 
@@ -484,11 +484,13 @@ addresses are judged by their embedded IPv4 address.
 `@agent-fabric/core/net` also exports `blockedAddressRanges`, `metadataHosts`,
 and `parseIpLiteral`.
 
-`createGuardedFetch({ egress, allowedPorts, connectTimeoutMs })` (options type
+`createGuardedFetch({ egress, allowedHosts, env, allowedPorts, connectTimeoutMs })` (options type
 `GuardedFetchOptions`) returns a `fetch`-compatible function for native
 `Request` / `URL` / `Headers` / `FormData` / `Blob` inputs with unbounded
-response streaming (unlike buffered `safeFetch`). It defaults to `egress: 'public'`
-and `allowedPorts: [80, 443]`, ignoring scraper/outbound environment settings;
+response streaming (unlike buffered `safeFetch`). It defaults to `allowedPorts: [80, 443]`
+and resolves `egress` and `allowedHosts` via `resolveTarget` (honoring
+`OUTBOUND_ALLOWED_HOSTS` and `OUTBOUND_ALLOW_PRIVATE` from `env`, defaulting to
+`process.env`, with explicit `egress` and `allowedHosts` winning over `env`);
 `egress: 'private'` and `'any'` still block cloud metadata and link-local
 addresses, and passing `allowedPorts` replaces the default ports.
 `connectTimeoutMs` bounds connection establishment (throwing `RangeError` for
@@ -503,14 +505,15 @@ to replay it.
 
 `isDeliverableUrl(url, settings?)` validates a webhook target URL at save time
 using `assertPublicUrl` (`allowedPorts`) and `resolveTarget` (`egress`,
-defaulting to `'public'`, without consulting `OUTBOUND_ALLOWED_HOSTS`), returning
-`true` when deliverable or `false` on `SafeFetchError`. `sendWebhook(options)`
-delivers signed `POST` JSON webhooks via `createGuardedFetch`, setting
+`allowedHosts`, and `env`, honoring `OUTBOUND_ALLOWED_HOSTS` and
+`OUTBOUND_ALLOW_PRIVATE` with explicit `egress` and `allowedHosts` winning over
+`env`), returning `true` when deliverable or `false` on `SafeFetchError`.
+`sendWebhook(options)` delivers signed `POST` JSON webhooks via `createGuardedFetch`, setting
 `X-AF-Timestamp` (Unix seconds) and `X-AF-Signature` (`sha256=<hex>` HMAC-SHA256
 over `${timestamp}.${body}`), with configurable `headerNames` (`signature`,
 `timestamp`), `redirect: 'error'` redirect refusal, and `timeoutMs` defaulting to
 `10_000` ms (10s) via `AbortSignal.timeout`. An explicit `timeoutMs` overrides
-this default. `WebhookSettings` configures `egress` and `allowedPorts`.
+this default. `WebhookSettings` configures `egress`, `allowedHosts`, `env`, and `allowedPorts`.
 
 ## OTel
 
