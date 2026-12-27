@@ -397,6 +397,58 @@ expect(seen).toEqual(items);
     expect(persisted.map((r) => r.id)).toEqual(['audit-concurrent-1']);
   });
 
+  it('preserves SQLite audit writes through the Drizzle handle when another request transaction is open and fails', async () => {
+    const c = await setupSqlite();
+
+    let started!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+
+    const txPromise = withTransaction(c, async () => {
+      started();
+      await gate;
+      throw new Error('abort');
+    });
+    const failed = expect(txPromise).rejects.toThrow('abort');
+    await ready;
+
+    const auditPromise = writeMutationAudit(
+      c.db,
+      { actor: 'alice', action: 'key.create', tenantId: 't1' },
+      { idFactory: () => 'audit-handle-concurrent-1' },
+    );
+    void auditPromise.catch(() => {});
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      release();
+      await failed;
+    }
+
+    await auditPromise;
+    const persisted = await c.db.select().from(coreSqliteTables.auditLogs);
+    expect(persisted.map((r) => r.id)).toEqual(['audit-handle-concurrent-1']);
+  });
+
+  it('rolls back SQLite audit writes through the Drizzle handle when its own transaction fails', async () => {
+    const c = await setupSqlite();
+
+    await expect(
+      withTransaction(c, async (tx) => {
+        await writeMutationAudit(
+          tx.db,
+          { actor: 'alice', action: 'key.create', tenantId: 't1' },
+          { idFactory: () => 'audit-handle-own-tx-1' },
+        );
+        throw new Error('own-tx-abort');
+      }),
+    ).rejects.toThrow('own-tx-abort');
+
+    const persisted = await c.db.select().from(coreSqliteTables.auditLogs);
+    expect(persisted).toHaveLength(0);
+  });
+
   it('rejects filter.ip on SQLite without auditMigrations while keeping legacy behavior', async () => {
     const c = await setupSqlite();
     await writeAudit(

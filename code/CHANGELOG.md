@@ -10,6 +10,7 @@
 - **Non-breaking**: Use `.immediate()` transactions on SQLite read-then-write webhook delivery and idempotency claims to prevent `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT` errors across concurrent processes. (`core-787`)
 - **Non-breaking**: Validate `OPENAI_TIMEOUT_MS` with `getEnvInt` (`>= 1`) and `assertCoreEnv` instead of silently parsing `'30s'` as `30` ms. (`core-788`)
 - **Non-breaking**: `createGuardedFetch` and `sendWebhook` try each validated address in order on connection failures without replaying requests after connection; `connectTimeoutMs` applies per address. (`core-789`)
+- **Non-breaking**: `createDbAuditStore` on SQLite Drizzle handles resolves the `$client` connection and acquires `withWriteLock`, so concurrent foreign transaction rollbacks do not drop audit rows. (`core-791`)
 - **Non-breaking**: `createDbApiKeyStore` checks the database catalogue for `local_users` so services with only `apiKeysMigrations` authenticate keys and enforce `local_users.is_active` once `localUsersMigrations` is applied. (`core-790`)
 - **Non-breaking**: `SkillProvider` inspects bytes with fatal UTF-8 decoding for unknown file extensions, serving non-UTF-8 files as `application/octet-stream` blobs in both `list` and `read`. (`core-792`)
 - **Non-breaking**: `af-template` passes `health={null}` to `SuiteShell` when signed out, preventing `/api/health` requests and version display before sign-in. (`core-793`)
