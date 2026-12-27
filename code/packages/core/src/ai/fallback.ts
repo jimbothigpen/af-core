@@ -24,6 +24,7 @@ import {
   type CooldownDecision,
 } from './retryAfter.js';
 import type { ChatCompletionResult, ChatModel, ChatRequest, ChatStreamChunk } from './client.js';
+import { errorMessage } from '../ops/error-message.js';
 
 export interface FallbackTarget {
   /** Stable label used in logs/audit (e.g. `primary`, `secondary`). */
@@ -72,10 +73,6 @@ export class FallbackCandidateSkippedError extends Error {
     super('Fallback candidate skipped');
     this.name = 'FallbackCandidateSkippedError';
   }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export function isTimeoutError(error: unknown): boolean {

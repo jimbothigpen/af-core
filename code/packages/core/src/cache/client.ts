@@ -1,6 +1,7 @@
 import { Redis, type RedisOptions } from 'ioredis';
 
 import type { RedisInvalidationHook } from '../config/manager.js';
+import { errorMessage } from '../ops/error-message.js';
 import {
   buildRedisOptions,
   type RedisConnectionConfig,
@@ -83,10 +84,6 @@ const TRANSIENT_REDIS_ERRORS = [
 export function isTransientRedisError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return TRANSIENT_REDIS_ERRORS.some((pattern) => message.toLowerCase().includes(pattern));
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export async function publishChannel(
