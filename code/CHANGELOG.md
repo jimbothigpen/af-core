@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-27
+
 ### `@agent-fabric/core`
 
 - **Non-breaking**: Share transaction context, `txStates`, and SQLite write locks across built core entry points (`@agent-fabric/core/transaction-state.v2`), so independent store writes wait for concurrent transactions instead of being lost on rollback. (`core-784`)

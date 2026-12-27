@@ -2,7 +2,7 @@
 
 This guide shows how to move a service's outbound HTTP calls, Redis clients/caching/locking/rate-limiting, and LLM fallback and model bindings onto `@agent-fabric/core` and `@agent-fabric/models`.
 
-All symbol names, options, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.3.3, `@agent-fabric/models` 0.3.3).
+All symbol names, options, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.4.0, `@agent-fabric/models` 0.4.0).
 
 ---
 
