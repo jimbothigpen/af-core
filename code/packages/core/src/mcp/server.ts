@@ -891,7 +891,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
     return server;
   }, { maxSubscriptions: options.maxSubscriptions });
 
-  return async function mcpHandler(request: Request): Promise<Response> {
+  const mcpHandler: McpHandler = async function mcpHandler(request: Request): Promise<Response> {
     if (!isMcpEnabled(options.enabled)) {
       return apiError(404, 'mcp_disabled', 'MCP endpoint is disabled');
     }
@@ -903,19 +903,25 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
 
     if (request.method !== 'POST') return methodNotAllowed();
 
-    let authResult: McpAuthContext | McpAuthRejection | null;
-    try {
-      authResult = await options.authenticate(request);
-    } catch {
-      return unauthorized(request, options.protectedResourceMetadata);
+    const internalAuth = eventsController?.getInternalAuth(request);
+    let auth: McpAuthContext;
+    if (internalAuth) {
+      auth = internalAuth;
+    } else {
+      let authResult: McpAuthContext | McpAuthRejection | null;
+      try {
+        authResult = await options.authenticate(request);
+      } catch {
+        return unauthorized(request, options.protectedResourceMetadata);
+      }
+      if (!authResult) return unauthorized(request, options.protectedResourceMetadata);
+      if (isAuthRejection(authResult)) return rejected(request, authResult.reject, options.protectedResourceMetadata);
+      auth = authResult;
     }
-    if (!authResult) return unauthorized(request, options.protectedResourceMetadata);
-    if (isAuthRejection(authResult)) return rejected(request, authResult.reject, options.protectedResourceMetadata);
-    const auth: McpAuthContext = authResult;
     const tenantId = normalizeTenantId(auth.tenantId ?? DEFAULT_TENANT_ID);
 
     try {
-      if (options.rateLimit && limiter) {
+      if (!internalAuth && options.rateLimit && limiter) {
         const rateKey = options.rateLimit.key
           ? options.rateLimit.key(request, auth)
           : `mcp:${tenantId}:${auth.subject ?? 'anonymous'}`;
@@ -947,12 +953,15 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions): McpHandler {
           resolvedAuth,
           () => serveProtocol(effectiveRequest, resolvedAuth),
           effectiveRequest,
+          internalAuth !== undefined,
         )
         : await serveProtocol(effectiveRequest, resolvedAuth);
     } catch (error) {
       return await mapError(error, request);
     }
   };
+  eventsController?.startWebhookResume(mcpHandler);
+  return mcpHandler;
 }
 
 /**
