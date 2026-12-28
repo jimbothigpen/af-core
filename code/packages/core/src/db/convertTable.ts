@@ -589,11 +589,13 @@ async function mapRow(
   coreColumns: string[],
   columns: Record<string, ColumnMapper>,
   backend: 'postgres' | 'sqlite',
+  /** Values that a directly named column takes instead of the driver's. */
+  exact: Record<string, unknown> = {},
 ): Promise<unknown[]> {
   const values: unknown[] = [];
   for (const coreCol of coreColumns) {
     const mapper = columns[coreCol]!;
-    let raw = typeof mapper === 'string' ? row[mapper] : await mapper(row);
+    let raw = typeof mapper === 'string' ? (mapper in exact && coreCol.endsWith('_at') ? exact[mapper] : row[mapper]) : await mapper(row);
     if (raw === undefined) raw = null;
     if (backend === 'sqlite') {
       if (raw instanceof Date) {
@@ -950,19 +952,32 @@ async function convertTablePg(
   const expectedCount = Number(countBeforeRows[0]?.count ?? 0);
 
   const quotedCols = coreColumns.map(quoteIdent).join(', ');
-  let offset = 0;
+  // A `Date` holds milliseconds only: a time that is copied as it is travels as text and keeps its microseconds.
+  const directTimes = coreColumns.flatMap((column) => {
+    const source = validated.columns[column];
+    return typeof source === 'string' && spec.columnTypesPg[column] === 'timestamptz' ? [source] : [];
+  });
+  const timeColumns = directTimes.map((source, i) => `, ${quoteIdent(source)}::text AS af_time_${i}`).join('');
+  let lastRow = '(0,0)';
   while (true) {
     const { rows: batch } = await tx.client.query<Record<string, unknown>>(
-      `SELECT * FROM ${qBackup} ORDER BY ctid LIMIT $1 OFFSET $2`,
-      [batchSize, offset],
+      `SELECT *, ctid::text AS af_row${timeColumns} FROM ${qBackup} WHERE ctid > $2::tid ORDER BY ctid LIMIT $1`,
+      [batchSize, lastRow],
     );
     if (batch.length === 0) break;
+    lastRow = String(batch[batch.length - 1]!.af_row);
 
     const params: unknown[] = [];
     const valueTuples: string[] = [];
     let paramIdx = 1;
     for (const row of batch) {
-      const mapped = await mapRow(row, coreColumns, validated.columns, 'postgres');
+      const exact: Record<string, unknown> = {};
+      directTimes.forEach((source, i) => {
+        exact[source] = row[`af_time_${i}`];
+        delete row[`af_time_${i}`];
+      });
+      delete row.af_row;
+      const mapped = await mapRow(row, coreColumns, validated.columns, 'postgres', exact);
       const placeholders = mapped.map(() => `$${paramIdx++}`);
       valueTuples.push(`(${placeholders.join(', ')})`);
       params.push(...mapped.map((value, i) => toColumnValue(spec, coreColumns[i]!, value)));
@@ -972,7 +987,6 @@ async function convertTablePg(
       `INSERT INTO ${qTable} (${quotedCols}) VALUES ${valueTuples.join(', ')}`,
       params,
     );
-    offset += batch.length;
   }
 
   const { rows: countAfterRows } = await tx.client.query<{ count: string }>(

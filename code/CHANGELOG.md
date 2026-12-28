@@ -23,6 +23,8 @@
 - **Non-breaking**: Add `normalizeColumns` in `@agent-fabric/core/db` to convert and rename service table columns (`timestamptz`, `uuid`, `jsonb`, `boolean`) in migrations with pre-validation, UTC zoneless dates (including up to six fractional second digits), and foreign key rewiring. (`core-944`, `core-955`, `core-956`)
 - (`@agent-fabric/core`, `@agent-fabric/verify`, `af-template`): `af-verify --strict-contract` now checks compose secret names (rule 5), rights (rule 6), audit actions (rule 7), Redis prefixes (rule 8), and server logging (rule 10); added `rightVerbs`/`rightsContract` and `auditVerbs`/`auditContract`/`isAuditExcluded` in `@agent-fabric/core/contract`, and `core/db/audit.ts` excludes reads of health, readiness, and pages, and heartbeats. Renamed template identifiers: `template:read` -> `template:capabilities:read`, `template:mcp:invoke` -> `template:mcp:run`, `template:users:manage` -> `template:users:write`, `af-template:login:rl:` -> `af:template:login:rl:`. (`core-954`)
 
+- **Non-breaking**: `convertTable` keeps the microseconds of a time that is copied as it is (it cut them to milliseconds on PostgreSQL), and reads large tables without `OFFSET`. (`core-942`)
+
 ### `@agent-fabric/verify`
 
 - `af-verify --strict-repo` (check `repo`) names each place in a repository that breaks rules 1 to 4, 9 and 11 of the service standard; exceptions in `af-verify.json` under `repo.exceptions`. No name changed. (`core-953`)

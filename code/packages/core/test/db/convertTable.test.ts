@@ -1209,6 +1209,20 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         else await client?.close();
       });
 
+      it.skipIf(backend === 'sqlite')('keeps the microseconds of a time that is copied as it is, across batches', async () => {
+        if (client.backend !== 'postgres') return;
+        await client.pool.query(`CREATE TABLE audit_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), what text NOT NULL, created_at timestamptz NOT NULL)`);
+        await client.pool.query(`INSERT INTO audit_logs (what, created_at)
+          SELECT 'n' || n, timestamptz '2026-12-27 10:00:00.123456+00' + n * interval '1 microsecond' FROM generate_series(1, 7) n`);
+        await runAdvisoryMigrations(client, {
+          migrations: [{ id: 'conv', pg: [], sqlite: [], run: (tx) =>
+            convertTable(tx, { table: 'audit_logs', batchSize: 3, columns: { id: 'id', action: 'what', summary: (row) => Object.keys(row).sort().join(), created_at: 'created_at' } }) }],
+        });
+        const { rows } = await client.pool.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE a.created_at = b.created_at AND a.action = b.what)::int AS same,
+          min(a.summary) AS seen FROM audit_logs a JOIN audit_logs_before_core b USING (id)`);
+        expect(rows[0]).toEqual({ n: 7, same: 7, seen: 'created_at,id,what' });
+      });
+
       it('matches coreMigrations columns and primary key for every supported table', async () => {
         // Build reference schema via coreMigrations in a separate client/schema
         let refClient: DbClient;
