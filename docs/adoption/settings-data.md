@@ -91,15 +91,25 @@ export async function updateSettingsFromRoute(manager: ConfigManager, input: Set
 Declare the service's own settings once, in a module the browser may import, and let core serve both sides:
 
 ```ts
-import { createSettingsRoutes } from '@agent-fabric/core/config';
+import type { Actor, AuditStore } from '@agent-fabric/core/auth';
+import { createSettingsRoutes, type ConfigManager, type SettingsSchema } from '@agent-fabric/core/config';
+import { standardSettingsSections, type StandardSettingsSectionsInput } from '@agent-fabric/core/ui';
 
 // app/api/settings/route.ts
-const settings = createSettingsRoutes({ schema: settingsSchema, manager, authorize, audit: auditStore });
-export const GET = settings;
-export const PATCH = settings;
+export function settingsRoute(
+  settingsSchema: SettingsSchema,
+  manager: ConfigManager,
+  authorize: (request: Request) => Promise<Actor | null>,
+  audit: AuditStore,
+) {
+  const settings = createSettingsRoutes({ schema: settingsSchema, manager, authorize, audit });
+  return { GET: settings, PATCH: settings };
+}
 
 // the settings page
-standardSettingsSections({ authentication, general: { schema: settingsSchema } });
+export function sections(settingsSchema: SettingsSchema, authentication: StandardSettingsSectionsInput['authentication']) {
+  return standardSettingsSections({ authentication, general: { schema: settingsSchema } });
+}
 ```
 
 - `authorize(request)` returns the `Actor` for a session or an API key; only the role `admin` (or the scope `*`) gets through. For API keys, derive the role with `deriveKeyRole`.

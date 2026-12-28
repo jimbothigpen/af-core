@@ -167,18 +167,19 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
     it('restores what was there when the store fails in the middle', async () => {
       const { route, store } = setup();
-      await route(patch({ title: 'Before', token: 'old-secret' }));
+      await route(patch({ title: 'Before', token: 'old-secret', search: { url: 'http://s', apiKey: 'old-key' } }));
       const upsert = store.upsert.bind(store);
       vi.spyOn(store, 'upsert').mockImplementation(async (row) => {
         if (row.key === 'port') throw new Error('disk full');
         await upsert(row);
       });
-      const response = await route(patch({ title: 'After', token: 'new-secret', pageSize: 3, port: 81 }));
+      const response = await route(patch({ title: 'After', token: 'new-secret', search: { url: 'http://t', apiKey: 'new-key' }, pageSize: 3, port: 81 }));
       expect(response.status).toBe(503);
       const fresh = setup();
       expect((await read(fresh.route)).values).toMatchObject({ title: 'Before', pageSize: 20, port: 80 });
       expect(fresh.manager.get('token')).toBe('old-secret');
-      expect(await stored()).toEqual(['title', 'token']);
+      expect(fresh.manager.getDocument('search')).toEqual({ url: 'http://s', apiKey: 'old-key' });
+      expect(await stored()).toEqual(['search', 'title', 'token']);
       expect(audit).toHaveLength(1);
     });
 
