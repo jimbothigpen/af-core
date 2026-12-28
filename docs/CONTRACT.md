@@ -283,6 +283,17 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 | `idempotencyKey` | `idempotency_key`, `idempotentKey`, `dedupeKey`, `dedupKey` |
 | `include` | `includes`, `expand` |
 
+## Rights (`rightsContract`)
+
+- Shape: `<service>:<thing>:<verb>` (only `<service>:admin` has two parts).
+- Allowed verbs: `read`, `write`, `delete`, `run`, `approve`.
+
+## Audit Actions (`auditContract`)
+
+- Shape: `<thing>.<verb>`, lower case; tools are written as `mcp.tool.call` with the tool name in `resource_id`.
+- Common verbs: `read`, `write`, `create`, `created`, `update`, `updated`, `delete`, `deleted`, `run`, `approve`, `revoke`, `revoked`, `call`, `login`, `logout`, `reset`, `password_reset`, `password_changed`.
+- Excluded from auditing: reads of `health`, `readiness`, `ready`, `page`, `pages`, and `heartbeat`, `heartbeats`.
+
 ## Capability Catalogue (`catalogue`)
 
 | Id | Area | Title | Required | Applies when | Exports | Replaces |
@@ -307,6 +318,7 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 | `mcp-contract` | contract | MCP tool contract and linter | no | The service exposes MCP tools. | `@agent-fabric/core/contract`: `lintTools`, `mcpContract` | `ad-hoc MCP tool naming and schema checks` |
 | `error-codes` | contract | Standard error code registry | yes | The service returns structured error codes. | `@agent-fabric/core/contract`: `defineErrorCodes`, `errorCodes` | `per-service error code enums`, `string literal error codes` |
 | `capability-catalogue` | contract | Core and models capability catalogue | no | The service or verification tooling inspects the complete list of core and models capabilities. | `@agent-fabric/core/contract`: `catalogue`, `internal` | `manual spreadsheets or ad-hoc core feature inventories` |
+| `rights-and-audit-contract` | contract | Rights and audit action contract tables | yes | The service defines rights or writes audit actions. | `@agent-fabric/core/contract`: `auditContract`, `auditVerbs`, `isAuditExcluded`, `rightVerbs`, `rightsContract` | `custom right verbs`, `hand-coded audit exclusion lists` |
 | `auth-mode` | auth | Auth mode resolution and proxy trust | yes | The service resolves its authentication mode, proxy trust, or client IP. | `@agent-fabric/core/auth`: `AUTH_MODE_ENV`, `AuthConfigurationError`, `assertTrustProxy`, `clientIp`, `isOpenDevMode`, `requireAuthConfigured`, `resolveAuthMode` | `AUTH_MODE env checks`, `x-forwarded-for parsing` |
 | `sessions` | auth | Signed browser sessions and session stores | no | The service authenticates browser users with signed session cookies. | `@agent-fabric/core/auth`: `clearSessionCookie`, `createLoginCapabilitiesHandler`, `createLogoutHandler`, `createRedisSessionStore`, `createSessionInfoHandler`, `createSessionManager`, `createSqlSessionStore`, `getCookie`, `getLoginCapabilities`, `hasSessionCookie`, `isSecureCookie`, `parseCookies` | `iron-session`, `express-session`, `jose cookie signing`, `cookie parsing` |
 | `local-users` | auth | Local user accounts and password authentication | no | The service supports local username/password login or local user administration. | `@agent-fabric/core/auth`: `DEFAULT_FAILED_ATTEMPT_WINDOW_MS`, `DEFAULT_LIMITER_MAX_KEYS`, `DEFAULT_LOCAL_LOGIN_GLOBAL_RPM`, `DEFAULT_LOCAL_LOGIN_RPM`, `DEFAULT_LOCAL_LOGIN_WINDOW_MS`, `DEFAULT_LOCAL_USERS_ADMIN_RPM`, `DEFAULT_LOCAL_USERS_RATE_LIMIT_WINDOW_MS`, `DEFAULT_MAX_PASSWORD_LENGTH`, `DEFAULT_MIN_PASSWORD_LENGTH`, `DEFAULT_SCRYPT_PARAMS`, `DEFAULT_SELF_PASSWORD_RPM`, `LocalUserConflictError`, `LocalUserNotFoundError`, `LocalUserReadOnlyError`, `authenticateLocalUser`, `bootstrapFirstRunAdmin`, `createCompositeLocalUserStore`, `createDbLocalUserStore`, `createEnvLocalAdminStore`, `createLocalLoginHandler`, `createLocalSessionAuthenticator`, `createLocalUserSession`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `getEnvLocalAdmin`, `handleCreateLocalUser`, `handleListLocalUsers`, `handleResetLocalUserPassword`, `handleSelfPasswordChange`, `handleUpdateLocalUser`, `hasEnvLocalAdmin`, `hasLocalAuth`, `hasLocalUserSource`, `hasLocalUserSourceAsync`, `hashPassword`, `isLocalAdminEnabled`, `isLocalLoginEnabled`, `needsFirstRunBootstrap`, `resetLocalLoginThrottle`, `resetLocalUsersRateLimit`, `resolveLocalUserBySubject`, `resolveLocalUserStore`, `revokeLocalUserSession` | `bcrypt`, `argon2`, `custom /api/auth/login and /api/local-users routes` |

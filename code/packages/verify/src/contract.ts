@@ -22,6 +22,11 @@ export const CONTRACT_RULES = [
   'env-read',
   'env-docs',
   'error-response',
+  'compose-secrets',
+  'rights',
+  'audit-actions',
+  'redis-names',
+  'logging',
   'http-addresses',
   'http-unknown-address',
   'http-wrong-method',
@@ -31,7 +36,16 @@ export const CONTRACT_RULES = [
 ] as const;
 export type ContractRule = (typeof CONTRACT_RULES)[number];
 
-const SOURCE_RULES: readonly ContractRule[] = ['env-read', 'env-docs', 'error-response'];
+const SOURCE_RULES: readonly ContractRule[] = [
+  'env-read',
+  'env-docs',
+  'error-response',
+  'compose-secrets',
+  'rights',
+  'audit-actions',
+  'redis-names',
+  'logging',
+];
 
 /** The parts of `@agent-fabric/core/contract` the check uses. */
 export interface CoreContract {
@@ -48,6 +62,14 @@ export interface CoreContract {
     >
   >;
   lintTools(tools: readonly unknown[], service: string): Array<{ tool: string; rule: string; message: string }>;
+  rightVerbs?: readonly string[];
+  auditContract?: {
+    verbs: readonly string[];
+    mcpToolAction: string;
+    excludedReadThings: readonly string[];
+    excludedThings: readonly string[];
+  };
+  isAuditExcluded?: (action: string, resourceType?: string | null) => boolean;
 }
 
 /** One checked item: kept when `message` is absent. */
@@ -664,8 +686,405 @@ function errorResponses(sources: readonly Source[], lookup: Lookup): ContractIte
   return items;
 }
 
-/** Rules 1 to 3: what the source says. */
-export function contractSourceItems(dir: string, contract: CoreContract): ContractItem[] {
+function shortServiceName(dir: string, services: readonly string[]): string | undefined {
+  let raw = services[0];
+  if (!raw) {
+    try {
+      raw = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string }).name;
+    } catch {
+      raw = undefined;
+    }
+  }
+  if (!raw) return undefined;
+  return raw.replace(/^@[^/]+\//, '').replace(/^af-/, '').toLowerCase();
+}
+
+function objectProperty(node: ts.ObjectLiteralExpression, key: string): ts.Expression | undefined {
+  const t = getTs();
+  for (const property of node.properties) {
+    if (propertyName(property.name) !== key) continue;
+    if (t.isPropertyAssignment(property)) return property.initializer;
+    if (t.isShorthandPropertyAssignment(property)) return property.name;
+  }
+  return undefined;
+}
+
+function resolveExpr(expr: ts.Expression | undefined, lookup: Lookup, seen = new Set<ts.Node>()): ts.Expression | undefined {
+  const t = getTs();
+  if (!expr) return undefined;
+  const node = unwrap(expr);
+  if (t.isIdentifier(node)) {
+    const value = lookup(node.text, node);
+    if (value && !seen.has(value)) return resolveExpr(value, lookup, seen.add(value));
+  }
+  return node;
+}
+
+function resolveString(expr: ts.Expression | undefined, lookup: Lookup): string | undefined {
+  const node = resolveExpr(expr, lookup);
+  return literalText(node);
+}
+
+function composeSecrets(dir: string, names: Naming, serviceShort: string | undefined): ContractItem[] {
+  const items: ContractItem[] = [];
+  const svcPrefix = serviceShort ? serviceShort.replace(/[^a-z0-9]+/g, '_') : undefined;
+
+  for (const path of collectFiles(dir, (name) => COMPOSE_RE.test(name))) {
+    const file = relative(dir, path).replace(/\\/g, '/');
+    const text = readFileSync(path, 'utf8');
+    const topSecrets: Mention[] = [];
+    const ownServiceSecrets: Mention[] = [];
+    const thirdPartySecrets = new Set<string>();
+
+    let section = '';
+    let serviceIndent: number | undefined;
+    let secretsIndent: number | undefined;
+    let currentImage = '';
+    let inTopSecrets = false;
+
+    text.split(/\r?\n/).forEach((raw, index) => {
+      const line = index + 1;
+      const content = raw.replace(/(^|\s)#.*$/, '$1').trimEnd();
+      if (!content.trim()) return;
+      const indent = content.length - content.trimStart().length;
+      const body = content.trim();
+      if (indent === 0) {
+        section = body.split(':')[0]!;
+        serviceIndent = secretsIndent = undefined;
+        inTopSecrets = section === 'secrets';
+        return;
+      }
+      if (inTopSecrets) {
+        if (indent === 2 || /^\S+:/.test(body)) {
+          const key = /^["']?([A-Za-z0-9_.-]+)["']?\s*:/.exec(body)?.[1];
+          if (key && indent <= 4 && !['external', 'file', 'name', 'driver'].includes(key)) {
+            topSecrets.push({ name: key, line });
+          }
+        }
+        return;
+      }
+      if (section !== 'services') return;
+      serviceIndent ??= indent;
+      if (indent === serviceIndent) {
+        currentImage = '';
+        secretsIndent = undefined;
+        return;
+      }
+      if (body.startsWith('image:')) {
+        currentImage = body.slice('image:'.length).trim().replace(/["']/g, '');
+        return;
+      }
+      if (secretsIndent !== undefined && (indent > secretsIndent || (indent === secretsIndent && body.startsWith('-')))) {
+        const name = /^(?:-\s+(?:source:\s*)?)["']?([A-Za-z0-9_.-]+)["']?$/.exec(body)?.[1];
+        if (name) {
+          if (THIRD_PARTY_IMAGE_RE.test(currentImage)) thirdPartySecrets.add(name);
+          else ownServiceSecrets.push({ name, line });
+        }
+        return;
+      }
+      secretsIndent = body === 'secrets:' ? indent : undefined;
+    });
+
+    const seen = new Set<string>();
+    const all = [...ownServiceSecrets, ...topSecrets.filter((m) => !thirdPartySecrets.has(m.name))];
+    for (const mention of all) {
+      if (seen.has(mention.name)) continue;
+      seen.add(mention.name);
+      const pattern = svcPrefix
+        ? new RegExp(`^af_${svcPrefix}_([a-z0-9_]+)_v(\\d+)$`)
+        : /^af_([a-z0-9_]+)_([a-z0-9_]+)_v(\d+)$/;
+      const match = pattern.exec(mention.name);
+      let message: string | undefined;
+      if (!match) {
+        message = `${mention.name} must match af_${svcPrefix ?? '<service>'}_<setting>_v<n> (lower case)`;
+      } else {
+        const settingLower = svcPrefix ? match[1]! : match[2]!;
+        const refusal = names.refusal(settingLower.toUpperCase());
+        if (refusal) message = `${mention.name}: ${refusal}`;
+      }
+      items.push({ rule: 'compose-secrets', subject: mention.name, file, line: mention.line, ...(message ? { message } : {}) });
+    }
+  }
+  return items;
+}
+
+function rightsChecks(
+  sources: readonly Source[],
+  lookup: Lookup,
+  contract: CoreContract,
+  serviceShort: string | undefined,
+  notes: string[],
+): ContractItem[] {
+  const t = getTs();
+  const items: ContractItem[] = [];
+  const allowedVerbs = new Set(contract.rightVerbs ?? ['read', 'write', 'delete', 'run', 'approve']);
+  const seenLocations = new Set<string>();
+
+  const checkScopeValue = (expr: ts.Expression, file: string): void => {
+    const resolved = resolveExpr(expr, lookup);
+    if (!resolved) return;
+    if (t.isObjectLiteralExpression(resolved)) {
+      const nameExpr = objectProperty(resolved, 'name');
+      if (nameExpr) checkScopeValue(nameExpr, file);
+      return;
+    }
+    const line = lineOf(expr);
+    const locKey = `${file}:${line}:${expr.getText()}`;
+    if (seenLocations.has(locKey)) return;
+    seenLocations.add(locKey);
+
+    const text = literalText(resolved);
+    if (text === undefined) {
+      notes.push(`${file}:${line}: right name is built at runtime`);
+      return;
+    }
+    let message: string | undefined;
+    if (text !== text.toLowerCase()) {
+      message = `"${text}" must be lower case`;
+    } else {
+      const parts = text.split(':');
+      const svc = parts[0] ?? '';
+      if (serviceShort && svc !== serviceShort) {
+        message = `"${text}" must start with "${serviceShort}:"`;
+      } else if (parts.length === 2) {
+        if (parts[1] !== 'admin') {
+          message = `"${text}" has two parts; only ${serviceShort ?? '<service>'}:admin may have two parts`;
+        }
+      } else if (parts.length === 3) {
+        if (!/^[a-z][a-z0-9_-]*$/.test(parts[1] ?? '')) {
+          message = `"${text}" has invalid resource "${parts[1]}"`;
+        } else if (!allowedVerbs.has(parts[2] ?? '')) {
+          message = `"${text}" uses unknown verb "${parts[2]}"; allowed: ${[...allowedVerbs].join(', ')}`;
+        }
+      } else {
+        message = `"${text}" must be <service>:<thing>:<verb> or <service>:admin`;
+      }
+    }
+    items.push({ rule: 'rights', subject: text, file, line, ...(message ? { message } : {}) });
+  };
+
+  const inspectScopeArray = (expr: ts.Expression | undefined, file: string, seen = new Set<ts.Node>()): void => {
+    const arr = resolveExpr(expr, lookup);
+    if (!arr || !t.isArrayLiteralExpression(arr) || seen.has(arr)) return;
+    seen.add(arr);
+    for (const element of arr.elements) {
+      if (t.isSpreadElement(element)) inspectScopeArray(element.expression, file, seen);
+      else checkScopeValue(element, file);
+    }
+  };
+
+  const inspectEntriesScopes = (expr: ts.Expression | undefined, file: string, seen = new Set<ts.Node>()): void => {
+    const arr = resolveExpr(expr, lookup);
+    if (!arr || !t.isArrayLiteralExpression(arr) || seen.has(arr)) return;
+    seen.add(arr);
+    for (const element of arr.elements) {
+      if (t.isSpreadElement(element)) {
+        inspectEntriesScopes(element.expression, file, seen);
+        continue;
+      }
+      const entry = resolveExpr(element, lookup);
+      if (entry && t.isObjectLiteralExpression(entry)) {
+        inspectScopeArray(objectProperty(entry, 'scopes'), file);
+      }
+    }
+  };
+
+  for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
+    walkNodes(ast, (node) => {
+      if (!t.isCallExpression(node) || !t.isIdentifier(node.expression)) return;
+      const callee = node.expression.text;
+      const arg0 = resolveExpr(node.arguments[0], lookup);
+      if (!arg0 || !t.isObjectLiteralExpression(arg0)) return;
+      if (callee === 'createCapabilitiesHandler' || callee === 'buildCapabilitiesPayload') {
+        inspectScopeArray(objectProperty(arg0, 'scopes'), file);
+        inspectEntriesScopes(objectProperty(arg0, 'mcpTools'), file);
+        inspectEntriesScopes(objectProperty(arg0, 'events'), file);
+      } else if (callee === 'createMcpHandler') {
+        inspectEntriesScopes(objectProperty(arg0, 'tools'), file);
+        inspectEntriesScopes(objectProperty(arg0, 'events'), file);
+      } else if (callee === 'defineMcpEvent') {
+        inspectScopeArray(objectProperty(arg0, 'scopes'), file);
+      }
+    });
+  }
+  return items;
+}
+
+const AUDIT_EXCLUDED_READ_THINGS = new Set(['health', 'readiness', 'ready', 'page', 'pages']);
+const AUDIT_EXCLUDED_THINGS = new Set(['heartbeat', 'heartbeats']);
+const AUDIT_READ_VERBS = new Set(['read', 'get', 'view', 'list']);
+
+function fallbackIsAuditExcluded(action: string, resourceType?: string | null): boolean {
+  const parts = action.trim().toLowerCase().split('.');
+  const normType = resourceType?.trim().toLowerCase() ?? '';
+  if (parts.some((p) => AUDIT_EXCLUDED_THINGS.has(p)) || AUDIT_EXCLUDED_THINGS.has(normType)) return true;
+  if (AUDIT_READ_VERBS.has(parts.at(-1) ?? '')) {
+    return AUDIT_EXCLUDED_READ_THINGS.has(parts[0] ?? '') || AUDIT_EXCLUDED_READ_THINGS.has(normType);
+  }
+  return false;
+}
+
+function auditActionChecks(
+  sources: readonly Source[],
+  lookup: Lookup,
+  contract: CoreContract,
+  notes: string[],
+): ContractItem[] {
+  const t = getTs();
+  const items: ContractItem[] = [];
+  const isExcluded = contract.isAuditExcluded ?? fallbackIsAuditExcluded;
+  const mcpToolAction = contract.auditContract?.mcpToolAction ?? 'mcp.tool.call';
+
+  for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
+    const writers = new Set<string>();
+    walkNodes(ast, (node) => {
+      if (t.isVariableDeclaration(node) && t.isIdentifier(node.name) && node.initializer) {
+        const init = unwrap(node.initializer);
+        if (
+          t.isCallExpression(init) &&
+          t.isIdentifier(init.expression) &&
+          (init.expression.text === 'createAuditWriter' || init.expression.text === 'createMutationAuditor')
+        ) {
+          writers.add(node.name.text);
+        }
+      }
+    });
+
+    walkNodes(ast, (node) => {
+      if (!t.isCallExpression(node) || !t.isIdentifier(node.expression)) return;
+      const callee = node.expression.text;
+      let inputExpr: ts.Expression | undefined;
+      if (callee === 'writeAuditLog' || callee === 'buildAuditLogRow' || writers.has(callee)) {
+        inputExpr = node.arguments[0];
+      } else if (callee === 'writeMutationAudit' || callee === 'writeAudit') {
+        inputExpr = node.arguments[1];
+      } else {
+        return;
+      }
+
+      const inputObj = resolveExpr(inputExpr, lookup);
+      if (!inputObj || !t.isObjectLiteralExpression(inputObj)) return;
+      const actionExpr = objectProperty(inputObj, 'action');
+      if (!actionExpr) return;
+      const line = lineOf(actionExpr);
+      const action = resolveString(actionExpr, lookup);
+      if (action === undefined) {
+        notes.push(`${file}:${line}: audit action is built at runtime`);
+        return;
+      }
+      const resourceType = resolveString(objectProperty(inputObj, 'resourceType'), lookup);
+      let message: string | undefined;
+      if (action !== action.toLowerCase()) {
+        message = `"${action}" must be lower case`;
+      } else if (isExcluded(action, resourceType)) {
+        message = `"${action}" must not be audited (reads of health, readiness and pages, and heartbeats, are not audited)`;
+      } else if (action.startsWith('mcp.tool.') && action !== mcpToolAction) {
+        message = `"${action}" must be "${mcpToolAction}" with the tool name in resource_id`;
+      } else if (action !== mcpToolAction && !/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(action)) {
+        message = `"${action}" must be <thing>.<verb> in lower case`;
+      }
+      items.push({ rule: 'audit-actions', subject: action, file, line, ...(message ? { message } : {}) });
+    });
+  }
+  return items;
+}
+
+function redisNameChecks(
+  sources: readonly Source[],
+  lookup: Lookup,
+  serviceShort: string | undefined,
+  notes: string[],
+): ContractItem[] {
+  const t = getTs();
+  const items: ContractItem[] = [];
+  const redisFactories = new Set(['createCache', 'createLock', 'createRateLimiter']);
+
+  for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
+    walkNodes(ast, (node) => {
+      if (!t.isCallExpression(node) || !t.isIdentifier(node.expression)) return;
+      if (!redisFactories.has(node.expression.text)) return;
+      const line = lineOf(node);
+      const opts = resolveExpr(node.arguments[0], lookup);
+      if (!opts || !t.isObjectLiteralExpression(opts)) return;
+      const prefixExpr = objectProperty(opts, 'keyPrefix');
+      if (!prefixExpr) {
+        items.push({
+          rule: 'redis-names',
+          file,
+          line,
+          message: `keyPrefix is missing; pass af:${serviceShort ?? '<service>'}:<purpose>:...`,
+        });
+        return;
+      }
+      const prefix = resolveString(prefixExpr, lookup);
+      if (prefix === undefined) {
+        notes.push(`${file}:${lineOf(prefixExpr)}: Redis keyPrefix is built at runtime`);
+        return;
+      }
+      const match = /^af:([a-z0-9-]+):([a-z0-9_-]+(?::[a-z0-9_-]+)*):$/.exec(prefix);
+      let message: string | undefined;
+      if (!match) {
+        message = `"${prefix}" must match af:${serviceShort ?? '<service>'}:<purpose>:...`;
+      } else if (serviceShort && match[1] !== serviceShort) {
+        message = `"${prefix}" must use service "${serviceShort}" (af:${serviceShort}:...)`;
+      }
+      items.push({ rule: 'redis-names', subject: prefix, file, line: lineOf(prefixExpr), ...(message ? { message } : {}) });
+    });
+  }
+  return items;
+}
+
+function loggingChecks(sources: readonly Source[], lookup: Lookup): ContractItem[] {
+  const t = getTs();
+  const items: ContractItem[] = [];
+
+  for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
+    const first = ast.statements[0];
+    const isClient =
+      first !== undefined &&
+      t.isExpressionStatement(first) &&
+      t.isStringLiteral(first.expression) &&
+      first.expression.text === 'use client';
+
+    walkNodes(ast, (node) => {
+      if (
+        !isClient &&
+        t.isCallExpression(node) &&
+        t.isPropertyAccessExpression(node.expression) &&
+        t.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'console'
+      ) {
+        items.push({
+          rule: 'logging',
+          subject: `console.${node.expression.name.text}`,
+          file,
+          line: lineOf(node),
+          message: `console.${node.expression.name.text} in server code; use core's createLogger`,
+        });
+      } else if (t.isCallExpression(node) && t.isIdentifier(node.expression) && node.expression.text === 'createLogger') {
+        const line = lineOf(node);
+        const opts = resolveExpr(node.arguments[1], lookup);
+        const fields = opts && t.isObjectLiteralExpression(opts) ? resolveExpr(objectProperty(opts, 'fields'), lookup) : undefined;
+        const hasVersion = fields && t.isObjectLiteralExpression(fields) && objectProperty(fields, 'version') !== undefined;
+        items.push({
+          rule: 'logging',
+          subject: 'createLogger',
+          file,
+          line,
+          ...(hasVersion ? {} : { message: 'createLogger must include version in options.fields' }),
+        });
+      }
+    });
+  }
+  return items;
+}
+
+/** Source-level contract checks (rules 1-3, 5-8, 10). */
+export function contractSourceOutcome(dir: string, contract: CoreContract): ContractOutcome {
   const sources = parseSources(dir);
   const lookup = constants(sources);
   const own = serviceEnvNames(sources, lookup);
@@ -680,12 +1099,24 @@ export function contractSourceItems(dir: string, contract: CoreContract): Contra
     });
   }
   const names = naming(dir, contract, own.names, services);
-  return [
+  const serviceShort = shortServiceName(dir, services);
+  const notes: string[] = [];
+  const items: ContractItem[] = [
     ...own.unreadable,
     ...envReads(sources, lookup, names),
     ...envDocs(dir, names),
     ...errorResponses(sources, lookup),
+    ...composeSecrets(dir, names, serviceShort),
+    ...rightsChecks(sources, lookup, contract, serviceShort, notes),
+    ...auditActionChecks(sources, lookup, contract, notes),
+    ...redisNameChecks(sources, lookup, serviceShort, notes),
+    ...loggingChecks(sources, lookup),
   ];
+  return { items, notes };
+}
+
+export function contractSourceItems(dir: string, contract: CoreContract): ContractItem[] {
+  return contractSourceOutcome(dir, contract).items;
 }
 
 export interface ContractException {
@@ -847,7 +1278,7 @@ export function contractCheck(dir: string, options: ContractCheckOptions = {}): 
       if (error) return result(false, 'invalid exceptions', error);
       const contract = await loadCoreContract(dir);
 
-      const outcome: ContractOutcome = { items: contractSourceItems(dir, contract), notes: [] };
+      const outcome = contractSourceOutcome(dir, contract);
       const checked = new Set<ContractRule>(SOURCE_RULES);
       let service: string | undefined;
       if (options.baseUrl) {

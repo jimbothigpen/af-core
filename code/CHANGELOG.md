@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5 — Unreleased
+
+- (`@agent-fabric/core`, `@agent-fabric/verify`, `af-template`): `af-verify --strict-contract` now checks compose secret names (rule 5), rights (rule 6), audit actions (rule 7), Redis prefixes (rule 8), and server logging (rule 10); added `rightVerbs`/`rightsContract` and `auditVerbs`/`auditContract`/`isAuditExcluded` in `@agent-fabric/core/contract`, and `core/db/audit.ts` excludes reads of health, readiness, and pages, and heartbeats. Renamed template identifiers: `template:read` -> `template:capabilities:read`, `template:mcp:invoke` -> `template:mcp:run`, `template:users:manage` -> `template:users:write`, `af-template:login:rl:` -> `af:template:login:rl:`. (`core-954`)
+
 ## 0.4.4 — 2026-12-27
 
 ### Removed

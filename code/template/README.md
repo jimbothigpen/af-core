@@ -48,7 +48,7 @@ Delete the template example table/migration, tool/event registrations, capabilit
 
 ### Subscribing to MCP Events
 
-Events (such as `example.created`, triggered by `template_example_create`) require an API key with the `template:mcp:invoke` scope (created in `/settings?section=api-keys` or via `createDbApiKeyStore(db, { service: 'af-template' }).create({ name, scopes: ['template:mcp:invoke'] })`).
+Events (such as `example.created`, triggered by `template_example_create`) require an API key with the `template:mcp:run` scope (created in `/settings?section=api-keys` or via `createDbApiKeyStore(db, { service: 'af-template' }).create({ name, scopes: ['template:mcp:run'] })`).
 
 - **`af-mcp-events` (recommended for headless/automated subscribers):**
   `@agent-fabric/core` ships the `af-mcp-events` CLI, which prints one JSON line per event to stdout and persists the subscription cursor across app or subscriber restarts:

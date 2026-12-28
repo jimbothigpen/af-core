@@ -12,6 +12,7 @@ import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import { isAuditExcluded } from '../contract/audit.js';
 import {
   buildAuditLogRow,
   createAuditWriter,
@@ -329,8 +330,12 @@ export async function writeMutationAudit(
   input: MutationAuditInput,
   options: MutationAuditOptions = {},
 ): Promise<AuditLogRow> {
+  const entry = toAuditEntryInput(input);
+  if (isAuditExcluded(entry.action, entry.resourceType)) {
+    return buildAuditLogRow(entry, options.now);
+  }
   const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
-  return writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
+  return writeAuditLog(entry, { store, now: options.now });
 }
 
 /**
@@ -341,7 +346,13 @@ export function createMutationAuditor(
   options: MutationAuditOptions = {},
 ): (input: MutationAuditInput) => Promise<AuditLogRow> {
   const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
-  return (input) => writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
+  return (input) => {
+    const entry = toAuditEntryInput(input);
+    if (isAuditExcluded(entry.action, entry.resourceType)) {
+      return Promise.resolve(buildAuditLogRow(entry, options.now));
+    }
+    return writeAuditLog(entry, { store, now: options.now });
+  };
 }
 
 /**
@@ -355,6 +366,10 @@ export async function writeAudit(
   options: WriteAuditOptions = {},
 ): Promise<AuditLogRow | null> {
   try {
+    const entry = toAuditEntryInput(input);
+    if (isAuditExcluded(entry.action, entry.resourceType)) {
+      return null;
+    }
     return await writeMutationAudit(target, input, options);
   } catch (error) {
     try {

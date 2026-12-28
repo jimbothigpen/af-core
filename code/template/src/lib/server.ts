@@ -12,7 +12,7 @@ import { loadServiceConfig } from './config';
 import pkg from '../../package.json';
 
 export const config = loadServiceConfig('af-template', pkg.version);
-export const log = createLogger(config.service);
+export const log = createLogger(config.service, { fields: { version: config.version } });
 
 let dbPromise: Promise<DbClient> | undefined;
 
