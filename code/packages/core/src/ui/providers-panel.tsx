@@ -15,11 +15,11 @@ const modelKinds: readonly ProviderModelType[] = ['chat', 'embedding', 'reranker
 const defaultProviderTypes: readonly ProviderTypeDefinition[] = [{
 key: 'openai',
 name: 'OpenAI-compatible',
-fields: defineSettings({ baseUrl: { type: 'string', description: 'API base URL' }, apiKey: { type: 'string', secret: true } }),
+fields: defineSettings({ baseURL: { type: 'string', description: 'API base URL' }, apiKey: { type: 'string', secret: true } }),
 }];
 
 export function providerModels(provider: ProviderListItem): { key: string; name: string; type: ProviderModelType }[] {
-return modelKinds.flatMap(type => (provider[`${type}Models`] ?? []).map(model => ({ ...model, type })));
+return modelKinds.flatMap(type => (provider.models?.[type] ?? provider[`${type}Models`] ?? []).map(model => ({ ...model, type })));
 }
 
 export interface ProviderListItem {
@@ -27,6 +27,8 @@ export interface ProviderListItem {
   type: string;
   name: string;
   config: Record<string, unknown>;
+  /** Models of every kind, as `createProviderRoutes` lists them. */
+  models?: Partial<Record<ProviderModelType, readonly { key: string; name: string }[]>>;
   chatModels?: readonly { key: string; name: string }[];
   embeddingModels?: readonly { key: string; name: string }[];
   rerankerModels?: readonly { key: string; name: string }[];
@@ -45,6 +47,8 @@ export interface ProviderTypeDefinition {
 
 export interface ProvidersPanelApi {
   list(): Promise<readonly ProviderListItem[]>;
+  /** The provider types of the server, read after `list`. */
+  types?(): Promise<readonly ProviderTypeDefinition[]>;
   create(input: { type: string; name: string; config: Record<string, unknown> }): Promise<unknown>;
   update(id: string, input: { name: string; config: Record<string, unknown> }): Promise<unknown>;
   remove(id: string): Promise<unknown>;
@@ -62,11 +66,13 @@ type Editor =
   | { kind: 'edit'; provider: ProviderListItem }
   | null;
 
-export function ProvidersPanel({ api, types = defaultProviderTypes }: ProvidersPanelProps): ReactNode {
+export function ProvidersPanel({ api, types: ownTypes }: ProvidersPanelProps): ReactNode {
   const apiRef = useRef(api);
   apiRef.current = api;
   const loadSeqRef = useRef(0);
   const hasLoadedRef = useRef(false);
+  const [serverTypes, setServerTypes] = useState<readonly ProviderTypeDefinition[]>([]);
+  const types = ownTypes ?? (serverTypes.length > 0 ? serverTypes : defaultProviderTypes);
 
   const [providers, setProviders] = useState<ProviderListItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -91,7 +97,9 @@ export function ProvidersPanel({ api, types = defaultProviderTypes }: ProvidersP
     setLoadError(null);
     try {
       const raw = await apiRef.current.list();
+      const named = await apiRef.current.types?.();
       if (seq !== loadSeqRef.current) return;
+      setServerTypes(named ?? []);
       if (!Array.isArray(raw)) {
         throw new Error('Unexpected reply from the providers list');
       }
