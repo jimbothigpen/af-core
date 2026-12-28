@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `--strict-contract --url` checks OpenAPI list pagination (`items`, `nextCursor`, `limit`, `cursor`) and rejects legacy fields/queries; always-complete lists declare `x-complete-list: true`. Rights checks read scope `id` as well as `name` and reject non-core verbs. Document API-backed page search (checked by the walk, not strict-contract). (`core-983`)
+
 ## 0.4.6 — 2026-12-28
 
 ### Added

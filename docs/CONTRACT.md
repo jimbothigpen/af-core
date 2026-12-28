@@ -170,6 +170,10 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 
 Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCursor`.
 
+`af-verify --strict-contract --url <base-url>` reads `/api/openapi.json`: successful GET answers with an array `items` need `nextCursor` and query parameters `limit`, `cursor`. Answer fields `next`, `next_cursor`, `hasMore` and query parameters `offset`, `page` are findings, even beside the standard names. An always-complete list declares `x-complete-list: true` on its operation, response or schema; it need not declare pagination. Local OpenAPI references and `allOf` properties are followed.
+
+A page's search field must send its text to the API, not filter only rows already loaded. The walk (core-973), not the strict-contract check, covers search.
+
 ## Error Codes (`errorCodes`)
 
 | Code | Status | Meaning |
@@ -311,6 +315,7 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 
 - Shape: `<service>:<thing>:<verb>` (only `<service>:admin` has two parts).
 - Allowed verbs: `read`, `write`, `delete`, `run`, `approve`.
+- `af-verify --strict-contract` reads both `name` and `id` in scope entries; the last part must be a core right verb or `admin`.
 
 ## Audit Actions (`auditContract`)
 

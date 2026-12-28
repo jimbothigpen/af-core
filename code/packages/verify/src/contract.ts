@@ -16,7 +16,7 @@ import { extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
-import { contractProbes } from './http.js';
+import { contractProbes, isRecord } from './http.js';
 
 export const CONTRACT_RULES = [
   'env-read',
@@ -24,6 +24,7 @@ export const CONTRACT_RULES = [
   'error-response',
   'compose-secrets',
   'rights',
+  'lists',
   'audit-actions',
   'redis-names',
   'logging',
@@ -829,15 +830,17 @@ function rightsChecks(
 ): ContractItem[] {
   const t = getTs();
   const items: ContractItem[] = [];
-  const allowedVerbs = new Set(contract.rightVerbs ?? ['read', 'write', 'delete', 'run', 'approve']);
+  const allowedVerbs = new Set([...(contract.rightVerbs ?? ['read', 'write', 'delete', 'run', 'approve']), 'admin']);
   const seenLocations = new Set<string>();
 
   const checkScopeValue = (expr: ts.Expression, file: string): void => {
     const resolved = resolveExpr(expr, lookup);
     if (!resolved) return;
     if (t.isObjectLiteralExpression(resolved)) {
-      const nameExpr = objectProperty(resolved, 'name');
-      if (nameExpr) checkScopeValue(nameExpr, file);
+      for (const key of ['name', 'id']) {
+        const value = objectProperty(resolved, key);
+        if (value) checkScopeValue(value, file);
+      }
       return;
     }
     const line = lineOf(expr);
@@ -1390,6 +1393,81 @@ export function judgeContract(
   return { ok: broken.length === 0 && unused.length === 0, lines, report: { service, rows } };
 }
 
+async function listChecks(options: ContractCheckOptions): Promise<ContractItem[]> {
+  const subject = 'openapi';
+  try {
+    const response = await fetch(`${options.baseUrl!.replace(/\/+$/, '')}/api/openapi.json`, {
+      signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+    });
+    const document: unknown = await response.json();
+    if (!response.ok || !isRecord(document) || !isRecord(document.paths)) {
+      return [{ rule: 'lists', subject, message: 'GET /api/openapi.json: missing or invalid OpenAPI document' }];
+    }
+    const resolveRef = (value: unknown, seen = new Set<string>()): Record<string, unknown> => {
+      if (!isRecord(value)) return {};
+      if (typeof value.$ref !== 'string') return value;
+      const ref = value.$ref;
+      if (!ref.startsWith('#/') || seen.has(ref)) return {};
+      let target: unknown = document;
+      for (const part of ref.slice(2).split('/')) {
+        target = isRecord(target) ? target[part.replace(/~1/g, '/').replace(/~0/g, '~')] : undefined;
+      }
+      return { ...resolveRef(target, seen.add(ref)), ...Object.fromEntries(Object.entries(value).filter(([key]) => key !== '$ref')) };
+    };
+    const properties = (value: unknown, seen = new Set<unknown>()): Record<string, unknown> => {
+      if (seen.has(value)) return {};
+      seen.add(value);
+      const schema = resolveRef(value);
+      const result: Record<string, unknown> = {};
+      if (Array.isArray(schema.allOf)) {
+        for (const part of schema.allOf) Object.assign(result, properties(part, seen));
+      }
+      return Object.assign(result, isRecord(schema.properties) ? schema.properties : {});
+    };
+    const items: ContractItem[] = [];
+    for (const [path, rawPath] of Object.entries(document.paths)) {
+      const pathItem = resolveRef(rawPath);
+      if (!isRecord(pathItem.get)) continue;
+      const operation = pathItem.get;
+      const parameters = [pathItem.parameters, operation.parameters].flatMap((value) => Array.isArray(value) ? value : []).map((value) => resolveRef(value));
+      const query = new Set(parameters.filter((value) => value.in === 'query').map((value) => value.name));
+      const responses = isRecord(operation.responses) ? operation.responses : {};
+      for (const [status, rawResponse] of Object.entries(responses)) {
+        if (!/^2\d\d$|^2XX$/i.test(status)) continue;
+        const answer = resolveRef(rawResponse);
+        const content = isRecord(answer.content) ? answer.content : {};
+        for (const [mediaType, rawMedia] of Object.entries(content)) {
+          const media = resolveRef(rawMedia);
+          const schema = resolveRef(media.schema);
+          const fields = properties(media.schema);
+          if (resolveRef(fields.items).type !== 'array') continue;
+          const problems: string[] = [];
+          const complete = operation['x-complete-list'] === true || answer['x-complete-list'] === true || schema['x-complete-list'] === true;
+          if (!complete) {
+            if (!Object.hasOwn(fields, 'nextCursor')) problems.push('missing nextCursor');
+            for (const name of ['limit', 'cursor']) {
+              if (!query.has(name)) problems.push(`missing query ${name}`);
+            }
+          }
+          for (const name of ['next', 'next_cursor', 'hasMore']) {
+            if (Object.hasOwn(fields, name)) problems.push(`answer field ${name} is not allowed`);
+          }
+          for (const name of ['offset', 'page']) {
+            if (query.has(name)) problems.push(`query ${name} is not allowed`);
+          }
+          items.push({
+            rule: 'lists', subject: `GET ${path} ${status} ${mediaType}`,
+            ...(problems.length ? { message: problems.join('; ') } : {}),
+          });
+        }
+      }
+    }
+    return items;
+  } catch (error) {
+    return [{ rule: 'lists', subject, message: `GET /api/openapi.json: ${error instanceof Error ? error.message : String(error)}` }];
+  }
+}
+
 export function contractCheck(dir: string, options: ContractCheckOptions = {}): CheckFn {
   return async (): Promise<CheckResult> => {
     const started = Date.now();
@@ -1405,6 +1483,8 @@ export function contractCheck(dir: string, options: ContractCheckOptions = {}): 
       const checked = new Set<ContractRule>(SOURCE_RULES);
       let service: string | undefined;
       if (options.baseUrl) {
+        outcome.items.push(...await listChecks(options));
+        checked.add('lists');
         const probes = await contractProbes(contract, {
           baseUrl: options.baseUrl,
           cookieFile: options.cookieFile,
