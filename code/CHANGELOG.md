@@ -5,6 +5,7 @@
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`): nine standard model roles for every service: `defineModelRoles`, `STANDARD_MODEL_ROLES` and `MODEL_ROLE_CATEGORY_LABELS` in `@agent-fabric/core/ai`. (`core-961`)
+- **Non-breaking** (`@agent-fabric/models`): `createModelRoleRoutes` serves `GET`, `PUT /api/model-roles` and `POST /api/model-roles/test` (one small call per role, 15 seconds at most), with `buildModelRoleOpenApiRoutes` for the OpenAPI description. `RoleCatalogue` in `@agent-fabric/core/ai` gains `getSlotSource`. (`core-963`)
 
 ## 0.4.5 — 2026-12-28
 

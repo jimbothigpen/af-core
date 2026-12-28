@@ -135,7 +135,7 @@ function fakeRegistry(): ModelRegistry {
     chatModels: [],
     embeddingModels: [],
   };
-  return new ModelRegistry({ loadProviders: () => [provider], saveProviders: () => {}, onError: () => {} });
+  return new ModelRegistry({ loadProviders: () => [provider], onError: () => {} });
 }
 
 function setup(overrides: Partial<ModelRoleRoutesOptions> & { env?: NodeJS.ProcessEnv } = {}) {

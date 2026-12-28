@@ -74,6 +74,7 @@ export type {
   RoleCatalogueEntry,
   RoleSettingsStore,
   RoleSlot,
+  RoleSlotSource,
   RoleSlotTarget,
 } from './roleSettings.js';
 
