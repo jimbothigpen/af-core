@@ -1,6 +1,6 @@
 /**
  * The built-in settings agent: the addresses behind the Assistant page and
- * Settings > Agents. A service adds its own settings to the schema.
+ * Settings > Agents. It works with the model of the role `agent`.
  */
 
 import {
@@ -8,110 +8,57 @@ import {
   createAgentDefinitionRoutes,
   createAssistantRoutes,
 } from '@agent-fabric/core/agent';
-import { OpenAiChatModel, createOpenAiClient, defineModelRoles } from '@agent-fabric/core/ai';
-import {
-  apiKeyAuthHeaders,
-  authenticateApiKey,
-  createActor,
-  sessionCookieName,
-  type Actor,
-} from '@agent-fabric/core/auth';
-import { ConfigManager, createDbConfigStore, defineSettings } from '@agent-fabric/core/config';
 import { createDbAuditStore } from '@agent-fabric/core/db';
-import { createScopeMatcher } from '@agent-fabric/core/mcp';
-import { apiError } from '@agent-fabric/core/ops';
-import { authenticateRequest, getApiKeyStore } from './auth';
-import { config, getDb, log, migrate } from './server';
+import { adminCsrf, authorizeActor, getSettingsManager, lazy, logRouteError, unavailable } from './admin';
+import { loadModels, resolveChatRole } from './models';
+import { getDb, migrate } from './server';
+import { settingsSchema } from './settings';
 
-const settingsSchema = defineSettings({
-  'agent.decisions.retentionDays': {
-    type: 'int',
-    default: 90,
-    description: 'Days to keep the recorded decisions of the assistant.',
-  },
-});
-
-const coversRight = createScopeMatcher({ service: 'template' });
-
-async function authorize(request: Request, env: NodeJS.ProcessEnv): Promise<Actor | Response | null> {
-  if (!request.headers.has('authorization') && !request.headers.has('x-api-key')) {
-    return authenticateRequest(request, env);
-  }
-  const result = await authenticateApiKey(request, { service: config.service, store: await getApiKeyStore() });
-  if (!result.ok) {
-    return apiError(result.status, result.code, result.message, { headers: apiKeyAuthHeaders(result) });
-  }
-  return createActor({
-    subject: result.keyId,
-    tenantId: result.tenantId,
-    authMethod: result.authMethod,
-    roles: coversRight(result.scopes, 'template:admin') ? ['admin'] : [],
-  });
-}
-
-async function createHandlers(env: NodeJS.ProcessEnv) {
+const getRoutes = lazy(async (env) => {
   await migrate();
   const db = await getDb();
-  const manager = new ConfigManager({ store: createDbConfigStore(db), schema: settingsSchema, env });
-  const roles = defineModelRoles(config.service, { env });
-  const modelRoles = {
-    resolveRole: (role: string) =>
-      roles.resolveRole(role as 'agent', {
-        createModel: (target) => new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey),
-      }),
-  };
-  const csrf = {
-    publicUrl: env.PUBLIC_URL ?? config.publicUrl,
-    sessionCookieName: sessionCookieName(config.service),
-    prefersBearer: false,
-  };
+  const manager = await getSettingsManager(env);
+  const authorize = (request: Request) => authorizeActor(request, env);
   const audit = createDbAuditStore(db);
-  const onError = (error: unknown, context: { step: string }): void => {
-    log.warn('assistant route error', {
-      step: context.step,
-      errorClass: error instanceof Error ? error.name : typeof error,
-    });
-  };
+  const csrf = adminCsrf(env);
+  const onError = logRouteError('assistant');
   return {
-    assistant: createAssistantRoutes({
-      db,
-      schema: settingsSchema,
-      manager,
-      modelRoles,
-      env,
-      authorize: (request) => authorize(request, env),
-      audit,
-      csrf,
-      onError,
-    }),
+    manager,
     agents: createAgentDefinitionRoutes({
       agents: [SETTINGS_AGENT_DEFINITION],
       settings: manager,
-      authorize: (request) => authorize(request, env),
+      authorize,
       audit,
       csrf,
       onError,
     }),
+    assistant: async (request: Request) => {
+      const models = await loadModels(env);
+      return createAssistantRoutes({
+        db,
+        schema: settingsSchema,
+        manager,
+        modelRoles: { resolveRole: (role: string) => resolveChatRole(models, role, env) },
+        env,
+        authorize,
+        audit,
+        csrf,
+        onError,
+      })(request);
+    },
   };
-}
-
-let handlers: ReturnType<typeof createHandlers> | undefined;
+});
 
 export async function handleAssistantRequest(
   area: 'assistant' | 'agents',
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Response> {
-  let routes;
   try {
-    handlers ??= createHandlers(env);
-    routes = await handlers;
+    const routes = await getRoutes(env);
+    await routes.manager.load();
+    return await routes[area](request);
   } catch (error) {
-    handlers = undefined;
-    log.warn('assistant service unavailable', {
-      errorClass: error instanceof Error ? error.name : typeof error,
-    });
-    return apiError(503, 'service_unavailable', 'Assistant service unavailable');
+    return unavailable('Assistant', error);
   }
-  return routes[area](request);
 }

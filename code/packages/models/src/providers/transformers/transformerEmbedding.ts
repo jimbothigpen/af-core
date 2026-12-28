@@ -36,7 +36,7 @@ class TransformerEmbedding extends BaseEmbedding<TransformerConfig> {
         if (this.config.pipelineLoader) {
           return this.config.pipelineLoader(this.config.model);
         }
-        const mod = (await import(TRANSFORMERS_PACKAGE)) as {
+        const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ TRANSFORMERS_PACKAGE)) as {
           pipeline: (
             task: string,
             model: string,

@@ -5,6 +5,7 @@ import { defineModelRoles, type StandardModelRoleKey } from '@agent-fabric/core/
 import { createActor, createInMemoryAuditStore, type Actor } from '@agent-fabric/core/auth';
 import { ConfigManager, createDbConfigStore } from '@agent-fabric/core/config';
 import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
+import { errorCodes } from '@agent-fabric/core/contract';
 import { createOpenApiDocument } from '@agent-fabric/core/ops';
 import {
   ModelRegistry,
@@ -426,3 +427,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     });
   });
 }
+
+describe('codes of the model role refusals', () => {
+  // `af-verify` accepts only codes of this list from a running service.
+  it('are part of core errorCodes', () => {
+    expect(errorCodes).toMatchObject({ unknown_role: { status: 400 }, role_locked: { status: 409 } });
+  });
+});

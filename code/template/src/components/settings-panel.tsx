@@ -9,6 +9,7 @@ import {
   userLabel,
   type ApiKeyScopeOption,
 } from '@agent-fabric/core/ui';
+import { settingsSchema } from '@/lib/settings';
 
 export interface SettingsPanelProps {
   service: string;
@@ -18,6 +19,8 @@ export interface SettingsPanelProps {
   user: PublicLocalUser | null;
   authMethod?: string | null;
   scopes?: readonly ApiKeyScopeOption[];
+  /** No model is chosen for the service's agent yet. */
+  noModel?: boolean;
 }
 
 export function SettingsPanel({
@@ -28,10 +31,12 @@ export function SettingsPanel({
   user,
   authMethod,
   scopes = [],
+  noModel = false,
 }: SettingsPanelProps) {
   const audit = useMemo(() => auditApi(), []);
   const label = userLabel(user);
   const sections = standardSettingsSections({
+    general: { schema: settingsSchema },
     authentication: {
       localEnabled,
       oidcEnabled,
@@ -44,14 +49,16 @@ export function SettingsPanel({
     preferences: true,
     modelRoles: true,
     providers: true,
-    mcpServers: { unavailable: 'MCP servers are not configured for this service.' },
+    mcpServers: true,
     audit: { api: audit },
   });
 
   return (
     <SettingsPage
       title="Settings"
-      description={`Runtime configuration and account management for ${service} (v${version}).`}
+      description={`Runtime configuration and account management for ${service} (v${version}).${
+        noModel ? ' No model is set yet: add a provider under Providers, then choose it under Models.' : ''
+      }`}
       sections={sections}
     />
   );
