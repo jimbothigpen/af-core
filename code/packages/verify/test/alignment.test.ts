@@ -727,3 +727,70 @@ describe('everyService model settings entries', () => {
     expect(report.errors).toEqual([]);
   });
 });
+
+describe('sign-on routes', () => {
+  const oidcEntry = entry('oidc', { area: 'auth', exports: { '@agent-fabric/core/auth': ['createOidcHandlers'] } });
+  const lib = {
+    'src/lib/auth.ts': `import { createOidcHandlers } from '@agent-fabric/core/auth';
+      export const oidc = createOidcHandlers({ client: { redirectUri: '/api/auth/oidc/callback' } });`,
+  };
+  const route = `import { oidc } from '@/lib/auth';\nexport const GET = (r: Request) => oidc.login(r);`;
+  const next = (...paths: string[]): Record<string, string> =>
+    Object.fromEntries(paths.map((path) => [`src/app/api/auth/${path}/route.ts`, route]));
+  const program = (server: string): Record<string, string> => ({
+    'af-verify.json': JSON.stringify({ walk: { start: ['node', 'src/server.ts'] } }),
+    'src/server.ts': `import { oidc } from './lib/auth.ts';\n${server}`,
+    ...lib,
+  });
+  const run = (files: Record<string, string>) => checkAlignment(service(files), [oidcEntry]);
+  const missing = (report: AlignmentReport): string[] =>
+    report.errors.map((error) => /no sign-on route (\S+)/.exec(error)?.[1] ?? error);
+  const all = ['/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/logout'];
+
+  it('passes a service with all three route files', () => {
+    expect(run({ ...lib, ...next('oidc/login', 'oidc/callback', 'oidc/logout') }).errors).toEqual([]);
+  });
+
+  it('names each address that has no route file', () => {
+    const report = run({ ...lib, ...next('oidc', 'oidc/callback') });
+    expect(missing(report)).toEqual(['/api/auth/oidc/login', '/api/auth/oidc/logout']);
+    expect(report.errors[0]).toContain('src/lib/auth.ts:1');
+  });
+
+  it('accepts a catch-all route that reaches the handlers, not another one', () => {
+    expect(run({ ...lib, ...next('oidc/[action]') }).errors).toEqual([]);
+    expect(run({ ...lib, ...next('[...path]') }).errors).toEqual([]);
+    const other = { 'src/app/api/[...path]/route.ts': 'export const GET = () => new Response();' };
+    expect(missing(run({ ...lib, ...other }))).toEqual(all);
+  });
+
+  it('passes a service without OIDC', () => {
+    const files = {
+      'src/app/api/auth/login/route.ts': 'export const POST = () => new Response();',
+      ...config({ noPlace: { oidc: 'local sign-in only' } }),
+    };
+    expect(run(files).errors).toEqual([]);
+  });
+
+  it('reads the addresses of a service with its own start program', () => {
+    const full = `const routes = { 'GET /api/auth/oidc/login': oidc.login, '/api/auth/oidc/callback': oidc.callback };
+      if (path === '/api/auth/oidc/logout') oidc.logout(request);`;
+    expect(run(program(full)).errors).toEqual([]);
+    const short = `if (path === '/api/auth/oidc') oidc.login(request);
+      if (path === '/api/auth/oidc/callback') oidc.callback(request);`;
+    expect(missing(run(program(short)))).toEqual(['/api/auth/oidc/login', '/api/auth/oidc/logout']);
+    expect(run(program(`if (path.startsWith('/api/auth/oidc/')) handle(oidc, path);`)).errors).toEqual([]);
+    expect(run(program(`app.all('/api/auth/oidc/:action', oidc);`)).errors).toEqual([]);
+  });
+
+  it('does not take a redirect address for a route', () => {
+    expect(missing(run(program('')))).toEqual(all);
+  });
+
+  it('can be answered with an approved exception', () => {
+    const answer = { ...approved, id: 'oidc', files: ['src/lib/auth.ts'] };
+    const report = run({ ...lib, ...config({ exceptions: [answer] }) });
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'oidc')).toBe('excepted');
+  });
+});
