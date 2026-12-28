@@ -105,6 +105,11 @@ const NEXT_NAMES = new Set([
   'KEEP_ALIVE_TIMEOUT',
 ]);
 
+/** Names that belong to the operating system, so no setting of a service; `LC_*` too. Shared with `alignment.ts`. */
+const SYSTEM_NAMES = new Set(['PATH', 'HOME', 'USER', 'SHELL', 'LANG', 'TZ', 'TMPDIR', 'TMP', 'TEMP', 'PWD']);
+
+export const isSystemEnvName = (name: string): boolean => SYSTEM_NAMES.has(name) || name.startsWith('LC_');
+
 const SKIP_DIRS = new Set([
   'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', 'scripts', 'test', 'tests', '__tests__', '__mocks__', 'e2e',
 ]);
@@ -352,7 +357,7 @@ function envReads(sources: readonly Source[], lookup: Lookup, names: Naming): Co
     const read = (name: string, node: ts.Node): void => {
       const message = names.refusal(name);
       // One item per file and name, however often it is read there.
-      if (seen.has(name)) return;
+      if (isSystemEnvName(name) || seen.has(name)) return;
       seen.add(name);
       items.push({ rule: 'env-read', subject: name, file, line: lineOf(node), ...(message ? { message } : {}) });
     };

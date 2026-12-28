@@ -95,6 +95,25 @@ describe('rule env-read', () => {
     expect(result.output).toContain('FAIL env-read src/env.ts:');
   });
 
+  it('does not count names of the operating system', async () => {
+    const dir = service({
+      'src/env.ts': `
+        const { HOME, PATH } = process.env;
+        getEnvOrFile('SHELL');
+        export const all = [process.env.USER, process.env.LANG, process.env.LC_ALL, process.env['LC_CTYPE'],
+          process.env.TZ, process.env.TMPDIR, process.env.TMP, process.env.TEMP, process.env.PWD];`,
+    });
+    const result = await run(dir);
+    expect(result.output).not.toContain('FAIL');
+    expect(row(result.output, 'env-read')).toEqual([0, 0, 0]);
+  });
+
+  it('counts names that only look like them', async () => {
+    const dir = service({ 'src/env.ts': 'export const all = [process.env.HOME_DIR, process.env.MY_PATH, process.env.HOME];' });
+    const result = await run(dir);
+    expect(row(result.output, 'env-read')).toEqual([0, 2, 0]);
+  });
+
   it('leaves tests and tooling alone', async () => {
     const dir = service({
       'test/a.ts': 'process.env.ONLY_IN_TEST;',

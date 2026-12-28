@@ -968,6 +968,31 @@ af-verify --alignment --report alignment.json
 
 Every `catalogue` entry needs one answer: used (imported from core), own version (needs an approved exception), no place (a reason), or same rules (Go and Python code). Answers live in `af-verify.json` under `alignment` (`noPlace`, `exceptions`, `sameRules`). An entry that a newer core adds and that has no answer is an error.
 
+Each entry of `alignment.exceptions` needs `id`, `reason`, `coreLacks`, `approvedBy` and `files`. An exception covers only the files it was approved for:
+
+```json
+{
+  "alignment": {
+    "exceptions": [
+      {
+        "id": "<catalogue id>",
+        "reason": "why the service keeps its own version",
+        "coreLacks": "what core would need",
+        "approvedBy": "who and when",
+        "files": ["src/proxy/*", "src/lib/socket.ts"]
+      }
+    ]
+  }
+}
+```
+
+- `files` lists paths relative to the service; `dir/*` means the files directly in `dir`, not in its subdirectories.
+- An own version in any other file is still an error.
+- A path without a finding is an error, so old exceptions disappear.
+- For something that is not in the source (no finding names a file), use `"files": []`.
+
+Names of the operating system (`PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `PWD`) count neither for `env-read` nor as untyped `process.env` access.
+
 ### How to go back
 
 - Omit `--strict-contract` and `--alignment`; both are opt-in. Render the field with a plain `Input` if you do not want the address to change.

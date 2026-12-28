@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
+import { isSystemEnvName } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
 
 /** One entry of `catalogue` in `@agent-fabric/core/contract`. */
@@ -50,6 +51,8 @@ export interface AlignmentItem {
   reason?: string;
   coreLacks?: string;
   approvedBy?: string;
+  /** The files an exception was approved for. */
+  files?: string[];
   sameRules?: string;
 }
 
@@ -348,6 +351,9 @@ function surroundingFunction(node: ts.Node): string {
   return found;
 }
 
+const callsFetch = calls(/^(?:(?:globalThis|window|self)\.)?fetch$/);
+const jsonRpcMessages = nodes((node) =>
+  getTs().isPropertyAssignment(node) && (node as ts.PropertyAssignment).name.getText().replace(/["']/g, '') === 'jsonrpc');
 const registersResources = nodes((node) =>
   getTs().isCallExpression(node) && /^(?:registerResource|resource|setRequestHandler)$/.test(callee(node)?.split('.').pop() ?? ''));
 const skillUris = strings(/^skill:\/\//);
@@ -386,7 +392,8 @@ const DETECTORS: Readonly<Record<string, Detector>> = {
   }),
   'untyped process.env access': nodes((node) => {
     const name = envName(node);
-    return name !== undefined && !['NODE_ENV', 'PORT', 'HOSTNAME'].includes(name) && !name.startsWith('NEXT_');
+    return name !== undefined && !['NODE_ENV', 'PORT', 'HOSTNAME'].includes(name) && !name.startsWith('NEXT_') &&
+      !isSystemEnvName(name);
   }),
   'AUTH_MODE env checks': nodes((node) => envName(node) === 'AUTH_MODE'),
   'x-forwarded-for parsing': strings(/^x-forwarded-for$/i),
@@ -425,10 +432,8 @@ const DETECTORS: Readonly<Record<string, Detector>> = {
     /hit|rate|limit|bucket|window|attempt|request/i.test(holderName(node))),
   'raw @modelcontextprotocol/server wiring': packages(['@modelcontextprotocol/server', '@modelcontextprotocol/sdk/server']),
   'raw @modelcontextprotocol/client wiring': packages(['@modelcontextprotocol/client', '@modelcontextprotocol/sdk/client']),
-  'custom JSON-RPC fetch': nodes((node) => {
-    const t = getTs();
-    return t.isPropertyAssignment(node) && node.name.getText().replace(/["']/g, '') === 'jsonrpc';
-  }),
+  // Over stdin and stdout core's HTTP client has no part to play.
+  'custom JSON-RPC fetch': (scan) => (callsFetch(scan).length > 0 ? jsonRpcMessages(scan) : []),
   'custom skill:// resource handlers': (scan) => (registersResources(scan).length > 0 ? skillUris(scan) : []),
   'gray-matter frontmatter parsing': packages(['gray-matter']),
   'WWW-Authenticate header formatting': strings(/^www-authenticate$/i),
@@ -657,6 +662,8 @@ interface Exception {
   reason: string;
   coreLacks: string;
   approvedBy: string;
+  /** Paths or `dir/*`; empty for what the source does not show. `undefined` when missing or malformed. */
+  files?: string[];
 }
 
 interface Answers {
@@ -720,8 +727,13 @@ function loadAnswers(dir: string): Answers {
     }
     const missing = ['reason', 'coreLacks', 'approvedBy'].filter((field) => !filled(entry[field]));
     if (missing.length > 0) fail(`exception for "${id}" requires ${missing.join(', ')}`);
+    const files = Array.isArray(entry.files) && entry.files.every(filled)
+      ? (entry.files as string[]).map((file) => file.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+      : undefined;
+    if (!files) fail(`exception for "${id}" requires files (a list of paths or dir/*; [] for what is not in the source)`);
     if (answers.exceptions.has(id)) fail(`exception for "${id}" is listed twice`);
     answers.exceptions.set(id, {
+      ...(files ? { files } : {}),
       reason: filled(entry.reason) ?? '',
       coreLacks: filled(entry.coreLacks) ?? '',
       approvedBy: filled(entry.approvedBy) ?? '',
@@ -731,7 +743,11 @@ function loadAnswers(dir: string): Answers {
 }
 
 const complete = (exception: Exception | undefined): exception is Exception =>
-  exception !== undefined && Boolean(exception.reason && exception.coreLacks && exception.approvedBy);
+  exception !== undefined && Boolean(exception.reason && exception.coreLacks && exception.approvedBy && exception.files);
+
+/** A path names one file; `dir/*` the files directly in that directory. */
+const names = (path: string, file: string): boolean =>
+  path.endsWith('/*') ? dirname(file) === path.slice(0, -'/*'.length) : file === path;
 
 function sameRulesProblem(dir: string, file: string): string | undefined {
   const path = resolve(dir, file);
@@ -815,17 +831,25 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
       else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
     }
 
+    let uncovered = own;
     if (complete(exception)) {
+      const paths = exception.files!;
+      uncovered = own.filter((found) => !paths.some((path) => names(path, found.file)));
+      for (const path of paths) {
+        if (!own.some((found) => names(path, found.file))) {
+          errors.push(`exception for "${entry.id}": no own version in ${path}; remove it from files`);
+        }
+      }
       // Where the source can show every own version and shows none, the exception is stale.
       if (used.length > 0 && own.length === 0 && notSearched.length === 0) {
         errors.push(`exception for "${entry.id}" is not needed: core's part is used and no own version is left; remove it`);
-      } else {
+      } else if (uncovered.length === 0) {
         return item('excepted', exception);
       }
     }
-    if (own.length > 0) {
-      const places = own.map((found) => `${found.file}:${found.line} (${found.replaces})`).join(', ');
-      errors.push(`own version of "${entry.id}": ${places}. Use core, or add an approved exception (reason, coreLacks, approvedBy)`);
+    if (uncovered.length > 0) {
+      const places = uncovered.map((found) => `${found.file}:${found.line} (${found.replaces})`).join(', ');
+      errors.push(`own version of "${entry.id}": ${places}. Use core, or add an approved exception (reason, coreLacks, approvedBy, files)`);
       return item('own');
     }
     if (used.length > 0) return item('used');
