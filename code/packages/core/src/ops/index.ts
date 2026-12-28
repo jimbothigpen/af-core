@@ -129,3 +129,5 @@ export {
   resolveCoreSessionCookieName,
 } from './routes.js';
 export type { CoreRouteGroup, CoreRouteOptions } from './routes.js';
+
+export { installDrain } from './drain.js';
