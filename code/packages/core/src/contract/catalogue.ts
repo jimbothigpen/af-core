@@ -93,9 +93,11 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     title: 'Table shape checks and dialect conversion',
     exports: {
       '@agent-fabric/core/db': [
+        'NormalizeColumnsError',
         'TableShapeError',
         'checkTableShape',
         'convertTable',
+        'normalizeColumns',
         'revertTable',
         'booleanToInt',
         'intToBoolean',

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### `@agent-fabric/core`
+
+- **Non-breaking**: Add `normalizeColumns` in `@agent-fabric/core/db` to convert and rename service table columns (`timestamptz`, `uuid`, `jsonb`, `boolean`) in migrations with pre-validation, UTC zoneless dates, and foreign key rewiring. (`core-944`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`

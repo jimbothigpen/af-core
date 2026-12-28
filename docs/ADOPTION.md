@@ -11,7 +11,7 @@ Adopt the shared modules in this order so each layer builds on the previous one:
 0. **Upgrading from 0.3 to 0.4** — [docs/adoption/upgrade-0.4.md](./adoption/upgrade-0.4.md)
    Every breaking change in `0.4.0` in the order a service developer meets it, from install through models.
 1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
-   Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
+   Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes. See also [docs/adoption/database.md](./adoption/database.md) for normalizing existing service table columns with `normalizeColumns`.
 2. **Sessions, Local Users, Single Sign-On, Roles, and Keys** — [docs/adoption/sign-in.md](./adoption/sign-in.md)
    Move session cookies/stores, local password auth, OIDC SSO, role derivation, and API key authentication onto `@agent-fabric/core/auth`.
 3. **Request Bodies, Errors, and Limits** — [docs/adoption/requests.md](./adoption/requests.md)
