@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7 — unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): what an MCP gateway needs from `createMcpClient`: `listResources`, `listResourceTemplates`, `readResource`, `signal` for each of these and `listTools`, `session: 'auto' | 'stateless'`, `maxRedirects`, `fetch` (after `safeFetch`'s address check, without DNS pinning) and `maxResultBytes: 0` for no limit. An HTTP refusal is now an `McpProtocolError` with `status`, `retryAfter` and `body`; `body_too_large` carries `status` and `bytesRead`. (`core-980`)
+
 ## 0.4.6 — 2026-12-28
 
 ### Added

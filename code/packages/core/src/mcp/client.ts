@@ -18,12 +18,26 @@ import {
   isJSONRPCResponse,
   parseJSONRPCMessage,
 } from '@modelcontextprotocol/client';
-import { SafeFetchError, safeFetch, type SafeFetchOptions } from '../net/safeFetch.js';
+import {
+  CROSS_ORIGIN_ALLOWED_HEADERS,
+  DEFAULT_MAX_REDIRECTS,
+  SafeFetchError,
+  assertPublicUrl,
+  assertRedirectAllowed,
+  resolveTargets,
+  safeFetch,
+  type SafeFetchOptions,
+} from '../net/safeFetch.js';
 import { isPlainObject } from '../auth/util.js';
 
 export const DEFAULT_MCP_CLIENT_TIMEOUT_MS = 30_000;
 export const DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES = 1024 * 1024; // 1 MiB
 export const DEFAULT_MCP_CLIENT_RETRIES = 0;
+
+/** How much of an answer's body an error keeps. */
+const ERROR_BODY_BYTES = 4096;
+/** The protocol version of a client that never says hello to its server. */
+const STATELESS_PROTOCOL_VERSION = '2025-06-18';
 
 export interface McpContentItem {
   type: string;
@@ -51,6 +65,47 @@ export interface McpCallToolResult {
   [key: string]: unknown;
 }
 
+export interface McpResourceInfo {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+  [key: string]: unknown;
+}
+
+export interface McpResourceTemplateInfo {
+  uriTemplate: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+  [key: string]: unknown;
+}
+
+export interface McpResourceContents {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string;
+  [key: string]: unknown;
+}
+
+export interface McpReadResourceResult {
+  contents: McpResourceContents[];
+  [key: string]: unknown;
+}
+
+export interface McpRequestOptions {
+  signal?: AbortSignal;
+}
+
+/** The `body_too_large` error of this client: a `SafeFetchError` that says how far it got. */
+export interface McpBodyTooLargeError extends SafeFetchError {
+  /** HTTP status of the answer that was too large. */
+  readonly status: number;
+  /** Body bytes read when the limit was passed. */
+  readonly bytesRead: number;
+}
+
 export interface McpClientOptions {
   /** Target MCP endpoint URL. */
   url: string;
@@ -58,8 +113,21 @@ export interface McpClientOptions {
   token?: string | (() => string | Promise<string>);
   /** Per-request timeout in milliseconds (default 30 000). */
   timeoutMs?: number;
-  /** Maximum HTTP response body size in bytes (default 1 MiB). */
+  /** Maximum HTTP response body size in bytes (default 1 MiB); 0 means no limit. */
   maxResultBytes?: number;
+  /**
+   * `'auto'` (default) negotiates with the server, keeps the session it gives and opens an expired
+   * one again, once. `'stateless'` sends each request alone: no handshake and no session id.
+   */
+  session?: 'auto' | 'stateless';
+  /** Redirects followed per request (default 5); 0 refuses a redirect. */
+  maxRedirects?: number;
+  /**
+   * Sends the requests in place of `safeFetch`'s own connection. The URL, port and address checks of
+   * `safeFetch` run before it for every request and redirect. It resolves the name a second time
+   * itself, so the address that was checked is not pinned (DNS rebinding).
+   */
+  fetch?: typeof fetch;
   /** SSRF egress policy forwarded to `safeFetch`. */
   egress?: SafeFetchOptions['egress'];
   /** Number of retries on transient transport/5xx/429 failures (default 0). */
@@ -115,6 +183,13 @@ export interface McpClient {
 
 /** The client made by `createMcpClient`: `McpClient` that can also stream a tool call. */
 export interface McpLiveClient extends McpClient {
+  listTools(params?: Record<string, unknown>, options?: McpRequestOptions): Promise<{ tools: McpToolInfo[] }>;
+  listResources(params?: Record<string, unknown>, options?: McpRequestOptions): Promise<{ resources: McpResourceInfo[] }>;
+  listResourceTemplates(
+    params?: Record<string, unknown>,
+    options?: McpRequestOptions,
+  ): Promise<{ resourceTemplates: McpResourceTemplateInfo[] }>;
+  readResource(params: { uri: string }, options?: McpRequestOptions): Promise<McpReadResourceResult>;
   callTool(params: McpCallToolParams, options: McpCallToolStreamOptions): AsyncIterable<McpToolStreamEvent>;
   callTool(
     params: McpCallToolParams,
@@ -151,27 +226,132 @@ export class McpToolError extends Error {
   }
 }
 
+/** What the server answered, as far as an error keeps it. */
+interface Answer {
+  status?: number;
+  /** The first bytes of the body. */
+  body?: string;
+  retryAfter?: string;
+}
+
+/**
+ * The server's answer was not usable: not MCP, or refused with an HTTP status. `body` is what the
+ * server sent (its first 4 KiB). It can hold secrets, so it is left out of logs and JSON; the client
+ * never logs it.
+ */
 export class McpProtocolError extends Error {
-  constructor(message: string) {
+  declare readonly status?: number;
+  declare readonly body?: string;
+  /** The `Retry-After` header as it came. */
+  declare readonly retryAfter?: string;
+
+  constructor(message: string, answer: Answer = {}) {
     super(message);
     this.name = 'McpProtocolError';
+    for (const key of ['status', 'body', 'retryAfter'] as const) {
+      Object.defineProperty(this, key, { value: answer[key], enumerable: false });
+    }
   }
 }
 
 // Servers differ in small details; the checks that matter to callers are in listTools and callTool.
 const looseResultSchema = z.looseObject({});
 
-class HttpStatusError extends Error {
-  readonly status: number;
+class HttpStatusError extends McpProtocolError {
+  declare readonly status: number;
   /** JSON-RPC error code in the body of a 400 answer. */
   rpcCode?: number;
   readonly retryAfterMs?: number;
 
-  constructor(status: number, message: string, retryAfterMs?: number) {
-    super(message);
+  constructor(answer: Answer & { status: number }) {
+    super(`MCP server responded with HTTP ${answer.status}`, answer);
     this.name = 'HttpStatusError';
-    this.status = status;
-    this.retryAfterMs = retryAfterMs;
+    this.retryAfterMs = parseRetryAfterMs(answer.retryAfter ?? null);
+  }
+}
+
+function bodyTooLarge(limit: number, status: number, bytesRead: number): McpBodyTooLargeError {
+  return Object.assign(new SafeFetchError('body_too_large', `Response exceeded ${limit} bytes`), { status, bytesRead });
+}
+
+type CheckedFetchOptions = Pick<SafeFetchOptions,
+  'method' | 'body' | 'egress' | 'allowedPorts' | 'allowedHosts' | 'onResponseChunk' | 'signal'>
+  & { headers: Record<string, string>; timeoutMs: number; maxRedirects: number };
+
+/**
+ * `safeFetch` with a `fetch` of the caller: the same checks of URL, port and addresses before every
+ * request and redirect, the same time limit, and the body read through `onResponseChunk`.
+ */
+async function checkedFetch(send: typeof fetch, rawUrl: string, options: CheckedFetchOptions): Promise<Response> {
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () => deadline.abort(new SafeFetchError('timeout', `Request timed out after ${options.timeoutMs}ms`)),
+    options.timeoutMs,
+  );
+  timer.unref?.();
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
+  // The given fetch may ignore the signal.
+  const bounded = <T>(work: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+  try {
+    const { allowedPorts, allowedHosts, egress } = options;
+    let url = assertPublicUrl(rawUrl, { allowedPorts });
+    let method = (options.method ?? 'GET').toUpperCase();
+    let body = options.body;
+    let headers = options.headers;
+    for (let hop = 0; hop <= options.maxRedirects; hop += 1) {
+      await bounded(resolveTargets(url, { egress, allowedHosts }));
+      signal.throwIfAborted();
+      const response = await bounded(send(url.href, {
+        method, headers, body: body as BodyInit | undefined, redirect: 'manual', signal,
+      }));
+      if (response.redirected || response.type === 'opaqueredirect') {
+        void response.body?.cancel().catch(() => {});
+        throw new SafeFetchError('invalid_redirect', 'The given fetch must not follow redirects itself');
+      }
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        void response.body?.cancel().catch(() => {});
+        const location = response.headers.get('location');
+        if (!location) throw new SafeFetchError('invalid_redirect', 'Redirect response is missing Location');
+        const next = assertPublicUrl(new URL(location, url).toString(), { allowedPorts });
+        assertRedirectAllowed(url, next);
+        if (next.origin !== url.origin) {
+          headers = Object.fromEntries(Object.entries(headers)
+            .filter(([name]) => CROSS_ORIGIN_ALLOWED_HEADERS.includes(name.toLowerCase())));
+        }
+        if (response.status === 303 || (response.status !== 307 && response.status !== 308 && method === 'POST')) {
+          method = 'GET';
+          body = undefined;
+        }
+        url = next;
+        continue;
+      }
+      const chunks: Uint8Array[] = [];
+      const reader = response.body?.getReader();
+      try {
+        while (reader) {
+          const { done, value } = await bounded(reader.read());
+          if (done) break;
+          chunks.push(value);
+          options.onResponseChunk?.(value, response.headers, response.status);
+        }
+      } catch (error) {
+        void reader?.cancel().catch(() => {});
+        throw error;
+      }
+      const empty = [204, 205, 304].includes(response.status) || method === 'HEAD';
+      return new Response(empty ? null : new Uint8Array(Buffer.concat(chunks)), {
+        status: response.status,
+        headers: response.headers,
+      });
+    }
+    throw new SafeFetchError('too_many_redirects', `Exceeded ${options.maxRedirects} redirects`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -317,12 +497,23 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
   const retries = options.retries ?? DEFAULT_MCP_CLIENT_RETRIES;
   const maxPages = options.maxPages ?? 100;
   const maxTools = options.maxTools ?? 1000;
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const session = options.session ?? 'auto';
+  const stateless = session === 'stateless';
+  if (session !== 'auto' && !stateless) throw new RangeError("session must be 'auto' or 'stateless'");
+  if (!Number.isSafeInteger(maxRedirects) || maxRedirects < 0) {
+    throw new RangeError('maxRedirects must be a non-negative safe integer');
+  }
   for (const [name, value] of Object.entries({ maxPages, maxTools })) {
     if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${name} must be a positive safe integer`);
   }
   const allowedPorts = resolveAllowedPorts(options.url, options.allowedPorts);
 
   const exhaustedFetchErrors = new WeakSet<object>();
+  interface Seen {
+    answer?: Answer;
+    refusal?: HttpStatusError;
+  }
   interface RequestContext {
     signal?: AbortSignal;
     fail(error: unknown): void;
@@ -334,6 +525,8 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     connected?: boolean;
     /** Set when the caller wants the messages of this call. */
     live?: LiveCall;
+    /** The last answer to the requests of this call, shared with the contexts made from it. */
+    seen?: Seen;
     stops: Set<() => void>;
   }
   const callSignals = new AsyncLocalStorage<RequestContext>();
@@ -352,19 +545,22 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     return tokenOption;
   }
 
-  function normalizeProtocolError(error: unknown): unknown {
+  function normalizeProtocolError(error: unknown, answer?: Answer): unknown {
+    const invalid = (message = 'MCP server returned an invalid protocol response') => new McpProtocolError(message, answer);
     if (error instanceof SdkError) {
       if (error.code === SdkErrorCode.UnsupportedResultType && isPlainObject(error.data) && error.data.resultType === 'input_required') {
-        return new McpProtocolError('MCP input_required cannot be fulfilled: this client cannot ask for interactive input');
+        return invalid('MCP input_required cannot be fulfilled: this client cannot ask for interactive input');
       }
       if (error.code === SdkErrorCode.InvalidResult || error.code === SdkErrorCode.ClientHttpUnexpectedContent) {
-        return new McpProtocolError('MCP server returned an invalid protocol response');
+        return invalid();
       }
-      if (error.cause !== undefined) return normalizeProtocolError(error.cause);
+      if (error.cause !== undefined) return normalizeProtocolError(error.cause, answer);
     }
     if (error instanceof SyntaxError || (error instanceof Error && error.name === 'ZodError')) {
-      return new McpProtocolError('MCP server returned an invalid protocol response');
+      return invalid();
     }
+    // Errors raised while the answer was read do not know it.
+    if (error instanceof McpProtocolError && error.status === undefined) return invalid(error.message);
     return error;
   }
 
@@ -372,12 +568,21 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     if (init?.method === 'GET') return new Response(null, { status: 405 });
     const message = typeof init?.body === 'string' ? parseJSONRPCMessage(JSON.parse(init.body)) : undefined;
     const method = message && 'method' in message ? message.method : '';
+    // Stateless: the SDK's handshake is answered here and never reaches the server.
+    if (stateless && method === 'initialize' && message && 'id' in message) {
+      return Response.json({ jsonrpc: '2.0', id: message.id, result: {
+        protocolVersion: STATELESS_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: 'stateless', version: '0' },
+      } });
+    }
+    if (stateless && method === 'notifications/initialized') return new Response(null, { status: 202 });
     let retried401 = false;
     let overrideToken: string | undefined;
     let hasOverrideToken = false;
     for (let attempt = 0; ; ) {
       const currentToken = hasOverrideToken ? overrideToken : await resolveToken();
       hasOverrideToken = false;
+      const seen = callSignals.getStore()?.seen;
+      if (seen) seen.answer = seen.refusal = undefined;
       try {
         return await policyFetchOnce(input, init, currentToken);
       } catch (error) {
@@ -435,62 +640,92 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
       rejectResponse(new SafeFetchError('aborted', 'Request was aborted'));
     };
     context?.stops.add(stop);
-    void safeFetch(input instanceof Request ? input.url : String(input), {
+    const limit = maxResultBytes === 0 ? Number.POSITIVE_INFINITY : maxResultBytes;
+    let bytesRead = 0;
+    let head = Buffer.alloc(0);
+    // The SDK would send a session id back.
+    const forSdk = (given: Headers): Headers => {
+      const kept = new Headers(given);
+      if (stateless) kept.delete('mcp-session-id');
+      return kept;
+    };
+    const onResponseChunk = (chunk: Uint8Array, responseHeaders: Headers, status: number): boolean => {
+      // Counted here, not by `safeFetch`, so that the error can say the status.
+      bytesRead += chunk.byteLength;
+      if (bytesRead > limit) throw bodyTooLarge(limit, status, bytesRead);
+      if (head.length < ERROR_BODY_BYTES) {
+        head = Buffer.concat([head, chunk.subarray(0, ERROR_BODY_BYTES - head.length)]);
+        if (context?.seen) context.seen.answer = { status, body: head.toString('utf8') };
+      }
+      if (status < 200 || status >= 300 || !responseHeaders.get('content-type')?.toLowerCase().includes('text/event-stream')) return false;
+      if (!streaming) {
+        streaming = true;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) { streamController = controller; },
+          cancel() { controller.abort(); },
+        });
+        resolveResponse(new Response(stream, { status, headers: forSdk(responseHeaders) }));
+      }
+      if (!stopped) streamController!.enqueue(new Uint8Array(chunk));
+      return false;
+    };
+    const url = input instanceof Request ? input.url : String(input);
+    const request = {
       method: init?.method,
       headers: Object.fromEntries(headers),
       body: typeof init?.body === 'string' ? init.body : undefined,
       timeoutMs,
-      maxBytes: maxResultBytes,
+      maxRedirects,
       egress: options.egress,
       allowedPorts,
       allowedHosts: options.allowedHosts,
       signal: AbortSignal.any(signals),
-      onResponseChunk(chunk, responseHeaders, status) {
-        if (status < 200 || status >= 300 || !responseHeaders.get('content-type')?.toLowerCase().includes('text/event-stream')) return false;
-        if (!streaming) {
-          streaming = true;
-          const stream = new ReadableStream<Uint8Array>({
-            start(controller) { streamController = controller; },
-            cancel() { controller.abort(); },
-          });
-          resolveResponse(new Response(stream, { status, headers: responseHeaders }));
-        }
-        if (!stopped) streamController!.enqueue(new Uint8Array(chunk));
-        return false;
-      },
-    }).then(async (response) => {
+      onResponseChunk,
+    };
+    void (options.fetch
+      ? checkedFetch(options.fetch, url, request)
+      : safeFetch(url, { ...request, maxBytes: Number.POSITIVE_INFINITY })
+    ).then(async (response) => {
       if (streaming) {
         if (!stopped) { stopped = true; streamController!.close(); }
         return;
       }
+      const answer: Answer & { status: number } = {
+        status: response.status,
+        body: head.toString('utf8'),
+        retryAfter: response.headers.get('retry-after') ?? undefined,
+      };
+      if (context?.seen) context.seen.answer = answer;
       if (!response.ok) {
+        const refused = new HttpStatusError(answer);
+        if (context?.seen) context.seen.refusal = refused;
         if (response.status === 400) {
           let rpcCode: number | undefined;
           try {
             // Read loosely: servers answer a refused request with id null.
             const body: unknown = await response.clone().json();
             if (isPlainObject(body) && isPlainObject(body.error) && typeof body.error.code === 'number') rpcCode = body.error.code;
-            if (rpcCode === -32022) {
-              resolveResponse(new Response(await response.text(), { status: 200, headers: response.headers }));
+            if (rpcCode === -32022 && !stateless) {
+              resolveResponse(new Response(await response.text(), { status: 200, headers: forSdk(response.headers) }));
               return;
             }
           } catch {}
+          // While connecting, an empty 400 lets the SDK try the older protocol.
           if (!context?.connected) {
             resolveResponse(new Response(null, { status: 400 }));
             return;
           }
-          const refused = new HttpStatusError(400, 'MCP server responded with HTTP 400');
           refused.rpcCode = rpcCode;
           throw refused;
         }
-        throw new HttpStatusError(response.status, `MCP server responded with HTTP ${response.status}`,
-          parseRetryAfterMs(response.headers.get('retry-after')));
+        throw refused;
       }
       if (!response.headers.get('content-type') && response.status === 200) {
         const responseHeaders = new Headers(response.headers);
         responseHeaders.set('content-type', 'application/json');
         response = new Response(await response.text(), { status: 200, headers: responseHeaders });
       }
+      response = new Response(response.body, { status: response.status, headers: forSdk(response.headers) });
       if (response.headers.get('content-type')?.toLowerCase().includes('application/json') && response.status !== 202) {
         parseJSONRPCMessage(await response.clone().json());
       }
@@ -507,11 +742,12 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     return responsePromise;
   }
 
-  async function getConnection(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
+  function getConnection(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
     if (!connection) {
-      connection = callSignals.run({ fail() {}, stops: new Set() }, async () => {
+      const seen: Seen = {};
+      connection = callSignals.run({ fail() {}, seen, stops: new Set() }, async () => {
         const client = new Client({ name: '@agent-fabric/core', version: '0.0.0' }, {
-          versionNegotiation: { mode: 'auto' },
+          versionNegotiation: { mode: stateless ? 'legacy' : 'auto' },
           inputRequired: { autoFulfill: false },
         });
         const transport = new StreamableHTTPClientTransport(new URL(options.url), {
@@ -571,7 +807,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
         transport.send = async (message, sendOptions) => {
           const parent = callSignals.getStore();
           if (isJSONRPCRequest(message)) {
-            const context: RequestContext = { signal: parent?.signal, fail: parent?.fail ?? (() => {}), id: message.id, connected: parent?.connected, live: parent?.live, stops: new Set() };
+            const context: RequestContext = { signal: parent?.signal, fail: parent?.fail ?? (() => {}), id: message.id, connected: parent?.connected, live: parent?.live, seen: parent?.seen, stops: new Set() };
             const stop = () => {
               context.done = true;
               for (const close of context.stops) close();
@@ -590,7 +826,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
               throw error;
             }
           } else {
-            await callSignals.run({ signal: parent?.signal, fail() {}, stops: new Set() }, () => send(message, sendOptions));
+            await callSignals.run({ signal: parent?.signal, fail() {}, seen: parent?.seen, stops: new Set() }, () => send(message, sendOptions));
           }
         };
         let receiveError: typeof transport.onerror;
@@ -599,7 +835,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
           get: () => receiveError,
           set: (handler: typeof transport.onerror) => {
             receiveError = handler === undefined ? undefined : (error) => {
-              if (!(isPlainObject(error) && typeof error.status === 'number')) {
+              if (error instanceof SafeFetchError || !(isPlainObject(error) && typeof error.status === 'number')) {
                 const context = callSignals.getStore();
                 if (context && !context.done) {
                   context.fail(error);
@@ -615,7 +851,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
           return { client, transport };
         } catch (error) {
           await client.close().catch(() => {});
-          throw error;
+          throw seen.refusal ?? normalizeProtocolError(error, seen.answer);
         }
       });
       const current = connection;
@@ -629,15 +865,17 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     params: Record<string, unknown>,
     signal?: AbortSignal,
     live?: LiveCall,
+    seen: Seen = {},
   ): Promise<T> {
     let lastError: unknown;
+    let used: ReturnType<typeof getConnection> | undefined;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       try {
         const invoke = async (): Promise<T> => {
           let fail!: (error: unknown) => void;
           const failure = new Promise<never>((_, reject) => { fail = reject; });
           signal?.throwIfAborted();
-          const context: RequestContext = { signal, fail, live, stops: new Set() };
+          const context: RequestContext = { signal, fail, live, seen, stops: new Set() };
           const onAbort = () => {
             fail(signal?.reason);
             for (const stop of context.stops) stop();
@@ -647,7 +885,8 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
             return await callSignals.run(context, () => Promise.race([
               (async () => {
                 signal?.throwIfAborted();
-                const { client } = await getConnection();
+                used = getConnection();
+                const { client } = await used;
                 signal?.throwIfAborted();
                 context.connected = true;
                 return await client.request({ method, params }, looseResultSchema, {
@@ -667,22 +906,22 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
         try {
           result = await invoke();
         } catch (error) {
-          if (live?.delivered) throw error;
+          if (live?.delivered || stateless) throw error;
           // The server was restarted (404: session unknown) or replaced by an older version (400, -32000):
           // it has not run the request, so negotiate again and repeat it once.
           const hadSession = error instanceof HttpStatusError && error.status === 404
-            && (await connection?.catch(() => undefined))?.transport.sessionId !== undefined;
+            && (await used?.catch(() => undefined))?.transport.sessionId !== undefined;
           const serverReplaced = error instanceof HttpStatusError
             && ((error.status === 404 && hadSession) || (error.status === 400 && error.rpcCode === -32000));
           if (!serverReplaced && !(error instanceof UnsupportedProtocolVersionError)
             && !(isPlainObject(error) && error.code === -32022)) throw error;
-          const previous = connection;
-          connection = undefined;
-          await previous?.then(({ client }) => client.close()).catch(() => {});
+          // Another call may have opened a new one already. The old one is only dropped: closing it
+          // would end the calls still waiting on it before they can be repeated.
+          if (connection === used) connection = undefined;
           result = await invoke();
         }
         if (isPlainObject(result) && result.resultType === 'input_required') {
-          throw new McpProtocolError(`MCP ${method} requires input_required; interactive input cannot be requested by this client`);
+          throw new McpProtocolError(`MCP ${method} requires input_required; interactive input cannot be requested by this client`, seen.answer);
         }
         return result;
       } catch (error) {
@@ -696,39 +935,68 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
           await sleep(delayMs, signal);
           continue;
         }
-        throw normalizeProtocolError(error);
+        throw normalizeProtocolError(error, seen.answer);
       }
     }
     throw normalizeProtocolError(lastError);
   }
 
-  return {
-    async listTools(params?: Record<string, unknown>): Promise<{ tools: McpToolInfo[] }> {
-      const tools: McpToolInfo[] = [];
-      const seenCursors = new Set<string>();
-      let cursor = typeof params?.cursor === 'string' ? params.cursor : undefined;
+  /** Reads every page of a list method. `maxTools` bounds the entries of any list. */
+  async function listAll<T>(
+    name: string,
+    method: string,
+    key: string,
+    params: Record<string, unknown> | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<T[]> {
+    const items: T[] = [];
+    const seenCursors = new Set<string>();
+    let cursor = typeof params?.cursor === 'string' ? params.cursor : undefined;
 
-      for (let pageNumber = 0; ; pageNumber += 1) {
-        if (pageNumber >= maxPages) throw new McpProtocolError(`MCP listTools exceeded maxPages (${maxPages})`);
-        const pageParams: Record<string, unknown> = cursor !== undefined
-          ? { ...params, cursor }
-          : (params ?? {});
-        const page = await rpc<{ tools?: McpToolInfo[]; nextCursor?: string }>('tools/list', pageParams);
-        if (!Array.isArray(page.tools)) throw new McpProtocolError('MCP tools/list result must contain a tools array');
-        if (tools.length + page.tools.length > maxTools) throw new McpProtocolError(`MCP listTools exceeded maxTools (${maxTools})`);
-        tools.push(...page.tools);
-        if (typeof page.nextCursor === 'string' && page.nextCursor.length > 0) {
-          if (seenCursors.has(page.nextCursor)) {
-            throw new Error(`MCP server returned a duplicate pagination cursor: ${page.nextCursor}`);
-          }
-          seenCursors.add(page.nextCursor);
-          cursor = page.nextCursor;
-          continue;
-        }
-        break;
+    for (let pageNumber = 0; ; pageNumber += 1) {
+      if (pageNumber >= maxPages) throw new McpProtocolError(`MCP ${name} exceeded maxPages (${maxPages})`);
+      const pageParams: Record<string, unknown> = cursor !== undefined
+        ? { ...params, cursor }
+        : (params ?? {});
+      const seen: Seen = {};
+      const page = await rpc<Record<string, unknown>>(method, pageParams, signal, undefined, seen);
+      const found = page[key];
+      if (!Array.isArray(found)) throw new McpProtocolError(`MCP ${method} result must contain a ${key} array`, seen.answer);
+      if (items.length + found.length > maxTools) throw new McpProtocolError(`MCP ${name} exceeded maxTools (${maxTools})`);
+      items.push(...found as T[]);
+      if (typeof page.nextCursor !== 'string' || page.nextCursor.length === 0) return items;
+      if (seenCursors.has(page.nextCursor)) {
+        throw new Error(`MCP server returned a duplicate pagination cursor: ${page.nextCursor}`);
       }
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+  }
 
-      return { tools };
+  return {
+    async listTools(params?: Record<string, unknown>, { signal }: McpRequestOptions = {}) {
+      return { tools: await listAll<McpToolInfo>('listTools', 'tools/list', 'tools', params, signal) };
+    },
+
+    async listResources(params?: Record<string, unknown>, { signal }: McpRequestOptions = {}) {
+      return { resources: await listAll<McpResourceInfo>('listResources', 'resources/list', 'resources', params, signal) };
+    },
+
+    async listResourceTemplates(params?: Record<string, unknown>, { signal }: McpRequestOptions = {}) {
+      return {
+        resourceTemplates: await listAll<McpResourceTemplateInfo>(
+          'listResourceTemplates', 'resources/templates/list', 'resourceTemplates', params, signal),
+      };
+    },
+
+    async readResource(params: { uri: string }, { signal }: McpRequestOptions = {}) {
+      const seen: Seen = {};
+      const result = await rpc<McpReadResourceResult>('resources/read', { uri: params.uri }, signal, undefined, seen);
+      if (!Array.isArray(result.contents)
+        || result.contents.some((item) => !isPlainObject(item) || typeof item.uri !== 'string')) {
+        throw new McpProtocolError('MCP resources/read result must contain a contents array', seen.answer);
+      }
+      return result;
     },
 
     callTool,

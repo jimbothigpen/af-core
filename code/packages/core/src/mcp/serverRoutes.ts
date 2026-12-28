@@ -375,8 +375,8 @@ function remove(request: Request, id: string, options: McpServerRoutesOptions): 
 
 /** What may be said about a failed connection: the other server's own words are not repeated. */
 function connectionFailure(error: unknown): string {
-  if (error instanceof SafeFetchError || error instanceof McpProtocolError) return error.message;
   const status = error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined;
+  if (error instanceof SafeFetchError || (error instanceof McpProtocolError && !status)) return error.message;
   return status ? `The MCP server answered HTTP ${status}` : 'Could not connect to the MCP server';
 }
 
