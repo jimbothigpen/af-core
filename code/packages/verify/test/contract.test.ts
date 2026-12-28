@@ -415,6 +415,42 @@ describe('OpenAPI list contract', () => {
     expect(row(result.output, 'lists')).toEqual([1, 0, 0]);
   });
 
+  it.each(['search', 'query', 'searchQuery', 'search_query', 'text'])('finds the search word named %s', async (name) => {
+    const result = await checkList({ nextCursor: {} }, ['limit', 'cursor', name]);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('FAIL lists GET /api/jobs');
+    expect(result.output).toContain(`query ${name} is not allowed: the search word is q`);
+  });
+
+  it('finds another name for the search word in an always-complete list', async () => {
+    const result = await checkList({}, ['search'], true);
+    expect(result.output).toContain('query search is not allowed: the search word is q');
+  });
+
+  it('keeps a list that searches with q', async () => {
+    const result = await checkList({ nextCursor: {} }, ['limit', 'cursor', 'q']);
+    expect(result.ok).toBe(true);
+    expect(row(result.output, 'lists')).toEqual([1, 0, 0]);
+  });
+
+  it('keeps another parameter of these names beside q', async () => {
+    const result = await checkList({ nextCursor: {} }, ['limit', 'cursor', 'q', 'text']);
+    expect(row(result.output, 'lists')).toEqual([1, 0, 0]);
+  });
+
+  it('keeps the OpenAPI document of the template', async () => {
+    // A computed path keeps the template's sources out of this package's typecheck.
+    const route = fileURLToPath(new URL('../../../template/src/app/api/openapi.json/route.ts', import.meta.url));
+    const { GET } = (await import(route)) as { GET(): Response };
+    const spec: unknown = await GET().json();
+    const fake = fakeService();
+    const result = await run(service(), { baseUrl: await listen(async (request) =>
+      request.method === 'GET' && new URL(request.url).pathname === '/api/openapi.json' ? Response.json(spec) : fake.handle(request)) });
+    const [kept, broken] = row(result.output, 'lists');
+    expect(kept).toBeGreaterThan(0);
+    expect(broken).toBe(0);
+  });
+
   it('keeps explicitly complete lists', async () => {
     const result = await checkList({}, [], true);
     expect(result.ok).toBe(true);
