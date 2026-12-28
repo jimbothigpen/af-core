@@ -968,6 +968,8 @@ af-verify --alignment --report alignment.json
 
 Every `catalogue` entry needs one answer: used (imported from core), own version (needs an approved exception), no place (a reason), or same rules (Go and Python code). Answers live in `af-verify.json` under `alignment` (`noPlace`, `exceptions`, `sameRules`). An entry that a newer core adds and that has no answer is an error. An entry with `includedIn` also counts as used when the service imports one of those exports.
 
+Entries marked `everyService: true` (the model-settings capabilities: `settings-schema`, `settings-store`, `ai-roles`, `model-providers`, `model-catalogue`, `model-provider-routes`, `model-role-routes`, `model-specialists`, `models-rerank`, and `ui-settings-page`) apply to every Node service: `noPlace` is refused, and only an exception with `approvedBy` counts. Services without npm packages (Go, Python) are checked by the nine `/api/providers` and `/api/model-roles` HTTP addresses (`--strict-contract`) instead. `--only shell` with `--url` also checks that `/settings` has the `Providers` and `Models` sections.
+
 Each entry of `alignment.exceptions` needs `id`, `reason`, `coreLacks`, `approvedBy` and `files`. An exception covers only the files it was approved for:
 
 ```json

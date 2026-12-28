@@ -94,8 +94,26 @@ describe('httpContract', () => {
         '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/logout',
         '/api/auth/local-users', '/api/auth/local-users/password', '/api/auth/local-users/{id}',
         '/api/auth/local-users/{id}/reset-password',
+        '/api/providers', '/api/providers/{id}', '/api/providers/{id}/models',
+        '/api/model-roles', '/api/model-roles/test',
       ].sort(),
     );
+    const modelRoutes = [
+      ['GET', '/api/providers'],
+      ['POST', '/api/providers'],
+      ['PATCH', '/api/providers/{id}'],
+      ['DELETE', '/api/providers/{id}'],
+      ['POST', '/api/providers/{id}/models'],
+      ['DELETE', '/api/providers/{id}/models'],
+      ['GET', '/api/model-roles'],
+      ['PUT', '/api/model-roles'],
+      ['POST', '/api/model-roles/test'],
+    ] as const;
+    for (const [methodName, routePath] of modelRoutes) {
+      const route = Object.values(httpContract).find((entry) => entry.path === routePath);
+      expect(route, `missing httpContract route for ${routePath}`).toBeDefined();
+      expect(route?.methods[methodName]?.right, `expected admin right for ${methodName} ${routePath}`).toBe('admin');
+    }
     for (const route of Object.values(httpContract)) {
       for (const spec of Object.values(route.methods)) {
         expect(['public', 'signed_in', 'admin', 'token']).toContain(spec.right);
@@ -302,6 +320,17 @@ describe('httpContract', () => {
     await expectContract(await call({ authorization: 'Bearer t' }), 'mcp', 'POST');
     await expectContract(await call({}), 'mcp', 'POST');
     await expectContract(await mcp(req('/api/mcp')), 'mcp', 'POST');
+
+    const provider = { id: 'p1', name: 'OpenAI', type: 'openai', config: {}, chatModels: [], embeddingModels: [], status: 'ok' };
+    await expectContract(Response.json({ providers: [provider], types: [] }), 'providers', 'GET');
+    await expectContract(Response.json(provider, { status: 201 }), 'providers', 'POST');
+    await expectContract(Response.json(provider), 'provider', 'PATCH');
+    await expectContract(Response.json({ id: 'p1', deleted: true }), 'provider', 'DELETE');
+    await expectContract(Response.json({ providerId: 'p1', type: 'chat', key: 'gpt-4o', name: 'GPT-4o' }, { status: 201 }), 'providerModels', 'POST');
+    await expectContract(Response.json({ providerId: 'p1', type: 'chat', key: 'gpt-4o', deleted: true }), 'providerModels', 'DELETE');
+    await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'GET');
+    await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'PUT');
+    await expectContract(Response.json({ ok: true, latencyMs: 1 }), 'modelRolesTest', 'POST');
   });
 
   it('has driven every address and method of the table', () => {

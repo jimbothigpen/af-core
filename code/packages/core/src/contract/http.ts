@@ -134,6 +134,40 @@ export const httpContract = Object.freeze({
     path: '/api/audit',
     methods: { GET: method('admin', [200, 400, 401, 403, 404, 405, 503], LIST) },
   },
+  providers: {
+    path: '/api/providers',
+    methods: {
+      GET: method('admin', [200, 401, 403, 405, 503], ['providers', 'types']),
+      POST: method('admin', [201, 400, 401, 403, 405, 413, 503], ['id', 'name', 'type', 'config', 'chatModels', 'embeddingModels', 'status']),
+    },
+  },
+  provider: {
+    path: '/api/providers/{id}',
+    methods: {
+      PATCH: method('admin', [200, 400, 401, 403, 404, 405, 413, 503], ['id', 'name', 'type', 'config', 'chatModels', 'embeddingModels', 'status']),
+      DELETE: method('admin', [200, 401, 403, 404, 405, 503], ['id', 'deleted']),
+    },
+  },
+  providerModels: {
+    path: '/api/providers/{id}/models',
+    methods: {
+      POST: method('admin', [201, 400, 401, 403, 404, 405, 413, 503], ['providerId', 'type', 'key', 'name']),
+      DELETE: method('admin', [200, 400, 401, 403, 404, 405, 503], ['providerId', 'type', 'key', 'deleted']),
+    },
+  },
+  modelRoles: {
+    path: '/api/model-roles',
+    methods: {
+      GET: method('admin', [200, 401, 403, 405, 503], ['definitions', 'roles']),
+      PUT: method('admin', [200, 400, 401, 403, 405, 409, 413, 503], ['definitions', 'roles']),
+    },
+  },
+  modelRolesTest: {
+    path: '/api/model-roles/test',
+    methods: {
+      POST: method('admin', [200, 400, 401, 403, 405, 413, 503], ['ok', 'latencyMs']),
+    },
+  },
   mcp: {
     path: '/api/mcp',
     methods: { POST: method('token', [200, 202, 400, 401, 403, 404, 405, 413, 429, 500, 503], ['jsonrpc']) },
@@ -159,6 +193,11 @@ export type HttpContractName =
   | 'keys'
   | 'key'
   | 'audit'
+  | 'providers'
+  | 'provider'
+  | 'providerModels'
+  | 'modelRoles'
+  | 'modelRolesTest'
   | 'mcp';
 
 /**

@@ -27,6 +27,7 @@ export interface CatalogueEntry {
   appliesWhen: string;
   replaces: readonly string[];
   required: boolean;
+  everyService?: boolean;
   /** Exports of other entries that bring this one along. */
   includedIn?: readonly string[];
 }
@@ -866,6 +867,7 @@ function serviceName(dir: string): string {
 /** One state per catalogue entry, and what is wrong. */
 export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[], coreVersion?: string): AlignmentReport {
   const files = collectFiles(dir);
+  const hasPackageJson = files.includes('package.json');
   const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
   const answers = loadAnswers(dir);
   const errors = [...answers.errors];
@@ -903,6 +905,7 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
         sameRules = undefined;
       }
     }
+    const mustHave = entry.required || (Boolean(entry.everyService) && hasPackageJson);
     const item = (state: AlignmentState, more: Partial<AlignmentItem> = {}): AlignmentItem => ({
       id: entry.id, area: entry.area, required: entry.required, state, used, own, notSearched,
       ...(sameRules ? { sameRules } : {}), ...more,
@@ -911,7 +914,7 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     if (noPlace !== undefined) {
       if (exception) errors.push(`"${entry.id}" has both noPlace and an exception; keep one`);
       if (sameRules) errors.push(`"${entry.id}" has both noPlace and sameRules; keep one`);
-      if (entry.required) errors.push(`noPlace "${entry.id}" is a required entry; use it, or add an approved exception`);
+      if (mustHave) errors.push(`noPlace "${entry.id}" is a required entry; use it, or add an approved exception`);
       else if (used.length > 0) errors.push(`noPlace "${entry.id}" is in use (${used[0]}); remove it`);
       else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
     }
@@ -939,8 +942,8 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     }
     if (used.length > 0) return item('used');
     if (sameRules) return item('same-rules');
-    if (noPlace && !entry.required && !exception) return item('no-place', { reason: noPlace });
-    const how = entry.required ? 'required: use it, or add an approved exception' : 'use it, or give alignment.noPlace a reason';
+    if (noPlace && !mustHave && !exception) return item('no-place', { reason: noPlace });
+    const how = mustHave ? 'required: use it, or add an approved exception' : 'use it, or give alignment.noPlace a reason';
     errors.push(`unanswered "${entry.id}": ${how}. Applies when: ${entry.appliesWhen}`);
     return item('unanswered');
   });

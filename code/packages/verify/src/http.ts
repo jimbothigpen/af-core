@@ -353,7 +353,8 @@ export async function contractProbes(
       });
     }
 
-    const wrong = await send('PUT', path, { session: Boolean(cookie) });
+    const wrongMethod = ['PUT', 'POST', 'PATCH', 'DELETE', 'GET'].find((m) => !Object.hasOwn(route.methods, m)) ?? 'PUT';
+    const wrong = await send(wrongMethod, path, { session: Boolean(cookie) });
     let message: string | undefined;
     if (typeof wrong === 'string') message = wrong;
     else if (wrong.status !== 405) message = `answered ${describe(wrong)}, expected 405`;
@@ -361,7 +362,7 @@ export async function contractProbes(
     else if (wrong.body !== undefined && !(isRecord(wrong.body) && wrong.body.error === 'method_not_allowed')) {
       message = 'answered 405 with a body without the code method_not_allowed';
     }
-    add('http-wrong-method', name, `PUT ${route.path}`, message);
+    add('http-wrong-method', name, `${wrongMethod} ${route.path}`, message);
   }
 
   await probe('http-unknown-address', 'get', `GET ${UNKNOWN_PATH}`, await send('GET', UNKNOWN_PATH),
