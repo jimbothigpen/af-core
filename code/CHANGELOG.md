@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Non-breaking**: Add `docs/adoption/database.md` with normalized PostgreSQL/SQLite schema and migration conventions, linked from `docs/ADOPTION.md`. (`core-941`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`
