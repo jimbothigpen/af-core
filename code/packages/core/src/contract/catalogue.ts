@@ -1002,7 +1002,12 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'cache',
     title: 'Redis-backed JSON cache',
     exports: {
-      '@agent-fabric/core/cache': ['createCache'],
+      '@agent-fabric/core/cache': [
+        'DEFAULT_GUARDED_BREAKER_MS',
+        'DEFAULT_GUARDED_OP_TIMEOUT_MS',
+        'createCache',
+        'createGuardedCache',
+      ],
     },
     appliesWhen: 'The service caches JSON values in Redis.',
     replaces: ['redis.get / redis.setex wrappers', 'keyv'],
