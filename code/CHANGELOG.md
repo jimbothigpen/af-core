@@ -62,6 +62,10 @@
 
 - `@agent-fabric/verify`: names of the operating system (`PATH`, `HOME`, `TMPDIR`, `LC_*` and others) no longer count as settings; JSON-RPC counts as an own MCP client only in a file that also calls `fetch`. (`core-933`)
 
+### `@agent-fabric/verify`
+
+- **Non-breaking**: Add `--strict-db` metadata-only PostgreSQL/SQLite checks, operator-approved table exceptions, and `docs/adoption/database.md` run instructions. (`core-943`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`

@@ -32,6 +32,9 @@ export interface CliOptions {
   strictUi: boolean;
   /** Check the service against core's contract (settings names, HTTP answers, MCP tools). */
   strictContract: boolean;
+  strictDb: boolean;
+  dbUrlFile?: string;
+  dbFile?: string;
   /** Print the contract table: rule, kept, broken, excepted. */
   report: boolean;
   /** Check the repository's files against the service standard. */
@@ -54,7 +57,7 @@ export interface CliOptions {
 
 export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'http', 'mcp-events'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
-export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo'] as const;
+export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo', 'db'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
@@ -93,6 +96,7 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     strictUi: false,
     reportUnused: false,
     strictContract: false,
+    strictDb: false,
     report: false,
     alignment: false,
     strictRepo: false,
@@ -194,6 +198,21 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
       case '--strict-repo':
         options.strictRepo = true;
         break;
+      case '--strict-db':
+        options.strictDb = true;
+        break;
+      case '--db-url-file': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.dbUrlFile = res.value;
+        break;
+      }
+      case '--db-file': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.dbFile = res.value;
+        break;
+      }
       case '--alignment':
         options.alignment = true;
         break;
@@ -257,6 +276,17 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
       errors.push(`Unknown opt-in check in --checks: "${name}"`);
     }
   }
+  const dbEnabled = options.strictDb || options.only?.has('db') || options.checks.has('db');
+  if (options.dbUrlFile !== undefined && options.dbFile !== undefined) {
+    errors.push('--db-url-file and --db-file are mutually exclusive');
+  }
+  if (dbEnabled) {
+    if (options.dbUrlFile === undefined && options.dbFile === undefined) {
+      errors.push('db requires exactly one of --db-url-file <file> or --db-file <file>');
+    }
+  } else if (options.dbUrlFile !== undefined || options.dbFile !== undefined) {
+    errors.push('--db-url-file and --db-file require --strict-db, --only db, or --checks db');
+  }
   return { options, errors };
 }
 
@@ -272,12 +302,15 @@ export function usage(): string {
     '  --shell-shot <dir>     Save --checks shell screenshots into <dir>.',
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,http,mcp-events).',
     '  --only <names>         Only run these checks (overrides --skip).',
-    '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo).',
+    '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo, db).',
     '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning.',
     '  --mode <mode>          Service layout mode (auto, next, single-package, non-next).',
     '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes.',
     '  --strict-ui            Enable strict suite UI contract checks (layout, components, tailwind, css).',
     '  --strict-contract      Check settings names, error answers and, with --url, HTTP and MCP against core.',
+    '  --strict-db            Enable the db check; requires exactly one database file source.',
+    '  --db-url-file <file>   Read the database URL from <file> (relative to serviceDir).',
+    '  --db-file <file>       SQLite database file (relative to serviceDir); excludes --db-url-file.',
     '  --report               Print the contract table: rule, kept, broken, excepted (implies --strict-contract).',
     '  --strict-repo          Check the repository files against the service standard (rules 1-4, 9, 11).',
     '  --alignment            Answer every entry of core\'s catalogue: used, own version, no place (af-verify.json).',
