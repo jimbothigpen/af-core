@@ -1,6 +1,8 @@
 import { createServer, type Server } from 'node:http';
+import http from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { blockedAddressRanges, metadataHosts, parseIpLiteral } from '../../src/net/index.js';
 import {
@@ -988,5 +990,91 @@ describe('assertRedirectAllowed (X10)', () => {
   it('allows same-scheme and http → https redirects', () => {
     expect(() => assertRedirectAllowed(new URL('https://example.test/a'), new URL('https://other.test/b'))).not.toThrow();
     expect(() => assertRedirectAllowed(new URL('http://example.test/a'), new URL('https://other.test/b'))).not.toThrow();
+  });
+});
+
+describe('allowLoopback: false with egress: private (buffered)', () => {
+  it.each([
+    'http://127.0.0.1/',
+    'http://[::1]/',
+    'http://[::ffff:127.0.0.1]/',
+  ])('refuses %s in safeFetch when egress is private and allowLoopback is false', async (targetUrl) => {
+    await expect(
+      safeFetch(targetUrl, { egress: 'private', allowLoopback: false }),
+    ).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('refuses a name that resolves first to a private address and then loopback without connecting', async () => {
+    const requestSpy = vi.spyOn(http, 'request');
+    try {
+      await expect(
+        safeFetch('http://mixed.internal.test/', {
+          egress: 'private',
+          allowLoopback: false,
+          resolve: async () => [
+            { address: '10.0.0.5', family: 4 }, // af-verify-scrub-ignore: deliberate SSRF security fixture
+            { address: '127.0.0.1', family: 4 },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+      expect(requestSpy).not.toHaveBeenCalled();
+    } finally {
+      requestSpy.mockRestore();
+    }
+  });
+
+  it('allows private addresses and refuses redirects to loopback in safeFetch', async () => {
+    await expect(
+      resolveTarget(new URL('http://private.internal.test/'), {
+        egress: 'private',
+        allowLoopback: false,
+        resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
+      }),
+    ).resolves.toMatchObject({ address: '10.0.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
+
+    const requestSpy = vi.spyOn(http, 'request').mockImplementationOnce(((_opts: unknown, cb?: (res: http.IncomingMessage) => void) => {
+      const outgoing = new PassThrough() as unknown as http.ClientRequest & {
+        setTimeout: (ms: number, fn?: () => void) => unknown;
+      };
+      outgoing.setTimeout = () => outgoing;
+      outgoing.end = (() => {
+        queueMicrotask(() => {
+          const res = new PassThrough() as unknown as http.IncomingMessage;
+          res.statusCode = 302;
+          res.rawHeaders = ['Location', 'http://127.0.0.1/admin'];
+          res.headers = { location: 'http://127.0.0.1/admin' };
+          cb?.(res);
+          res.end();
+        });
+        return outgoing;
+      }) as typeof outgoing.end;
+      return outgoing;
+    }) as typeof http.request);
+
+    try {
+      await expect(
+        safeFetch('http://private.internal.test/start', {
+          egress: 'private',
+          allowLoopback: false,
+          resolve: async (host) =>
+            host === 'private.internal.test'
+              ? [{ address: '10.0.0.5', family: 4 }] // af-verify-scrub-ignore: deliberate SSRF security fixture
+              : [{ address: host, family: 4 }],
+        }),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      requestSpy.mockRestore();
+    }
+  });
+
+  it('keeps default egress: private allowing loopback when allowLoopback is omitted', async () => {
+    const base = await listen((_req, res) => res.end('ok'));
+    const res = await safeFetch(base, {
+      egress: 'private',
+      allowedPorts: [new URL(base).port],
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('ok');
   });
 });

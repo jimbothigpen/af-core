@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -415,5 +416,105 @@ describe('createGuardedFetch', () => {
       if (prevPrivate === undefined) delete process.env.OUTBOUND_ALLOW_PRIVATE;
       else process.env.OUTBOUND_ALLOW_PRIVATE = prevPrivate;
     }
+  });
+});
+
+describe('createGuardedFetch resolve hook and allowLoopback: false (streamed)', () => {
+  it('uses the resolve hook and connects to the checked address for streamed requests', async () => {
+    const { url } = await serve(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.end(`${req.method}:${Buffer.concat(chunks).toString()}`);
+    });
+    const resolve = vi.fn(async () => [{ address: '127.0.0.1', family: 4 }]);
+    const fetch = createGuardedFetch({
+      egress: 'private',
+      allowedPorts: [url.port],
+      resolve,
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('streamed-body'));
+        controller.close();
+      },
+    });
+    const response = await fetch(`http://service.internal.test:${url.port}/upload`, {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+    } as RequestInit);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('POST:streamed-body');
+    expect(resolve).toHaveBeenCalledWith('service.internal.test');
+  });
+
+  it.each([
+    'http://127.0.0.1/',
+    'http://[::1]/',
+    'http://[::ffff:127.0.0.1]/',
+  ])('refuses %s in createGuardedFetch when egress is private and allowLoopback is false', async (targetUrl) => {
+    const fetch = createGuardedFetch({ egress: 'private', allowLoopback: false });
+    await expect(fetch(targetUrl)).rejects.toMatchObject({ code: 'blocked_address' });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('payload'));
+        controller.close();
+      },
+    });
+    await expect(
+      fetch(targetUrl, { method: 'POST', body: stream, duplex: 'half' } as RequestInit),
+    ).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it('refuses a name that resolves first to a private address and then loopback without connecting', async () => {
+    const requestSpy = vi.spyOn(http, 'request');
+    const fetch = createGuardedFetch({
+      egress: 'private',
+      allowLoopback: false,
+      resolve: async () => [
+        { address: '192.168.1.10', family: 4 }, // af-verify-scrub-ignore: deliberate SSRF security fixture
+        { address: '127.0.0.1', family: 4 },
+      ],
+    });
+    await expect(fetch('http://mixed.internal.test/')).rejects.toMatchObject({ code: 'blocked_address' });
+    expect(requestSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses a redirect to loopback in createGuardedFetch when allowLoopback is false', async () => {
+    const requestSpy = vi.spyOn(http, 'request').mockImplementationOnce((() => {
+      const outgoing = new EventEmitter() as http.ClientRequest;
+      outgoing.end = (() => {
+        queueMicrotask(() => {
+          const res = new PassThrough() as unknown as http.IncomingMessage;
+          res.statusCode = 302;
+          res.statusMessage = 'Found';
+          res.rawHeaders = ['Location', 'http://127.0.0.1/admin'];
+          res.headers = { location: 'http://127.0.0.1/admin' };
+          outgoing.emit('response', res);
+          res.end();
+        });
+        return outgoing;
+      }) as typeof outgoing.end;
+      outgoing.destroy = (() => outgoing) as typeof outgoing.destroy;
+      return outgoing;
+    }) as typeof http.request);
+
+    const fetch = createGuardedFetch({
+      egress: 'private',
+      allowLoopback: false,
+      resolve: async (host) =>
+        host === 'private.internal.test'
+          ? [{ address: '10.0.0.5', family: 4 }] // af-verify-scrub-ignore: deliberate SSRF security fixture
+          : [{ address: host, family: 4 }],
+    });
+    await expect(fetch('http://private.internal.test/start')).rejects.toMatchObject({ code: 'blocked_address' });
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps default egress: private allowing loopback when allowLoopback is omitted', async () => {
+    const { url, fetch } = await serve((_req, res) => res.end('ok'));
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('ok');
   });
 });
