@@ -19,6 +19,43 @@ export { buildSystemPrompt, createAgentRunner, toToolDefinition } from './runner
 export type { AgentRunOptions, AgentRunner, ResumableAgentRunner } from './runner.js';
 
 export {
+  DEFAULT_AGENT_MODEL_ROLE,
+  MAX_AGENT_ADDITIONAL_INSTRUCTIONS_LENGTH,
+  composeAgentInstructions,
+  createBuiltInAgentRegistry,
+  defineBuiltInAgent,
+  validateBuiltInAgents,
+} from './definitions.js';
+export type {
+  AgentDefinitionSettingsStore,
+  BuiltInAgentDefinition,
+  BuiltInAgentInput,
+  BuiltInAgentModelRole,
+  BuiltInAgentRegistry,
+  BuiltInAgentRegistryOptions,
+  BuiltInAgentRole,
+  BuiltInAgentSource,
+  BuiltInAgentState,
+  BuiltInAgentUpdate,
+  BuiltInAgentView,
+  ResolvedBuiltInAgent,
+  ValidateBuiltInAgentsOptions,
+} from './definitions.js';
+
+export {
+  buildAgentDefinitionOpenApiRoutes,
+  createAgentDefinitionHandlers,
+  createAgentDefinitionRoutes,
+} from './definitionRoutes.js';
+export type {
+  AgentDefinitionAuthorize,
+  AgentDefinitionHandlers,
+  AgentDefinitionOpenApiOptions,
+  AgentDefinitionRouteAction,
+  AgentDefinitionRoutesOptions,
+} from './definitionRoutes.js';
+
+export {
   SSE_HEADERS,
   createSseResponse,
   encodeSseEvent,

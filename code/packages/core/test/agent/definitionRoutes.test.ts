@@ -8,7 +8,7 @@ import {
 import { createActor, deriveKeyRole, type AuditEntryInput } from '../../src/auth/index.js';
 import { ConfigManager, createDbConfigStore } from '../../src/config/index.js';
 import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
-import { buildOpenApiDocument } from '../../src/ops/index.js';
+import { createOpenApiDocument } from '../../src/ops/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
 const URL_ = 'http://wiki.test/api/agents';
@@ -181,7 +181,7 @@ describe('createAgentDefinitionRoutes startup & OpenAPI', () => {
 
   it('produces valid OpenAPI 3.1.0 routes for GET /api/agents and PATCH /api/agents/{key}', () => {
     const routes = buildAgentDefinitionOpenApiRoutes();
-    const doc = buildOpenApiDocument({
+    const doc = createOpenApiDocument({
       title: 'Test Service',
       version: '1.0.0',
       routes,
