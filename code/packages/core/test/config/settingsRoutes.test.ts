@@ -71,7 +71,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     });
 
     function setup(env: NodeJS.ProcessEnv = {}, extra: Partial<SettingsRoutesOptions> = {}, redis?: RedisInvalidationHook) {
-      const fullEnv = { AF_ENCRYPTION_KEY: 'k'.repeat(48), ...env };
+      const fullEnv = { APP_ENCRYPTION_KEY: 'k'.repeat(48), ...env };
       const store = createDbConfigStore(client);
       const manager = new ConfigManager({ store, schema, env: fullEnv, redis });
       const route = createSettingsRoutes({

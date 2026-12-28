@@ -33,6 +33,21 @@ export {
 } from './manager.js';
 
 export {
+  buildSettingsOpenApiRoutes,
+  createSettingsHandlers,
+  createSettingsRoutes,
+  type SettingSource,
+  type SettingsAuthorize,
+  type SettingsFieldItem,
+  type SettingsHandlers,
+  type SettingsOpenApiOptions,
+  type SettingsPayload,
+  type SettingsRouteAction,
+  type SettingsRoutesOptions,
+  type SettingsUpdatePayload,
+} from './settingsRoutes.js';
+
+export {
   UnknownSettingError,
   defineSettings,
   type SettingFieldDefinition,

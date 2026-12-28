@@ -22,6 +22,8 @@ export interface SettingFieldDefinition {
   default?: unknown;
   env?: string;
   description?: string;
+  /** A change takes effect only after a restart of the service. */
+  restart?: boolean;
 }
 
 export type SettingsDefinition = Record<string, SettingFieldDefinition>;

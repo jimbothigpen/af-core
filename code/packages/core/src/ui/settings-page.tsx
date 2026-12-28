@@ -14,6 +14,7 @@ import { ApiKeysPanel, type ApiKeysPanelProps } from './api-keys-panel.js';
 import { AuditPanel, type AuditListItem, type AuditPanelProps } from './audit-panel.js';
 import { ConfigAssistantPanel, type ConfigAssistantPanelProps } from './config-assistant-panel.js';
 import { cx } from './cx.js';
+import { GeneralSettingsPanel, type GeneralSettingsPanelProps } from './general-settings-panel.js';
 import { providersApi, modelRolesApi } from './modelApis.js';
 import { AuthenticationSection, type AuthenticationSectionProps } from './local-users-panel.js';
 import { McpServersPanel, type McpServersPanelProps } from './mcp-servers-panel.js';
@@ -39,6 +40,8 @@ export type StandardSettingsPart<P> = P | { unavailable: string };
 
 export interface StandardSettingsSectionsInput {
   authentication: StandardSettingsPart<AuthenticationSectionProps>;
+  /** The service's own settings; left out when its schema has no keys. Admins only. */
+  general?: StandardSettingsPart<GeneralSettingsPanelProps>;
   apiKeys?: StandardSettingsPart<ApiKeysPanelProps>;
   audit?: StandardSettingsPart<AuditPanelProps<AuditListItem>>;
   modelRoles?: true | StandardSettingsPart<ModelRolesPanelProps>;
@@ -77,6 +80,7 @@ function standardSection<P extends object>(
  */
 export function standardSettingsSections({
   authentication,
+  general,
   apiKeys,
   audit,
   modelRoles,
@@ -89,7 +93,13 @@ export function standardSettingsSections({
     unavailableReason(authentication) === undefined &&
     (authentication as AuthenticationSectionProps).isAdmin === true;
 
+  const hasGeneral =
+    isAdmin && general !== undefined && (unavailableReason(general) !== undefined || (general as GeneralSettingsPanelProps).schema.keys.length > 0);
+
   const sections: (SettingsSection | null)[] = [
+    standardSection<GeneralSettingsPanelProps>('general', 'General', hasGeneral ? general : undefined, (props) => (
+      <GeneralSettingsPanel {...props} />
+    )),
     standardSection<AuthenticationSectionProps>('auth', 'Sign-in', authentication, (props) => (
       <AuthenticationSection {...props} />
     )),

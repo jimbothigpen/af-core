@@ -183,7 +183,7 @@ function encryptDocumentLeaves(
   return value;
 }
 
-function redactDocumentLeaves(
+export function redactDocumentLeaves(
   value: unknown,
   secretPaths: ReadonlySet<string> = new Set(),
   path = '',

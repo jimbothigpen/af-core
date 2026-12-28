@@ -265,6 +265,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'settings-routes',
+    area: 'config',
+    title: 'API to read and change the settings of a service',
+    exports: {
+      '@agent-fabric/core/config': ['buildSettingsOpenApiRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
+    },
+    appliesWhen: 'The service lets admins change its own settings at runtime.',
+    replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms'],
+    required: false,
+  }),
+  entry({
     id: 'settings-store',
     area: 'config',
     title: 'Runtime settings manager and DB store',
@@ -1391,6 +1402,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'ApiKeysPanel',
         'AuditPanel',
         'AuthenticationSection',
+        'GeneralSettingsPanel',
         'LocalUsersPanel',
         'McpServersPanel',
         'ModelRolesPanel',
@@ -1400,6 +1412,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'auditApi',
         'providersApi',
         'modelRolesApi',
+        'settingsApi',
         'standardSettingsSections',
       ],
     },

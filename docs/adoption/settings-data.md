@@ -86,6 +86,28 @@ export async function updateSettingsFromRoute(manager: ConfigManager, input: Set
 }
 ```
 
+### Settings on the page and over the API
+
+Declare the service's own settings once, in a module the browser may import, and let core serve both sides:
+
+```ts
+import { createSettingsRoutes } from '@agent-fabric/core/config';
+
+// app/api/settings/route.ts
+const settings = createSettingsRoutes({ schema: settingsSchema, manager, authorize, audit: auditStore });
+export const GET = settings;
+export const PATCH = settings;
+
+// the settings page
+standardSettingsSections({ authentication, general: { schema: settingsSchema } });
+```
+
+- `authorize(request)` returns the `Actor` for a session or an API key; only the role `admin` (or the scope `*`) gets through. For API keys, derive the role with `deriveKeyRole`.
+- Add `buildSettingsOpenApiRoutes()` to the OpenAPI description.
+- `PATCH` takes `{ key: value }`. `null` removes the saved value; `********` keeps a secret. A key set by its environment variable is locked, unless a value was saved earlier: the saved value then applies, as in `ConfigManager`.
+- A change reaches other replicas through `createConfigInvalidation` and `manager.subscribe()`. Server code must read the value where it uses it, not copy it at startup; a setting that cannot work that way gets `restart: true`.
+- All or none: if the store fails halfway, the earlier values are written back. This is not a database transaction; a process that dies between two writes leaves the first ones saved.
+
 ### Settings and options with defaults
 
 | Symbol / Env | Option / Setting | Default | Notes |

@@ -77,7 +77,7 @@ function parseConfigBool(value: unknown): boolean {
   return Boolean(value);
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
+export function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
     return false;
