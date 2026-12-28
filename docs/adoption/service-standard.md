@@ -51,3 +51,30 @@ Use the template's single workflow file unchanged.
 ## 12. Other languages and headless services
 
 Services in another language or without a web interface, including af-schd's server, af-orch, and af-fntn's worker, follow every point that does not name a Node tool. This is not a blanket exemption from the service standard; any further exception needs operator approval.
+
+## Check
+
+`af-verify --strict-repo <serviceDir>` names each place that breaks rules 1 to 4, 9 and 11, with the rule number, file, present and wanted value. It reads files only; the template files it compares with are packed into `@agent-fabric/verify` at build.
+
+- Rule 1 also compares `eslint.config.mjs` with the template's.
+- Rule 4 reads `Dockerfile`: the final stage and the stages it starts from.
+- Rule 9 reads the addresses of Next.js routes. It also finds other names for core's addresses (such as `/api/api-keys` or `/api/healthz`) written in source files; tests are not read. Plural nouns are judged by spelling, and only in Next.js routes.
+- A service without `package.json` is in another language: rules 2 and 3, the `.mjs` configuration files and the Node image of rule 4 are not checked (rule 12).
+
+An exception approved by the operator goes into `af-verify.json`, in the form of the alignment exceptions. The id is `rule-<n>`; `files` lists paths or `dir/*` and covers only findings of that rule in those files. A path without a finding is an error.
+
+```json
+{
+  "repo": {
+    "exceptions": [
+      {
+        "id": "rule-11",
+        "reason": "…",
+        "coreLacks": "…",
+        "approvedBy": "…",
+        "files": [".github/workflows/release.yml"]
+      }
+    ]
+  }
+}
+```

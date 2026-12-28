@@ -658,7 +658,7 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
 
 // ── af-verify.json ─────────────────────────────────────────────────────────
 
-interface Exception {
+export interface Exception {
   reason: string;
   coreLacks: string;
   approvedBy: string;
@@ -714,39 +714,48 @@ function loadAnswers(dir: string): Answers {
       answers[key].set(id, text ?? '');
     }
   }
-  const list = alignment.exceptions ?? [];
+  parseExceptions(alignment.exceptions, 'alignment', answers.exceptions, fail);
+  return answers;
+}
+
+/** The `exceptions` list of one section of af-verify.json; every check that takes exceptions reads this form. */
+export function parseExceptions(
+  value: unknown,
+  section: string,
+  exceptions: Map<string, Exception>,
+  fail: (message: string) => void,
+): void {
+  const list = value ?? [];
   if (!Array.isArray(list)) {
-    fail('alignment.exceptions must be a list');
-    return answers;
+    fail(`${section}.exceptions must be a list`);
+    return;
   }
   for (const entry of list as unknown[]) {
     const id = isObject(entry) ? filled(entry.id) : undefined;
     if (!isObject(entry) || !id) {
-      fail('every alignment.exceptions entry needs an id');
+      fail(`every ${section}.exceptions entry needs an id`);
       continue;
-    }
-    const missing = ['reason', 'coreLacks', 'approvedBy'].filter((field) => !filled(entry[field]));
+    }    const missing = ['reason', 'coreLacks', 'approvedBy'].filter((field) => !filled(entry[field]));
     if (missing.length > 0) fail(`exception for "${id}" requires ${missing.join(', ')}`);
     const files = Array.isArray(entry.files) && entry.files.every(filled)
       ? (entry.files as string[]).map((file) => file.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
       : undefined;
     if (!files) fail(`exception for "${id}" requires files (a list of paths or dir/*; [] for what is not in the source)`);
-    if (answers.exceptions.has(id)) fail(`exception for "${id}" is listed twice`);
-    answers.exceptions.set(id, {
+    if (exceptions.has(id)) fail(`exception for "${id}" is listed twice`);
+    exceptions.set(id, {
       ...(files ? { files } : {}),
       reason: filled(entry.reason) ?? '',
       coreLacks: filled(entry.coreLacks) ?? '',
       approvedBy: filled(entry.approvedBy) ?? '',
     });
   }
-  return answers;
 }
 
-const complete = (exception: Exception | undefined): exception is Exception =>
+export const complete = (exception: Exception | undefined): exception is Exception =>
   exception !== undefined && Boolean(exception.reason && exception.coreLacks && exception.approvedBy && exception.files);
 
 /** A path names one file; `dir/*` the files directly in that directory. */
-const names = (path: string, file: string): boolean =>
+export const names = (path: string, file: string): boolean =>
   path.endsWith('/*') ? dirname(file) === path.slice(0, -'/*'.length) : file === path;
 
 function sameRulesProblem(dir: string, file: string): string | undefined {
