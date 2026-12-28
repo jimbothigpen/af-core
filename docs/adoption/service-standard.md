@@ -78,9 +78,18 @@ Use the template's single workflow file unchanged.
 
 Services in another language or without a web interface, including af-schd's server, af-orch, and af-fntn's worker, follow every point that does not name a Node tool. This is not a blanket exemption from the service standard; any further exception needs operator approval.
 
+## 13. API first
+
+API first: every action and setting has a described address that accepts an API key; the web interface can be switched off.
+
+- Every `/api/` endpoint used by the web interface must be described in `/api/openapi.json` and accept an API key with the needed right (allowed without a key: signing in and out, and changing the caller's own password).
+- Web-framework server actions (`"use server"`) are not an API and are forbidden.
+- Setting `UI_ENABLED=false` switches off the web interface while keeping `/api/*` and `/.well-known/*` active.
+
 ## Check
 
 `af-verify --strict-repo <serviceDir>` names each place that breaks rules 1 to 4, 9 and 11, with the rule number, file, present and wanted value. It reads files only; the template files it compares with are packed into `@agent-fabric/verify` at build.
+`af-verify --strict-contract <serviceDir>` checks rule 13's `"use server"` prohibition and, with `--url`, `/api/openapi.json` and API-key coverage; `af-verify --only walk --api` verifies running with `UI_ENABLED=false` using an API key alone.
 
 - Rule 1 also compares `eslint.config.mjs` with the template's.
 - Rule 4 reads `Dockerfile`: the final stage and the stages it starts from.
