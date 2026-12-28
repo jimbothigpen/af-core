@@ -94,6 +94,30 @@ function compileSamples(samples: readonly CodeSample[]): string[] {
 }
 
 describe('adoption guide documentation', () => {
+  it('publishes the service standard with stable check rule numbers', () => {
+    const doc = readFileSync(join(adoptionDir, 'service-standard.md'), 'utf8');
+    const rules = [...doc.matchAll(/^## (\d+)\. (.+)$/gm)];
+    expect(rules.map((rule) => `${rule[1]}. ${rule[2]}`)).toEqual([
+      '1. Repository',
+      '2. Packages',
+      '3. Scripts',
+      '4. Image',
+      '5. Deployment',
+      '6. Rights',
+      '7. Audit actions',
+      '8. Redis names',
+      '9. Addresses',
+      '10. Logs',
+      '11. CI',
+      '12. Other languages and headless services',
+    ]);
+    expect(doc).toContain('operator approval');
+    expect(doc).toContain('af_<service>_<setting in lower case>_v<n>');
+    expect(doc).toContain('`mcp.tool.call`');
+    expect(doc).toContain('`resource_id`');
+    expect(readFileSync(adoptionIndexPath, 'utf8')).toContain('(./adoption/service-standard.md)');
+  });
+
   it('uses the MCP environment default and a Redis-backed limiter', () => {
     const doc = readFileSync(join(adoptionDir, 'mcp.md'), 'utf8');
     const sample = extractTypeScriptSamples(join(adoptionDir, 'mcp.md'), 'mcp')[0]!.code;
