@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Removed
+
+- **Breaking (`0.4.4`)**: Removed `formerNames` (use `name`) on `McpToolDefinition` / `LazyMcpCatalogTool` and `formerName` (use `tool`) on `McpToolAuditEvent` from `@agent-fabric/core/mcp`. (`core-937`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`

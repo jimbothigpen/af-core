@@ -1,12 +1,10 @@
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { authenticateApiKey, createInMemoryApiKeyStore, generateApiKey, RateLimiter } from '../../src/auth/apiKeys.js';
 import {
   createLazyMcpGatewayHandler,
   createMcpHandler,
   type McpAuthenticate,
-  type McpToolAuditEvent,
   type McpToolDefinition,
 } from '../../src/mcp/server.js';
 
@@ -56,8 +54,6 @@ const call = (handler: ReturnType<typeof handlerFor>, name: string, args: unknow
 const names = async (handler: ReturnType<typeof handlerFor>, suffix = '', headers = {}) =>
   (await rpc(handler, 'tools/list', {}, suffix, headers)).result!.tools!.map((entry) => entry.name);
 
-const renamed = () => [tool('msgs_send', { formerNames: ['messages_send'] }), tool('msgs_poll')];
-
 describe('toolPrefix', () => {
   it('refuses a tool outside the prefix at build time, naming the tool and the prefix', () => {
     expect(() => handlerFor([tool('msgs_send'), tool('messages_poll')], { toolPrefix: 'msgs' }))
@@ -73,10 +69,8 @@ describe('toolPrefix', () => {
 });
 
 describe('single tool name only', () => {
-  it('returns the normal unknown-tool answer for an old name even if formerNames is present at runtime', async () => {
-    const handler = handlerFor([
-      { ...tool('msgs_send'), formerNames: ['messages_send'] } as McpToolDefinition,
-    ]);
+  it('returns the normal unknown-tool answer for an old name', async () => {
+    const handler = handlerFor([tool('msgs_send'), tool('msgs_poll')]);
     const eager = await call(handler, 'messages_send', { n: 3 });
     expect(eager.result!.isError).toBe(true);
     expect(eager.result!.content![0]!.text).toContain('Tool messages_send not found');
@@ -84,103 +78,19 @@ describe('single tool name only', () => {
     const lazy = await call(handler, 'mcp_call_tool', { name: 'messages_send', arguments: { n: 3 } }, '?mode=lazy');
     expect(lazy.result!.isError).toBe(true);
     expect(lazy.result!.content![0]!.text).toContain('Tool not found or forbidden');
-  });
-});
 
-describe('formerNames', () => {
-  it('calls the same tool by a former name, which tools/list never shows', async () => {
-    const handler = handlerFor(renamed(), { toolPrefix: 'msgs' });
-    const result = await call(handler, 'messages_send', { n: 3 });
-    expect(result.result!.isError).toBeUndefined();
-    expect(result.result!.content![0]!.text).toBe('{"n":3}');
-    const listed = await rpc(handler, 'tools/list');
-    expect(JSON.stringify(listed)).not.toContain('messages_send');
-    expect(listed.result!.tools!.map((entry) => entry.name)).toEqual(['msgs_send', 'msgs_poll']);
-    const lazy = await rpc(handler, 'tools/list', {}, '?mode=lazy');
-    expect(JSON.stringify(lazy)).not.toContain('messages_send');
+    const described = await call(handler, 'mcp_describe_tool', { name: 'messages_send' }, '?mode=lazy');
+    expect(described.result!.isError).toBe(true);
+    expect(described.result!.content![0]!.text).toContain('Tool not found or forbidden');
   });
 
-  it('keeps input validation and scopes', async () => {
-    const handler = handlerFor(renamed());
-    const invalid = await call(handler, 'messages_send', { n: 11 });
-    expect(invalid.result!.isError).toBe(true);
-    expect(invalid.result!.content![0]!.text).toContain('Input validation error');
-    const denied = handlerFor(renamed(), { authenticate: () => ({ subject: 'u', scopes: [] }) });
-    const result = await call(denied, 'messages_send');
-    expect(result.result!.content![0]!.text).toBe('Missing required scope(s): read');
-  });
-
-  it('shares the caller rate limit with the current name', async () => {
-    const generated = generateApiKey('af-msgs');
-    const store = createInMemoryApiKeyStore([
-      { id: 'k1', keyHash: generated.hash, keyPrefix: generated.prefix, grants: ['read'], rateLimitRpm: 2 },
-    ]);
-    const rateLimiter = new RateLimiter();
-    const handler = handlerFor(renamed(), {
-      authenticate: async (request) => {
-        const result = await authenticateApiKey(request, { service: 'af-msgs', store, rateLimiter });
-        if (result.ok) return { subject: result.keyId, scopes: result.scopes };
-        return result.status === 429 ? { reject: { status: 429 } } : null;
-      },
-    });
-    const headers = { authorization: `Bearer ${generated.key}` };
-    const responses: Response[] = [];
-    for (const name of ['msgs_send', 'messages_send', 'messages_send']) {
-      responses.push(await send(handler, 'tools/call', { name, arguments: { n: 1 } }, '', headers));
-    }
-    expect(responses.map((response) => response.status)).toEqual([200, 200, 429]);
-    expect(((await responses[1]!.json()) as Rpc).result!.isError).toBeUndefined();
-  });
-
-  it('records the current name and the former name when one was used', async () => {
-    const events: McpToolAuditEvent[] = [];
-    const handler = handlerFor(renamed(), { onAudit: (event) => void events.push(event) });
-    await call(handler, 'messages_send');
-    await call(handler, 'msgs_send');
-    await call(handler, 'messages_send', { n: 11 });
-    await call(handler, 'mcp_call_tool', { name: 'messages_send', arguments: { n: 1 } }, '?mode=lazy');
-    await call(handler, 'messages_send', { n: 1 }, '?tools=msgs_poll');
-    expect(events.map((event) => [event.tool, event.formerName, event.ok])).toEqual([
-      ['msgs_send', 'messages_send', true],
-      ['msgs_send', undefined, true],
-      ['msgs_send', 'messages_send', false],
-      ['msgs_send', 'messages_send', true],
-      ['msgs_send', 'messages_send', false],
-    ]);
-    expect('formerName' in events[1]!).toBe(false);
-  });
-
-  it.each([
-    ['another current name', [tool('msgs_send', { formerNames: ['msgs_poll'] }), tool('msgs_poll')]],
-    ['its own current name', [tool('msgs_send', { formerNames: ['msgs_send'] })]],
-    ['another former name', [tool('msgs_send', { formerNames: ['old'] }), tool('msgs_poll', { formerNames: ['old'] })]],
-    ['a repeat in one list', [tool('msgs_send', { formerNames: ['old', 'old'] })]],
-    ['a later current name', [tool('msgs_send', { formerNames: ['msgs_poll'] }), tool('msgs_x'), tool('msgs_poll')]],
-    ['a reserved name', [tool('msgs_send', { formerNames: ['mcp_call_tool'] })]],
-    ['an empty name', [tool('msgs_send', { formerNames: [''] })]],
-  ])('refuses a former name that clashes with %s', (_label, tools) => {
-    expect(() => handlerFor(tools)).toThrow(/MCP tool name/);
-  });
-
-  it('matches allow-lists by current or former name', async () => {
-    const handler = handlerFor(renamed());
-    await expect(names(handler, '?tools=messages_send')).resolves.toEqual(['msgs_send']);
-    await expect(names(handler, '', { 'x-mcp-tools': 'messages_send' })).resolves.toEqual(['msgs_send']);
-    await expect(names(handler, '?tools=msgs_send', { 'x-mcp-tools': 'messages_send' })).resolves.toEqual(['msgs_send']);
+  it('matches allow-lists by current name only', async () => {
+    const handler = handlerFor([tool('msgs_send'), tool('msgs_poll')]);
+    await expect(names(handler, '?tools=msgs_send')).resolves.toEqual(['msgs_send']);
+    await expect(names(handler, '', { 'x-mcp-tools': 'msgs_send' })).resolves.toEqual(['msgs_send']);
+    await expect(names(handler, '?tools=msgs_send', { 'x-mcp-tools': 'msgs_send' })).resolves.toEqual(['msgs_send']);
+    await expect(names(handler, '?tools=messages_send')).resolves.toEqual([]);
     await expect(names(handler, '?tools=')).resolves.toEqual([]);
-    for (const name of ['msgs_send', 'messages_send']) {
-      const result = await call(handler, name, { n: 1 }, '?tools=messages_send');
-      expect(result.result!.isError).toBeUndefined();
-    }
-  });
-
-  it('works through lazy describe and call', async () => {
-    const handler = handlerFor(renamed());
-    const described = await call(handler, 'mcp_describe_tool', { names: ['messages_send', 'msgs_send'] }, '?mode=lazy');
-    expect((JSON.parse(described.result!.content![0]!.text) as Array<{ name: string }>).map((entry) => entry.name))
-      .toEqual(['msgs_send']);
-    const called = await call(handler, 'mcp_call_tool', { name: 'messages_send', arguments: { n: 2 } }, '?mode=lazy&tools=messages_send');
-    expect(called.result!.content![0]!.text).toBe('{"n":2}');
   });
 });
 
@@ -239,7 +149,7 @@ describe('presented input schema', () => {
       name: 'gateway', version: '1', authenticate: auth,
       catalog: () => [
         {
-          name: 'plain', description: 'p', formerNames: ['old_plain'],
+          name: 'plain', description: 'p',
           inputSchema: { $schema: draft7, type: 'object', properties: { n: { type: 'integer', minimum: -9007199254740991, maximum: 9007199254740991 } } },
         },
         {
@@ -253,6 +163,6 @@ describe('presented input schema', () => {
     expect(plain!.inputSchema).toEqual({ type: 'object', properties: { n: { type: 'integer' } } });
     expect(tupled!.inputSchema.$schema).toBe(draft7);
     await expect(rpc(gateway, 'tools/call', { name: 'old_plain', arguments: {} }))
-      .resolves.toMatchObject({ result: { content: [{ text: '{"name":"plain"}' }] } });
+      .resolves.toMatchObject({ result: { isError: true } });
   });
 });
