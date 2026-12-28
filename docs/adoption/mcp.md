@@ -431,3 +431,46 @@ if (findings.length > 0) throw new Error(findings.map((f) => `${f.tool}: ${f.mes
 ### How to go back
 
 - Use the plain `await client.callTool(params)` form and skip `lintTools`.
+
+---
+
+## 5. External MCP Servers (`core-969`)
+
+### Old code pattern in our services
+
+A service's own `mcp_client_servers` table, `src/app/api/mcp-servers` routes (list, change, test) and hand-written JSON-RPC calls.
+
+### Core call that replaces it
+
+```ts
+import type { AuditStore } from '@agent-fabric/core/auth';
+import { coreMigrations, mcpServersMigrations, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
+import { createMcpServerRegistry, createMcpServerRoutes, type McpServerRoutesOptions } from '@agent-fabric/core/mcp';
+
+export async function mcpServers(db: DbClient, authorize: McpServerRoutesOptions['authorize'], audit: AuditStore) {
+  await runAdvisoryMigrations(db, { migrations: [...coreMigrations, ...mcpServersMigrations] });
+  const registry = createMcpServerRegistry(db);
+  return { registry, route: createMcpServerRoutes({ store: registry, authorize, audit }) };
+}
+```
+
+- Mount `route` for `GET`, `POST`, `PATCH` and `DELETE` on `/api/mcp-servers` and everything below it, and add `buildMcpServerOpenApiRoutes()` to the OpenAPI description.
+- `authorize(request, action)` accepts a session or an API key and checks the right for `list`, `create`, `update`, `delete` or `test`. It returns the actor (with `groups`), `null` (401) or a refusal. Admins (role `admin` or scope `*`) manage shared servers; everyone manages their own.
+- In the page: `standardSettingsSections({ mcpServers: true, ... })`.
+- In a session: `await registry.resolveMcpServers(user)` gives the servers the user may use, each with `required`, `effectiveDefault` and a `client` that applies the auth header, the address checks and the allowed tools.
+
+### Settings and defaults
+
+- `APP_ENCRYPTION_KEY` encrypts the auth values.
+- Private addresses are refused unless `OUTBOUND_ALLOW_PRIVATE=true` (or the host is in `OUTBOUND_ALLOWED_HOSTS`).
+- A call times out after 30 seconds unless the server says otherwise (1 to 120 seconds).
+
+### What changes for users
+
+- The list answers `{ items, nextCursor }`; the auth value is never returned, and the field is `authHeaderValue`.
+- A new address of another origin needs the auth value entered again.
+- Own choices move from `users.preferences.mcpDefaultServerIds` into `mcp_client_server_choices`.
+
+### How to go back
+
+The migration replaces the service's `mcp_client_servers` table. Back up the database first and restore it to go back.

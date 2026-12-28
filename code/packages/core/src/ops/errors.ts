@@ -51,6 +51,7 @@ const coreCodes = {
   invalid_limit: { status: 400, meaning: 'limit is not a positive integer' },
   invalid_cursor: { status: 400, meaning: 'cursor does not belong to the list' },
   invalid_date: { status: 400, meaning: 'A date filter is not ISO 8601' },
+  blocked_address: { status: 400, meaning: 'The address is private or reserved', sameAs: 'invalid_request' },
   invalid_event_cursor: { status: 400, meaning: 'The event cursor is invalid' },
   unknown_setting: { status: 400, meaning: 'No setting has this key' },
   config_locked: { status: 409, meaning: 'Runtime configuration changes are locked' },

@@ -35,6 +35,7 @@ export {
   type TableShapeCheckResult,
 } from './tableShape.js';
 export { MigrationValueError, type MigrationMisfit } from './normalize.js';
+export { mcpServersMigrations } from './mcpServers.js';
 
 export {
   afEventMarks as afEventMarksPg,

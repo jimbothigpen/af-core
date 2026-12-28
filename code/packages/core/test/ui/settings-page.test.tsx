@@ -307,3 +307,17 @@ describe('standardSettingsSections', () => {
     expect(sections.map((section) => section.id)).toEqual(['auth']);
   });
 });
+
+describe('standardSettingsSections mcpServers', () => {
+  it('takes `true` for the panel over core\'s own addresses', () => {
+    const sections = standardSettingsSections({
+      authentication: { unavailable: 'none' },
+      mcpServers: true,
+    });
+    expect(sections.map((section) => section.id)).toContain('mcp-servers');
+    const section = sections.find((entry) => entry.id === 'mcp-servers')!;
+    const element = section.render({} as never) as { props: { isAdmin: boolean; api: { list: unknown } } };
+    expect(element.props.isAdmin).toBe(false);
+    expect(typeof element.props.api.list).toBe('function');
+  });
+});
