@@ -29,6 +29,7 @@ import { runGalleryCommand } from './gallery.js';
 import { repoCheck } from './repo.js';
 import { runShellReferenceCommand, shellCheck } from './shell.js';
 import { reportUnusedCoreParts, uiCheck } from './ui.js';
+import { walkCheck } from './walk.js';
 
 interface NamedCheck {
   name: string;
@@ -165,6 +166,21 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
     });
   }
 
+  // Opt-in: `walk` is enabled with `--only walk` or `--checks walk`.
+  if (options.checks.has('walk') || options.only?.has('walk')) {
+    checks.push({
+      name: 'walk',
+      check: walkCheck({
+        dir,
+        baseUrl: options.url,
+        cookieFile: options.cookieFile,
+        local: options.local,
+        write: options.write,
+        fakeHost: options.fakeHost,
+      }),
+    });
+  }
+
   if (options.url) {
     const baseUrl = options.url;
     checks.push({
@@ -230,7 +246,7 @@ function printResult(result: CheckResult, verbose: boolean): void {
   const seconds = (result.durationMs / 1000).toFixed(1);
   const suffix = result.detail ? ` — ${result.detail}` : result.ok ? '' : ' — failed';
   process.stdout.write(`${icon} ${result.name} (${seconds}s)${suffix}\n`);
-  if (!result.ok || verbose || (result.detail && result.output) || ((result.name === 'contract' || result.name === 'alignment' || result.name === 'db') && result.output)) {
+  if (!result.ok || verbose || (result.detail && result.output) || ((result.name === 'contract' || result.name === 'alignment' || result.name === 'db' || result.name === 'walk') && result.output)) {
     if (result.output) {
       const indented = result.output.split('\n').map((line) => `    ${line}`).join('\n');
       process.stdout.write(`${indented}\n`);
@@ -271,7 +287,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   let wanted = selectedNames(options);
   // A Go or Python service has no package.json; only its catalogue answers, repository files, DB, and live URL checks can run.
   if (!existsSync(join(options.dir, 'package.json'))) {
-    const allowed = new Set(['alignment', 'repo', 'db', ...(options.url ? ['contract', 'http', 'mcp-events', 'shell'] : [])]);
+    const allowed = new Set(['alignment', 'repo', 'db', ...(options.url ? ['contract', 'http', 'mcp-events', 'shell', 'walk'] : [])]);
     const readsFiles = new Set([...wanted].filter((name) => allowed.has(name)));
     if (existsSync(options.dir) && readsFiles.size > 0) wanted = readsFiles;
     else {

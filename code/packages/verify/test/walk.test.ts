@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseArgs } from '../src/args';
-import { WALK_STEPS, formatWalkResults, runWalkSteps, startFakeServer, walkCheck, type WalkStep } from '../src/walk';
+import { parseArgs } from '../src/args.js';
+import { WALK_STEPS, formatWalkResults, runWalkSteps, startFakeServer, walkCheck, type WalkStep } from '../src/walk.js';
 
 const run = { cwd: '.', timeoutMs: 5_000, verbose: false };
 

@@ -16,6 +16,12 @@ export interface CliOptions {
   cookieFile?: string;
   /** Directory to save `--checks shell` screenshots. */
   shellShot?: string;
+  /** With `--only walk`: start the built service in `dir` with an empty database. */
+  local: boolean;
+  /** With `--only walk`: also run the steps that leave something behind. */
+  write: boolean;
+  /** With `--only walk`: name under which the walked service reaches this machine. */
+  fakeHost?: string;
   /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,adapters,http,mcp-events`. */
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
@@ -57,7 +63,7 @@ export interface CliOptions {
 
 export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'http', 'mcp-events'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
-export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo', 'db'] as const;
+export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo', 'db', 'walk'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
@@ -105,6 +111,8 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     verbose: false,
     timeoutSeconds: 600,
     help: false,
+    local: false,
+    write: false,
   };
   const errors: string[] = [];
   const positionals: string[] = [];
@@ -133,6 +141,18 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         const res = takeOptionValue(argv, i, arg, errors);
         i = res.nextIndex;
         if (res.value !== undefined) options.cookieFile = res.value;
+        break;
+      }
+      case '--local':
+        options.local = true;
+        break;
+      case '--write':
+        options.write = true;
+        break;
+      case '--fake-host': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.fakeHost = res.value;
         break;
       }
       case '--shell-shot': {
@@ -276,6 +296,10 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
       errors.push(`Unknown opt-in check in --checks: "${name}"`);
     }
   }
+  const walkEnabled = options.only?.has('walk') || options.checks.has('walk');
+  if (!walkEnabled && (options.local || options.write || options.fakeHost !== undefined)) {
+    errors.push('--local, --write and --fake-host require --only walk or --checks walk');
+  }
   const dbEnabled = options.strictDb || options.only?.has('db') || options.checks.has('db');
   if (options.dbUrlFile !== undefined && options.dbFile !== undefined) {
     errors.push('--db-url-file and --db-file are mutually exclusive');
@@ -300,9 +324,12 @@ export function usage(): string {
     '  --url <base-url>       Running service URL for the HTTP contract checks.',
     '  --cookie-file <file>   Cookie file for authenticated checks (--checks shell, --strict-contract).',
     '  --shell-shot <dir>     Save --checks shell screenshots into <dir>.',
+    '  --local                With --only walk: start the built service in <serviceDir> with an empty database.',
+    '  --write                With --only walk --url: also run the steps that leave something behind.',
+    '  --fake-host <name>     With --only walk: name under which the service reaches this machine.',
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,http,mcp-events).',
     '  --only <names>         Only run these checks (overrides --skip).',
-    '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo, db).',
+    '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo, db, walk).',
     '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning.',
     '  --mode <mode>          Service layout mode (auto, next, single-package, non-next).',
     '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes.',
