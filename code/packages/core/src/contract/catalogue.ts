@@ -87,6 +87,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'usersMigrations',
         'pendingMigrations',
         'runAdvisoryMigrations',
+        'MigrationError',
       ],
     },
     appliesWhen: 'The service runs SQL schema migrations in PostgreSQL or SQLite.',
