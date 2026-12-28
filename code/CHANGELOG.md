@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.5 — 2026-12-28
 
 ### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only shell` treats a password field as a sign-in page only when the page has no shell side bar (`<aside>`), so authenticated settings pages with a password-change form no longer false-positive. (`core-959`)
 
 - **Non-breaking** (`af-template`): the migration `template_0001_examples` itself now creates `template_examples` with `id uuid PRIMARY KEY DEFAULT gen_random_uuid()` on PostgreSQL (SQLite: `text`) and `tenant_id text NOT NULL DEFAULT 'default'`, so a copy whose database already ran it keeps the old table. (`core-958`)
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): `af-verify --alignment` accepts a `WWW-Authenticate` header whose value comes from `formatBearerWwwAuthenticate`, and counts entries as used when `ServiceDocument` or `ServiceShell` brings them along (new catalogue field `includedIn`: `ui-theme`, `suite-icons`; a `noPlace` for one of them is now refused). `createLocalUserSession` sets the session `name` (display name, else username). (`core-957`)
