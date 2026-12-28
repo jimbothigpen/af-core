@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppShell } from '../../src/ui/app-shell.js';
 import { AssistantChat } from '../../src/ui/assistant-chat.js';
-import { ConfigAssistantPanel } from '../../src/ui/config-assistant-panel.js';
 import { ConfirmDialog } from '../../src/ui/confirm-dialog.js';
 import {
   GenerativeWidgetView,
@@ -111,20 +110,6 @@ describe('dark-mode contrast classes', () => {
     expectClasses(tagWith(html, 'role="dialog"'), CONTRAST);
     expectClasses(html, MUTED);
     expectClasses(tagWith(html, '>Keep</button>'), CONTRAST);
-  });
-
-  it('ConfigAssistantPanel sets contrast on its containers and inputs', () => {
-    const html = renderToStaticMarkup(
-      <ConfigAssistantPanel
-        config={{
-          toPublicEntries: () => [{ key: 'search.limit', value: '10', isSecret: false }],
-        }}
-      />,
-    );
-
-    expectClasses(tagWith(html, 'data-panel="config-assistant"'), CONTRAST);
-    expectClasses(tagWith(html, 'aria-label="Settings request"'), CONTRAST);
-    expectClasses(html, MUTED);
   });
 
   it('AppShell sets contrast on the sidebar, mobile nav, and header', () => {

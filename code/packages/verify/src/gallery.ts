@@ -13,7 +13,7 @@ import { join } from 'node:path';
 export type GalleryTheme = 'light' | 'dark';
 export type GalleryViewport = 1440 | 390 | number;
 
-export const DEFAULT_GALLERY_ROUTES = ['/settings', '/users', '/states'] as const;
+export const DEFAULT_GALLERY_ROUTES = ['/settings', '/assistant', '/users', '/states'] as const;
 export const DEFAULT_GALLERY_VIEWPORTS = [1440, 390] as const;
 export const DEFAULT_GALLERY_THEMES: readonly GalleryTheme[] = ['light', 'dark'];
 

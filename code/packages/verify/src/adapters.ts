@@ -216,8 +216,8 @@ export const COPY_RULES: readonly CopyRule[] = [
   {
     topic: 'R22',
     filePatterns: ['**/local-users-panel.{ts,tsx,js,jsx}', '**/config-assistant-panel.{ts,tsx,js,jsx}', '**/assistant-chat.{ts,tsx,js,jsx}', '**/auth-gate.{ts,tsx,js,jsx}'],
-    exportedNames: ['LocalUsersPanel', 'ConfigAssistantPanel', 'AssistantChat', 'AuthGate', 'readAgentSse'],
-    coreReplacement: '@agent-fabric/core/ui (LocalUsersPanel, ConfigAssistantPanel, AssistantChat, AuthGate)',
+    exportedNames: ['LocalUsersPanel', 'ConfigAssistantPanel', 'AssistantPage', 'AssistantChat', 'AuthGate', 'readAgentSse'],
+    coreReplacement: '@agent-fabric/core/ui (LocalUsersPanel, AssistantPage, AssistantChat, AuthGate)',
   },
   {
     topic: 'R23',

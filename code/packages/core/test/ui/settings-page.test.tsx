@@ -222,7 +222,6 @@ describe('standardSettingsSections', () => {
       mcpServers: { api: {} as McpServersApi, isAdmin: true },
       audit: { api: {} as AuditApi },
       own: [{ id: 'service', title: 'Service', render: () => null }],
-      assistant: { config: { toPublicEntries: () => [], isLocked: true } },
     });
 
     expect(sections.map((section) => section.id)).toEqual([
@@ -230,20 +229,20 @@ describe('standardSettingsSections', () => {
       'api-keys',
       'providers',
       'models',
+      'agents',
       'mcp-servers',
       'service',
       'audit',
-      'assistant',
     ]);
     expect(sections.map((section) => section.title)).toEqual([
       'Sign-in',
       'API keys',
       'Providers',
       'Models',
+      'Agents',
       'MCP servers',
       'Service',
       'Audit log',
-      'Assistant',
     ]);
   });
 
@@ -253,7 +252,7 @@ describe('standardSettingsSections', () => {
       apiKeys: { scopes: [] },
     });
 
-    expect(sections.map((section) => section.id)).toEqual(['auth', 'api-keys']);
+    expect(sections.map((section) => section.id)).toEqual(['auth', 'api-keys', 'agents']);
   });
 
   it('shows an unavailable part locked with its reason', () => {
@@ -284,7 +283,6 @@ describe('standardSettingsSections', () => {
       mcpServers: { api: {} as McpServersApi, isAdmin: false },
       audit: { api: {} as AuditApi },
       own: [{ id: 'service', title: 'Service', render: () => null }],
-      assistant: { config: { toPublicEntries: () => [], isLocked: true } },
     });
 
     expect(sections.map((section) => section.id)).toEqual([
@@ -292,7 +290,6 @@ describe('standardSettingsSections', () => {
       'api-keys',
       'mcp-servers',
       'service',
-      'assistant',
     ]);
   });
 

@@ -117,7 +117,7 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
     window.history.replaceState(null, '', '/');
   });
 
-  it('renders SettingsPage with sign-in, API keys, audit list, and assistant sections with direct ?section= links', async () => {
+  it('renders SettingsPage with sign-in, API keys, audit list, and agents sections with direct ?section= links', async () => {
     const adminUser = {
       id: 'user-1',
       username: 'alice',
@@ -143,7 +143,7 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
 
     const navButtons = Array.from(container.querySelectorAll('nav[aria-label="Settings sections"] button'));
     expect(navButtons.map((button) => button.textContent?.replace('Locked', '').trim())).toEqual([
-      'Sign-in', 'Preferences', 'API keys', 'Providers', 'Models', 'MCP servers', 'Audit log', 'Assistant',
+      'Sign-in', 'Preferences', 'API keys', 'Providers', 'Models', 'Agents', 'MCP servers', 'Audit log',
     ]);
     expect(container.textContent).toContain('Signed in as Alice Admin (admin)');
     for (const section of ['mcp-servers']) {
@@ -189,9 +189,9 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
     expect(auditContainer.textContent).toContain('Audit');
     expect(auditContainer.querySelector('[data-section="authentication"]')).toBeNull();
 
-    // Direct link to assistant section
-    window.history.replaceState(null, '', '/settings?section=assistant');
-    const assistantContainer = mount(
+    // Direct link to agents section
+    window.history.replaceState(null, '', '/settings?section=agents');
+    const agentsContainer = mount(
       createElement(SettingsPanel, {
         service: 'af-template',
         version: '0.2.1',
@@ -200,7 +200,7 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
         user: adminUser,
       }),
     );
-    expect(assistantContainer.querySelector('[data-panel="config-assistant"]')).not.toBeNull();
+    expect(agentsContainer.querySelector('nav [aria-current="page"]')?.textContent).toBe('Agents');
   });
 
   it('gates /settings behind AuthGate so unauthenticated visitors do not see SettingsPage', async () => {
@@ -212,11 +212,11 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
     expect(container.textContent).toContain('Checking session');
   });
 
-  it('gates /assistant behind AuthGate so unauthenticated visitors do not see the assistant workspace', async () => {
+  it('gates /assistant behind AuthGate so unauthenticated visitors do not see the assistant', async () => {
     const container = mount(createElement(AssistantRoutePage));
     await flushMicrotasks();
 
-    expect(container.textContent).not.toContain('Assistant preset');
+    expect(container.textContent).not.toContain('Only administrators');
     expect(container.textContent).toContain('Checking session');
   });
 

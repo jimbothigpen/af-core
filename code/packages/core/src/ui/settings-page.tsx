@@ -10,9 +10,9 @@
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { AgentsPanel, type AgentsPanelProps } from './agents-panel.js';
 import { ApiKeysPanel, type ApiKeysPanelProps } from './api-keys-panel.js';
 import { AuditPanel, type AuditListItem, type AuditPanelProps } from './audit-panel.js';
-import { ConfigAssistantPanel, type ConfigAssistantPanelProps } from './config-assistant-panel.js';
 import { cx } from './cx.js';
 import { GeneralSettingsPanel, type GeneralSettingsPanelProps } from './general-settings-panel.js';
 import { providersApi, modelRolesApi } from './modelApis.js';
@@ -50,7 +50,8 @@ export interface StandardSettingsSectionsInput {
   providers?: true | StandardSettingsPart<ProvidersPanelProps>;
   /** `true` uses the addresses of `createMcpServerRoutes`. */
   mcpServers?: true | StandardSettingsPart<McpServersPanelProps>;
-  assistant?: StandardSettingsPart<ConfigAssistantPanelProps>;
+  /** Built-in agents; shown to admins without being passed, at `/api/agents`. */
+  agents?: StandardSettingsPart<AgentsPanelProps> | true;
   /** The signed-in user's own preferences; `true` uses `/api/user/preferences`. */
   preferences?: StandardSettingsPart<PreferencesPanelProps> | true;
   /** Service-specific sections, rendered before the audit log. */
@@ -92,7 +93,7 @@ export function standardSettingsSections({
   providers,
   mcpServers,
   preferences,
-  assistant,
+  agents = true,
   own = [],
 }: StandardSettingsSectionsInput): SettingsSection[] {
   const isAdmin =
@@ -125,6 +126,9 @@ export function standardSettingsSections({
       standardSection<ModelRolesPanelProps>('models', 'Models', modelRoles === true ? { api: modelRolesApi(), providersApi: providersApi() } : modelRoles, (props) => (
         <ModelRolesPanel {...props} />
       )),
+      standardSection<AgentsPanelProps>('agents', 'Agents', agents === true ? {} : agents, (props) => (
+        <AgentsPanel {...props} />
+      )),
     );
   }
 
@@ -143,12 +147,6 @@ export function standardSettingsSections({
       )),
     );
   }
-
-  sections.push(
-    standardSection<ConfigAssistantPanelProps>('assistant', 'Assistant', assistant, (props) => (
-      <ConfigAssistantPanel {...props} />
-    )),
-  );
 
   return sections.filter((section): section is SettingsSection => section !== null);
 }

@@ -53,6 +53,7 @@ function fakeChatModel(url: string): ChatModel {
     async complete() {
       const reply = (await (await nodeFetch(url, { method: 'POST', body: '{}' })).json()) as Reply;
       return {
+        model: 'fake-model',
         content: reply.content,
         toolCalls: reply.toolCalls ?? [],
         finishReason: reply.toolCalls ? 'tool_calls' : 'stop',
