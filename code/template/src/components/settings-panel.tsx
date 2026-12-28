@@ -54,6 +54,7 @@ export function SettingsPanel({
       currentUserLabel: label ? `Signed in as ${label} (${user?.role})` : undefined,
     },
     apiKeys: { canManageAll: user?.role === 'admin', scopes },
+    preferences: true,
     modelRoles: true,
     providers: true,
     mcpServers: { unavailable: 'MCP servers are not configured for this service.' },

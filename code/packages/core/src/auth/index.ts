@@ -371,6 +371,21 @@ export type {
   ApiKeyRoutesOptions,
 } from './apiKeyRoutes.js';
 
+export { createDbPreferencesStore } from './preferencesStore.js';
+export type { PreferencesOwner, PreferencesStore } from './preferencesStore.js';
+export {
+  buildPreferencesOpenApiRoutes,
+  createPreferencesHandlers,
+  createPreferencesRoutes,
+} from './preferencesRoutes.js';
+export type {
+  Preferences,
+  PreferencesHandlers,
+  PreferencesRouteAction,
+  PreferencesRoutesOptions,
+  PreferencesUser,
+} from './preferencesRoutes.js';
+
 export { createAuditRoutes, handleListAudit } from './auditRoutes.js';
 export type {
   AuditRouteItem,

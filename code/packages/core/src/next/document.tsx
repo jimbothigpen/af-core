@@ -10,6 +10,8 @@ export interface ServiceDocumentProps {
   children: ReactNode;
   /** CSS class name (e.g. `montserrat.variable`) applied to `<html>` for the suite font. */
   fontClassName?: string;
+  /** Address of the user's preferences, where the theme switch saves; `false` keeps the theme in the browser only. */
+  preferencesPath?: string | false;
 }
 
 /**
@@ -18,11 +20,16 @@ export interface ServiceDocumentProps {
  * Renders `<html lang="en">` with `fontClassName`, `<body className="font-sans">`,
  * and `<ThemeProvider>` configured to follow the system theme and persist user choice.
  */
-export function ServiceDocument({ children, fontClassName }: ServiceDocumentProps): ReactNode {
+export function ServiceDocument({ children, fontClassName, preferencesPath = '/api/user/preferences' }: ServiceDocumentProps): ReactNode {
   return (
     <html lang="en" className={fontClassName} suppressHydrationWarning>
       <body className="font-sans">
-        <ThemeProvider defaultMode="system" darkMode="data-attribute" persist>
+        <ThemeProvider
+          defaultMode="system"
+          darkMode="data-attribute"
+          persist
+          preferencesPath={preferencesPath || undefined}
+        >
           {children}
         </ThemeProvider>
       </body>

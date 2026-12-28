@@ -81,6 +81,8 @@ describe('theme switch', () => {
     window.localStorage.setItem('af-theme', 'dark');
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
     expect(mode(await mount(switcher))).toBe('dark');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+    expect(mode(await mount(switcher))).toBe('dark');
     vi.mocked(fetch).mockClear();
     await mount(<ThemeProvider><ThemeToggleButton /></ThemeProvider>);
     expect(fetch).not.toHaveBeenCalled();

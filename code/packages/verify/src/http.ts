@@ -340,6 +340,8 @@ export async function contractProbes(
       await probe('http-addresses', name, `${label} without a session`, await send(method, path, { body }),
         { statuses: [401], codes: ['unauthorized'] });
       if (!cookie || expected.right === 'token') continue;
+      // Without an id a signed-in change would reach the caller's own data.
+      if (!byId && (method === 'PATCH' || method === 'DELETE')) continue;
       const answer = await send(method, path, { body, session: true });
       // A read succeeds; a change gets an empty body or an unknown id and is refused.
       const statuses = expected.statuses.filter((status) =>

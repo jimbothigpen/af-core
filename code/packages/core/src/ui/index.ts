@@ -12,6 +12,10 @@ export { ThemeProvider, useTheme } from './theme-provider.js';
 export type { ResolvedTheme, ThemeContextValue, ThemeMode, ThemeProviderProps } from './theme-provider.js';
 
 export { ThemeToggleButton } from './theme-toggle.js';
+export { PreferencesPanel } from './preferences-panel.js';
+export type { PreferencesPanelProps } from './preferences-panel.js';
+export { preferencesApi } from './preferencesApi.js';
+export type { PreferencesApi } from './preferencesApi.js';
 export type { ThemeToggleButtonProps } from './theme-toggle.js';
 
 export { StatusPill } from './status-pill.js';

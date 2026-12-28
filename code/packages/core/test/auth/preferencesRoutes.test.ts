@@ -146,7 +146,7 @@ describe.each(backends)('preferences routes (%s)', (backend) => {
       store: createDbPreferencesStore(db.client),
       audit: createInMemoryAuditStore(),
       authorize: async (request) => {
-        const result = await authenticateApiKey(request, { store: keys, requiredScope: 'svc:preferences:write' });
+        const result = await authenticateApiKey(request, { service: 'svc', store: keys });
         if (!result.ok) return null;
         return { subject: LOCAL_ID, tenantId: result.tenantId, authMethod: result.authMethod };
       },
@@ -174,7 +174,7 @@ describe.each(backends)('preferences routes (%s)', (backend) => {
     }
     expect((await patch('{')).body.error).toBe('invalid_json');
     expect(await sql(db.client, 'SELECT id FROM users')).toHaveLength(0);
-    expect(audit.entries).toHaveLength(0);
+    expect(audit.rows).toHaveLength(0);
   });
 
   it('refuses more than 16 KB in all, and a body over the bound', async () => {
@@ -208,10 +208,10 @@ describe.each(backends)('preferences routes (%s)', (backend) => {
     const { get, patch, audit } = setup();
     await patch({ instructions: 'very private text', theme: 'dark' });
     await get();
-    expect(audit.entries).toHaveLength(1);
-    expect(audit.entries[0]).toMatchObject({ actor: 'sub-1', action: 'preferences.update', tenantId: 'acme' });
-    expect(JSON.stringify(audit.entries[0])).toContain('instructions');
-    expect(JSON.stringify(audit.entries[0])).not.toContain('very private');
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]).toMatchObject({ actor: 'sub-1', action: 'preferences.update', tenantId: 'acme' });
+    expect(JSON.stringify(audit.rows[0])).toContain('instructions');
+    expect(JSON.stringify(audit.rows[0])).not.toContain('very private');
   });
 
   it('passes refusals of authorize on, checks CSRF and the method', async () => {

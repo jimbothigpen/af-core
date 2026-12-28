@@ -19,6 +19,8 @@ import { config } from './server';
 export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
   { name: 'template:capabilities:read', description: 'Read template health, capabilities, and status metadata.' },
   { name: 'template:mcp:run', description: 'Invoke template MCP tools over POST /api/mcp.' },
+  { name: 'template:preferences:read', description: 'Read the own preferences of the key owner.' },
+  { name: 'template:preferences:write', description: 'Change the own preferences of the key owner.' },
   { name: 'template:users:write', description: 'Create, update, disable, and reset local user accounts (admin).' },
 ];
 

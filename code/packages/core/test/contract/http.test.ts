@@ -15,6 +15,8 @@ import {
 import {
   createActor,
   createApiKeyRoutes,
+  createDbPreferencesStore,
+  createPreferencesRoutes,
   createAuditRoutes,
   createDbApiKeyStore,
   createDbLocalUserStore,
@@ -100,6 +102,7 @@ describe('httpContract', () => {
         '/api/providers', '/api/providers/{id}', '/api/providers/{id}/models',
         '/api/model-roles', '/api/model-roles/test',
         '/api/mcp-servers', '/api/mcp-servers/{id}', '/api/mcp-servers/test',
+        '/api/user/preferences',
       ].sort(),
     );
     const modelRoutes = [
@@ -335,6 +338,18 @@ describe('httpContract', () => {
     await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'GET');
     await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'PUT');
     await expectContract(Response.json({ ok: true, latencyMs: 1 }), 'modelRolesTest', 'POST');
+  });
+
+  it('preference routes keep to the table', async () => {
+    const db = await temporaryDb('sqlite', { migrations: [...coreMigrations] });
+    const route = createPreferencesRoutes({
+      store: createDbPreferencesStore(db.client),
+      authorize: () => admin,
+      audit: () => undefined,
+    });
+    await expectContract(await route(req('/api/user/preferences')), 'userPreferences', 'GET');
+    await expectContract(await route(req('/api/user/preferences', 'PATCH', { theme: 'dark' })), 'userPreferences', 'PATCH');
+    await db.cleanup();
   });
 
   it('MCP server routes keep to the table', async () => {

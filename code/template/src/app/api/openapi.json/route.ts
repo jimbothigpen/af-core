@@ -1,5 +1,5 @@
 import { buildCoreRoutes, createOpenApiHandler } from '@agent-fabric/core/ops';
-import { sessionCookieName } from '@agent-fabric/core/auth';
+import { buildPreferencesOpenApiRoutes, sessionCookieName } from '@agent-fabric/core/auth';
 import { config } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -21,6 +21,7 @@ const handler = createOpenApiHandler({
   },
   routes: [
     ...routes,
+    ...buildPreferencesOpenApiRoutes(),
     {
       method: 'GET',
       path: '/api/openapi.json',

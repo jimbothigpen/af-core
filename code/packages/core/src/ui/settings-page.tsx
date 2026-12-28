@@ -16,6 +16,7 @@ import { ConfigAssistantPanel, type ConfigAssistantPanelProps } from './config-a
 import { cx } from './cx.js';
 import { GeneralSettingsPanel, type GeneralSettingsPanelProps } from './general-settings-panel.js';
 import { providersApi, modelRolesApi } from './modelApis.js';
+import { PreferencesPanel, type PreferencesPanelProps } from './preferences-panel.js';
 import { AuthenticationSection, type AuthenticationSectionProps } from './local-users-panel.js';
 import { McpServersPanel, type McpServersPanelProps } from './mcp-servers-panel.js';
 import { mcpServersApi } from './mcpServersApi.js';
@@ -50,6 +51,8 @@ export interface StandardSettingsSectionsInput {
   /** `true` uses the addresses of `createMcpServerRoutes`. */
   mcpServers?: true | StandardSettingsPart<McpServersPanelProps>;
   assistant?: StandardSettingsPart<ConfigAssistantPanelProps>;
+  /** The signed-in user's own preferences; `true` uses `/api/user/preferences`. */
+  preferences?: StandardSettingsPart<PreferencesPanelProps> | true;
   /** Service-specific sections, rendered before the audit log. */
   own?: readonly SettingsSection[];
 }
@@ -88,6 +91,7 @@ export function standardSettingsSections({
   modelRoles,
   providers,
   mcpServers,
+  preferences,
   assistant,
   own = [],
 }: StandardSettingsSectionsInput): SettingsSection[] {
@@ -104,6 +108,9 @@ export function standardSettingsSections({
     )),
     standardSection<AuthenticationSectionProps>('auth', 'Sign-in', authentication, (props) => (
       <AuthenticationSection {...props} />
+    )),
+    standardSection<PreferencesPanelProps>('preferences', 'Preferences', preferences === true ? {} : preferences, (props) => (
+      <PreferencesPanel {...props} />
     )),
     standardSection<ApiKeysPanelProps>('api-keys', 'API keys', apiKeys, (props) => (
       <ApiKeysPanel {...props} />
