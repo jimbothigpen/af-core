@@ -66,6 +66,21 @@ describe('assertSecrets', () => {
       .toBeUndefined();
   });
 
+  it.each([
+    'my-change-me-secret-1234567890abcdef',
+    'PLEASE-CHANGEME-NOW-1234567890abcdef',
+    'please-replace-me-with-a-real-secret',
+  ])('rejects secrets that contain a placeholder fragment without exposing values: %j', (value) => {
+    try {
+      assertSecrets([{ name: 'SESSION_KEY', value }], { env: production });
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SecretValidationError);
+      expect((error as Error).message).toContain('SESSION_KEY');
+      expect((error as Error).message).not.toContain(value);
+    }
+  });
+
   it.each([{}, { NODE_ENV: 'development' }, { NODE_ENV: 'test' }])('warns outside production: %j', (env) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -157,6 +172,34 @@ describe('isPlaceholderSecret', () => {
     '${APP_ENCRYPTION_KEY}',
   ])('detects placeholder pattern %j', (value) => {
     expect(isPlaceholderSecret(value)).toBe(true);
+  });
+
+  it.each(['change-me', 'changeme', 'change_me', 'replace-me', 'replace_me', 'replaceme', 'placeholder'])
+    ('detects a secret that only contains the placeholder fragment %j', (fragment) => {
+      expect(isPlaceholderSecret(`my-${fragment}-value-1234567890`)).toBe(true);
+      expect(isPlaceholderSecret(`MY-${fragment.toUpperCase()}-VALUE-1234567890`)).toBe(true);
+    });
+
+  it('refuses none of 100,000 random 32-character base64 or hex secrets', () => {
+    let state = 0x9e3779b9;
+    const next = () => {
+      state ^= state << 13;
+      state >>>= 0;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      state >>>= 0;
+      return state;
+    };
+    for (const alphabet of [
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',
+      '0123456789abcdef',
+    ]) {
+      for (let i = 0; i < 50_000; i += 1) {
+        let candidate = '';
+        for (let j = 0; j < 32; j += 1) candidate += alphabet[next() % alphabet.length];
+        expect(isPlaceholderSecret(candidate)).toBe(false);
+      }
+    }
   });
 
   it('supports extraPlaceholders case-insensitively', () => {

@@ -8,6 +8,10 @@
 - **Non-breaking** (`@agent-fabric/core`): `createGuardedCache` in `@agent-fabric/core/cache` provides fail-open `get`, `set`, `del`, `countInWindow`, `probe`, and `close` with per-operation deadlines (default 250 ms), independent cache and counter circuit breakers (default 5 s), and `probe` bypass for readiness recovery. (`core-995`)
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): `installDrain` in `@agent-fabric/core/ops` marks HTTP keep-alive responses `Connection: close` from `SIGTERM` on, closes connections that become idle afterwards, and ignores repeat calls; `af-template` installs it in `src/instrumentation.ts`. (`core-993`)
 
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): `assertSecrets` and `validateSecret` refuse a secret that merely contains a placeholder fragment (`change-me`, `changeme`, `change_me`, `replace-me`, `replace_me`, `replaceme`, `placeholder`, in any case), so a service that used a value like `my-change-me-secret-123` may now be refused at start; the message names the setting, never the value. (`core-994`)
+
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/core`): `createSqliteClient` now sets `busy_timeout` before checking/enabling WAL mode, skips `journal_mode = WAL` when already in WAL mode, and retries `SQLITE_BUSY` every 50 ms for up to 5 s so concurrent process startups on a new SQLite file succeed. (`core-991`)

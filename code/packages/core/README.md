@@ -80,7 +80,7 @@ For encryption codecs and `enc:v2:` key rotation, see the [secrets adoption guid
 
 ### Startup secret checks
 
-Call `assertSecrets` from `@agent-fabric/core/config` before starting your service; see the [secrets adoption guide](../../../docs/adoption/settings-data.md#2-secrets) for requirements, placeholder checks, and enforcement options.
+Call `assertSecrets` from `@agent-fabric/core/config` before starting your service; see the [secrets adoption guide](../../../docs/adoption/settings-data.md#2-secrets) for requirements, placeholder checks, and enforcement options. A value that only contains a placeholder fragment such as `change-me`, `changeme`, or `replace-me` is refused too, so a service that used one may no longer start.
 
 ### Strict environment parsing
 
