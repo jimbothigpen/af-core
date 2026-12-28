@@ -56,6 +56,39 @@ export type {
 } from './definitionRoutes.js';
 
 export {
+  NoModelForRoleError,
+  SETTINGS_AGENT_DEFINITION,
+  SETTINGS_AGENT_KEY,
+  SETTINGS_AGENT_TOOLS,
+  SETTINGS_AGENT_VERSION,
+  createSettingsAgent,
+  publicSettingStringValue,
+  redactKnownSecrets,
+} from './settingsAgent.js';
+export type {
+  SettingsAgentDiff,
+  SettingsAgentOptions,
+  SettingsAgentProposal,
+  SettingsAgentRefusedDiff,
+} from './settingsAgent.js';
+
+export {
+  AGENT_DECISION_RETENTION_SETTING_KEY,
+  DEFAULT_AGENT_DECISION_RETENTION_DAYS,
+  buildAssistantOpenApiRoutes,
+  createAssistantHandlers,
+  createAssistantRoutes,
+  pruneAgentDecisions,
+} from './assistantRoutes.js';
+export type {
+  AssistantAuthorize,
+  AssistantHandlers,
+  AssistantOpenApiOptions,
+  AssistantRouteAction,
+  AssistantRoutesOptions,
+} from './assistantRoutes.js';
+
+export {
   SSE_HEADERS,
   createSseResponse,
   encodeSseEvent,

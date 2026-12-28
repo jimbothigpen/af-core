@@ -82,6 +82,11 @@ export interface SettingsRoutesOptions {
   onError?: (error: unknown, context: { step: SettingsRouteAction }) => void;
 }
 
+export type SettingsWriteOptions = Pick<
+  SettingsRoutesOptions,
+  'schema' | 'manager' | 'audit' | 'env' | 'now' | 'onError'
+>;
+
 export interface SettingsHandlers {
   read(request: Request): Promise<Response>;
   update(request: Request): Promise<Response>;
@@ -96,7 +101,7 @@ interface Change {
 
 const invalid = (message: string): Response => apiError(400, 'validation_error', message, { headers: NO_STORE_HEADERS });
 
-function report(options: SettingsRoutesOptions, error: unknown, step: SettingsRouteAction): void {
+function report(options: Pick<SettingsRoutesOptions, 'onError'>, error: unknown, step: SettingsRouteAction): void {
   try {
     options.onError?.(error, { step });
   } catch {
@@ -129,17 +134,17 @@ async function authorizeAdmin(
   return admin ? actor : apiError(403, 'forbidden', 'Admin right required', { headers: NO_STORE_HEADERS });
 }
 
-function sourceOf(options: SettingsRoutesOptions, key: string): SettingSource {
+function sourceOf(options: Pick<SettingsWriteOptions, 'manager' | 'schema' | 'env'>, key: string): SettingSource {
   if (options.manager.getRaw(key) !== undefined) return 'saved';
   const name = options.schema.getEnvName(key);
   return name && getEnvOrFile(name, options.env ?? process.env) !== undefined ? 'environment' : 'default';
 }
 
-const isSecretKey = (options: SettingsRoutesOptions, key: string): boolean =>
+const isSecretKey = (options: Pick<SettingsWriteOptions, 'schema' | 'manager'>, key: string): boolean =>
   options.schema.isSecret(key) || options.manager.isSecret(key);
 
 /** The value as it may leave the server. */
-function publicValue(options: SettingsRoutesOptions, key: string): unknown {
+function publicValue(options: Pick<SettingsWriteOptions, 'schema' | 'manager'>, key: string): unknown {
   const secret = isSecretKey(options, key);
   let text: string | undefined;
   try {
@@ -168,7 +173,7 @@ function publicValue(options: SettingsRoutesOptions, key: string): unknown {
   return redactDocumentLeaves(text);
 }
 
-function snapshot(options: SettingsRoutesOptions): SettingsPayload {
+function snapshot(options: SettingsWriteOptions): SettingsPayload {
   const fields: SettingsFieldItem[] = [];
   const values: Record<string, unknown> = {};
   const sources: Record<string, SettingSource> = {};
@@ -211,7 +216,7 @@ function fitsType(value: unknown, type: SettingType, choices: readonly string[] 
 }
 
 /** Checks the whole body; returns the changes, or the refusal. */
-function parseChanges(options: SettingsRoutesOptions, body: Record<string, unknown>): Change[] | Response {
+function parseChanges(options: SettingsWriteOptions, body: Record<string, unknown>): Change[] | Response {
   const changes: Change[] = [];
   for (const [key, value] of Object.entries(body)) {
     if (!options.schema.has(key)) throw new UnknownSettingError(key);
@@ -230,7 +235,7 @@ function parseChanges(options: SettingsRoutesOptions, body: Record<string, unkno
   return changes;
 }
 
-async function write({ manager, schema }: SettingsRoutesOptions, { key, value }: Change): Promise<void> {
+async function write({ manager, schema }: SettingsWriteOptions, { key, value }: Change): Promise<void> {
   if (value === null) return manager.delete(key);
   const type = schema.get(key)!.type;
   if (type === 'document' || (type === 'json' && schema.getSecretPaths(key).length > 0 && isPlainObject(value))) {
@@ -240,7 +245,7 @@ async function write({ manager, schema }: SettingsRoutesOptions, { key, value }:
 }
 
 /** Remembers the saved state of `key` and returns how to bring it back. */
-function remember(options: SettingsRoutesOptions, key: string): () => Promise<void> {
+function remember(options: SettingsWriteOptions, key: string): () => Promise<void> {
   const { manager } = options;
   if (manager.getRaw(key) === undefined) return () => manager.delete(key);
   const secret = manager.isSecret(key);
@@ -255,7 +260,7 @@ function remember(options: SettingsRoutesOptions, key: string): () => Promise<vo
 }
 
 /** Writes every change, or none: a failure puts the earlier values back. */
-async function writeAll(options: SettingsRoutesOptions, changes: readonly Change[]): Promise<void> {
+async function writeAll(options: SettingsWriteOptions, changes: readonly Change[]): Promise<void> {
   const undo: Array<() => Promise<void>> = [];
   try {
     for (const change of changes) {
@@ -283,7 +288,7 @@ function inTurn<T>(manager: ConfigManager, task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-async function recordAudit(options: SettingsRoutesOptions, actor: Actor, changes: readonly Change[]): Promise<void> {
+async function recordAudit(options: SettingsWriteOptions, actor: Actor, changes: readonly Change[]): Promise<void> {
   const keys = changes.filter((change) => change.value !== null).map((change) => change.key);
   const reset = changes.filter((change) => change.value === null).map((change) => change.key);
   const entry: AuditEntryInput = {
@@ -311,6 +316,45 @@ async function read(request: Request, options: SettingsRoutesOptions): Promise<R
   }
 }
 
+/**
+ * Applies a settings patch object through the shared validation, atomic write,
+ * and audit path used by `PATCH /api/settings`.
+ */
+export async function applySettingsChanges(
+  options: SettingsWriteOptions,
+  actor: Actor,
+  body: Record<string, unknown>,
+  beforeWrite?: () => Promise<Response | undefined> | Response | undefined,
+): Promise<Response> {
+  return inTurn(options.manager, async () => {
+    await options.manager.load();
+    if (beforeWrite) {
+      const blocked = await beforeWrite();
+      if (blocked) return blocked;
+    }
+    const changes = parseChanges(options, body);
+    if (changes instanceof Response) return changes;
+    try {
+      await writeAll(options, changes);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Cannot preserve redacted secret')) {
+        return invalid(error.message);
+      }
+      throw error;
+    }
+    if (changes.length > 0) {
+      try {
+        await recordAudit(options, actor, changes);
+      } catch (error) {
+        // The values are saved; a failed answer would claim otherwise.
+        report(options, error, 'update');
+      }
+    }
+    const restartRequired = changes.map(({ key }) => key).filter((key) => options.schema.get(key)!.restart === true);
+    return json({ ...snapshot(options), restartRequired }, 200, NO_STORE_HEADERS);
+  });
+}
+
 async function update(request: Request, options: SettingsRoutesOptions): Promise<Response> {
   try {
     const actor = await authorizeAdmin(request, options, 'update');
@@ -319,29 +363,7 @@ async function update(request: Request, options: SettingsRoutesOptions): Promise
     const body = await readJsonWithLimit(request, { maxBytes: options.maxBodyBytes });
     if (!isPlainObject(body)) return invalid('Request body must be a JSON object');
 
-    return await inTurn(options.manager, async () => {
-      await options.manager.load();
-      const changes = parseChanges(options, body);
-      if (changes instanceof Response) return changes;
-      try {
-        await writeAll(options, changes);
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith('Cannot preserve redacted secret')) {
-          return invalid(error.message);
-        }
-        throw error;
-      }
-      if (changes.length > 0) {
-        try {
-          await recordAudit(options, actor, changes);
-        } catch (error) {
-          // The values are saved; a failed answer would claim otherwise.
-          report(options, error, 'update');
-        }
-      }
-      const restartRequired = changes.map(({ key }) => key).filter((key) => options.schema.get(key)!.restart === true);
-      return json({ ...snapshot(options), restartRequired }, 200, NO_STORE_HEADERS);
-    });
+    return await applySettingsChanges(options, actor, body);
   } catch (error) {
     return errorResponse(options, error, 'update');
   }
