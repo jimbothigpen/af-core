@@ -109,6 +109,11 @@ export type {
 } from './settings-page.js';
 
 export { providersApi, modelRolesApi } from './modelApis.js';
+export { settingsApi } from './settingsApi.js';
+export type { SettingsApi } from './settingsApi.js';
+export { GeneralSettingsPanel } from './general-settings-panel.js';
+export type { GeneralSettingsPanelProps } from './general-settings-panel.js';
+export type { SettingSource, SettingsFieldItem, SettingsPayload, SettingsUpdatePayload } from '../config/settingsRoutes.js';
 export { ProvidersPanel } from './providers-panel.js';
 export type { ProviderListItem, ProviderModelType, ProviderTypeDefinition, ProvidersPanelApi, ProvidersPanelProps } from './providers-panel.js';
 
