@@ -260,7 +260,8 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
         data text,
         expires_at integer NOT NULL,
         tenant_id text NOT NULL DEFAULT 'default',
-        created_at integer NOT NULL
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL DEFAULT 0
       );
       CREATE INDEX user_sessions_user_id_idx ON user_sessions (user_id);
       INSERT INTO users (id, email) VALUES ('u-1', 'u1@example.test');
@@ -334,7 +335,8 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
         data text,
         expires_at integer NOT NULL,
         tenant_id text NOT NULL DEFAULT 'default',
-        created_at integer NOT NULL
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL DEFAULT 0
       );
     `);
     const db = drizzle(sqlite);
