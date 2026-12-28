@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### `@agent-fabric/core`
+
+- **Breaking**: core's tables follow `docs/adoption/database.md`, through new migrations. Stop all instances before the upgrade. The runner checks every value first and throws `MigrationValueError` without changing anything. (`core-942`)
+  - PostgreSQL: `api_keys.id` and `local_users.id` are `uuid`; `users.groups`, `users.preferences`, `user_sessions.data` and `api_keys.scopes` are `jsonb`; `af_events.id` is an identity column; delivery times are `timestamptz`. The Drizzle tables return arrays and objects, not JSON text, on both databases.
+  - `user_sessions` gets `subject`; `user_id` now references `users` and is null for local-user and OIDC subjects.
+  - `coreMigrations` includes the shared columns of `users`, `api_keys` and `audit_logs`; `users.email` is unique per tenant. A table of one of these names with other columns stops with `TableShapeError`.
+  - Renamed: `audit_logs.detail_json` to `detail_data` (`detailData`), `app_secrets.value` to `encrypted_value`, the full-text `columns_json` to `columns`, `claimed_until` to `claimed_until_at`, and indexes to `<table>_<columns>_idx` / `_key`.
+  - Added: missing `created_at`, `updated_at` and `tenant_id` columns; SQLite `CHECK` on yes/no columns.
+  - `convertTable` makes the new forms; `extended` has no effect. On PostgreSQL, ids that are not UUIDs need a column converter.
+
 ## 0.4.4 — 2026-12-27
 
 ### Removed

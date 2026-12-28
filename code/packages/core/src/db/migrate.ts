@@ -9,12 +9,28 @@ import {
 } from './tableShape.js';
 import type { TransactionClient } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
+import {
+  apiKeysForm,
+  appConfigForm,
+  auditLogsForm,
+  eventCursorsForm,
+  eventMarksForm,
+  eventsForm,
+  eventWebhookDeliveriesForm,
+  eventWebhooksForm,
+  idempotencyForm,
+  localUsersForm,
+  MigrationValueError,
+  userSessionsForm,
+  usersForm,
+  type MigrationMisfit,
+} from './normalize.js';
 
 /**
  * Boot-time migrations guarded by a cross-process lock so that N replicas
  * starting simultaneously cannot race. PostgreSQL uses
  * `pg_advisory_lock(hashtext(lockKey))`; SQLite relies on its single-writer
- * model plus a `ran_migrations` ledger inside an immediate transaction.
+ * model plus the `ran_migrations` table of applied migrations inside an immediate transaction.
  */
 
 export interface Migration {
@@ -34,6 +50,16 @@ export interface Migration {
   /** Optional core table whose shape is verified before the migration runs. */
   targetTable?: CoreTableName;
   run?: (tx: TransactionClient, context: { backend: DbBackend; env: NodeJS.ProcessEnv }) => unknown;
+  /**
+   * Counts present values that would not fit. The runner asks every pending
+   * migration before it changes anything. Synchronous on SQLite.
+   */
+  check?: (tx: TransactionClient) => MigrationMisfit[] | Promise<MigrationMisfit[]>;
+  /**
+   * When this column already exists (a table converted to the current form),
+   * the migration is recorded as applied without running its statements.
+   */
+  satisfiedBy?: { table: string; column: string };
 }
 
 export interface RunMigrationsOptions {
@@ -44,17 +70,42 @@ export interface RunMigrationsOptions {
   dryRun?: boolean;
 }
 
-const LEDGER_PG = `
+const APPLIED_PG = `
 CREATE TABLE IF NOT EXISTS ran_migrations (
   id text PRIMARY KEY,
-  applied_at timestamptz NOT NULL DEFAULT now()
+  applied_at timestamptz NOT NULL DEFAULT now(),
+  tenant_id text NOT NULL DEFAULT 'default',
+  created_at timestamptz NOT NULL DEFAULT now()
 )`;
 
-const LEDGER_SQLITE = `
-CREATE TABLE IF NOT EXISTS ran_migrations (
+const appliedSqlite = (table: string): string => `
+CREATE TABLE IF NOT EXISTS ${table} (
   id text PRIMARY KEY,
-  applied_at integer NOT NULL
+  applied_at integer NOT NULL,
+  tenant_id text NOT NULL DEFAULT 'default',
+  created_at integer NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
 )`;
+
+/** Gives a `ran_migrations` table made by an earlier release its current form. */
+async function upgradeAppliedPg(connection: { query: (sql: string) => Promise<{ rows: unknown[] }> }): Promise<void> {
+  const { rows } = await connection.query(`SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'ran_migrations' AND column_name = 'created_at'`);
+  if (rows.length > 0) return;
+  await connection.query(`ALTER TABLE ran_migrations ADD COLUMN IF NOT EXISTS tenant_id text NOT NULL DEFAULT 'default'`);
+  await connection.query('ALTER TABLE ran_migrations ADD COLUMN created_at timestamptz NOT NULL DEFAULT now()');
+  await connection.query('UPDATE ran_migrations SET created_at = applied_at');
+}
+
+function ensureAppliedSqlite(sqlite: SqliteDbClient['sqlite']): void {
+  sqlite.exec(appliedSqlite('ran_migrations'));
+  const columns = sqlite.prepare<[], { name: string }>('PRAGMA table_info(ran_migrations)').all();
+  if (columns.some((column) => column.name === 'created_at')) return;
+  sqlite.exec(appliedSqlite('ran_migrations_new'));
+  sqlite.exec(`INSERT INTO ran_migrations_new (id, applied_at, created_at)
+    SELECT id, applied_at, applied_at FROM ran_migrations`);
+  sqlite.exec('DROP TABLE ran_migrations');
+  sqlite.exec('ALTER TABLE ran_migrations_new RENAME TO ran_migrations');
+}
 
 const APP_CONFIG_PG = `CREATE TABLE IF NOT EXISTS app_config (
         key text PRIMARY KEY,
@@ -74,6 +125,7 @@ const APP_CONFIG_SQLITE = `CREATE TABLE IF NOT EXISTS app_config (
 
 const migration0004TenantAppConfig: Migration = {
   id: '0004_tenant_app_config',
+  satisfiedBy: { table: 'app_config', column: 'created_at' },
   pg: [
     `LOCK TABLE app_config IN ACCESS EXCLUSIVE MODE`,
     `DO $$
@@ -355,8 +407,7 @@ const migration0003LocalUserRevocation: Migration = {
   ],
 };
 
-/** Core schema shared by every `af-*` service. */
-export const coreMigrations: Migration[] = [
+const baseMigrations: Migration[] = [
   {
     id: '0001_core_tables',
     pg: [
@@ -469,6 +520,7 @@ export const coreMigrations: Migration[] = [
   migration0004TenantAppConfig,
   {
     id: '0005_user_sessions_text_user_id',
+    satisfiedBy: { table: 'user_sessions', column: 'subject' },
     pg: [
       `LOCK TABLE user_sessions IN ACCESS EXCLUSIVE MODE`,
       `DO $$
@@ -521,19 +573,31 @@ export const coreMigrations: Migration[] = [
 ];
 
 /** Migrations for `af_events`, `af_event_marks`, and `af_event_cursors`. */
-export const eventMigrations: Migration[] = [migration0007Events, migration0009EventCursors];
+export const eventMigrations: Migration[] = [
+  migration0007Events,
+  migration0009EventCursors,
+  eventsForm,
+  eventMarksForm,
+  eventCursorsForm,
+];
 
 /** Migrations for `af_event_webhooks` and `af_event_webhook_deliveries`. */
 export const eventWebhookMigrations: Migration[] = [
   migration0008EventWebhooks,
   migration0010EventWebhookDeliveries,
+  eventWebhooksForm,
+  eventWebhookDeliveriesForm,
 ];
 
 /** Migrations for `local_users`. `createDbApiKeyStore` reads this table, also in services with users of their own. */
-export const localUsersMigrations: Migration[] = [migration0002LocalUsers, migration0003LocalUserRevocation];
+export const localUsersMigrations: Migration[] = [
+  migration0002LocalUsers,
+  migration0003LocalUserRevocation,
+  localUsersForm,
+];
 
 /** Migrations for `af_idempotency`. */
-export const idempotencyMigrations: Migration[] = [migration0006Idempotency];
+export const idempotencyMigrations: Migration[] = [migration0006Idempotency, idempotencyForm];
 
 /** Migrations for `app_config` (settings store). */
 export const settingsMigrations: Migration[] = [
@@ -543,6 +607,7 @@ export const settingsMigrations: Migration[] = [
     sqlite: [APP_CONFIG_SQLITE],
   },
   migration0004TenantAppConfig,
+  appConfigForm,
 ];
 
 /** Migrations for `user_sessions` (no foreign key to `users`). */
@@ -572,6 +637,7 @@ export const sessionMigrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id)`,
     ],
   },
+  userSessionsForm,
 ];
 
 const USERS_MANAGED_INDEXES = new Set(['users_email_key', 'users_tenant_email_key']);
@@ -729,6 +795,7 @@ export const usersMigrations: Migration[] = [
       });
     },
   },
+  usersForm,
 ];
 
 /**
@@ -755,6 +822,7 @@ export const apiKeysMigrations: Migration[] = [
       ]);
     },
   },
+  apiKeysForm,
 ];
 
 /**
@@ -789,6 +857,32 @@ export const auditMigrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS audit_logs_tenant_created_id_idx ON audit_logs (tenant_id, created_at, id)`,
     ],
   },
+  auditLogsForm,
+];
+
+const without = (migrations: Migration[], form: Migration): Migration[] => migrations.filter((m) => m !== form);
+
+/**
+ * Core schema shared by every `af-*` service, in one form: `users`, `api_keys`
+ * and `audit_logs` carry the shared columns.
+ */
+export const coreMigrations: Migration[] = [
+  ...baseMigrations,
+  ...without(usersMigrations, usersForm),
+  ...without(apiKeysMigrations, apiKeysForm),
+  ...without(auditMigrations, auditLogsForm),
+  appConfigForm,
+  localUsersForm,
+  usersForm,
+  userSessionsForm,
+  apiKeysForm,
+  auditLogsForm,
+  idempotencyForm,
+  eventsForm,
+  eventMarksForm,
+  eventCursorsForm,
+  eventWebhooksForm,
+  eventWebhookDeliveriesForm,
 ];
 
 export interface MigrationResult {
@@ -800,8 +894,8 @@ export interface MigrationResult {
 export async function pendingMigrations(client: DbClient, migrations: Migration[]): Promise<string[]> {
   let ids: string[];
   if (client.backend === 'postgres') {
-    const exists = await client.pool.query<{ ledger: string | null }>("SELECT to_regclass('ran_migrations')::text AS ledger");
-    ids = exists.rows[0]?.ledger
+    const exists = await client.pool.query<{ name: string | null }>("SELECT to_regclass('ran_migrations')::text AS name");
+    ids = exists.rows[0]?.name
       ? (await client.pool.query<{ id: string }>('SELECT id FROM ran_migrations')).rows.map((row) => row.id)
       : [];
   } else {
@@ -823,10 +917,28 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
   try {
     await connection.query('SET statement_timeout = 0');
     await connection.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
+    const tx: TransactionClient = {
+      backend: 'postgres',
+      db: drizzlePg(connection, { schema: pgSchema }),
+      pool: client.pool,
+      client: connection,
+    };
+    const found = await connection.query<{ name: string | null }>("SELECT to_regclass('ran_migrations')::text AS name");
+    const before = new Set(
+      found.rows[0]?.name
+        ? (await connection.query<{ id: string }>('SELECT id FROM ran_migrations')).rows.map((row) => row.id)
+        : [],
+    );
+    const misfits: MigrationMisfit[] = [];
+    for (const migration of new Set(migrations)) {
+      if (!before.has(migration.id) && migration.check) misfits.push(...(await migration.check(tx)));
+    }
+    if (misfits.length > 0) throw new MigrationValueError(misfits);
     await connection.query('BEGIN');
     try {
       await connection.query("SELECT pg_advisory_xact_lock(0, hashtext('af_core_ran_migrations'))");
-      await connection.query(LEDGER_PG);
+      await connection.query(APPLIED_PG);
+      await upgradeAppliedPg(connection);
       await connection.query('COMMIT');
     } catch (error) {
       await connection.query('ROLLBACK');
@@ -844,7 +956,7 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
         continue;
       }
       if (migration.targetTable && !checkedTables.has(migration.targetTable)) {
-        const shape = await checkPgTableShape(connection, migration.targetTable);
+        const shape = await checkPgTableShape(connection, migration.targetTable, true);
         if (!shape.matches) {
           throw new TableShapeError(migration.targetTable, shape.differences);
         }
@@ -852,17 +964,20 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       }
       await connection.query('BEGIN');
       try {
-        for (const statement of migration.pg) await connection.query(statement);
-        if (migration.run) {
-          await migration.run({
-            backend: 'postgres',
-            db: drizzlePg(connection, { schema: pgSchema }),
-            pool: client.pool,
-            client: connection,
-          }, { backend: 'postgres', env: options.env ?? process.env });
+        const satisfied = migration.satisfiedBy
+          ? (await connection.query(
+              `SELECT 1 FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2`,
+              [migration.satisfiedBy.table, migration.satisfiedBy.column],
+            )).rows.length > 0
+          : false;
+        if (!satisfied) {
+          for (const statement of migration.pg) await connection.query(statement);
+          await migration.run?.(tx, { backend: 'postgres', env: options.env ?? process.env });
         }
         await connection.query('INSERT INTO ran_migrations (id) VALUES ($1)', [migration.id]);
         await connection.query('COMMIT');
+        done.add(migration.id);
         applied.push(migration.id);
       } catch (error) {
         await connection.query('ROLLBACK');
@@ -900,12 +1015,12 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
   const applied: string[] = [];
   const skipped: string[] = [];
 
-  const ledgerExists = Boolean(
+  const hasApplied = Boolean(
     sqlite
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ran_migrations'")
       .get(),
   );
-  const done = ledgerExists
+  const done = hasApplied
     ? new Set(
         sqlite
           .prepare<[], { id: string }>('SELECT id FROM ran_migrations')
@@ -914,6 +1029,14 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
       )
     : new Set<string>();
   const checkedTables = new Set<CoreTableName>();
+
+  const misfits: MigrationMisfit[] = [];
+  for (const migration of new Set(migrations)) {
+    if (!done.has(migration.id) && migration.check) {
+      misfits.push(...(migration.check({ backend: 'sqlite', db: client.db, sqlite }) as MigrationMisfit[]));
+    }
+  }
+  if (misfits.length > 0) throw new MigrationValueError(misfits);
 
   for (const migration of migrations) {
     if (done.has(migration.id)) {
@@ -930,21 +1053,28 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
     try {
       let wasApplied = false;
       const applyOne = sqlite.transaction(() => {
-        sqlite.exec(LEDGER_SQLITE);
+        ensureAppliedSqlite(sqlite);
         // Re-check inside the IMMEDIATE write lock so concurrent processes
         // that read `ran_migrations` before committing do not re-apply.
         if (sqlite.prepare('SELECT 1 FROM ran_migrations WHERE id = ?').get(migration.id)) {
           return;
         }
         if (migration.targetTable && !checkedTables.has(migration.targetTable)) {
-          const shape = checkSqliteTableShape(sqlite, migration.targetTable);
+          const shape = checkSqliteTableShape(sqlite, migration.targetTable, true);
           if (!shape.matches) {
             throw new TableShapeError(migration.targetTable, shape.differences);
           }
           checkedTables.add(migration.targetTable);
         }
-        for (const statement of migration.sqlite) sqlite.exec(statement);
-        const result = migration.run?.(
+        const satisfied = migration.satisfiedBy
+          ? Boolean(
+              sqlite
+                .prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?')
+                .get(migration.satisfiedBy.table, migration.satisfiedBy.column),
+            )
+          : false;
+        if (!satisfied) for (const statement of migration.sqlite) sqlite.exec(statement);
+        const result = satisfied ? undefined : migration.run?.(
           { backend: 'sqlite', db: client.db, sqlite },
           { backend: 'sqlite', env: options.env ?? process.env },
         );
@@ -974,6 +1104,7 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
       });
 
       applyOne.immediate();
+      done.add(migration.id);
       if (wasApplied) {
         applied.push(migration.id);
       } else {
@@ -990,7 +1121,7 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
 
 /**
  * Applies pending migrations under an advisory lock. Safe to call from every
- * replica on boot; only the lock holder applies, the rest observe the ledger.
+ * replica on boot; only the lock holder applies, the rest see them as applied.
  */
 export async function runAdvisoryMigrations(
   client: DbClient,

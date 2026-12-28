@@ -397,7 +397,7 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
         expect(webhookDump).not.toContain(secretVal);
         expect(webhookDump).not.toContain(prevSecretVal);
 
-        const secretRows = await client.pool.query<{ value: string }>('SELECT value FROM app_secrets');
+        const secretRows = await client.pool.query<{ value: string }>('SELECT encrypted_value AS value FROM app_secrets');
         expect(secretRows.rows.length).toBeGreaterThan(0);
         for (const row of secretRows.rows) {
           expect(row.value).toMatch(/^enc:v[12]:/);
@@ -411,7 +411,7 @@ it('saves, reads, and lists subscriptions with tenant, subject, and key id', asy
         expect(webhookDump).not.toContain(prevSecretVal);
 
         const secretRows = client.sqlite
-          .prepare<[], { value: string }>('SELECT value FROM app_secrets')
+          .prepare<[], { value: string }>('SELECT encrypted_value AS value FROM app_secrets')
           .all();
         expect(secretRows.length).toBeGreaterThan(0);
         for (const row of secretRows) {

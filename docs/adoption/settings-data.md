@@ -444,6 +444,8 @@ Always return the result: on PostgreSQL it is a Promise that the runner waits fo
 | `apiKeysMigrations` | `api_keys` |
 | `auditMigrations` | `audit_logs` |
 
+`convertTable` makes core's one form of each table, so `extended` has no effect. A mapped `user_sessions.user_id` is taken as `subject` unless `subject` is mapped. See [database conventions](database.md#cores-tables).
+
 ### What changes for users
 
 - Concurrent replica boots serialize behind `pg_advisory_lock` (PostgreSQL) or immediate transactions (SQLite).

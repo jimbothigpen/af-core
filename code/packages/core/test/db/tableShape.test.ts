@@ -13,6 +13,7 @@ import {
   usersMigrations,
   type SqliteDbClient,
 } from '../../src/db/index.js';
+import { core044 } from './normalizeFixture.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
 const AF_TASK_PG_USERS = `
@@ -176,7 +177,7 @@ describe('tableShape and opt-in shared table migrations (SQLite)', () => {
     const allMigrations = [...coreMigrations, ...usersMigrations, ...apiKeysMigrations, ...auditMigrations];
 
     const first = await runAdvisoryMigrations(db, { migrations: allMigrations });
-    expect(first.applied).toEqual(allMigrations.map((m) => m.id));
+    expect(first.applied).toEqual([...new Set(allMigrations.map((m) => m.id))]);
 
     const second = await runAdvisoryMigrations(db, { migrations: allMigrations });
     expect(second.applied).toEqual([]);
@@ -214,7 +215,7 @@ describe('tableShape and opt-in shared table migrations (SQLite)', () => {
 
   it('extends a pre-task database and preserves all existing rows and foreign keys', async () => {
     const db = await openSqlite();
-    await runAdvisoryMigrations(db, { migrations: coreMigrations });
+    await runAdvisoryMigrations(db, { migrations: core044 });
 
     const now = Date.now();
     db.sqlite
@@ -232,12 +233,8 @@ describe('tableShape and opt-in shared table migrations (SQLite)', () => {
 
     const optIn = [...coreMigrations, ...usersMigrations, ...apiKeysMigrations, ...auditMigrations];
     const upgrade = await runAdvisoryMigrations(db, { migrations: optIn });
-    expect(upgrade.skipped).toEqual(coreMigrations.map((m) => m.id));
-    expect(upgrade.applied).toEqual([
-      ...usersMigrations.map((m) => m.id),
-      ...apiKeysMigrations.map((m) => m.id),
-      ...auditMigrations.map((m) => m.id),
-    ]);
+    const done = new Set(core044.map((m) => m.id));
+    expect(upgrade.applied).toEqual([...new Set(optIn.map((m) => m.id))].filter((id) => !done.has(id)));
 
     const userRow = db.sqlite.prepare('SELECT * FROM users WHERE id = ?').get('u1') as Record<string, unknown>;
     expect(userRow.email).toBe('alice@example.com');
@@ -259,7 +256,7 @@ describe('tableShape and opt-in shared table migrations (SQLite)', () => {
     expect(auditRow.action).toBe('login');
     expect(auditRow.ip).toBeNull();
     expect(auditRow.user_agent).toBeNull();
-    expect(auditRow.detail_json).toBeNull();
+    expect(auditRow.detail_data).toBeNull();
 
     // Foreign key to users still works
     expect(db.sqlite.prepare('SELECT id FROM user_sessions WHERE user_id = ?').all('u1')).toHaveLength(1);
@@ -346,7 +343,7 @@ describe.skipIf(!testDbUrl)('tableShape and opt-in shared table migrations (Post
     const allMigrations = [...coreMigrations, ...usersMigrations, ...apiKeysMigrations, ...auditMigrations];
 
     const first = await runAdvisoryMigrations(client, { migrations: allMigrations });
-    expect(first.applied).toEqual(allMigrations.map((m) => m.id));
+    expect(first.applied).toEqual([...new Set(allMigrations.map((m) => m.id))]);
 
     const second = await runAdvisoryMigrations(client, { migrations: allMigrations });
     expect(second.applied).toEqual([]);
@@ -373,7 +370,7 @@ describe.skipIf(!testDbUrl)('tableShape and opt-in shared table migrations (Post
 
   it('extends a pre-task database and preserves all existing rows', async () => {
     const client = await schema.createClient();
-    await runAdvisoryMigrations(client, { migrations: coreMigrations });
+    await runAdvisoryMigrations(client, { migrations: core044 });
 
     const { rows: userInsert } = await client.pool.query<{ id: string }>(
       `INSERT INTO users (email, username, role, tenant_id) VALUES ($1, $2, $3, $4) RETURNING id`,
@@ -383,7 +380,7 @@ describe.skipIf(!testDbUrl)('tableShape and opt-in shared table migrations (Post
 
     await client.pool.query(
       `INSERT INTO api_keys (id, user_id, name, key_hash, key_prefix, tenant_id) VALUES ($1, $2, $3, $4, $5, $6)`,
-      ['k1', userId, 'ci-key', 'hash-1', 'af_1234', 'tenant-a'],
+      ['cccccccc-0000-4000-8000-000000000001', userId, 'ci-key', 'hash-1', 'af_1234', 'tenant-a'],
     );
     await client.pool.query(
       `INSERT INTO audit_logs (actor, action, tenant_id) VALUES ($1, $2, $3)`,
@@ -392,12 +389,8 @@ describe.skipIf(!testDbUrl)('tableShape and opt-in shared table migrations (Post
 
     const optIn = [...coreMigrations, ...usersMigrations, ...apiKeysMigrations, ...auditMigrations];
     const upgrade = await runAdvisoryMigrations(client, { migrations: optIn });
-    expect(upgrade.skipped).toEqual(coreMigrations.map((m) => m.id));
-    expect(upgrade.applied).toEqual([
-      ...usersMigrations.map((m) => m.id),
-      ...apiKeysMigrations.map((m) => m.id),
-      ...auditMigrations.map((m) => m.id),
-    ]);
+    const done = new Set(core044.map((m) => m.id));
+    expect(upgrade.applied).toEqual([...new Set(optIn.map((m) => m.id))].filter((id) => !done.has(id)));
 
     const { rows: usersRows } = await client.pool.query<Record<string, unknown>>(
       'SELECT * FROM users WHERE id = $1',
@@ -405,9 +398,9 @@ describe.skipIf(!testDbUrl)('tableShape and opt-in shared table migrations (Post
     );
     expect(usersRows[0]).toMatchObject({
       email: 'alice@example.com',
-      groups: '[]',
+      groups: [],
       session_version: 1,
-      preferences: '{}',
+      preferences: {},
       issuer: null,
       oidc_subject: null,
       last_login_at: null,
@@ -415,11 +408,11 @@ describe.skipIf(!testDbUrl)('tableShape and opt-in shared table migrations (Post
 
     const { rows: keyRows } = await client.pool.query<Record<string, unknown>>(
       'SELECT * FROM api_keys WHERE id = $1',
-      ['k1'],
+      ['cccccccc-0000-4000-8000-000000000001'],
     );
     expect(keyRows[0]).toMatchObject({
       name: 'ci-key',
-      scopes: '[]',
+      scopes: [],
       expires_at: null,
       created_by: null,
       hash_kind: null,
@@ -433,7 +426,7 @@ describe.skipIf(!testDbUrl)('tableShape and opt-in shared table migrations (Post
       action: 'login',
       ip: null,
       user_agent: null,
-      detail_json: null,
+      detail_data: null,
     });
   });
 

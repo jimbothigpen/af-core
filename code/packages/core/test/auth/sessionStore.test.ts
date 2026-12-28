@@ -151,7 +151,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           const transaction = withTransaction(client, async (tx) => {
             if (tx.backend !== 'sqlite') throw new Error('Expected sqlite');
             tx.sqlite
-              .prepare("INSERT INTO user_sessions (id, user_id, data, expires_at, tenant_id, created_at) VALUES ('rolled-back', ?, '{}', ?, 'tenant-a', ?)")
+              .prepare("INSERT INTO user_sessions (id, subject, data, expires_at, tenant_id, created_at) VALUES ('rolled-back', ?, '{}', ?, 'tenant-a', ?)")
               .run(userA, nowMs + 60_000, nowMs);
             started();
             await gate;

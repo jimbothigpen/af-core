@@ -9,6 +9,7 @@ import {
   type EncryptionOptions,
 } from '../config/crypto.js';
 import type { DbClient } from '../db/client.js';
+import { appSecretsForm } from '../db/normalize.js';
 import { runAdvisoryMigrations, type Migration } from '../db/migrate.js';
 import { resolveTenantId } from '../db/tenant.js';
 import { withTransaction, withWriteLock, type TransactionClient } from '../db/transaction.js';
@@ -58,6 +59,7 @@ export const secretStoreMigrations: Migration[] = [
         WHERE deleted_at IS NULL`,
     ],
   },
+  appSecretsForm,
 ];
 
 export interface SqlSecretStoreOptions extends EncryptionOptions {
@@ -192,7 +194,7 @@ export class SqlSecretStore implements SecretStore {
       );
       const nextVersion = (rows[0]?.max_version ?? 0) + 1;
       await tx.client.query(
-        'INSERT INTO app_secrets (tenant_id, key, version, value, deleted_at) VALUES ($1, $2, $3, $4, NULL)',
+        'INSERT INTO app_secrets (tenant_id, key, version, encrypted_value, deleted_at) VALUES ($1, $2, $3, $4, NULL)',
         [this.tenantId, key, nextVersion, encryptedValue],
       );
       if (this.keepVersions > 0) {
@@ -219,7 +221,7 @@ export class SqlSecretStore implements SecretStore {
     const nextVersion = (row?.max_version ?? 0) + 1;
     tx.sqlite
       .prepare(
-        'INSERT INTO app_secrets (tenant_id, key, version, value, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+        'INSERT INTO app_secrets (tenant_id, key, version, encrypted_value, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
       )
       .run(this.tenantId, key, nextVersion, encryptedValue, Date.now());
     if (this.keepVersions > 0) {
@@ -272,22 +274,22 @@ export class SqlSecretStore implements SecretStore {
     await this.ensureSchema();
 
     if (this.client.backend === 'postgres') {
-      const { rows } = await this.client.pool.query<{ value: string; deleted_at: Date | null }>(
-        'SELECT value, deleted_at FROM app_secrets WHERE tenant_id = $1 AND key = $2 ORDER BY version DESC LIMIT 1',
+      const { rows } = await this.client.pool.query<{ encrypted_value: string; deleted_at: Date | null }>(
+        'SELECT encrypted_value, deleted_at FROM app_secrets WHERE tenant_id = $1 AND key = $2 ORDER BY version DESC LIMIT 1',
         [this.tenantId, key],
       );
       const row = rows[0];
       if (!row || row.deleted_at !== null) return null;
-      return this.decryptValue(row.value);
+      return this.decryptValue(row.encrypted_value);
     }
 
     const row = this.client.sqlite
-      .prepare<[string, string], { value: string; deleted_at: number | null }>(
-        'SELECT value, deleted_at FROM app_secrets WHERE tenant_id = ? AND key = ? ORDER BY version DESC LIMIT 1',
+      .prepare<[string, string], { encrypted_value: string; deleted_at: number | null }>(
+        'SELECT encrypted_value, deleted_at FROM app_secrets WHERE tenant_id = ? AND key = ? ORDER BY version DESC LIMIT 1',
       )
       .get(this.tenantId, key);
     if (!row || row.deleted_at !== null) return null;
-    return this.decryptValue(row.value);
+    return this.decryptValue(row.encrypted_value);
   }
 
   async getJson(path: string): Promise<Record<string, unknown> | null> {
@@ -324,7 +326,7 @@ export class SqlSecretStore implements SecretStore {
 
     if (this.client.backend === 'postgres') {
       await this.client.pool.query(
-        'UPDATE app_secrets SET deleted_at = now() WHERE tenant_id = $1 AND key = $2 AND deleted_at IS NULL',
+        'UPDATE app_secrets SET deleted_at = now(), updated_at = now() WHERE tenant_id = $1 AND key = $2 AND deleted_at IS NULL',
         [this.tenantId, key],
       );
       return;
@@ -334,9 +336,9 @@ export class SqlSecretStore implements SecretStore {
     await withWriteLock(sqliteClient, () => {
       sqliteClient.sqlite
         .prepare(
-          'UPDATE app_secrets SET deleted_at = ? WHERE tenant_id = ? AND key = ? AND deleted_at IS NULL',
+          'UPDATE app_secrets SET deleted_at = ?, updated_at = ? WHERE tenant_id = ? AND key = ? AND deleted_at IS NULL',
         )
-        .run(Date.now(), this.tenantId, key);
+        .run(Date.now(), Date.now(), this.tenantId, key);
     });
   }
 

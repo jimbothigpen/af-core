@@ -265,7 +265,8 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
             token = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.token ELSE existing.token END,
             fingerprint = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.fingerprint ELSE existing.fingerprint END,
             reply = CASE WHEN existing.expires_at <= clock_timestamp() THEN NULL ELSE existing.reply END,
-            expires_at = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.expires_at ELSE existing.expires_at END
+            expires_at = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.expires_at ELSE existing.expires_at END,
+            updated_at = CASE WHEN existing.expires_at <= clock_timestamp() THEN now() ELSE existing.updated_at END
           RETURNING token, fingerprint, reply
         `, [key, record.token, record.fingerprint, ttlSeconds]);
         const row = result.rows[0]!;
@@ -274,7 +275,7 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
       async renew(key, token, ttlSeconds) {
         const result = await pool.query(`
           UPDATE af_idempotency
-          SET expires_at = clock_timestamp() + $3 * interval '1 second'
+          SET expires_at = clock_timestamp() + $3 * interval '1 second', updated_at = now()
           WHERE key = $1 AND token = $2 AND reply IS NULL AND expires_at > clock_timestamp()
         `, [key, token, ttlSeconds]);
         return result.rowCount === 1;
@@ -282,7 +283,7 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
       async complete(key, token, reply, ttlSeconds) {
         const result = await pool.query(`
           UPDATE af_idempotency
-          SET reply = $3, expires_at = clock_timestamp() + $4 * interval '1 second'
+          SET reply = $3, expires_at = clock_timestamp() + $4 * interval '1 second', updated_at = now()
           WHERE key = $1 AND token = $2 AND expires_at > clock_timestamp()
         `, [key, token, reply, ttlSeconds]);
         return result.rowCount === 1;
@@ -309,7 +310,8 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
              token = excluded.token,
              fingerprint = excluded.fingerprint,
              reply = NULL,
-             expires_at = excluded.expires_at`,
+             expires_at = excluded.expires_at,
+             updated_at = excluded.updated_at`,
         )
         .run(key, token, fingerprint, expiresAtMs);
       return { token, fingerprint } satisfies IdempotencyRecord;
@@ -337,10 +339,10 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
         const result = sqlite
           .prepare(
             `UPDATE af_idempotency
-             SET expires_at = ?
+             SET expires_at = ?, updated_at = ?
              WHERE key = ? AND token = ? AND reply IS NULL AND expires_at > ?`,
           )
-          .run(expiresAtMs, key, token, nowMs);
+          .run(expiresAtMs, nowMs, key, token, nowMs);
         return result.changes === 1;
       });
     },
@@ -351,10 +353,10 @@ export function createSqlIdempotencyStore(client: DbClient): IdempotencyStore {
         const result = sqlite
           .prepare(
             `UPDATE af_idempotency
-             SET reply = ?, expires_at = ?
+             SET reply = ?, expires_at = ?, updated_at = ?
              WHERE key = ? AND token = ? AND expires_at > ?`,
           )
-          .run(reply, expiresAtMs, key, token, nowMs);
+          .run(reply, expiresAtMs, nowMs, key, token, nowMs);
         return result.changes === 1;
       });
     },
@@ -412,7 +414,8 @@ async function claimInTransaction(
           token = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.token ELSE existing.token END,
           fingerprint = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.fingerprint ELSE existing.fingerprint END,
           reply = CASE WHEN existing.expires_at <= clock_timestamp() THEN NULL ELSE existing.reply END,
-          expires_at = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.expires_at ELSE existing.expires_at END
+          expires_at = CASE WHEN existing.expires_at <= clock_timestamp() THEN EXCLUDED.expires_at ELSE existing.expires_at END,
+          updated_at = CASE WHEN existing.expires_at <= clock_timestamp() THEN now() ELSE existing.updated_at END
         RETURNING token, fingerprint, reply
       `, [key, record.token, record.fingerprint, ttlSeconds]);
       const row = result.rows[0]!;
@@ -468,14 +471,14 @@ async function completeInTransaction(
   if (tx.backend === 'postgres') {
     await tx.client.query(`
       UPDATE af_idempotency
-      SET reply = $2, expires_at = clock_timestamp() + $3 * interval '1 second'
+      SET reply = $2, expires_at = clock_timestamp() + $3 * interval '1 second', updated_at = now()
       WHERE key = $1
     `, [key, reply, ttlSeconds]);
     return;
   }
   tx.sqlite
-    .prepare('UPDATE af_idempotency SET reply = ?, expires_at = ? WHERE key = ?')
-    .run(reply, Date.now() + Math.ceil(ttlSeconds * 1000), key);
+    .prepare('UPDATE af_idempotency SET reply = ?, expires_at = ?, updated_at = ? WHERE key = ?')
+    .run(reply, Date.now() + Math.ceil(ttlSeconds * 1000), Date.now(), key);
 }
 
 /** Removes expired records; a failure here never fails the caller's write. */

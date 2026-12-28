@@ -88,6 +88,38 @@ CREATE INDEX IF NOT EXISTS documents_tenant_id_status_idx
 
 ---
 
+## Core's Tables
+
+Core's migrations bring core's own tables to these rules. `coreMigrations` and each per-part list carry the migrations for their tables.
+
+- `users`, `api_keys` and `audit_logs` have one form, with the shared columns. `email` is unique per tenant.
+- `user_sessions.id` is a hash of the session id, not an `id` in the sense of rule 2: it stays `text`.
+- `user_sessions.subject` is the signed-in subject: a `users.id`, a `local_users.id` or an identity provider's subject. `user_id` references `users` and is null unless the subject is a `users.id`.
+- `api_keys.user_id` is null for the key of a machine. The foreign key is added where every present value names a user.
+- `users.groups`, `users.preferences`, `user_sessions.data`, `api_keys.scopes` and `audit_logs.detail_data` are structured values.
+
+Before anything changes, the runner counts the values that do not fit a new type and throws `MigrationValueError` with table, column and count. It also stops on a foreign key of another table that references `api_keys.id` or `local_users.id` as text. On PostgreSQL an id fits `uuid` in the lower-case hyphenated form only.
+
+Stop every instance of the service before the upgrade: an earlier release cannot write to the new form.
+
+### Exceptions
+
+Approved:
+
+- `app_config.value` keeps its name: the one column holds plain and encrypted values, told apart by `is_secret`.
+
+Awaiting operator approval:
+
+| File or table | Rule | Reason |
+|---------------|------|--------|
+| `af_event_webhook_deliveries.subscription_id` | 3, no foreign key | A claim may name a subscription that has no row in `af_event_webhooks`. |
+| `af_event_webhook_deliveries.event_id` | 3, `text`, no foreign key | The event may come from a service's own event log, and delivered rows outlive pruned events. |
+| `af_event_webhooks.key_id` | 3, `text`, no foreign key | The key may be a central key of another database. |
+| `af_idempotency.reply` | 6, `text` | The store takes and returns it as an opaque string. |
+| `_af_convert_meta` (made by `convertTable`) | 4, 5, 6 | A working table of `convertTable`: no `created_at` or `tenant_id`, and `meta_json`. |
+
+---
+
 ## Running Migrations with Core
 
 Register service migrations alongside `coreMigrations` and run them with `runAdvisoryMigrations`:

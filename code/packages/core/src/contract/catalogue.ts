@@ -94,6 +94,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/db': [
         'TableShapeError',
+        'MigrationValueError',
         'checkTableShape',
         'convertTable',
         'revertTable',
