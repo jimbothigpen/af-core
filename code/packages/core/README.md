@@ -154,6 +154,10 @@ with the same output budget as tool results.
 
 `createMcpClient` negotiates legacy and modern MCP protocols with outbound safeguards; see the [MCP client adoption guide](../../../docs/adoption/mcp.md#2-mcp-client) for setup, defaults, retries, pagination, and errors.
 
+- `resolve` gives the addresses of a name in place of DNS, with or without a given `fetch`; the `egress` rules apply to what it returns. A given `fetch` still resolves the name itself to connect.
+- `clientInfo: { name, version }` is what the server is told (default `@agent-fabric/core`). With `session: 'stateless'` there is no handshake, so a server on an older protocol is not told it.
+- `client.request(method, params?, { signal })` sends a method that has no function of its own, such as `skills/get`, with the same limits, timeout, session and errors. It returns the result unchecked (`unknown`). With `retries`, every method but `tools/call` is retried as a read is, so keep `retries: 0` for a method that must not run twice.
+
 ### MCP Events Client (`subscribeMcpEvents`)
 
 `subscribeMcpEvents` receives events with push/poll fallback and optional persistent cursors; see the [receiving events guide](../../../docs/adoption/mcp-events.md#2-receiving-events-subscribemcpevents-cursor-stores-and-af-mcp-events).

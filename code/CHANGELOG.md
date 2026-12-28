@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createMcpClient` takes `resolve` (used by every address check, under the `egress` rules) and `clientInfo`, and the client has `request(method, params?, { signal })` for methods without a function of their own, such as `skills/get`. A service with its own class that implements `McpLiveClient` must add `request`. (`core-999`)
+
 ### Changed
 
 - **Breaking** (`@agent-fabric/core`): `lintTools` now checks tool `scopes` against `rightsContract` instead of `mcpContract.scopeLevels` (removed): `<short>:<level>` (`mcpContract.scopeLevels`) -> `<short>:<thing>:<verb>` with a verb from `rightVerbs` (`read`, `write`, `delete`, `run`, `approve`) or `<short>:admin`. Rule `annotations` now reads the verb from the last segment: `write`, `delete`, `run` and `approve` are not read-only, while only `read` is. (`core-1001`)
