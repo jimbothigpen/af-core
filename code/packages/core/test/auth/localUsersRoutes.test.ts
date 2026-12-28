@@ -163,10 +163,11 @@ describe('localUsersRoutes', () => {
     // List users
     const listRes = await router(jsonReq('/api/auth/local-users', 'GET'));
     expect(listRes.status).toBe(200);
-    const listBody = (await listRes.json()) as { users: Array<Record<string, unknown>> };
-    expect(listBody.users).toHaveLength(2);
-    expect(listBody.users.map((u) => u.username)).toEqual(['admin-1', 'alice']);
-    expect('passwordHash' in listBody.users[0]!).toBe(false);
+    const listBody = (await listRes.json()) as { items: Array<Record<string, unknown>> };
+    expect('users' in listBody).toBe(false);
+    expect(listBody.items).toHaveLength(2);
+    expect(listBody.items.map((u) => u.username)).toEqual(['admin-1', 'alice']);
+    expect('passwordHash' in listBody.items[0]!).toBe(false);
 
     const aliceId = String(createdBody.user.id);
 
@@ -248,8 +249,9 @@ describe('localUsersRoutes', () => {
 
     // Tenant-A admin cannot see or mutate tenant-B user
     const listRes = await router(jsonReq('/api/auth/local-users', 'GET'));
-    const listBody = (await listRes.json()) as { users: Array<{ id: string }> };
-    expect(listBody.users.map((u) => u.id)).toEqual([tenantAAdmin.id]);
+    const listBody = (await listRes.json()) as { items: Array<{ id: string }> };
+    expect('users' in listBody).toBe(false);
+    expect(listBody.items.map((u) => u.id)).toEqual([tenantAAdmin.id]);
 
     const crossTenantPatch = await router(
       jsonReq(`/api/auth/local-users/${tenantBUser.id}`, 'PATCH', { role: 'admin' }),

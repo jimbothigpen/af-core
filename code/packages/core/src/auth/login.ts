@@ -234,9 +234,6 @@ export function resolveClientAddress(
   return clientIp(request, { socketAddress: peerAddress, env });
 }
 
-/** Backwards-compatible alias for {@link clientIp} (0.1.9 pre-audit name). */
-export const resolveClientIp = clientIp;
-
 export interface LocalLoginThrottleOptions extends ClientIpOptions {
   /** Attempts allowed per window; defaults to `LOCAL_LOGIN_RPM` env or 10. */
   rpm?: number;

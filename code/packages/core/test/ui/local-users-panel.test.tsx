@@ -285,7 +285,7 @@ describe('LocalUsersPanel', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/auth/local-users' && (!init?.method || init.method === 'GET')) {
-        return Response.json({ users: SAMPLE_USERS.slice(0, 2) });
+        return Response.json({ items: SAMPLE_USERS.slice(0, 2), nextCursor: null });
       }
       if (url === '/api/auth/local-users/password' && init?.method === 'POST') {
         return Response.json({ ok: true });
@@ -352,7 +352,7 @@ describe('LocalUsersPanel', () => {
     // 3. Empty list -> empty state
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => Response.json({ users: [] })),
+      vi.fn(async () => Response.json({ items: [], nextCursor: null })),
     );
     const emptyContainer = mount(
       <LocalUsersPanel localEnabled={true} isAdmin={true} canChangeOwnPassword={false} />,
@@ -364,7 +364,7 @@ describe('LocalUsersPanel', () => {
     expect(emptyContainer.querySelector('[data-state="empty"]')).not.toBeNull();
     expect(emptyContainer.textContent).toContain('No local users');
 
-    // 4. Unexpected reply (missing users array) -> error state, not empty state
+    // 4. Unexpected reply (missing items array) -> error state, not empty state
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => Response.json({ ok: true })),

@@ -50,7 +50,6 @@ export type {
 
 export {
   DEFAULT_SCRYPT_PARAMS,
-  LEGACY_SCRYPT_PARAMS,
   LocalUserConflictError,
   LocalUserNotFoundError,
   LocalUserReadOnlyError,
@@ -70,14 +69,12 @@ export {
   hashPassword,
   isBreakGlassUsername,
   isLocalAdminEnabled,
-  msgsScrypt,
   needsFirstRunBootstrap,
   needsPasswordRehash,
   parsePasswordHash,
   resolveLocalUserBySubject,
   revokeLocalUserSession,
   scryptMaxmem,
-  taskSaltHash,
   toPublicLocalUser,
   verifyPassword,
 } from './local.js';
@@ -87,7 +84,6 @@ export type {
   FirstRunBootstrapOptions,
   FirstRunStore,
   HasLocalUserSourceOptions,
-  LegacyPasswordVerifier,
   LocalAdminCredentials,
   LocalSessionActor,
   LocalSessionAuthenticatorOptions,
@@ -143,7 +139,6 @@ export {
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
   resolveClientAddress,
-  resolveClientIp,
   resetLocalLoginThrottle,
   throttleLocalLogin,
   throttleLocalLoginAsync,
@@ -240,8 +235,6 @@ export {
 export type { AuthMode, AuthModeOptions, AuthModeResolution } from './mode.js';
 
 export {
-  LEGACY_SESSION_TOKEN_VERSION,
-  LEGACY_TOKEN_ENV,
   SESSION_COOKIE_PREFIX,
   SESSION_COOKIE_SUFFIX,
   SESSION_TOKEN_VERSION,

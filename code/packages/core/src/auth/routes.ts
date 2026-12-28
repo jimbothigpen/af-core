@@ -24,7 +24,6 @@ import { isPlainObject } from './util.js';
 import {
   NO_STORE_HEADERS,
   routeErrorResponse,
-  withNoStoreAndCookies,
   type RouteErrorContext,
 } from './routeSupport.js';
 
@@ -113,11 +112,6 @@ export interface LocalLoginHandlerOptions<TUser extends AuthUserLike = AuthUserL
   throttle?: LocalLoginThrottleOption;
   /** Optional hook invoked after the session is created and before sending the response. */
   onSignedIn?: (context: LocalLoginSignedInContext<TUser>) => Promise<void> | void;
-  /** Optional response mapper to preserve legacy service fields during migration. */
-  mapResponse?: (
-    payload: SessionInfoResponse,
-    context: LocalLoginSignedInContext<TUser>,
-  ) => Promise<unknown> | unknown;
   /** Environment variables (for `LOCAL_LOGIN_ENABLED` and `PUBLIC_URL`); defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
   /** Browser CSRF and media-type guard options (core-303). */
@@ -278,14 +272,8 @@ export function createLocalLoginHandler<TUser extends AuthUserLike = AuthUserLik
         authenticated: true,
         user: sessionUser,
       };
-      const responseBody = options.mapResponse
-        ? await options.mapResponse(defaultPayload, context)
-        : defaultPayload;
-      if (responseBody instanceof Response) {
-        return withNoStoreAndCookies(responseBody, [session.setCookie]);
-      }
 
-      return jsonResponse(responseBody, 200, { ...NO_STORE_HEADERS, 'set-cookie': session.setCookie });
+      return jsonResponse(defaultPayload, 200, { ...NO_STORE_HEADERS, 'set-cookie': session.setCookie });
     } catch (error) {
       if (createdCookie) {
         const cookiePair = createdCookie.split(';')[0] ?? '';
@@ -306,11 +294,6 @@ export function createLocalLoginHandler<TUser extends AuthUserLike = AuthUserLik
 export interface SessionInfoHandlerOptions<TUser extends AuthUserLike = AuthUserLike> {
   /** Authenticates the request and returns the signed-in user/actor, or `null` if unauthenticated. */
   authenticate: (request: Request) => Promise<TUser | null | undefined> | TUser | null | undefined;
-  /** Optional response mapper to preserve legacy service fields during migration. */
-  mapResponse?: (
-    payload: SessionInfoResponse,
-    context: { rawUser: TUser | null; request: Request },
-  ) => Promise<unknown> | unknown;
   /** Optional error hook called on unexpected failures. */
   onError?: (error: unknown, context: AuthRouteErrorContext) => void;
 }
@@ -343,14 +326,7 @@ export function createSessionInfoHandler<TUser extends AuthUserLike = AuthUserLi
         ? { authenticated: true, user: toSessionInfoUser(rawUser) }
         : { authenticated: false, user: null };
 
-      const responseBody = options.mapResponse
-        ? await options.mapResponse(defaultPayload, { rawUser, request })
-        : defaultPayload;
-      if (responseBody instanceof Response) {
-        return withNoStoreAndCookies(responseBody);
-      }
-
-      return jsonResponse(responseBody, 200, NO_STORE_HEADERS);
+      return jsonResponse(defaultPayload, 200, NO_STORE_HEADERS);
     } catch (error) {
       return routeErrorResponse(error, options.onError, 'session');
     }
@@ -376,11 +352,6 @@ export interface LoginCapabilitiesHandlerOptions {
   oidc?: boolean | ((env: NodeJS.ProcessEnv) => Promise<boolean> | boolean);
   /** Optional explicit override for `bootstrap`. */
   bootstrap?: boolean | ((env: NodeJS.ProcessEnv) => Promise<boolean> | boolean);
-  /** Optional response mapper to preserve legacy service fields during migration. */
-  mapResponse?: (
-    capabilities: RouteLoginCapabilities,
-    context: { request: Request },
-  ) => Promise<unknown> | unknown;
   /** Optional error hook called on unexpected failures. */
   onError?: (error: unknown, context: AuthRouteErrorContext) => void;
 }
@@ -434,14 +405,8 @@ export function createLoginCapabilitiesHandler(
             : false;
 
       const capabilities: RouteLoginCapabilities = { local, oidc, bootstrap };
-      const responseBody = options.mapResponse
-        ? await options.mapResponse(capabilities, { request })
-        : capabilities;
-      if (responseBody instanceof Response) {
-        return withNoStoreAndCookies(responseBody);
-      }
 
-      return jsonResponse(responseBody, 200, NO_STORE_HEADERS);
+      return jsonResponse(capabilities, 200, NO_STORE_HEADERS);
     } catch (error) {
       return routeErrorResponse(error, options.onError, 'capabilities');
     }

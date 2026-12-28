@@ -6,126 +6,125 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 
 ## Settings (`coreEnv`)
 
-| Name | Type | Default | Secret | What it does | Old names |
-| --- | --- | --- | --- | --- | --- |
-| `NODE_ENV` | string |  | no | Node environment; production turns on the strict checks |  |
-| `PUBLIC_URL` | string |  | no | Public base URL of the service | `NEXTAUTH_URL` |
-| `DATA_DIR` | string |  | no | Directory below which SQLite and local files are stored (default: working directory) |  |
-| `UI_ENABLED` | bool | `true` | no | Serve the web interface |  |
-| `DOCKER` | string |  | no | Any value makes the default Ollama address point at the container host |  |
-| `SERVICE_VERSION` | string |  | no | Version reported by the service; wins over BUILD_VERSION |  |
-| `BUILD_VERSION` | string |  | no | Version of the build (default: from package.json) | `APP_VERSION`, `NEXT_PUBLIC_VERSION` |
-| `BUILD_ID` | string |  | no | Build identifier; wins over BUILD_TAG |  |
-| `BUILD_TAG` | string |  | no | Tag of the build |  |
-| `GIT_COMMIT` | string |  | no | Source commit of the build | `COMMIT_SHA`, `GIT_SHA`, `APP_REVISION` |
-| `HA_MODE` | bool | `false` | no | High-availability mode |  |
-| `REPLICAS` | int | `1` | no | Number of replicas of the service |  |
-| `INFRA_CONFIG_LOCKED` | bool | `false` | no | Refuse changes to infrastructure settings at run time |  |
-| `DB_BACKEND` | string |  | no | postgres or sqlite (default: from the database address) |  |
-| `DATABASE_URL` | string |  | yes | PostgreSQL address; wins over the old DATABASE_* address parts |  |
-| `DATABASE_READ_URL` | string |  | yes | PostgreSQL address of a read replica |  |
-| `DB_HOST` | string |  | no | PostgreSQL host, when DATABASE_URL is not set | `DATABASE_HOST` |
-| `DB_PORT` | int |  | no | PostgreSQL port, when DATABASE_URL is not set | `DATABASE_PORT` |
-| `DB_NAME` | string |  | no | PostgreSQL database, when DATABASE_URL is not set | `DATABASE_NAME` |
-| `DB_USER` | string |  | no | PostgreSQL user, when DATABASE_URL is not set | `DATABASE_USER` |
-| `DB_PASSWORD` | string |  | yes | PostgreSQL password, when DATABASE_URL is not set | `DATABASE_PASSWORD` |
-| `DB_SSL` | string |  | no | TLS mode: disable, require or verify-full | `DATABASE_SSL_MODE` |
-| `DB_SSL_CA_FILE` | string |  | no | Path of the CA certificate for the database |  |
-| `DB_POOL_MAX` | int | `10` | no | Largest number of pooled connections | `DATABASE_POOL_MAX` |
-| `DB_CONNECT_TIMEOUT_MS` | int | `10000` | no | Time limit for a connection |  |
-| `DB_IDLE_TIMEOUT_MS` | int | `30000` | no | Time after which an idle connection is closed |  |
-| `DB_STATEMENT_TIMEOUT_MS` | int | `0` | no | Time limit for a statement; 0 sets none |  |
-| `PGVECTOR_DIMS` | int |  | no | Dimensions of the pgvector columns (declared only; core does not read it) |  |
-| `TEST_DATABASE_URL` | string |  | yes | PostgreSQL address used by the test helpers |  |
-| `AUTH_MODE` | string | `required` | no | required, or open-dev for development without sign-in |  |
-| `AUTH_OPEN_DEV_ALLOW_REMOTE` | bool | `false` | no | Allow open-dev on a bind address that is not loopback |  |
-| `AUTH_SESSION_SECRET` | string |  | yes | Key that signs sessions |  |
-| `AUTH_SESSION_SECRET_PREVIOUS` | string |  | yes | Previous session key, accepted during a rotation |  |
-| `AUTH_SESSION_MAX_AGE_SECONDS` | int | `604800` | no | Lifetime of a session | `AUTH_SESSION_TTL_SECONDS` |
-| `SESSION_ALLOW_LEGACY_TOKENS` | bool | `false` | no | Accept session tokens without a purpose |  |
-| `TRUST_PROXY` | string | `0` | no | Trusted proxies: number of hops or address list |  |
-| `LOCAL_LOGIN_ENABLED` | bool | `true` | no | Sign-in with local users |  |
-| `LOCAL_LOGIN_RPM` | int | `10` | no | Login attempts per caller and window |  |
-| `LOCAL_LOGIN_GLOBAL_RPM` | int | `100` | no | Login attempts of all callers per window |  |
-| `LOCAL_LOGIN_WINDOW_MS` | int | `60000` | no | Length of the login rate-limit window |  |
-| `LOCAL_ADMIN_ENABLED` | bool | `true` | no | Allow the administrator from the environment |  |
-| `LOCAL_ADMIN_USERNAME` | string |  | no | User name of the administrator from the environment |  |
-| `LOCAL_ADMIN_PASSWORD_HASH` | string |  | yes | Password hash of the administrator from the environment |  |
-| `OIDC_ENABLED` | bool |  | no | Sign-in with OpenID Connect |  |
-| `OIDC_ISSUER` | string |  | no | Issuer URL | `OIDC_ISSUER_URL` |
-| `OIDC_CLIENT_ID` | string |  | no | Client id |  |
-| `OIDC_CLIENT_SECRET` | string |  | yes | Client secret |  |
-| `OIDC_REDIRECT_URI` | string |  | no | Redirect URI registered at the issuer |  |
-| `OIDC_SCOPES` | string | `openid profile email` | no | Requested scopes |  |
-| `OIDC_USERNAME_CLAIM` | string | `preferred_username` | no | Claim that holds the user name (declared only; core does not read it) |  |
-| `OIDC_GROUPS_CLAIM` | string | `groups` | no | Claim that holds the groups |  |
-| `OIDC_ROLE_MAPPING` | string |  | no | Mapping of groups to roles |  |
-| `OIDC_DEFAULT_ROLE` | string |  | no | Role of a user whom no mapping gives one |  |
-| `OIDC_ALLOWED_GROUPS` | string |  | no | Groups that may sign in (default: all) |  |
-| `OIDC_FIRST_USER_ADMIN` | bool | `false` | no | Make the first user an administrator |  |
-| `AF_KEYS_URL` | string |  | no | Address of af-keys for key introspection |  |
-| `AF_KEYS_INTROSPECT_TOKEN` | string |  | yes | Token for key introspection at af-keys |  |
-| `AF_OAUTH_AUTHORIZATION_SERVER` | string |  | no | Authorization server named in the protected-resource metadata |  |
-| `MCP_ENABLED` | bool | `true` | no | Serve the MCP address |  |
-| `MCP_RATE_LIMIT_RPM` | int | `120` | no | MCP requests per caller and minute; 0 sets no limit (declared only; core does not read it) |  |
-| `AF_MCP_KEY` | string |  | yes | API key of the af-mcp-events command |  |
-| `AF_MCP_TOKEN` | string |  | yes | Token of the af-mcp-events command, when AF_MCP_KEY is unset |  |
-| `APP_ENCRYPTION_KEY` | string |  | yes | Key that encrypts stored secrets |  |
-| `LDGR_ENCRYPTION_KEY` | string |  | yes | Encryption key of af-ldgr data |  |
-| `MSGS_ENCRYPTION_KEY` | string |  | yes | Encryption key of af-msgs data |  |
-| `TASK_ENCRYPTION_KEY` | string |  | yes | Encryption key of af-task data |  |
-| `SECRET_CHECK_MODE` | string |  | no | enforce or warn for weak secrets (default: enforce in production) |  |
-| `SECRETS_BACKEND` | string |  | no | Secret store: openbao, sql or memory |  |
-| `OPENBAO_ADDR` | string |  | no | Address of OpenBao |  |
-| `OPENBAO_TOKEN` | string |  | yes | OpenBao token |  |
-| `OPENBAO_ROLE_ID` | string |  | yes | OpenBao AppRole role id |  |
-| `OPENBAO_SECRET_ID` | string |  | yes | OpenBao AppRole secret id |  |
-| `OPENBAO_MOUNT` | string | `secret` | no | OpenBao secret mount |  |
-| `OPENBAO_APPROLE_MOUNT` | string | `approle` | no | OpenBao AppRole mount |  |
-| `OPENBAO_NAMESPACE` | string |  | no | OpenBao namespace |  |
-| `OPENBAO_TIMEOUT_MS` | int | `10000` | no | Time limit for OpenBao requests |  |
-| `OPENBAO_ALLOW_INSECURE_HTTP` | bool | `false` | no | Allow OpenBao over plain HTTP |  |
-| `REDIS_BACKEND` | string |  | no | memory, standalone or sentinel (default: from the addresses) |  |
-| `REDIS_URL` | string |  | yes | Redis address |  |
-| `REDIS_SENTINELS` | string |  | no | Sentinel hosts, host:port separated by commas | `REDIS_SENTINEL_HOSTS`, `REDIS_SENTINEL_NODES` |
-| `REDIS_MASTER_NAME` | string | `mymaster` | no | Sentinel master name |  |
-| `REDIS_SENTINEL_USERNAME` | string |  | no | Sentinel user |  |
-| `REDIS_SENTINEL_PASSWORD` | string |  | yes | Sentinel password |  |
-| `REDIS_USERNAME` | string |  | no | Redis user |  |
-| `REDIS_PASSWORD` | string |  | yes | Redis password |  |
-| `REDIS_DB` | int | `0` | no | Redis database number |  |
-| `REDIS_TLS` | bool | `false` | no | Connect to Redis with TLS |  |
-| `REDIS_CA_FILE` | string |  | no | Path of the CA certificate for Redis |  |
-| `REDIS_KEY_PREFIX` | string | `af:` | no | Prefix of the Redis keys |  |
-| `REDIS_ENABLE_CLIENT_KEY_PREFIX` | bool | `false` | no | Let the Redis client add the prefix |  |
-| `S3_ENABLED` | bool | `false` | no | Store files in S3 |  |
-| `S3_ENDPOINT` | string |  | no | S3 endpoint |  |
-| `S3_BUCKET` | string |  | no | S3 bucket |  |
-| `S3_REGION` | string | `us-east-1` | no | S3 region |  |
-| `S3_ACCESS_KEY` | string |  | yes | S3 access key |  |
-| `S3_ACCESS_KEY_ID` | string |  | yes | S3 access key, when S3_ACCESS_KEY is unset |  |
-| `S3_SECRET_KEY` | string |  | yes | S3 secret key |  |
-| `S3_SECRET_ACCESS_KEY` | string |  | yes | S3 secret key, when S3_SECRET_KEY is unset |  |
-| `S3_FORCE_PATH_STYLE` | bool | `true` | no | Path-style S3 addresses |  |
-| `OUTBOUND_ALLOW_PRIVATE` | bool | `false` | no | Allow requests to private addresses |  |
-| `OUTBOUND_ALLOWED_HOSTS` | string |  | no | Internal hosts that may be requested |  |
-| `SCRAPER_ALLOW_INTERNAL_URLS` | bool | `false` | no | Used when OUTBOUND_ALLOW_PRIVATE is unset |  |
-| `SCRAPER_ALLOWED_INTERNAL_HOSTS` | string |  | no | Used when OUTBOUND_ALLOWED_HOSTS is unset |  |
-| `OTEL_ENABLED` | bool |  | no | Send traces (default: on when an endpoint is set) |  |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | string |  | no | OTLP endpoint |  |
-| `OTEL_EXPORTER_OTLP_HEADERS` | string |  | yes | Headers of the OTLP requests |  |
-| `OTEL_SERVICE_NAME` | string |  | no | Service name in traces |  |
-| `OPENAI_BASE_URL` | string |  | no | Base URL of the OpenAI-compatible API |  |
-| `OPENAI_API_KEY` | string |  | yes | Key of the OpenAI-compatible API |  |
-| `OPENAI_CUSTOM_HEADERS` | string |  | yes | Extra request headers |  |
-| `OPENAI_TIMEOUT_MS` | int | `60000` | no | Time limit for model requests |  |
-| `ANTHROPIC_API_KEY` | string |  | yes | Anthropic key |  |
-| `GEMINI_API_KEY` | string |  | yes | Gemini key |  |
-| `GROQ_API_KEY` | string |  | yes | Groq key |  |
-| `LEMONADE_BASE_URL` | string |  | no | Base URL of Lemonade |  |
-| `LEMONADE_API_KEY` | string |  | yes | Lemonade key |  |
-| `LM_STUDIO_BASE_URL` | string |  | no | Base URL of LM Studio |  |
-| `OLLAMA_BASE_URL` | string |  | no | Base URL of Ollama |  |
+| Name | Type | Default | Secret | What it does |
+| --- | --- | --- | --- | --- |
+| `NODE_ENV` | string |  | no | Node environment; production turns on the strict checks |
+| `PUBLIC_URL` | string |  | no | Public base URL of the service |
+| `DATA_DIR` | string |  | no | Directory below which SQLite and local files are stored (default: working directory) |
+| `UI_ENABLED` | bool | `true` | no | Serve the web interface |
+| `DOCKER` | string |  | no | Any value makes the default Ollama address point at the container host |
+| `SERVICE_VERSION` | string |  | no | Version reported by the service; wins over BUILD_VERSION |
+| `BUILD_VERSION` | string |  | no | Version of the build (default: from package.json) |
+| `BUILD_ID` | string |  | no | Build identifier; wins over BUILD_TAG |
+| `BUILD_TAG` | string |  | no | Tag of the build |
+| `GIT_COMMIT` | string |  | no | Source commit of the build |
+| `HA_MODE` | bool | `false` | no | High-availability mode |
+| `REPLICAS` | int | `1` | no | Number of replicas of the service |
+| `INFRA_CONFIG_LOCKED` | bool | `false` | no | Refuse changes to infrastructure settings at run time |
+| `DB_BACKEND` | string |  | no | postgres or sqlite (default: from the database address) |
+| `DATABASE_URL` | string |  | yes | PostgreSQL address; wins over the old DATABASE_* address parts |
+| `DATABASE_READ_URL` | string |  | yes | PostgreSQL address of a read replica |
+| `DB_HOST` | string |  | no | PostgreSQL host, when DATABASE_URL is not set |
+| `DB_PORT` | int |  | no | PostgreSQL port, when DATABASE_URL is not set |
+| `DB_NAME` | string |  | no | PostgreSQL database, when DATABASE_URL is not set |
+| `DB_USER` | string |  | no | PostgreSQL user, when DATABASE_URL is not set |
+| `DB_PASSWORD` | string |  | yes | PostgreSQL password, when DATABASE_URL is not set |
+| `DB_SSL` | string |  | no | TLS mode: disable, require or verify-full |
+| `DB_SSL_CA_FILE` | string |  | no | Path of the CA certificate for the database |
+| `DB_POOL_MAX` | int | `10` | no | Largest number of pooled connections |
+| `DB_CONNECT_TIMEOUT_MS` | int | `10000` | no | Time limit for a connection |
+| `DB_IDLE_TIMEOUT_MS` | int | `30000` | no | Time after which an idle connection is closed |
+| `DB_STATEMENT_TIMEOUT_MS` | int | `0` | no | Time limit for a statement; 0 sets none |
+| `PGVECTOR_DIMS` | int |  | no | Dimensions of the pgvector columns (declared only; core does not read it) |
+| `TEST_DATABASE_URL` | string |  | yes | PostgreSQL address used by the test helpers |
+| `AUTH_MODE` | string | `required` | no | required, or open-dev for development without sign-in |
+| `AUTH_OPEN_DEV_ALLOW_REMOTE` | bool | `false` | no | Allow open-dev on a bind address that is not loopback |
+| `AUTH_SESSION_SECRET` | string |  | yes | Key that signs sessions |
+| `AUTH_SESSION_SECRET_PREVIOUS` | string |  | yes | Previous session key, accepted during a rotation |
+| `AUTH_SESSION_MAX_AGE_SECONDS` | int | `604800` | no | Lifetime of a session |
+| `TRUST_PROXY` | string | `0` | no | Trusted proxies: number of hops or address list |
+| `LOCAL_LOGIN_ENABLED` | bool | `true` | no | Sign-in with local users |
+| `LOCAL_LOGIN_RPM` | int | `10` | no | Login attempts per caller and window |
+| `LOCAL_LOGIN_GLOBAL_RPM` | int | `100` | no | Login attempts of all callers per window |
+| `LOCAL_LOGIN_WINDOW_MS` | int | `60000` | no | Length of the login rate-limit window |
+| `LOCAL_ADMIN_ENABLED` | bool | `true` | no | Allow the administrator from the environment |
+| `LOCAL_ADMIN_USERNAME` | string |  | no | User name of the administrator from the environment |
+| `LOCAL_ADMIN_PASSWORD_HASH` | string |  | yes | Password hash of the administrator from the environment |
+| `OIDC_ENABLED` | bool |  | no | Sign-in with OpenID Connect |
+| `OIDC_ISSUER` | string |  | no | Issuer URL |
+| `OIDC_CLIENT_ID` | string |  | no | Client id |
+| `OIDC_CLIENT_SECRET` | string |  | yes | Client secret |
+| `OIDC_REDIRECT_URI` | string |  | no | Redirect URI registered at the issuer |
+| `OIDC_SCOPES` | string | `openid profile email` | no | Requested scopes |
+| `OIDC_USERNAME_CLAIM` | string | `preferred_username` | no | Claim that holds the user name (declared only; core does not read it) |
+| `OIDC_GROUPS_CLAIM` | string | `groups` | no | Claim that holds the groups |
+| `OIDC_ROLE_MAPPING` | string |  | no | Mapping of groups to roles |
+| `OIDC_DEFAULT_ROLE` | string |  | no | Role of a user whom no mapping gives one |
+| `OIDC_ALLOWED_GROUPS` | string |  | no | Groups that may sign in (default: all) |
+| `OIDC_FIRST_USER_ADMIN` | bool | `false` | no | Make the first user an administrator |
+| `AF_KEYS_URL` | string |  | no | Address of af-keys for key introspection |
+| `AF_KEYS_INTROSPECT_TOKEN` | string |  | yes | Token for key introspection at af-keys |
+| `AF_OAUTH_AUTHORIZATION_SERVER` | string |  | no | Authorization server named in the protected-resource metadata |
+| `MCP_ENABLED` | bool | `true` | no | Serve the MCP address |
+| `MCP_RATE_LIMIT_RPM` | int | `120` | no | MCP requests per caller and minute; 0 sets no limit (declared only; core does not read it) |
+| `AF_MCP_KEY` | string |  | yes | API key of the af-mcp-events command |
+| `AF_MCP_TOKEN` | string |  | yes | Token of the af-mcp-events command, when AF_MCP_KEY is unset |
+| `APP_ENCRYPTION_KEY` | string |  | yes | Key that encrypts stored secrets |
+| `LDGR_ENCRYPTION_KEY` | string |  | yes | Encryption key of af-ldgr data |
+| `MSGS_ENCRYPTION_KEY` | string |  | yes | Encryption key of af-msgs data |
+| `TASK_ENCRYPTION_KEY` | string |  | yes | Encryption key of af-task data |
+| `SECRET_CHECK_MODE` | string |  | no | enforce or warn for weak secrets (default: enforce in production) |
+| `SECRETS_BACKEND` | string |  | no | Secret store: openbao, sql or memory |
+| `OPENBAO_ADDR` | string |  | no | Address of OpenBao |
+| `OPENBAO_TOKEN` | string |  | yes | OpenBao token |
+| `OPENBAO_ROLE_ID` | string |  | yes | OpenBao AppRole role id |
+| `OPENBAO_SECRET_ID` | string |  | yes | OpenBao AppRole secret id |
+| `OPENBAO_MOUNT` | string | `secret` | no | OpenBao secret mount |
+| `OPENBAO_APPROLE_MOUNT` | string | `approle` | no | OpenBao AppRole mount |
+| `OPENBAO_NAMESPACE` | string |  | no | OpenBao namespace |
+| `OPENBAO_TIMEOUT_MS` | int | `10000` | no | Time limit for OpenBao requests |
+| `OPENBAO_ALLOW_INSECURE_HTTP` | bool | `false` | no | Allow OpenBao over plain HTTP |
+| `REDIS_BACKEND` | string |  | no | memory, standalone or sentinel (default: from the addresses) |
+| `REDIS_URL` | string |  | yes | Redis address |
+| `REDIS_SENTINELS` | string |  | no | Sentinel hosts, host:port separated by commas |
+| `REDIS_MASTER_NAME` | string | `mymaster` | no | Sentinel master name |
+| `REDIS_SENTINEL_USERNAME` | string |  | no | Sentinel user |
+| `REDIS_SENTINEL_PASSWORD` | string |  | yes | Sentinel password |
+| `REDIS_USERNAME` | string |  | no | Redis user |
+| `REDIS_PASSWORD` | string |  | yes | Redis password |
+| `REDIS_DB` | int | `0` | no | Redis database number |
+| `REDIS_TLS` | bool | `false` | no | Connect to Redis with TLS |
+| `REDIS_CA_FILE` | string |  | no | Path of the CA certificate for Redis |
+| `REDIS_KEY_PREFIX` | string | `af:` | no | Prefix of the Redis keys |
+| `REDIS_ENABLE_CLIENT_KEY_PREFIX` | bool | `false` | no | Let the Redis client add the prefix |
+| `S3_ENABLED` | bool | `false` | no | Store files in S3 |
+| `S3_ENDPOINT` | string |  | no | S3 endpoint |
+| `S3_BUCKET` | string |  | no | S3 bucket |
+| `S3_REGION` | string | `us-east-1` | no | S3 region |
+| `S3_ACCESS_KEY` | string |  | yes | S3 access key |
+| `S3_ACCESS_KEY_ID` | string |  | yes | S3 access key, when S3_ACCESS_KEY is unset |
+| `S3_SECRET_KEY` | string |  | yes | S3 secret key |
+| `S3_SECRET_ACCESS_KEY` | string |  | yes | S3 secret key, when S3_SECRET_KEY is unset |
+| `S3_FORCE_PATH_STYLE` | bool | `true` | no | Path-style S3 addresses |
+| `OUTBOUND_ALLOW_PRIVATE` | bool | `false` | no | Allow requests to private addresses |
+| `OUTBOUND_ALLOWED_HOSTS` | string |  | no | Internal hosts that may be requested |
+| `SCRAPER_ALLOW_INTERNAL_URLS` | bool | `false` | no | Used when OUTBOUND_ALLOW_PRIVATE is unset |
+| `SCRAPER_ALLOWED_INTERNAL_HOSTS` | string |  | no | Used when OUTBOUND_ALLOWED_HOSTS is unset |
+| `OTEL_ENABLED` | bool |  | no | Send traces (default: on when an endpoint is set) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | string |  | no | OTLP endpoint |
+| `OTEL_EXPORTER_OTLP_HEADERS` | string |  | yes | Headers of the OTLP requests |
+| `OTEL_SERVICE_NAME` | string |  | no | Service name in traces |
+| `OPENAI_BASE_URL` | string |  | no | Base URL of the OpenAI-compatible API |
+| `OPENAI_API_KEY` | string |  | yes | Key of the OpenAI-compatible API |
+| `OPENAI_CUSTOM_HEADERS` | string |  | yes | Extra request headers |
+| `OPENAI_TIMEOUT_MS` | int | `60000` | no | Time limit for model requests |
+| `ANTHROPIC_API_KEY` | string |  | yes | Anthropic key |
+| `GEMINI_API_KEY` | string |  | yes | Gemini key |
+| `GROQ_API_KEY` | string |  | yes | Groq key |
+| `LEMONADE_BASE_URL` | string |  | no | Base URL of Lemonade |
+| `LEMONADE_API_KEY` | string |  | yes | Lemonade key |
+| `LM_STUDIO_BASE_URL` | string |  | no | Base URL of LM Studio |
+| `OLLAMA_BASE_URL` | string |  | no | Base URL of Ollama |
 
 ## HTTP Addresses (`httpContract`)
 
@@ -142,7 +141,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `oidcLogin` | `/api/auth/oidc/login` | `oidc` | GET | public | 302, 405, 502 |  |
 | `oidcCallback` | `/api/auth/oidc/callback` | `oidc` | GET | public | 302, 400, 401, 403, 405, 502, 503 |  |
 | `oidcLogout` | `/api/auth/oidc/logout` | `oidc` | POST | public | 204, 303, 405, 503 |  |
-| `localUsers` | `/api/auth/local-users` | `localLogin` | GET | admin | 200, 400, 401, 403, 405, 429, 501 | `items`, `nextCursor`, `users` |
+| `localUsers` | `/api/auth/local-users` | `localLogin` | GET | admin | 200, 400, 401, 403, 405, 429, 501 | `items`, `nextCursor` |
 | `localUsers` | `/api/auth/local-users` | `localLogin` | POST | admin | 201, 400, 401, 403, 405, 409, 413, 429 | `user` |
 | `localUser` | `/api/auth/local-users/{id}` | `localLogin` | PATCH | admin | 200, 400, 401, 403, 404, 405, 413, 429, 501 | `user` |
 | `localUserResetPassword` | `/api/auth/local-users/{id}/reset-password` | `localLogin` | POST | admin | 200, 400, 401, 403, 404, 405, 413, 429, 501 | `ok`, `user` |
@@ -298,7 +297,7 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 | `db-text-filter` | db | Case-insensitive text filter for SQL list queries | no | The service filters SQL rows by a user-typed search string across one or more text columns. | `@agent-fabric/core/db`: `DEFAULT_TEXT_FILTER_MAX_CHARS`, `DEFAULT_TEXT_FILTER_MAX_WORDS`, `TextFilterError`, `createTextFilter`, `foldCase`, `foldReplacements` | `LIKE/ILIKE string concatenation`, `lower(column) LIKE filters`, `custom search-term tokenizers` |
 | `db-full-text-search` | db | Ranked full-text search with migrations | no | The service needs ranked full-text search with excerpts over a PostgreSQL or SQLite table. | `@agent-fabric/core/db`: `FullTextError`, `fullTextMigrations`, `searchFullText` | `hand-written tsvector columns and GIN indexes`, `custom SQLite FTS5 tables and triggers`, `ts_rank/bm25 query builders` |
 | `audit-record` | db | Audit log recording and querying | no | The service records or queries security and mutation audit events. | `@agent-fabric/core/db`: `DEFAULT_AUDIT_LIST_LIMIT`, `MAX_AUDIT_LIST_LIMIT`, `auditAppendOnly`, `buildAuditLogRow`, `createAuditWriter`, `createDbAuditStore`, `createInMemoryAuditStore`, `createMutationAuditor`, `listAudit`, `writeAudit`, `writeAuditLog`, `writeMutationAudit` | `custom audit_logs inserts`, `ad-hoc mutation logging` |
-| `env-readers` | config | Typed environment and _FILE secret readers | yes | The service reads boolean, integer, or _FILE-backed environment variables. | `@agent-fabric/core/config`: `CORE_BOOL_ENV_VARS`, `CORE_INT_ENV_VARS`, `ENV_OLD_NAMES`, `assertCoreEnv`, `getEnvBool`, `getEnvBoolStrict`, `getEnvInt`, `getEnvIntStrict`, `getEnvOrFile`, `requireEnvOrFile`, `resetOldNameWarnings` | `process.env parsing`, `parseInt(process.env.X)`, `fs.readFileSync(process.env.*_FILE)` |
+| `env-readers` | config | Typed environment and _FILE secret readers | yes | The service reads boolean, integer, or _FILE-backed environment variables. | `@agent-fabric/core/config`: `CORE_BOOL_ENV_VARS`, `CORE_INT_ENV_VARS`, `assertCoreEnv`, `getEnvBool`, `getEnvBoolStrict`, `getEnvInt`, `getEnvIntStrict`, `getEnvOrFile`, `requireEnvOrFile` | `process.env parsing`, `parseInt(process.env.X)`, `fs.readFileSync(process.env.*_FILE)` |
 | `settings-schema` | config | Typed settings schema definition | no | The service declares runtime configuration settings with defaults and types. | `@agent-fabric/core/config`: `UnknownSettingError`, `defineSettings`; `@agent-fabric/core/config/schema`: `UnknownSettingError`, `defineSettings` | `zod env/settings schemas without UI metadata`, `plain settings objects` |
 | `settings-store` | config | Runtime settings manager and DB store | no | The service persists and hot-reloads runtime settings in the database. | `@agent-fabric/core/config`: `CONFIG_INVALIDATE_CHANNEL`, `ConfigConflictError`, `ConfigLockedError`, `ConfigManager`, `REDACTED`, `createDbConfigStore`, `redactSecrets` | `custom app_config queries`, `hand-rolled config caching and Redis invalidation` |
 | `secret-encryption` | config | At-rest AES-GCM secret encryption | no | The service encrypts or decrypts secrets stored in config or database rows. | `@agent-fabric/core/config`: `ENCRYPTED_PREFIX`, `EncryptionKeyError`, `MIN_ENCRYPTION_KEY_CHARS`, `decryptSecret`, `decryptSecretsInObject`, `encryptSecret`, `encryptSecretsInObject`, `getEncryptionKey`, `hasEncryptionKey`, `isEncryptedSecret`, `requireEncryptionKey`, `safeEqual` | `node:crypto createCipheriv/createDecipheriv`, `timingSafeEqual wrappers` |
@@ -308,7 +307,7 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 | `mcp-contract` | contract | MCP tool contract and linter | no | The service exposes MCP tools. | `@agent-fabric/core/contract`: `lintTools`, `mcpContract` | `ad-hoc MCP tool naming and schema checks` |
 | `error-codes` | contract | Standard error code registry | yes | The service returns structured error codes. | `@agent-fabric/core/contract`: `defineErrorCodes`, `errorCodes` | `per-service error code enums`, `string literal error codes` |
 | `capability-catalogue` | contract | Core and models capability catalogue | no | The service or verification tooling inspects the complete list of core and models capabilities. | `@agent-fabric/core/contract`: `catalogue`, `internal` | `manual spreadsheets or ad-hoc core feature inventories` |
-| `auth-mode` | auth | Auth mode resolution and proxy trust | yes | The service resolves its authentication mode, proxy trust, or client IP. | `@agent-fabric/core/auth`: `AUTH_MODE_ENV`, `LEGACY_TOKEN_ENV`, `AuthConfigurationError`, `assertTrustProxy`, `clientIp`, `isOpenDevMode`, `requireAuthConfigured`, `resolveAuthMode` | `AUTH_MODE env checks`, `x-forwarded-for parsing` |
+| `auth-mode` | auth | Auth mode resolution and proxy trust | yes | The service resolves its authentication mode, proxy trust, or client IP. | `@agent-fabric/core/auth`: `AUTH_MODE_ENV`, `AuthConfigurationError`, `assertTrustProxy`, `clientIp`, `isOpenDevMode`, `requireAuthConfigured`, `resolveAuthMode` | `AUTH_MODE env checks`, `x-forwarded-for parsing` |
 | `sessions` | auth | Signed browser sessions and session stores | no | The service authenticates browser users with signed session cookies. | `@agent-fabric/core/auth`: `clearSessionCookie`, `createLoginCapabilitiesHandler`, `createLogoutHandler`, `createRedisSessionStore`, `createSessionInfoHandler`, `createSessionManager`, `createSqlSessionStore`, `getCookie`, `getLoginCapabilities`, `hasSessionCookie`, `isSecureCookie`, `parseCookies` | `iron-session`, `express-session`, `jose cookie signing`, `cookie parsing` |
 | `local-users` | auth | Local user accounts and password authentication | no | The service supports local username/password login or local user administration. | `@agent-fabric/core/auth`: `DEFAULT_FAILED_ATTEMPT_WINDOW_MS`, `DEFAULT_LIMITER_MAX_KEYS`, `DEFAULT_LOCAL_LOGIN_GLOBAL_RPM`, `DEFAULT_LOCAL_LOGIN_RPM`, `DEFAULT_LOCAL_LOGIN_WINDOW_MS`, `DEFAULT_LOCAL_USERS_ADMIN_RPM`, `DEFAULT_LOCAL_USERS_RATE_LIMIT_WINDOW_MS`, `DEFAULT_MAX_PASSWORD_LENGTH`, `DEFAULT_MIN_PASSWORD_LENGTH`, `DEFAULT_SCRYPT_PARAMS`, `DEFAULT_SELF_PASSWORD_RPM`, `LocalUserConflictError`, `LocalUserNotFoundError`, `LocalUserReadOnlyError`, `authenticateLocalUser`, `bootstrapFirstRunAdmin`, `createCompositeLocalUserStore`, `createDbLocalUserStore`, `createEnvLocalAdminStore`, `createLocalLoginHandler`, `createLocalSessionAuthenticator`, `createLocalUserSession`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `getEnvLocalAdmin`, `handleCreateLocalUser`, `handleListLocalUsers`, `handleResetLocalUserPassword`, `handleSelfPasswordChange`, `handleUpdateLocalUser`, `hasEnvLocalAdmin`, `hasLocalAuth`, `hasLocalUserSource`, `hasLocalUserSourceAsync`, `hashPassword`, `isLocalAdminEnabled`, `isLocalLoginEnabled`, `needsFirstRunBootstrap`, `resetLocalLoginThrottle`, `resetLocalUsersRateLimit`, `resolveLocalUserBySubject`, `resolveLocalUserStore`, `revokeLocalUserSession` | `bcrypt`, `argon2`, `custom /api/auth/login and /api/local-users routes` |
 | `oidc-sso` | auth | OIDC single sign-on client and handlers | no | The service supports OIDC single sign-on. | `@agent-fabric/core/auth`: `DEFAULT_CLOCK_SKEW_SECONDS`, `DEFAULT_OIDC_REQUEST_TIMEOUT_MS`, `DEFAULT_OIDC_TX_COOKIE_SUFFIX`, `DEFAULT_OIDC_TX_TTL_SECONDS`, `DEFAULT_USERINFO_TIMEOUT_MS`, `DISCOVERY_CACHE_MS`, `OidcError`, `createOidcClient`, `createOidcHandlers`, `extractGroups`, `identityFromClaims`, `resolveOidcAccess`, `resolveOidcConfig`, `revokeOidcToken`, `verifyIdToken` | `openid-client`, `jose jwtVerify for OIDC`, `next-auth` |

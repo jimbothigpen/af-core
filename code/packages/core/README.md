@@ -18,7 +18,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), `ConfigManager`, and `createDbConfigStore`.
 - `@agent-fabric/core/config/schema` — browser-safe settings schema helpers (`defineSettings`, `UnknownSettingError`, and schema types).
 - `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` and server-side opaque sessions (`createSessionManager`, `createLogoutHandler`, `createSqlSessionStore`, `createRedisSessionStore` with `cookieName`, `idleTimeoutSeconds`, `secrets: [current, previous?]`, validation via `assertSecrets` from `/config`, and `Secure` default `true` unless `publicUrl` starts with `http://`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
-- `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), Streamable HTTP MCP client (`createMcpClient`, `McpToolError`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`) and per-tool `formerNames` (old names stay callable but unlisted).
+- `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), Streamable HTTP MCP client (`createMcpClient`, `McpToolError`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`).
 - `@agent-fabric/core/ops` — `/api/health` (`createHealthHandler`, `resolveVersion`, `CORE_VERSION` reporting service `version`, `build`, and `commit` from `SERVICE_VERSION`, `BUILD_ID`, and `GIT_COMMIT` respectively, then `package.json`, then `'unknown'`; `coreVersion` comes from core's own package version) and `/api/ready` (`createReadyHandler` with per-check `AbortSignal` timeouts and `critical?: boolean` supporting `200` `status: 'degraded'` on optional check failure), redacting logger (`createLogger`), `UI_ENABLED` gate (`createUiGate`, `isUiEnabled`), baseline security headers (`buildSecurityHeaders`, `applySecurityHeaders`), bounded body readers (`readJsonWithLimit`), idempotency / repeat protection (`@agent-fabric/core/ops`), `/api/capabilities` (`createCapabilitiesHandler`, `buildCapabilitiesPayload`, with optional `events` (`{ name, description?, scopes? }`) and `mcpProtocolVersions` fields), and OpenAPI 3.1 (`createOpenApiDocument`, `createOpenApiHandler` with `includeCoreRoutes` / `coreRoutes`, `zodToOpenApi`).
 - `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities (`OPENAI_TIMEOUT_MS` must be a positive whole number of milliseconds `>= 1`, defaulting to `60000`, and invalid values such as `30s` are rejected by `assertCoreEnv()` and `resolveProviderConfig()`).
 - `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration, plus Web Standard SSE helpers (`formatSseEvent`, `encodeSseEvent`, `createSseResponse`, `toSseResponse`, `parseSse`).
@@ -186,7 +186,7 @@ support:
 `createMcpHandler` and `createLazyMcpGatewayHandler` apply the `publicError` rule when
 `authenticate` throws: a `PublicError` keeps its status; other errors are logged
 and return `503 authentication_unavailable` with `Retry-After: 5`. Returning `null`
-still answers `401`. Lazy gateways skip downstream tools or `formerNames` with
+still answers `401`. Lazy gateways skip downstream tools with
 empty, reserved (`mcp_describe_tool`, `mcp_call_tool`), or duplicate names, logging
 once per name per handler while keeping other tools working. Eager
 `createMcpHandler` tool-name validation remains strict.
@@ -262,9 +262,9 @@ Use `resolveOidcAccess(claims, settings)` (`settings.env` defaults to `process.e
 ### Ready-made Auth Route Handlers
 
 `@agent-fabric/core/auth` exports Web-Standard handlers for local sign-in, session info, and login capabilities:
-- `createLocalLoginHandler({ sessions, verify, throttle, onSignedIn, mapResponse, onError })`: handles `POST` local sign-in with `LOCAL_LOGIN_ENABLED`, browser CSRF/`Content-Type` checks, throttling (`429` + `Retry-After`), uniform `401` invalid-credentials replies, session cookie issuance (destroying the session if `onSignedIn` fails), and `503` + `onError` on unexpected failures (preserving marked `PublicError`s).
-- `createSessionInfoHandler({ authenticate, mapResponse, onError })`: handles `GET` session info (`{ authenticated, user: { id, label, role, authMethod, tenantId } }`, or `{ authenticated: false, user: null }`).
-- `createLoginCapabilitiesHandler({ env, store, mapResponse, onError })`: handles `GET` login capabilities (`{ local, oidc, bootstrap }`).
+- `createLocalLoginHandler({ sessions, verify, throttle, onSignedIn, onError })`: handles `POST` local sign-in with `LOCAL_LOGIN_ENABLED`, browser CSRF/`Content-Type` checks, throttling (`429` + `Retry-After`), uniform `401` invalid-credentials replies, session cookie issuance (destroying the session if `onSignedIn` fails), and `503` + `onError` on unexpected failures (preserving marked `PublicError`s).
+- `createSessionInfoHandler({ authenticate, onError })`: handles `GET` session info (`{ authenticated, user: { id, label, role, authMethod, tenantId } }`, or `{ authenticated: false, user: null }`).
+- `createLoginCapabilitiesHandler({ env, store, onError })`: handles `GET` login capabilities (`{ local, oidc, bootstrap }`).
 
 ```ts
 const login = createLocalLoginHandler({ sessions, verify, onError: (err, { step }) => logger.warn({ step, err }) });
@@ -274,8 +274,8 @@ const capabilities = createLoginCapabilitiesHandler({ store });
 
 ### API Key & Audit Routes (`@agent-fabric/core/auth`)
 
-- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, mapResponse, onError, userId })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.
-- `createAuditRoutes({ client, authenticate, canRead, mapResponse, onError })`: Web-Standard `GET` handler/router (default `basePath: '/api/audit'`) supporting `cursor`, `limit`, `actor`, `action`, `from`, and `to` filters with keyset pagination (`{ items, nextCursor }`).
+- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, onError, userId })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.
+- `createAuditRoutes({ client, authenticate, canRead, onError })`: Web-Standard `GET` handler/router (default `basePath: '/api/audit'`) supporting `cursor`, `limit`, `actor`, `action`, `from`, and `to` filters with keyset pagination (`{ items, nextCursor }`).
 
 ### Testing services (`@agent-fabric/core/testing`)
 
@@ -306,7 +306,7 @@ const oidc = createOidcHandlers({
 
 ### Local authentication and API keys
 
-`authenticateLocalUser` tries `[taskSaltHash, msgsScrypt]` by default; pass `legacy: []` to disable legacy formats or `rehashOnLogin: false` to disable automatic rehashing. `verifyPassword(..., { legacy: [taskSaltHash, msgsScrypt] })` accepts the same legacy `af-task` and `af-msgs` password formats explicitly.
+Passwords are read only as `scrypt$N$r$p$salt$hash`, with the N, r and p of the stored hash; any other form is refused like a wrong password. `authenticateLocalUser` renews a hash below today's parameters at sign-in; pass `rehashOnLogin: false` to disable that.
 Local usernames match case-insensitively; collisions raise
 `LocalUserConflictError`.
 

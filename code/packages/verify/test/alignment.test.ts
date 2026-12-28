@@ -65,7 +65,7 @@ const service = (files: Record<string, string> = {}): string =>
   tempDir({ 'package.json': JSON.stringify({ name: 'af-xyz' }), ...files });
 const config = (alignment: object): Record<string, string> => ({ 'af-verify.json': JSON.stringify({ alignment }) });
 const useClient = { 'src/db.ts': `import { use_client } from '@agent-fabric/core/db';\nuse_client();` };
-const approved = { reason: 'needs streaming', coreLacks: 'no streaming cursor', approvedBy: 'operator 2026-12-27' };
+const approved = { reason: 'needs streaming', coreLacks: 'no streaming cursor', approvedBy: 'operator 2026-12-27', files: [] as string[] };
 
 function state(report: AlignmentReport, id: string): AlignmentState {
   return report.entries.find((item) => item.id === id)!.state;
@@ -136,7 +136,8 @@ describe('state own version', () => {
   });
 
   it('accepts an approved exception', () => {
-    const dir = service({ 'src/legacy.ts': `import pg from 'pg';`, ...config({ exceptions: [{ id: 'client', ...approved }] }) });
+    const exception = { id: 'client', ...approved, files: ['src/legacy.ts'] };
+    const dir = service({ 'src/legacy.ts': `import pg from 'pg';`, ...config({ exceptions: [exception] }) });
     const report = checkAlignment(dir, [client]);
     expect(state(report, 'client')).toBe('excepted');
     expect(report.entries[0]!.coreLacks).toBe('no streaming cursor');
@@ -146,7 +147,7 @@ describe('state own version', () => {
   it.each(['reason', 'coreLacks', 'approvedBy'])('refuses an exception without %s', (field) => {
     const dir = service({
       'src/legacy.ts': `import pg from 'pg';`,
-      ...config({ exceptions: [{ id: 'client', ...approved, [field]: ' ' }] }),
+      ...config({ exceptions: [{ id: 'client', ...approved, files: ['src/legacy.ts'], [field]: ' ' }] }),
     });
     expect(checkAlignment(dir, [client]).errors.join('\n')).toContain(field);
   });
@@ -167,6 +168,49 @@ describe('state own version', () => {
     expect(state(report, 'paging')).toBe('excepted');
     expect(report.entries[0]!.notSearched).toEqual(['custom base64 JSON cursor helpers']);
     expect(report.errors).toEqual([]);
+  });
+});
+
+describe('files of an exception', () => {
+  const pg = `import pg from 'pg';`;
+  const only = (files: unknown): Record<string, string> => config({ exceptions: [{ id: 'client', ...approved, files }] });
+
+  it('covers the named files and the files of dir/*', () => {
+    const dir = service({ 'src/proxy/a.ts': pg, 'src/proxy/b.ts': pg, 'src/one.ts': pg, ...only(['src/proxy/*', './src/one.ts']) });
+    const report = checkAlignment(dir, [client]);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'client')).toBe('excepted');
+  });
+
+  it('leaves an own version in another file an error', () => {
+    const dir = service({ 'src/proxy/a.ts': pg, 'src/proxy/deep/b.ts': pg, 'src/lib/c.ts': pg, ...only(['src/proxy/*']) });
+    const report = checkAlignment(dir, [client]);
+    expect(state(report, 'client')).toBe('own');
+    expect(report.errors).toHaveLength(1);
+    expect(report.errors[0]).toContain('src/lib/c.ts:1');
+    expect(report.errors[0]).toContain('src/proxy/deep/b.ts:1');
+    expect(report.errors[0]).not.toContain('src/proxy/a.ts');
+  });
+
+  it('refuses a path without a finding', () => {
+    const files = { 'src/a.ts': pg, 'src/clean.ts': 'export {};', ...only(['src/a.ts', 'src/clean.ts', 'src/gone/*']) };
+    const report = checkAlignment(service(files), [client]);
+    expect(report.errors).toHaveLength(2);
+    expect(report.errors[0]).toContain('src/clean.ts');
+    expect(report.errors[1]).toContain('src/gone/*');
+  });
+
+  it('takes files: [] only for what is not in the source', () => {
+    expect(checkAlignment(service(only([])), [client]).errors).toEqual([]);
+    const report = checkAlignment(service({ 'src/a.ts': pg, ...only([]) }), [client]);
+    expect(state(report, 'client')).toBe('own');
+    expect(report.errors.join('\n')).toContain('src/a.ts:1');
+  });
+
+  it.each([undefined, 'src/a.ts', [''], [1]])('requires a list of paths, not %j', (files) => {
+    const report = checkAlignment(service({ 'src/a.ts': pg, ...only(files) }), [client]);
+    expect(report.errors.join('\n')).toContain('requires files');
+    expect(state(report, 'client')).toBe('own');
   });
 });
 
@@ -284,7 +328,7 @@ describe('report', () => {
     const own = { 'src/a.ts': `import 'pg';` };
     const text = compareAlignmentReports([
       run('af-one', { ...own, ...config({ noPlace: { paging: 'none' } }) }),
-      run('af-two', { ...own, ...config({ exceptions: [{ id: 'client', ...approved }, { id: 'paging', ...approved }] }) }),
+      run('af-two', { ...own, ...config({ exceptions: [{ id: 'client', ...approved, files: Object.keys(own) }, { id: 'paging', ...approved }] }) }),
     ]);
     expect(text).toContain('| area | entry | af-one | af-two |');
     expect(text).toContain('| db | client | own | excepted |');
@@ -510,5 +554,36 @@ describe('texts that match only what they say', () => {
       'src/body.ts': `export function apply(v: string) { document.body.dataset.theme = v; localStorage.setItem('mode', v); }`,
       'src/effect.tsx': `export function ThemeProvider() { useEffect(() => { localStorage.setItem('mode', mode); }, [mode]); }`,
     })).toEqual(['src/body.ts', 'src/constant.ts', 'src/effect.tsx', 'src/key.ts', 'src/named.ts']);
+  });
+});
+
+describe('names of the operating system', () => {
+  const found = (code: string): number =>
+    checkAlignment(service({ 'src/a.ts': code }), [entry('x', { replaces: ['untyped process.env access'] })]).entries[0]!.own.length;
+
+  it('are no untyped process.env access', () => {
+    expect(found(`process.env.PATH; process.env.HOME; process.env.USER; process.env.SHELL; process.env.LANG;
+      process.env.LC_ALL; process.env['LC_CTYPE']; process.env.TZ; process.env.TMPDIR; process.env.TMP;
+      process.env.TEMP; process.env.PWD;`)).toBe(0);
+  });
+
+  it('does not take other names for them', () => {
+    expect(found('process.env.HOME_DIR;')).toBe(1);
+    expect(found('process.env.PATH; process.env.LOG_LEVEL;')).toBe(1);
+  });
+});
+
+describe('custom JSON-RPC fetch', () => {
+  const found = (code: string): number =>
+    checkAlignment(service({ 'src/a.ts': code }), [entry('x', { replaces: ['custom JSON-RPC fetch'] })]).entries[0]!.own.length;
+  const message = "const body = { jsonrpc: '2.0', id: 1 };";
+
+  it('does not count a file that talks over stdin and stdout', () => {
+    expect(found(`${message}\nchild.stdin.write(JSON.stringify(body));`)).toBe(0);
+  });
+
+  it('counts a file that also calls fetch', () => {
+    expect(found(`${message}\nawait fetch(url, { body: JSON.stringify(body) });`)).toBe(1);
+    expect(found(`${message}\nawait globalThis.fetch(url);`)).toBe(1);
   });
 });

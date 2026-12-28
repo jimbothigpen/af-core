@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import BetterSqlite from 'better-sqlite3';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
@@ -147,6 +148,60 @@ describe('adoption guide documentation', () => {
 
     expect(samples.length).toBeGreaterThan(0);
     expect(compileSamples(samples)).toEqual([]);
+  });
+
+  it('documents database conventions for PostgreSQL and SQLite with valid example tables', () => {
+    const doc = readFileSync(join(adoptionDir, 'database.md'), 'utf8');
+    const indexContent = readFileSync(adoptionIndexPath, 'utf8');
+    expect(indexContent).toContain('adoption/database.md');
+
+    // Rules 1-9 key terms
+    expect(doc).toContain('snake_case');
+    expect(doc).toContain('`af_`');
+    expect(doc).toContain('<table>_<columns>_idx');
+    expect(doc).toContain('_key');
+    expect(doc).toContain('gen_random_uuid()');
+    expect(doc).toContain('bigint');
+    expect(doc).toContain('<thing>_id');
+    expect(doc).toContain('timestamptz');
+    expect(doc).toContain('created_at');
+    expect(doc).toContain('updated_at');
+    expect(doc).toContain("tenant_id text NOT NULL DEFAULT 'default'");
+    expect(doc).toContain('jsonb');
+    expect(doc).toContain('encrypted_');
+    expect(doc).toContain('is_');
+    expect(doc).toContain('has_');
+    expect(doc).toContain('status');
+    expect(doc).toContain('CHECK');
+    expect(doc).toContain('runAdvisoryMigrations');
+
+    // Extract SQL blocks (PostgreSQL and SQLite examples)
+    const sqlBlocks = [...doc.matchAll(/```sql\r?\n([\s\S]*?)```/g)].map((m) => m[1]!);
+    expect(sqlBlocks.length).toBeGreaterThanOrEqual(2);
+
+    const pgSql = sqlBlocks.find((sql) => sql.includes('gen_random_uuid()'));
+    const sqliteSql = sqlBlocks.find((sql) => !sql.includes('gen_random_uuid()') && sql.includes('CREATE TABLE'));
+    expect(pgSql).toBeDefined();
+    expect(sqliteSql).toBeDefined();
+
+    // Verify PostgreSQL example follows conventions
+    expect(pgSql).toContain('PRIMARY KEY DEFAULT gen_random_uuid()');
+    expect(pgSql).toContain("tenant_id text NOT NULL DEFAULT 'default'");
+    expect(pgSql).toContain('timestamptz');
+    expect(pgSql).toContain('jsonb');
+    expect(pgSql).toContain('boolean');
+    expect(pgSql).toContain('CHECK');
+    expect(pgSql).toContain('_idx');
+    expect(pgSql).toContain('_key');
+
+    // Verify SQLite example executes cleanly in SQLite
+    const sqlite = new BetterSqlite(':memory:');
+    try {
+      sqlite.pragma('foreign_keys = ON');
+      sqlite.exec(sqliteSql!);
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('fails compilation when a sample references a non-existent symbol', () => {

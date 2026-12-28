@@ -15,7 +15,6 @@ import {
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
   resolveClientAddress,
-  resolveClientIp,
   resetLocalLoginThrottle,
   throttleLocalLogin,
   throttleLocalLoginAsync,
@@ -172,7 +171,8 @@ describe('clientIp', () => {
   it('ignores X-Forwarded-For and X-Real-IP when TRUST_PROXY is off', () => {
     const req = request({ 'x-forwarded-for': '203.0.113.9', 'x-real-ip': '203.0.113.10' });
     expect(clientIp(req.headers, { env: {} })).toBeNull();
-    expect(resolveClientIp(req.headers, { env: {} })).toBeNull();
+    expect('resolveClientIp' in loginModule).toBe(false);
+    expect('resolveClientIp' in authIndex).toBe(false);
     expect(clientIp(req, { env: { TRUST_PROXY: '0' } })).toBeNull();
     expect(() => clientIp(req, { env: { TRUST_PROXY: 'invalid' } })).toThrow(/invalid/);
     expect(() => clientIp(req, { env: { TRUST_PROXY: 'true' } })).toThrow(/true/);

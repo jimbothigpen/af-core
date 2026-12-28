@@ -1,5 +1,5 @@
 import { serviceEnvPrefix } from '../ai/roles.js';
-import { ENV_OLD_NAMES, getEnvBool, getEnvInt, getEnvOrFile } from '../config/env.js';
+import { getEnvBool, getEnvInt, getEnvOrFile } from '../config/env.js';
 
 /**
  * The contract for settings: one list of the environment variables of core and
@@ -16,8 +16,6 @@ export interface EnvSpec {
   secret: boolean;
   /** One line. */
   description: string;
-  /** Older names that are still read. */
-  oldNames?: readonly string[];
   /** Named here for services; core itself does not read it. */
   declaredOnly?: boolean;
 }
@@ -97,7 +95,6 @@ const entries = {
   AUTH_SESSION_SECRET: secret('Key that signs sessions'),
   AUTH_SESSION_SECRET_PREVIOUS: secret('Previous session key, accepted during a rotation'),
   AUTH_SESSION_MAX_AGE_SECONDS: int('Lifetime of a session', { default: 604_800 }),
-  SESSION_ALLOW_LEGACY_TOKENS: bool('Accept session tokens without a purpose', { default: false }),
   TRUST_PROXY: str('Trusted proxies: number of hops or address list', { default: '0' }),
   LOCAL_LOGIN_ENABLED: bool('Sign-in with local users', { default: true }),
   LOCAL_LOGIN_RPM: int('Login attempts per caller and window', { default: 10 }),
@@ -199,17 +196,8 @@ const entries = {
   OLLAMA_BASE_URL: str('Base URL of Ollama'),
 };
 
-function withOldNames<T extends EnvTable>(table: T): T {
-  return Object.fromEntries(
-    Object.entries(table).map(([name, entry]) => [
-      name,
-      Object.hasOwn(ENV_OLD_NAMES, name) ? { ...entry, oldNames: ENV_OLD_NAMES[name] } : entry,
-    ]),
-  ) as T;
-}
-
 /** Every environment variable that core and models read, and those they name for services. */
-export const coreEnv = withOldNames(entries satisfies EnvTable) as typeof entries & EnvTable;
+export const coreEnv = (entries satisfies EnvTable) as typeof entries & EnvTable;
 
 export type CoreEnvName = keyof typeof entries;
 
@@ -317,12 +305,11 @@ export function envExample(service?: Pick<ServiceEnv, 'table'>, options: EnvExam
   });
 
   const markdown = [
-    '| Name | Type | Default | Secret | What it does | Old names |',
-    '| --- | --- | --- | --- | --- | --- |',
+    '| Name | Type | Default | Secret | What it does |',
+    '| --- | --- | --- | --- | --- |',
     ...rows.map(([name, entry]) => {
       const fallback = entry.secret || entry.default === undefined ? '' : `\`${cell(String(entry.default))}\``;
-      const olds = (entry.oldNames ?? []).map((old) => `\`${old}\``).join(', ');
-      return `| \`${name}\` | ${entry.type} | ${fallback} | ${entry.secret ? 'yes' : 'no'} | ${cell(entry.description)} | ${olds} |`;
+      return `| \`${name}\` | ${entry.type} | ${fallback} | ${entry.secret ? 'yes' : 'no'} | ${cell(entry.description)} |`;
     }),
   ];
 
