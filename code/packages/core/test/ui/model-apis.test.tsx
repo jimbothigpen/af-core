@@ -44,7 +44,8 @@ expect(container.textContent).toContain('Runs agents.');
 expect(container.innerHTML).not.toContain('apiKey');
 const choice = agent.querySelector('select')!;
 await act(async () => { choice.value = 'local::chat'; choice.dispatchEvent(new Event('change', { bubbles: true })); });
-expect((agent.querySelector('input[type="text"]') as HTMLInputElement).value).toBe('local::chat, local::chat');
+expect(choice.value).toBe('local::chat');
+expect(agent.querySelectorAll('ol li')).toHaveLength(1);
 await act(async () => { Array.from(agent.querySelectorAll('button')).find(b => b.textContent === 'Test')!.click(); });
 expect(agent.textContent).toContain('Local fake unavailable');
 } finally { act(() => root.unmount()); container.remove(); }

@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { UnknownSettingError, defineSettings } from '../../src/config/schema.js';
 
 describe('defineSettings', () => {
-  it('registers known keys with type, secret, default, and env metadata', () => {
+  it('registers known keys with type, label, secret, default, and env metadata', () => {
     const schema = defineSettings({
-      siteName: { type: 'string', default: 'Agent Fabric', env: 'SITE_NAME' },
+      siteName: { type: 'string', label: 'Site name', default: 'Agent Fabric', env: 'SITE_NAME' },
       maxRetries: { type: 'int', default: 3, env: 'MAX_RETRIES' },
       featureFlag: { type: 'boolean', default: false },
       apiKey: { type: 'string', secret: true, env: 'API_KEY' },
@@ -16,6 +16,7 @@ describe('defineSettings', () => {
     });
 
     expect(schema.keys).toEqual(['siteName', 'maxRetries', 'featureFlag', 'apiKey', 'llm']);
+    expect(schema.get('siteName')?.label).toBe('Site name');
     expect(schema.has('siteName')).toBe(true);
     expect(schema.has('unknownKey')).toBe(false);
     expect(schema.isSecret('apiKey')).toBe(true);
@@ -38,6 +39,7 @@ describe('defineSettings', () => {
     expect(() => defineSettings({ '': { type: 'string' } })).toThrow();
     expect(() => defineSettings({ bad: { type: 'invalid' as never } })).toThrow();
     expect(() => defineSettings({ badEnv: { type: 'string', env: '' } })).toThrow();
+    expect(() => defineSettings({ badLabel: { type: 'string', label: '   ' } })).toThrow();
   });
 });
 
