@@ -588,7 +588,7 @@ export type NoteSearch = typeof searchFullText;
 
 ### `coreEnv`, `defineServiceEnv`, `envExample` (`core-921`)
 
-`coreEnv` (from `@agent-fabric/core/contract`) lists every setting of core and models with type, default, secret flag, description and old names; the full table is generated in [CONTRACT.md](../CONTRACT.md). `defineServiceEnv` adds a service's own settings in the same form, reads them with typed values, and warns about unknown names with the service prefix. `envExample` writes `.env.example` and the README settings table from both.
+`coreEnv` (from `@agent-fabric/core/contract`) lists every setting of core and models with type, default, secret flag and description; the full table is generated in [CONTRACT.md](../CONTRACT.md). `defineServiceEnv` adds a service's own settings in the same form, reads them with typed values, and warns about unknown names with the service prefix. `envExample` writes `.env.example` and the README settings table from both.
 
 ```ts
 import { defineServiceEnv, envExample } from '@agent-fabric/core/contract';

@@ -35,7 +35,7 @@ const SOURCE_RULES: readonly ContractRule[] = ['env-read', 'env-docs', 'error-re
 
 /** The parts of `@agent-fabric/core/contract` the check uses. */
 export interface CoreContract {
-  coreEnv: Readonly<Record<string, { oldNames?: readonly string[] }>>;
+  coreEnv: Readonly<Record<string, unknown>>;
   errorCodes: Readonly<Record<string, unknown>>;
   httpContract: Readonly<
     Record<
@@ -291,16 +291,36 @@ function serviceEnvNames(sources: readonly Source[], lookup: Lookup): ServiceEnv
   return { names, unreadable };
 }
 
+/**
+ * Names that settings had before, with the present name. Core does not read them;
+ * the list only words the finding.
+ */
+const OLD_NAMES: ReadonlyMap<string, string> = new Map([
+  ['AUTH_SESSION_TTL_SECONDS', 'AUTH_SESSION_MAX_AGE_SECONDS'],
+  ['DATABASE_SSL_MODE', 'DB_SSL'],
+  ['OIDC_ISSUER_URL', 'OIDC_ISSUER'],
+  ['NEXTAUTH_URL', 'PUBLIC_URL'],
+  ['APP_VERSION', 'BUILD_VERSION'],
+  ['NEXT_PUBLIC_VERSION', 'BUILD_VERSION'],
+  ['COMMIT_SHA', 'GIT_COMMIT'],
+  ['GIT_SHA', 'GIT_COMMIT'],
+  ['APP_REVISION', 'GIT_COMMIT'],
+  ['REDIS_SENTINEL_HOSTS', 'REDIS_SENTINELS'],
+  ['REDIS_SENTINEL_NODES', 'REDIS_SENTINELS'],
+  ['DATABASE_HOST', 'DB_HOST'],
+  ['DATABASE_PORT', 'DB_PORT'],
+  ['DATABASE_NAME', 'DB_NAME'],
+  ['DATABASE_USER', 'DB_USER'],
+  ['DATABASE_PASSWORD', 'DB_PASSWORD'],
+  ['DATABASE_POOL_MAX', 'DB_POOL_MAX'],
+]);
+
 interface Naming {
   /** Undefined when the name may be used; otherwise what is wrong with it. */
   refusal(name: string): string | undefined;
 }
 
 function naming(dir: string, contract: CoreContract, own: ReadonlySet<string>, services: readonly string[]): Naming {
-  const oldNames = new Map<string, string>();
-  for (const [name, spec] of Object.entries(contract.coreEnv)) {
-    for (const old of spec.oldNames ?? []) oldNames.set(old, name);
-  }
   let packageName: string | undefined;
   try {
     packageName = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string }).name;
@@ -319,7 +339,7 @@ function naming(dir: string, contract: CoreContract, own: ReadonlySet<string>, s
     refusal(name) {
       const base = name.endsWith('_FILE') ? name.slice(0, -'_FILE'.length) : name;
       if (known(name) || known(base)) return undefined;
-      const now = oldNames.get(base);
+      const now = OLD_NAMES.get(base);
       if (now) return `${name} is an old name; use ${now}`;
       return `${name} is neither in coreEnv nor in the service's defineServiceEnv`;
     },
@@ -497,7 +517,7 @@ function composeMentions(text: string): Mention[] {
 }
 
 /** Names a README shows as settings: in code, or followed by `=`. Old names count anywhere. */
-function readmeMentions(text: string, oldNames: ReadonlySet<string>): Mention[] {
+function readmeMentions(text: string): Mention[] {
   const mentions: Mention[] = [];
   const word = /(?<![A-Za-z0-9_<>*-])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_<*])/g;
   let fenced = false;
@@ -513,14 +533,13 @@ function readmeMentions(text: string, oldNames: ReadonlySet<string>): Mention[] 
       mentions.push({ name: match[1]!, line });
     }
     for (const match of content.matchAll(word)) {
-      if (oldNames.has(match[0])) mentions.push({ name: match[0], line });
+      if (OLD_NAMES.has(match[0])) mentions.push({ name: match[0], line });
     }
   });
   return mentions;
 }
 
-function envDocs(dir: string, contract: CoreContract, names: Naming): ContractItem[] {
-  const oldNames = new Set(Object.values(contract.coreEnv).flatMap((spec) => spec.oldNames ?? []));
+function envDocs(dir: string, names: Naming): ContractItem[] {
   const items: ContractItem[] = [];
   for (const path of collectFiles(dir, (name) => ENV_EXAMPLE_RE.test(name) || COMPOSE_RE.test(name) || README_RE.test(name))) {
     const file = relative(dir, path).replace(/\\/g, '/');
@@ -528,7 +547,7 @@ function envDocs(dir: string, contract: CoreContract, names: Naming): ContractIt
     const text = readFileSync(path, 'utf8');
     const isReadme = README_RE.test(name);
     const mentions = isReadme
-      ? readmeMentions(text, oldNames)
+      ? readmeMentions(text)
       : COMPOSE_RE.test(name) ? composeMentions(text) : envExampleMentions(text);
     const seen = new Set<string>();
     for (const mention of mentions) {
@@ -537,7 +556,7 @@ function envDocs(dir: string, contract: CoreContract, names: Naming): ContractIt
       const message = names.refusal(mention.name);
       const base = mention.name.endsWith('_FILE') ? mention.name.slice(0, -'_FILE'.length) : mention.name;
       // Markdown guides name settings of other programs and tests; only report old names there.
-      if (isReadme && message && !oldNames.has(base)) continue;
+      if (isReadme && message && !OLD_NAMES.has(base)) continue;
       items.push({ rule: 'env-docs', subject: mention.name, file, line: mention.line, ...(message ? { message } : {}) });
     }
   }
@@ -664,7 +683,7 @@ export function contractSourceItems(dir: string, contract: CoreContract): Contra
   return [
     ...own.unreadable,
     ...envReads(sources, lookup, names),
-    ...envDocs(dir, contract, names),
+    ...envDocs(dir, names),
     ...errorResponses(sources, lookup),
   ];
 }

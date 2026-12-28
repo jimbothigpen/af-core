@@ -150,6 +150,30 @@ describe('rule env-docs', () => {
     expect(row(result.output, 'env-docs')[0]).toBeGreaterThan(5);
   });
 
+  it('names the present name for every old name', async () => {
+    const renamed: [string, string][] = [
+      ['AUTH_SESSION_TTL_SECONDS', 'AUTH_SESSION_MAX_AGE_SECONDS'],
+      ['DATABASE_SSL_MODE', 'DB_SSL'],
+      ['OIDC_ISSUER_URL', 'OIDC_ISSUER'],
+      ['NEXTAUTH_URL', 'PUBLIC_URL'],
+      ['APP_VERSION', 'BUILD_VERSION'],
+      ['NEXT_PUBLIC_VERSION', 'BUILD_VERSION'],
+      ['COMMIT_SHA', 'GIT_COMMIT'],
+      ['GIT_SHA', 'GIT_COMMIT'],
+      ['APP_REVISION', 'GIT_COMMIT'],
+      ['REDIS_SENTINEL_HOSTS', 'REDIS_SENTINELS'],
+      ['REDIS_SENTINEL_NODES', 'REDIS_SENTINELS'],
+      ['DATABASE_HOST', 'DB_HOST'],
+      ['DATABASE_PORT', 'DB_PORT'],
+      ['DATABASE_NAME', 'DB_NAME'],
+      ['DATABASE_USER', 'DB_USER'],
+      ['DATABASE_PASSWORD', 'DB_PASSWORD'],
+      ['DATABASE_POOL_MAX', 'DB_POOL_MAX'],
+    ];
+    const output = (await run(service({ '.env.example': renamed.map(([old]) => `# ${old}=\n`).join('') }))).output!;
+    for (const [old, name] of renamed) expect(output).toContain(`${old} is an old name; use ${name}`);
+  });
+
   it('finds unknown and old names in .env.example and compose, and only old names in README', async () => {
     const dir = service({
       '.env.example': '# NEXTAUTH_URL=\nLOG_LEVEL=info\n',

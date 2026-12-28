@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Removed
+
+- **Breaking** (`@agent-fabric/core`): each setting is read under one name only, and nothing is logged about another name. A setting still given under a removed name counts as unset. Removed names, each with the present one (`_FILE` forms included): (`core-936`)
+  - `AUTH_SESSION_TTL_SECONDS`: use `AUTH_SESSION_MAX_AGE_SECONDS`
+  - `DATABASE_SSL_MODE`: use `DB_SSL`
+  - `OIDC_ISSUER_URL`: use `OIDC_ISSUER`
+  - `NEXTAUTH_URL`: use `PUBLIC_URL`
+  - `APP_VERSION`: use `BUILD_VERSION`
+  - `NEXT_PUBLIC_VERSION`: use `BUILD_VERSION`
+  - `COMMIT_SHA`: use `GIT_COMMIT`
+  - `GIT_SHA`: use `GIT_COMMIT`
+  - `APP_REVISION`: use `GIT_COMMIT`
+  - `REDIS_SENTINEL_HOSTS`: use `REDIS_SENTINELS`
+  - `REDIS_SENTINEL_NODES`: use `REDIS_SENTINELS`
+  - `DATABASE_HOST`: use `DB_HOST`
+  - `DATABASE_PORT`: use `DB_PORT`
+  - `DATABASE_NAME`: use `DB_NAME`
+  - `DATABASE_USER`: use `DB_USER`
+  - `DATABASE_PASSWORD`: use `DB_PASSWORD`
+  - `DATABASE_POOL_MAX`: use `DB_POOL_MAX`
+- **Breaking** (`@agent-fabric/core`): the exports `ENV_OLD_NAMES` and `resetOldNameWarnings`, the `oldNames` field of `EnvSpec`, and the "Old names" column of the `envExample` README table. `@agent-fabric/verify` still names the present name in its findings. (`core-936`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`
