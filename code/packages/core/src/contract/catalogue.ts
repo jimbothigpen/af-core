@@ -1436,6 +1436,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'ui-activity-list',
+    area: 'ui',
+    title: 'Chronological activity feed',
+    exports: {
+      '@agent-fabric/core/ui': ['ActivityList'],
+    },
+    appliesWhen: 'The service UI displays a chronological feed of recent events or activity.',
+    replaces: ['custom activity feeds', 'custom event timeline components'],
+    required: false,
+  }),
+  entry({
     id: 'tailwind-preset',
     area: 'ui',
     title: 'Suite Tailwind CSS preset and color tokens',

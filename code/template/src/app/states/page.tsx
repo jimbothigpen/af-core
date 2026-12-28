@@ -1,5 +1,6 @@
 import { notFound } from 'next/navigation';
 import { EmptyState, PageHeader, RequestState, Section } from '@agent-fabric/core/ui';
+import { ActivityListDemo } from '@/components/activity-list-demo';
 import { readTemplateEnv } from '@/lib/config';
 
 export const dynamic = 'force-dynamic';
@@ -24,6 +25,9 @@ export default function StatesReferencePage() {
           <RequestState loading loadingLabel="Loading items..." />
           <RequestState error="Unable to load items." />
         </div>
+      </Section>
+      <Section title="Activity list" description="Chronological activity grouped by day.">
+        <ActivityListDemo />
       </Section>
     </div>
   );

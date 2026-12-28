@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): Add `ActivityList` in `@agent-fabric/core/ui` (day-grouped chronological feed, kind filter, text search, cursor pagination, entry links/actions with error handling, and optional `EventSource` live updates) and showcase it on `/states`. (`core-972`)
 - **Non-breaking** (`@agent-fabric/core`): Add `@agent-fabric/core/a2a` (`createAgentCardHandler`, `createA2aHandler`, `buildAgentCard`, `validateAgentCard`, and A2A v1.0.0 types/schemas) and `docs/adoption/a2a.md`. (`core-971`)
 - **Non-breaking** (`@agent-fabric/core`): nine standard model roles for every service: `defineModelRoles`, `STANDARD_MODEL_ROLES` and `MODEL_ROLE_CATEGORY_LABELS` in `@agent-fabric/core/ai`. (`core-961`)
 - **Non-breaking** (`@agent-fabric/models`): `createModelRoleRoutes` serves `GET`, `PUT /api/model-roles` and `POST /api/model-roles/test` (one small call per role, 15 seconds at most), with `buildModelRoleOpenApiRoutes` for the OpenAPI description. `RoleCatalogue` in `@agent-fabric/core/ai` gains `getSlotSource`. (`core-963`)
