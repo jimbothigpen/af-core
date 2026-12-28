@@ -273,6 +273,67 @@ describe('defineServiceEnv', () => {
   });
 });
 
+describe('defineServiceEnv old names', () => {
+  const table = {
+    AF_XYZ_URL: { type: 'string', secret: false, description: 'Address', oldNames: ['XYZ_URL', 'LEGACY_URL'] },
+    AF_XYZ_LIMIT: { type: 'int', default: 5, secret: false, description: 'Upper limit', oldNames: ['XYZ_LIMIT'] },
+    AF_XYZ_ON: { type: 'bool', default: false, secret: false, description: 'Switch', oldNames: ['XYZ_ON'] },
+  } as const;
+  const read = (env: NodeJS.ProcessEnv) => defineServiceEnv('af-xyz', table, { env }).values;
+
+  it('reads an old name and writes one log line per process and name, without the value', () => {
+    expect(read({ XYZ_URL: 'https://old.example' }).AF_XYZ_URL).toBe('https://old.example');
+    expect(read({ XYZ_URL: 'https://old.example' }).AF_XYZ_URL).toBe('https://old.example');
+    expect(warnings()).toEqual(['[env] XYZ_URL is an old name; use AF_XYZ_URL']);
+  });
+
+  it('reads an old name as a file', () => {
+    expect(read({ XYZ_URL_FILE: secretFile('old-url', 'from-file\n') }).AF_XYZ_URL).toBe('from-file');
+    expect(warnings()).toEqual(['[env] XYZ_URL is an old name; use AF_XYZ_URL']);
+  });
+
+  it('lets the new name win', () => {
+    expect(read({ AF_XYZ_URL: 'new', XYZ_URL: 'old' }).AF_XYZ_URL).toBe('new');
+    expect(warnings()).toEqual(['[env] XYZ_URL is ignored because AF_XYZ_URL is set']);
+  });
+
+  it('takes two old names in their order', () => {
+    expect(read({ LEGACY_URL: 'second', XYZ_URL: 'first' }).AF_XYZ_URL).toBe('first');
+    expect(warnings()).toEqual([
+      '[env] XYZ_URL is an old name; use AF_XYZ_URL',
+      '[env] LEGACY_URL is ignored because XYZ_URL is set',
+    ]);
+    expect(read({ LEGACY_URL: 'second' }).AF_XYZ_URL).toBe('second');
+  });
+
+  it('converts int and bool found under an old name', () => {
+    expect(read({ XYZ_LIMIT: '8', XYZ_ON: 'yes' })).toMatchObject({ AF_XYZ_LIMIT: 8, AF_XYZ_ON: true });
+    expect(read({ XYZ_LIMIT_FILE: secretFile('old-limit', '9\n') }).AF_XYZ_LIMIT).toBe(9);
+  });
+
+  it.each([
+    ['XYZ_LIMIT', 'Invalid integer for XYZ_LIMIT: expected a whole number'],
+    ['XYZ_ON', 'Invalid boolean for XYZ_ON: expected 1/0, true/false, yes/no or on/off'],
+  ])('names the old name %s when its value is unreadable', (name, message) => {
+    expect(() => read({ [name]: 'sesame' })).toThrow(new Error(message));
+  });
+
+  it('does not report an old name with the service prefix as unknown', () => {
+    const renamed = { AF_XYZ_LIMIT: { ...table.AF_XYZ_LIMIT, oldNames: ['AF_XYZ_MAX'] } };
+    const unknown: string[] = [];
+    const warnUnknown = (message: string) => unknown.push(message);
+    defineServiceEnv('af-xyz', renamed, { env: { AF_XYZ_MAX: '3' }, warn: warnUnknown });
+    defineServiceEnv('af-xyz', renamed, { env: { AF_XYZ_MAX_FILE: secretFile('max', '3') }, warn: warnUnknown });
+    expect(unknown).toEqual([]);
+  });
+
+  it('leaves the shared list of core unchanged', () => {
+    const before = structuredClone(ENV_OLD_NAMES);
+    read({ XYZ_URL: 'x' });
+    expect(ENV_OLD_NAMES).toEqual(before);
+  });
+});
+
 describe('envExample', () => {
   const service = defineServiceEnv(
     'af-xyz',
