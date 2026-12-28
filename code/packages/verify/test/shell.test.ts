@@ -466,4 +466,29 @@ describe('shellCheck comparison against reference', () => {
     expect(codeDiff).toBe(1);
     void readFileSync;
   });
+
+  it('checks that /settings has the Providers and Models sections', async () => {
+    const pwWithSections = createMockPlaywright((capture, ctx) => {
+      if (ctx.route === '/settings') {
+        capture.settingsSections = ['Sign-in', 'Providers', 'Models'];
+      }
+    });
+    const okResult = await shellCheck({
+      baseUrl: 'http://service.example.test',
+      playwright: pwWithSections,
+    })({ cwd: makeTempDir('af-verify-shell-sections-ok-'), timeoutMs: 10000, verbose: false });
+    expect(okResult.ok, okResult.output).toBe(true);
+
+    const pwMissingModels = createMockPlaywright((capture, ctx) => {
+      if (ctx.route === '/settings') {
+        capture.settingsSections = ['Sign-in', 'Providers'];
+      }
+    });
+    const failResult = await shellCheck({
+      baseUrl: 'http://service.example.test',
+      playwright: pwMissingModels,
+    })({ cwd: makeTempDir('af-verify-shell-sections-fail-'), timeoutMs: 10000, verbose: false });
+    expect(failResult.ok).toBe(false);
+    expect(failResult.output).toContain('Models');
+  });
 });

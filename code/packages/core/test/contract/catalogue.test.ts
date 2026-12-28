@@ -46,6 +46,9 @@ describe('contract catalogue', () => {
       expect(entry.title.trim().length, `${entry.id}: title must be non-empty`).toBeGreaterThan(0);
       expect(entry.appliesWhen.trim().length, `${entry.id}: appliesWhen must be non-empty`).toBeGreaterThan(0);
       expect(typeof entry.required, `${entry.id}: required must be boolean`).toBe('boolean');
+      if (entry.everyService !== undefined) {
+        expect(typeof entry.everyService, `${entry.id}: everyService must be boolean`).toBe('boolean');
+      }
       expect(Array.isArray(entry.replaces), `${entry.id}: replaces must be an array`).toBe(true);
       for (const pattern of entry.replaces) {
         expect(pattern.trim().length, `${entry.id}: replaces item must be non-empty`).toBeGreaterThan(0);

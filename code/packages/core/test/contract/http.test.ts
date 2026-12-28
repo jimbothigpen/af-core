@@ -94,8 +94,26 @@ describe('httpContract', () => {
         '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/logout',
         '/api/auth/local-users', '/api/auth/local-users/password', '/api/auth/local-users/{id}',
         '/api/auth/local-users/{id}/reset-password',
+        '/api/providers', '/api/providers/{id}', '/api/providers/{id}/models',
+        '/api/model-roles', '/api/model-roles/test',
       ].sort(),
     );
+    const modelRoutes = [
+      ['GET', '/api/providers'],
+      ['POST', '/api/providers'],
+      ['PATCH', '/api/providers/{id}'],
+      ['DELETE', '/api/providers/{id}'],
+      ['POST', '/api/providers/{id}/models'],
+      ['DELETE', '/api/providers/{id}/models'],
+      ['GET', '/api/model-roles'],
+      ['PUT', '/api/model-roles'],
+      ['POST', '/api/model-roles/test'],
+    ] as const;
+    for (const [methodName, routePath] of modelRoutes) {
+      const route = Object.values(httpContract).find((entry) => entry.path === routePath);
+      expect(route, `missing httpContract route for ${routePath}`).toBeDefined();
+      expect(route?.methods[methodName]?.right, `expected admin right for ${methodName} ${routePath}`).toBe('admin');
+    }
     for (const route of Object.values(httpContract)) {
       for (const spec of Object.values(route.methods)) {
         expect(['public', 'signed_in', 'admin', 'token']).toContain(spec.right);
