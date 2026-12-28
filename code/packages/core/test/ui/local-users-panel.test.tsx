@@ -285,7 +285,7 @@ describe('LocalUsersPanel', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/auth/local-users' && (!init?.method || init.method === 'GET')) {
-        return Response.json({ users: SAMPLE_USERS.slice(0, 2) });
+        return Response.json({ items: SAMPLE_USERS.slice(0, 2), nextCursor: null });
       }
       if (url === '/api/auth/local-users/password' && init?.method === 'POST') {
         return Response.json({ ok: true });
