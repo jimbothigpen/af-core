@@ -2,13 +2,25 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { SettingsSchema } from '../config/schema.js';
+import { defineSettings, type SettingsSchema } from '../config/schema.js';
 import { ConfirmDialog } from './confirm-dialog.js';
 import { Dialog } from './dialog.js';
 import { FieldRenderer } from './field-renderer.js';
 import { Button, Input, RequestState, Section, Select, Toolbar } from './primitives.js';
 
-export type ProviderModelType = 'chat' | 'embedding';
+export type ProviderModelType = 'chat' | 'embedding' | 'reranker' | 'decision' | 'stt' | 'tts' | 'ocr' | 'pii_guard';
+
+const modelKinds: readonly ProviderModelType[] = ['chat', 'embedding', 'reranker', 'decision', 'stt', 'tts', 'ocr', 'pii_guard'];
+
+const defaultProviderTypes: readonly ProviderTypeDefinition[] = [{
+key: 'openai',
+name: 'OpenAI-compatible',
+fields: defineSettings({ baseUrl: { type: 'string', description: 'API base URL' }, apiKey: { type: 'string', secret: true } }),
+}];
+
+export function providerModels(provider: ProviderListItem): { key: string; name: string; type: ProviderModelType }[] {
+return modelKinds.flatMap(type => (provider[`${type}Models`] ?? []).map(model => ({ ...model, type })));
+}
 
 export interface ProviderListItem {
   id: string;
@@ -17,6 +29,12 @@ export interface ProviderListItem {
   config: Record<string, unknown>;
   chatModels?: readonly { key: string; name: string }[];
   embeddingModels?: readonly { key: string; name: string }[];
+  rerankerModels?: readonly { key: string; name: string }[];
+  decisionModels?: readonly { key: string; name: string }[];
+  sttModels?: readonly { key: string; name: string }[];
+  ttsModels?: readonly { key: string; name: string }[];
+  ocrModels?: readonly { key: string; name: string }[];
+  pii_guardModels?: readonly { key: string; name: string }[];
 }
 
 export interface ProviderTypeDefinition {
@@ -36,7 +54,7 @@ export interface ProvidersPanelApi {
 
 export interface ProvidersPanelProps {
   api: ProvidersPanelApi;
-  types: readonly ProviderTypeDefinition[];
+  types?: readonly ProviderTypeDefinition[];
 }
 
 type Editor =
@@ -44,7 +62,7 @@ type Editor =
   | { kind: 'edit'; provider: ProviderListItem }
   | null;
 
-export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
+export function ProvidersPanel({ api, types = defaultProviderTypes }: ProvidersPanelProps): ReactNode {
   const apiRef = useRef(api);
   apiRef.current = api;
   const loadSeqRef = useRef(0);
@@ -193,10 +211,7 @@ export function ProvidersPanel({ api, types }: ProvidersPanelProps): ReactNode {
           ) : (
             <ul className="space-y-3">
               {providers.map((provider) => {
-                const models = [
-                  ...(provider.chatModels ?? []).map((m) => ({ ...m, type: 'chat' as const })),
-                  ...(provider.embeddingModels ?? []).map((m) => ({ ...m, type: 'embedding' as const })),
-                ];
+                const models = providerModels(provider);
                 return (
                   <li key={provider.id} data-provider={provider.id}>
                     <div>
@@ -398,8 +413,7 @@ function ModelDialog({
           value={type}
           onChange={(e) => setType(e.target.value as ProviderModelType)}
         >
-          <option value="chat">chat</option>
-          <option value="embedding">embedding</option>
+          {modelKinds.map(kind => <option key={kind} value={kind}>{kind}</option>)}
         </Select>
         {error ? <p role="alert">{error}</p> : null}
         <Button type="submit" variant="primary" busy={busy}>Save model</Button>

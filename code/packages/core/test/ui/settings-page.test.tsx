@@ -228,21 +228,21 @@ describe('standardSettingsSections', () => {
     expect(sections.map((section) => section.id)).toEqual([
       'auth',
       'api-keys',
-      'models',
       'providers',
+      'models',
       'mcp-servers',
-      'audit',
       'service',
+      'audit',
       'assistant',
     ]);
     expect(sections.map((section) => section.title)).toEqual([
       'Sign-in',
       'API keys',
-      'Models',
       'Providers',
+      'Models',
       'MCP servers',
-      'Audit log',
       'Service',
+      'Audit log',
       'Assistant',
     ]);
   });
