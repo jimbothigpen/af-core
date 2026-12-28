@@ -38,7 +38,8 @@ const UUID_PATTERN = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const MAX_EPOCH_MS = 253_402_300_799_999;
 const SQLITE_NOW_MS = `(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))`;
 
-type Kind = 'uuid' | 'jsonb' | 'epoch_ms';
+/** `flag` is a yes/no column: `integer` 0 or 1 on SQLite, `boolean` already on PostgreSQL. */
+type Kind = 'uuid' | 'jsonb' | 'epoch_ms' | 'flag';
 
 // --- PostgreSQL -------------------------------------------------------------
 
@@ -48,14 +49,17 @@ async function pgRows<R>(tx: PgTx, sql: string, values: unknown[] = []): Promise
   return (await tx.client.query(sql, values)).rows as R[];
 }
 
+/** Read from the catalog: `information_schema` is too slow to ask this often under the migration lock. */
 async function pgColumns(tx: PgTx, table: string): Promise<Map<string, { type: string; nullable: boolean }>> {
-  const rows = await pgRows<{ column_name: string; data_type: string; is_nullable: string }>(
+  const rows = await pgRows<{ column_name: string; data_type: string; is_nullable: boolean }>(
     tx,
-    `SELECT column_name, data_type, is_nullable FROM information_schema.columns
-     WHERE table_schema = current_schema() AND table_name = $1`,
+    `SELECT attname AS column_name, format_type(atttypid, NULL) AS data_type, NOT attnotnull AS is_nullable
+     FROM pg_attribute
+     WHERE attrelid = to_regclass(quote_ident(current_schema()) || '.' || quote_ident($1))
+       AND attnum > 0 AND NOT attisdropped`,
     [table],
   );
-  return new Map(rows.map((r) => [r.column_name, { type: r.data_type, nullable: r.is_nullable === 'YES' }]));
+  return new Map(rows.map((r) => [r.column_name, { type: r.data_type, nullable: r.is_nullable }]));
 }
 
 async function pgCount(tx: PgTx, table: string, where: string): Promise<number> {
@@ -171,14 +175,15 @@ function sqliteCount(sqlite: Sqlite, table: string, where: string): number {
   return (sqlite.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get() as { n: number }).n;
 }
 
-/** SQLite keeps ids, times and JSON as before; only JSON text has to be readable as JSON. */
+/** SQLite keeps ids and times as before; JSON text has to be readable and a flag has to be 0 or 1. */
 function sqliteCheck(sqlite: Sqlite, table: string, wanted: Record<string, Kind>): MigrationMisfit[] {
   const columns = sqliteColumns(sqlite, table);
   const misfits: MigrationMisfit[] = [];
   for (const [column, kind] of Object.entries(wanted)) {
-    if (kind !== 'jsonb' || !columns.has(column)) continue;
-    const count = sqliteCount(sqlite, table, `"${column}" IS NOT NULL AND NOT json_valid("${column}")`);
-    if (count > 0) misfits.push({ table, column, count, expected: kind });
+    if ((kind !== 'jsonb' && kind !== 'flag') || !columns.has(column)) continue;
+    const wrong = kind === 'jsonb' ? `NOT json_valid("${column}")` : `"${column}" NOT IN (0, 1)`;
+    const count = sqliteCount(sqlite, table, `"${column}" IS NOT NULL AND ${wrong}`);
+    if (count > 0) misfits.push({ table, column, count, expected: kind === 'flag' ? '0 or 1' : kind });
   }
   return misfits;
 }
@@ -236,6 +241,13 @@ function sqliteAddTenant(sqlite: Sqlite, table: string): void {
   }
   sqliteRewriteTable(sqlite, table, (sql) =>
     sql.replace(/\btenant_id text NOT NULL(?! DEFAULT)/i, `tenant_id text NOT NULL DEFAULT 'default'`),
+  );
+}
+
+/** Adds the `CHECK` of a yes/no column. */
+function sqliteCheckFlag(sqlite: Sqlite, table: string, column: string): void {
+  sqliteRewriteTable(sqlite, table, (sql) =>
+    sql.replace(new RegExp(`\\b${column} integer NOT NULL DEFAULT [01](?! CHECK)`, 'i'), `$& CHECK (${column} IN (0, 1))`),
   );
 }
 
@@ -314,22 +326,28 @@ function tableMigration(step: TableStep): Migration {
 export const appConfigForm = tableMigration({
   id: '0011_app_config_form',
   table: 'app_config',
+  wanted: { is_secret: 'flag' },
   pg: (tx) => pgAddColumn(tx, 'app_config', 'created_at', 'timestamptz', 'updated_at'),
-  sqlite: (sqlite) => sqliteAddTime(sqlite, 'app_config', 'created_at', 'updated_at'),
+  sqlite(sqlite) {
+    sqliteCheckFlag(sqlite, 'app_config', 'is_secret');
+    sqliteAddTime(sqlite, 'app_config', 'created_at', 'updated_at');
+  },
   sqliteForeignKeysOff: true,
 });
 
 export const localUsersForm = tableMigration({
   id: '0012_local_users_form',
   table: 'local_users',
-  wanted: { id: 'uuid' },
+  wanted: { id: 'uuid', is_active: 'flag' },
   extraCheck: { pg: (tx) => pgCheckReferences(tx, 'local_users') },
   async pg(tx) {
     await pgToUuidId(tx, 'local_users');
     await pgRenameIndex(tx, 'local_users', 'local_users_tenant_idx', 'local_users_tenant_id_idx');
     await pgRenameIndex(tx, 'local_users', 'local_users_tenant_username_key', 'local_users_tenant_id_username_key');
   },
+  sqliteForeignKeysOff: true,
   sqlite(sqlite) {
+    sqliteCheckFlag(sqlite, 'local_users', 'is_active');
     sqliteRenameIndex(sqlite, 'local_users', 'local_users_tenant_idx', 'local_users_tenant_id_idx');
     sqliteRenameIndex(sqlite, 'local_users', 'local_users_tenant_username_key', 'local_users_tenant_id_username_key');
   },
@@ -339,13 +357,17 @@ export const usersForm = tableMigration({
   id: '0013_users_form',
   table: 'users',
   shape: 'users',
-  wanted: { groups: 'jsonb', preferences: 'jsonb' },
+  wanted: { groups: 'jsonb', preferences: 'jsonb', is_active: 'flag' },
   async pg(tx) {
     await pgToJsonb(tx, 'users', 'groups', '[]');
     await pgToJsonb(tx, 'users', 'preferences', '{}');
     await pgRenameIndex(tx, 'users', 'users_tenant_email_key', 'users_tenant_id_email_key');
   },
-  sqlite: (sqlite) => sqliteRenameIndex(sqlite, 'users', 'users_tenant_email_key', 'users_tenant_id_email_key'),
+  sqliteForeignKeysOff: true,
+  sqlite(sqlite) {
+    sqliteCheckFlag(sqlite, 'users', 'is_active');
+    sqliteRenameIndex(sqlite, 'users', 'users_tenant_email_key', 'users_tenant_id_email_key');
+  },
 });
 
 /**
@@ -510,6 +532,19 @@ export const eventsForm = tableMigration({
   table: 'af_events',
   async pg(tx) {
     await tx.client.query(`ALTER TABLE af_events ALTER COLUMN tenant_id SET DEFAULT 'default'`);
+    // `bigserial` becomes an identity column; the next id stays the same, so no cursor is reused.
+    const [id] = await pgRows<{ is_identity: string; sequence: string | null }>(
+      tx,
+      `SELECT is_identity, pg_get_serial_sequence('af_events', 'id') AS sequence FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = 'af_events' AND column_name = 'id'`,
+    );
+    if (id?.is_identity === 'NO' && id.sequence) {
+      const [last] = await pgRows<{ last_value: string; is_called: boolean }>(tx, `SELECT last_value, is_called FROM ${id.sequence}`);
+      await tx.client.query('ALTER TABLE af_events ALTER COLUMN id DROP DEFAULT');
+      await tx.client.query(`DROP SEQUENCE ${id.sequence}`);
+      await tx.client.query('ALTER TABLE af_events ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY');
+      await tx.client.query(`SELECT setval(pg_get_serial_sequence('af_events', 'id'), $1, $2)`, [last!.last_value, last!.is_called]);
+    }
     await pgRenameIndex(tx, 'af_events', 'af_events_tenant_name_id_idx', 'af_events_tenant_id_name_id_idx');
   },
   sqlite(sqlite) {
@@ -600,12 +635,14 @@ export const appSecretsForm = tableMigration({
       await tx.client.query('ALTER TABLE app_secrets RENAME COLUMN value TO encrypted_value');
     }
     await pgAddColumn(tx, 'app_secrets', 'updated_at', 'timestamptz', 'COALESCE(deleted_at, created_at)');
+    await pgRenameIndex(tx, 'app_secrets', 'app_secrets_active_idx', 'app_secrets_tenant_id_key_idx');
   },
   sqlite(sqlite) {
     if (sqliteColumns(sqlite, 'app_secrets').has('value')) {
       sqlite.exec('ALTER TABLE app_secrets RENAME COLUMN value TO encrypted_value');
     }
     sqliteAddTime(sqlite, 'app_secrets', 'updated_at', 'COALESCE(deleted_at, created_at)');
+    sqliteRenameIndex(sqlite, 'app_secrets', 'app_secrets_active_idx', 'app_secrets_tenant_id_key_idx');
   },
   sqliteForeignKeysOff: true,
 });

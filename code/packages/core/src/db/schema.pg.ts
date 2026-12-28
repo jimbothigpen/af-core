@@ -1,4 +1,4 @@
-import { bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * PostgreSQL flavour of the shared core tables. Kept intentionally close to the
@@ -143,7 +143,7 @@ export const localUsers = pgTable(
 export const afEvents = pgTable(
   'af_events',
   {
-    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
     eventId: uuid('event_id').notNull(),
     tenantId: text('tenant_id').notNull().default('default'),
     name: text('name').notNull(),

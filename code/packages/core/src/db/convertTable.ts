@@ -95,7 +95,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
       `CREATE TABLE IF NOT EXISTS app_config (
         key text NOT NULL,
         value text NOT NULL,
-        is_secret integer NOT NULL DEFAULT 0,
+        is_secret integer NOT NULL DEFAULT 0 CHECK (is_secret IN (0, 1)),
         tenant_id text NOT NULL DEFAULT 'default',
         updated_at integer NOT NULL,
         created_at integer NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
@@ -176,7 +176,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
         preferences text NOT NULL DEFAULT '{}',
         last_login_at integer,
         role text NOT NULL DEFAULT 'user',
-        is_active integer NOT NULL DEFAULT 1,
+        is_active integer NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
         tenant_id text NOT NULL DEFAULT 'default',
         created_at integer NOT NULL,
         updated_at integer NOT NULL
@@ -433,7 +433,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
         display_name text,
         password_hash text NOT NULL,
         role text NOT NULL DEFAULT 'user',
-        is_active integer NOT NULL DEFAULT 1,
+        is_active integer NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
         password_changed_at integer,
         session_version integer NOT NULL DEFAULT 1,
         created_at integer NOT NULL,

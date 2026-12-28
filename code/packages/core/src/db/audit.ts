@@ -472,7 +472,7 @@ export async function listAudit(
       ...getTableColumns(table),
       // The text PostgreSQL or SQLite holds, so a JSON string is not parsed a second time.
       detailJsonText: extended
-        ? sql<string | null>`cast(${(table as unknown as typeof pgSchema.auditLogs).detailData} as text)`
+        ? sql<string | null>`cast(${(table as unknown as typeof pgSchema.auditLogsExtended).detailData} as text)`
         : sql<string | null>`null`,
       cursorCreatedAt: backend === 'postgres'
         ? sql<string>`${table.createdAt}::text`

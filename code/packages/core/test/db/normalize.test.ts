@@ -71,6 +71,17 @@ describe('0.4.4 database (SQLite)', () => {
     expect(dump(client)).toEqual(before);
   });
 
+  it('stops on a flag that is neither 0 nor 1, and checks flags afterwards', async () => {
+    const client = await db044();
+    client.sqlite.exec('UPDATE local_users SET is_active = 7');
+    await expect(runAdvisoryMigrations(client, { migrations: coreMigrations })).rejects.toThrow(/local_users\.is_active: 1 value/);
+    client.sqlite.exec('UPDATE local_users SET is_active = 1');
+    await runAdvisoryMigrations(client, { migrations: coreMigrations });
+    for (const sql of ['UPDATE users SET is_active = 7', 'UPDATE local_users SET is_active = 7', 'UPDATE app_config SET is_secret = 7']) {
+      expect(() => client.sqlite.exec(sql)).toThrow(/CHECK/);
+    }
+  });
+
   it('keeps local-user and OIDC sessions working', async () => {
     const client = await db044();
     await runAdvisoryMigrations(client, { migrations: coreMigrations });

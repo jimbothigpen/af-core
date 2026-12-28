@@ -45,6 +45,11 @@ describe.skipIf(!testDbUrl)('0.4.4 database (PostgreSQL)', () => {
       expect(await type(t, c)).toBe('uuid');
     }
     expect(await type('user_sessions', 'id')).toBe('text');
+    // Identity instead of bigserial, and the next event id follows the old ones.
+    await q(`INSERT INTO af_events (event_id, name, data) VALUES (gen_random_uuid(), 'e', '{}')`);
+    expect(await q('SELECT id::int AS id FROM af_events ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+    expect((await q(`SELECT is_identity FROM information_schema.columns WHERE table_schema = current_schema()
+      AND table_name = 'af_events' AND column_name = 'id'`))[0]?.is_identity).toBe('YES');
     for (const [t, c] of [['users', 'groups'], ['users', 'preferences'], ['user_sessions', 'data'], ['api_keys', 'scopes'], ['audit_logs', 'detail_data']] as const) {
       expect(await type(t, c)).toBe('jsonb');
     }
