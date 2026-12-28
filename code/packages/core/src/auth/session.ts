@@ -12,7 +12,7 @@
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { getEnvBool, getEnvOrFile } from '../config/env.js';
+import { getEnvOrFile } from '../config/env.js';
 import { readCoreEnv } from '../contract/env.js';
 import { assertSecrets } from '../config/secret-validation.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
@@ -29,14 +29,9 @@ export const SESSION_COOKIE_PREFIX = 'af_';
 export const SESSION_COOKIE_SUFFIX = '_session';
 /** Current token version (purpose-bound). */
 export const SESSION_TOKEN_VERSION = 'v2';
-/** Legacy token version (no `typ`, signed with the raw secret). */
-export const LEGACY_SESSION_TOKEN_VERSION = 'v1';
 
 /** Purpose of a signed token. Each purpose gets its own derived signing key. */
 export type SessionTokenPurpose = 'session' | 'oidc-tx' | 'csrf';
-
-/** Env flag that accepts legacy `v1` tokens as sessions. Default off. */
-export const LEGACY_TOKEN_ENV = 'SESSION_ALLOW_LEGACY_TOKENS';
 
 export interface SessionCookieOptions {
   /** Service slug, e.g. `rsch` → `af_rsch_session`. */
@@ -85,14 +80,7 @@ export interface SessionVerifierOptions {
   /** Expected token purpose; defaults to `'session'`. */
   purpose?: SessionTokenPurpose;
   now?: () => Date;
-  /**
-   * Accept legacy `v1` tokens as sessions. Defaults to the
-   * `SESSION_ALLOW_LEGACY_TOKENS` env flag (default `false`).
-   */
-  allowLegacyTokens?: boolean;
   env?: NodeJS.ProcessEnv;
-  /** Deprecation warning sink; defaults to `console.warn`. */
-  warn?: (message: string) => void;
 }
 
 /** Normalizes a service name into the cookie-safe slug used in `af_<svc>_session`. */
@@ -130,19 +118,6 @@ function sign(input: string, key: string | Buffer): string {
  */
 export function deriveSessionKey(secret: string, purpose: SessionTokenPurpose): Buffer {
   return createHmac('sha256', secret).update(`af-core/session-key/${purpose}`).digest();
-}
-
-const warnedLegacy = new Set<string>();
-
-function warnLegacyOnce(purpose: SessionTokenPurpose, warn: (message: string) => void): void {
-  if (warnedLegacy.has(purpose)) return;
-  warnedLegacy.add(purpose);
-  warn(
-    `Accepted a legacy ${LEGACY_SESSION_TOKEN_VERSION} session token without a "typ" claim; ` +
-      're-sign with signSessionToken and unset ' +
-      LEGACY_TOKEN_ENV +
-      ' once sessions have rotated',
-  );
 }
 
 /** Signs a purpose-bound (`v2`) token: `v2.<payload>.<signature>`. */
@@ -184,8 +159,7 @@ function parsePayload(encoded: string): Record<string, unknown> | null {
  * Verifies a token for the expected purpose, returning its payload or `null`.
  *
  * `v2` tokens must carry the matching `typ` claim and a signature under the
- * purpose-derived key. Legacy `v1` tokens are accepted only as `session` when
- * `allowLegacyTokens` / `SESSION_ALLOW_LEGACY_TOKENS` is on.
+ * purpose-derived key.
  */
 export function verifySessionToken(
   token: string | undefined,
@@ -195,42 +169,21 @@ export function verifySessionToken(
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [version, encoded, signature] = parts as [string, string, string];
+  if (version !== SESSION_TOKEN_VERSION) return null;
   const purpose = options.purpose ?? 'session';
   const now = options.now ?? (() => new Date());
   const nowSeconds = Math.floor(now().getTime() / 1000);
 
-  if (version === SESSION_TOKEN_VERSION) {
-    if (!signatureMatches(signature, sign(`${version}.${encoded}`, deriveSessionKey(options.secret, purpose)))) {
-      return null;
-    }
-    const parsed = parsePayload(encoded);
-    if (!parsed) return null;
-    if (parsed.v !== SESSION_TOKEN_VERSION || parsed.typ !== purpose) return null;
-    if (typeof parsed.sub !== 'string' || parsed.sub === '') return null;
-    if (typeof parsed.exp !== 'number' || typeof parsed.iat !== 'number') return null;
-    if (parsed.exp <= nowSeconds) return null;
-    const payload = parsed as unknown as SessionTokenPayload;
-    payload.tenantId = normalizeTenantId(payload.tenantId ?? DEFAULT_TENANT_ID);
-    return payload;
+  if (!signatureMatches(signature, sign(`${version}.${encoded}`, deriveSessionKey(options.secret, purpose)))) {
+    return null;
   }
-
-  if (version !== LEGACY_SESSION_TOKEN_VERSION) return null;
-
-  const env = options.env ?? process.env;
-  const allowLegacy = options.allowLegacyTokens ?? getEnvBool(LEGACY_TOKEN_ENV, false, env);
-  if (!allowLegacy) return null;
-  // Legacy tokens have no purpose; only sessions may adopt them.
-  if (purpose !== 'session') return null;
-  if (!signatureMatches(signature, sign(`${version}.${encoded}`, options.secret))) return null;
   const parsed = parsePayload(encoded);
   if (!parsed) return null;
-  if (parsed.v !== LEGACY_SESSION_TOKEN_VERSION || typeof parsed.sub !== 'string' || parsed.sub === '') return null;
+  if (parsed.v !== SESSION_TOKEN_VERSION || parsed.typ !== purpose) return null;
+  if (typeof parsed.sub !== 'string' || parsed.sub === '') return null;
   if (typeof parsed.exp !== 'number' || typeof parsed.iat !== 'number') return null;
   if (parsed.exp <= nowSeconds) return null;
-
-  warnLegacyOnce(purpose, options.warn ?? ((message: string) => console.warn(message)));
   const payload = parsed as unknown as SessionTokenPayload;
-  payload.typ = 'session';
   payload.tenantId = normalizeTenantId(payload.tenantId ?? DEFAULT_TENANT_ID);
   return payload;
 }
@@ -290,10 +243,7 @@ export interface SessionOptions extends SessionCookieOptions {
    */
   touchIntervalMs?: number;
   now?: () => Date;
-  /** Accept legacy `v1` session tokens; defaults to `SESSION_ALLOW_LEGACY_TOKENS`. */
-  allowLegacyTokens?: boolean;
   env?: NodeJS.ProcessEnv;
-  warn?: (message: string) => void;
 }
 
 export interface StatefulSessionOptions extends SessionOptions {
@@ -435,9 +385,7 @@ export function createSessionManager(options: SessionOptions): SessionManager | 
       const verifyOpts = {
         purpose: 'session' as const,
         now: options.now,
-        allowLegacyTokens: options.allowLegacyTokens,
         env: options.env,
-        warn: options.warn,
       };
       const primary = verifySessionToken(token, { ...verifyOpts, secret: currentSecret ?? '' });
       if (primary) return primary;

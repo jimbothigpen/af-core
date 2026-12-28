@@ -56,7 +56,6 @@ describe('apiKeyRoutes', () => {
     tenantId?: string;
     allowedScopes?: readonly string[];
     canManageAll?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
-    mapResponse?: (payload: unknown) => unknown;
   } = {}) {
     let currentActor: Actor | null = options.actor ?? null;
     const storeTenant = options.tenantId ?? 'acme';
@@ -69,7 +68,6 @@ describe('apiKeyRoutes', () => {
       allowedScopes: options.allowedScopes,
       canManageAll: options.canManageAll,
       audit,
-      mapResponse: options.mapResponse,
     });
 
     return {
@@ -261,18 +259,6 @@ describe('apiKeyRoutes', () => {
     expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(404);
   });
 
-  it('supports mapResponse for legacy response shapes', async () => {
-    const actor = createActor({ subject: 'user-1', tenantId: 'acme', scopes: [] });
-    const { router } = setup({
-      actor,
-      mapResponse: (payload) => ({ wrapped: true, data: payload }),
-    });
-
-    const res = await router(jsonReq('/api/keys', 'GET'));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ wrapped: true, data: { items: [], nextCursor: null } });
-  });
-
   it('enforces store tenantId on single-store deployments, supports OIDC actors without users rows, and validates bounds', async () => {
     const store = createDbApiKeyStore(client, { tenantId: 'acme', service: 'wiki' });
     const audit = createInMemoryAuditStore();
@@ -332,16 +318,6 @@ describe('apiKeyRoutes', () => {
     const revokeRes = await failingAuditRouter(jsonReq(`/api/keys/${okKey.id}`, 'DELETE'));
     expect(revokeRes.status).toBe(200);
     expect(errors.slice(-2)).toEqual(['create', 'revoke']);
-
-    const asyncRouter = createApiKeyRoutes({
-      store,
-      authenticate: () => currentActor,
-      mapResponse: async () => new Response(JSON.stringify({ custom: true }), { status: 202 }),
-    });
-    const asyncRes = await asyncRouter(jsonReq('/api/keys', 'GET'));
-    expect(asyncRes.status).toBe(202);
-    expect(asyncRes.headers.get('cache-control')).toBe('no-store');
-    expect(await asyncRes.json()).toEqual({ custom: true });
   });
 
   const pgUrl = process.env.TEST_DATABASE_URL?.trim();

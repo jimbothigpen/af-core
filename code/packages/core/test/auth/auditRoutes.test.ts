@@ -38,7 +38,6 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       function setup(options: {
         actor?: Actor | null;
         canRead?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
-        mapResponse?: (payload: unknown) => unknown;
         onError?: (error: unknown, context: { step: 'audit' }) => void;
       } = {}) {
         let currentActor: Actor | null = options.actor ?? null;
@@ -46,7 +45,6 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           client,
           authenticate: () => currentActor,
           canRead: options.canRead,
-          mapResponse: options.mapResponse,
           onError: options.onError,
         });
         return {
@@ -148,11 +146,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(new Set(seen)).toEqual(new Set(ids));
       });
 
-      it('returns 400 on invalid cursor, limit, or date filters and supports mapResponse', async () => {
+      it('returns 400 on invalid cursor, limit, or date filters', async () => {
         const { router } = setup({
           actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
           canRead: true,
-          mapResponse: (payload) => ({ ok: true, ...(payload as object) }),
         });
 
         expect((await router(new Request('http://localhost/api/audit?cursor=not-valid'))).status).toBe(400);
@@ -161,20 +158,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
         const okRes = await router(new Request('http://localhost/api/audit'));
         expect(okRes.status).toBe(200);
-        expect(await okRes.json()).toEqual({ ok: true, items: [], nextCursor: null });
+        expect(await okRes.json()).toEqual({ items: [], nextCursor: null });
       });
 
-      it('supports async/Response mapResponse and catches unexpected errors with 503 + onError', async () => {
-        const { router: asyncRouter } = setup({
-          actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
-          canRead: true,
-          mapResponse: async () => new Response(JSON.stringify({ asyncOk: true }), { status: 200 }),
-        });
-        const asyncRes = await asyncRouter(new Request('http://localhost/api/audit'));
-        expect(asyncRes.status).toBe(200);
-        expect(asyncRes.headers.get('cache-control')).toBe('no-store');
-        expect(await asyncRes.json()).toEqual({ asyncOk: true });
-
+      it('catches unexpected errors with 503 + onError', async () => {
         const steps: string[] = [];
         const { router: errRouter } = setup({
           actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),

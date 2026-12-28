@@ -211,36 +211,6 @@ describe('createLocalLoginHandler', () => {
     expect((await postRes.json()).error).toBe('local_login_disabled');
     expect(verify).not.toHaveBeenCalled();
   });
-
-  it('supports mapResponse to preserve legacy login response fields', async () => {
-    resetLocalLoginThrottle();
-    const sessions = createSessionManager({ service: 'testsvc', secret: TEST_SECRET });
-    const user: LocalUserRecord = {
-      id: 'usr-legacy',
-      username: 'legacy',
-      passwordHash: 'hash',
-      role: 'admin',
-      isActive: true,
-      tenantId: 'default',
-    };
-
-    const handler = createLocalLoginHandler({
-      sessions,
-      verify: async () => user,
-      mapResponse: (_payload, { user: signedInUser }) => ({
-        legacyUserId: signedInUser.id,
-        username: signedInUser.username,
-      }),
-    });
-
-    const res = await handler(
-      jsonPost('https://app.example/api/auth/login', { username: 'legacy', password: 'pw' }),
-    );
-    expect(res.status).toBe(200);
-    expect(res.headers.get('set-cookie')).toContain('af_testsvc_session=');
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.json()).toEqual({ legacyUserId: 'usr-legacy', username: 'legacy' });
-  });
 });
 
 describe('createSessionInfoHandler', () => {
@@ -282,15 +252,14 @@ describe('createSessionInfoHandler', () => {
     });
   });
 
-  it('supports mapResponse and rejects non-GET with 405', async () => {
+  it('rejects non-GET with 405', async () => {
     const handler = createSessionInfoHandler({
       authenticate: async () => null,
-      mapResponse: (payload) => ({ signedIn: payload.authenticated, profile: payload.user }),
     });
 
     const getRes = await handler(new Request('https://app.example/api/auth/session'));
     expect(getRes.status).toBe(200);
-    expect(await getRes.json()).toEqual({ signedIn: false, profile: null });
+    expect(await getRes.json()).toEqual({ authenticated: false, user: null });
 
     const postRes = await handler(new Request('https://app.example/api/auth/session', { method: 'POST' }));
     expect(postRes.status).toBe(405);
@@ -357,19 +326,18 @@ describe('createLoginCapabilitiesHandler', () => {
     });
   });
 
-  it('supports mapResponse and rejects non-GET with 405', async () => {
+  it('rejects non-GET with 405', async () => {
     const handler = createLoginCapabilitiesHandler({
       env: {
         OIDC_ISSUER: 'https://idp.example',
         OIDC_CLIENT_ID: 'client-1',
       },
-      mapResponse: ({ local: localEnabled, oidc: oidcEnabled }) => ({ localEnabled, oidcEnabled }),
     });
 
     const getRes = await handler(new Request('https://app.example/api/auth/capabilities'));
     expect(getRes.status).toBe(200);
     expect(getRes.headers.get('cache-control')).toBe('no-store');
-    expect(await getRes.json()).toEqual({ localEnabled: true, oidcEnabled: true });
+    expect(await getRes.json()).toEqual({ local: true, oidc: true, bootstrap: false });
 
     const postRes = await handler(new Request('https://app.example/api/auth/capabilities', { method: 'POST' }));
     expect(postRes.status).toBe(405);
@@ -377,7 +345,7 @@ describe('createLoginCapabilitiesHandler', () => {
   });
 });
 
-describe('auth routes error handling, session cleanup, and Response mapResponse', () => {
+describe('auth routes error handling and session cleanup', () => {
   it('catches raw exceptions with 503 + onError, preserves marked PublicError, destroys session if onSignedIn fails, and refuses missing user id', async () => {
     const errors: string[] = [];
     const destroyed: string[] = [];
@@ -476,7 +444,7 @@ describe('auth routes error handling, session cleanup, and Response mapResponse'
     expect(errors).toEqual(['login', 'login', 'login', 'session', 'capabilities']);
   });
 
-  it('preserves set-cookie and cache-control: no-store when mapResponse returns a Response, and stores all roles + name + email', async () => {
+  it('stores all roles, name, and email in session and returns set-cookie and cache-control: no-store', async () => {
     let savedSession: Record<string, unknown> | undefined;
     const sessions = {
       cookieName: 'af_test_session',
@@ -498,7 +466,6 @@ describe('auth routes error handling, session cleanup, and Response mapResponse'
         email: 'alice@example.test',
         roles: ['admin', 'editor'],
       }),
-      mapResponse: () => new Response(JSON.stringify({ custom: true }), { status: 200 }),
     });
 
     const res = await handler(
@@ -511,7 +478,16 @@ describe('auth routes error handling, session cleanup, and Response mapResponse'
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.headers.getSetCookie()).toContain('af_test_session=tok-2; Path=/; HttpOnly');
-    expect(await res.json()).toEqual({ custom: true });
+    expect(await res.json()).toEqual({
+      authenticated: true,
+      user: {
+        id: 'u1',
+        label: 'Alice Smith',
+        role: 'admin',
+        authMethod: 'local',
+        tenantId: 'default',
+      },
+    });
     expect(savedSession).toMatchObject({
       sub: 'u1',
       roles: ['admin', 'editor'],

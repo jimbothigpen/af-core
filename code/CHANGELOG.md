@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Removed
+
+- **`@agent-fabric/core`**: Remove `v1` session token support, `LEGACY_SESSION_TOKEN_VERSION`, `LEGACY_TOKEN_ENV`, `allowLegacyTokens`, and `SESSION_ALLOW_LEGACY_TOKENS` (use `v2` / `SESSION_TOKEN_VERSION` via `signSessionToken` / `verifySessionToken`); remove `resolveClientIp` (use `clientIp`); remove `users` from `GET /api/auth/local-users` responses (use `items`); remove `mapResponse` from `createLocalLoginHandler`, `createSessionInfoHandler`, `createLoginCapabilitiesHandler`, `createApiKeyRoutes`, and `createAuditRoutes` (use core's standard response shapes). (`core-938`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`

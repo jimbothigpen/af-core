@@ -97,7 +97,6 @@ const entries = {
   AUTH_SESSION_SECRET: secret('Key that signs sessions'),
   AUTH_SESSION_SECRET_PREVIOUS: secret('Previous session key, accepted during a rotation'),
   AUTH_SESSION_MAX_AGE_SECONDS: int('Lifetime of a session', { default: 604_800 }),
-  SESSION_ALLOW_LEGACY_TOKENS: bool('Accept session tokens without a purpose', { default: false }),
   TRUST_PROXY: str('Trusted proxies: number of hops or address list', { default: '0' }),
   LOCAL_LOGIN_ENABLED: bool('Sign-in with local users', { default: true }),
   LOCAL_LOGIN_RPM: int('Login attempts per caller and window', { default: 10 }),

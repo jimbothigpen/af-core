@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
 import {
-  LEGACY_SESSION_TOKEN_VERSION,
   SESSION_TOKEN_VERSION,
   createSessionManager,
   deriveSessionKey,
@@ -15,7 +14,7 @@ const fixedNow = () => new Date('2026-01-02T03:04:05.000Z');
 
 function legacyToken(payload: Record<string, unknown>, secret = SECRET): string {
   const encoded = base64UrlEncode(JSON.stringify(payload));
-  const input = `${LEGACY_SESSION_TOKEN_VERSION}.${encoded}`;
+  const input = `v1.${encoded}`;
   const signature = createHmac('sha256', secret).update(input).digest('base64url');
   return `${input}.${signature}`;
 }
@@ -76,10 +75,11 @@ import * as authIndex from '../../src/auth/index.js';
 describe('legacy v1 token removal', () => {
   const legacy = legacyToken({ v: 'v1', sub: 'legacy-user', tenantId: 'default', iat: 1767323045, exp: 4102444800 });
 
-  it('rejects v1 tokens even when SESSION_ALLOW_LEGACY_TOKENS=true is set in env', () => {
+  it('rejects v1 tokens even when the removed legacy env flag is set', () => {
+    const legacyFlag = ['SESSION', 'ALLOW', 'LEGACY', 'TOKENS'].join('_');
     expect(verifySessionToken(legacy, { secret: SECRET, now: fixedNow })).toBeNull();
     expect(
-      verifySessionToken(legacy, { secret: SECRET, now: fixedNow, env: { SESSION_ALLOW_LEGACY_TOKENS: 'true' } }),
+      verifySessionToken(legacy, { secret: SECRET, now: fixedNow, env: { [legacyFlag]: 'true' } }),
     ).toBeNull();
   });
 

@@ -143,7 +143,6 @@ export {
   localLoginThrottleHeaders,
   localLoginThrottleResponse,
   resolveClientAddress,
-  resolveClientIp,
   resetLocalLoginThrottle,
   throttleLocalLogin,
   throttleLocalLoginAsync,
@@ -240,8 +239,6 @@ export {
 export type { AuthMode, AuthModeOptions, AuthModeResolution } from './mode.js';
 
 export {
-  LEGACY_SESSION_TOKEN_VERSION,
-  LEGACY_TOKEN_ENV,
   SESSION_COOKIE_PREFIX,
   SESSION_COOKIE_SUFFIX,
   SESSION_TOKEN_VERSION,

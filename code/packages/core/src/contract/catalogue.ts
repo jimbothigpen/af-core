@@ -387,7 +387,6 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/auth': [
         'AUTH_MODE_ENV',
-        'LEGACY_TOKEN_ENV',
         'AuthConfigurationError',
         'assertTrustProxy',
         'clientIp',
@@ -1642,7 +1641,6 @@ export const internal: readonly InternalExport[] = Object.freeze([
 
   // ── @agent-fabric/core/auth internal crypto, cookie, throttle & wire helpers
   internalItem('@agent-fabric/core/auth', 'LEGACY_SCRYPT_PARAMS', 'Internal scrypt parameter preset for legacy hash verification.'),
-  internalItem('@agent-fabric/core/auth', 'LEGACY_SESSION_TOKEN_VERSION', 'Internal legacy session token version constant.'),
   internalItem('@agent-fabric/core/auth', 'MAX_BUCKET_USERNAME_CHARS', 'Internal rate-limiter bucket key length cap.'),
   internalItem('@agent-fabric/core/auth', 'MAX_INTROSPECTION_STALENESS_MS', 'Internal upper bound on stale-if-error introspection cache.'),
   internalItem('@agent-fabric/core/auth', 'MAX_USERNAME_LENGTH', 'Internal username length constant.'),
@@ -1684,7 +1682,6 @@ export const internal: readonly InternalExport[] = Object.freeze([
   internalItem('@agent-fabric/core/auth', 'parsePasswordHash', 'Internal helper parsing stored scrypt password hash strings.'),
   internalItem('@agent-fabric/core/auth', 'parseRoleMapping', 'Internal helper parsing OIDC group-to-role JSON mapping.'),
   internalItem('@agent-fabric/core/auth', 'resolveClientAddress', 'Internal helper resolving client IP and proxy metadata.'),
-  internalItem('@agent-fabric/core/auth', 'resolveClientIp', 'Internal helper resolving client IP from headers.'),
   internalItem('@agent-fabric/core/auth', 'safeReturnPath', 'Internal helper sanitizing post-login redirect paths.'),
   internalItem('@agent-fabric/core/auth', 'scryptMaxmem', 'Internal helper computing scrypt memory limits.'),
   internalItem('@agent-fabric/core/auth', 'serializeSessionCookie', 'Internal helper serializing Set-Cookie headers for sessions.'),
