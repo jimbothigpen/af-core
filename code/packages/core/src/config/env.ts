@@ -76,13 +76,12 @@ function readNamed(name: string, env: NodeJS.ProcessEnv): string | undefined {
 }
 
 /**
- * Returns the value of `<name>_FILE` if set, otherwise `process.env[name]`.
- * When core's name is unset, its old names ({@link ENV_OLD_NAMES}) are read the same way.
+ * The name to read for a setting: `name`, or the first of `olds` that is set
+ * when `name` is not. Writes the log line about each old name that is set.
  */
-export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const olds = Object.hasOwn(ENV_OLD_NAMES, name) ? ENV_OLD_NAMES[name]! : [];
+export function settingName(name: string, olds: readonly string[], env: NodeJS.ProcessEnv): string {
   const found = olds.filter((old) => isSet(old, env));
-  if (found.length === 0) return readNamed(name, env);
+  if (found.length === 0) return name;
 
   let reason: string | undefined;
   if (isSet(name, env)) {
@@ -97,7 +96,16 @@ export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env)
     if (old === used) warnOnce(old, `${old} is an old name; use ${name}`);
     else warnOnce(old, `${old} is ignored because ${reason ?? `${used} is set`}`);
   }
-  return readNamed(used ?? name, env);
+  return used ?? name;
+}
+
+/**
+ * Returns the value of `<name>_FILE` if set, otherwise `process.env[name]`.
+ * When core's name is unset, its old names ({@link ENV_OLD_NAMES}) are read the same way.
+ */
+export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const olds = Object.hasOwn(ENV_OLD_NAMES, name) ? ENV_OLD_NAMES[name]! : [];
+  return readNamed(settingName(name, olds, env), env);
 }
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);

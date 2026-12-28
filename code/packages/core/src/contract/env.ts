@@ -1,5 +1,5 @@
 import { serviceEnvPrefix } from '../ai/roles.js';
-import { ENV_OLD_NAMES, getEnvBool, getEnvInt, getEnvOrFile } from '../config/env.js';
+import { ENV_OLD_NAMES, getEnvBool, getEnvInt, getEnvOrFile, settingName } from '../config/env.js';
 
 /**
  * The contract for settings: one list of the environment variables of core and
@@ -214,10 +214,11 @@ export const coreEnv = withOldNames(entries satisfies EnvTable) as typeof entrie
 export type CoreEnvName = keyof typeof entries;
 
 function readValue(name: string, entry: EnvSpec, env: NodeJS.ProcessEnv): string | number | boolean | undefined {
-  const raw = getEnvOrFile(name, env);
+  const read = settingName(name, entry.oldNames ?? [], env);
+  const raw = getEnvOrFile(read, env);
   if (raw === undefined || raw.trim() === '') return entry.default;
-  if (entry.type === 'int') return getEnvInt(name, 0, env);
-  if (entry.type === 'bool') return getEnvBool(name, false, env);
+  if (entry.type === 'int') return getEnvInt(read, 0, env);
+  if (entry.type === 'bool') return getEnvBool(read, false, env);
   return raw;
 }
 
@@ -248,6 +249,7 @@ export interface ServiceEnv<T extends EnvTable = EnvTable> {
 /**
  * Declares and reads the settings of one service. Every name starts with the
  * service prefix (`af-xyz` gives `AF_XYZ_`), and `NAME_FILE` works for each.
+ * The `oldNames` of an entry are read like core's ({@link ENV_OLD_NAMES}).
  *
  * @example
  * ```ts
@@ -272,7 +274,11 @@ export function defineServiceEnv<const T extends EnvTable>(
     values[name] = readValue(name, entry, env);
   }
 
-  const known = new Set([...Object.keys(table), ...(options.alsoKnown ?? [])]);
+  const known = new Set([
+    ...Object.keys(table),
+    ...Object.values(table).flatMap((entry) => entry.oldNames ?? []),
+    ...(options.alsoKnown ?? []),
+  ]);
   const unknown = Object.keys(env).filter(
     (name) =>
       name.startsWith(prefix) &&

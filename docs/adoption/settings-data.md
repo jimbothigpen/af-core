@@ -590,6 +590,14 @@ export type NoteSearch = typeof searchFullText;
 
 `coreEnv` (from `@agent-fabric/core/contract`) lists every setting of core and models with type, default, secret flag, description and old names; the full table is generated in [CONTRACT.md](../CONTRACT.md). `defineServiceEnv` adds a service's own settings in the same form, reads them with typed values, and warns about unknown names with the service prefix. `envExample` writes `.env.example` and the README settings table from both.
 
+A service that renames a setting lists the earlier names in `oldNames`; they stand only in the table, not elsewhere in the service's source. The new name is read first, then the old names in their order, each also as `<NAME>_FILE`. The new name wins. Each old name that is set gives one log line per process (`console.warn`, without the value). An unreadable `int` or `bool` throws and names the setting that was read.
+
+```ts
+defineServiceEnv('af-notes', {
+  AF_NOTES_PAGE_SIZE: { type: 'int', default: 20, secret: false, description: 'Notes per page', oldNames: ['PAGE_SIZE'] },
+});
+```
+
 ```ts
 import { defineServiceEnv, envExample } from '@agent-fabric/core/contract';
 
