@@ -87,7 +87,6 @@ CREATE TABLE IF NOT EXISTS ${table} (
   created_at integer NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
 )`;
 
-/** Gives a `ran_migrations` table made by an earlier release its current form. */
 /**
  * A migration step failed and was rolled back. `code` is the database's error
  * code, when it has one, and `cause` is the original error.
@@ -120,6 +119,7 @@ function logMigrationError(error: MigrationError): void {
   });
 }
 
+/** Gives a `ran_migrations` table made by an earlier release its current form. */
 async function upgradeAppliedPg(connection: { query: (sql: string) => Promise<{ rows: unknown[] }> }): Promise<void> {
   const { rows } = await connection.query(`SELECT 1 FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = 'ran_migrations' AND column_name = 'created_at'`);
