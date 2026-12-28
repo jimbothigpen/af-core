@@ -1209,7 +1209,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         else await client?.close();
       });
 
-      it.skipIf(backend === 'sqlite')('keeps the microseconds of a time that is copied as it is, across batches', async () => {
+      if (backend === 'postgres') it('keeps the microseconds of a time that is copied as it is, across batches', async () => {
         if (client.backend !== 'postgres') return;
         await client.pool.query(`CREATE TABLE audit_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), what text NOT NULL, created_at timestamptz NOT NULL)`);
         await client.pool.query(`INSERT INTO audit_logs (what, created_at)
