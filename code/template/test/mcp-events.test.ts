@@ -48,8 +48,8 @@ const backend = process.env.TEST_DATABASE_URL ? 'postgres' : 'sqlite';
     beforeAll(async () => {
       database = await temporaryDb(backend, { migrations: [...coreMigrations, ...exampleMigrations] });
       setApiKeyStore(createInMemoryApiKeyStore([
-        { id: 'events-a', keyHash: keyA.hash, keyPrefix: keyA.prefix, grants: ['template:mcp:invoke'], tenantId: 'tenant-a' },
-        { id: 'events-b', keyHash: keyB.hash, keyPrefix: keyB.prefix, grants: ['template:mcp:invoke'], tenantId: 'tenant-b' },
+        { id: 'events-a', keyHash: keyA.hash, keyPrefix: keyA.prefix, grants: ['template:mcp:run'], tenantId: 'tenant-a' },
+        { id: 'events-b', keyHash: keyB.hash, keyPrefix: keyB.prefix, grants: ['template:mcp:run'], tenantId: 'tenant-b' },
       ]));
       tenantA = await connect(keyA.key);
       tenantB = await connect(keyB.key);

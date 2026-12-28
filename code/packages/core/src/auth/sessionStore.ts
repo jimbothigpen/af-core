@@ -7,7 +7,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq, lte } from 'drizzle-orm';
+import { and, eq, lte, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Redis } from 'ioredis';
 import type { DbClient } from '../db/client.js';
@@ -20,7 +20,7 @@ import { isPlainObject } from './util.js';
 export interface SessionRecord {
   /** SHA-256 hex digest of the opaque session id. */
   idHash: string;
-  /** Subject identifier (`sub`, stored in `user_id` in SQL). */
+  /** Subject identifier (`sub`, stored in `subject` in SQL). */
   sub: string;
   /** Normalized tenant identifier. */
   tenantId: string;
@@ -82,27 +82,34 @@ interface StoredSqlEnvelope {
   lastAccessedAt: number;
 }
 
-function encodeSqlData(data: Record<string, unknown>, lastAccessedAt: Date): string {
-  const envelope: StoredSqlEnvelope = { data, lastAccessedAt: lastAccessedAt.getTime() };
-  return JSON.stringify(envelope);
+function encodeSqlData(data: Record<string, unknown>, lastAccessedAt: Date): StoredSqlEnvelope {
+  return { data, lastAccessedAt: lastAccessedAt.getTime() };
 }
 
-function decodeSqlData(raw: string | null, fallbackDate: Date): StoredSqlEnvelope {
-  if (!raw) return { data: {}, lastAccessedAt: fallbackDate.getTime() };
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (isPlainObject(parsed)) {
-      const data = isPlainObject(parsed.data) ? parsed.data : {};
-      const lastAccessedAt =
-        typeof parsed.lastAccessedAt === 'number' && Number.isFinite(parsed.lastAccessedAt)
-          ? parsed.lastAccessedAt
-          : fallbackDate.getTime();
-      return { data, lastAccessedAt };
-    }
-  } catch {
-    // Ignore malformed JSON and fall back to empty session data.
+function decodeSqlData(stored: unknown, fallbackDate: Date): StoredSqlEnvelope {
+  if (isPlainObject(stored)) {
+    const data = isPlainObject(stored.data) ? stored.data : {};
+    const lastAccessedAt =
+      typeof stored.lastAccessedAt === 'number' && Number.isFinite(stored.lastAccessedAt)
+        ? stored.lastAccessedAt
+        : fallbackDate.getTime();
+    return { data, lastAccessedAt };
   }
   return { data: {}, lastAccessedAt: fallbackDate.getTime() };
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const clientsWithCoreUsers = new WeakSet<DbClient>();
+
+/** True when core's `users` table is there (`id` is `uuid` on PostgreSQL). */
+async function hasCoreUsers(client: DbClient): Promise<boolean> {
+  if (clientsWithCoreUsers.has(client)) return true;
+  const exists = client.backend === 'postgres'
+    ? (await client.pool.query(`SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+        AND table_name = 'users' AND column_name = 'id' AND data_type = 'uuid'`)).rows.length > 0
+    : Boolean(client.sqlite.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'id'").get());
+  if (exists) clientsWithCoreUsers.add(client);
+  return exists;
 }
 
 function toDate(value: Date | number): Date {
@@ -145,7 +152,7 @@ export function createSqlSessionStore(
     const { data, lastAccessedAt } = decodeSqlData(row.data, createdAt);
     return {
       idHash: row.id,
-      sub: row.userId,
+      sub: row.subject,
       tenantId: normalizeTenantId(row.tenantId),
       data,
       createdAt,
@@ -161,14 +168,20 @@ export function createSqlSessionStore(
       const now = input.now ?? clock();
       const tenantId = normalizeTenantId(input.tenantId ?? defaultTenantId);
       const data = input.data ?? {};
+      // `user_id` references core's users; local-user and external subjects leave it null.
+      const userId = UUID.test(input.sub) && (await hasCoreUsers(client))
+        ? sql<string>`(SELECT id FROM users WHERE id = ${input.sub})`
+        : null;
       await withWriteLock(client, async () => {
         await db.insert(table).values({
           id: input.idHash,
-          userId: input.sub,
+          subject: input.sub,
+          userId,
           data: encodeSqlData(data, now),
           expiresAt: input.expiresAt,
           tenantId,
           createdAt: now,
+          updatedAt: now,
         });
         if (now.getTime() - lastCleanupAt >= 60_000) {
           lastCleanupAt = now.getTime();
@@ -213,7 +226,7 @@ export function createSqlSessionStore(
       await withWriteLock(client, () =>
         db
           .update(table)
-          .set({ data: encodeSqlData(record.data, at) })
+          .set({ data: encodeSqlData(record.data, at), updatedAt: at })
           .where(idWhere(idHash, tenantId)),
       );
       return {
@@ -237,7 +250,7 @@ export function createSqlSessionStore(
       const deleted = await withWriteLock(client, () =>
         db
           .delete(table)
-          .where(and(eq(table.userId, sub), eq(table.tenantId, resolvedTenant)))
+          .where(and(eq(table.subject, sub), eq(table.tenantId, resolvedTenant)))
           .returning({ id: table.id }),
       );
       return deleted.length;

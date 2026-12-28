@@ -547,7 +547,7 @@ describe('template local auth, session revocation, and local-users router', () =
     const { getApiKeyStore } = await import('../src/lib/auth');
     const { authenticateApiKey } = await import('@agent-fabric/core/auth');
     const store = await getApiKeyStore();
-    const issued = await store.create({ name: 'template-test', scopes: ['template:mcp:invoke'] });
+    const issued = await store.create({ name: 'template-test', scopes: ['template:mcp:run'] });
     expect(JSON.stringify(issued.record)).not.toContain('keyHash');
     const request = new Request('http://localhost:3000/api/mcp', { headers: { authorization: `Bearer ${issued.key}` } });
     expect((await authenticateApiKey(request, { service: 'af-template', store })).ok).toBe(true);
@@ -918,7 +918,7 @@ describe('template local auth, session revocation, and local-users router', () =
       new Request('http://localhost:3000/api/keys', {
         method: 'POST',
         headers: { cookie: adminCookie, 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'Admin Key', scopes: ['template:mcp:invoke'] }),
+        body: JSON.stringify({ name: 'Admin Key', scopes: ['template:mcp:run'] }),
       }),
     );
     expect(createKeyRes.status).toBe(201);

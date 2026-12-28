@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs, usage } from '../src/args.js';
@@ -19,6 +19,9 @@ import {
 } from '../src/shell.js';
 
 const tempDirs: string[] = [];
+
+/** The capture function the check last handed to the browser. */
+let capturePage: ((viewport: ShellViewport) => ShellPageCapture) | undefined;
 
 function makeTempDir(prefix: string): string {
   const base = process.env.AF_RUN_SCRATCH || '/tmp';
@@ -112,7 +115,7 @@ function createMockPlaywright(
                   sidebar: currentSidebar,
                 });
               }
-              void fn;
+              if (typeof arg === 'number') capturePage = fn as unknown as typeof capturePage;
               return capture as unknown as T;
             },
             async screenshot(opts: { path: string }) {
@@ -147,6 +150,29 @@ function createMockPlaywright(
       },
     },
   };
+}
+
+/** Runs the capture of the check on a page that has a password field, with or without the side bar. */
+function readSignInShown(viewport: ShellViewport, sideBar: boolean): boolean {
+  const element = {
+    tagName: 'DIV',
+    children: [],
+    getAttribute: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ width: 0, height: 0, left: 0, top: 0 }),
+  };
+  vi.stubGlobal('document', {
+    querySelector: (selector: string) =>
+      selector === 'input[type="password"]' || (sideBar && selector === 'aside') ? element : null,
+    querySelectorAll: () => [],
+  });
+  vi.stubGlobal('getComputedStyle', () => ({}));
+  try {
+    return capturePage!(viewport).signInShown === true;
+  } finally {
+    vi.unstubAllGlobals();
+  }
 }
 
 describe('shell check CLI args', () => {
@@ -391,6 +417,20 @@ describe('shellCheck comparison against reference', () => {
     });
     expect(result.ok).toBe(false);
     expect(result.output).toContain('--cookie-file');
+  });
+
+  it.each([
+    { page: 'a side bar and a password form', sideBar: true, signIn: false },
+    { page: 'a password field and no side bar', sideBar: false, signIn: true },
+  ])('takes a /settings page with $page for the sign-in page: $signIn', async ({ sideBar, signIn }) => {
+    const pw = createMockPlaywright((capture, ctx) => {
+      if (ctx.route === '/settings') capture.signInShown = readSignInShown(ctx.viewport, sideBar);
+    });
+    const result = await shellCheck({ baseUrl: 'http://service.example.test', playwright: pw })({
+      cwd: makeTempDir('af-verify-shell-password-'), timeoutMs: 10000, verbose: false,
+    });
+    expect(result.ok, result.output).toBe(!signIn);
+    expect(result.detail?.includes('/settings shows the sign-in page') ?? false).toBe(signIn);
   });
 
   it('reads HttpOnly cookies from a cookie file written by curl', () => {

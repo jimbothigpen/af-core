@@ -274,7 +274,8 @@ export function createSqlWebhookSubscriptionStore(
              url = EXCLUDED.url,
              secret_key = EXCLUDED.secret_key,
              expires_at = EXCLUDED.expires_at,
-             created_at = EXCLUDED.created_at`,
+             created_at = EXCLUDED.created_at,
+             updated_at = now()`,
           [
             record.id,
             tenantId,
@@ -305,7 +306,8 @@ export function createSqlWebhookSubscriptionStore(
                  url = excluded.url,
                  secret_key = excluded.secret_key,
                  expires_at = excluded.expires_at,
-                 created_at = excluded.created_at`,
+                 created_at = excluded.created_at,
+                 updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`,
             )
             .run(
               record.id,
@@ -420,7 +422,7 @@ export function createSqlWebhookSubscriptionStore(
         );
         deletedKeys = rows.map((r) => r.secret_key);
 
-        await client.pool.query(pruneDeliveriesSql('$1'), [deliveryCutoff]);
+        await client.pool.query(pruneDeliveriesSql('to_timestamp($1::double precision / 1000)'), [deliveryCutoff]);
       } else {
         const pruneTx = client.sqlite.transaction((cutoff: number, delCutoff: number) => {
           const rows = client.sqlite
@@ -464,14 +466,19 @@ export function createSqlWebhookSubscriptionStore(
         const { rows } = await client.pool.query<{ status: DeliveryClaimStatus }>(
           `WITH attempt AS (
              INSERT INTO af_event_webhook_deliveries (
-               subscription_id, event_id, cursor, claimed_by, claimed_until, delivered_at, created_at
-             ) VALUES ($1, $2, $3, $4, $5, NULL, $6)
+               subscription_id, event_id, cursor, claimed_by, claimed_until_at, delivered_at, created_at, updated_at, tenant_id
+             ) VALUES (
+               $1, $2, $3, $4, to_timestamp($5::double precision / 1000), NULL,
+               to_timestamp($6::double precision / 1000), to_timestamp($6::double precision / 1000),
+               COALESCE((SELECT tenant_id FROM af_event_webhooks WHERE id = $1), 'default')
+             )
              ON CONFLICT (subscription_id, event_id) DO UPDATE SET
                cursor = COALESCE(EXCLUDED.cursor, af_event_webhook_deliveries.cursor),
                claimed_by = EXCLUDED.claimed_by,
-               claimed_until = EXCLUDED.claimed_until
+               claimed_until_at = EXCLUDED.claimed_until_at,
+               updated_at = EXCLUDED.updated_at
              WHERE af_event_webhook_deliveries.delivered_at IS NULL
-               AND af_event_webhook_deliveries.claimed_until <= $6
+               AND af_event_webhook_deliveries.claimed_until_at <= to_timestamp($6::double precision / 1000)
              RETURNING 1 AS claimed
            )
            SELECT
@@ -490,8 +497,8 @@ export function createSqlWebhookSubscriptionStore(
 
       const claimTx = client.sqlite.transaction((): DeliveryClaimStatus => {
         const existing = client.sqlite
-          .prepare<[string, string], { claimed_until: number; delivered_at: number | null }>(
-            `SELECT claimed_until, delivered_at
+          .prepare<[string, string], { claimed_until_at: number; delivered_at: number | null }>(
+            `SELECT claimed_until_at, delivered_at
              FROM af_event_webhook_deliveries
              WHERE subscription_id = ? AND event_id = ?`,
           )
@@ -500,23 +507,24 @@ export function createSqlWebhookSubscriptionStore(
           client.sqlite
             .prepare(
               `INSERT INTO af_event_webhook_deliveries (
-                 subscription_id, event_id, cursor, claimed_by, claimed_until, delivered_at, created_at
-               ) VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+                 subscription_id, event_id, cursor, claimed_by, claimed_until_at, delivered_at, created_at, updated_at, tenant_id
+               ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?,
+                 COALESCE((SELECT tenant_id FROM af_event_webhooks WHERE id = ?), 'default'))`,
             )
-            .run(subscriptionId, eventId, cursor, owner, claimedUntil, nowMs);
+            .run(subscriptionId, eventId, cursor, owner, claimedUntil, nowMs, nowMs, subscriptionId);
           return 'claimed';
         }
         if (existing.delivered_at !== null) {
           return 'delivered';
         }
-        if (existing.claimed_until <= nowMs) {
+        if (existing.claimed_until_at <= nowMs) {
           client.sqlite
             .prepare(
               `UPDATE af_event_webhook_deliveries
-               SET cursor = COALESCE(?, cursor), claimed_by = ?, claimed_until = ?
+               SET cursor = COALESCE(?, cursor), claimed_by = ?, claimed_until_at = ?, updated_at = ?
                WHERE subscription_id = ? AND event_id = ?`,
             )
-            .run(cursor, owner, claimedUntil, subscriptionId, eventId);
+            .run(cursor, owner, claimedUntil, nowMs, subscriptionId, eventId);
           return 'claimed';
         }
         return 'busy';
@@ -529,7 +537,8 @@ export function createSqlWebhookSubscriptionStore(
       if (client.backend === 'postgres') {
         await client.pool.query(
           `UPDATE af_event_webhook_deliveries
-           SET delivered_at = $1
+           SET delivered_at = to_timestamp($1::double precision / 1000),
+               updated_at = to_timestamp($1::double precision / 1000)
            WHERE subscription_id = $2 AND event_id = $3`,
           [nowMs, subscriptionId, eventId],
         );
@@ -538,10 +547,10 @@ export function createSqlWebhookSubscriptionStore(
           client.sqlite
             .prepare(
               `UPDATE af_event_webhook_deliveries
-               SET delivered_at = ?
+               SET delivered_at = ?, updated_at = ?
                WHERE subscription_id = ? AND event_id = ?`,
             )
-            .run(nowMs, subscriptionId, eventId);
+            .run(nowMs, nowMs, subscriptionId, eventId);
         });
       }
     },
@@ -550,7 +559,7 @@ export function createSqlWebhookSubscriptionStore(
       if (client.backend === 'postgres') {
         await client.pool.query(
           `UPDATE af_event_webhook_deliveries
-           SET claimed_until = 0, claimed_by = ''
+           SET claimed_until_at = to_timestamp(0), claimed_by = '', updated_at = now()
            WHERE subscription_id = $1 AND event_id = $2 AND claimed_by = $3 AND delivered_at IS NULL`,
           [subscriptionId, eventId, owner],
         );
@@ -559,10 +568,10 @@ export function createSqlWebhookSubscriptionStore(
           client.sqlite
             .prepare(
               `UPDATE af_event_webhook_deliveries
-               SET claimed_until = 0, claimed_by = ''
+               SET claimed_until_at = 0, claimed_by = '', updated_at = ?
                WHERE subscription_id = ? AND event_id = ? AND claimed_by = ? AND delivered_at IS NULL`,
             )
-            .run(subscriptionId, eventId, owner);
+            .run(now(), subscriptionId, eventId, owner);
         });
       }
     },
@@ -571,7 +580,7 @@ export function createSqlWebhookSubscriptionStore(
       if (client.backend === 'postgres') {
         await client.pool.query(
           `UPDATE af_event_webhooks
-           SET start_cursor = $1
+           SET start_cursor = $1, updated_at = now()
            WHERE id = $2 AND (start_cursor IS NULL OR start_cursor = '')`,
           [cursor, id],
         );
@@ -580,10 +589,10 @@ export function createSqlWebhookSubscriptionStore(
           client.sqlite
             .prepare(
               `UPDATE af_event_webhooks
-               SET start_cursor = ?
+               SET start_cursor = ?, updated_at = ?
                WHERE id = ? AND (start_cursor IS NULL OR start_cursor = '')`,
             )
-            .run(cursor, id);
+            .run(cursor, now(), id);
         });
       }
     },
@@ -599,7 +608,7 @@ export function createSqlWebhookSubscriptionStore(
                (SELECT MIN(created_at)
                 FROM af_event_webhook_deliveries
                 WHERE subscription_id = $1 AND delivered_at IS NULL),
-               9223372036854775807
+               'infinity'::timestamptz
              )
            ORDER BY created_at DESC, delivered_at DESC, event_id DESC
            LIMIT 1`,

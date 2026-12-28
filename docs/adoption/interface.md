@@ -966,7 +966,7 @@ af-verify --alignment
 af-verify --alignment --report alignment.json
 ```
 
-Every `catalogue` entry needs one answer: used (imported from core), own version (needs an approved exception), no place (a reason), or same rules (Go and Python code). Answers live in `af-verify.json` under `alignment` (`noPlace`, `exceptions`, `sameRules`). An entry that a newer core adds and that has no answer is an error.
+Every `catalogue` entry needs one answer: used (imported from core), own version (needs an approved exception), no place (a reason), or same rules (Go and Python code). Answers live in `af-verify.json` under `alignment` (`noPlace`, `exceptions`, `sameRules`). An entry that a newer core adds and that has no answer is an error. An entry with `includedIn` also counts as used when the service imports one of those exports.
 
 Each entry of `alignment.exceptions` needs `id`, `reason`, `coreLacks`, `approvedBy` and `files`. An exception covers only the files it was approved for:
 

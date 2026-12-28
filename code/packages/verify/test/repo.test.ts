@@ -1,0 +1,226 @@
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseArgs } from '../src/args.js';
+import { main } from '../src/cli.js';
+import { checkRepo, type RepoReport } from '../src/repo.js';
+
+const template = fileURLToPath(new URL('../../../template', import.meta.url));
+const cleanups: string[] = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of cleanups.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A copy of the template: the service that keeps every rule. */
+function service(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'af-verify-repo-'));
+  cleanups.push(dir);
+  cpSync(template, dir, {
+    recursive: true,
+    filter: (source) => !/[\\/](node_modules|\.next)([\\/]|$)/.test(source.slice(template.length)),
+  });
+  return dir;
+}
+
+const put = (dir: string, file: string, content: string): void => {
+  mkdirSync(dirname(join(dir, file)), { recursive: true });
+  writeFileSync(join(dir, file), content);
+};
+const edit = (dir: string, file: string, from: string | RegExp, to: string): void => {
+  const before = readFileSync(join(dir, file), 'utf8');
+  const after = before.replace(from, to);
+  expect(after).not.toBe(before);
+  writeFileSync(join(dir, file), after);
+};
+const remove = (dir: string, file: string): void => rmSync(join(dir, file), { recursive: true });
+const json = (dir: string, file: string, change: (value: any) => void): void => {
+  const value = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+  change(value);
+  writeFileSync(join(dir, file), JSON.stringify(value, null, 2));
+};
+const found = (report: RepoReport): string[] => report.findings.map((f) => `${f.rule} ${f.file}`);
+
+it('the template passes', () => {
+  expect(checkRepo(template)).toEqual({ findings: [], excepted: [], errors: [] });
+  expect(checkRepo(service()).findings).toEqual([]);
+});
+
+describe('rule 1: repository', () => {
+  it('names a missing file and a file under another name', () => {
+    const dir = service();
+    remove(dir, 'docs/CHARTER.md');
+    renameSync(join(dir, 'compose.yaml'), join(dir, 'docker-compose.yml'));
+    renameSync(join(dir, 'test'), join(dir, 'tests'));
+    const report = checkRepo(dir);
+    expect(found(report)).toEqual(['1 test/', '1 compose.yaml', '1 docs/CHARTER.md']);
+    expect(report.findings[1]).toMatchObject({ present: 'docker-compose.yml', wanted: 'compose.yaml' });
+    expect(report.findings[2]).toMatchObject({ present: 'missing' });
+  });
+
+  it('names configuration that is not .mjs, service-owned lint and Prettier configuration, and another license', () => {
+    const dir = service();
+    renameSync(join(dir, 'vitest.config.mjs'), join(dir, 'vitest.config.ts'));
+    put(dir, '.prettierrc', '{}');
+    put(dir, '.eslintrc.json', '{}');
+    edit(dir, 'eslint.config.mjs', 'const config = [', "const config = [\n  { rules: { 'no-console': 'off' } },");
+    put(dir, 'LICENSE', 'Apache License\n');
+    expect(found(checkRepo(dir)).sort()).toEqual(
+      ['1 .eslintrc.json', '1 .prettierrc', '1 LICENSE', '1 eslint.config.mjs', '1 vitest.config.mjs', '1 vitest.config.ts'].sort(),
+    );
+  });
+});
+
+describe('rule 2: packages', () => {
+  it('names another range, engines, a public package and another license', () => {
+    const dir = service();
+    json(dir, 'package.json', (pkg) => {
+      pkg.dependencies.zod = '^3.0.0';
+      pkg.devDependencies.typescript = '5.9.3';
+      pkg.engines.node = '>=20';
+      delete pkg.private;
+      pkg.license = 'ISC';
+    });
+    const report = checkRepo(dir);
+    expect(found(report)).toEqual(Array(5).fill('2 package.json'));
+    expect(report.findings).toContainEqual({ rule: 2, file: 'package.json', present: 'zod ^3.0.0', wanted: 'zod ^4.6.7' });
+    expect(report.findings).toContainEqual({ rule: 2, file: 'package.json', present: 'engines.node >=20', wanted: 'engines.node >=22.18.0' });
+  });
+
+  it('accepts a service without the optional packages', () => {
+    const dir = service();
+    json(dir, 'package.json', (pkg) => {
+      delete pkg.dependencies.pg;
+      delete pkg.dependencies.zod;
+    });
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+});
+
+describe('rule 3: scripts', () => {
+  it('names a missing script and tests not run by vitest', () => {
+    const dir = service();
+    json(dir, 'package.json', (pkg) => {
+      delete pkg.scripts.icons;
+      pkg.scripts.test = 'node --test';
+    });
+    const report = checkRepo(dir);
+    expect(found(report)).toEqual(['3 package.json', '3 package.json']);
+    expect(report.findings[0]).toMatchObject({ present: 'no script "icons"' });
+    expect(report.findings[1]).toMatchObject({ present: 'test: node --test' });
+  });
+});
+
+describe('rule 4: image', () => {
+  it.each([
+    ['another base image', /FROM node:\S+/, 'FROM node:22-slim', 'node:22-slim'],
+    ['root user', 'USER node', 'USER root', 'USER root'],
+    ['another port', 'EXPOSE 3000', 'EXPOSE 8080', 'EXPOSE 8080'],
+    ['another health address', '/api/health', '/healthz', 'HEALTHCHECK'],
+    ['a missing label', /org\.opencontainers\.image\.source="\$SOURCE_URL"/, 'x="y"', 'no label org.opencontainers.image.source'],
+  ])('names %s', (_title, from, to, present) => {
+    const dir = service();
+    edit(dir, 'Dockerfile', from, to);
+    const report = checkRepo(dir);
+    expect(found(report)).toEqual(['4 Dockerfile']);
+    expect(report.findings[0]!.present).toContain(present);
+  });
+
+  it('does not take user, port or labels from a build stage', () => {
+    const dir = service();
+    edit(dir, 'Dockerfile', /^USER node\nEXPOSE 3000$/m, '');
+    edit(dir, 'Dockerfile', 'COPY . .', 'USER node\nEXPOSE 3000\nCOPY . .');
+    expect(found(checkRepo(dir))).toEqual(['4 Dockerfile', '4 Dockerfile']);
+  });
+
+  it('names a missing Dockerfile', () => {
+    const dir = service();
+    remove(dir, 'Dockerfile');
+    expect(found(checkRepo(dir))).toEqual(['4 Dockerfile']);
+  });
+});
+
+describe('rule 9: addresses', () => {
+  it('names /api/api-keys and singular addresses', () => {
+    const dir = service();
+    put(dir, 'src/app/api/api-keys/route.ts', 'export {};\n');
+    put(dir, 'src/app/api/widget/[id]/route.ts', 'export {};\n');
+    put(dir, 'src/lib/client.ts', "// keys\nexport const url = '/api/api-keys';\n");
+    const report = checkRepo(dir);
+    expect(found(report).sort()).toEqual(
+      ['9 src/app/api/api-keys/route.ts', '9 src/app/api/widget/[id]/route.ts', '9 src/lib/client.ts'],
+    );
+    expect(report.findings).toContainEqual({ rule: 9, file: 'src/lib/client.ts', present: '/api/api-keys (line 2)', wanted: '/api/keys' });
+  });
+
+  it('accepts plural addresses, route groups and core addresses', () => {
+    const dir = service();
+    put(dir, 'src/app/api/(admin)/widgets/[id]/rotate/route.ts', 'export {};\n');
+    put(dir, 'src/app/api/audit/route.ts', 'export {};\n');
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+});
+
+describe('rule 11: CI', () => {
+  it('names a changed, a second and a missing workflow', () => {
+    const dir = service();
+    edit(dir, '.github/workflows/ci.yml', 'npm run lint', 'npm run lint || true');
+    put(dir, '.github/workflows/release.yml', 'name: release\n');
+    expect(found(checkRepo(dir))).toEqual(['11 .github/workflows/ci.yml', '11 .github/workflows/release.yml']);
+    remove(dir, '.github');
+    expect(found(checkRepo(dir))).toEqual(['11 .github/workflows/ci.yml']);
+  });
+});
+
+it('checks a service in another language by the points that name no Node tool', () => {
+  const dir = service();
+  for (const file of ['package.json', 'eslint.config.mjs', 'vitest.config.mjs', 'next.config.mjs']) remove(dir, file);
+  edit(dir, 'Dockerfile', /FROM node:\S+/, 'FROM python:3.14-slim');
+  expect(checkRepo(dir).findings).toEqual([]);
+});
+
+describe('exceptions in af-verify.json', () => {
+  const approved = { id: 'rule-11', reason: 'r', coreLacks: 'c', approvedBy: 'operator', files: ['.github/workflows/release.yml'] };
+  const withExceptions = (exceptions: unknown[]): string => {
+    const dir = service();
+    put(dir, '.github/workflows/release.yml', 'name: release\n');
+    json(dir, 'af-verify.json', (value) => { value.repo = { exceptions }; });
+    return dir;
+  };
+
+  it('covers the named files of a rule', () => {
+    const report = checkRepo(withExceptions([approved]));
+    expect(report.findings).toEqual([]);
+    expect(report.errors).toEqual([]);
+    expect(report.excepted).toHaveLength(1);
+  });
+
+  it.each([
+    ['without approval', { ...approved, approvedBy: '' }, 'requires approvedBy'],
+    ['without files', { ...approved, files: undefined }, 'requires files'],
+    ['for an unchecked rule', { ...approved, id: 'rule-5' }, 'unknown id "rule-5"'],
+    ['for a file with no finding', { ...approved, files: [...approved.files, 'Dockerfile'] }, 'no finding in Dockerfile'],
+  ])('is an error %s', (_title, exception, message) => {
+    expect(checkRepo(withExceptions([exception])).errors.join('\n')).toContain(message);
+  });
+});
+
+describe('command line', () => {
+  it('parses --strict-repo', () => {
+    expect(parseArgs(['--strict-repo']).options.strictRepo).toBe(true);
+    expect(parseArgs(['--only', 'repo']).errors).toEqual([]);
+  });
+
+  it('prints rule, file, present and wanted, also without package.json', async () => {
+    const dir = service();
+    remove(dir, 'package.json');
+    remove(dir, 'compose.yaml');
+    let out = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { out += String(chunk); return true; });
+    expect(await main(['--strict-repo', dir])).toBe(1);
+    expect(out).toContain('FAIL rule 1 compose.yaml: present missing; wanted compose.yaml');
+  });
+});

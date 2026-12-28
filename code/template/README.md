@@ -4,21 +4,33 @@ Reference Agent Fabric service built on `@agent-fabric/core` and `@agent-fabric/
 
 ## Quick Start
 
-Copy `.env.example` to `.env` (or set env vars directly). `DATA_DIR` defaults to `/data`, so point it to a writable directory when running locally:
+A copy of this directory is a complete service. Replace `af-template`, `template` and every `<…>` with your own names, then create and commit the lockfile:
+
+```bash
+npm install
+npm run icons && npm run build
+npm test
+npm run verify
+```
+
+For development, copy `.env.example` to `.env`. `DATA_DIR` defaults to `/data`, so point it to a writable directory:
 
 ```bash
 cp .env.example .env
 DATA_DIR=./.data npm run dev
 ```
 
-For production (`NODE_ENV=production`), `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, run the standalone server instead of `next start` (`npm run start`):
+For production (`NODE_ENV=production`), `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, the image runs the standalone server through `entrypoint.sh`, which also reads `*_FILE` secrets.
+
+## Run With Compose
+
+Set `POSTGRES_PASSWORD`, `AUTH_SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `LOCAL_ADMIN_USERNAME` and `LOCAL_ADMIN_PASSWORD_HASH` in the shell or in `.env`, then:
+
+In `.env`, put the password hash in single quotes so that compose keeps its `$` signs.
 
 ```bash
-npm run build
-AUTH_SESSION_SECRET="$(openssl rand -hex 32)" DATA_DIR=./.data node .next/standalone/server.js
+docker compose up --build
 ```
-
-Inside the `code/` monorepo, Next.js writes the standalone entrypoint to `.next/standalone/template/server.js`. `./entrypoint.sh` hydrates `*_FILE` secrets and locates either path automatically.
 
 ## Authentication
 
@@ -37,7 +49,9 @@ The start page (`/`) is public and omits the service version, database backend, 
 
 ## Development / Tests
 
-Run `npm run build` from `code/` (or `npm run build --workspace=@agent-fabric/core`) before `npm test` so `@agent-fabric/core` resolves through its built package exports. The template test suite is self-contained: `src/` and `test/` relative imports must stay inside the template directory. Real-handler MCP events verification tests live in `@agent-fabric/verify`, not in the copied service template.
+The test suite is self-contained: `src/` and `test/` relative imports stay inside the service directory. `test/standard.test.ts` checks the files, versions and names that every service shares; the versions stand in `shared-versions.json`.
+
+In the `af-core` repository, run `npm run build --workspace=@agent-fabric/core` first.
 
 ## MCP Example Event
 
@@ -48,7 +62,7 @@ Delete the template example table/migration, tool/event registrations, capabilit
 
 ### Subscribing to MCP Events
 
-Events (such as `example.created`, triggered by `template_example_create`) require an API key with the `template:mcp:invoke` scope (created in `/settings?section=api-keys` or via `createDbApiKeyStore(db, { service: 'af-template' }).create({ name, scopes: ['template:mcp:invoke'] })`).
+Events (such as `example.created`, triggered by `template_example_create`) require an API key with the `template:mcp:run` scope (created in `/settings?section=api-keys` or via `createDbApiKeyStore(db, { service: 'af-template' }).create({ name, scopes: ['template:mcp:run'] })`).
 
 - **`af-mcp-events` (recommended for headless/automated subscribers):**
   `@agent-fabric/core` ships the `af-mcp-events` CLI, which prints one JSON line per event to stdout and persists the subscription cursor across app or subscriber restarts:

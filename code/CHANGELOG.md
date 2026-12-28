@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.4.5 — 2026-12-28
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only shell` treats a password field as a sign-in page only when the page has no shell side bar (`<aside>`), so authenticated settings pages with a password-change form no longer false-positive. (`core-959`)
+
+- **Non-breaking** (`af-template`): the migration `template_0001_examples` itself now creates `template_examples` with `id uuid PRIMARY KEY DEFAULT gen_random_uuid()` on PostgreSQL (SQLite: `text`) and `tenant_id text NOT NULL DEFAULT 'default'`, so a copy whose database already ran it keeps the old table. (`core-958`)
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): `af-verify --alignment` accepts a `WWW-Authenticate` header whose value comes from `formatBearerWwwAuthenticate`, and counts entries as used when `ServiceDocument` or `ServiceShell` brings them along (new catalogue field `includedIn`: `ui-theme`, `suite-icons`; a `noPlace` for one of them is now refused). `createLocalUserSession` sets the session `name` (display name, else username). (`core-957`)
+
+### `@agent-fabric/core`
+
+- **Non-breaking**: Add `docs/adoption/database.md` with normalized PostgreSQL/SQLite schema and migration conventions, linked from `docs/ADOPTION.md`. (`core-941`)
+- **Non-breaking**: Add `docs/adoption/service-standard.md` with stable rules 1–12 and link it from `docs/ADOPTION.md`; check the numbered rules and link in `code/packages/core/test/docs/adoption.test.ts`. Renamed names (old -> new): none. (`core-951`)
+- **Breaking**: core's tables follow `docs/adoption/database.md`, through new migrations. Stop all instances before the upgrade. The runner checks every value first and throws `MigrationValueError` without changing anything. (`core-942`)
+  - PostgreSQL: `api_keys.id` and `local_users.id` are `uuid`; `users.groups`, `users.preferences`, `user_sessions.data` and `api_keys.scopes` are `jsonb`; `af_events.id` is an identity column; delivery times are `timestamptz`. The Drizzle tables return arrays and objects, not JSON text, on both databases.
+  - `user_sessions` gets `subject`; `user_id` now references `users` and is null for local-user and OIDC subjects.
+  - `coreMigrations` includes the shared columns of `users`, `api_keys` and `audit_logs`; `users.email` is unique per tenant. A table of one of these names with other columns stops with `TableShapeError`.
+  - Renamed: `audit_logs.detail_json` to `detail_data` (`detailData`), `app_secrets.value` to `encrypted_value`, the full-text `columns_json` to `columns`, `claimed_until` to `claimed_until_at`, and indexes to `<table>_<columns>_idx` / `_key`.
+  - Added: missing `created_at`, `updated_at` and `tenant_id` columns; SQLite `CHECK` on yes/no columns.
+  - `convertTable` makes the new forms; `extended` has no effect. On PostgreSQL, ids that are not UUIDs need a column converter.
+- **Non-breaking**: Add `normalizeColumns` in `@agent-fabric/core/db` to convert and rename service table columns (`timestamptz`, `uuid`, `jsonb`, `boolean`) in migrations with pre-validation, UTC zoneless dates (including up to six fractional second digits), and foreign key rewiring. (`core-944`, `core-955`, `core-956`)
+- (`@agent-fabric/core`, `@agent-fabric/verify`, `af-template`): `af-verify --strict-contract` now checks compose secret names (rule 5), rights (rule 6), audit actions (rule 7), Redis prefixes (rule 8), and server logging (rule 10); added `rightVerbs`/`rightsContract` and `auditVerbs`/`auditContract`/`isAuditExcluded` in `@agent-fabric/core/contract`, and `core/db/audit.ts` excludes reads of health, readiness, and pages, and heartbeats. Renamed template identifiers: `template:read` -> `template:capabilities:read`, `template:mcp:invoke` -> `template:mcp:run`, `template:users:manage` -> `template:users:write`, `af-template:login:rl:` -> `af:template:login:rl:`. (`core-954`)
+
+- **Non-breaking**: `convertTable` keeps the microseconds of a time that is copied as it is (it cut them to milliseconds on PostgreSQL), and reads large tables without `OFFSET`. (`core-942`)
+
+### `@agent-fabric/verify`
+
+- `af-verify --strict-repo` (check `repo`) names each place in a repository that breaks rules 1 to 4, 9 and 11 of the service standard; exceptions in `af-verify.json` under `repo.exceptions`. No name changed. (`core-953`)
+
+### `af-template`
+
+- **Breaking**: The template follows the service standard: digest-pinned image with OCI labels that builds from the service directory alone, `compose.yaml`, `.dockerignore`, `shared-versions.json`, one CI workflow, MIT `LICENSE` and the standard documents. Renamed: `vitest.config.ts` -> `vitest.config.mjs`, script `verify` `node ../packages/verify/dist/cli.js` -> `af-verify`. API keys that hold a scope renamed under `core-954` must be issued again. (`core-952`)
+
 ## 0.4.4 — 2026-12-27
 
 ### Removed
@@ -32,6 +65,10 @@
 ### Fixed
 
 - `@agent-fabric/verify`: names of the operating system (`PATH`, `HOME`, `TMPDIR`, `LC_*` and others) no longer count as settings; JSON-RPC counts as an own MCP client only in a file that also calls `fetch`. (`core-933`)
+
+### `@agent-fabric/verify`
+
+- **Non-breaking**: Add `--strict-db` metadata-only PostgreSQL/SQLite checks, operator-approved table exceptions, and `docs/adoption/database.md` run instructions. (`core-943`)
 
 ## 0.4.3 — 2026-12-27
 

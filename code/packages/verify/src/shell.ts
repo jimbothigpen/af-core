@@ -644,7 +644,8 @@ function collectDomCaptureInBrowser(viewport: ShellViewport): ShellPageCapture {
   }
 
   return {
-    signInShown: doc.querySelector('input[type="password"]') !== null,
+    // A signed-in page may ask for a password too; only the sign-in page has no side bar of the shell.
+    signInShown: doc.querySelector('aside') === null && doc.querySelector('input[type="password"]') !== null,
     elements,
     navItems,
     additionalElements,

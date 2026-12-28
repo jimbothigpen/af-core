@@ -1,5 +1,6 @@
 import type { DbClient, PgDbClient, SqliteDbClient } from './client.js';
 import type { Migration } from './migrate.js';
+import { fullTextMetaForm } from './normalize.js';
 import type { TransactionClient } from './transaction.js';
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -165,12 +166,18 @@ async function runPgFullTextSetup(
   language: string,
   concatExpr: string,
 ): Promise<void> {
+  const current = await tx.client.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = $1 AND column_name = 'columns'`,
+    [META_TABLE],
+  );
+  const column = current.rows.length > 0 ? 'columns' : 'columns_json';
   await tx.client.query(
-    `INSERT INTO ${META_TABLE} (table_name, id_column, columns_json, language)
+    `INSERT INTO ${META_TABLE} (table_name, id_column, ${column}, language)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (table_name) DO UPDATE
        SET id_column = EXCLUDED.id_column,
-           columns_json = EXCLUDED.columns_json,
+           ${column} = EXCLUDED.${column},
            language = EXCLUDED.language`,
     [table, idColumn, JSON.stringify(columns), language],
   );
@@ -238,13 +245,17 @@ export function fullTextMigrations(options: FullTextMigrationsOptions): Migratio
       ],
       run(tx) {
         if (tx.backend === 'sqlite') {
+          const current = tx.sqlite
+            .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'columns'")
+            .get(META_TABLE);
+          const column = current ? 'columns' : 'columns_json';
           tx.sqlite
             .prepare(
-              `INSERT INTO ${META_TABLE} (table_name, id_column, columns_json, language)
+              `INSERT INTO ${META_TABLE} (table_name, id_column, ${column}, language)
                VALUES (?, ?, ?, ?)
                ON CONFLICT(table_name) DO UPDATE SET
                  id_column = excluded.id_column,
-                 columns_json = excluded.columns_json,
+                 ${column} = excluded.${column},
                  language = excluded.language`,
             )
             .run(table, idColumn, JSON.stringify(columns), language);
@@ -253,6 +264,7 @@ export function fullTextMigrations(options: FullTextMigrationsOptions): Migratio
         return runPgFullTextSetup(tx, table, idColumn, columns, language, concatExpr);
       },
     },
+    fullTextMetaForm(META_TABLE),
   ];
 }
 
@@ -263,15 +275,15 @@ function readSqliteMeta(client: SqliteDbClient, table: string): FullTextMeta | n
   if (!exists) return null;
 
   const row = client.sqlite
-    .prepare<[string], { id_column: string; columns_json: string; language: string }>(
-      `SELECT id_column, columns_json, language FROM ${META_TABLE} WHERE table_name = ?`,
+    .prepare<[string], { id_column: string; columns: string; language: string }>(
+      `SELECT id_column, columns, language FROM ${META_TABLE} WHERE table_name = ?`,
     )
     .get(table);
   if (!row) return null;
 
   return {
     idColumn: validateIdentifier(row.id_column, 'idColumn'),
-    columns: validateColumns(JSON.parse(row.columns_json) as string[]),
+    columns: validateColumns(JSON.parse(row.columns) as string[]),
     language: validateIdentifier(row.language, 'language'),
   };
 }
@@ -285,15 +297,15 @@ async function readPgMeta(client: PgDbClient, table: string): Promise<FullTextMe
 
   const res = await client.pool.query<{
     id_column: string;
-    columns_json: string;
+    columns: string[];
     language: string;
-  }>(`SELECT id_column, columns_json, language FROM ${META_TABLE} WHERE table_name = $1`, [table]);
+  }>(`SELECT id_column, columns, language FROM ${META_TABLE} WHERE table_name = $1`, [table]);
   const row = res.rows[0];
   if (!row) return null;
 
   return {
     idColumn: validateIdentifier(row.id_column, 'idColumn'),
-    columns: validateColumns(JSON.parse(row.columns_json) as string[]),
+    columns: validateColumns(row.columns),
     language: validateIdentifier(row.language, 'language'),
   };
 }

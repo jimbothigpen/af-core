@@ -92,6 +92,8 @@ function isUniqueConstraintError(error: unknown): boolean {
  * Unifies `pg` and `sqlite` Drizzle handles behind one query surface so the
  * store never duplicates query logic across backends.
  */
+const UUID = /^[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}$/i;
+
 function resolveQueryTarget(client: DbClient): {
   db: NodePgDatabase<typeof pgSchema>;
   table: typeof pgSchema.localUsers;
@@ -118,6 +120,9 @@ export function createDbLocalUserStore(
   const defaultTenantId = normalizeTenantId(options.tenantId);
   const idFactory = options.idFactory ?? (() => randomUUID());
   const { db, table } = resolveQueryTarget(client);
+  // PostgreSQL ids are `uuid`: any other string names no row and must not reach the query.
+  const idIs = (id: string) =>
+    client.backend !== 'postgres' || UUID.test(id) ? eq(table.id, id) : sql`false`;
 
   const scopeTenant = (tenantId?: string | null): string =>
     tenantId !== undefined && tenantId !== null ? normalizeTenantId(tenantId) : defaultTenantId;
@@ -165,7 +170,7 @@ export function createDbLocalUserStore(
       const rows = await db
         .update(table)
         .set({ passwordHash, updatedAt: new Date() })
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id), eq(table.passwordHash, expectedPasswordHash)))
+        .where(and(eq(table.tenantId, tenant), idIs(id), eq(table.passwordHash, expectedPasswordHash)))
         .returning({ id: table.id });
       return rows.length > 0;
     });
@@ -199,7 +204,7 @@ export function createDbLocalUserStore(
           sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
           updatedAt: now,
         })
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+        .where(and(eq(table.tenantId, tenant), idIs(id)));
     });
   };
 
@@ -239,7 +244,7 @@ export function createDbLocalUserStore(
       const rows = await db
         .select()
         .from(table)
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+        .where(and(eq(table.tenantId, tenant), idIs(id)))
         .limit(1);
       return rows[0] ? toRecord(rows[0]) : null;
     },
@@ -327,7 +332,7 @@ export function createDbLocalUserStore(
         const existingRows = await db
           .select()
           .from(table)
-          .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+          .where(and(eq(table.tenantId, tenant), idIs(id)))
           .limit(1);
         const existing = existingRows[0];
         if (!existing) return null;
@@ -351,7 +356,7 @@ export function createDbLocalUserStore(
         const rows = await db
           .update(table)
           .set(updates)
-          .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+          .where(and(eq(table.tenantId, tenant), idIs(id)))
           .returning();
         return rows[0] ? toRecord(rows[0]) : null;
       });
@@ -378,7 +383,7 @@ export function createDbLocalUserStore(
                   updatedAt: now,
                 },
           )
-          .where(and(eq(table.tenantId, tenant), eq(table.id, id)));
+          .where(and(eq(table.tenantId, tenant), idIs(id)));
       });
     },
 
@@ -393,7 +398,7 @@ export function createDbLocalUserStore(
             sessionVersion: sql<number>`${table.sessionVersion} + 1` as unknown as number,
             updatedAt: now,
           })
-          .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+          .where(and(eq(table.tenantId, tenant), idIs(id)))
           .returning({ sessionVersion: table.sessionVersion });
         const next = rows[0]?.sessionVersion;
         return typeof next === 'number' ? next : undefined;

@@ -151,7 +151,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           const transaction = withTransaction(client, async (tx) => {
             if (tx.backend !== 'sqlite') throw new Error('Expected sqlite');
             tx.sqlite
-              .prepare("INSERT INTO user_sessions (id, user_id, data, expires_at, tenant_id, created_at) VALUES ('rolled-back', ?, '{}', ?, 'tenant-a', ?)")
+              .prepare("INSERT INTO user_sessions (id, subject, data, expires_at, tenant_id, created_at) VALUES ('rolled-back', ?, '{}', ?, 'tenant-a', ?)")
               .run(userA, nowMs + 60_000, nowMs);
             started();
             await gate;
@@ -260,7 +260,8 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
         data text,
         expires_at integer NOT NULL,
         tenant_id text NOT NULL DEFAULT 'default',
-        created_at integer NOT NULL
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL DEFAULT 0
       );
       CREATE INDEX user_sessions_user_id_idx ON user_sessions (user_id);
       INSERT INTO users (id, email) VALUES ('u-1', 'u1@example.test');
@@ -270,10 +271,11 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     const db = drizzle(sqlite);
     const { coreMigrations, runAdvisoryMigrations } = await import('../../src/db/migrate.js');
     const m5 = coreMigrations.find((m) => m.id === '0005_user_sessions_text_user_id')!;
-    await runAdvisoryMigrations({ backend: 'sqlite', db, sqlite } as never, { migrations: [m5] });
+    const m14 = coreMigrations.find((m) => m.id === '0014_user_sessions_form')!;
+    await runAdvisoryMigrations({ backend: 'sqlite', db, sqlite } as never, { migrations: [m5, m14] });
 
-    const rows = sqlite.prepare('SELECT id, user_id FROM user_sessions').all() as Array<{ id: string; user_id: string }>;
-    expect(rows).toEqual([{ id: 's-old', user_id: 'u-1' }]);
+    const rows = sqlite.prepare('SELECT id, subject FROM user_sessions').all() as Array<{ id: string; subject: string }>;
+    expect(rows).toEqual([{ id: 's-old', subject: 'u-1' }]);
 
     const store = createSqlSessionStore({ backend: 'sqlite', db, sqlite } as never, { tenantId: 'acme' });
     const manager = createSessionManager({
@@ -328,11 +330,13 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     sqlite.exec(`
       CREATE TABLE user_sessions (
         id text PRIMARY KEY,
-        user_id text NOT NULL,
+        user_id text,
+        subject text NOT NULL,
         data text,
         expires_at integer NOT NULL,
         tenant_id text NOT NULL DEFAULT 'default',
-        created_at integer NOT NULL
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL DEFAULT 0
       );
     `);
     const db = drizzle(sqlite);

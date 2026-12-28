@@ -244,7 +244,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
       .all() as Array<{ name: string; tbl_name: string }>;
     expect(idxRows).toEqual(
       expect.arrayContaining([
-        { name: 'users_email_key', tbl_name: 'users' },
+        { name: 'users_email_key', tbl_name: 'users_before_core' },
         { name: 'users_oidc_idx', tbl_name: 'users_before_core' },
       ]),
     );
@@ -615,7 +615,7 @@ describe('convertTable & revertTable (sqlite / af-wiki)', () => {
     const idxs = client.sqlite
       .prepare(`SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND name = 'users_email_key'`)
       .all() as Array<{ name: string; tbl_name: string }>;
-    expect(idxs).toEqual([{ name: 'users_email_key', tbl_name: 'users' }]);
+    expect(idxs).toEqual([{ name: 'users_email_key', tbl_name: 'users_before_core_2' }]);
   });
 
   it('preserves 3-level ON DELETE CASCADE FKs and triggers across convertTable and revertTable via runAdvisoryMigrations', async () => {
@@ -1209,6 +1209,20 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         else await client?.close();
       });
 
+      if (backend === 'postgres') it('keeps the microseconds of a time that is copied as it is, across batches', async () => {
+        if (client.backend !== 'postgres') return;
+        await client.pool.query(`CREATE TABLE audit_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), what text NOT NULL, created_at timestamptz NOT NULL)`);
+        await client.pool.query(`INSERT INTO audit_logs (what, created_at)
+          SELECT 'n' || n, timestamptz '2026-12-27 10:00:00.123456+00' + n * interval '1 microsecond' FROM generate_series(1, 7) n`);
+        await runAdvisoryMigrations(client, {
+          migrations: [{ id: 'conv', pg: [], sqlite: [], run: (tx) =>
+            convertTable(tx, { table: 'audit_logs', batchSize: 3, columns: { id: 'id', action: 'what', summary: (row) => Object.keys(row).sort().join(), created_at: 'created_at' } }) }],
+        });
+        const { rows } = await client.pool.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE a.created_at = b.created_at AND a.action = b.what)::int AS same,
+          min(a.summary) AS seen FROM audit_logs a JOIN audit_logs_before_core b USING (id)`);
+        expect(rows[0]).toEqual({ n: 7, same: 7, seen: 'created_at,id,what' });
+      });
+
       it('matches coreMigrations columns and primary key for every supported table', async () => {
         // Build reference schema via coreMigrations in a separate client/schema
         let refClient: DbClient;
@@ -1319,7 +1333,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             [userId],
           );
           await client.pool.query(
-            `INSERT INTO api_keys VALUES ('k1', $1, 'ci', 'h1', 'af_1', '["read"]', '2026-01-01T00:00:00.000Z', $1, 'sha256', '2025-03-01T00:00:00.000Z')`,
+            `INSERT INTO api_keys VALUES ('cccccccc-0000-4000-8000-000000000001', $1, 'ci', 'h1', 'af_1', '["read"]', '2026-01-01T00:00:00.000Z', $1, 'sha256', '2025-03-01T00:00:00.000Z')`,
             [userId],
           );
           await client.pool.query(
@@ -1344,7 +1358,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             .prepare(`INSERT INTO users VALUES (?, NULL, 'https://idp.example', 'sub-1', '["admin"]', 3, '{"theme":"dark"}', ?, ?, ?)`)
             .run(userId, now.toISOString(), now.toISOString(), now.toISOString());
           client.sqlite
-            .prepare(`INSERT INTO api_keys VALUES ('k1', ?, 'ci', 'h1', 'af_1', '["read"]', ?, ?, 'sha256', ?)`)
+            .prepare(`INSERT INTO api_keys VALUES ('cccccccc-0000-4000-8000-000000000001', ?, 'ci', 'h1', 'af_1', '["read"]', ?, ?, 'sha256', ?)`)
             .run(userId, '2026-01-01T00:00:00.000Z', userId, now.toISOString());
           client.sqlite
             .prepare(`INSERT INTO audit_logs VALUES (?, 'login', '127.0.0.1', 'vitest', '{"ok":true}', ?)`)
@@ -1392,7 +1406,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
               action: 'act',
               ip: 'src_ip',
               user_agent: 'ua',
-              detail_json: 'djson',
+              detail_data: 'djson',
               created_at: (r) => isoTextToTimestamp(r.created),
             },
           });
@@ -1405,9 +1419,12 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         ).resolves.toMatchObject({
           applied: [
             '0004_users_shared_columns',
+            '0013_users_form',
             '0005_api_keys_shared_columns',
+            '0015_api_keys_form',
             '0006_audit_logs_shared_columns',
             '0007_audit_logs_tenant_created_id_idx',
+            '0016_audit_logs_form',
           ],
         });
 
@@ -1416,31 +1433,31 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             email: string | null;
             issuer: string;
             oidc_subject: string;
-            groups: string;
+            groups: string[];
             session_version: number;
-            preferences: string;
+            preferences: unknown;
           }>(`SELECT email, issuer, oidc_subject, groups, session_version, preferences FROM users WHERE id = $1`, [userId]);
           expect(u.rows[0]).toEqual({
             email: null,
             issuer: 'https://idp.example',
             oidc_subject: 'sub-1',
-            groups: '["admin"]',
+            groups: ['admin'],
             session_version: 3,
-            preferences: '{"theme":"dark"}',
+            preferences: { theme: 'dark' },
           });
           const idx = await client.pool.query<{ indexname: string }>(
-            `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'users' AND indexname = 'users_tenant_email_key'`,
+            `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'users' AND indexname = 'users_tenant_id_email_key'`,
           );
           expect(idx.rows).toHaveLength(1);
           const k = await client.pool.query<{ scopes: string; created_by: string; hash_kind: string }>(
-            `SELECT scopes, created_by, hash_kind FROM api_keys WHERE id = 'k1'`,
+            `SELECT scopes, created_by, hash_kind FROM api_keys WHERE id = 'cccccccc-0000-4000-8000-000000000001'`,
           );
-          expect(k.rows[0]).toEqual({ scopes: '["read"]', created_by: userId, hash_kind: 'sha256' });
-          const a = await client.pool.query<{ ip: string; user_agent: string; detail_json: string }>(
-            `SELECT ip, user_agent, detail_json FROM audit_logs WHERE id = $1`,
+          expect(k.rows[0]).toEqual({ scopes: ['read'], created_by: userId, hash_kind: 'sha256' });
+          const a = await client.pool.query<{ ip: string; user_agent: string; detail_data: unknown }>(
+            `SELECT ip, user_agent, detail_data FROM audit_logs WHERE id = $1`,
             [auditId],
           );
-          expect(a.rows[0]).toEqual({ ip: '127.0.0.1', user_agent: 'vitest', detail_json: '{"ok":true}' });
+          expect(a.rows[0]).toEqual({ ip: '127.0.0.1', user_agent: 'vitest', detail_data: { ok: true } });
         } else {
           const u = client.sqlite
             .prepare(`SELECT email, issuer, oidc_subject, groups, session_version, preferences FROM users WHERE id = ?`)
@@ -1454,17 +1471,17 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             preferences: '{"theme":"dark"}',
           });
           const idx = client.sqlite
-            .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'users' AND name = 'users_tenant_email_key'`)
+            .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'users' AND name = 'users_tenant_id_email_key'`)
             .get();
-          expect(idx).toEqual({ name: 'users_tenant_email_key' });
+          expect(idx).toEqual({ name: 'users_tenant_id_email_key' });
           const k = client.sqlite
-            .prepare(`SELECT scopes, created_by, hash_kind FROM api_keys WHERE id = 'k1'`)
+            .prepare(`SELECT scopes, created_by, hash_kind FROM api_keys WHERE id = 'cccccccc-0000-4000-8000-000000000001'`)
             .get();
           expect(k).toEqual({ scopes: '["read"]', created_by: userId, hash_kind: 'sha256' });
           const a = client.sqlite
-            .prepare(`SELECT ip, user_agent, detail_json FROM audit_logs WHERE id = ?`)
+            .prepare(`SELECT ip, user_agent, detail_data FROM audit_logs WHERE id = ?`)
             .get(auditId);
-          expect(a).toEqual({ ip: '127.0.0.1', user_agent: 'vitest', detail_json: '{"ok":true}' });
+          expect(a).toEqual({ ip: '127.0.0.1', user_agent: 'vitest', detail_data: '{"ok":true}' });
         }
       });
 

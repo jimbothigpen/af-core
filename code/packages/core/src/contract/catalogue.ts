@@ -20,6 +20,8 @@ export interface CatalogueEntry {
   readonly replaces: readonly string[];
   /** `true` when the capability applies to every `af-*` service. */
   readonly required: boolean;
+  /** Exports of other entries that bring this one along: a service that uses one of them uses this entry. */
+  readonly includedIn?: readonly string[];
 }
 
 export interface InternalExport {
@@ -37,6 +39,7 @@ function entry(item: CatalogueEntry): CatalogueEntry {
       ),
     ),
     replaces: Object.freeze([...item.replaces]),
+    ...(item.includedIn ? { includedIn: Object.freeze([...item.includedIn]) } : {}),
   });
 }
 
@@ -93,9 +96,12 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     title: 'Table shape checks and dialect conversion',
     exports: {
       '@agent-fabric/core/db': [
+        'NormalizeColumnsError',
         'TableShapeError',
+        'MigrationValueError',
         'checkTableShape',
         'convertTable',
+        'normalizeColumns',
         'revertTable',
         'booleanToInt',
         'intToBoolean',
@@ -375,6 +381,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service or verification tooling inspects the complete list of core and models capabilities.',
     replaces: ['manual spreadsheets or ad-hoc core feature inventories'],
     required: false,
+  }),
+  entry({
+    id: 'rights-and-audit-contract',
+    area: 'contract',
+    title: 'Rights and audit action contract tables',
+    exports: {
+      '@agent-fabric/core/contract': ['auditContract', 'auditVerbs', 'isAuditExcluded', 'rightVerbs', 'rightsContract'],
+    },
+    appliesWhen: 'The service defines rights or writes audit actions.',
+    replaces: ['custom right verbs', 'hand-coded audit exclusion lists'],
+    required: true,
   }),
 
   // ── auth ──────────────────────────────────────────────────────────────────
@@ -1253,6 +1270,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders a web UI with light and dark theme support.',
     replaces: ['next-themes', 'custom localStorage theme providers'],
     required: false,
+    includedIn: ['ServiceDocument', 'ServiceShell'],
   }),
   entry({
     id: 'ui-auth',
@@ -1444,6 +1462,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders suite branding, navigation icons, or PWA metadata.',
     replaces: ['hand-drawn service SVGs', 'custom manifest.json / favicon generators'],
     required: false,
+    includedIn: ['ServiceShell'],
   }),
 
   // ── testing ───────────────────────────────────────────────────────────────
@@ -1630,6 +1649,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
 ]);
 
 export const internal: readonly InternalExport[] = Object.freeze([
+  internalItem('@agent-fabric/core/contract', 'CORE_TABLE_SHAPES', 'Authoritative table shapes consumed by af-verify database checks.'),
   // ── @agent-fabric/core/auth duplicate re-exports from @agent-fabric/core/db
   internalItem('@agent-fabric/core/auth', 'DEFAULT_TENANT_ID', 'Duplicate re-export of @agent-fabric/core/db#DEFAULT_TENANT_ID for internal auth use.'),
   internalItem('@agent-fabric/core/auth', 'buildAuditLogRow', 'Duplicate re-export of @agent-fabric/core/db#buildAuditLogRow for internal auth use.'),

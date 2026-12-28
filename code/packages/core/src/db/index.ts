@@ -34,6 +34,7 @@ export {
   checkTableShape,
   type TableShapeCheckResult,
 } from './tableShape.js';
+export { MigrationValueError, type MigrationMisfit } from './normalize.js';
 
 export {
   afEventMarks as afEventMarksPg,
@@ -188,3 +189,12 @@ export {
   type FullTextWhereClause,
   type SearchFullTextOptions,
 } from './fullText.js';
+
+export {
+  NormalizeColumnsError,
+  normalizeColumns,
+  type NormalizeColumnSpec,
+  type NormalizeColumnTarget,
+  type NormalizeColumnsOptions,
+  type NormalizeColumnsResult,
+} from './normalizeColumns.js';

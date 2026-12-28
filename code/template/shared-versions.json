@@ -1,0 +1,18 @@
+{
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packages": {
+    "eslint": "^9.39.5",
+    "next": "^16.5.0",
+    "react": "^19.3.1",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "optionalPackages": {
+    "drizzle-orm": "^0.45.0",
+    "pg": "^8.16.3",
+    "zod": "^4.6.7"
+  }
+}

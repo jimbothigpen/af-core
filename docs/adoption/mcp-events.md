@@ -64,7 +64,7 @@ export function buildExampleMcpHandler(
     name: 'template_example_create',
     description: 'Saves an example and reports the event example.created.',
     inputSchema: exampleCreateInputSchema,
-    scopes: ['template:mcp:invoke'],
+    scopes: ['template:mcp:run'],
     annotations: { readOnlyHint: false, destructiveHint: false },
     handler: async (args, { tenantId }) => {
       const { title } = args as z.infer<typeof exampleCreateInputSchema>;
@@ -92,7 +92,7 @@ export function buildExampleMcpHandler(
     description: 'An example was created.',
     inputSchema: z.object({}).strict(),
     payloadSchema: exampleCreatedPayloadSchema,
-    scopes: ['template:mcp:invoke'],
+    scopes: ['template:mcp:run'],
     check: (ctx, args, cursor) =>
       toCheck<Record<string, never>, z.infer<typeof exampleCreatedPayloadSchema>>(eventLog, {
         name: EXAMPLE_CREATED_EVENT,

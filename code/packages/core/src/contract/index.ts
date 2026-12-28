@@ -1,3 +1,4 @@
+export { CORE_TABLE_SHAPES } from '../db/tableShape.js';
 export {
   catalogue,
   internal,
@@ -44,3 +45,14 @@ export {
   type ErrorCode,
   type ErrorCodeDefinition,
 } from '../ops/errors.js';
+export {
+  rightsContract,
+  rightVerbs,
+  type RightVerb,
+} from './rights.js';
+export {
+  auditContract,
+  auditVerbs,
+  isAuditExcluded,
+  type AuditVerb,
+} from './audit.js';

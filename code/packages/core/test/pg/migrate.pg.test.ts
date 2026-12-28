@@ -57,30 +57,30 @@ describe.skipIf(!testDbUrl)('runAdvisoryMigrations (PostgreSQL)', () => {
     // Enforces (tenant_id, username) uniqueness on local_users across tenants
     await client.pool.query(
       `INSERT INTO local_users (id, tenant_id, username, password_hash) VALUES ($1, $2, $3, $4)`,
-      ['u1', 'tenant-a', 'alice', 'hash-a'],
+      ['aaaaaaaa-0000-4000-8000-00000000000a', 'tenant-a', 'alice', 'hash-a'],
     );
     await client.pool.query(
       `INSERT INTO local_users (id, tenant_id, username, password_hash) VALUES ($1, $2, $3, $4)`,
-      ['u2', 'tenant-b', 'alice', 'hash-b'],
+      ['aaaaaaaa-0000-4000-8000-000000000002', 'tenant-b', 'alice', 'hash-b'],
     );
     await expect(
       client.pool.query(
         `INSERT INTO local_users (id, tenant_id, username, password_hash) VALUES ($1, $2, $3, $4)`,
-        ['u3', 'tenant-a', 'alice', 'hash-c'],
+        ['aaaaaaaa-0000-4000-8000-000000000003', 'tenant-a', 'alice', 'hash-c'],
       ),
     ).rejects.toMatchObject({ code: '23505' });
 
-    // Enforces foreign key on api_keys.user_id -> users.id and allows text user_id on user_sessions
+    // Enforces foreign key on api_keys.user_id -> users.id and a text subject on user_sessions
     await expect(
       client.pool.query(
         `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash) VALUES ($1, $2, $3, $4, $5)`,
-        ['k1', '00000000-0000-0000-0000-000000000000', 'n', 'af_', 'h1'],
+        ['aaaaaaaa-0000-4000-8000-00000000000b', '00000000-0000-0000-0000-000000000000', 'n', 'af_', 'h1'],
       ),
     ).rejects.toMatchObject({ code: '23503' });
 
     await expect(
       client.pool.query(
-        `INSERT INTO user_sessions (id, user_id, expires_at) VALUES ($1, $2, now())`,
+        `INSERT INTO user_sessions (id, subject, expires_at) VALUES ($1, $2, now())`,
         ['s1', 'oidc|4711'],
       ),
     ).resolves.toBeDefined();
@@ -147,17 +147,7 @@ describe.skipIf(!testDbUrl)('runAdvisoryMigrations (PostgreSQL)', () => {
     expect(first.applied).toEqual(['0001_core_tables']);
 
     const upgrade = await runAdvisoryMigrations(client);
-    expect(upgrade.applied).toEqual([
-      '0002_local_users',
-      '0003_local_user_revocation',
-      '0004_tenant_app_config',
-      '0005_user_sessions_text_user_id',
-      '0006_idempotency',
-      '0007_events',
-      '0008_event_webhooks',
-      '0009_event_cursors',
-      '0010_event_webhook_deliveries',
-    ]);
+    expect(upgrade.applied).toEqual(coreMigrations.map((m) => m.id).filter((id) => id !== '0001_core_tables'));
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
     const again = await runAdvisoryMigrations(client);

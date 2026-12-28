@@ -304,7 +304,7 @@ export function createEventLog(options: CreateEventLogOptions): EventLog {
                INSERT INTO af_event_marks (tenant_id, name, pruned_through_id)
                SELECT tenant_id, name, max_id FROM grouped
                ON CONFLICT (tenant_id, name)
-               DO UPDATE SET pruned_through_id = GREATEST(
+               DO UPDATE SET updated_at = now(), pruned_through_id = GREATEST(
                  af_event_marks.pruned_through_id,
                  EXCLUDED.pruned_through_id
                )
@@ -338,7 +338,7 @@ export function createEventLog(options: CreateEventLogOptions): EventLog {
         `INSERT INTO af_event_marks (tenant_id, name, pruned_through_id)
          VALUES (?, ?, ?)
          ON CONFLICT (tenant_id, name)
-         DO UPDATE SET pruned_through_id = MAX(af_event_marks.pruned_through_id, excluded.pruned_through_id)`,
+         DO UPDATE SET updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), pruned_through_id = MAX(af_event_marks.pruned_through_id, excluded.pruned_through_id)`,
       );
 
       const pruneOneBatch = client.sqlite.transaction(() => {

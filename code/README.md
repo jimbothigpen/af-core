@@ -55,17 +55,19 @@ set or `DB_BACKEND=postgres`; otherwise it opens the standalone SQLite database 
 `${DATA_DIR}/data/db.sqlite` (WAL, `foreign_keys=ON`, `busy_timeout=5000`). SQLite is
 never imported or opened in PostgreSQL mode. `runAdvisoryMigrations()` takes a
 `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and an immediate transaction plus a
-`ran_migrations` ledger on SQLite, so it is safe to call from every replica on boot.
+`ran_migrations` table of applied migrations on SQLite, so it is safe to call from every replica on boot.
 
 ## `af-template`
 
 Reference Next.js service (`node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`,
 `output: 'standalone'`). `entrypoint.sh` hydrates `*_FILE` secrets, `instrumentation.ts`
-runs boot migrations, and the image ships a `HEALTHCHECK` on `/api/health`. Build the image
-from the repository root:
+runs boot migrations, and the image ships a `HEALTHCHECK` on `/api/health`. The template builds as
+a service on its own: build from a copy of the directory that has its own `package-lock.json`.
 
 ```bash
-docker build -f code/template/Dockerfile --secret id=npmrc,src=/path/to/.npmrc .
+cp -r code/template /tmp/service && cd /tmp/service
+npm install --package-lock-only
+docker build -t af-template .
 ```
 
 The template exposes the normalized contract: `GET /api/health`, `GET /api/ready`,

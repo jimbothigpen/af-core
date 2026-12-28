@@ -16,8 +16,8 @@ export const exampleMigrations: Migration[] = [
     id: 'template_0001_examples',
     pg: [
       `CREATE TABLE IF NOT EXISTS template_examples (
-        id text PRIMARY KEY,
-        tenant_id text NOT NULL,
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id text NOT NULL DEFAULT 'default',
         title text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
       )`,
@@ -25,7 +25,7 @@ export const exampleMigrations: Migration[] = [
     sqlite: [
       `CREATE TABLE IF NOT EXISTS template_examples (
         id text PRIMARY KEY,
-        tenant_id text NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
         title text NOT NULL,
         created_at integer NOT NULL DEFAULT (unixepoch() * 1000)
       )`,
@@ -52,7 +52,7 @@ export const exampleCreateTool: McpToolDefinition = {
   name: EXAMPLE_CREATE_TOOL_NAME,
   description: 'Saves an example and reports the event example.created.',
   inputSchema: exampleCreateInputSchema,
-  scopes: ['template:mcp:invoke'],
+  scopes: ['template:mcp:run'],
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   handler: async (args, { tenantId }) => {
     const { title } = args as z.infer<typeof exampleCreateInputSchema>;
@@ -74,7 +74,7 @@ export const exampleCreateTool: McpToolDefinition = {
 export const exampleCreatedEvent = defineMcpEvent({
   name: EXAMPLE_CREATED_EVENT,
   description: 'An example was created.',
-  scopes: ['template:mcp:invoke'],
+  scopes: ['template:mcp:run'],
   payloadSchema: z.object({ id: z.string(), title: z.string() }).strict(),
   check: async (ctx, args, cursor) => toCheck<unknown, { id: string; title: string }>(await getEventLog(), { name: EXAMPLE_CREATED_EVENT })(ctx, args, cursor),
 });
