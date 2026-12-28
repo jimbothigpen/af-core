@@ -17,7 +17,7 @@ import { isTemplateOidcEnabled } from './auth';
 import { config } from './server';
 
 export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
-  { name: 'template:status:read', description: 'Read template health, capabilities, and status metadata.' },
+  { name: 'template:capabilities:read', description: 'Read template health, capabilities, and status metadata.' },
   { name: 'template:mcp:run', description: 'Invoke template MCP tools over POST /api/mcp.' },
   { name: 'template:users:write', description: 'Create, update, disable, and reset local user accounts (admin).' },
 ];

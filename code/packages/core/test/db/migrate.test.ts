@@ -26,6 +26,7 @@ import {
   type Migration,
   type MigrationResult,
 } from '../../src/db/index.js';
+import { core044 } from './normalizeFixture.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -325,7 +326,7 @@ main().catch((err) => {
     })) as SqliteDbClient;
 
     try {
-      await runAdvisoryMigrations(errClient, { migrations: coreMigrations });
+      await runAdvisoryMigrations(errClient, { migrations: core044.filter((m) => m.id !== '0004_users_shared_columns') });
       // Force an error mid-rebuild while legacy_alter_table is ON.
       errClient.sqlite.exec(`CREATE TABLE users_new (id TEXT PRIMARY KEY);`);
 
@@ -517,7 +518,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           {
             id: '550e8400-e29b-41d4-a716-446655440000',
             email: 'ada@example.com',
-            groups: '["admins"]',
+            groups: backend === 'postgres' ? ['admins'] : '["admins"]',
             tenant_id: 'default',
           },
         ]);
@@ -710,10 +711,12 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       });
 
       it('includes 0010_event_webhook_deliveries in coreMigrations and eventWebhookMigrations', async () => {
-        expect(coreMigrations.at(-1)?.id).toBe('0010_event_webhook_deliveries');
+        expect(coreMigrations.map((m) => m.id)).toContain('0010_event_webhook_deliveries');
         expect(eventWebhookMigrations.map((m) => m.id)).toEqual([
           '0008_event_webhooks',
           '0010_event_webhook_deliveries',
+          '0021_event_webhooks_form',
+          '0022_event_webhook_deliveries_form',
         ]);
 
         if (backend === 'postgres') {
@@ -743,9 +746,11 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             'event_id',
             'cursor',
             'claimed_by',
-            'claimed_until',
+            'claimed_until_at',
             'delivered_at',
             'created_at',
+            'tenant_id',
+            'updated_at',
           ]);
         } else {
           const webhookCols = client.sqlite
@@ -761,9 +766,11 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             'event_id',
             'cursor',
             'claimed_by',
-            'claimed_until',
+            'claimed_until_at',
             'delivered_at',
             'created_at',
+            'tenant_id',
+            'updated_at',
           ]);
         }
       });
@@ -901,8 +908,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
         const migrations = [...coreMigrations, ...auditMigrations];
         const first = await runAdvisoryMigrations(client, { migrations });
-        expect(first.applied).toEqual(migrations.map((m) => m.id));
-        expect(first.skipped).toEqual([]);
+        expect(first.applied).toEqual([...new Set(migrations.map((m) => m.id))]);
 
         const indexesAfterFirst = await getAuditLogIndexes(client);
         const tenantIdx = indexesAfterFirst.find(

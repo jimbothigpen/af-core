@@ -12,6 +12,7 @@ import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import { isAuditExcluded } from '../contract/audit.js';
 import {
   buildAuditLogRow,
   createAuditWriter,
@@ -202,7 +203,7 @@ async function detectAuditExtendedColumns(
           sql`PRAGMA table_info("audit_logs")`,
         );
     const names = new Set(rows.map((r) => r.name));
-    return names.has('ip') && names.has('user_agent') && names.has('detail_json');
+    return names.has('ip') && names.has('user_agent') && names.has('detail_data');
   }
 
   const db = isDbClient(target) ? target.db : target;
@@ -211,10 +212,10 @@ async function detectAuditExtendedColumns(
     FROM information_schema.columns
     WHERE table_schema = current_schema()
       AND table_name = 'audit_logs'
-      AND column_name IN ('ip', 'user_agent', 'detail_json')
+      AND column_name IN ('ip', 'user_agent', 'detail_data')
   `);
   const names = new Set(res.rows.map((r) => r.column_name));
-  return names.has('ip') && names.has('user_agent') && names.has('detail_json');
+  return names.has('ip') && names.has('user_agent') && names.has('detail_data');
 }
 
 function hasAuditExtendedColumns(
@@ -310,7 +311,13 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
         detail: row.detail,
         tenantId: row.tenantId,
         createdAt: row.createdAt,
-        ...(extended ? columns : {}),
+        ...(extended && columns
+          ? {
+              ip: columns.ip,
+              userAgent: columns.userAgent,
+              detailData: typeof columns.detailJson === 'string' ? (JSON.parse(columns.detailJson) as unknown) : null,
+            }
+          : {}),
       };
       const write = () => db.insert(table).values(values);
       const lockClient = resolveWriteLockClient(target, options.backend);
@@ -329,8 +336,12 @@ export async function writeMutationAudit(
   input: MutationAuditInput,
   options: MutationAuditOptions = {},
 ): Promise<AuditLogRow> {
+  const entry = toAuditEntryInput(input);
+  if (isAuditExcluded(entry.action, entry.resourceType)) {
+    return buildAuditLogRow(entry, options.now);
+  }
   const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
-  return writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
+  return writeAuditLog(entry, { store, now: options.now });
 }
 
 /**
@@ -341,7 +352,13 @@ export function createMutationAuditor(
   options: MutationAuditOptions = {},
 ): (input: MutationAuditInput) => Promise<AuditLogRow> {
   const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
-  return (input) => writeAuditLog(toAuditEntryInput(input), { store, now: options.now });
+  return (input) => {
+    const entry = toAuditEntryInput(input);
+    if (isAuditExcluded(entry.action, entry.resourceType)) {
+      return Promise.resolve(buildAuditLogRow(entry, options.now));
+    }
+    return writeAuditLog(entry, { store, now: options.now });
+  };
 }
 
 /**
@@ -355,6 +372,10 @@ export async function writeAudit(
   options: WriteAuditOptions = {},
 ): Promise<AuditLogRow | null> {
   try {
+    const entry = toAuditEntryInput(input);
+    if (isAuditExcluded(entry.action, entry.resourceType)) {
+      return null;
+    }
     return await writeMutationAudit(target, input, options);
   } catch (error) {
     try {
@@ -464,6 +485,10 @@ export async function listAudit(
   const rows = await db
     .select({
       ...getTableColumns(table),
+      // The text PostgreSQL or SQLite holds, so a JSON string is not parsed a second time.
+      detailJsonText: extended
+        ? sql<string | null>`cast(${(table as unknown as typeof pgSchema.auditLogsExtended).detailData} as text)`
+        : sql<string | null>`null`,
       cursorCreatedAt: backend === 'postgres'
         ? sql<string>`${table.createdAt}::text`
         : sql<string | null>`null`,
@@ -489,10 +514,11 @@ export async function listAudit(
       createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
     };
     if (extended) {
-      const ext = r as unknown as { ip: string | null; userAgent: string | null; detailJson: string | null };
+      const ext = r as unknown as { ip: string | null; userAgent: string | null; detailJsonText: string | null };
       base.ip = ext.ip;
       base.userAgent = ext.userAgent;
-      base.detailJson = ext.detailJson;
+      // jsonb prints with spaces; give the compact form every backend wrote.
+      base.detailJson = ext.detailJsonText === null ? null : JSON.stringify(JSON.parse(ext.detailJsonText));
     }
     return base;
   });

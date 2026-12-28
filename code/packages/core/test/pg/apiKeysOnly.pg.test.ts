@@ -31,8 +31,8 @@ describe.skipIf(!testDbUrl)('API keys without local_users (PostgreSQL)', () => {
     expect((await authenticate(serviceKey.key)).ok).toBe(true);
     await runAdvisoryMigrations(client, { migrations: localUsersMigrations });
     await client.pool.query(`INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active)
-      VALUES ('local-disabled', 'acme', 'disabled', 'hash', 'user', false)`);
-    const localKey = await store.create({ name: 'local', createdBy: 'local-disabled' });
+      VALUES ('aaaaaaaa-0000-4000-8000-000000000003', 'acme', 'disabled', 'hash', 'user', false)`);
+    const localKey = await store.create({ name: 'local', createdBy: 'aaaaaaaa-0000-4000-8000-000000000003' });
     expect(await authenticate(localKey.key)).toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
     expect((await authenticate(serviceKey.key)).ok).toBe(true);
     const secondStore = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });

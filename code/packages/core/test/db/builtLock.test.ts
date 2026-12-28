@@ -35,7 +35,7 @@ describe('SQLite write lock across built entry points', () => {
     const client = await db.createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', assertHa: false });
     if (client.backend !== 'sqlite') throw new Error('Expected sqlite client');
     client.sqlite.exec(`CREATE TABLE app_config (
-      tenant_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+      tenant_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
       is_secret INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
       PRIMARY KEY (tenant_id, key)
     )`);

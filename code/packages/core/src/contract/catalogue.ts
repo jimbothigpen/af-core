@@ -94,6 +94,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/db': [
         'TableShapeError',
+        'MigrationValueError',
         'checkTableShape',
         'convertTable',
         'revertTable',
@@ -375,6 +376,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service or verification tooling inspects the complete list of core and models capabilities.',
     replaces: ['manual spreadsheets or ad-hoc core feature inventories'],
     required: false,
+  }),
+  entry({
+    id: 'rights-and-audit-contract',
+    area: 'contract',
+    title: 'Rights and audit action contract tables',
+    exports: {
+      '@agent-fabric/core/contract': ['auditContract', 'auditVerbs', 'isAuditExcluded', 'rightVerbs', 'rightsContract'],
+    },
+    appliesWhen: 'The service defines rights or writes audit actions.',
+    replaces: ['custom right verbs', 'hand-coded audit exclusion lists'],
+    required: true,
   }),
 
   // ── auth ──────────────────────────────────────────────────────────────────

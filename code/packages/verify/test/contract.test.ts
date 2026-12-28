@@ -511,3 +511,200 @@ describe('command line', () => {
     expect(table).toContain('| env-read | 1/0/0 | - |');
   });
 });
+
+describe('rule compose-secrets', () => {
+  it('keeps af_<service>_<setting>_v<n> for known contract settings and ignores third-party secrets', async () => {
+    const dir = service({
+      'src/env.ts': `
+        import { defineServiceEnv } from '@agent-fabric/core/contract';
+        defineServiceEnv('af-xyz', { XYZ_API_TOKEN: { type: 'string' } });
+      `,
+      'compose.yaml': [
+        'services:',
+        '  app:',
+        '    image: node:22',
+        '    secrets:',
+        '      - af_xyz_auth_session_secret_v1',
+        '      - source: af_xyz_xyz_api_token_v2',
+        '        target: xyz_api_token',
+        '  db:',
+        '    image: postgres:16',
+        '    secrets:',
+        '      - pg_password',
+        'secrets:',
+        '  af_xyz_auth_session_secret_v1:',
+        '    external: true',
+        '  af_xyz_xyz_api_token_v2:',
+        '    external: true',
+        '  pg_password:',
+        '    external: true',
+      ].join('\n'),
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'compose-secrets')).toEqual([2, 0, 0]);
+  });
+
+  it('finds wrong secret names, old settings, and unknown settings', async () => {
+    const dir = service({
+      'compose.yaml': [
+        'secrets:',
+        '  bad_secret:',
+        '    external: true',
+        '  af_xyz_database_password_v1:',
+        '    external: true',
+        '  af_xyz_not_in_contract_v1:',
+        '    external: true',
+      ].join('\n'),
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'compose-secrets')).toEqual([0, 3, 0]);
+    expect(result.output).toContain('FAIL compose-secrets compose.yaml:2');
+    expect(result.output).toContain('DB_PASSWORD');
+  });
+});
+
+describe('rule rights', () => {
+  it('keeps <service>:admin and <service>:<thing>:<verb> with allowed verbs', async () => {
+    const dir = service({
+      'src/caps.ts': `
+        import { createCapabilitiesHandler, defineMcpEvent } from '@agent-fabric/core';
+        const SCOPES = [
+          { name: 'xyz:admin', description: 'admin' },
+          { name: 'xyz:items:read', description: 'read' },
+          { name: 'xyz:items:write', description: 'write' },
+          { name: 'xyz:items:delete', description: 'delete' },
+          { name: 'xyz:jobs:run', description: 'run' },
+          { name: 'xyz:plans:approve', description: 'approve' },
+        ];
+        export const ev = defineMcpEvent({ name: 'item.created', description: 'd', scopes: ['xyz:items:read'] });
+        export const handler = createCapabilitiesHandler({ service: 'af-xyz', version: '1.0.0', scopes: SCOPES });
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'rights')).toEqual([7, 0, 0]);
+  });
+
+  it('finds invalid right shapes and verbs, and hints on runtime names', async () => {
+    const dir = service({
+      'src/caps.ts': `
+        import { createCapabilitiesHandler } from '@agent-fabric/core';
+        const dyn = 'xyz:' + 'items:read';
+        const SCOPES = [
+          { name: 'xyz:read', description: 'two parts not admin' },
+          { name: 'xyz:mcp:invoke', description: 'bad verb' },
+          { name: 'other:items:read', description: 'wrong service' },
+          { name: dyn, description: 'runtime' },
+        ];
+        export const handler = createCapabilitiesHandler({ service: 'af-xyz', version: '1.0.0', scopes: SCOPES });
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'rights')).toEqual([0, 3, 0]);
+    expect(result.output).toContain('not checked:');
+  });
+});
+
+describe('rule audit-actions', () => {
+  it('keeps lower-case <thing>.<verb> and mcp.tool.call', async () => {
+    const dir = service({
+      'src/audit.ts': `
+        import { writeAuditLog, createMutationAuditor, writeAudit } from '@agent-fabric/core';
+        export async function record(db: any, store: any) {
+          await writeAuditLog({ action: 'item.create' }, { store });
+          await writeAudit(db, { action: 'mcp.tool.call', resourceType: 'mcp_tool', resourceId: 'xyz_echo' });
+          const audit = createMutationAuditor(db);
+          await audit({ action: 'item.delete' });
+        }
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'audit-actions')).toEqual([3, 0, 0]);
+  });
+
+  it('finds bad formats, excluded actions, and hints on runtime names', async () => {
+    const dir = service({
+      'src/audit.ts': `
+        import { writeAuditLog, writeMutationAudit } from '@agent-fabric/core';
+        export async function record(db: any, store: any, kind: string) {
+          await writeAuditLog({ action: 'Item.Create' }, { store });
+          await writeMutationAudit(db, { action: 'mcp.tool.echo' });
+          await writeMutationAudit(db, { action: 'health.read' });
+          await writeMutationAudit(db, { action: 'worker.heartbeat' });
+          await writeMutationAudit(db, { action: \`item.\${kind}\` });
+        }
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'audit-actions')).toEqual([0, 4, 0]);
+    expect(result.output).toContain('not checked:');
+  });
+});
+
+describe('rule redis-names', () => {
+  it('keeps af:<service>:<purpose>:... in cache, lock and limiter calls', async () => {
+    const dir = service({
+      'src/redis.ts': `
+        import { createCache, createLock, createRateLimiter } from '@agent-fabric/core/cache';
+        export function init(client: any) {
+          createCache({ client, keyPrefix: 'af:xyz:cache:' });
+          createLock({ client, keyPrefix: 'af:xyz:lock:' });
+          createRateLimiter({ client, keyPrefix: 'af:xyz:rl:' });
+        }
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'redis-names')).toEqual([3, 0, 0]);
+  });
+
+  it('finds missing or malformed keyPrefix and hints on runtime names', async () => {
+    const dir = service({
+      'src/redis.ts': `
+        import { createCache, createLock, createRateLimiter } from '@agent-fabric/core/cache';
+        export function init(client: any, ns: string) {
+          createCache({ client });
+          createLock({ client, keyPrefix: 'af:lock:' });
+          createRateLimiter({ client, keyPrefix: \`af:xyz:\${ns}:\` });
+        }
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'redis-names')).toEqual([0, 2, 0]);
+    expect(result.output).toContain('not checked:');
+  });
+});
+
+describe('rule logging', () => {
+  it('keeps createLogger with version and allows console in client files', async () => {
+    const dir = service({
+      'src/server.ts': `
+        import { createLogger } from '@agent-fabric/core/ops';
+        export const log = createLogger('af-xyz', { fields: { version: '1.0.0' } });
+      `,
+      'src/client.tsx': `'use client';\nconsole.log('browser debug');\n`,
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'logging')).toEqual([1, 0, 0]);
+  });
+
+  it('finds console in server code and createLogger without version', async () => {
+    const dir = service({
+      'src/server.ts': `
+        import { createLogger } from '@agent-fabric/core/ops';
+        export const log = createLogger('af-xyz');
+        console.error('boom');
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'logging')).toEqual([0, 2, 0]);
+  });
+});

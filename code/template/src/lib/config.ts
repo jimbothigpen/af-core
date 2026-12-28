@@ -79,7 +79,7 @@ export function loadServiceConfig(service = 'af-template', version = pkg.version
     const shared = globalThis as typeof globalThis & { [MISSING_PUBLIC_URL_WARNED_KEY]?: boolean };
     if (!shared[MISSING_PUBLIC_URL_WARNED_KEY]) {
       shared[MISSING_PUBLIC_URL_WARNED_KEY] = true;
-      createLogger(service).warn(
+      createLogger(service, { fields: { version } }).warn(
         'PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false',
         { envVar: 'PUBLIC_URL' },
       );

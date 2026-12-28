@@ -12,27 +12,11 @@ export const appConfig = sqliteTable('app_config', {
   value: text('value').notNull(),
   isSecret: integer('is_secret', { mode: 'boolean' }).notNull().default(false),
   tenantId: text('tenant_id').notNull().default('default'),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
 }, (table) => [primaryKey({ columns: [table.tenantId, table.key] })]);
 
 export const users = sqliteTable(
-  'users',
-  {
-    id: text('id').primaryKey(),
-    email: text('email').notNull(),
-    username: text('username'),
-    displayName: text('display_name'),
-    passwordHash: text('password_hash'),
-    role: text('role').notNull().default('user'),
-    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
-    tenantId: text('tenant_id').notNull().default('default'),
-    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
-    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
-  },
-  (table) => [uniqueIndex('users_email_key').on(table.email)],
-);
-
-export const usersExtended = sqliteTable(
   'users',
   {
     id: text('id').primaryKey(),
@@ -42,9 +26,9 @@ export const usersExtended = sqliteTable(
     passwordHash: text('password_hash'),
     issuer: text('issuer'),
     oidcSubject: text('oidc_subject'),
-    groups: text('groups').notNull().default('[]'),
+    groups: text('groups', { mode: 'json' }).$type<string[]>().notNull().default([]),
     sessionVersion: integer('session_version').notNull().default(1),
-    preferences: text('preferences').notNull().default('{}'),
+    preferences: text('preferences', { mode: 'json' }).$type<Record<string, unknown>>().notNull().default({}),
     lastLoginAt: integer('last_login_at', { mode: 'timestamp_ms' }),
     role: text('role').notNull().default('user'),
     isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
@@ -52,20 +36,25 @@ export const usersExtended = sqliteTable(
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
-  (table) => [uniqueIndex('users_tenant_email_key').on(table.tenantId, table.email)],
+  (table) => [uniqueIndex('users_tenant_id_email_key').on(table.tenantId, table.email)],
 );
+
+/** Same table: core has one form of it. */
+export const usersExtended = users;
 
 export const userSessions = sqliteTable(
   'user_sessions',
   {
     id: text('id').primaryKey(),
-    userId: text('user_id').notNull(),
-    data: text('data'),
+    subject: text('subject').notNull(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    data: text('data', { mode: 'json' }).$type<unknown>(),
     expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
-  (table) => [index('user_sessions_user_id_idx').on(table.userId)],
+  (table) => [index('user_sessions_user_id_idx').on(table.userId), index('user_sessions_subject_tenant_id_idx').on(table.subject, table.tenantId)],
 );
 
 export const apiKeys = sqliteTable(
@@ -77,24 +66,7 @@ export const apiKeys = sqliteTable(
     keyHash: text('key_hash').notNull(),
     keyPrefix: text('key_prefix').notNull(),
     rateLimitRpm: integer('rate_limit_rpm'),
-    lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
-    revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
-    tenantId: text('tenant_id').notNull().default('default'),
-    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
-  },
-  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
-);
-
-export const apiKeysExtended = sqliteTable(
-  'api_keys',
-  {
-    id: text('id').primaryKey(),
-    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
-    name: text('name').notNull(),
-    keyHash: text('key_hash').notNull(),
-    keyPrefix: text('key_prefix').notNull(),
-    rateLimitRpm: integer('rate_limit_rpm'),
-    scopes: text('scopes').notNull().default('[]'),
+    scopes: text('scopes', { mode: 'json' }).$type<string[]>().notNull().default([]),
     expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
     createdBy: text('created_by'),
     hashKind: text('hash_kind'),
@@ -102,10 +74,15 @@ export const apiKeysExtended = sqliteTable(
     revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
-  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
+  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_key_prefix_idx').on(table.keyPrefix)],
 );
 
+/** Same table: core has one form of it. */
+export const apiKeysExtended = apiKeys;
+
+/** Without the shared columns, for a table that does not have them yet. */
 export const auditLogs = sqliteTable(
   'audit_logs',
   {
@@ -136,7 +113,7 @@ export const auditLogsExtended = sqliteTable(
     detail: text('detail'),
     ip: text('ip'),
     userAgent: text('user_agent'),
-    detailJson: text('detail_json'),
+    detailData: text('detail_data', { mode: 'json' }).$type<unknown>(),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
@@ -160,8 +137,8 @@ export const localUsers = sqliteTable(
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
   (table) => [
-    uniqueIndex('local_users_tenant_username_key').on(table.tenantId, table.username),
-    index('local_users_tenant_idx').on(table.tenantId),
+    uniqueIndex('local_users_tenant_id_username_key').on(table.tenantId, table.username),
+    index('local_users_tenant_id_idx').on(table.tenantId),
   ],
 );
 
@@ -170,7 +147,7 @@ export const afEvents = sqliteTable(
   {
     id: integer('id').primaryKey({ autoIncrement: true }),
     eventId: text('event_id').notNull(),
-    tenantId: text('tenant_id').notNull(),
+    tenantId: text('tenant_id').notNull().default('default'),
     name: text('name').notNull(),
     subject: text('subject'),
     data: text('data').notNull(),
@@ -178,16 +155,18 @@ export const afEvents = sqliteTable(
   },
   (table) => [
     uniqueIndex('af_events_event_id_key').on(table.eventId),
-    index('af_events_tenant_name_id_idx').on(table.tenantId, table.name, table.id),
+    index('af_events_tenant_id_name_id_idx').on(table.tenantId, table.name, table.id),
   ],
 );
 
 export const afEventMarks = sqliteTable(
   'af_event_marks',
   {
-    tenantId: text('tenant_id').notNull(),
+    tenantId: text('tenant_id').notNull().default('default'),
     name: text('name').notNull(),
     prunedThroughId: integer('pruned_through_id').notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
 );
@@ -206,6 +185,7 @@ export const afEventWebhooks = sqliteTable(
     secretKey: text('secret_key').notNull(),
     expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
   (table) => [
     index('af_event_webhooks_name_idx').on(table.name),
@@ -219,6 +199,7 @@ export const afEventCursors = sqliteTable(
     tenantId: text('tenant_id').notNull().default('default'),
     name: text('name').notNull(),
     cursor: text('cursor'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
   },
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
