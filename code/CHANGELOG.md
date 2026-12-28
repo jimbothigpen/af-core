@@ -21,6 +21,7 @@
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` step 11 now checks `/api/auth/capabilities` and accepts local-only (immediate form), SSO-only (`Sign in with SSO` button without form), and both (`Sign in with SSO` button plus two-field form after clicking `Local admin sign in`). (`core-988`)
 - **Non-breaking** (`@agent-fabric/verify`): `--strict-contract --url` checks OpenAPI list pagination (`items`, `nextCursor`, `limit`, `cursor`) and rejects legacy fields/queries; always-complete lists declare `x-complete-list: true`. Rights checks read scope `id` as well as `name` and reject non-core verbs. Document API-backed page search (checked by the walk, not strict-contract). (`core-983`)
 - **Non-breaking** (`@agent-fabric/core`): the `listApiKeys` OpenAPI route declares `limit`, `cursor` and `nextCursor`, matching the handler. (`core-983`)
+- **Non-breaking** (`@agent-fabric/core`): `McpServersPanel` drops its duplicate `"MCP Servers"` heading while keeping its description. (PM fix)
 
 ## 0.4.6 — 2026-12-28
 
