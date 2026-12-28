@@ -55,7 +55,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         table: 'dates', columns: { at: { to: 'timestamptz' } },
       }));
       const rows = await query('SELECT at FROM dates');
-      const normalized = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+      const normalized = (value.length === 10 ? `${value}T00:00:00Z` : value).replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
       const expected = Date.parse(normalized.length === 10 ? `${normalized}T00:00Z` : /(?:Z|[+-]\d{2}:\d{2})$/.test(normalized) ? normalized : `${normalized}Z`);
       expect(rows[0].at instanceof Date ? rows[0].at.getTime() : rows[0].at).toBe(expected);
       expect(rows[1].at).toBeNull();
@@ -637,11 +637,11 @@ describe.skipIf(!getTestDatabaseUrl())('normalizeColumns (postgres)', () => {
     await client.pool.query(`
       CREATE TABLE bulk_items (
         id text PRIMARY KEY,
-        createdAt text NOT NULL,
+        "createdAt" text NOT NULL,
         meta_json text NOT NULL,
         is_active text NOT NULL
       );
-      INSERT INTO bulk_items (id, createdAt, meta_json, is_active)
+      INSERT INTO bulk_items (id, "createdAt", meta_json, is_active)
       SELECT gen_random_uuid()::text, '2026-06-01 12:00:00', '{"n":1}', 'true'
       FROM generate_series(1, 200000);
     `);

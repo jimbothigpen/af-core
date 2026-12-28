@@ -5,6 +5,7 @@ export type NormalizeColumnTarget = 'timestamptz' | 'uuid' | 'jsonb' | 'boolean'
 export interface NormalizeColumnSpec {
   to: NormalizeColumnTarget;
   rename?: string;
+  default?: string;
 }
 
 export interface NormalizeColumnsOptions {
@@ -114,33 +115,25 @@ function validateOptions(options: NormalizeColumnsOptions): Array<[string, Norma
   return entries;
 }
 
-/**
- * Parses a text date string into UTC epoch milliseconds.
- * A text date without an explicit timezone offset is treated as UTC.
- */
+const ISO_DATE_PATTERN = '[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])' +
+  '([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\\.[0-9]{1,3})?)?' +
+  '(Z|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)?)?';
+const ISO_DATE_RE = new RegExp(`^${ISO_DATE_PATTERN}$`);
+
 function parseUtcDateToMs(raw: string): number | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  // Date-only: YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const ms = Date.parse(`${trimmed}T00:00:00.000Z`);
-    return Number.isNaN(ms) ? null : ms;
-  }
-
-  // Normalize space separator between date and time to 'T'
-  let normalized = trimmed.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/, '$1T$2');
-
-  // Normalize short timezone offsets like +00 or -05 to +00:00 / -05:00
+  if (!ISO_DATE_RE.test(trimmed)) return null;
+  const year = Number(trimmed.slice(0, 4));
+  const month = Number(trimmed.slice(5, 7));
+  const day = Number(trimmed.slice(8, 10));
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (year === 0 || day > days[month - 1]!) return null;
+  let normalized = trimmed.replace(' ', 'T');
+  if (normalized.length === 10) normalized += 'T00:00:00';
   normalized = normalized.replace(/([+-]\d{2})$/, '$1:00');
   normalized = normalized.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
-
-  // If ISO-like date+time has no timezone suffix, treat as UTC
-  const hasZone = /(?:Z|[+-]\d{2}:\d{2}|GMT|UTC)$/i.test(normalized);
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(normalized) && !hasZone) {
-    normalized = `${normalized}Z`;
-  }
-
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)) normalized += 'Z';
   const ms = Date.parse(normalized);
   return Number.isNaN(ms) ? null : ms;
 }
@@ -209,7 +202,7 @@ function buildPgValidPredicate(
     case 'text':
       return null;
     case 'uuid':
-      return `btrim(${qCol}::text) ~* '^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}|[0-9a-f]{32})$'`;
+      return `CASE WHEN ${qCol}::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ${qCol}::text = ${qCol}::text::uuid::text ELSE false END`;
     case 'boolean':
       return `lower(btrim(${qCol}::text)) IN ('true','t','yes','y','on','1','false','f','no','n','off','0')`;
     case 'jsonb':
@@ -220,9 +213,9 @@ function buildPgValidPredicate(
       if (PG_NUMERIC_UDT.has(sourceUdt)) {
         return `(${qCol}::double precision BETWEEN -210866760000000 AND 9223372036854775)`;
       }
-      return hasPgInputIsValid
+      return `(btrim(${qCol}::text) ~ '^${ISO_DATE_PATTERN}$') AND ${hasPgInputIsValid
         ? `pg_input_is_valid(btrim(${qCol}::text), 'timestamptz')`
-        : `pg_temp._af_is_valid_timestamptz(${qCol}::text)`;
+        : `pg_temp._af_is_valid_timestamptz(${qCol}::text)`}`;
   }
 }
 
@@ -234,7 +227,7 @@ function buildPgUsingExpr(qCol: string, sourceUdt: string, to: NormalizeColumnTa
       }
       return `btrim(${qCol}::text)::timestamptz`;
     case 'uuid':
-      return `btrim(${qCol}::text)::uuid`;
+      return `${qCol}::text::uuid`;
     case 'jsonb':
       return `${qCol}::text::jsonb`;
     case 'boolean':
@@ -252,7 +245,7 @@ function buildPgRestoredDefault(
   to: NormalizeColumnTarget,
 ): string | null {
   const trimmed = defaultExpr.trim();
-  if (to === 'timestamptz' && /\bnow\(\)/i.test(trimmed)) {
+  if (to === 'timestamptz' && /\b(?:now\s*\(\s*\)|clock_timestamp\s*\(\s*\)|CURRENT_TIMESTAMP\b)/i.test(trimmed)) {
     return 'now()';
   }
   if (to === 'uuid' && /\bgen_random_uuid\(\)/i.test(trimmed)) {
@@ -328,6 +321,20 @@ async function normalizePgColumns(
       const meta = colMap.get(col)!;
       return meta.udt_name !== PG_TARGET_UDT[spec.to];
     });
+
+    const restoredDefaults = new Map<string, string>();
+    for (const [col, spec] of typeChanges) {
+      const original = colMap.get(col)!.default_expr;
+      const restored = spec.default ?? (original === null ? null : buildPgRestoredDefault(original, spec.to));
+      if (original !== null && restored === null) {
+        throw new NormalizeColumnsError(
+          table,
+          `Cannot normalize column "${table}"."${col}": cannot carry over default ${original}; supply default explicitly`,
+          col,
+        );
+      }
+      if (restored !== null) restoredDefaults.set(col, restored);
+    }
 
     // 1. Count values that do not fit; stop when there is one.
     if (typeChanges.length > 0) {
@@ -411,11 +418,9 @@ async function normalizePgColumns(
         const qCol = quoteIdent(col);
         if (meta.default_expr !== null) {
           alterClauses.push(`ALTER COLUMN ${qCol} DROP DEFAULT`);
-          const restored = buildPgRestoredDefault(meta.default_expr, spec.to);
-          if (restored) {
-            postDefaults.push({ col, expr: restored });
-          }
         }
+        const restored = restoredDefaults.get(col);
+        if (restored !== undefined) postDefaults.push({ col, expr: restored });
         const usingExpr = buildPgUsingExpr(qCol, meta.udt_name, spec.to);
         alterClauses.push(
           `ALTER COLUMN ${qCol} TYPE ${PG_TARGET_SQL_TYPE[spec.to]} USING ${usingExpr}`,
@@ -621,7 +626,7 @@ function normalizeSqliteColumns(
       if (!Number.isFinite(val)) {
         throw new NormalizeColumnsError(
           table,
-          `Cannot normalize column "${table}"."${col}" to timestamptz: invalid numeric value ${val}`,
+          `Cannot normalize column "${table}"."${col}" to timestamptz: value does not fit`,
           col,
         );
       }
@@ -632,7 +637,7 @@ function normalizeSqliteColumns(
       if (ms === null) {
         throw new NormalizeColumnsError(
           table,
-          `Cannot normalize column "${table}"."${col}" to timestamptz: invalid date "${val}"`,
+          `Cannot normalize column "${table}"."${col}" to timestamptz: value does not fit`,
           col,
         );
       }
@@ -651,7 +656,7 @@ function normalizeSqliteColumns(
     if (ms === null) {
       throw new NormalizeColumnsError(
         table,
-        `Cannot revert column "${table}"."${col}" to text: invalid date "${val}"`,
+        `Cannot revert column "${table}"."${col}" to text: value does not fit`,
         col,
       );
     }
@@ -667,7 +672,22 @@ function normalizeSqliteColumns(
     const values = tx.sqlite
       .prepare<[], { val: unknown }>(`SELECT ${quoteIdent(col)} AS val FROM ${qTable}`)
       .iterate();
-    for (const { val } of values) convert(val, col);
+    let badCount = 0;
+    for (const { val } of values) {
+      try {
+        convert(val, col);
+      } catch (err) {
+        if (!(err instanceof NormalizeColumnsError)) throw err;
+        badCount++;
+      }
+    }
+    if (badCount > 0) {
+      throw new NormalizeColumnsError(
+        table,
+        `Cannot normalize column "${table}"."${col}" to ${fn === 'af_normalize_ms' ? 'timestamptz' : 'text'}: ${badCount} value(s) do not fit`,
+        col,
+      );
+    }
   }
 
   // Values are converted row by row inside SQL, so no row has to be found again by rowid.
