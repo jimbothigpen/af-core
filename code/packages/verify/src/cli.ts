@@ -5,7 +5,8 @@
  * Runs the standard gate against a service directory:
  *   tsc --noEmit · eslint · tests · build · public-repo scrub · MCP tool prefix · HTTP/MCP contract
  *
- * Opt-in: adapters, ui, shell, contract (`--strict-contract`) and alignment (`--alignment`).
+ * Opt-in: adapters, ui, shell, contract (`--strict-contract`),
+ * alignment (`--alignment`) and repo (`--strict-repo`).
  *
  * Each check is independent; all run (unless `--only`/`--skip`) so one failure
  * never hides another. Exits non-zero if any check fails.
@@ -24,6 +25,7 @@ import { adapterCheck } from './adapters.js';
 import { alignmentCheck, compareAlignmentReportFiles } from './alignment.js';
 import { compareContractReportFiles, contractCheck } from './contract.js';
 import { runGalleryCommand } from './gallery.js';
+import { repoCheck } from './repo.js';
 import { runShellReferenceCommand, shellCheck } from './shell.js';
 import { reportUnusedCoreParts, uiCheck } from './ui.js';
 
@@ -139,6 +141,15 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
     checks.push({ name: 'alignment', check: alignmentCheck(dir, { reportFile: options.alignmentReport }) });
   }
 
+  // Opt-in: `repo` is enabled with `--strict-repo` or by name.
+  if (
+    options.checks.has('repo') ||
+    options.only?.has('repo') ||
+    (options.strictRepo && !options.only && !options.skip.has('repo'))
+  ) {
+    checks.push({ name: 'repo', check: repoCheck(dir) });
+  }
+
   if (options.url) {
     const baseUrl = options.url;
     checks.push({
@@ -193,6 +204,7 @@ function selectedNames(options: ReturnType<typeof parseArgs>['options']): Set<st
   if (options.strictUi) all.add('ui');
   if (options.strictContract || options.report) all.add('contract');
   if (options.alignment) all.add('alignment');
+  if (options.strictRepo) all.add('repo');
   for (const name of options.skip) all.delete(name);
   return all;
 }
@@ -241,9 +253,10 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
   }
   let wanted = selectedNames(options);
-  // A Go or Python service has no package.json; only its catalogue answers can be checked.
+  // A Go or Python service has no package.json; only its catalogue answers and repository files can be checked.
   if (!existsSync(join(options.dir, 'package.json'))) {
-    if (existsSync(options.dir) && wanted.has('alignment')) wanted = new Set(['alignment']);
+    const readsFiles = new Set([...wanted].filter((name) => name === 'alignment' || name === 'repo'));
+    if (existsSync(options.dir) && readsFiles.size > 0) wanted = readsFiles;
     else {
       process.stderr.write(`af-verify: no package.json in ${options.dir}\n`);
       return 2;
