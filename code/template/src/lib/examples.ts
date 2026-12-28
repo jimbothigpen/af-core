@@ -52,7 +52,7 @@ export const exampleCreateTool: McpToolDefinition = {
   name: EXAMPLE_CREATE_TOOL_NAME,
   description: 'Saves an example and reports the event example.created.',
   inputSchema: exampleCreateInputSchema,
-  scopes: ['template:mcp:invoke'],
+  scopes: ['template:mcp:run'],
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   handler: async (args, { tenantId }) => {
     const { title } = args as z.infer<typeof exampleCreateInputSchema>;
@@ -74,7 +74,7 @@ export const exampleCreateTool: McpToolDefinition = {
 export const exampleCreatedEvent = defineMcpEvent({
   name: EXAMPLE_CREATED_EVENT,
   description: 'An example was created.',
-  scopes: ['template:mcp:invoke'],
+  scopes: ['template:mcp:run'],
   payloadSchema: z.object({ id: z.string(), title: z.string() }).strict(),
   check: async (ctx, args, cursor) => toCheck<unknown, { id: string; title: string }>(await getEventLog(), { name: EXAMPLE_CREATED_EVENT })(ctx, args, cursor),
 });

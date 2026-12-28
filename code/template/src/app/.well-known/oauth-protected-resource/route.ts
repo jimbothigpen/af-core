@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic';
 
 const handler = createProtectedResourceMetadataHandler({
   resourceName: config.service,
-  scopesSupported: ['template:read', 'template:mcp:invoke'],
+  scopesSupported: ['template:status:read', 'template:mcp:run'],
 });
 
 export function GET(request: Request): Response {

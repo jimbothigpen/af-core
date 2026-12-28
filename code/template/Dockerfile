@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
-# Reference Agent Fabric service image (docs/ARCHITECTURE.md §3).
-# Build from the repository root so the `@agent-fabric/core` workspace is available:
-#   docker build -f code/template/Dockerfile --secret id=npmrc,src=/path/to/.npmrc .
+# Agent Fabric service image. Build from the service directory, which holds package-lock.json:
+#   docker build --build-arg BUILD_VERSION=1.0.0 --build-arg GIT_COMMIT="$(git rev-parse HEAD)" \
+#     --build-arg SOURCE_URL=https://github.com/OWNER/REPO .
 
-FROM node:26.14.0-slim AS base
+FROM node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS base
 ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
@@ -13,36 +13,32 @@ WORKDIR /app
 RUN mkdir -p /data && chown node:node /data
 
 # --- deps ---------------------------------------------------------------
+# better-sqlite3 has no prebuild for node 26 and compiles from source.
 FROM base AS deps
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
-COPY code/package.json code/package-lock.json* ./
-COPY code/packages/core/package.json packages/core/
-COPY code/packages/models/package.json packages/models/
-COPY code/packages/verify/package.json packages/verify/
-COPY code/template/package.json template/
-# Optional npm registry auth for `@agent-fabric/core`; never committed.
-RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
-    npm ci --include=dev --workspace af-template --workspace @agent-fabric/core --include-workspace-root
+COPY package.json package-lock.json ./
+# Optional auth for a self-hosted npm registry; never committed.
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --include=dev
 
 # --- build ---------------------------------------------------------------
 FROM deps AS build
-COPY code/tsconfig.base.json ./
-COPY code/packages/core packages/core
-COPY code/template template
-RUN npm run build --workspace @agent-fabric/core \
- && npm run build --workspace af-template \
- && node template/scripts/generate-icons.mjs
+COPY . .
+RUN npm run icons && npm run build
 
 # --- runtime ---------------------------------------------------------------
 FROM base AS runtime
-# In this npm workspace the standalone output keeps the workspace package name:
-# `/app/template/server.js` (+ `/app/node_modules`). entrypoint.sh probes both
-# `/app/server.js` and `/app/template/server.js`, so a single-package build also
-# boots unchanged.
-COPY --from=build --chown=node:node /app/template/.next/standalone ./
-COPY --from=build --chown=node:node /app/template/.next/static ./template/.next/static
-COPY --from=build --chown=node:node /app/template/public ./template/public
-COPY --chown=node:node code/template/entrypoint.sh /entrypoint.sh
+ARG BUILD_VERSION=
+ARG GIT_COMMIT=
+ARG SOURCE_URL=
+ENV BUILD_VERSION=$BUILD_VERSION \
+    GIT_COMMIT=$GIT_COMMIT
+LABEL org.opencontainers.image.version="$BUILD_VERSION" \
+      org.opencontainers.image.revision="$GIT_COMMIT" \
+      org.opencontainers.image.source="$SOURCE_URL"
+COPY --from=build --chown=node:node /app/.next/standalone ./
+COPY --from=build --chown=node:node /app/.next/static ./.next/static
+COPY --from=build --chown=node:node /app/public ./public
+COPY --chown=node:node entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 USER node
 EXPOSE 3000

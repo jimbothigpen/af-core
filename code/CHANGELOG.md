@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### `af-template`
+
+- **Breaking**: The template follows the service standard: digest-pinned image with OCI labels that builds from the service directory alone, `compose.yaml`, `.dockerignore`, `shared-versions.json`, one CI workflow, MIT `LICENSE` and the standard documents. Renamed: `vitest.config.ts` -> `vitest.config.mjs`, `template:read` -> `template:status:read`, `template:mcp:invoke` -> `template:mcp:run`, `template:users:manage` -> `template:users:write`, script `verify` `node ../packages/verify/dist/cli.js` -> `af-verify`. API keys that hold an old scope must be issued again. (`core-952`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`

@@ -3,6 +3,7 @@
   "version": "0.2.1",
   "description": "Reference Next.js service template for Agent Fabric",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "next dev",
@@ -12,13 +13,16 @@
     "lint": "eslint .",
     "test": "vitest run",
     "icons": "node scripts/generate-icons.mjs",
-    "verify": "node ../packages/verify/dist/cli.js"
+    "verify": "af-verify"
   },
   "dependencies": {
     "@agent-fabric/core": "^0.4.0",
+    "drizzle-orm": "^0.45.0",
     "next": "^16.5.0",
+    "pg": "^8.16.3",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@agent-fabric/verify": "^0.4.0",

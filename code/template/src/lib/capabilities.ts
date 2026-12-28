@@ -17,9 +17,9 @@ import { isTemplateOidcEnabled } from './auth';
 import { config } from './server';
 
 export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
-  { name: 'template:read', description: 'Read template health, capabilities, and status metadata.' },
-  { name: 'template:mcp:invoke', description: 'Invoke template MCP tools over POST /api/mcp.' },
-  { name: 'template:users:manage', description: 'Create, update, disable, and reset local user accounts (admin).' },
+  { name: 'template:status:read', description: 'Read template health, capabilities, and status metadata.' },
+  { name: 'template:mcp:run', description: 'Invoke template MCP tools over POST /api/mcp.' },
+  { name: 'template:users:write', description: 'Create, update, disable, and reset local user accounts (admin).' },
 ];
 
 /** Every MCP tool name starts with the service's short name (`af-msgs` → `msgs_…`). */
@@ -35,14 +35,14 @@ export const TEMPLATE_MCP_TOOLS: readonly CapabilityMcpToolInput[] = [
   {
     name: ECHO_TOOL_NAME,
     description: 'Returns the supplied message. Read-only; used to verify the MCP contract.',
-    scopes: ['template:mcp:invoke'],
+    scopes: ['template:mcp:run'],
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     inputSchema: echoToolInputSchema,
   },
   {
     name: EXAMPLE_CREATE_TOOL_NAME,
     description: 'Saves an example and reports the event example.created.',
-    scopes: ['template:mcp:invoke'],
+    scopes: ['template:mcp:run'],
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: exampleCreateInputSchema,
   },
@@ -52,7 +52,7 @@ export const TEMPLATE_EVENTS = [
   {
     name: EXAMPLE_CREATED_EVENT,
     description: 'An example was created.',
-    scopes: ['template:mcp:invoke'],
+    scopes: ['template:mcp:run'],
   },
 ] as const;
 

@@ -2,7 +2,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { GET as resourceMetadata } from '../src/app/.well-known/oauth-protected-resource/route';
 import { MCP_TOOL_PREFIX, TEMPLATE_EVENTS, TEMPLATE_MCP_TOOLS, TEMPLATE_SCOPES } from '../src/lib/capabilities';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -117,13 +118,17 @@ describe('compose.yaml and CI', () => {
 });
 
 describe('rights', () => {
-  it('are named <service>:<thing>:<verb>', () => {
+  it('are named <service>:<thing>:<verb>', async () => {
     const name = new RegExp(`^${MCP_TOOL_PREFIX}:(admin|[a-z][a-z-]*:(read|write|delete|run|approve))$`);
+    vi.stubEnv('AF_OAUTH_AUTHORIZATION_SERVER', 'https://idp.example.test');
+    const metadata = (await (await resourceMetadata(new Request('http://localhost/'))).json()) as { scopes_supported: string[] };
     const used = [
+      ...metadata.scopes_supported,
       ...TEMPLATE_SCOPES.map((scope) => (typeof scope === 'string' ? scope : scope.name)),
       ...TEMPLATE_MCP_TOOLS.flatMap((tool) => tool.scopes ?? []),
       ...TEMPLATE_EVENTS.flatMap((event) => event.scopes),
     ];
     for (const scope of used) expect(scope).toMatch(name);
+    vi.unstubAllEnvs();
   });
 });

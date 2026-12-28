@@ -1,0 +1,71 @@
+services:
+  af-template:
+    build:
+      context: .
+      target: runtime
+    image: af-template:latest
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      PUBLIC_URL: http://localhost:3000
+      DB_BACKEND: postgres
+      DATABASE_URL: postgres://af_template:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/af_template
+      REDIS_URL: redis://redis:6379
+      REPLICAS: "1"
+      TRUST_PROXY: "0"
+      AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:?Set AUTH_SESSION_SECRET}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?Set APP_ENCRYPTION_KEY}
+      # The example serves plain HTTP on localhost, so the session cookie cannot be Secure.
+      AF_TEMPLATE_AUTH_COOKIE_SECURE: "false"
+      LOCAL_LOGIN_ENABLED: "true"
+      LOCAL_ADMIN_USERNAME: ${LOCAL_ADMIN_USERNAME:?Set LOCAL_ADMIN_USERNAME}
+      LOCAL_ADMIN_PASSWORD_HASH: ${LOCAL_ADMIN_PASSWORD_HASH:?Set LOCAL_ADMIN_PASSWORD_HASH}
+      OIDC_ENABLED: ${OIDC_ENABLED:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-}
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-}
+      OIDC_ROLE_MAPPING: ${OIDC_ROLE_MAPPING:-}
+      OIDC_ALLOWED_GROUPS: ${OIDC_ALLOWED_GROUPS:-}
+      OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-}
+      UI_ENABLED: "true"
+      MCP_RATE_LIMIT_RPM: "120"
+    volumes:
+      - af_template_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: af_template
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: af_template
+    volumes:
+      - af_template_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U af_template -d af_template"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  af_template_data:
+  af_template_pg:
