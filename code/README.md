@@ -61,11 +61,13 @@ never imported or opened in PostgreSQL mode. `runAdvisoryMigrations()` takes a
 
 Reference Next.js service (`node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`,
 `output: 'standalone'`). `entrypoint.sh` hydrates `*_FILE` secrets, `instrumentation.ts`
-runs boot migrations, and the image ships a `HEALTHCHECK` on `/api/health`. Build the image
-from the repository root:
+runs boot migrations, and the image ships a `HEALTHCHECK` on `/api/health`. The template builds as
+a service on its own: build from a copy of the directory that has its own `package-lock.json`.
 
 ```bash
-docker build -f code/template/Dockerfile --secret id=npmrc,src=/path/to/.npmrc .
+cp -r code/template /tmp/service && cd /tmp/service
+npm install --package-lock-only
+docker build -t af-template .
 ```
 
 The template exposes the normalized contract: `GET /api/health`, `GET /api/ready`,

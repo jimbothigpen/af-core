@@ -13,6 +13,10 @@
   - `convertTable` makes the new forms; `extended` has no effect. On PostgreSQL, ids that are not UUIDs need a column converter.
 - (`@agent-fabric/core`, `@agent-fabric/verify`, `af-template`): `af-verify --strict-contract` now checks compose secret names (rule 5), rights (rule 6), audit actions (rule 7), Redis prefixes (rule 8), and server logging (rule 10); added `rightVerbs`/`rightsContract` and `auditVerbs`/`auditContract`/`isAuditExcluded` in `@agent-fabric/core/contract`, and `core/db/audit.ts` excludes reads of health, readiness, and pages, and heartbeats. Renamed template identifiers: `template:read` -> `template:capabilities:read`, `template:mcp:invoke` -> `template:mcp:run`, `template:users:manage` -> `template:users:write`, `af-template:login:rl:` -> `af:template:login:rl:`. (`core-954`)
 
+### `af-template`
+
+- **Breaking**: The template follows the service standard: digest-pinned image with OCI labels that builds from the service directory alone, `compose.yaml`, `.dockerignore`, `shared-versions.json`, one CI workflow, MIT `LICENSE` and the standard documents. Renamed: `vitest.config.ts` -> `vitest.config.mjs`, script `verify` `node ../packages/verify/dist/cli.js` -> `af-verify`. API keys that hold a scope renamed under `core-954` must be issued again. (`core-952`)
+
 ## 0.4.4 — 2026-12-27
 
 ### Removed
