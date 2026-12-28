@@ -343,8 +343,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       const applyBody = await applyRes.json();
       expect(applyBody.values['search.limit']).toBe(40);
       expect(manager.get('search.limit')).toBe('40');
-      expect(audit).toHaveLength(1);
-      expect(audit[0]!.action).toBe('settings.update');
+      expect(audit.map((entry) => entry.action)).toEqual(['settings.update', 'assistant_proposal.approve']);
+      expect(audit[1]).toMatchObject({ actor: 'admin-1', resourceType: 'assistant_proposal', resourceId: proposalId });
 
       const rows = await queryDecisionRows(client);
       expect(rows[0]!.status).toBe('applied');
@@ -393,7 +393,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       );
       expect(rejectRes.status).toBe(200);
       expect(manager.get('search.limit')).toBe('20');
-      expect(audit).toHaveLength(0);
+      expect(audit.map((entry) => entry.action)).toEqual(['assistant_proposal.reject']);
+      expect(audit[0]).toMatchObject({ actor: 'admin-1', resourceId: proposalId });
 
       const rows = await queryDecisionRows(client);
       expect(rows[0]!.status).toBe('rejected');
