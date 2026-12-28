@@ -103,6 +103,18 @@ export type UIConfigField =
   | TextareaUIConfigField
   | SwitchUIConfigField;
 
+export const MODEL_KINDS = [
+  'chat',
+  'embedding',
+  'reranker',
+  'decision',
+  'stt',
+  'tts',
+  'ocr',
+] as const;
+
+export type ModelKind = (typeof MODEL_KINDS)[number];
+
 export type Model = {
   name: string;
   key: string;
@@ -130,6 +142,7 @@ export type MinimalProvider = {
   name: string;
   chatModels: Model[];
   embeddingModels: Model[];
+  models?: Partial<Record<ModelKind, Model[]>>;
   status?: ProviderStatus;
   error?: string;
 };
@@ -151,6 +164,7 @@ export type ConfigModelProvider = {
   type: string;
   chatModels: Model[];
   embeddingModels: Model[];
+  models?: Partial<Record<ModelKind, Model[]>>;
   config: Record<string, any>;
   hash?: string;
   status?: ProviderStatus;
