@@ -251,6 +251,41 @@ export async function runModelPipeline(
 
 Saved settings win over environment variables with `defineRoleCatalogue`; the older `defineServiceRoles` gives the environment precedence. Pass your service's settings manager as `settings`: saved JSON slots at `ai.roles.<role>` override `AF_<SVC>_ROLE_<ROLE>`. Each chat role has ordered targets, so put primary and fallback models in the same slot. This single-provider sample accepts unqualified model keys only; a multi-provider service must resolve `target.providerId` through its own provider registry instead of silently using the default provider. Embeddings use a separate explicit model ID because `resolveRole` returns a chat model.
 
+#### Standard model roles
+
+Every service has the same nine roles and can add its own. Declare them with `defineModelRoles` instead of a list of your own:
+
+| Role | Category | Fail open by default | Use |
+| --- | --- | --- | --- |
+| `agent` | `chat` | no | The model of the agents inside the service |
+| `utility` | `chat` | no | Short side tasks |
+| `embedding` | `retrieval` | no | Vectors for search |
+| `reranker` | `retrieval` | yes | Order of search results |
+| `decision` | `decision` | yes | Small, quick yes/no and choice questions (`SystemOneClient`) |
+| `stt` | `speech` | no | Speech to text |
+| `tts` | `speech` | no | Text to speech |
+| `ocr` | `document` | no | Text from images and scans |
+| `pii_guard` | `document` | no | Check for personal data. Without it no text goes out unchecked |
+
+```ts
+import {
+  MODEL_ROLE_CATEGORY_LABELS,
+  defineModelRoles,
+  type RoleSettingsStore,
+} from '@agent-fabric/core/ai';
+
+export function serviceModelRoles(settings: RoleSettingsStore) {
+  const roles = defineModelRoles('af-example', {
+    settings,
+    own: [{ key: 'writer', name: 'Writer', category: 'chat', description: 'Writes pages' }],
+  });
+  const agentIsSet = roles.getSlot('agent').targets.length > 0;
+  return { roles, agentIsSet, categoryLabels: MODEL_ROLE_CATEGORY_LABELS };
+}
+```
+
+A role without a model is allowed: the service starts, and the role counts as not set (no targets). An own role with a standard key, or a key used twice, throws at start. A saved value wins over `AF_<SVC>_ROLE_<ROLE>`.
+
 Model providers in `@agent-fabric/models` use plain global `fetch` unless the service supplies `ProviderRuntimeContext.fetchImpl`. Give each provider a guarded fetch for discovery and inference:
 
 ```ts

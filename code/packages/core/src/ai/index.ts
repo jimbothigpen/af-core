@@ -77,6 +77,9 @@ export type {
   RoleSlotTarget,
 } from './roleSettings.js';
 
+export { MODEL_ROLE_CATEGORY_LABELS, STANDARD_MODEL_ROLES, defineModelRoles } from './standardRoles.js';
+export type { DefineModelRolesOptions, ModelRoleCategory, StandardModelRoleKey } from './standardRoles.js';
+
 export {
   AllTargetsFailedError,
   FallbackCandidateSkippedError,
