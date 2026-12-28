@@ -20,6 +20,8 @@ export interface CliOptions {
   localBuild: boolean;
   /** With `--only walk`: also run the steps that leave something behind. */
   write: boolean;
+  /** With `--only walk --local`: walk over the API only, with the web interface switched off. */
+  api: boolean;
   /** With `--only walk`: name under which the walked service reaches this machine. */
   fakeHost?: string;
   /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,adapters,http,mcp-events`. */
@@ -113,6 +115,7 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     help: false,
     localBuild: false,
     write: false,
+    api: false,
   };
   const errors: string[] = [];
   const positionals: string[] = [];
@@ -148,6 +151,9 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         break;
       case '--write':
         options.write = true;
+        break;
+      case '--api':
+        options.api = true;
         break;
       case '--fake-host': {
         const res = takeOptionValue(argv, i, arg, errors);
@@ -300,6 +306,8 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
   if (!walkEnabled && (options.localBuild || options.write || options.fakeHost !== undefined)) {
     errors.push('--local, --write and --fake-host require --only walk or --checks walk');
   }
+  if (options.api && !walkEnabled) errors.push('--api requires --only walk or --checks walk');
+  else if (options.api && (!options.localBuild || options.url !== undefined)) errors.push('--api needs --local, without --url');
   const dbEnabled = options.strictDb || options.only?.has('db') || options.checks.has('db');
   if (options.dbUrlFile !== undefined && options.dbFile !== undefined) {
     errors.push('--db-url-file and --db-file are mutually exclusive');
@@ -325,6 +333,7 @@ export function usage(): string {
     '  --cookie-file <file>   Cookie file for authenticated checks (--checks shell, --strict-contract).',
     '  --shell-shot <dir>     Save --checks shell screenshots into <dir>.',
     '  --local                With --only walk: start the built service in <serviceDir> with an empty database.',
+    '  --api                  With --only walk --local: walk over the API alone (UI_ENABLED=false, no browser).',
     '  --write                With --only walk --url: also run the steps that leave something behind.',
     '  --fake-host <name>     With --only walk: name under which the service reaches this machine.',
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,http,mcp-events).',

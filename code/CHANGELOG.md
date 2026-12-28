@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`, `af-template`): `af-verify --only walk --api --local` walks a service over its API alone, and the browser walk checks that every `/api/` address it called is described and accepts an API key. The template's `/api/keys`, `/api/audit` and `/api/auth/local-users` now accept a key with `template:admin` (another key gets 403). (`core-982`)
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` goes in a real browser through everything a finished service must be able to do, against a built service (`--local`) or a running one (`--url`, `--cookie-file`, `--write`). See `docs/adoption/walk.md`. (`core-973`)
 - **Non-breaking** (`@agent-fabric/core`): the Providers and Models pages work against `createProviderRoutes` and `createModelRoleRoutes`: adding a provider, listing it and testing a role failed. `ProvidersPanelApi` gains an optional `types()`; the address field of the default provider type is `baseURL`. (`core-973`)
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): applying or rejecting a proposal of the assistant writes `assistant_proposal.approve` or `assistant_proposal.reject` to the audit log (new audit verb `reject`); the template also records sign-in, sign-out, user changes and MCP tool calls, and its sign-in page no longer logs a 401. (`core-973`)

@@ -46,6 +46,7 @@ import {
   type LoginCapabilities,
   type PublicLocalUser,
 } from '@agent-fabric/core/auth';
+import { authorizeActor } from './admin';
 import { TEMPLATE_SCOPES } from './capabilities';
 import { readTemplateEnv } from './config';
 import { config, getDb, log, migrate } from './server';
@@ -330,9 +331,21 @@ export async function handleLogoutRequest(
 }
 
 /**
+ * For a request with an API key: the key holder when it covers `template:admin`,
+ * else the refusal. `undefined` for a request without a key (browser session).
+ */
+async function authorizeAdminKey(request: Request, env: NodeJS.ProcessEnv): Promise<Actor | Response | undefined> {
+  if (!request.headers.has('authorization') && !request.headers.has('x-api-key')) return undefined;
+  const actor = await authorizeActor(request, env);
+  if (!actor || actor instanceof Response) return actor ?? undefined;
+  if (actor.roles?.includes('admin')) return actor;
+  return apiError(errorCodes.forbidden.status, 'forbidden', 'The key lacks the right template:admin');
+}
+
+/**
  * Routes `/api/auth/local-users*` requests through `@agent-fabric/core`'s
  * `createLocalUsersRouter` wired with `authenticateRequest` (OIDC + local) and
- * cookie-first CSRF enforcement.
+ * cookie-first CSRF enforcement. An API key needs `template:admin`.
  */
 export async function handleLocalUsersRequest(
   request: Request,
@@ -342,11 +355,13 @@ export async function handleLocalUsersRequest(
   if (!store) {
     return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Local user store is not available');
   }
+  const keyActor = await authorizeAdminKey(request, env);
+  if (keyActor instanceof Response) return keyActor;
   const sessionManager = await getStoredSessionManager(env);
   const router = createLocalUsersRouter({
     store,
     sessionManager,
-    authenticate: (req) => authenticateRequest(req, env),
+    authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     auditStore: createDbAuditStore(await getDb()),
     env,
     csrf: {
@@ -373,9 +388,12 @@ export async function handleApiKeysRequest(
     return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'API key service unavailable');
   }
 
+  const keyActor = await authorizeAdminKey(request, env);
+  if (keyActor instanceof Response) return keyActor;
+
   const handler = createApiKeyRoutes({
     store: (tenantId) => createDbApiKeyStore(db, { service: config.service, tenantId }),
-    authenticate: (req) => authenticateRequest(req, env),
+    authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     userId: () => null,
     canManageAll: (actor) => actor.roles?.includes('admin') ?? false,
     allowedScopes: TEMPLATE_SCOPES.map((s) => (typeof s === 'string' ? s : s.name)),
@@ -472,9 +490,12 @@ export async function handleAuditRequest(
     return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Audit service unavailable');
   }
 
+  const keyActor = await authorizeAdminKey(request, env);
+  if (keyActor instanceof Response) return keyActor;
+
   const handler = createAuditRoutes({
     client: db,
-    authenticate: (req) => authenticateRequest(req, env),
+    authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     onError: (error, context) => {
       log.warn('audit route error', {
         step: context.step,
