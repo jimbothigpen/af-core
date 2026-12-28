@@ -1455,6 +1455,11 @@ async function listChecks(options: ContractCheckOptions): Promise<ContractItem[]
           for (const name of ['offset', 'page']) {
             if (query.has(name)) problems.push(`query ${name} is not allowed`);
           }
+          if (!query.has('q')) {
+            for (const name of ['search', 'query', 'searchQuery', 'search_query', 'text']) {
+              if (query.has(name)) problems.push(`query ${name} is not allowed: the search word is q`);
+            }
+          }
           items.push({
             rule: 'lists', subject: `GET ${path} ${status} ${mediaType}`,
             ...(problems.length ? { message: problems.join('; ') } : {}),
