@@ -198,16 +198,13 @@ describe('database settings', () => {
   it.each([
     ['DATABASE_URL', { DATABASE_URL: 'postgres://u:p@db.example.test/app' }, {}],
     ['databaseUrl', {}, { databaseUrl: 'postgres://u:p@db.example.test/app' }],
-  ])('lets %s win over the parts', async (_label, extra, options) => {
-    const found = await poolOptions({ ...parts, ...extra }, options);
-    expect(found.connectionString).toContain('db.example.test');
-    expect(found.host).toBeUndefined();
+  ])('refuses %s together with the parts', async (_label, extra, options) => {
+    await expect(poolOptions({ ...parts, ...extra }, options)).rejects.toThrow('Cannot set both');
   });
 
-  it('treats an empty databaseUrl option as unset, and SQLite ignores the parts', async () => {
+  it('treats an empty databaseUrl option as unset, and refuses the parts with SQLite', async () => {
     expect((await poolOptions(parts, { databaseUrl: '' })).host).toBe('pg.example.test');
-    expect(resolveBackend({ ...parts, DB_BACKEND: 'sqlite' })).toBe('sqlite');
-    expect(resolveBackend(parts, { backend: 'sqlite' })).toBe('sqlite');
+    expect(() => resolveBackend({ ...parts, DB_BACKEND: 'sqlite' })).toThrow();
   });
 
   it('refuses an unknown DB_SSL', async () => {
