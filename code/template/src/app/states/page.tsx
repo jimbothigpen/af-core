@@ -1,5 +1,7 @@
+import { STANDARD_MODEL_ROLES } from '@agent-fabric/core/ai';
 import { notFound } from 'next/navigation';
 import { EmptyState, PageHeader, RequestState, Section } from '@agent-fabric/core/ui';
+import { ModelSettingsGallery } from '@/components/model-settings-gallery';
 import { readTemplateEnv } from '@/lib/config';
 
 export const dynamic = 'force-dynamic';
@@ -16,6 +18,9 @@ export default function StatesReferencePage() {
         title="States"
         description="Reference empty, loading, and error states."
       />
+      <Section title="Providers and Models">
+        <ModelSettingsGallery definitions={STANDARD_MODEL_ROLES} />
+      </Section>
       <Section title="Empty">
         <EmptyState title="No items yet" description="Create an item to get started." />
       </Section>

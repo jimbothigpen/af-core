@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): shared `providersApi` and `modelRolesApi` clients, default Providers/Models settings sections, kind-filtered ordered model choices and locked environment roles; template gallery includes both panels. (`core-964`)
+
 - **Non-breaking** (`@agent-fabric/core`): nine standard model roles for every service: `defineModelRoles`, `STANDARD_MODEL_ROLES` and `MODEL_ROLE_CATEGORY_LABELS` in `@agent-fabric/core/ai`. (`core-961`)
 
 ## 0.4.5 — 2026-12-28

@@ -108,6 +108,7 @@ export type {
   StandardSettingsSectionsInput,
 } from './settings-page.js';
 
+export { providersApi, modelRolesApi } from './modelApis.js';
 export { ProvidersPanel } from './providers-panel.js';
 export type { ProviderListItem, ProviderModelType, ProviderTypeDefinition, ProvidersPanelApi, ProvidersPanelProps } from './providers-panel.js';
 

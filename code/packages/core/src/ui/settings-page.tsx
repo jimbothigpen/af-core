@@ -14,6 +14,7 @@ import { ApiKeysPanel, type ApiKeysPanelProps } from './api-keys-panel.js';
 import { AuditPanel, type AuditListItem, type AuditPanelProps } from './audit-panel.js';
 import { ConfigAssistantPanel, type ConfigAssistantPanelProps } from './config-assistant-panel.js';
 import { cx } from './cx.js';
+import { providersApi, modelRolesApi } from './modelApis.js';
 import { AuthenticationSection, type AuthenticationSectionProps } from './local-users-panel.js';
 import { McpServersPanel, type McpServersPanelProps } from './mcp-servers-panel.js';
 import { ModelRolesPanel, type ModelRolesPanelProps } from './model-roles-panel.js';
@@ -40,11 +41,11 @@ export interface StandardSettingsSectionsInput {
   authentication: StandardSettingsPart<AuthenticationSectionProps>;
   apiKeys?: StandardSettingsPart<ApiKeysPanelProps>;
   audit?: StandardSettingsPart<AuditPanelProps<AuditListItem>>;
-  modelRoles?: StandardSettingsPart<ModelRolesPanelProps>;
-  providers?: StandardSettingsPart<ProvidersPanelProps>;
+  modelRoles?: true | StandardSettingsPart<ModelRolesPanelProps>;
+  providers?: true | StandardSettingsPart<ProvidersPanelProps>;
   mcpServers?: StandardSettingsPart<McpServersPanelProps>;
   assistant?: StandardSettingsPart<ConfigAssistantPanelProps>;
-  /** Service-specific sections, rendered between the audit log and the assistant. */
+  /** Service-specific sections, rendered before the audit log. */
   own?: readonly SettingsSection[];
 }
 
@@ -99,11 +100,11 @@ export function standardSettingsSections({
 
   if (isAdmin) {
     sections.push(
-      standardSection<ModelRolesPanelProps>('models', 'Models', modelRoles, (props) => (
-        <ModelRolesPanel {...props} />
-      )),
-      standardSection<ProvidersPanelProps>('providers', 'Providers', providers, (props) => (
+      standardSection<ProvidersPanelProps>('providers', 'Providers', providers === true ? { api: providersApi() } : providers, (props) => (
         <ProvidersPanel {...props} />
+      )),
+      standardSection<ModelRolesPanelProps>('models', 'Models', modelRoles === true ? { api: modelRolesApi(), providersApi: providersApi() } : modelRoles, (props) => (
+        <ModelRolesPanel {...props} />
       )),
     );
   }
@@ -114,6 +115,8 @@ export function standardSettingsSections({
     )),
   );
 
+  sections.push(...own);
+
   if (isAdmin) {
     sections.push(
       standardSection<AuditPanelProps<AuditListItem>>('audit', 'Audit log', audit, (props) => (
@@ -121,8 +124,6 @@ export function standardSettingsSections({
       )),
     );
   }
-
-  sections.push(...own);
 
   sections.push(
     standardSection<ConfigAssistantPanelProps>('assistant', 'Assistant', assistant, (props) => (
