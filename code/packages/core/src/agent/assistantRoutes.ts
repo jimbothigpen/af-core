@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
-import type { AuditEntryInput, AuditStore } from '../auth/audit.js';
+import { writeAuditLog, type AuditEntryInput, type AuditStore } from '../auth/audit.js';
 import { assertCsrf, type CsrfConfig } from '../auth/csrf.js';
 import { isPlainObject } from '../auth/util.js';
 import type { ConfigManager } from '../config/manager.js';
@@ -449,6 +449,32 @@ async function loadOwnedPendingDecision(
   return { actor, row, proposal };
 }
 
+/** The administrator's answer to a proposal; a failed write does not undo the decision. */
+async function recordDecision(
+  options: AssistantRoutesOptions,
+  actor: Actor,
+  id: string,
+  decision: 'approve' | 'reject',
+  proposal: StoredProposal,
+): Promise<void> {
+  const entry: AuditEntryInput = {
+    actor: actor.subject ?? null,
+    authMethod: actor.authMethod ?? null,
+    tenantId: normalizeTenantId(actor.tenantId),
+    resourceType: 'assistant_proposal',
+    resourceId: id,
+    action: `assistant_proposal.${decision}`,
+    summary: `${decision === 'approve' ? 'Applied' : 'Rejected'} a proposal of the assistant`,
+    detail: { keys: proposal.diffs.map((diff) => diff.key) },
+  };
+  try {
+    if (typeof options.audit === 'function') await options.audit(entry);
+    else await writeAuditLog(entry, { store: options.audit, now: options.now });
+  } catch (error) {
+    report(options, error, decision === 'approve' ? 'apply' : 'reject');
+  }
+}
+
 async function handleApply(request: Request, id: string, options: AssistantRoutesOptions): Promise<Response> {
   try {
     const loaded = await loadOwnedPendingDecision(request, id, options, 'apply');
@@ -499,6 +525,7 @@ async function handleApply(request: Request, id: string, options: AssistantRoute
 
     if (res.status >= 200 && res.status < 300) {
       await updateDecisionStatus(options.db, row.id, 'applied', actor.subject ?? 'admin', now);
+      await recordDecision(options, actor, row.id, 'approve', proposal);
     }
     return res;
   } catch (error) {
@@ -510,9 +537,10 @@ async function handleReject(request: Request, id: string, options: AssistantRout
   try {
     const loaded = await loadOwnedPendingDecision(request, id, options, 'reject');
     if (loaded instanceof Response) return loaded;
-    const { actor, row } = loaded;
+    const { actor, row, proposal } = loaded;
     const now = (options.now ?? (() => new Date()))();
     await updateDecisionStatus(options.db, row.id, 'rejected', actor.subject ?? 'admin', now);
+    await recordDecision(options, actor, row.id, 'reject', proposal);
     return json({ id: row.id, status: 'rejected' }, 200, NO_STORE_HEADERS);
   } catch (error) {
     return errorResponse(options, error, 'reject');

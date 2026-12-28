@@ -206,3 +206,18 @@ it('rejects non-array list reply in ProvidersPanel', async () => {
   expect(document.body.textContent).toContain('Unexpected reply from the providers list');
   expect(document.body.textContent).not.toContain('No providers configured.');
 });
+
+it('takes the types and the models of every kind from the server', async () => {
+  const api = apiFor([{ ...provider, chatModels: [], models: { tts: [{ key: 'voice', name: 'Voice' }] } }]);
+  api.types = vi.fn().mockResolvedValue(types);
+  const host = await mount(<ProvidersPanel api={api} />);
+  expect(host.textContent).toContain('Voice (tts)');
+  await click('Add provider', host);
+  expect(document.querySelector('dialog [name="endpoint"]')).toBeTruthy();
+});
+
+it('names the address field baseURL, as the provider adapters read it', async () => {
+  const host = await mount(<ProvidersPanel api={apiFor([])} />);
+  await click('Add provider', host);
+  expect(document.querySelector('dialog [name="baseURL"]')).toBeTruthy();
+});

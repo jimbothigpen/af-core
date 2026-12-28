@@ -12,6 +12,7 @@ import { ECHO_TOOL_NAME, MCP_TOOL_PREFIX } from '@/lib/capabilities';
 import { exampleCreatedEvent, exampleCreateTool } from '@/lib/examples';
 import { config, log } from '@/lib/server';
 import { getApiKeyStore } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,7 +49,18 @@ const handler = createMcpHandler({
   errorForm: 'contract',
   allowedOrigins: config.publicUrl ? [config.publicUrl] : undefined,
   rateLimit: config.mcpRateLimitRpm > 0 ? { limit: config.mcpRateLimitRpm, windowMs: 60_000 } : undefined,
-  onAudit: (event) => log.info('mcp tool call', { ...event }),
+  onAudit: async (event) => {
+    log.info('mcp tool call', { ...event });
+    await recordAudit({
+      actor: event.subject ?? null,
+      authMethod: event.authMethod ?? null,
+      tenantId: event.tenantId,
+      resourceType: 'mcp_tool',
+      resourceId: event.tool,
+      action: 'mcp.tool.call',
+      summary: `${event.ok ? 'Called' : 'Failed to call'} ${event.tool}`,
+    });
+  },
 });
 
 /** Web Standard handler forwarded from the route (POST only; others → 405). */

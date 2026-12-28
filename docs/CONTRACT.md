@@ -315,7 +315,7 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 ## Audit Actions (`auditContract`)
 
 - Shape: `<thing>.<verb>`, lower case; tools are written as `mcp.tool.call` with the tool name in `resource_id`.
-- Common verbs: `read`, `write`, `create`, `created`, `update`, `updated`, `delete`, `deleted`, `run`, `approve`, `revoke`, `revoked`, `call`, `login`, `logout`, `reset`, `password_reset`, `password_changed`.
+- Common verbs: `read`, `write`, `create`, `created`, `update`, `updated`, `delete`, `deleted`, `run`, `approve`, `reject`, `revoke`, `revoked`, `call`, `login`, `logout`, `reset`, `password_reset`, `password_changed`.
 - Excluded from auditing: reads of `health`, `readiness`, `ready`, `page`, `pages`, and `heartbeat`, `heartbeats`.
 
 ## Capability Catalogue (`catalogue`)

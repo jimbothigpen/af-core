@@ -34,7 +34,7 @@ expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
 ]);
 expect(requests[2]?.body).toEqual({ name: 'Fake', config: { apiKey: '********' } });
 expect(requests[7]?.body).toEqual({ roles: { agent: slot } });
-expect(requests[8]?.body).toEqual({ key: 'agent', slot });
+expect(requests[8]?.body).toEqual({ role: 'agent', targets: slot.targets });
 } finally {
 await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }

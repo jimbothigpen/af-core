@@ -347,6 +347,7 @@ export async function handleLocalUsersRequest(
     store,
     sessionManager,
     authenticate: (req) => authenticateRequest(req, env),
+    auditStore: createDbAuditStore(await getDb()),
     env,
     csrf: {
       publicUrl: env.PUBLIC_URL ?? config.publicUrl,
