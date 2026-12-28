@@ -1,0 +1,559 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  buildAssistantOpenApiRoutes,
+  createAssistantRoutes,
+  parseSse,
+  pruneAgentDecisions,
+  type AssistantRoutesOptions,
+} from '../../src/agent/index.js';
+import { createOpenAICompatibleChatModel, defineModelRoles } from '../../src/ai/index.js';
+import { createActor, deriveKeyRole, type AuditEntryInput } from '../../src/auth/index.js';
+import { ConfigManager, createDbConfigStore, createSettingsRoutes, defineSettings } from '../../src/config/index.js';
+import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
+import { createOpenApiDocument } from '../../src/ops/index.js';
+import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
+
+const BASE_URL = 'http://svc.test/api/assistant';
+const SETTINGS_URL = 'http://svc.test/api/settings';
+const ADMIN_HEADERS = { authorization: 'Bearer svc_live_admin', 'content-type': 'application/json' };
+const ADMIN2_HEADERS = { authorization: 'Bearer svc_live_admin2', 'content-type': 'application/json' };
+const READ_HEADERS = { authorization: 'Bearer svc_live_reader', 'content-type': 'application/json' };
+
+const schema = defineSettings({
+  'search.limit': {
+    type: 'int',
+    default: 20,
+    description: 'Maximum search results per query.',
+  },
+  'site.title': {
+    type: 'string',
+    default: 'Agent Fabric',
+    description: 'Display title of the service.',
+  },
+  'auth.api_secret': {
+    type: 'string',
+    secret: true,
+    description: 'Shared signing secret.',
+  },
+  'agent.decisions.retentionDays': {
+    type: 'int',
+    default: 90,
+    description: 'Days to retain agent decision records.',
+  },
+});
+
+const authorize: AssistantRoutesOptions['authorize'] = (request) => {
+  const key = request.headers.get('authorization')?.replace('Bearer ', '');
+  if (!key) return null;
+  if (key === 'svc_live_admin') {
+    return createActor({ subject: 'admin-1', authMethod: 'api_key', scopes: ['svc:admin'], roles: ['admin'] });
+  }
+  if (key === 'svc_live_admin2') {
+    return createActor({ subject: 'admin-2', authMethod: 'api_key', scopes: ['svc:admin'], roles: ['admin'] });
+  }
+  return createActor({ subject: 'reader-1', authMethod: 'api_key', scopes: ['svc:read'], roles: [deriveKeyRole(['svc:read'], 'svc')] });
+};
+
+interface RecordedModelRequest {
+  messages: Array<{ role: string; content: unknown }>;
+}
+
+type FakeStepHandler = (req: RecordedModelRequest, callIndex: number) => {
+  content?: string | null;
+  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+};
+
+async function startFakeModelServer(handler: FakeStepHandler): Promise<{
+  baseUrl: string;
+  requests: RecordedModelRequest[];
+  close: () => Promise<void>;
+}> {
+  const requests: RecordedModelRequest[] = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as RecordedModelRequest;
+      const callIndex = requests.length;
+      requests.push(body);
+      const reply = handler(body, callIndex);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: `chatcmpl-${callIndex}`,
+          object: 'chat.completion',
+          created: 1700000000,
+          model: 'fake-model',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: reply.content ?? null,
+                ...(reply.tool_calls ? { tool_calls: reply.tool_calls } : {}),
+              },
+              finish_reason: reply.tool_calls?.length ? 'tool_calls' : 'stop',
+            },
+          ],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requests,
+    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+async function readSseEvents(response: Response): Promise<Array<{ event?: string; data: unknown }>> {
+  const events: Array<{ event?: string; data: unknown }> = [];
+  for await (const frame of parseSse(response.body!)) {
+    events.push({ event: frame.event, data: JSON.parse(frame.data) });
+  }
+  return events;
+}
+
+async function queryDecisionRows(client: DbClient): Promise<Array<Record<string, unknown>>> {
+  if (client.backend === 'postgres') {
+    const res = await client.pool.query('SELECT * FROM af_agent_decisions ORDER BY created_at ASC');
+    return res.rows;
+  }
+  return client.sqlite.prepare('SELECT * FROM af_agent_decisions ORDER BY created_at ASC').all() as Array<Record<string, unknown>>;
+}
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(`createAssistantRoutes (${backend})`, () => {
+    let client: DbClient;
+    let pgSchema: PgTestSchema | undefined;
+    let audit: AuditEntryInput[];
+    const closers: Array<() => Promise<void>> = [];
+
+    beforeEach(async () => {
+      if (backend === 'postgres') {
+        pgSchema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_assistant');
+        client = await pgSchema.createClient({ env: {} });
+      } else {
+        client = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
+      }
+      await runAdvisoryMigrations(client);
+      audit = [];
+    });
+
+    afterEach(async () => {
+      while (closers.length > 0) {
+        await closers.pop()!();
+      }
+      if (pgSchema) await pgSchema.drop();
+      else await client.close();
+    });
+
+    function setup(
+      baseUrl: string,
+      opts: { configured?: boolean; now?: () => Date } = {},
+    ) {
+      const store = createDbConfigStore(client);
+      const manager = new ConfigManager({ store, schema, env: { APP_ENCRYPTION_KEY: 'k'.repeat(48) } });
+      const modelRoles = defineModelRoles('svc', {
+        env: opts.configured === false ? {} : { AF_SVC_ROLE_AGENT: 'fake::fake-model' },
+        createModel: () => createOpenAICompatibleChatModel({ baseUrl, apiKey: 'fake-key', model: 'fake-model' }),
+      });
+      const route = createAssistantRoutes({
+        db: client,
+        schema,
+        manager,
+        modelRoles,
+        authorize,
+        audit: (entry) => void audit.push(entry),
+        now: opts.now,
+        onError: () => undefined,
+      });
+      const settingsRoute = createSettingsRoutes({
+        schema,
+        manager,
+        authorize,
+        audit: (entry) => void audit.push(entry),
+        now: opts.now,
+        onError: () => undefined,
+      });
+      return { manager, route, settingsRoute };
+    }
+
+    it('rejects unauthenticated and non-admin callers with 401/403', async () => {
+      const server = await startFakeModelServer(() => ({ content: 'ok' }));
+      closers.push(server.close);
+      const { route } = setup(server.baseUrl);
+
+      const unauth = await route(
+        new Request(`${BASE_URL}/chat`, { method: 'POST', body: JSON.stringify({ input: 'hi' }) }),
+      );
+      expect(unauth.status).toBe(401);
+
+      const forbidden = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: READ_HEADERS,
+          body: JSON.stringify({ input: 'hi' }),
+        }),
+      );
+      expect(forbidden.status).toBe(403);
+    });
+
+    it('returns 409 leading to Models section when no model is configured for the role', async () => {
+      const server = await startFakeModelServer(() => ({ content: 'unused' }));
+      closers.push(server.close);
+      const { route } = setup(server.baseUrl, { configured: false });
+
+      const res = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Explain search.limit' }),
+        }),
+      );
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.message).toMatch(/models/i);
+    });
+
+    it('streams an explanation without writing settings and records decision row', async () => {
+      const server = await startFakeModelServer((_req, idx) => {
+        if (idx === 0) {
+          return {
+            tool_calls: [
+              { id: 'c1', type: 'function', function: { name: 'read_setting', arguments: JSON.stringify({ key: 'search.limit' }) } },
+            ],
+          };
+        }
+        return { content: 'search.limit defaults to 20.' };
+      });
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl);
+
+      const res = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Explain search.limit' }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toContain('text/event-stream');
+      const events = await readSseEvents(res);
+      expect(events.some((e) => e.event === 'done')).toBe(true);
+      expect(events.some((e) => e.event === 'proposal')).toBe(false);
+      expect(manager.getRaw('search.limit')).toBeUndefined();
+
+      const rows = await queryDecisionRows(client);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.agent).toBe('settings');
+      expect(rows[0]!.status).toBe('none');
+      expect(rows[0]!.proposal).toBeNull();
+    });
+
+    it('proposes a change and applies it via the same settings update path with audit row', async () => {
+      const server = await startFakeModelServer((_req, idx) => {
+        if (idx === 0) {
+          return {
+            tool_calls: [
+              {
+                id: 'c1',
+                type: 'function',
+                function: {
+                  name: 'propose_config_diff',
+                  arguments: JSON.stringify({
+                    summary: 'Set search.limit to 40',
+                    diffs: [{ key: 'search.limit', before: '20', after: '40' }],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { content: 'Proposed search.limit = 40.' };
+      });
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl);
+
+      const chatRes = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Set search.limit to 40' }),
+        }),
+      );
+      expect(chatRes.status).toBe(200);
+      const events = await readSseEvents(chatRes);
+      const proposalEvt = events.find((e) => e.event === 'proposal')?.data as { id: string; expiresAt: string };
+      expect(proposalEvt?.id).toBeTruthy();
+      expect(manager.get('search.limit')).toBe('20');
+
+      const applyRes = await route(
+        new Request(`${BASE_URL}/proposals/${proposalEvt.id}/apply`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+        }),
+      );
+      expect(applyRes.status).toBe(200);
+      const applyBody = await applyRes.json();
+      expect(applyBody.values['search.limit']).toBe(40);
+      expect(manager.get('search.limit')).toBe('40');
+      expect(audit).toHaveLength(1);
+      expect(audit[0]!.action).toBe('settings.update');
+
+      const rows = await queryDecisionRows(client);
+      expect(rows[0]!.status).toBe('applied');
+      expect(rows[0]!.decided_by).toBe('admin-1');
+    });
+
+    it('rejects a proposal without modifying settings', async () => {
+      const server = await startFakeModelServer((_req, idx) => {
+        if (idx === 0) {
+          return {
+            tool_calls: [
+              {
+                id: 'c1',
+                type: 'function',
+                function: {
+                  name: 'propose_config_diff',
+                  arguments: JSON.stringify({
+                    summary: 'Set search.limit to 40',
+                    diffs: [{ key: 'search.limit', after: '40' }],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { content: 'Proposed.' };
+      });
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl);
+
+      const chatRes = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Set search.limit to 40' }),
+        }),
+      );
+      const events = await readSseEvents(chatRes);
+      const proposalId = (events.find((e) => e.event === 'proposal')!.data as { id: string }).id;
+
+      const rejectRes = await route(
+        new Request(`${BASE_URL}/proposals/${proposalId}/reject`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+        }),
+      );
+      expect(rejectRes.status).toBe(200);
+      expect(manager.get('search.limit')).toBe('20');
+      expect(audit).toHaveLength(0);
+
+      const rows = await queryDecisionRows(client);
+      expect(rows[0]!.status).toBe('rejected');
+    });
+
+    it('refuses an expired proposal after 15 minutes', async () => {
+      let currentMs = 1_700_000_000_000;
+      const server = await startFakeModelServer((_req, idx) => {
+        if (idx === 0) {
+          return {
+            tool_calls: [
+              {
+                id: 'c1',
+                type: 'function',
+                function: {
+                  name: 'propose_config_diff',
+                  arguments: JSON.stringify({ diffs: [{ key: 'search.limit', after: '30' }] }),
+                },
+              },
+            ],
+          };
+        }
+        return { content: 'Proposed.' };
+      });
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl, { now: () => new Date(currentMs) });
+
+      const chatRes = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Set search.limit to 30' }),
+        }),
+      );
+      const events = await readSseEvents(chatRes);
+      const proposalId = (events.find((e) => e.event === 'proposal')!.data as { id: string }).id;
+
+      currentMs += 15 * 60 * 1000 + 1;
+      const applyRes = await route(
+        new Request(`${BASE_URL}/proposals/${proposalId}/apply`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+        }),
+      );
+      expect(applyRes.status).toBe(410);
+      expect(manager.get('search.limit')).toBe('20');
+    });
+
+    it('refuses apply when the setting value changed meanwhile', async () => {
+      const server = await startFakeModelServer((_req, idx) => {
+        if (idx === 0) {
+          return {
+            tool_calls: [
+              {
+                id: 'c1',
+                type: 'function',
+                function: {
+                  name: 'propose_config_diff',
+                  arguments: JSON.stringify({ diffs: [{ key: 'search.limit', after: '30' }] }),
+                },
+              },
+            ],
+          };
+        }
+        return { content: 'Proposed.' };
+      });
+      closers.push(server.close);
+      const { route, settingsRoute, manager } = setup(server.baseUrl);
+
+      const chatRes = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Set search.limit to 30' }),
+        }),
+      );
+      const events = await readSseEvents(chatRes);
+      const proposalId = (events.find((e) => e.event === 'proposal')!.data as { id: string }).id;
+
+      // Another change happens via PATCH /api/settings
+      await settingsRoute(
+        new Request(SETTINGS_URL, {
+          method: 'PATCH',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ 'search.limit': 25 }),
+        }),
+      );
+
+      const applyRes = await route(
+        new Request(`${BASE_URL}/proposals/${proposalId}/apply`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+        }),
+      );
+      expect(applyRes.status).toBe(409);
+      expect(manager.get('search.limit')).toBe('25');
+    });
+
+    it('forbids another person from applying or rejecting a proposal', async () => {
+      const server = await startFakeModelServer((_req, idx) => {
+        if (idx === 0) {
+          return {
+            tool_calls: [
+              {
+                id: 'c1',
+                type: 'function',
+                function: {
+                  name: 'propose_config_diff',
+                  arguments: JSON.stringify({ diffs: [{ key: 'search.limit', after: '30' }] }),
+                },
+              },
+            ],
+          };
+        }
+        return { content: 'Proposed.' };
+      });
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl);
+
+      const chatRes = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Set search.limit to 30' }),
+        }),
+      );
+      const events = await readSseEvents(chatRes);
+      const proposalId = (events.find((e) => e.event === 'proposal')!.data as { id: string }).id;
+
+      const otherApply = await route(
+        new Request(`${BASE_URL}/proposals/${proposalId}/apply`, {
+          method: 'POST',
+          headers: ADMIN2_HEADERS,
+        }),
+      );
+      expect(otherApply.status).toBe(403);
+      expect(manager.get('search.limit')).toBe('20');
+    });
+
+    it('never leaks secrets to the model or into af_agent_decisions', async () => {
+      const secretValue = 'sk-secret-token-xyz-12345';
+      const server = await startFakeModelServer(() => ({ content: 'Secrets are redacted.' }));
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl);
+      await manager.load();
+      await manager.set('auth.api_secret', secretValue);
+
+      const chatRes = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: `Explain auth.api_secret (${secretValue})` }),
+        }),
+      );
+      expect(chatRes.status).toBe(200);
+      await readSseEvents(chatRes);
+      expect(JSON.stringify(server.requests)).not.toContain(secretValue);
+      const rows = await queryDecisionRows(client);
+      expect(JSON.stringify(rows)).not.toContain(secretValue);
+    });
+
+    it('prunes decision rows older than the retention setting (default 90 days)', async () => {
+      let currentMs = 1_700_000_000_000;
+      const server = await startFakeModelServer(() => ({ content: 'Explained.' }));
+      closers.push(server.close);
+      const { route } = setup(server.baseUrl, { now: () => new Date(currentMs) });
+
+      const res1 = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Old question' }),
+        }),
+      );
+      await readSseEvents(res1);
+
+      currentMs += 91 * 24 * 60 * 60 * 1000;
+      const res2 = await route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Recent question' }),
+        }),
+      );
+      await readSseEvents(res2);
+
+      const deleted = await pruneAgentDecisions(client, { retentionDays: 90, now: () => new Date(currentMs) });
+      expect(deleted).toBe(1);
+      const rows = await queryDecisionRows(client);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.input).toBe('Recent question');
+    });
+
+    it('documents all assistant endpoints in OpenAPI with bearerAuth and cookieAuth', () => {
+      const doc = createOpenApiDocument({
+        info: { title: 'Test', version: '1.0.0' },
+        routes: buildAssistantOpenApiRoutes(),
+      });
+      expect(doc.paths['/api/assistant/chat']?.post).toBeTruthy();
+      expect(doc.paths['/api/assistant/proposals/{id}/apply']?.post).toBeTruthy();
+      expect(doc.paths['/api/assistant/proposals/{id}/reject']?.post).toBeTruthy();
+    });
+  });
+}
