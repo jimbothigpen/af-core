@@ -6,6 +6,7 @@
 
 import { z } from 'zod';
 import { listContract } from './http.js';
+import { rightsContract, rightVerbs } from './rights.js';
 
 /**
  * - `name`: `<short service name>_<object or verb>`, small letters, short.
@@ -14,7 +15,7 @@ import { listContract } from './http.js';
  * - `input`: the input object refuses unknown fields.
  * - `fields`: the same word for the same thing.
  * - `list`: a list answers `items` and `nextCursor`.
- * - `scopes`: `<short name>:read`, `:write`, `:admin` and finer ones under them.
+ * - `scopes`: `<short name>:<thing>:<verb>` with a verb of `rightVerbs`, or `<short name>:admin`.
  * - `errors`: a refusal carries a code from `errorCodes`.
  */
 export type McpRule = 'name' | 'description' | 'annotations' | 'input' | 'fields' | 'list' | 'scopes' | 'errors';
@@ -34,7 +35,6 @@ export const mcpContract = Object.freeze({
     include: words('includes', 'expand'),
   }),
   list: listContract,
-  scopeLevels: Object.freeze(['read', 'write', 'admin'] as const),
   /** Fields of a refusal under `errorForm: 'contract'`. */
   errorFields: Object.freeze(['error', 'message'] as const),
   /** Fields of an answer that is longer than `maxOutputChars`. */
@@ -89,18 +89,21 @@ function jsonSchema(schema: unknown): JsonObjectSchema | undefined {
 /** Short name of a service: `af-msgs` → `msgs`. */
 const shortName = (service: string): string => service.replace(/^af-/, '');
 
+const NON_READ_VERBS = new Set<string>(['write', 'delete', 'run', 'approve']);
+
 function annotationFindings(tool: LintableMcpTool, short: string): string[] {
   const annotations = tool.annotations ?? {};
   const found: string[] = mcpContract.annotations
     .filter((hint) => typeof annotations[hint] !== 'boolean')
     .map((hint) => `set ${hint}`);
-  const levels = (tool.scopes ?? [])
+  const verbs = (tool.scopes ?? [])
     .filter((scope) => scope.startsWith(`${short}:`))
-    .map((scope) => scope.split(':')[1]);
+    .map((scope) => scope.split(':').at(-1));
   if (annotations.readOnlyHint === true) {
     if (annotations.destructiveHint === true) found.push('a read-only tool is not destructive');
-    if (levels.includes('write')) found.push('readOnlyHint is true but the tool needs a write scope');
-  } else if (annotations.readOnlyHint === false && levels.length > 0 && levels.every((level) => level === 'read')) {
+    const mutating = verbs.find((verb) => verb !== undefined && NON_READ_VERBS.has(verb));
+    if (mutating) found.push(`readOnlyHint is true but the tool needs a ${mutating} scope`);
+  } else if (annotations.readOnlyHint === false && verbs.length > 0 && verbs.every((verb) => verb === 'read')) {
     found.push('readOnlyHint is false but the tool needs only a read scope');
   }
   return found;
@@ -157,10 +160,13 @@ export function lintTools(
       if (missing) add('list', LIST_MESSAGE);
     }
 
-    const scope = new RegExp(`^(?:${mcpContract.scopeLevels.join('|')})(?::[a-z0-9_.-]+)*$`);
+    const scope = new RegExp(`^(?:${rightsContract.adminVerb}|[a-z][a-z0-9_-]*:(?:${rightVerbs.join('|')}))$`);
     for (const granted of tool.scopes ?? []) {
       if (!granted.startsWith(`${short}:`) || !scope.test(granted.slice(short.length + 1))) {
-        add('scopes', `scope "${granted}" is not ${short}:read, ${short}:write, ${short}:admin or one under them`);
+        add(
+          'scopes',
+          `scope "${granted}" is not ${short}:<thing>:<verb> (${rightVerbs.join(', ')}) or ${short}:${rightsContract.adminVerb}`,
+        );
       }
     }
   }
