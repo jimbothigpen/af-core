@@ -497,7 +497,7 @@ When deploying behind a reverse proxy (such as Traefik or Nginx), set `TRUST_PRO
 ### Account-wide login throttling and failed-attempt limiting
 
 - `throttleLocalLoginAsync(req, { accountRpm })`: optional per-username limit across all client addresses (`accountRpm` unset or `<= 0` disables it).
-- `createFailedAttemptLimiter({ limiter, perCredential, perAddress, windowMs, onStoreError })`: tracks failed authentication attempts via `recordFailure(request, credential)` (storing only the SHA-256 hex digest of `credential`, never the plaintext secret) and checks blocks via `isBlocked(request, credential)` (using `limiter.peek()` when available so blocks share across replicas/restarts without counting successful sign-ins). Setting `perCredential` or `perAddress` to `0` disables that limit.
+- `createFailedAttemptLimiter({ limiter, perCredential, perAddressCredential, perAddress, countUnknownAddress, windowMs, onStoreError, probe })` (`checkBlocked` and `recordFailureDetailed` add `retryAfter`; `recordSuccess` exempts a signed-in credential from `perAddress`; see the sign-in adoption guide): tracks failed authentication attempts via `recordFailure(request, credential)` (storing only the SHA-256 hex digest of `credential`, never the plaintext secret) and checks blocks via `isBlocked(request, credential)` (using `limiter.peek()` when available so blocks share across replicas/restarts without counting successful sign-ins). Setting `perCredential` or `perAddress` to `0` disables that limit.
 
 ## License
 

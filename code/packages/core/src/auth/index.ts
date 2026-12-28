@@ -162,6 +162,7 @@ export type {
   CreateFailedAttemptLimiterOptions,
   FailedAttemptCallOptions,
   FailedAttemptLimiter,
+  FailedAttemptResult,
 } from './failedAttempts.js';
 
 export {

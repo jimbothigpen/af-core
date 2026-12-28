@@ -25,7 +25,7 @@ export interface CreateLockOptions {
   /** Prefix for Redis keys (default: 'af:lock:'). */
   keyPrefix?: string;
   /** Behavior when store errors: 'open' returns a fallback handle, 'closed' returns null. */
-  onStoreError?: OnStoreError;
+  onStoreError?: Exclude<OnStoreError, 'local'>;
   /** Optional clock function (default: Date.now). */
   now?: () => number;
   /** Optional logger (default: console.warn). */
@@ -136,7 +136,7 @@ class MemoryLock implements Lock {
 class RedisLock implements Lock {
   private readonly client: Redis;
   private readonly prefix: string;
-  private readonly onStoreError: OnStoreError;
+  private readonly onStoreError: Exclude<OnStoreError, 'local'>;
   private readonly fallback: MemoryLock;
   private readonly log: (message: string) => void;
 
@@ -233,7 +233,7 @@ function resolvePgPool(pgOption: Pool | { pool: Pool }): Pool {
 
 class PostgresAdvisoryLock implements Lock {
   private readonly pool: Pool;
-  private readonly onStoreError: OnStoreError;
+  private readonly onStoreError: Exclude<OnStoreError, 'local'>;
   private readonly fallback: MemoryLock;
   private readonly log: (message: string) => void;
 

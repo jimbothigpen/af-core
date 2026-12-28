@@ -157,6 +157,21 @@ describe("failed attempts: onStoreError: 'local'", () => {
   });
 });
 
+describe("failed attempts: onStoreError 'closed' with perAddressCredential", () => {
+  it('still blocks the whole address while the store refuses everything', async () => {
+    const redis = fakeRedis();
+    redis.state.down = true;
+    const failed = make({
+      perAddressCredential: 2,
+      perAddress: 5,
+      limiter: createRateLimiter({ client: redis.client, log: () => {} }),
+      probe: 'local',
+    });
+    await failed.recordFailure(req(), 'a');
+    expect(await failed.isBlocked(req(), 'b')).toBe(true);
+  });
+});
+
 describe('failed attempts: limit of entries', () => {
   it('holds 10,000 entries per kind and many credentials keep the address entry', async () => {
     const failed = make({ perCredential: 1, perAddress: 2, probe: 'local' });

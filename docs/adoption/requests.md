@@ -219,7 +219,7 @@ export function createRateLimitedHandler(
 | --- | --- | --- | --- |
 | `createRateLimiter` | `client` | `undefined` (in-memory) | Uses Redis Lua scripts when a `Redis` client is provided; in-memory `Map` otherwise |
 | `createRateLimiter` | `keyPrefix` | `'af:rl:'` | Prefix prepended to Redis keys unless already present |
-| `createRateLimiter` | `onStoreError` | `'closed'` | In Redis mode: `'closed'` denies on Redis error, `'open'` allows |
+| `createRateLimiter` | `onStoreError` | `'closed'` | In Redis mode: `'closed'` denies on Redis error, `'open'` allows, `'local'` counts per process until Redis answers again |
 | `createRateLimiter` | `maxKeys` | `10_000` | In-memory mode cap; evicts expired or oldest entries |
 | `createRateLimiter` | `now` | `Date.now` | Clock function in epoch milliseconds |
 | `createRateLimiter` | `log` | `console.warn` | Logger for Redis evaluation errors |
@@ -236,6 +236,7 @@ export function createRateLimitedHandler(
 ### How to go back
 
 - Pass `onStoreError: 'open'` to `createRateLimiter` (or per `check` call) if a non-critical endpoint should fail open during a Redis outage.
+- Pass `onStoreError: 'local'` to keep a limit through an outage without refusing everyone: each process counts by itself, so the budget is up to `limit` per replica. The process counts in memory on every request, so earlier traffic is already included when the outage starts.
 - Pass `client: null` (or omit `client`) to use the in-memory rate limiter in single-instance local environments without Redis.
 
 ---
