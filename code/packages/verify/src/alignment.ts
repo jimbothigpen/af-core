@@ -27,6 +27,8 @@ export interface CatalogueEntry {
   appliesWhen: string;
   replaces: readonly string[];
   required: boolean;
+  /** Exports of other entries that bring this one along. */
+  includedIn?: readonly string[];
 }
 
 export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'unanswered';
@@ -363,6 +365,79 @@ const loginSigns: readonly Detector[] = [
   ...['name', 'autoComplete'].map((name) => jsx(/^input$/, { name, value: 'username' })),
 ];
 
+// ── WWW-Authenticate ───────────────────────────────────────────────────────
+
+const CHALLENGE_HEADER_RE = /^www-authenticate$/i;
+const CHALLENGE_FORMATTER = 'formatBearerWwwAuthenticate';
+
+/** The expression that is sent under the header name `name`, where the source shows it. */
+function headerValue(name: ts.Node): ts.Expression | undefined {
+  const t = getTs();
+  const parent = name.parent;
+  if (t.isPropertyAssignment(parent) && parent.name === name) return parent.initializer;
+  if (t.isArrayLiteralExpression(parent) && parent.elements.length === 2 && parent.elements[0] === name) return parent.elements[1];
+  if (t.isCallExpression(parent) && parent.arguments[0] === name && /\.(?:set|append|setHeader)$/.test(callee(parent) ?? '')) {
+    return parent.arguments[1];
+  }
+  if (t.isElementAccessExpression(parent) && parent.argumentExpression === name && t.isBinaryExpression(parent.parent) &&
+    parent.parent.left === parent && parent.parent.operatorToken.kind === t.SyntaxKind.EqualsToken) {
+    return parent.parent.right;
+  }
+  return undefined;
+}
+
+/** The initializer of the `const` that `name` means at this place; a parameter of the same name hides it. */
+function constValue(name: ts.Identifier): ts.Expression | undefined {
+  const t = getTs();
+  for (let scope: ts.Node | undefined = name.parent; scope; scope = scope.parent) {
+    if (t.isFunctionLike(scope) && scope.parameters.some((parameter) => parameter.name.getText() === name.text)) return undefined;
+    if (!t.isBlock(scope) && !t.isSourceFile(scope)) continue;
+    for (const statement of scope.statements) {
+      if (!t.isVariableStatement(statement)) continue;
+      const found = statement.declarationList.declarations.find((item) => item.name.getText() === name.text);
+      if (found) return statement.declarationList.flags & t.NodeFlags.Const ? found.initializer : undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Header names whose value does not come from core's formatter. */
+function ownChallengeHeaders({ source }: Scan): number[] {
+  const t = getTs();
+  // Local names of core's formatter, and of core's modules taken as a whole.
+  const formatters = new Set<string>();
+  const modules = new Set<string>();
+  for (const statement of source.ast.statements) {
+    if (!t.isImportDeclaration(statement) || !literalText(statement.moduleSpecifier)?.startsWith('@agent-fabric/core')) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings && t.isNamespaceImport(bindings)) modules.add(bindings.name.text);
+    else if (bindings) {
+      for (const element of bindings.elements) {
+        if ((element.propertyName ?? element.name).text === CHALLENGE_FORMATTER) formatters.add(element.name.text);
+      }
+    }
+  }
+  const fromCore = (value: ts.Expression): boolean => {
+    if (t.isParenthesizedExpression(value) || t.isAsExpression(value) || t.isSatisfiesExpression(value) ||
+      t.isNonNullExpression(value)) return fromCore(value.expression);
+    if (t.isConditionalExpression(value)) return fromCore(value.whenTrue) && fromCore(value.whenFalse);
+    if (t.isIdentifier(value)) {
+      const initializer = constValue(value);
+      return initializer !== undefined && fromCore(initializer);
+    }
+    if (!t.isCallExpression(value)) return false;
+    const target = value.expression;
+    if (t.isIdentifier(target)) return formatters.has(target.text);
+    return t.isPropertyAccessExpression(target) && target.name.text === CHALLENGE_FORMATTER &&
+      t.isIdentifier(target.expression) && modules.has(target.expression.text);
+  };
+  return nodes((node) => {
+    if (!CHALLENGE_HEADER_RE.test(stringText(node) ?? '')) return false;
+    const value = headerValue(node);
+    return value === undefined || !fromCore(value);
+  })({ source, imports: [] });
+}
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'drizzle-kit migrate': strings(/drizzle-kit\s+migrate/),
@@ -436,7 +511,7 @@ const DETECTORS: Readonly<Record<string, Detector>> = {
   'custom JSON-RPC fetch': (scan) => (callsFetch(scan).length > 0 ? jsonRpcMessages(scan) : []),
   'custom skill:// resource handlers': (scan) => (registersResources(scan).length > 0 ? skillUris(scan) : []),
   'gray-matter frontmatter parsing': packages(['gray-matter']),
-  'WWW-Authenticate header formatting': strings(/^www-authenticate$/i),
+  'WWW-Authenticate header formatting': (scan) => ownChallengeHeaders(scan),
   'NextResponse.json error wrappers': nodes((node) => (answeredStatus(node) ?? 0) >= 400),
   'custom 404 JSON responses': nodes((node) => answeredStatus(node) === 404),
   'custom AppError classes': nodes((node) => {
@@ -541,7 +616,8 @@ function localFile(from: string, module: string, files: ReadonlySet<string>): st
 }
 
 const takes = (entry: CatalogueEntry, item: Imported): boolean =>
-  item.name !== undefined && (entry.exports[item.module]?.includes(item.name) ?? false);
+  item.name !== undefined && ((entry.exports[item.module]?.includes(item.name) ?? false) ||
+    (item.module.startsWith('@agent-fabric/core/') && (entry.includedIn?.includes(item.name) ?? false)));
 
 function reachesEntry(start: Scan, { scans, entry }: Context): boolean {
   const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): `af-verify --alignment` accepts a `WWW-Authenticate` header whose value comes from `formatBearerWwwAuthenticate`, and counts entries as used when `ServiceDocument` or `ServiceShell` brings them along (new catalogue field `includedIn`: `ui-theme`, `suite-icons`; a `noPlace` for one of them is now refused). `createLocalUserSession` sets the session `name` (display name, else username). (`core-957`)
+
 ### `@agent-fabric/core`
 
 - **Non-breaking**: Add `docs/adoption/database.md` with normalized PostgreSQL/SQLite schema and migration conventions, linked from `docs/ADOPTION.md`. (`core-941`)

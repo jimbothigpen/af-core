@@ -84,12 +84,12 @@ export function generateContractDoc(contract) {
     );
   }
 
-  out.push('', '## Capability Catalogue (`catalogue`)', '', '| Id | Area | Title | Required | Applies when | Exports | Replaces |', '| --- | --- | --- | --- | --- | --- | --- |');
+  out.push('', '## Capability Catalogue (`catalogue`)', '', '| Id | Area | Title | Required | Applies when | Exports | Replaces | Included in |', '| --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const item of catalogue) {
     const exportsText = Object.entries(item.exports)
       .map(([path, names]) => `${code(path)}: ${names.map(code).join(', ')}`)
       .join('; ');
-    out.push(`| ${code(item.id)} | ${item.area} | ${cell(item.title)} | ${item.required ? 'yes' : 'no'} | ${cell(item.appliesWhen)} | ${exportsText} | ${item.replaces.map(code).join(', ')} |`);
+    out.push(`| ${code(item.id)} | ${item.area} | ${cell(item.title)} | ${item.required ? 'yes' : 'no'} | ${cell(item.appliesWhen)} | ${exportsText} | ${item.replaces.map(code).join(', ')} | ${(item.includedIn ?? []).map(code).join(', ')} |`);
   }
   return `${out.join('\n')}\n`;
 }

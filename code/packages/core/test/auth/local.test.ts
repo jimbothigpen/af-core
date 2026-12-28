@@ -1061,3 +1061,17 @@ describe('case-insensitive usernames (core-306)', () => {
     }
   });
 });
+describe('createLocalUserSession name', () => {
+  it('is the display name, else the username', async () => {
+    const sm = createSessionManager({ service: 'testsvc', secret: 'x7Qm2Lp9Vz4Kd8Rt3Wn6Yb1Hc5Jf0Sg-name' });
+    const base = { id: 'usr-1', role: 'user' as const, tenantId: 'default', username: 'alice' };
+    const nameOf = async (displayName: string | null) => {
+      const { setCookie } = createLocalUserSession(sm, { ...base, displayName });
+      const request = new Request('http://localhost/', { headers: { cookie: setCookie.split(';')[0]! } });
+      return sm.get(request)?.data?.name;
+    };
+    expect(await nameOf('Alice Example')).toBe('Alice Example');
+    expect(await nameOf(null)).toBe('alice');
+    expect(await nameOf('  ')).toBe('alice');
+  });
+});
