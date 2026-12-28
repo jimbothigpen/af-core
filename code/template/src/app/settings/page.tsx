@@ -8,6 +8,7 @@ import {
   isTemplateOidcEnabled,
 } from '@/lib/auth';
 import { TEMPLATE_SCOPES } from '@/lib/capabilities';
+import { hasAgentModel } from '@/lib/models';
 import { config } from '@/lib/server';
 
 const API_KEY_SCOPE_OPTIONS: ApiKeyScopeOption[] = TEMPLATE_SCOPES.map((scope) =>
@@ -30,6 +31,8 @@ export default async function SettingsPage() {
     user = null;
     authMethod = null;
   }
+  // Only admins see the model sections; an unreachable database is no reason to hide the page.
+  const noModel = user?.role === 'admin' && !(await hasAgentModel().catch(() => true));
 
   return (
     <AuthGate>
@@ -41,6 +44,7 @@ export default async function SettingsPage() {
         user={user}
         authMethod={authMethod}
         scopes={API_KEY_SCOPE_OPTIONS}
+        noModel={noModel}
       />
     </AuthGate>
   );

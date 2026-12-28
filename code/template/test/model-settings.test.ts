@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SCRYPT_PARAMS, hashPassword } from '@agent-fabric/core/auth';
 
 const BASE = 'http://localhost';
-const KEY = 'sk-fake-provider-secret';
+const KEY = 'fake-provider-key';
 const PG_URL = process.env.TEST_DATABASE_URL;
 
 /** What the fake model server was asked. */
@@ -258,14 +258,14 @@ describe.each([
     );
     expect(written.status).toBe(200);
     const server = await (await routes.mcpServers()).POST(
-      request('POST', '/api/mcp-servers', session, { name: 'Docs', url: 'https://93.184.215.14/mcp', scope: 'global' }),
+      request('POST', '/api/mcp-servers', session, { name: 'Docs', url: 'https://93.184.215.14/mcp', scope: 'global_optional' }),
     );
     expect(server.status).toBe(201);
 
     await restart();
     session = await signIn();
     const settings = await (await (await routes.settings()).GET(request('GET', '/api/settings', session))).text();
-    expect(settings).toMatch(/"value":30/);
+    expect(JSON.parse(settings).values).toEqual({ 'agent.decisions.retentionDays': 30 });
     const servers = await (await (await routes.mcpServers()).GET(request('GET', '/api/mcp-servers', session))).text();
     expect(servers).toContain('https://93.184.215.14/mcp');
   });

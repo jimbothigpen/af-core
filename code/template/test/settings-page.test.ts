@@ -143,13 +143,14 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
 
     const navButtons = Array.from(container.querySelectorAll('nav[aria-label="Settings sections"] button'));
     expect(navButtons.map((button) => button.textContent?.replace('Locked', '').trim())).toEqual([
-      'Sign-in', 'General', 'Preferences', 'API keys', 'Providers', 'Models', 'Agents', 'MCP servers', 'Audit log',
+      'General', 'Sign-in', 'Preferences', 'API keys', 'Providers', 'Models', 'Agents', 'MCP servers', 'Audit log',
     ]);
+    act(() => navButtons[1]!.click());
     expect(container.textContent).toContain('Signed in as Alice Admin (admin)');
     const mcpButton = navButtons.find((entry) => entry.textContent?.startsWith('MCP servers'));
     act(() => mcpButton!.click());
     expect(container.querySelector('[data-locked="true"]')).toBeNull();
-    act(() => navButtons[0]!.click());
+    act(() => navButtons[1]!.click());
 
     // Default section: sign-in / authentication
     expect(container.querySelector('[data-section="authentication"]')).not.toBeNull();

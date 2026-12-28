@@ -17,6 +17,7 @@ import { isTemplateOidcEnabled } from './auth';
 import { config } from './server';
 
 export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
+  { name: 'template:admin', description: 'Read and change settings, providers, model roles and MCP servers (admin).' },
   { name: 'template:capabilities:read', description: 'Read template health, capabilities, and status metadata.' },
   { name: 'template:mcp:run', description: 'Invoke template MCP tools over POST /api/mcp.' },
   { name: 'template:preferences:read', description: 'Read the own preferences of the key owner.' },
@@ -68,7 +69,7 @@ export const templateConfigSchema = z
     oidcIssuer: z.string().optional().describe('OIDC provider issuer URL.'),
     aiBaseUrl: z.string().optional().describe('OpenAI-compatible inference base URL.'),
     aiApiKey: z.string().optional().describe('Bearer API key for the inference endpoint.'),
-    assistantModel: z.string().optional().describe('Default model identifier for the assistant role.'),
+    assistantModel: z.string().optional().describe('Model of the agent role.'),
   })
   .strict();
 
@@ -143,11 +144,11 @@ export const templateConfigUiHints: Record<string, ConfigUiHint> = {
     order: 2,
   },
   assistantModel: {
-    label: 'Assistant Model',
-    description: 'Model identifier bound to the assistant role.',
+    label: 'Agent Model',
+    description: 'Model of the agent role until one is chosen under Settings > Models.',
     section: 'AI & Models',
     widgetHint: 'text',
-    envVar: 'AF_TEMPLATE_ROLE_ASSISTANT',
+    envVar: 'AF_TEMPLATE_ROLE_AGENT',
     order: 3,
   },
 };

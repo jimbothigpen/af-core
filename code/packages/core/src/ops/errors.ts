@@ -141,6 +141,8 @@ const coreCodes = {
   proposal_expired: { status: 410, meaning: 'The assistant proposal has expired' },
   proposal_already_decided: { status: 409, meaning: 'The assistant proposal has already been applied or rejected' },
   proposal_conflict: { status: 409, meaning: 'A target setting changed since the proposal was created' },
+  unknown_role: { status: 400, meaning: 'The service has no such model role' },
+  role_locked: { status: 409, meaning: 'The environment sets the model role' },
 } satisfies Record<string, ErrorCodeDefinition>;
 
 export type ErrorCode = CommonErrorCode | keyof typeof coreCodes;

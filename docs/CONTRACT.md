@@ -284,6 +284,8 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 | `proposal_expired` | 410 | The assistant proposal has expired |
 | `proposal_already_decided` | 409 | The assistant proposal has already been applied or rejected |
 | `proposal_conflict` | 409 | A target setting changed since the proposal was created |
+| `unknown_role` | 400 | The service has no such model role |
+| `role_locked` | 409 | The environment sets the model role |
 
 ## MCP Tool Rules (`mcpContract`)
 

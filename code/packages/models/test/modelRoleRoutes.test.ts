@@ -5,7 +5,8 @@ import { defineModelRoles, type StandardModelRoleKey } from '@agent-fabric/core/
 import { createActor, createInMemoryAuditStore, type Actor } from '@agent-fabric/core/auth';
 import { ConfigManager, createDbConfigStore } from '@agent-fabric/core/config';
 import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
-import { createOpenApiDocument, errorCodes } from '@agent-fabric/core/ops';
+import { errorCodes } from '@agent-fabric/core/contract';
+import { createOpenApiDocument } from '@agent-fabric/core/ops';
 import {
   ModelRegistry,
   buildModelRoleOpenApiRoutes,
