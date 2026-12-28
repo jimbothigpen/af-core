@@ -61,7 +61,7 @@ export function generateContractDoc(contract) {
     '- `input`: the input object refuses unknown fields.',
     '- `fields`: the same word for the same thing (below).',
     `- \`list\`: a list takes ${list(mcpContract.list.query)} and answers ${list(mcpContract.list.fields)}.`,
-    `- \`scopes\`: \`<short name>:<level>\` with level ${list(mcpContract.scopeLevels)}, and finer ones under them.`,
+    `- \`scopes\`: \`<short name>:<thing>:<verb>\` with a verb of \`rightVerbs\` (${list(rightsContract?.verbs ?? ['read', 'write', 'delete', 'run', 'approve'])}), or \`<short name>:${rightsContract?.adminVerb ?? 'admin'}\`.`,
     `- \`errors\`: a refusal carries a code from \`errorCodes\`; fields ${list(mcpContract.errorFields)}.`,
     `- Answers longer than \`maxOutputChars\` carry ${list(mcpContract.truncatedFields)}.`,
     '',

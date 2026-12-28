@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): `lintTools` now checks tool `scopes` against `rightsContract` instead of `mcpContract.scopeLevels` (removed): `<short>:<level>` (`mcpContract.scopeLevels`) -> `<short>:<thing>:<verb>` with a verb from `rightVerbs` (`read`, `write`, `delete`, `run`, `approve`) or `<short>:admin`. Rule `annotations` now reads the verb from the last segment: `write`, `delete`, `run` and `approve` are not read-only, while only `read` is. (`core-1001`)
+
 ## 0.4.8 — 2026-12-28
 
 ### Added

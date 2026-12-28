@@ -110,8 +110,10 @@ describe('lintTools', () => {
   });
 
   it('scopes: <short>:<thing>:<verb> with rightVerbs or <short>:admin', () => {
+    const write = { readOnlyHint: false, destructiveHint: true, idempotentHint: false };
     expect('scopeLevels' in mcpContract).toBe(false);
-    expect(rules({ scopes: ['msgs:message:read', 'msgs:message:delete', 'msgs:admin'] })).toEqual([]);
+    expect(rules({ scopes: ['msgs:message:read', 'msgs:admin'] })).toEqual([]);
+    expect(rules({ annotations: write, scopes: ['msgs:message:delete'] })).toEqual([]);
     expect(rules({ scopes: undefined })).toEqual([]);
     for (const scope of ['read', 'msgs:read', 'msgs:read:x', 'msgs:message:send', 'other:message:read']) {
       expect(rules({ scopes: [scope] }), scope).toEqual(['scopes']);

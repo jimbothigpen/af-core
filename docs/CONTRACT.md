@@ -303,7 +303,7 @@ A page's search field must send its text to the API, not filter only rows alread
 - `input`: the input object refuses unknown fields.
 - `fields`: the same word for the same thing (below).
 - `list`: a list takes `limit`, `cursor` and answers `items`, `nextCursor`.
-- `scopes`: `<short name>:<level>` with level `read`, `write`, `admin`, and finer ones under them.
+- `scopes`: `<short name>:<thing>:<verb>` with a verb of `rightVerbs` (`read`, `write`, `delete`, `run`, `approve`), or `<short name>:admin`.
 - `errors`: a refusal carries a code from `errorCodes`; fields `error`, `message`.
 - Answers longer than `maxOutputChars` carry `truncated`, `note`, `preview`.
 
