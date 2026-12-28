@@ -12,9 +12,10 @@ import {
   type RoleSlot,
   type RoleSlotTarget,
 } from '@agent-fabric/core/ai';
-import { assertCsrf, writeAuditLog, type Actor, type AuditStore, type CsrfConfig } from '@agent-fabric/core/auth';
-import { apiError, publicError, readJsonWithLimit, type OpenApiRoute } from '@agent-fabric/core/ops';
+import { assertCsrf, createActor, writeAuditLog, type Actor, type CsrfConfig } from '@agent-fabric/core/auth';
+import { apiError, isPublicError, readJsonWithLimit, type OpenApiRoute } from '@agent-fabric/core/ops';
 import { scrubPii } from './piiGuard.js';
+import type { ProviderRoutesAuditSink } from './providerRoutes.js';
 import type { ModelRegistry } from './registry.js';
 import { RerankerClient } from './reranker.js';
 import { ModelSlotRunner, createGatewayEndpointResolver, type ResolvedGatewayEndpoint } from './slotRunner.js';
@@ -29,12 +30,17 @@ export interface ModelRoleRoutesOptions {
   /** The service's catalogue, for example from `defineModelRoles`. */
   roles: RoleCatalogue<any>;
   registry: ModelRegistry;
-  /** The caller of a request (session or API key), or null when there is none. */
-  authorize: (request: Request) => Actor | null | Promise<Actor | null>;
-  audit: AuditStore;
+  /**
+   * The caller of a request (session or API key): null without one, false when
+   * refused. The same forms as for `createProviderRoutes`.
+   */
+  authorize: (request: Request) => Actor | Response | boolean | null | Promise<Actor | Response | boolean | null>;
+  /** Receives one `model_roles.updated` entry per save. */
+  audit?: ProviderRoutesAuditSink;
   /** Defaults to `/api/model-roles`. */
   basePath?: string;
-  csrf?: CsrfConfig;
+  /** CSRF config for writing requests; `false` turns the check off. */
+  csrf?: CsrfConfig | false;
   /** Environment for targets without a provider (`OPENAI_BASE_URL`, ...). Defaults to `process.env`. */
   env?: Record<string, string | undefined>;
   /** Time one test may take; 15 seconds at most, which is the default. */
@@ -167,7 +173,7 @@ async function tryTarget(options: ModelRoleRoutesOptions, attempt: Attempt): Pro
     return createOpenAiClient({ env: {}, baseUrl: baseURL, apiKey, headers, timeoutMs, fetch: attempt.fetch });
   };
   // Other provider types speak through their own adapter in the registry.
-  const adapter = provider && provider.type !== 'openai' ? provider : undefined;
+  const adapter = provider && (provider.type !== 'openai' || !provider.config?.baseURL) ? provider : undefined;
 
   if (category === 'chat') {
     const content = 'Reply with the single word OK.';
@@ -396,6 +402,11 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
   return body;
 }
 
+function hasAdminRight(actor: Actor, service: string): boolean {
+  const admin = ['*', 'admin', `${service}:admin`, 'core:admin'];
+  return Boolean(actor.roles?.includes('admin') || [...(actor.scopes ?? []), ...(actor.grants ?? [])].some((g) => admin.includes(g)));
+}
+
 /**
  * Request handler for the model role addresses. Every address needs the admin
  * right: the `admin` role, or an API key with `<service>:admin` or `core:admin`.
@@ -423,18 +434,17 @@ export function createModelRoleRoutes(options: ModelRoleRoutesOptions): (request
     }
 
     for (const [key, patch] of changes) await roles.saveSlot(key, patch);
-    if (changes.length > 0) {
-      await writeAuditLog(
-        {
-          actor: actor.subject,
-          authMethod: actor.authMethod,
-          tenantId: actor.tenantId,
-          resourceType: 'model_roles',
-          action: 'model_roles.updated',
-          detail: { roles: changes.map(([key]) => key) },
-        },
-        { store: options.audit },
-      );
+    if (changes.length > 0 && options.audit) {
+      const entry = {
+        actor: actor.subject ?? null,
+        authMethod: actor.authMethod ?? null,
+        tenantId: actor.tenantId,
+        resourceType: 'model_roles',
+        action: 'model_roles.updated',
+        detail: { roles: changes.map(([key]) => key) },
+      };
+      if (typeof options.audit === 'function') await options.audit(entry);
+      else await writeAuditLog(entry, { store: options.audit });
     }
     return json(describeRoles(roles));
   }
@@ -455,19 +465,23 @@ export function createModelRoleRoutes(options: ModelRoleRoutesOptions): (request
         return apiError(405, 'method_not_allowed', 'Method not allowed', { headers: { allow: allowed.join(', ') } });
       }
 
-      const actor = await options.authorize(request);
-      if (!actor) return apiError(401, 'unauthorized', 'Authentication required');
-      const isAdmin =
-        actor.roles?.includes('admin') ||
-        actor.scopes?.some((scope) => scope === `${roles.service}:admin` || scope === 'core:admin');
-      if (!isAdmin) return apiError(403, 'forbidden', 'The admin right is required');
-      assertCsrf(request, options.csrf ?? {});
+      const result = await options.authorize(request);
+      if (result instanceof Response) return result;
+      if (result === null || result === undefined) {
+        return apiError(401, 'unauthorized', 'Authentication required');
+      }
+      const actor = result === true ? createActor({ subject: 'admin', roles: ['admin'] }) : result;
+      if (!actor || !hasAdminRight(actor, roles.service)) {
+        return apiError(403, 'forbidden', 'The admin right is required');
+      }
+      if (request.method !== 'GET' && options.csrf !== false) assertCsrf(request, options.csrf ?? {});
 
       if (request.method === 'GET') return json(describeRoles(roles));
       return request.method === 'PUT' ? await save(request, actor) : await test(request);
     } catch (err) {
       if (err instanceof BadRequest) return apiError(400, err.code, err.message);
-      return publicError(err);
+      if (isPublicError(err)) return apiError(err.status, err.code, err.message, { retryAfter: err.retryAfter });
+      return apiError(503, 'service_unavailable', 'Model role service unavailable');
     }
   };
 }

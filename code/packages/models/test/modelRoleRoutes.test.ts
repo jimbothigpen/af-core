@@ -270,6 +270,18 @@ describe('access', () => {
     }
   });
 
+  it('takes the same authorize and audit forms as the provider routes', async () => {
+    const entries: unknown[] = [];
+    const audit = async (entry: unknown) => void entries.push(entry);
+    const put = () => request('/api/model-roles', 'PUT', { roles: { agent: { enabled: false } } });
+    expect((await setup({ authorize: () => false }).router(put())).status).toBe(403);
+    const teapot = new Response(null, { status: 418 });
+    expect((await setup({ authorize: () => teapot }).router(put())).status).toBe(418);
+    expect((await setup({ authorize: () => true, audit }).router(put())).status).toBe(200);
+    expect(entries).toHaveLength(1);
+    expect((await setup({ audit: undefined }).router(put())).status).toBe(200);
+  });
+
   it('refuses a cross-site write with a session cookie', async () => {
     const { router, values } = setup();
     const res = await router(
