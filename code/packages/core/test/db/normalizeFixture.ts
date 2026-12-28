@@ -12,9 +12,12 @@ const RELEASED_OPT_IN = [
   '0007_audit_logs_tenant_created_id_idx',
 ];
 
+/** `coreMigrations` as 0.4.4 had it. */
+export const core044: Migration[] = coreMigrations.filter((m) => RELEASED_CORE.includes(m.id));
+
 /** The migrations a 0.4.4 service with every core table ran. */
 export const release044: Migration[] = [
-  ...coreMigrations.filter((m) => RELEASED_CORE.includes(m.id)),
+  ...core044,
   ...[...usersMigrations, ...apiKeysMigrations, ...auditMigrations].filter((m) => RELEASED_OPT_IN.includes(m.id)),
 ];
 

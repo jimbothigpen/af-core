@@ -84,6 +84,6 @@ describe.skipIf(!testDbUrl)('0.4.4 database (PostgreSQL)', () => {
       expect(await store.touch(idHash)).toMatchObject({ sub, data: { k: idHash } });
     }
     expect(await store.revokeSubject('idp|new')).toBe(1);
-    expect(await createDbLocalUserStore(client).findById('not-a-uuid')).toBeNull();
+    expect(await createDbLocalUserStore(client).findById!('not-a-uuid')).toBeNull();
   });
 });

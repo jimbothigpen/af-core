@@ -332,9 +332,9 @@ it('does not store the plain key in the database', async () => {
         const store = createDbApiKeyStore(client, { tenantId: 'tenant-b', service: 'svc' });
         const activeLit = backend === 'postgres' ? 'true' : '1';
         const inactiveLit = backend === 'postgres' ? 'false' : '0';
-        const activeLocalId = 'local-active-1';
-        const disabledLocalId = 'local-disabled-1';
-        const otherTenantLocalId = 'local-other-tenant';
+        const activeLocalId = 'aaaaaaaa-0000-4000-8000-000000000001';
+        const disabledLocalId = 'aaaaaaaa-0000-4000-8000-000000000002';
+        const otherTenantLocalId = 'aaaaaaaa-0000-4000-8000-000000000004';
 
         const insertLocalUsersSql = `INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, created_at, updated_at)
            VALUES ('${activeLocalId}', 'tenant-b', 'local-alice', 'hash', 'user', ${activeLit}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
@@ -413,8 +413,8 @@ it('accepts keys with only apiKeysMigrations and detects local_users added later
     expect((await authenticate(serviceKey.key)).ok).toBe(true);
     await runAdvisoryMigrations(client, { migrations: localUsersMigrations });
     client.sqlite.exec(`INSERT INTO local_users (id, tenant_id, username, password_hash, role, is_active, created_at, updated_at)
-      VALUES ('local-disabled', 'acme', 'disabled', 'hash', 'user', 0, 0, 0)`);
-    const localKey = await store.create({ name: 'local', createdBy: 'local-disabled' });
+      VALUES ('aaaaaaaa-0000-4000-8000-000000000003', 'acme', 'disabled', 'hash', 'user', 0, 0, 0)`);
+    const localKey = await store.create({ name: 'local', createdBy: 'aaaaaaaa-0000-4000-8000-000000000003' });
     expect(await authenticate(localKey.key)).toMatchObject({ ok: false, status: 401, code: 'owner_inactive' });
     expect((await authenticate(serviceKey.key)).ok).toBe(true);
     const secondStore = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });

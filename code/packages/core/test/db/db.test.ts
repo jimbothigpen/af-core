@@ -291,17 +291,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(first.applied).toEqual(['0001_core_tables']);
 
     const upgrade = await runAdvisoryMigrations(client);
-    expect(upgrade.applied).toEqual([
-      '0002_local_users',
-      '0003_local_user_revocation',
-      '0004_tenant_app_config',
-      '0005_user_sessions_text_user_id',
-      '0006_idempotency',
-      '0007_events',
-      '0008_event_webhooks',
-      '0009_event_cursors',
-      '0010_event_webhook_deliveries',
-    ]);
+    expect(upgrade.applied).toEqual(coreMigrations.map((m) => m.id).filter((id) => id !== '0001_core_tables'));
     expect(upgrade.skipped).toEqual(['0001_core_tables']);
 
     const again = await runAdvisoryMigrations(client);
@@ -330,17 +320,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
 
     const upgrade = await runAdvisoryMigrations(client);
     expect(upgrade.applied).toEqual(['0003_local_user_revocation']);
-    expect(upgrade.skipped).toEqual([
-      '0001_core_tables',
-      '0002_local_users',
-      '0004_tenant_app_config',
-      '0005_user_sessions_text_user_id',
-      '0006_idempotency',
-      '0007_events',
-      '0008_event_webhooks',
-      '0009_event_cursors',
-      '0010_event_webhook_deliveries',
-    ]);
+    expect(upgrade.skipped).toEqual(coreMigrations.map((m) => m.id).filter((id) => id !== '0003_local_user_revocation'));
 
     const row = client.sqlite
       .prepare<[string], { session_version: number; password_changed_at: number | null }>(
@@ -381,7 +361,7 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(corePgTables.apiKeysExtended.hashKind).toBeDefined();
     expect(corePgTables.auditLogsExtended.ip).toBeDefined();
     expect(corePgTables.auditLogsExtended.userAgent).toBeDefined();
-    expect(corePgTables.auditLogsExtended.detailJson).toBeDefined();
+    expect(corePgTables.auditLogsExtended.detailData).toBeDefined();
 
     client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
     await runAdvisoryMigrations(client, {
@@ -394,9 +374,9 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       email: null,
       issuer: 'https://idp.example',
       oidcSubject: 'sub-ext',
-      groups: '["admins"]',
+      groups: ["admins"],
       sessionVersion: 2,
-      preferences: '{"theme":"dark"}',
+      preferences: { theme: "dark" },
       lastLoginAt: now,
       tenantId: 'tenant-x',
     });
@@ -404,9 +384,9 @@ describe('runAdvisoryMigrations (sqlite)', () => {
     expect(u?.email).toBeNull();
     expect(u?.issuer).toBe('https://idp.example');
     expect(u?.oidcSubject).toBe('sub-ext');
-    expect(u?.groups).toBe('["admins"]');
+    expect(u?.groups).toEqual(["admins"]);
     expect(u?.sessionVersion).toBe(2);
-    expect(u?.preferences).toBe('{"theme":"dark"}');
+    expect(u?.preferences).toEqual({ theme: "dark" });
 
     await client.db.insert(coreSqliteTables.apiKeysExtended).values({
       id: 'k-ext',
@@ -414,14 +394,14 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       name: 'service-key',
       keyHash: 'hash-ext',
       keyPrefix: 'af_',
-      scopes: '["read","write"]',
+      scopes: ["read", "write"],
       expiresAt: now,
       createdBy: 'u-ext',
       hashKind: 'sha256',
       tenantId: 'tenant-x',
     });
     const [k] = await client.db.select().from(coreSqliteTables.apiKeysExtended);
-    expect(k?.scopes).toBe('["read","write"]');
+    expect(k?.scopes).toEqual(["read", "write"]);
     expect(k?.createdBy).toBe('u-ext');
     expect(k?.hashKind).toBe('sha256');
 
@@ -430,13 +410,13 @@ describe('runAdvisoryMigrations (sqlite)', () => {
       action: 'key.create',
       ip: '127.0.0.1',
       userAgent: 'af-cli/1.0',
-      detailJson: '{"keyId":"k-ext"}',
+      detailData: { keyId: "k-ext" },
       tenantId: 'tenant-x',
     });
     const [a] = await client.db.select().from(coreSqliteTables.auditLogsExtended);
     expect(a?.ip).toBe('127.0.0.1');
     expect(a?.userAgent).toBe('af-cli/1.0');
-    expect(a?.detailJson).toBe('{"keyId":"k-ext"}');
+    expect(a?.detailData).toEqual({ keyId: "k-ext" });
   });
 });
 

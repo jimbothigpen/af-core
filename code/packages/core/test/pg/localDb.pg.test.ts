@@ -208,7 +208,7 @@ describe.skipIf(!testDbUrl)('localDb and audit persistence (PostgreSQL)', () => 
     const bobLowerHash = await hashPassword('pw-bob', FAST);
     await client.db.insert(corePgTables.localUsers).values([
       {
-        id: 'u-pg-bob-upper',
+        id: 'bbbbbbbb-0000-4000-8000-000000000001',
         tenantId: 'default',
         username: 'Bob',
         passwordHash: bobUpperHash,
@@ -217,7 +217,7 @@ describe.skipIf(!testDbUrl)('localDb and audit persistence (PostgreSQL)', () => 
         sessionVersion: 1,
       },
       {
-        id: 'u-pg-bob-lower',
+        id: 'bbbbbbbb-0000-4000-8000-000000000002',
         tenantId: 'default',
         username: 'bob',
         passwordHash: bobLowerHash,
@@ -239,7 +239,7 @@ describe.skipIf(!testDbUrl)('localDb and audit persistence (PostgreSQL)', () => 
         { username: 'Bob', password: 'pw-Bob' },
         { rehashOnLogin: false, dummyParams: FAST },
       );
-      expect(exact?.id).toBe('u-pg-bob-upper');
+      expect(exact?.id).toBe('bbbbbbbb-0000-4000-8000-000000000001');
 
       await expect(store.createUser({ username: 'BOB', passwordHash: bobUpperHash })).rejects.toBeInstanceOf(
         LocalUserConflictError,

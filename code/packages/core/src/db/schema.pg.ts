@@ -10,27 +10,11 @@ export const appConfig = pgTable('app_config', {
   value: text('value').notNull(),
   isSecret: boolean('is_secret').notNull().default(false),
   tenantId: text('tenant_id').notNull().default('default'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [primaryKey({ columns: [table.tenantId, table.key] })]);
 
 export const users = pgTable(
-  'users',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    email: text('email').notNull(),
-    username: text('username'),
-    displayName: text('display_name'),
-    passwordHash: text('password_hash'),
-    role: text('role').notNull().default('user'),
-    isActive: boolean('is_active').notNull().default(true),
-    tenantId: text('tenant_id').notNull().default('default'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [uniqueIndex('users_email_key').on(table.email)],
-);
-
-export const usersExtended = pgTable(
   'users',
   {
     id: uuid('id').primaryKey().defaultRandom(),
@@ -40,9 +24,9 @@ export const usersExtended = pgTable(
     passwordHash: text('password_hash'),
     issuer: text('issuer'),
     oidcSubject: text('oidc_subject'),
-    groups: text('groups').notNull().default('[]'),
+    groups: jsonb('groups').$type<string[]>().notNull().default([]),
     sessionVersion: integer('session_version').notNull().default(1),
-    preferences: text('preferences').notNull().default('{}'),
+    preferences: jsonb('preferences').$type<Record<string, unknown>>().notNull().default({}),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     role: text('role').notNull().default('user'),
     isActive: boolean('is_active').notNull().default(true),
@@ -50,49 +34,37 @@ export const usersExtended = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('users_tenant_email_key').on(table.tenantId, table.email)],
+  (table) => [uniqueIndex('users_tenant_id_email_key').on(table.tenantId, table.email)],
 );
+
+/** Same table: core has one form of it. */
+export const usersExtended = users;
 
 export const userSessions = pgTable(
   'user_sessions',
   {
     id: text('id').primaryKey(),
-    userId: text('user_id').notNull(),
-    data: text('data'),
+    subject: text('subject').notNull(),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    data: jsonb('data').$type<unknown>(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('user_sessions_user_id_idx').on(table.userId)],
+  (table) => [index('user_sessions_user_id_idx').on(table.userId), index('user_sessions_subject_tenant_id_idx').on(table.subject, table.tenantId)],
 );
 
 export const apiKeys = pgTable(
   'api_keys',
   {
-    id: text('id').primaryKey(),
+    id: uuid('id').primaryKey().defaultRandom(),
     userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     keyHash: text('key_hash').notNull(),
     keyPrefix: text('key_prefix').notNull(),
     rateLimitRpm: integer('rate_limit_rpm'),
-    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
-    revokedAt: timestamp('revoked_at', { withTimezone: true }),
-    tenantId: text('tenant_id').notNull().default('default'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
-);
-
-export const apiKeysExtended = pgTable(
-  'api_keys',
-  {
-    id: text('id').primaryKey(),
-    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
-    name: text('name').notNull(),
-    keyHash: text('key_hash').notNull(),
-    keyPrefix: text('key_prefix').notNull(),
-    rateLimitRpm: integer('rate_limit_rpm'),
-    scopes: text('scopes').notNull().default('[]'),
+    scopes: jsonb('scopes').$type<string[]>().notNull().default([]),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     createdBy: text('created_by'),
     hashKind: text('hash_kind'),
@@ -100,10 +72,15 @@ export const apiKeysExtended = pgTable(
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_prefix_idx').on(table.keyPrefix)],
+  (table) => [uniqueIndex('api_keys_key_hash_key').on(table.keyHash), index('api_keys_key_prefix_idx').on(table.keyPrefix)],
 );
 
+/** Same table: core has one form of it. */
+export const apiKeysExtended = apiKeys;
+
+/** Without the shared columns, for a table that does not have them yet. */
 export const auditLogs = pgTable(
   'audit_logs',
   {
@@ -134,7 +111,7 @@ export const auditLogsExtended = pgTable(
     detail: text('detail'),
     ip: text('ip'),
     userAgent: text('user_agent'),
-    detailJson: text('detail_json'),
+    detailData: jsonb('detail_data').$type<unknown>(),
     tenantId: text('tenant_id').notNull().default('default'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -144,7 +121,7 @@ export const auditLogsExtended = pgTable(
 export const localUsers = pgTable(
   'local_users',
   {
-    id: text('id').primaryKey(),
+    id: uuid('id').primaryKey().defaultRandom(),
     tenantId: text('tenant_id').notNull().default('default'),
     username: text('username').notNull(),
     email: text('email'),
@@ -158,8 +135,8 @@ export const localUsers = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('local_users_tenant_username_key').on(table.tenantId, table.username),
-    index('local_users_tenant_idx').on(table.tenantId),
+    uniqueIndex('local_users_tenant_id_username_key').on(table.tenantId, table.username),
+    index('local_users_tenant_id_idx').on(table.tenantId),
   ],
 );
 
@@ -168,7 +145,7 @@ export const afEvents = pgTable(
   {
     id: bigserial('id', { mode: 'number' }).primaryKey(),
     eventId: uuid('event_id').notNull(),
-    tenantId: text('tenant_id').notNull(),
+    tenantId: text('tenant_id').notNull().default('default'),
     name: text('name').notNull(),
     subject: text('subject'),
     data: jsonb('data').notNull(),
@@ -176,16 +153,18 @@ export const afEvents = pgTable(
   },
   (table) => [
     uniqueIndex('af_events_event_id_key').on(table.eventId),
-    index('af_events_tenant_name_id_idx').on(table.tenantId, table.name, table.id),
+    index('af_events_tenant_id_name_id_idx').on(table.tenantId, table.name, table.id),
   ],
 );
 
 export const afEventMarks = pgTable(
   'af_event_marks',
   {
-    tenantId: text('tenant_id').notNull(),
+    tenantId: text('tenant_id').notNull().default('default'),
     name: text('name').notNull(),
     prunedThroughId: bigint('pruned_through_id', { mode: 'number' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
 );
@@ -204,6 +183,7 @@ export const afEventWebhooks = pgTable(
     secretKey: text('secret_key').notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('af_event_webhooks_name_idx').on(table.name),
@@ -217,6 +197,7 @@ export const afEventCursors = pgTable(
     tenantId: text('tenant_id').notNull().default('default'),
     name: text('name').notNull(),
     cursor: text('cursor'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],

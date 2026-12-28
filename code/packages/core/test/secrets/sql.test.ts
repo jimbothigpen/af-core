@@ -248,7 +248,7 @@ if (pgUrl) {
       const outcomes = await Promise.allSettled(values.map(value => store.set('shared/key', value)));
       expect(outcomes.map(outcome => outcome.status)).toEqual(values.map(() => 'fulfilled'));
       const { rows } = await client.pool.query<{ version: number; value: string }>(
-        'SELECT version, value FROM app_secrets WHERE key = $1 ORDER BY version', ['shared/key'],
+        'SELECT version, encrypted_value AS value FROM app_secrets WHERE key = $1 ORDER BY version', ['shared/key'],
       );
       expect(rows.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
       expect(new Set(rows.map(row => row.value)).size).toBe(8);
@@ -425,7 +425,7 @@ describe('SqlSecretStore persistence, versions, soft delete, and async seed atom
 
     const rawRows = firstClient.sqlite
       .prepare<[], { key: string; version: number; value: string; deleted_at: number | null }>(
-        'SELECT key, version, value, deleted_at FROM app_secrets ORDER BY key, version',
+        'SELECT key, version, encrypted_value AS value, deleted_at FROM app_secrets ORDER BY key, version',
       )
       .all();
     expect(rawRows).toHaveLength(2);
@@ -587,7 +587,7 @@ describe('SqlSecretStore persistence, versions, soft delete, and async seed atom
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const transaction = withTransaction(client, async (tx) => {
         tx.sqlite
-          .prepare("INSERT INTO app_secrets (tenant_id, key, version, value, created_at, deleted_at) VALUES ('default', 'rolled-back', 1, 'x', ?, NULL)")
+          .prepare("INSERT INTO app_secrets (tenant_id, key, version, encrypted_value, created_at, deleted_at) VALUES ('default', 'rolled-back', 1, 'x', ?, NULL)")
           .run(Date.now());
         started();
         await gate;

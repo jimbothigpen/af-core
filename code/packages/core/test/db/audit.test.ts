@@ -11,6 +11,7 @@ import {
   auditMigrations,
   buildAuditLogRow,
   coreMigrations,
+  type Migration,
   corePgTables,
   coreSqliteTables,
   createAuditWriter,
@@ -30,6 +31,7 @@ import {
   type SqliteDbClient,
   type WriteAuditLogOptions,
 } from '../../src/db/index.js';
+import { core044 } from './normalizeFixture.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
 let dir: string;
@@ -45,9 +47,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function setupSqlite(): Promise<SqliteDbClient> {
+async function setupSqlite(migrations?: Migration[]): Promise<SqliteDbClient> {
   const c = (await createDbClient({ env: { DATA_DIR: dir } })) as SqliteDbClient;
-  await runAdvisoryMigrations(c);
+  await runAdvisoryMigrations(c, migrations ? { migrations } : {});
   client = c;
   return c;
 }
@@ -450,7 +452,7 @@ expect(seen).toEqual(items);
   });
 
   it('rejects filter.ip on SQLite without auditMigrations while keeping legacy behavior', async () => {
-    const c = await setupSqlite();
+    const c = await setupSqlite(core044);
     await writeAudit(
       c,
       { actor: 'alice', action: 'session.create', ip: '192.0.2.10', userAgent: 'Agent/1', tenantId: 't1' },
@@ -515,7 +517,7 @@ expect(seen).toEqual(items);
     expect(r1).toMatchObject({
       ip: '192.0.2.10',
       userAgent: 'TestAgent/1.0',
-      detailJson: JSON.stringify({ label: 'ci', token: '[REDACTED]' }),
+      detailData: { label: 'ci', token: '[REDACTED]' },
     });
     expect(JSON.parse(r1?.detail ?? '{}')).toMatchObject({
       label: 'ci',
@@ -526,7 +528,7 @@ expect(seen).toEqual(items);
     expect(r2).toMatchObject({
       ip: '198.51.100.20',
       userAgent: 'TestAgent/2.0',
-      detailJson: null,
+      detailData: null,
     });
     expect(JSON.parse(r2?.detail ?? '{}')).toEqual({
       ip: '198.51.100.20',
@@ -663,7 +665,7 @@ it('refuses update and delete on PostgreSQL while allowing inserts', async () =>
 
   it('rejects filter.ip on PostgreSQL without auditMigrations while keeping legacy behavior', async () => {
     const pgClient = await schema.createClient();
-    await runAdvisoryMigrations(pgClient);
+    await runAdvisoryMigrations(pgClient, { migrations: core044 });
 
     const id = '00000000-0000-4000-8000-000000000010';
     await writeAudit(
@@ -735,7 +737,7 @@ it('refuses update and delete on PostgreSQL while allowing inserts', async () =>
     expect(r1).toMatchObject({
       ip: '192.0.2.10',
       userAgent: 'TestAgent/1.0',
-      detailJson: JSON.stringify({ label: 'ci', token: '[REDACTED]' }),
+      detailData: { label: 'ci', token: '[REDACTED]' },
     });
     expect(JSON.parse(r1?.detail ?? '{}')).toMatchObject({
       label: 'ci',
@@ -746,7 +748,7 @@ it('refuses update and delete on PostgreSQL while allowing inserts', async () =>
     expect(r2).toMatchObject({
       ip: '198.51.100.20',
       userAgent: 'TestAgent/2.0',
-      detailJson: null,
+      detailData: null,
     });
     expect(JSON.parse(r2?.detail ?? '{}')).toEqual({
       ip: '198.51.100.20',

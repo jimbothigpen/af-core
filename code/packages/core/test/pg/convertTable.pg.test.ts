@@ -244,9 +244,9 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
 
     await client.pool.query(
       `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, rate_limit_rpm, last_used_at, revoked_at, tenant_id, created_at) VALUES
-       ('k1', $1, 'K1', 'af_1', 'h1', 60, '2025-02-01T00:00:00.000Z', NULL, 'tenant-a', '2025-01-01T00:00:00.000Z'),
-       ('k2', NULL, 'K2', 'af_2', 'h2', 60, NULL, '2025-03-01T00:00:00.000Z', 'default', '2025-01-02T00:00:00.000Z'),
-       ('k3', $2, 'K3', 'af_3', 'h3', 120, NULL, NULL, 'tenant-b', '2025-01-03T00:00:00.000Z')`,
+       ('cccccccc-0000-4000-8000-000000000001', $1, 'K1', 'af_1', 'h1', 60, '2025-02-01T00:00:00.000Z', NULL, 'tenant-a', '2025-01-01T00:00:00.000Z'),
+       ('cccccccc-0000-4000-8000-000000000002', NULL, 'K2', 'af_2', 'h2', 60, NULL, '2025-03-01T00:00:00.000Z', 'default', '2025-01-02T00:00:00.000Z'),
+       ('cccccccc-0000-4000-8000-000000000003', $2, 'K3', 'af_3', 'h3', 120, NULL, NULL, 'tenant-b', '2025-01-03T00:00:00.000Z')`,
       [u1, u2],
     );
 
@@ -416,7 +416,7 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
       );
       CREATE UNIQUE INDEX local_users_tenant_username_key ON local_users (tenant_id, username);
       CREATE INDEX local_users_tenant_idx ON local_users (tenant_id);
-      INSERT INTO local_users (id, tenant_id, username, password_hash) VALUES ('lu1', 'default', 'alice', 'hash');
+      INSERT INTO local_users (id, tenant_id, username, password_hash) VALUES ('cccccccc-0000-4000-8000-000000000004', 'default', 'alice', 'hash');
     `);
 
     await withTransaction(client, async (tx) => {
@@ -534,10 +534,10 @@ describe.skipIf(!testDbUrl)('convertTable & revertTable (PostgreSQL)', () => {
     });
 
     const { rows: idxRows } = await client.pool.query<{ tablename: string; indexname: string }>(
-      `SELECT tablename, indexname FROM pg_indexes WHERE schemaname = $1 AND indexname = 'users_email_key'`,
+      `SELECT tablename, indexname FROM pg_indexes WHERE schemaname = $1 AND indexname = 'users_tenant_id_email_key'`,
       [schema.schemaName],
     );
-    expect(idxRows).toEqual([{ tablename: 'users', indexname: 'users_email_key' }]);
+    expect(idxRows).toEqual([{ tablename: 'users', indexname: 'users_tenant_id_email_key' }]);
   });
 
   it('preserves DEFERRABLE INITIALLY DEFERRED on rewired foreign keys across convertTable and revertTable', async () => {

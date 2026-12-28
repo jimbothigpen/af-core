@@ -119,7 +119,7 @@ interface ApiKeyRow {
   keyHash: string;
   keyPrefix: string;
   rateLimitRpm: number | null;
-  scopes: string;
+  scopes: string[];
   expiresAt: Date | null;
   createdBy: string | null;
   hashKind: string | null;
@@ -146,18 +146,11 @@ function parseOptionalTimestamp(value: Date | string | null | undefined): Date |
   return parsed;
 }
 
-function parseScopes(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return parsed.filter((item): item is string => typeof item === 'string');
-    }
-  } catch {
-    // Ignore malformed JSON in legacy rows and return empty scopes.
-  }
-  return [];
+function parseScopes(stored: unknown): string[] {
+  return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === 'string') : [];
 }
+
+const UUID = /^[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}$/i;
 
 function toPublicRecord(row: ApiKeyRow): PublicApiKeyRecord {
   return {
@@ -252,6 +245,10 @@ export function createDbApiKeyStore(
   const defaultHashKind = options.hashKind ?? (options.hasher ? null : 'sha256');
   const defaultPrefixLength = options.prefixLength ?? DEFAULT_KEY_PREFIX_LENGTH;
   const { db, table, usersTable, localUsersTable } = resolveQueryTarget(client);
+  // PostgreSQL ids are `uuid`: any other string names no row and must not reach the query.
+  const isId = (value: string): boolean => client.backend !== 'postgres' || UUID.test(value);
+  // `created_by` is free text; `local_users.id` is `uuid` on PostgreSQL.
+  const localUserId = client.backend === 'postgres' ? sql`${localUsersTable.id}::text` : sql`${localUsersTable.id}`;
 
   return {
     async create(input: CreateDbApiKeyInput): Promise<CreatedApiKey> {
@@ -279,7 +276,7 @@ export function createDbApiKeyStore(
         keyHash,
         keyPrefix: generated.prefix,
         rateLimitRpm: input.rateLimitRpm ?? null,
-        scopes: JSON.stringify(scopes),
+        scopes,
         expiresAt,
         createdBy: input.createdBy ?? null,
         hashKind,
@@ -287,6 +284,7 @@ export function createDbApiKeyStore(
         revokedAt: null,
         tenantId: tenant,
         createdAt: now,
+        updatedAt: now,
       };
       const rows = await withWriteLock(client, () => db.insert(table).values(values).returning());
       const inserted = (rows[0] ?? values) as ApiKeyRow;
@@ -299,6 +297,7 @@ export function createDbApiKeyStore(
     async list(listOptions: ListDbApiKeysOptions = {}): Promise<PublicApiKeyRecord[]> {
       const conditions: SQL[] = [eq(table.tenantId, tenant)];
       if (listOptions.userId !== undefined) {
+        if (!isId(listOptions.userId)) return [];
         conditions.push(eq(table.userId, listOptions.userId));
       }
       if (listOptions.includeRevoked === false) {
@@ -313,10 +312,10 @@ export function createDbApiKeyStore(
     },
 
     async revoke(id: string, at: Date = new Date()): Promise<PublicApiKeyRecord | null> {
-      if (!id) return null;
+      if (!id || !isId(id)) return null;
       const rows = await withWriteLock(client, () => db
         .update(table)
-        .set({ revokedAt: at })
+        .set({ revokedAt: at, updatedAt: at })
         .where(and(eq(table.tenantId, tenant), eq(table.id, id), isNull(table.revokedAt)))
         .returning());
       return rows[0] ? toPublicRecord(rows[0] as ApiKeyRow) : null;
@@ -344,7 +343,7 @@ export function createDbApiKeyStore(
           localUsersTable,
           and(
             isNull(table.userId),
-            eq(table.createdBy, localUsersTable.id),
+            eq(table.createdBy, localUserId),
             eq(table.tenantId, localUsersTable.tenantId),
           ),
         );
@@ -365,13 +364,13 @@ export function createDbApiKeyStore(
     },
 
     async touchLastUsed(id: string, at: Date = new Date()): Promise<void> {
-      if (!id) return;
+      if (!id || !isId(id)) return;
       const whereClause = hasExplicitTenant
         ? and(eq(table.tenantId, tenant), eq(table.id, id))
         : eq(table.id, id);
       await withWriteLock(client, () => db
         .update(table)
-        .set({ lastUsedAt: at })
+        .set({ lastUsedAt: at, updatedAt: at })
         .where(whereClause));
     },
 

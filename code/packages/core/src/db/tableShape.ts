@@ -30,6 +30,8 @@ export class TableShapeError extends Error {
 interface ColumnSpec {
   pg: string;
   sqlite: string;
+  /** PostgreSQL type before the migrations to the database rules; accepted only by the runner. */
+  legacyPg?: string;
 }
 
 interface TableShapeSpec {
@@ -54,15 +56,15 @@ const CORE_TABLE_SHAPES: Record<CoreTableName, TableShapeSpec> = {
     extended: {
       issuer: { pg: 'text', sqlite: 'text' },
       oidc_subject: { pg: 'text', sqlite: 'text' },
-      groups: { pg: 'text', sqlite: 'text' },
+      groups: { pg: 'jsonb', sqlite: 'text', legacyPg: 'text' },
       session_version: { pg: 'integer', sqlite: 'integer' },
-      preferences: { pg: 'text', sqlite: 'text' },
+      preferences: { pg: 'jsonb', sqlite: 'text', legacyPg: 'text' },
       last_login_at: { pg: 'timestamptz', sqlite: 'integer' },
     },
   },
   api_keys: {
     base: {
-      id: { pg: 'text', sqlite: 'text' },
+      id: { pg: 'uuid', sqlite: 'text', legacyPg: 'text' },
       user_id: { pg: 'uuid', sqlite: 'text' },
       name: { pg: 'text', sqlite: 'text' },
       key_hash: { pg: 'text', sqlite: 'text' },
@@ -74,10 +76,11 @@ const CORE_TABLE_SHAPES: Record<CoreTableName, TableShapeSpec> = {
       created_at: { pg: 'timestamptz', sqlite: 'integer' },
     },
     extended: {
-      scopes: { pg: 'text', sqlite: 'text' },
+      scopes: { pg: 'jsonb', sqlite: 'text', legacyPg: 'text' },
       expires_at: { pg: 'timestamptz', sqlite: 'integer' },
       created_by: { pg: 'text', sqlite: 'text' },
       hash_kind: { pg: 'text', sqlite: 'text' },
+      updated_at: { pg: 'timestamptz', sqlite: 'integer' },
     },
   },
   audit_logs: {
@@ -96,7 +99,7 @@ const CORE_TABLE_SHAPES: Record<CoreTableName, TableShapeSpec> = {
     extended: {
       ip: { pg: 'text', sqlite: 'text' },
       user_agent: { pg: 'text', sqlite: 'text' },
-      detail_json: { pg: 'text', sqlite: 'text' },
+      detail_data: { pg: 'jsonb', sqlite: 'text' },
     },
   },
 };
@@ -133,6 +136,7 @@ function compareColumns(
   table: CoreTableName,
   backend: 'pg' | 'sqlite',
   actualColumns: Map<string, string>,
+  acceptLegacy = false,
 ): TableShapeCheckResult {
   const spec = getTableSpec(table);
   const differences: string[] = [];
@@ -142,7 +146,7 @@ function compareColumns(
     const actual = actualColumns.get(col);
     if (actual === undefined) {
       differences.push(`missing column "${col}" (expected ${expected})`);
-    } else if (actual !== expected) {
+    } else if (actual !== expected && !(acceptLegacy && backend === 'pg' && actual === types.legacyPg)) {
       differences.push(`column "${col}" has type ${actual}, expected ${expected}`);
     }
   }
@@ -150,12 +154,13 @@ function compareColumns(
   for (const [col, types] of Object.entries(spec.extended)) {
     const expected = types[backend];
     const actual = actualColumns.get(col);
-    if (actual !== undefined && actual !== expected) {
+    if (actual !== undefined && actual !== expected && !(acceptLegacy && backend === 'pg' && actual === types.legacyPg)) {
       differences.push(`column "${col}" has type ${actual}, expected ${expected}`);
     }
   }
 
   for (const [col, actual] of actualColumns.entries()) {
+    if (acceptLegacy && table === 'audit_logs' && col === 'detail_json' && actual === 'text') continue;
     if (!(col in spec.base) && !(col in spec.extended)) {
       differences.push(`unexpected column "${col}" (${actual})`);
     }
@@ -175,6 +180,7 @@ function compareColumns(
 export function checkSqliteTableShape(
   sqlite: SqliteDbClient['sqlite'],
   table: CoreTableName,
+  acceptLegacy = false,
 ): TableShapeCheckResult {
   getTableSpec(table);
   const existsRow = sqlite
@@ -192,7 +198,7 @@ export function checkSqliteTableShape(
     actualColumns.set(row.name, normalizeSqliteType(row.type));
   }
 
-  return compareColumns(table, 'sqlite', actualColumns);
+  return compareColumns(table, 'sqlite', actualColumns, acceptLegacy);
 }
 
 /**
@@ -201,6 +207,7 @@ export function checkSqliteTableShape(
 export async function checkPgTableShape(
   executor: PgRowQueryExecutor,
   table: CoreTableName,
+  acceptLegacy = false,
 ): Promise<TableShapeCheckResult> {
   getTableSpec(table);
   const existsRes = await executor.query<{ exists: number }>(
@@ -223,7 +230,7 @@ export async function checkPgTableShape(
     actualColumns.set(row.column_name, normalizePgType(row.data_type, row.udt_name));
   }
 
-  return compareColumns(table, 'pg', actualColumns);
+  return compareColumns(table, 'pg', actualColumns, acceptLegacy);
 }
 
 /**
