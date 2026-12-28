@@ -26,7 +26,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`) and base theme styles.
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
 - `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), `sendWebhook` / `isDeliverableUrl`, URL validation (`assertPublicUrl`), and response size caps.
-- `@agent-fabric/core/cache` — Redis/Sentinel config, fail-open `createCache`, `createGuardedCache` (per-operation deadline, independent cache/counter circuit breakers, `countInWindow`, `probe`), and pub-sub helpers.
+- `@agent-fabric/core/cache` — Redis/Sentinel config, fail-open `createCache`, `createGuardedCache` (per-operation deadline, independent cache/counter circuit breakers, `countInWindow`, `probe`, outage-safe `invalidate` / `subscribe` via `keysFor`), and pub-sub helpers.
 - `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`). Missing files/keys (`ENOENT`, `NoSuchKey`) and S3 responses without a body read as `null`; other storage errors propagate.
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/testing` — opt-in `fakeOidcProvider`, `fakeAfKeys`, and `temporaryDb` service-test helpers.
