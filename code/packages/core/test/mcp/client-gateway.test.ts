@@ -246,6 +246,14 @@ describe('a refusal keeps status, Retry-After and body', () => {
     expect(error).toMatchObject({ status, retryAfter: '37', body: `{"why":"${secret}"}` });
   });
 
+  it("'stateless' keeps them for an unsupported protocol version", async () => {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32022, message: 'Unsupported' } });
+    const server = await startServer((seen) => (
+      seen.method === 'tools/list' ? { status: 400, headers: { 'content-type': 'application/json' }, body } : undefined));
+    await expect(createMcpClient({ url: server.url, egress: 'private', session: 'stateless' }).listTools())
+      .rejects.toMatchObject({ status: 400, body });
+  });
+
   it('does not show the body in the message, in logs or in JSON', async () => {
     const server = await startServer((seen) => (seen.method === 'tools/list' ? refusal(429) : undefined));
     const error = await createMcpClient({ url: server.url, egress: 'private' }).listTools().catch((e: unknown) => e) as McpProtocolError;
