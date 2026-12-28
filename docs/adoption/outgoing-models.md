@@ -84,15 +84,16 @@ export async function fetchAndDeliver(
 | `safeFetch` | `maxBytes` (`DEFAULT_MAX_BYTES`) | `524_288` (`512 * 1024`) | Aborts response if body exceeds 512 KiB |
 | `safeFetch` | `timeoutMs` (`DEFAULT_TIMEOUT_MS`) | `15_000` | Total request deadline in ms, shared by all addresses of the name: when one refuses or does not answer, the next is tried, never after the request was sent |
 | `safeFetch` | `egress` | `'public'` | `'public'`, `'private'`, or `'any'`; `OUTBOUND_ALLOW_PRIVATE=true` permits private ranges |
+| `safeFetch` | `allowLoopback` | `egress !== 'public'` | Pass `allowLoopback: false` with `egress: 'private'` to allow LAN addresses while refusing loopback (`127.0.0.0/8`, `::1`, and IPv6-mapped loopback) |
 | `safeFetch` | `allowedHosts` | `OUTBOUND_ALLOWED_HOSTS` | Also reads deprecated `SCRAPER_ALLOWED_INTERNAL_HOSTS`; metadata/link-local remain blocked |
 | `safeFetch` | `allowedPorts` | `[80, 443]` | Standard HTTP/HTTPS ports only unless overridden |
-| `createGuardedFetch` | `egress` / `allowedPorts` / `connectTimeoutMs` | `'public'` / `[80, 443]` / `undefined` | `typeof fetch` compatible; internal redirect cap is `20` |
+| `createGuardedFetch` | `egress` / `allowLoopback` / `allowedPorts` / `connectTimeoutMs` | `'public'` / `egress !== 'public'` / `[80, 443]` / `undefined` | `typeof fetch` compatible (streamed); internal redirect cap is `20`; accepts `resolve` hook |
 | `sendWebhook` | `timeoutMs` | `10_000` | Uses `createGuardedFetch` with `redirect: 'error'` |
 | `sendWebhook` | `headerNames` | `X-AF-Signature`, `X-AF-Timestamp` | `sha256=<hex>` HMAC over `${timestamp}.${body}` |
 
 ### What changes for users
 
-- Requests to loopback, RFC1918 private ranges, link-local addresses, or cloud metadata hosts fail fast with `SafeFetchError` unless `egress: 'private'` (or `OUTBOUND_ALLOW_PRIVATE=true` / `allowedHosts`) is explicitly enabled; metadata and link-local destinations remain forbidden in every mode.
+- Requests to loopback, RFC1918 private ranges, link-local addresses, or cloud metadata hosts fail fast with `SafeFetchError` unless `egress: 'private'` (or `OUTBOUND_ALLOW_PRIVATE=true` / `allowedHosts`) is explicitly enabled; pass `allowLoopback: false` with `egress: 'private'` to permit private ranges while still refusing loopback (including on redirects). Metadata and link-local destinations remain forbidden in every mode.
 - `createGuardedFetch` and `sendWebhook` try the validated addresses of each target in resolver order. Another address is tried only if the connection could not be established; requests are never retried after a connection is established, and `POST` bodies are preserved across connection failures. For `createGuardedFetch`, `connectTimeoutMs` applies separately to each address (unset by default); the caller's abort signal stops the entire address loop, while `sendWebhook`'s `timeoutMs` limits the whole delivery.
 - Redirects from `https://` to `http://` are rejected, cross-origin redirects strip credential headers (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`), and responses larger than `maxBytes` abort.
 - Webhook endpoints receive `X-AF-Signature` and `X-AF-Timestamp` headers for verification.

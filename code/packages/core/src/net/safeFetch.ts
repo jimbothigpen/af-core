@@ -167,16 +167,21 @@ export function isBlockedAddress(address: string): boolean {
   return addressBlocked(address, 'public');
 }
 
-function addressBlocked(address: string, egress: 'public' | 'private' | 'any'): boolean {
+function addressBlocked(
+  address: string,
+  egress: 'public' | 'private' | 'any',
+  allowLoopback: boolean = egress !== 'public',
+): boolean {
   const parsed = parseIpLiteral(address);
   if (!parsed) return true;
   if (metadataHosts.includes(parsed.canonical)) return true;
   const checkV4 = (text: string): boolean => {
     if (metadataHosts.includes(text) || text.startsWith('169.254.')) return true;
-    if (egress === 'any') return false;
     const value = v4ToInt(text)!;
+    if (((value & 0xff000000) >>> 0) === 0x7f000000) return !allowLoopback;
+    if (egress === 'any') return false;
     if (egress === 'private' && BLOCKED_V4.some(([base, prefix]) => {
-      if (!['10.0.0.0', '100.64.0.0', '127.0.0.0', '172.16.0.0', '192.168.0.0'].includes(base)) return false; // af-verify-scrub-ignore: deliberate SSRF security blocklist
+      if (!['10.0.0.0', '100.64.0.0', '172.16.0.0', '192.168.0.0'].includes(base)) return false; // af-verify-scrub-ignore: deliberate SSRF security blocklist
       const mask = (0xffffffff << (32 - prefix)) >>> 0;
       return (value & mask) === (v4ToInt(base)! & mask);
     })) return false;
@@ -190,9 +195,9 @@ function addressBlocked(address: string, egress: 'public' | 'private' | 'any'): 
   const g0 = groups[0]!;
 
   if ((g0 & 0xffc0) === 0xfe80) return true;
-  if (egress !== 'public' && (allZero(groups, 0, 7) && groups[7] === 1 || (g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfec0)) return false;
+  if (allZero(groups, 0, 7) && groups[7] === 1) return !allowLoopback;
+  if (egress !== 'public' && ((g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfec0)) return false;
   if (allZero(groups, 0, 8)) return egress !== 'any';
-  if (allZero(groups, 0, 7) && groups[7] === 1) return true;
   if ((g0 & 0xfe00) === 0xfc00) return true;
   if ((g0 & 0xffc0) === 0xfec0) return true;
   if ((g0 & 0xff00) === 0xff00) return egress !== 'any';
@@ -320,6 +325,7 @@ export interface SafeFetchOptions {
   onResponseChunk?: (chunk: Uint8Array, headers: Headers, status: number) => boolean;
   timeoutMs?: number;
   egress?: 'public' | 'private' | 'any';
+  allowLoopback?: boolean;
   allowPrivate?: boolean;
   /** Explicit host allow-list; defaults to `OUTBOUND_ALLOWED_HOSTS` (or `SCRAPER_ALLOWED_INTERNAL_HOSTS`). */
   allowedHosts?: Iterable<string>;
@@ -442,7 +448,9 @@ export async function resolveTargets(url: URL, options: SafeFetchOptions = {}): 
     throw new SafeFetchError('dns_failed', `Could not resolve ${host}`);
   }
   if (records.length === 0) throw new SafeFetchError('dns_failed', `Could not resolve ${host}`);
-  if (records.some((record) => addressBlocked(record.address, trustedHost ? 'any' : egress))) {
+  const effectiveEgress = trustedHost ? 'any' : egress;
+  const allowLoopback = options.allowLoopback ?? (effectiveEgress !== 'public');
+  if (records.some((record) => addressBlocked(record.address, effectiveEgress, allowLoopback))) {
     throw new SafeFetchError('blocked_address', `Refusing to fetch ${host}: resolves to a private or reserved address`);
   }
   return records.map((record) => ({ url, address: record.address, family: record.family }));
