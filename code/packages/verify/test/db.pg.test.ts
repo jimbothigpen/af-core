@@ -58,9 +58,9 @@ const FIXTURES = [
      payload_json json,
      is_ready text,
      status text,
-     owner_id text
+     badwidget_id text
    )`,
-  'CREATE INDEX "wrong_owner_index" ON violating."BadWidgets" (owner_id)',
+  'CREATE INDEX "wrong_owner_index" ON violating."BadWidgets" (badwidget_id)',
   ...coreTablesSql('core_ok'),
   ...coreTablesSql('core_mutated', { 'users.email': 'integer' }),
 ];
@@ -138,9 +138,9 @@ pgSuite('inspectPg against a disposable local cluster', () => {
     expect(report.findings).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ rule: 1, column: '', present: 'BadWidgets', wanted: 'snake_case, plural' }),
-        expect.objectContaining({ rule: 1, column: 'owner_id', present: 'wrong_owner_index' }),
+        expect.objectContaining({ rule: 1, column: 'badwidget_id', present: 'wrong_owner_index' }),
         expect.objectContaining({ rule: 2, column: 'id', present: 'text' }),
-        expect.objectContaining({ rule: 3, column: 'owner_id', present: 'no foreign key' }),
+        expect.objectContaining({ rule: 3, column: 'badwidget_id', present: 'no foreign key' }),
         expect.objectContaining({ rule: 4, column: 'created_at', present: 'text' }),
         expect.objectContaining({ rule: 5, column: 'tenant_id', present: 'nullable' }),
         expect.objectContaining({ rule: 5, column: 'tenant_id', present: '(none)' }),

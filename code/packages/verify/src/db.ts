@@ -123,7 +123,28 @@ function coreShapes(): CoreShapes {
   return (cachedShapes = contract.CORE_TABLE_SHAPES);
 }
 
-export function checkTable(backend: DbBackend, table: DbTable, shapes: CoreShapes = coreShapes()): DbFinding[] {
+/** The table a `<thing>_id` column names, judged by the last word of <thing>: `source_run_id` and `run_id` name `runs`. */
+function namesTableHere(column: string, tableNames: readonly string[]): boolean {
+  const word = column.replace(/_id$/, '').split('_').pop() ?? '';
+  const plurals = [`${word}s`, `${word}es`, word.replace(/y$/, 'ies')];
+  return tableNames.map((name) => name.toLowerCase()).some((name) => plurals.some((plural) => name === plural || name.endsWith(`_${plural}`)));
+}
+
+function missingReferences(table: DbTable): string[] {
+  return table.columns
+    .filter((c) => c.name.endsWith('_id') && c.name !== 'tenant_id' && !c.primary && !table.foreignKeys.some((fk) => fk.column === c.name))
+    .map((c) => c.name);
+}
+
+/** PostgreSQL cuts names after 63 bytes; a longer wanted name can only keep its beginning and its ending. */
+const MAX_NAME = 63;
+
+export function checkTable(
+  backend: DbBackend,
+  table: DbTable,
+  shapes: CoreShapes,
+  tableNames: readonly string[],
+): DbFinding[] {
   const findings: DbFinding[] = [];
   const add = (rule: number, column: string, present: string, wanted: string): void => {
     findings.push({ rule, table: table.name, column, present, wanted });
@@ -175,11 +196,9 @@ export function checkTable(backend: DbBackend, table: DbTable, shapes: CoreShape
       add(2, 'id', id.default ?? '(none)', 'bigint identity');
     }
   }
-  for (const column of table.columns) {
-    if (column.name === 'id' || column.primary || column.name === 'tenant_id') continue;
-    if (column.name.endsWith('_id') && !table.foreignKeys.some((fk) => fk.column === column.name)) {
-      add(3, column.name, 'no foreign key', 'foreign key to the id it names');
-    }
+  for (const name of missingReferences(table)) {
+    // One that names no table of this database is a hint (checkDatabase).
+    if (namesTableHere(name, tableNames)) add(3, name, 'no foreign key', 'foreign key to the id it names');
   }
   for (const fk of table.foreignKeys) {
     if (!fk.column.endsWith('_id')) add(3, fk.column, fk.column, 'name <thing>_id');
@@ -233,7 +252,9 @@ export function checkTable(backend: DbBackend, table: DbTable, shapes: CoreShape
 
   for (const index of table.indexes) {
     const want = index.unique ? `${table.name}_${index.columns.join('_')}_key` : `${table.name}_${index.columns.join('_')}_idx`;
-    if (index.name !== want) add(1, index.columns.join(','), index.name, want);
+    const cut = want.length > MAX_NAME && index.name.length <= MAX_NAME
+      && index.name.startsWith(`${table.name}_`) && index.name.endsWith(index.unique ? '_key' : '_idx');
+    if (index.name !== want && !cut) add(1, index.columns.join(','), index.name, want.length > MAX_NAME ? `${table.name}_<shortened>${index.unique ? '_key' : '_idx'} (at most ${MAX_NAME} characters)` : want);
   }
 
   return findings;
@@ -257,9 +278,10 @@ export function checkDatabase(
   const findings: DbFinding[] = [];
   const hints: string[] = [];
   const notCompared: string[] = [];
+  const tableNames = tables.map((t) => t.name);
   for (const table of [...tables].sort((a, b) => a.name.localeCompare(b.name))) {
     if (excepted.has(table.name)) continue;
-    const tableFindings = checkTable(backend, table, shapes);
+    const tableFindings = checkTable(backend, table, shapes, tableNames);
     if (!CORE_TABLES.has(table.name)) {
       for (const fk of table.foreignKeys) {
         const source = table.columns.find((c) => c.name === fk.column);
@@ -274,6 +296,11 @@ export function checkDatabase(
     const updated = table.columns.some((c) => c.name === 'updated_at');
     if (!updated && !CORE_TABLES.has(table.name) && !table.name.startsWith('af_')) {
       hints.push(`${table.name}: no updated_at; add it where rows change`);
+    }
+    if (!CORE_TABLES.has(table.name) && !table.name.startsWith('af_')) {
+      for (const name of missingReferences(table)) {
+        if (!namesTableHere(name, tableNames)) hints.push(`${table.name}.${name}: names no table of this database; add a foreign key if it does`);
+      }
     }
   }
   return { findings, hints, notCompared, notChecked: NOT_CHECKED };
@@ -293,7 +320,8 @@ export function inspectSqlite(file: string): DbTable[] {
       const columns = db.prepare<[string], { name: string; type: string; notnull: number; dflt_value: string | null; pk: number }>('SELECT * FROM pragma_table_info(?)').all(name);
       const indexes = db.prepare<[string], { name: string; unique: number; origin: string }>('SELECT * FROM pragma_index_list(?)').all(name).flatMap((index) => {
         if (index.origin !== 'c' || index.name.startsWith('sqlite_autoindex_')) return [];
-        const cols = db.prepare<[string], { name: string | null }>('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(index.name).flatMap((c) => c.name === null ? [] : [c.name]);
+        const cols = db.prepare<[string], { name: string | null }>('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(index.name).map((c) => c.name);
+        if (!cols.every((c): c is string => c !== null)) return []; // an index on an expression has no columns to name
         return [{ name: index.name, columns: cols, unique: index.unique === 1 }];
       });
       const fks = db.prepare<[string], { from: string; table: string; to: string }>('SELECT * FROM pragma_foreign_key_list(?)').all(name).map((fk) => ({ column: fk.from, table: fk.table, target: fk.to }));

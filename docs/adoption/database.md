@@ -56,4 +56,6 @@ Only the operator may approve exceptions. Do not invent approval or add an excep
 
 An exception skips checks for the named table; every entry requires nonempty `table`, `reason`, and `approvedBy`.
 
+A `<thing>_id` that names no table of the same database is a hint, not a finding. PostgreSQL cuts names after 63 characters: where the full index name is longer, any shorter one with the table's name in front and the right ending passes.
+
 Rules not checked here: 9, append-only tables, origin of ids.

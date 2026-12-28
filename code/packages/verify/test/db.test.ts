@@ -61,6 +61,21 @@ describe.each(['pg', 'sqlite'] as const)('%s database rules', (backend) => {
     expect(report.hints.join('\n')).toContain('updated_at');
     expect(report.notChecked).toEqual('rules not checked here: 9, append-only tables, origin of ids.');
   });
+  it('reports a reference that names no table here as a hint only', () => {
+    const t = table(backend);
+    t.columns.push({ name: 'remote_job_id', type: 'text' }, { name: 'source_widget_id', type: 'text' });
+    const report = checkDatabase(backend, [t]);
+    expect(report.findings.map((f) => f.column)).toEqual(['source_widget_id']);
+    expect(report.hints).toEqual([expect.stringContaining('widgets.remote_job_id')]);
+  });
+  it('accepts a shortened index name only where the full one is over 63 characters', () => {
+    const t = table(backend);
+    const columns = ['tenant_id', 'a_rather_long_column_name', 'another_rather_long_column_name'];
+    t.indexes = [{ name: 'widgets_long_names_key', columns, unique: true }, { name: 'widgets_tenant_idx', columns: ['tenant_id'], unique: false }];
+    expect(checkDatabase(backend, [t]).findings.map((f) => f.present)).toEqual(['widgets_tenant_idx']);
+    t.indexes = [{ name: 'some_name', columns, unique: true }];
+    expect(checkDatabase(backend, [t]).findings).toHaveLength(1);
+  });
   it('requires approval for every table exception', () => {
     const t = table(backend, 'BadWidget');
     expect(() => checkDatabase(backend, [t], [{ table: t.name, reason: 'legacy', approvedBy: '' }])).toThrow(/approvedBy/);
