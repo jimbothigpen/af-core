@@ -16,7 +16,7 @@ vi.mock('next/navigation.js', () => ({
 }));
 
 import { ThemeProvider } from '../../src/ui/index.js';
-import { ServiceShell, type ServiceShellNavItem } from '../../src/next/index.js';
+import { ServiceShell, type ServiceShellNavItem, type ServiceShellSession } from '../../src/next/index.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
@@ -395,5 +395,42 @@ describe('ServiceShell', () => {
     const wideFrame = wide.querySelector('[data-service-frame="true"]');
     expect(wideFrame?.getAttribute('data-wide')).toBe('true');
     expect(wideFrame?.className).toContain('max-w-none');
+  });
+});
+
+describe('ServiceShell assistant entry (core-976)', () => {
+  const shell = (session: ServiceShellSession, nav = SAMPLE_NAV) =>
+    mount(
+      <ThemeProvider defaultMode="light">
+        <ServiceShell service={{ slug: 'af-agnt' }} nav={nav} session={session}>
+          <p>body</p>
+        </ServiceShell>
+      </ThemeProvider>,
+    );
+
+  it('adds "Assistant" for an admin without code of the service', () => {
+    const container = shell({ user: { displayName: 'Ada', role: 'admin' } });
+    const links = container.querySelectorAll('nav a[href="/assistant"]');
+    expect(links.length).toBe(2); // sidebar and bottom bar
+    expect(links[0]?.textContent).toContain('Assistant');
+  });
+
+  it('knows an admin by the list of roles', () => {
+    const container = shell({ user: { displayName: 'Ada', roles: ['user', 'admin'] } });
+    expect(container.querySelector('a[href="/assistant"]')).not.toBeNull();
+  });
+
+  it('adds nothing for others', () => {
+    for (const session of [{ user: { displayName: 'Bo', role: 'user' } }, null]) {
+      expect(shell(session).querySelector('a[href="/assistant"]')).toBeNull();
+    }
+  });
+
+  it('keeps the entry a service declares itself, without a second one', () => {
+    const container = shell({ user: { displayName: 'Ada', role: 'admin' } }, [
+      ...SAMPLE_NAV,
+      { id: 'assistant', label: 'Assistant', href: '/assistant', icon: 'assistant' },
+    ]);
+    expect(container.querySelectorAll('nav a[href="/assistant"]').length).toBe(2);
   });
 });

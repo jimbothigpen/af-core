@@ -28,7 +28,7 @@ if (url === '/api/model-roles/test') return Response.json({ message: 'Local fake
 return Response.json({ definitions: [{ key: 'agent', name: 'Agent', category: 'chat', description: 'Runs agents.' }, { key: 'embedding', name: 'Embedding', category: 'retrieval', description: 'Search vectors.' }], roles: { agent: slot, embedding: { ...slot, source: 'env', envVar: 'AF_ROLE_EMBEDDING' } } });
 }));
 const sections = standardSettingsSections({ authentication: { localEnabled: true, oidcEnabled: false, isAdmin: true }, providers: true, modelRoles: true, own: [{ id: 'own', title: 'Own', render: () => null }], audit: { unavailable: 'Unavailable' } });
-expect(sections.map(s => s.id)).toEqual(['auth', 'providers', 'models', 'own', 'audit']);
+expect(sections.map(s => s.id)).toEqual(['auth', 'providers', 'models', 'agents', 'own', 'audit']);
 const container = document.createElement('div');
 document.body.append(container);
 const root = createRoot(container);

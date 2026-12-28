@@ -27,8 +27,10 @@ import { apiError } from '../ops/errors.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
+import { createBuiltInAgentRegistry } from './definitions.js';
 import {
   NoModelForRoleError,
+  SETTINGS_AGENT_DEFINITION,
   SETTINGS_AGENT_KEY,
   SETTINGS_AGENT_VERSION,
   createSettingsAgent,
@@ -253,9 +255,9 @@ async function updateDecisionStatus(
   if (db.backend === 'postgres') {
     await db.pool.query(
       `UPDATE af_agent_decisions
-       SET status = $1, decided_by = $2, decided_at = $3, updated_at = $3
-       WHERE id = $4`,
-      [status, decidedBy, decidedBy ? now : null, id],
+       SET status = $1, decided_by = $2, decided_at = $3, updated_at = $4
+       WHERE id = $5`,
+      [status, decidedBy, decidedBy ? now : null, now, id],
     );
     return;
   }
@@ -304,6 +306,16 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
     }
 
     await options.manager.load();
+    // What an admin saved in Settings > Agents.
+    const saved = createBuiltInAgentRegistry({
+      agents: [SETTINGS_AGENT_DEFINITION],
+      settings: options.manager,
+    }).getState(SETTINGS_AGENT_KEY);
+    if (!saved.enabled) {
+      return apiError(409, 'agent_disabled', 'The assistant is turned off. Turn it on in Settings > Agents.', {
+        headers: NO_STORE_HEADERS,
+      });
+    }
     const tenantId = normalizeTenantId(actor.tenantId);
     const subject = actor.subject ?? 'admin';
     const nowFn = options.now ?? (() => new Date());
@@ -315,7 +327,9 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
       modelRoles: options.modelRoles,
       modelRole: options.modelRole,
       env: options.env,
-      additionalInstructions: options.additionalInstructions,
+      additionalInstructions: [options.additionalInstructions, saved.additionalInstructions]
+        .filter(Boolean)
+        .join('\n\n'),
       tenantId,
       onError: options.onError as AgentRunnerConfig['onError'],
     });
@@ -370,7 +384,7 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
             now: createdAt,
           });
           // Best-effort retention cleanup.
-          void pruneAgentDecisions(options.db, {
+          await pruneAgentDecisions(options.db, {
             retentionDays: resolveRetentionDays(options),
             now: nowFn,
           }).catch(() => undefined);
@@ -573,7 +587,7 @@ export function buildAssistantOpenApiRoutes(options: AssistantOpenApiOptions = {
       requestBody: z.object({ input: z.string().min(1) }),
       responses: {
         200: { description: 'SSE stream of agent events and optional proposal event', contentType: 'text/event-stream', schema: z.string() },
-        ...refusals(...common, [400, 'Bad Request'], [409, 'No model configured for role']),
+        ...refusals(...common, [400, 'Bad Request'], [409, 'No model configured for role, or the agent is turned off']),
       },
     },
     {

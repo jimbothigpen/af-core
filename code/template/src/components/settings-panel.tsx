@@ -8,7 +8,6 @@ import {
   standardSettingsSections,
   userLabel,
   type ApiKeyScopeOption,
-  type ConfigAssistantConfig,
 } from '@agent-fabric/core/ui';
 
 export interface SettingsPanelProps {
@@ -31,18 +30,6 @@ export function SettingsPanel({
   scopes = [],
 }: SettingsPanelProps) {
   const audit = useMemo(() => auditApi(), []);
-  const assistantConfig = useMemo<ConfigAssistantConfig>(
-    () => ({
-      toPublicEntries: () => [
-        { key: 'service', value: service, isSecret: false },
-        { key: 'version', value: version, isSecret: false },
-        { key: 'localLoginEnabled', value: String(localEnabled), isSecret: false },
-        { key: 'oidcEnabled', value: String(oidcEnabled), isSecret: false },
-      ],
-      isLocked: true,
-    }),
-    [service, version, localEnabled, oidcEnabled],
-  );
   const label = userLabel(user);
   const sections = standardSettingsSections({
     authentication: {
@@ -59,7 +46,6 @@ export function SettingsPanel({
     providers: true,
     mcpServers: { unavailable: 'MCP servers are not configured for this service.' },
     audit: { api: audit },
-    assistant: { config: assistantConfig, service },
   });
 
   return (

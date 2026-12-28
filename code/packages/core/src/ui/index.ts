@@ -130,28 +130,13 @@ export type {
   FieldRendererTestResult,
 } from './field-renderer.js';
 
-export {
-  CONFIG_DIFF_TOOL,
-  CONFIG_ESCALATION_TOOL,
-  ConfigAssistantPanel,
-  applyConfigDiffs,
-  buildConfigAssistantSystemPrompt,
-  extractConfigProposal,
-  extractFeatureEscalation,
-  validateConfigProposal,
-} from './config-assistant-panel.js';
-export type {
-  ConfigAssistantConfig,
-  ConfigAssistantEntry,
-  ConfigAssistantPanelProps,
-  ConfigAssistantRunner,
-  ConfigAssistantSchemaEntry,
-  ConfigDiff,
-  ConfigProposal,
-  FeatureEscalationRequest,
-  RefusedConfigDiff,
-  ValidatedConfigProposal,
-} from './config-assistant-panel.js';
+export { AssistantPage } from './assistant-page.js';
+export type { AssistantPageProps } from './assistant-page.js';
+export { AgentsPanel } from './agents-panel.js';
+export type { AgentsPanelProps } from './agents-panel.js';
+export { agentsApi } from './agentsApi.js';
+export type { AgentsApi } from './agentsApi.js';
+export { isAdminSession } from './is-admin.js';
 
 export { AssistantChat, initialAssistantChatState, readAgentSse, reduceAssistantChat } from './assistant-chat.js';
 export type {

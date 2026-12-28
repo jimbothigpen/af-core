@@ -227,6 +227,40 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(body.message).toMatch(/models/i);
     });
 
+    const chat = (route: (request: Request) => Promise<Response>) =>
+      route(
+        new Request(`${BASE_URL}/chat`, {
+          method: 'POST',
+          headers: ADMIN_HEADERS,
+          body: JSON.stringify({ input: 'Explain search.limit' }),
+        }),
+      );
+
+    it('refuses the chat while an admin has turned the settings agent off', async () => {
+      const server = await startFakeModelServer(() => ({ content: 'unused' }));
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl);
+      await manager.set('agent.builtin.settings', JSON.stringify({ enabled: false }));
+
+      const res = await chat(route);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toBe('agent_disabled');
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it('gives the model the additional instructions an admin saved', async () => {
+      const server = await startFakeModelServer(() => ({ content: 'ok' }));
+      closers.push(server.close);
+      const { route, manager } = setup(server.baseUrl);
+      await manager.set(
+        'agent.builtin.settings',
+        JSON.stringify({ enabled: true, additionalInstructions: 'Answer in German.' }),
+      );
+
+      await readSseEvents(await chat(route));
+      expect(String(server.requests[0]!.messages[0]!.content)).toContain('Answer in German.');
+    });
+
     it('streams an explanation without writing settings and records decision row', async () => {
       const server = await startFakeModelServer((_req, idx) => {
         if (idx === 0) {

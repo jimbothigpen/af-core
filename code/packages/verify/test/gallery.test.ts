@@ -60,6 +60,7 @@ describe('gallery /states 404 handling', () => {
     const outDir = join(makeTempDir('af-verify-gallery-'), 'out');
     const playwright = createRouteStatusPlaywright({
       '/settings': 200,
+      '/assistant': 200,
       '/users': 200,
       '/states': 404,
     });
@@ -80,7 +81,7 @@ describe('gallery /states 404 handling', () => {
     }
 
     const server = createServer((req, res) => {
-      if (req.url === '/settings' || req.url === '/users') {
+      if (req.url === '/settings' || req.url === '/assistant' || req.url === '/users') {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<html><body>ok</body></html>');
         return;
@@ -158,6 +159,7 @@ export const chromium = {
     const outDir = join(makeTempDir('af-verify-gallery-ok-'), 'out');
     const playwright = createRouteStatusPlaywright({
       '/settings': 200,
+      '/assistant': 200,
       '/users': 200,
       '/states': 200,
     });

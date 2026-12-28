@@ -45,6 +45,8 @@ export interface AssistantChatProps {
   title?: string;
   /** Extra controls rendered in the header. */
   actions?: ReactNode;
+  /** Rendered below the conversation, e.g. proposal cards. */
+  children?: ReactNode;
   className?: string;
 }
 
@@ -132,6 +134,7 @@ export function AssistantChat({
   placeholder = 'Ask the assistant…',
   title = 'Assistant',
   actions,
+  children,
   className,
 }: AssistantChatProps): ReactNode {
   const [chat, setChat] = useState<AssistantChatState>(() => initialAssistantChatState(greeting));
@@ -247,6 +250,7 @@ export function AssistantChat({
             ))}
           </ul>
         ) : null}
+        {children}
         {chat.error ? <p className="text-xs text-af-status-error">{chat.error}</p> : null}
       </div>
 

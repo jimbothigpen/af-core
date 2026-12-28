@@ -108,9 +108,9 @@ it('shows why the values could not be loaded', async () => {
 it('adds a General section for admins only, and none without own settings', () => {
   const admin = { isAdmin: true } as never;
   const ids = (input: Parameters<typeof standardSettingsSections>[0]) => standardSettingsSections(input).map((s) => s.id);
-  expect(ids({ authentication: admin, general: { schema } })).toEqual(['general', 'auth']);
-  expect(ids({ authentication: admin })).toEqual(['auth']);
-  expect(ids({ authentication: admin, general: { schema: defineSettings({}) } })).toEqual(['auth']);
+  expect(ids({ authentication: admin, general: { schema } })).toEqual(['general', 'auth', 'agents']);
+  expect(ids({ authentication: admin })).toEqual(['auth', 'agents']);
+  expect(ids({ authentication: admin, general: { schema: defineSettings({}) } })).toEqual(['auth', 'agents']);
   expect(ids({ authentication: { isAdmin: false } as never, general: { schema } })).toEqual(['auth']);
   expect(standardSettingsSections({ authentication: admin, general: { unavailable: 'Off' } })[0]).toMatchObject({
     id: 'general', title: 'General', canEdit: false, lockedReason: 'Off',
