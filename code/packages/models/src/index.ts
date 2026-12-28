@@ -138,6 +138,9 @@ export type {
 export { toChatModel, toEmbedder } from './coreAdapter.js';
 export type { CoreAdapterOptions } from './coreAdapter.js';
 
+export { buildModelRoleOpenApiRoutes, createModelRoleRoutes } from './modelRoleRoutes.js';
+export type { ModelRoleRoutesOptions, ModelRoleTestResult } from './modelRoleRoutes.js';
+
 export {
   buildProviderOpenApiRoutes,
   createConfigManagerProviderStore,

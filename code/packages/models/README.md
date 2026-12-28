@@ -13,6 +13,7 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 ## Subpath Exports
 
 - `@agent-fabric/models` — Full package surface including `ModelSlotRunner`, `RoleCircuitBreaker`, `resolveSlotRunner`, `toChatModel`, `toEmbedder` (`CoreAdapterOptions`), providers, registry, specialists, `scrubPii`, `SystemOneClient` (`POST /v1/systemone`), and the fail-open `RerankerClient` (`POST /rerank`).
+- `createModelRoleRoutes({ roles, registry, authorize, audit })` (from `@agent-fabric/models`) — request handler for `GET`, `PUT /api/model-roles` and `POST /api/model-roles/test`. Needs the `admin` role or an API key with `<service>:admin` or `core:admin`. A role set by `AF_<SERVICE>_ROLE_<ROLE>` is locked. `buildModelRoleOpenApiRoutes()` describes the addresses.
 - `@agent-fabric/models/providers` — Provider adapters (`OpenAIProvider`, `AnthropicProvider`, `GeminiProvider`, `GroqProvider`, `OllamaProvider`, `LMStudioProvider`, `LemonadeProvider`, `TransformersProvider`), `createProviderInstance`, and `getModelProvidersUIConfigSection`.
 - `@agent-fabric/models/registry` — `ModelRegistry` and `createInMemoryRegistryCache` for provider management and model discovery.
 - `@agent-fabric/models/specialists` — `extractTextWithOcr`, `synthesizeSpeech`, `transcribeAudio`, `transcribeAudioWithStt`, and `sanitizeSpeechText`.

@@ -1640,6 +1640,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'model-role-routes',
+    area: 'models',
+    title: 'Server side of the model roles (read, save, test)',
+    exports: {
+      '@agent-fabric/models': ['buildModelRoleOpenApiRoutes', 'createModelRoleRoutes'],
+    },
+    appliesWhen: 'The service lets an administrator or API client configure its model roles.',
+    replaces: ['own /api/model-roles handlers', 'own per-role model connection tests'],
+    required: false,
+  }),
+  entry({
     id: 'models-rerank',
     area: 'models',
     title: 'Models reranker and SystemOne client',
