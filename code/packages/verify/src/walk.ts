@@ -508,8 +508,46 @@ async function auditActions(page: Page): Promise<string[]> {
   return actions;
 }
 
+interface AuthCapabilities {
+  local: boolean;
+  oidc: boolean;
+}
+
+/** Verifies `/login` against `/api/auth/capabilities` (local only, SSO only, or both). */
+async function checkLoginPage(page: Page, where: string, capabilities: AuthCapabilities): Promise<void> {
+  const ssoButton = button(page, 'Sign in with SSO');
+  const localButton = button(page, 'Local admin sign in');
+  const username = field(page, 'Username');
+  const password = field(page, 'Password');
+
+  if (capabilities.local && !capabilities.oidc) {
+    await appear(username, `${where}: no sign-in form`);
+    await appear(password, `${where}: no sign-in form`);
+    need((await ssoButton.count()) === 0, `${where}: unexpected SSO sign-in button`);
+    return;
+  }
+
+  if (!capabilities.local && capabilities.oidc) {
+    await appear(ssoButton, `${where}: no SSO sign-in button`);
+    need((await username.count()) === 0 && (await password.count()) === 0, `${where}: unexpected sign-in form`);
+    need((await localButton.count()) === 0, `${where}: unexpected Local admin sign in button`);
+    return;
+  }
+
+  await appear(ssoButton, `${where}: no SSO sign-in button`);
+  await click(localButton, `${where}: no Local admin sign in button`);
+  await appear(username, `${where}: no sign-in form`);
+  await appear(password, `${where}: no sign-in form`);
+}
+
 /** The pages as a visitor and as the admin see them, with every console error. */
-async function lookAt(context: WalkContext, cookies: unknown[], path: string, problems: string[]): Promise<void> {
+async function lookAt(
+  context: WalkContext,
+  cookies: unknown[],
+  path: string,
+  problems: string[],
+  capabilities?: AuthCapabilities,
+): Promise<void> {
   for (const width of [1440, 390]) {
     for (const colorScheme of ['light', 'dark'] as const) {
       const { browserContext, page } = await newPage(context, { viewport: { width, height: 900 }, colorScheme });
@@ -518,15 +556,18 @@ async function lookAt(context: WalkContext, cookies: unknown[], path: string, pr
         if (message.type() === 'error') problems.push(`${where}: ${message.text()} ${message.location().url}`.trim());
       });
       page.on('pageerror', (error) => problems.push(`${where}: ${error.message}`));
-      if (cookies.length) await browserContext.addCookies(cookies);
-      const status = await open(context, page, path);
-      if (status !== 200) problems.push(`${where}: HTTP ${status}`);
-      else if (cookies.length) {
-        await appear(page.locator('[data-component="settings-page"]'), `${where}: no settings page`);
-      } else {
-        await appear(field(page, 'Password'), `${where}: no sign-in form`);
+      try {
+        if (cookies.length) await browserContext.addCookies(cookies);
+        const status = await open(context, page, path);
+        if (status !== 200) problems.push(`${where}: HTTP ${status}`);
+        else if (cookies.length) {
+          await appear(page.locator('[data-component="settings-page"]'), `${where}: no settings page`);
+        } else {
+          await checkLoginPage(page, where, capabilities!);
+        }
+      } finally {
+        await browserContext.close();
       }
-      await browserContext.close();
     }
   }
 }
@@ -824,8 +865,14 @@ export const WALK_STEPS: readonly WalkStep[] = [
       const spec = await get('/api/openapi.json');
       need(spec.openapi && Object.keys(spec.paths ?? {}).length, '/api/openapi.json describes no path');
       need(spec.info?.version === health.version, 'OpenAPI and health name different versions');
+      const capabilities = await get('/api/auth/capabilities');
+      need(
+        typeof capabilities.local === 'boolean' && typeof capabilities.oidc === 'boolean',
+        '/api/auth/capabilities answers no local/oidc flags',
+      );
+      need(capabilities.local || capabilities.oidc, '/api/auth/capabilities enables neither local nor SSO sign-in');
       const problems: string[] = [];
-      await lookAt(context, [], '/login', problems);
+      await lookAt(context, [], '/login', problems, { local: capabilities.local, oidc: capabilities.oidc });
       await admin(context);
       await lookAt(context, await context.session!.cookies(), '/settings', problems);
       need(problems.length === 0, [...new Set(problems)].slice(0, 5).join('; '));

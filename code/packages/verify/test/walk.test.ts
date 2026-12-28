@@ -345,4 +345,27 @@ describe('walk step 11 login page', () => {
     }));
     expect(result.status).toBe('missing');
   });
+
+  it('fails when SSO-only capabilities show a sign-in form', async () => {
+    const result = await runStep11({ local: false, oidc: true }, () => ({
+      ssoButton: true,
+      localButton: false,
+      usernameField: true,
+      passwordField: true,
+    }));
+    expect(result.status).toBe('missing');
+  });
+
+  it('fails when both capabilities are on and clicking Local admin sign in does not open two fields', async () => {
+    const result = await runStep11({ local: true, oidc: true }, () => ({
+      ssoButton: true,
+      localButton: true,
+      usernameField: false,
+      passwordField: false,
+      onLocalClick: (state) => {
+        state.usernameField = true;
+      },
+    }));
+    expect(result.status).toBe('missing');
+  });
 });

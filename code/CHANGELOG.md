@@ -13,6 +13,10 @@
 - **Breaking** (`@agent-fabric/core`): `convertTable` checks every value before its first change and throws `MigrationValueError` with table, column, the primary key of the first ten rows, the number of all of them, and type and length of each value, never the value. Values that converted before now stop it: an upper-case UUID on PostgreSQL, a text time that is not ISO 8601, a `NULL` or empty id on SQLite, and text in a whole-number column on SQLite. A converter function now runs twice for every row. (`core-985`)
 - **Breaking** (`@agent-fabric/models`, `af-template`): `scrubPii` now uses `pii_guard` instead of `piiGuard` for slot lookup, target priority, and circuit-breaker events (no alias), `transcribeAudio` no longer falls back to `audioUnderstanding` (`stt` carries its own fallback list), and `af-template` and `modelRoleRoutes` no longer translate `piiGuard` in `getRoleSlot`. (`core-987`)
 
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` step 11 now checks `/api/auth/capabilities` and accepts local-only (immediate form), SSO-only (`Sign in with SSO` button without form), and both (`Sign in with SSO` button plus two-field form after clicking `Local admin sign in`). (`core-988`)
+
 ## 0.4.6 — 2026-12-28
 
 ### Added
