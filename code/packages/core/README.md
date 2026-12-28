@@ -482,6 +482,12 @@ Pinned ioredis 6.1.1 does not prefix pub/sub channels. Keep explicit channel
 names for `publishChannel` / `subscribeChannel` in both patterns. `SCAN` match
 patterns and returned keys also require explicit handling.
 
+`createGuardedCache` requires `keyPrefix` (throws at once when empty after trim
+or `'af:'`): use one prefix per service and purpose (for example
+`af:keys:cache:`). Counters (`countInWindow`) below the same prefix are cleared
+by a full sweep as well, so counters get a cache of their own prefix. `del` is
+best effort; what must be gone after an outage goes through `invalidate`.
+
 ## af-keys Introspection Availability
 
 `createAfKeysClient().introspect()` returns a status-discriminated result: `active`, `inactive` (revoked, expired, unknown or kill-switched) or `unavailable` (timeout, network error, af-keys `5xx`, af-keys `429` (mapped to `503`, not `429`), unparseable body, client throttle, or `introspect_auth_failed` when af-keys rejects `AF_KEYS_INTROSPECT_TOKEN`). `unavailable` never authorizes and keeps `active: false`. Map results with `afKeysIntrospectionFailure()`: `401` inactive, `403` kill-switch, `429` throttled, `503` unavailable, with `Retry-After`. Never answer `401` for `unavailable`: `401` signals a bad credential. OpenCode was observed to mark a server needs-auth after `401` and not reconnect for the session; other clients' behavior is unverified.

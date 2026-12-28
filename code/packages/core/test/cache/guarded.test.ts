@@ -161,9 +161,16 @@ function makeFakeRedis(opts: FakeRedisOptions = {}) {
 }
 
 describe('createGuardedCache (unit)', () => {
+  it('refuses an empty or global af: keyPrefix', () => {
+    expect(() => createGuardedCache({ keyPrefix: '' })).toThrow(/keyPrefix/);
+    expect(() => createGuardedCache({ keyPrefix: '   ' })).toThrow(/keyPrefix/);
+    expect(() => createGuardedCache({ keyPrefix: 'af:' })).toThrow(/keyPrefix/);
+  });
+
   it('is disabled and never connects when no Redis config or URL is given', async () => {
     let connects = 0;
     const cache = createGuardedCache({
+      keyPrefix: 'svc:',
       connect: async () => {
         connects += 1;
         return makeFakeRedis().client;
@@ -200,6 +207,7 @@ describe('createGuardedCache (unit)', () => {
     const fake = makeFakeRedis({ hang: true });
     const cache = createGuardedCache({
       redisUrl: 'redis://127.0.0.1:6379',
+      keyPrefix: 'svc:',
       opTimeoutMs: 50,
       breakerMs: 5000,
       connect: async () => fake.client,
@@ -222,10 +230,11 @@ describe('createGuardedCache (unit)', () => {
   it('retries a failed or hanging connect after breakerMs', async () => {
     let attempts = 0;
     const fake = makeFakeRedis();
-    fake.store.set('af:k', JSON.stringify('ok'));
+    fake.store.set('svc:k', JSON.stringify('ok'));
 
     const cache = createGuardedCache({
       redisUrl: 'redis://127.0.0.1:6379',
+      keyPrefix: 'svc:',
       opTimeoutMs: 50,
       breakerMs: 60,
       connect: async () => {
@@ -252,6 +261,7 @@ describe('createGuardedCache (unit)', () => {
     const fake = makeFakeRedis({ failOn });
     const cache = createGuardedCache({
       redisUrl: 'redis://127.0.0.1:6379',
+      keyPrefix: 'svc:',
       opTimeoutMs: 50,
       breakerMs: 5000,
       connect: async () => fake.client,
@@ -269,6 +279,7 @@ describe('createGuardedCache (unit)', () => {
     failOn.add('get');
     const cache2 = createGuardedCache({
       redisUrl: 'redis://127.0.0.1:6379',
+      keyPrefix: 'svc:',
       opTimeoutMs: 50,
       breakerMs: 5000,
       connect: async () => makeFakeRedis({ failOn }).client,
@@ -283,9 +294,10 @@ describe('createGuardedCache (unit)', () => {
   it('probe ignores an open breaker and resets it on success', async () => {
     const failOn = new Set<string>(['get']);
     const fake = makeFakeRedis({ failOn });
-    fake.store.set('af:k', JSON.stringify('recovered'));
+    fake.store.set('svc:k', JSON.stringify('recovered'));
     const cache = createGuardedCache({
       redisUrl: 'redis://127.0.0.1:6379',
+      keyPrefix: 'svc:',
       opTimeoutMs: 50,
       breakerMs: 5000,
       connect: async () => fake.client,
@@ -603,7 +615,7 @@ describe('createGuardedCache invalidation and subscribe', () => {
     await cache.set('item:h1', { active: true }, 30);
     expect(await cache.invalidate({ kind: 'item', id: 'h1' })).toBe(true);
     expect(r.store.size).toBe(0);
-    expect(await createGuardedCache<TestEvent>({ keysFor: testKeysFor }).invalidate({ kind: 'all' })).toBe(true);
+    expect(await createGuardedCache<TestEvent>({ keyPrefix: 'svc:', keysFor: testKeysFor }).invalidate({ kind: 'all' })).toBe(true);
     await cache.close();
   });
 

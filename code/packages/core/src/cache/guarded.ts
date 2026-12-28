@@ -20,8 +20,12 @@ export interface GuardedCacheOptions<E = unknown> {
   redisConfig?: RedisConnectionConfig;
   /** Standalone Redis URL (ignored if `redisConfig` is provided). */
   redisUrl?: string;
-  /** Key prefix prepended to keys not already starting with it; defaults to `'af:'`. */
-  keyPrefix?: string;
+  /**
+   * Required key prefix per service and purpose (for example `'af:keys:cache:'`).
+   * Counters (`countInWindow`) under the same prefix are cleared by a full sweep,
+   * so give counters their own prefix. Must be non-empty and not `'af:'`.
+   */
+  keyPrefix: string;
   /** Pub/sub channel for invalidation events; defaults to `${keyPrefix}invalidate`. */
   invalidationChannel?: string;
   /** Maps a domain invalidation event to exact keys, prefixes, or a full sweep. */
@@ -109,9 +113,19 @@ async function retryOnce(work: () => Promise<void>): Promise<void> {
 /**
  * Builds a fail-open Redis cache and fixed-window counter with per-operation
  * deadlines and independent circuit breakers for cache operations and counters.
+ *
+ * Use one `keyPrefix` per service and purpose (for example `'af:keys:cache:'`).
+ * Counters (`countInWindow`) below the same prefix are cleared by a full sweep
+ * (`invalidate` with `all: true` or >64 queued events), so counters get a cache
+ * of their own prefix. `del` is best effort; what must be gone after an outage
+ * goes through `invalidate`.
  */
-export function createGuardedCache<E = unknown>(options: GuardedCacheOptions<E> = {}): GuardedCache<E> {
-  const prefix = options.keyPrefix ?? 'af:';
+export function createGuardedCache<E = unknown>(options: GuardedCacheOptions<E>): GuardedCache<E> {
+  const trimmedPrefix = typeof options.keyPrefix === 'string' ? options.keyPrefix.trim() : '';
+  if (!trimmedPrefix || trimmedPrefix === 'af:') {
+    throw new Error("createGuardedCache: keyPrefix must be a non-empty prefix per service and purpose (not 'af:')");
+  }
+  const prefix = options.keyPrefix;
   const channel = options.invalidationChannel ?? `${prefix}invalidate`;
   const opTimeoutMs = options.opTimeoutMs ?? DEFAULT_GUARDED_OP_TIMEOUT_MS;
   const invalidateTimeoutMs = Math.max(opTimeoutMs, 1000);
