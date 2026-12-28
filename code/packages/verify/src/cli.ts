@@ -177,6 +177,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
         localBuild: options.localBuild,
         write: options.write,
         fakeHost: options.fakeHost,
+        api: options.api,
       }),
     });
   }

@@ -6,6 +6,10 @@
  * `--url <running service> [--cookie-file <file>]` leaves nothing behind unless
  * `--write` is given. `--local <dir>` starts the built service in `<dir>` with an
  * empty database and runs every step. The steps are in docs/adoption/walk.md.
+ *
+ * The browser walk notes every `/api/` request and ends with one more result,
+ * `api`: each is described in `/api/openapi.json` and accepts an API key.
+ * `--api --local` runs the walk of `walk-api.ts` instead, without a browser.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -16,6 +20,8 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { CheckFn, CheckResult } from './exec.js';
+import { checkApiRequestsCoverage, type ApiRequestRecord } from './http.js';
+import type { WalkApiOptions, WalkApiResult } from './walk-api.js';
 import { FAKE_CHAT_MODEL, FAKE_TOOL_NAME, startFakeServer, type FakeServer } from './walkFake.js';
 import { parseCookieFile } from './shell.js';
 
@@ -113,6 +119,7 @@ interface Page extends Pick<Locator, 'locator' | 'getByRole' | 'getByLabel'> {
   evaluate<T, Arg>(fn: (arg: Arg) => T | Promise<T>, arg: Arg): Promise<T>;
   on(event: 'console', listener: (message: { type(): string; text(): string; location(): { url: string } }) => void): void;
   on(event: 'pageerror', listener: (error: Error) => void): void;
+  on(event: 'request', listener: (request: { method(): string; url(): string }) => void): void;
   setDefaultTimeout(ms: number): void;
   close(): Promise<void>;
 }
@@ -164,7 +171,19 @@ export interface WalkContext {
   undo: { what: string; run(): Promise<void> }[];
   /** Audit actions that the steps so far must have left. */
   expected: { step: string; action: RegExp }[];
+  /** Every `/api/` request of the walk so far. */
+  apiRequests: ApiRequestRecord[];
 }
+
+/** Notes the request when it goes to an `/api/` address of the walked service. */
+export function noteApiRequest(requests: ApiRequestRecord[], base: string, method: string, url: string): void {
+  const target = new URL(url, base);
+  if (target.origin !== new URL(base).origin || !target.pathname.startsWith('/api/')) return;
+  requests.push({ method: method.toUpperCase(), path: target.pathname });
+}
+
+const note = (context: WalkContext, method: string, path: string) =>
+  noteApiRequest(context.apiRequests, context.base, method, `${context.base}${path}`);
 
 const random = () => randomBytes(4).toString('hex');
 const newPassword = () => `Walk-${randomBytes(12).toString('hex')}`;
@@ -202,6 +221,7 @@ async function newPage(context: WalkContext, options?: Parameters<Browser['newCo
   const browserContext = await context.browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
   const page = await browserContext.newPage();
   page.setDefaultTimeout(context.timeoutMs);
+  page.on('request', (request) => noteApiRequest(context.apiRequests, context.base, request.method(), request.url()));
   return { browserContext, page };
 }
 
@@ -343,6 +363,7 @@ function restoreSetting(context: WalkContext, page: Page, { key, value, saved }:
 }
 
 async function mcpCall(context: WalkContext, key: string, method: string, params: unknown = {}): Promise<Answer> {
+  note(context, 'POST', '/api/mcp');
   const response = await fetch(`${context.base}/api/mcp`, {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
@@ -359,8 +380,10 @@ async function mcpCall(context: WalkContext, key: string, method: string, params
   return { status: response.status, body };
 }
 
-const restWithKey = async (context: WalkContext, key: string) =>
-  (await fetch(`${context.base}/api/user/preferences`, { headers: { authorization: `Bearer ${key}` } })).status;
+async function restWithKey(context: WalkContext, key: string): Promise<number> {
+  note(context, 'GET', '/api/user/preferences');
+  return (await fetch(`${context.base}/api/user/preferences`, { headers: { authorization: `Bearer ${key}` } })).status;
+}
 
 async function fakeServer(context: WalkContext): Promise<FakeServer> {
   context.fake ??= await startFakeServer({ host: context.fakeHost });
@@ -786,6 +809,7 @@ export const WALK_STEPS: readonly WalkStep[] = [
     writes: false,
     async run(context) {
       const get = async (path: string) => {
+        note(context, 'GET', path);
         const response = await fetch(`${context.base}${path}`);
         need(response.status === 200, `GET ${path} answers ${response.status}`);
         return (await response.json()) as Record<string, any>;
@@ -805,6 +829,59 @@ export const WALK_STEPS: readonly WalkStep[] = [
   },
 ];
 
+// --- The /api/ addresses the walk called ----------------------------------------
+
+interface WalkKey {
+  key: string;
+  revoke(): Promise<void>;
+}
+
+/**
+ * Throws what is missing of the noted `/api/` requests. The probe of a key sends
+ * the requests again (with an empty body), so only a walk that writes makes one.
+ */
+export async function checkWalkApiCoverage(
+  context: Pick<WalkContext, 'base' | 'write' | 'timeoutMs' | 'apiRequests'>,
+  makeKey: () => Promise<WalkKey>,
+): Promise<void> {
+  const requests = [...context.apiRequests];
+  need(requests.length, 'the walk noted no /api/ request');
+  const made = context.write ? await makeKey() : undefined;
+  let items;
+  try {
+    items = await checkApiRequestsCoverage({ baseUrl: context.base, apiKey: made?.key, requests, timeoutMs: context.timeoutMs });
+  } finally {
+    await made?.revoke();
+  }
+  const failures = items.flatMap((item) => (item.message ? [item.message] : []));
+  need(failures.length === 0, failures.join('; '));
+  if (!made) throw new WalkSkip('all described in /api/openapi.json; whether they accept an API key needs --write');
+}
+
+/** A key with every right the service names, made with the admin's session. */
+async function adminKey(context: WalkContext): Promise<WalkKey> {
+  const page = await admin(context);
+  const capabilities = await api(page, '/api/capabilities');
+  const scopes = ((capabilities.body?.scopes ?? []) as (string | { name: string })[])
+    .map((scope) => (typeof scope === 'string' ? scope : scope.name));
+  const made = await api(page, '/api/keys', 'POST', { name: `walk-api-${random()}`, scopes });
+  need(typeof made.body?.key === 'string', `POST /api/keys answers ${made.status}`);
+  return {
+    key: made.body.key,
+    revoke: async () => {
+      const { status } = await api(page, `/api/keys/${encodeURIComponent(made.body.id)}`, 'DELETE');
+      need(status === 200, `the key of the coverage check was not revoked (${status})`);
+    },
+  };
+}
+
+const API_COVERAGE_STEP: WalkStep = {
+  id: 'api',
+  title: 'every /api/ request of the walk is described and accepts an API key',
+  writes: false,
+  run: (context) => checkWalkApiCoverage(context, () => adminKey(context)),
+};
+
 // --- The check -----------------------------------------------------------------
 
 export interface WalkCheckOptions {
@@ -821,6 +898,28 @@ export interface WalkCheckOptions {
   timeoutMs?: number;
   /** Optional `playwright-core` module override (used by tests). */
   playwright?: WalkPlaywright;
+  /** With `localBuild`: run the walk over the API alone, without a browser. */
+  api?: boolean;
+  /** Optional API walk override (used by tests). */
+  walkApi?: (options: WalkApiOptions) => Promise<WalkApiResult>;
+}
+
+async function runApiOnly(options: WalkCheckOptions): Promise<{ ok: boolean; detail: string; output: string }> {
+  const dir = resolve(options.dir);
+  let walk = options.walkApi;
+  if (!walk) {
+    if (!existsSync(join(dir, '.next'))) throw new Error(`no build in ${dir}: run npm run build first`);
+    // Loaded here, so that the other commands of the built CLI need no core.
+    ({ runWalkApi: walk } = await import('./walk-api.js'));
+  }
+  const databaseUrl = process.env.DB_BACKEND === 'postgres' ? process.env.DATABASE_URL : undefined;
+  const { ok, steps, output } = await walk({ dir, databaseUrl, timeoutMs: options.timeoutMs });
+  const failed = steps.filter((step) => step.status === 'failed');
+  const detail = [
+    `${steps.length - failed.length}/${steps.length} steps passed`,
+    failed.length ? `missing in step ${failed.map((step) => step.id).join(', ')}` : '',
+  ].filter(Boolean).join(', ');
+  return { ok, detail, output };
 }
 
 interface LocalService {
@@ -947,6 +1046,11 @@ export function walkCheck(options: WalkCheckOptions): CheckFn {
     let local: LocalService | undefined;
     let context: WalkContext | undefined;
     try {
+      if (options.api) {
+        if (!options.localBuild) return done(false, '--api needs --local');
+        const result = await runApiOnly(options);
+        return done(result.ok, result.detail, result.output);
+      }
       const playwright = options.playwright ?? (await loadPlaywright());
       let cookies: unknown[] = [];
       if (options.localBuild) local = await startLocal(options.dir, options.fakeHost);
@@ -966,8 +1070,9 @@ export function walkCheck(options: WalkCheckOptions): CheckFn {
         created: [],
         undo: [],
         expected: [],
+        apiRequests: [],
       };
-      const results = await runWalkSteps(WALK_STEPS, context, { write });
+      const results = await runWalkSteps([...WALK_STEPS, API_COVERAGE_STEP], context, { write });
       const left = local ? [] : await cleanUp(context);
       const missing = results.filter((result) => result.status === 'missing');
       const skipped = results.filter((result) => result.status === 'skipped');

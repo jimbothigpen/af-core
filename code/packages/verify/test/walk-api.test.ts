@@ -169,20 +169,6 @@ describe('walk-api steps', () => {
       timeoutMs: 60_000,
     });
     const byId = new Map(result.steps.map((s) => [s.id, s]));
-    for (const id of [
-      'ui-disabled',
-      'public-endpoints',
-      'mint-key',
-      'settings-and-preferences',
-      'providers-and-roles',
-      'mcp-servers-and-agents',
-      'assistant-and-mcp',
-    ]) {
-      expect(byId.get(id)?.status, `${id}: ${byId.get(id)?.detail ?? ''}`).toBe('passed');
-    }
-    // Template on batch/0.4.6 currently rejects API keys on /api/keys and /api/audit (session-only).
-    expect(byId.get('api-coverage')?.status).toBe('failed');
-    expect(byId.get('api-coverage')?.detail).toContain('/api/keys');
-    expect(byId.get('api-coverage')?.detail).toContain('/api/audit');
+    expect(result.ok, result.output).toBe(true);
   }, 90_000);
 });

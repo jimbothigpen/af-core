@@ -16,7 +16,6 @@ import { createRequire } from 'node:module';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_SCRYPT_PARAMS, hashPassword } from '@agent-fabric/core/auth';
 import { checkApiRequestsCoverage, type ApiRequestRecord } from './http.js';
 
 export interface FakeApiWalkServer {
@@ -421,6 +420,8 @@ export async function runWalkApi(options: WalkApiOptions): Promise<WalkApiResult
   try {
     if (!baseUrl) {
       if (!options.dir) throw new Error('runWalkApi requires either dir or baseUrl');
+      // Loaded here, so that the other commands of the built CLI need no core.
+      const { DEFAULT_SCRYPT_PARAMS, hashPassword } = await import('@agent-fabric/core/auth');
       const port = await getFreePort();
       baseUrl = `http://127.0.0.1:${port}`;
       dataDir = mkdtempSync(join(tmpdir(), 'af-walk-api-'));

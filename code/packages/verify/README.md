@@ -45,6 +45,10 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 
 `af-verify --only walk --local <dir>` or `--url <base-url> --cookie-file <file> [--write]` goes through a service in a real browser (needs `playwright-core`). Steps: [docs/adoption/walk.md](https://github.com/jimbothigpen/af-core/blob/main/docs/adoption/walk.md).
 
+The browser walk notes every `/api/` request and ends with the result `api`: each is described in `/api/openapi.json` and accepts an API key (sign-in, sign-out and the own password need none). The key check sends the requests again with an empty body, so against `--url` it runs only with `--write`.
+
+`af-verify --only walk --api --local <dir>` walks over the API alone: the service starts with `UI_ENABLED=false`, the walk signs in once, makes an API key and uses only that key. No browser is needed.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
