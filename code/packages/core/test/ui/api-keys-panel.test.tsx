@@ -160,6 +160,7 @@ describe('ApiKeysPanel', () => {
       name: 'Deploy Key',
       scopes: ['read'],
       expiresAt: null,
+      rateLimitRpm: null,
     });
 
     const secretEl = document.body.querySelector('[data-secret-once="true"]');
@@ -562,5 +563,144 @@ describe('ApiKeysPanel', () => {
     expect(customContainer.querySelector('[data-state="empty"]')).toBeNull();
     expect(customContainer.textContent).toContain('Unexpected reply from the API keys list');
     expect(customContainer.textContent).not.toContain('No API keys yet');
+  });
+
+  it('sends the requests-per-minute limit, shows it in the table, and refuses 0', async () => {
+    const createMock = vi.fn().mockResolvedValue({
+      key: 'svc_secret_rpm',
+      id: 'key-rpm',
+      name: 'Limited Key',
+      prefix: 'svc_limited',
+      userId: null,
+      scopes: ['read'],
+      rateLimitRpm: 120,
+      expiresAt: null,
+      lastUsedAt: null,
+      revokedAt: null,
+      createdAt: '2026-12-26T00:00:00.000Z',
+    });
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: createMock,
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} defaultScopes={['read']} />);
+    await flushAsync();
+
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Limited Key');
+    });
+    const rateInput = container.querySelector<HTMLInputElement>('input[name="rateLimitRpm"]');
+    expect(rateInput).not.toBeNull();
+
+    act(() => {
+      setInputValue(rateInput!, '0');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(createMock).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Requests per minute must be a positive whole number.');
+
+    act(() => {
+      setInputValue(rateInput!, '120');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+
+    expect(createMock).toHaveBeenCalledWith({
+      name: 'Limited Key',
+      scopes: ['read'],
+      expiresAt: null,
+      rateLimitRpm: 120,
+    });
+    expect(container.textContent).toContain('120');
+
+    act(() => {
+      findButton(document.body, 'Done').click();
+    });
+  });
+
+  it('deletes a revoked key only after confirmation and removes it from the list', async () => {
+    const deleteMock = vi.fn().mockResolvedValue(undefined);
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([SAMPLE_KEYS[0]!, SAMPLE_KEYS[2]!]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+      delete: deleteMock,
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    const activeDelete = Array.from(rows[0]!.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Delete',
+    );
+    expect(activeDelete).toBeUndefined();
+
+    const revokedDelete = Array.from(rows[1]!.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Delete',
+    );
+    expect(revokedDelete).toBeDefined();
+
+    act(() => {
+      revokedDelete!.click();
+    });
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-component="dialog"]')).not.toBeNull();
+
+    await act(async () => {
+      findButton(document.body, 'Delete key').click();
+    });
+    await flushAsync();
+
+    expect(deleteMock).toHaveBeenCalledWith('key-revoked');
+    expect(container.textContent).not.toContain('Compromised Token');
+  });
+
+  it('shows no delete button when the API has no delete function', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([SAMPLE_KEYS[2]!]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    expect(container.textContent).toContain('Compromised Token');
+    const labels = Array.from(container.querySelectorAll('button')).map((button) => button.textContent?.trim());
+    expect(labels).not.toContain('Delete');
+  });
+
+  it('hides Delete in the default client when the list advertises no store support', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ items: [SAMPLE_KEYS[2]!] }),
+      { headers: { 'content-type': 'application/json', 'x-api-key-permanent-delete': 'false' } },
+    )));
+    const container = mount(<ApiKeysPanel />);
+    await flushAsync();
+    expect(container.textContent).toContain('Compromised Token');
+    expect(Array.from(container.querySelectorAll('button')).map((button) => button.textContent?.trim())).not.toContain('Delete');
+  });
+
+  it('apiKeysApi permanently deletes a key at baseUrl routes', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = apiKeysApi('/custom/keys/');
+    await client.delete?.('key/1');
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/custom/keys/key%2F1?permanent=true',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
   });
 });

@@ -390,6 +390,20 @@ it('does not store the plain key in the database', async () => {
         );
         expect(authNoLocalUser.ok).toBe(true);
       });
+
+      it('deletes only revoked keys, leaving active keys and other tenants alone', async () => {
+        const store = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });
+        const active = await store.create({ name: 'active-key' });
+        const revoked = await store.create({ name: 'revoked-key' });
+        await store.revoke(revoked.record.id);
+
+        expect(await store.delete?.(active.record.id)).toBe(false);
+        expect(await store.delete?.('00000000-0000-4000-8000-000000000099')).toBe(false);
+        expect(await store.delete?.(revoked.record.id)).toBe(true);
+
+        const remaining = await store.list();
+        expect(remaining.map((record) => record.id)).toEqual([active.record.id]);
+      });
     },
   );
 }

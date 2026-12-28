@@ -358,12 +358,14 @@ export {
   createApiKeyHandlers,
   createApiKeyRoutes,
   handleCreateApiKey,
+  handleDeleteApiKey,
   handleListApiKeys,
   handleRevokeApiKey,
 } from './apiKeyRoutes.js';
 export type {
   ApiKeyAuditSink,
   ApiKeyCreateRouteItem,
+  ApiKeyDeleteRouteItem,
   ApiKeyHandlers,
   ApiKeyRouteAction,
   ApiKeyRouteItem,

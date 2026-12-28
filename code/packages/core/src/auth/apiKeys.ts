@@ -131,6 +131,8 @@ export interface ApiKeyStore {
   findByPrefix?(prefix: string): Promise<ApiKeyRecord[] | null> | ApiKeyRecord[] | null;
   findByHash?(hash: string): Promise<ApiKeyRecord | null | undefined> | ApiKeyRecord | null | undefined;
   touchLastUsed?(id: string, at: Date): Promise<void> | void;
+  /** Permanently removes a revoked key; optional. Without it the delete address answers 404. */
+  delete?(id: string): Promise<boolean> | boolean;
 }
 
 export interface RateLimitInfo {

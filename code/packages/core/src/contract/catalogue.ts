@@ -554,6 +554,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'createInMemoryApiKeyStore',
         'generateApiKey',
         'handleCreateApiKey',
+        'handleDeleteApiKey',
         'handleListApiKeys',
         'handleRevokeApiKey',
         'hmacSha256',

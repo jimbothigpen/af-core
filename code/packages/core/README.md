@@ -306,6 +306,10 @@ const oidc = createOidcHandlers({
 
 ### Local authentication and API keys
 
+`ApiKeysPanel` includes a Requests per minute number field (empty uses the service default) and a limit column. A revoked key offers Delete with confirmation when `api.delete` is available. Custom clients omit that optional function when unsupported. The default `apiKeysApi` reads `X-Api-Key-Permanent-Delete` from the list response and hides Delete when the store lacks support.
+
+`DELETE <basePath>/:id?permanent=true` permanently removes an already revoked key with the same tenant/ownership, `canManageAll`, and CSRF checks as revoke. Active keys return 409; missing optional `store.delete` returns 404. Success returns `{ id, deleted: true }` and emits `api_key.delete`. `createDbApiKeyStore` implements `delete(id)` with an atomic revoked-only, tenant-scoped delete; custom stores may omit it.
+
 Passwords are read only as `scrypt$N$r$p$salt$hash`, with the N, r and p of the stored hash; any other form is refused like a wrong password. `authenticateLocalUser` renews a hash below today's parameters at sign-in; pass `rehashOnLogin: false` to disable that.
 Local usernames match case-insensitively; collisions raise
 `LocalUserConflictError`.
