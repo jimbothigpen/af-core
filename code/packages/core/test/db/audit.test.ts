@@ -293,6 +293,30 @@ expect(onAuditError).toHaveBeenCalledOnce();
     expect(result).toBeNull();
     expect(onAuditError).toHaveBeenCalledTimes(1);
   });
+
+  it('leaves out reads of health, readiness and pages, and heartbeats (rule 7)', async () => {
+    const c = await setupSqlite();
+    const excluded = [
+      { action: 'health.read' },
+      { action: 'readiness.read' },
+      { action: 'ready.read' },
+      { action: 'page.read', resourceType: 'page' },
+      { action: 'pages.view' },
+      { action: 'worker.heartbeat' },
+      { action: 'heartbeat.send' },
+    ];
+    for (const entry of excluded) {
+      await writeMutationAudit(c, entry);
+      const res = await writeAudit(c, entry);
+      expect(res).toBeNull();
+    }
+    const persisted = await c.db.select().from(coreSqliteTables.auditLogs);
+    expect(persisted).toHaveLength(0);
+
+    await writeMutationAudit(c, { action: 'page.create', resourceType: 'page' });
+    const afterMutation = await c.db.select().from(coreSqliteTables.auditLogs);
+    expect(afterMutation).toHaveLength(1);
+  });
 });
 
 describe('listAudit', () => {
