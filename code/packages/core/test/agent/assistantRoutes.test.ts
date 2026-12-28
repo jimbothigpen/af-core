@@ -344,7 +344,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(applyBody.values['search.limit']).toBe(40);
       expect(manager.get('search.limit')).toBe('40');
       expect(audit.map((entry) => entry.action)).toEqual(['settings.update', 'assistant_proposal.approve']);
-      expect(audit[1]).toMatchObject({ actor: 'admin-1', resourceType: 'assistant_proposal', resourceId: proposalId });
+      expect(audit[1]).toMatchObject({ actor: 'admin-1', resourceType: 'assistant_proposal', resourceId: proposalEvt.id });
 
       const rows = await queryDecisionRows(client);
       expect(rows[0]!.status).toBe('applied');
