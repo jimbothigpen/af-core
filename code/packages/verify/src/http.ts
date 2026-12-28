@@ -153,11 +153,141 @@ export function httpCheck(options: HttpCheckOptions): CheckFn {
   };
 }
 
+export interface ApiRequestRecord {
+  method: string;
+  path: string;
+}
+
+export interface ApiCoverageOptions {
+  baseUrl: string;
+  apiKey?: string;
+  requests: readonly ApiRequestRecord[];
+  timeoutMs?: number;
+}
+
+const PUBLIC_OR_PASSWORD_PATHS = new Set([
+  '/api/health',
+  '/api/ready',
+  '/api/capabilities',
+  '/api/openapi.json',
+  '/api/auth/login',
+  '/api/auth/logout',
+  '/api/auth/capabilities',
+  '/api/auth/local-users/password',
+]);
+
+function isAllowedWithoutApiKey(pathname: string): boolean {
+  return PUBLIC_OR_PASSWORD_PATHS.has(pathname) || pathname.startsWith('/api/auth/oidc/');
+}
+
+function matchOpenApiPath(
+  paths: Record<string, unknown>,
+  pathname: string,
+): Record<string, unknown> | undefined {
+  if (Object.hasOwn(paths, pathname) && isRecord(paths[pathname])) {
+    return paths[pathname];
+  }
+  const actual = pathname.split('/').filter(Boolean);
+  for (const [pattern, spec] of Object.entries(paths)) {
+    if (!isRecord(spec)) continue;
+    const expected = pattern.split('/').filter(Boolean);
+    if (expected.length === actual.length) {
+      if (expected.every((seg, i) => (seg.startsWith('{') && seg.endsWith('}')) || seg === actual[i])) {
+        return spec;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Checks that every observed `/api/` request stands in `/api/openapi.json`
+ * and accepts an API key (except sign-in/out and own-password endpoints).
+ */
+export async function checkApiRequestsCoverage(options: ApiCoverageOptions): Promise<ContractItem[]> {
+  const base = options.baseUrl.replace(/\/+$/, '');
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const items: ContractItem[] = [];
+
+  let paths: Record<string, unknown> | undefined;
+  try {
+    const spec = await fetchJson(`${base}/api/openapi.json`, { method: 'GET' }, timeoutMs);
+    if (spec.status === 200 && isRecord(spec.body) && isRecord(spec.body.paths)) {
+      paths = spec.body.paths;
+    }
+  } catch {
+    paths = undefined;
+  }
+  if (!paths) {
+    return [{
+      rule: 'api-coverage',
+      subject: 'openapi',
+      message: 'GET /api/openapi.json: missing or invalid OpenAPI document',
+    }];
+  }
+
+  const seen = new Set<string>();
+  for (const req of options.requests) {
+    const method = req.method.toUpperCase();
+    const pathname = req.path.split('?')[0]!;
+    if (!pathname.startsWith('/api/')) continue;
+    const key = `${method} ${pathname}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const spec = matchOpenApiPath(paths, pathname);
+    const inSpec = spec !== undefined && Object.hasOwn(spec, method.toLowerCase());
+    if (!inSpec) {
+      items.push({
+        rule: 'api-coverage',
+        subject: key,
+        message: `${key}: missing in /api/openapi.json`,
+      });
+    }
+
+    let sessionOnly = false;
+    if (options.apiKey && !isAllowedWithoutApiKey(pathname)) {
+      try {
+        const headers: Record<string, string> = { authorization: `Bearer ${options.apiKey}` };
+        const hasBody = method === 'POST' || method === 'PUT' || method === 'PATCH';
+        if (hasBody) headers['content-type'] = 'application/json';
+        const res = await fetchJson(
+          `${base}${pathname}`,
+          { method, headers, ...(hasBody ? { body: '{}' } : {}), redirect: 'manual' },
+          timeoutMs,
+        );
+        if (res.status === 401) {
+          sessionOnly = true;
+          items.push({
+            rule: 'api-coverage',
+            subject: key,
+            message: `${key}: rejected API key (401); accepts only a browser session`,
+          });
+        }
+      } catch (error) {
+        items.push({
+          rule: 'api-coverage',
+          subject: key,
+          message: `${key}: failed API key probe (${error instanceof Error ? error.message : String(error)})`,
+        });
+        continue;
+      }
+    }
+
+    if (inSpec && !sessionOnly) {
+      items.push({ rule: 'api-coverage', subject: key });
+    }
+  }
+  return items;
+}
+
 export interface ContractProbeOptions {
   baseUrl: string;
   /** Cookie file of a signed-in user. */
   cookieFile?: string;
   mcpToken?: string;
+  /** Observed `/api/` requests (e.g. from a browser walk) to verify against OpenAPI and API-key auth. */
+  apiRequests?: readonly ApiRequestRecord[];
   /** Per-request timeout. Default 10s. */
   timeoutMs?: number;
 }
@@ -405,6 +535,14 @@ export async function contractProbes(
   }
 
   if (options.mcpToken) await mcpProbes();
+  if (options.apiRequests?.length) {
+    items.push(...(await checkApiRequestsCoverage({
+      baseUrl: base,
+      apiKey: options.mcpToken,
+      requests: options.apiRequests,
+      timeoutMs,
+    })));
+  }
   return { items, notes, service };
 
   async function mcpProbes(): Promise<void> {

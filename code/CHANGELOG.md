@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`, docs): add rule 13 ("API first") to `docs/adoption/service-standard.md`, add `server-actions` (`"use server"`) and `api-coverage` (OpenAPI + API-key acceptance via `checkApiRequestsCoverage`) to `af-verify --strict-contract`, and add `walk-api.ts` (`runWalkApi` with `UI_ENABLED=false`, `/api/auth/login`, `POST /api/keys`, and plain API-key requests). (`core-977`)
 - **Non-breaking** (`af-template`): every setting works from the first start. The template serves `/api/providers`, `/api/model-roles`, `/api/settings` and `/api/mcp-servers`, shows General, Providers, Models and MCP servers under Settings, saves them in its database, and gives the assistant and `getModelHelpers()` the saved models. New right `template:admin`; `AF_TEMPLATE_ROLE_ASSISTANT` -> `AF_TEMPLATE_ROLE_AGENT`. The template now depends on `@agent-fabric/models`. (`core-965`)
 - **Non-breaking** (`@agent-fabric/core`): the error codes `unknown_role` and `role_locked` of the model role addresses are part of `errorCodes`, so `af-verify` accepts them. (`core-965`)
 - **Non-breaking** (`@agent-fabric/models`): a Next.js build no longer fails when the optional `@huggingface/transformers` is not installed. (`core-965`)
