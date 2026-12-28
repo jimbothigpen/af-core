@@ -82,17 +82,25 @@ async function input(root: ParentNode, name: string, value: string) {
 }
 
 describe('McpServersPanel', () => {
-it('says which agents or functions use the servers', async () => {
-  const { container } = await mount(makeApi(), false, vi.fn(), ['research agent', 'notes function']);
-  expect(container.textContent).toContain('Used by: research agent, notes function.');
-  expect(container.textContent).not.toContain('No agent of this service uses MCP servers yet.');
-});
+  it('says which agents or functions use the servers', async () => {
+    const { container } = await mount(makeApi(), false, vi.fn(), ['research agent', 'notes function']);
+    expect(container.textContent).toContain('Used by: research agent, notes function.');
+    expect(container.textContent).not.toContain('No agent of this service uses MCP servers yet.');
+    expect(container.textContent!.indexOf('Used by:')).toBeLessThan(container.textContent!.indexOf('Research'));
+  });
 
-it('says that no agent uses MCP servers yet and servers are saved for later', async () => {
-  const { container } = await mount();
-  expect(container.textContent).toContain('No agent of this service uses MCP servers yet. Servers you add here are saved for later.');
-  expect(container.textContent).not.toContain('Used by:');
-});
+  it('uses service metadata even without registered servers', async () => {
+    const api = { ...makeApi(), list: vi.fn(async () => []), getUsedBy: () => ['Import function'] };
+    const { container } = await mount(api);
+    expect(container.textContent).toContain('Used by: Import function.');
+    expect(container.textContent).toContain('No MCP servers');
+  });
+
+  it('says that no agent uses MCP servers yet and servers are saved for later', async () => {
+    const { container } = await mount();
+    expect(container.textContent).toContain('No agent of this service uses MCP servers yet. Servers you add here are saved for later.');
+    expect(container.textContent).not.toContain('Used by:');
+  });
 
   it.each([false, true])('shows scope choices only to admins: %s', async (isAdmin) => {
     const { container } = await mount(makeApi(), isAdmin);

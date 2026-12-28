@@ -161,7 +161,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `modelRoles` | `/api/model-roles` |  | GET | admin | 200, 401, 403, 405, 503 | `definitions`, `roles` |
 | `modelRoles` | `/api/model-roles` |  | PUT | admin | 200, 400, 401, 403, 405, 409, 413, 503 | `definitions`, `roles` |
 | `modelRolesTest` | `/api/model-roles/test` |  | POST | admin | 200, 400, 401, 403, 405, 413, 503 | `ok`, `latencyMs` |
-| `mcpServers` | `/api/mcp-servers` |  | GET | signed_in | 200, 400, 401, 403, 405, 503 | `items`, `nextCursor` |
+| `mcpServers` | `/api/mcp-servers` |  | GET | signed_in | 200, 400, 401, 403, 405, 503 | `items`, `nextCursor`, `usedBy` |
 | `mcpServers` | `/api/mcp-servers` |  | POST | signed_in | 201, 400, 401, 403, 405, 413, 503 | `id`, `name`, `url`, `scope`, `hasAuthHeader` |
 | `mcpServer` | `/api/mcp-servers/{id}` |  | PATCH | signed_in | 200, 400, 401, 403, 404, 405, 413, 503 | `id`, `name`, `url`, `scope`, `hasAuthHeader` |
 | `mcpServer` | `/api/mcp-servers/{id}` |  | DELETE | signed_in | 200, 401, 403, 404, 405, 503 | `id`, `deleted` |

@@ -18,8 +18,14 @@ export function mcpServersApi(basePath = '/api/mcp-servers'): McpServersApi {
     return (await response.json()) as T;
   }
   const at = (id: string): string => `/${encodeURIComponent(id)}`;
+  let usedBy: string[] = [];
   return {
-    list: async () => (await request<{ items: McpServerItem[] }>('GET', '')).items,
+    list: async () => {
+      const reply = await request<{ items: McpServerItem[]; usedBy?: string[] }>('GET', '');
+      usedBy = reply.usedBy ?? [];
+      return reply.items;
+    },
+    getUsedBy: () => usedBy,
     create: (input) => request('POST', '', input),
     update: (id, patch) => request('PATCH', at(id), patch),
     remove: (id) => request('DELETE', at(id)),

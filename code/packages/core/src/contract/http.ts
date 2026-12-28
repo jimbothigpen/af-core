@@ -178,7 +178,7 @@ export const httpContract = Object.freeze({
   mcpServers: {
     path: '/api/mcp-servers',
     methods: {
-      GET: method('signed_in', [200, 400, 401, 403, 405, 503], LIST),
+      GET: method('signed_in', [200, 400, 401, 403, 405, 503], [...LIST, 'usedBy']),
       POST: method('signed_in', [201, 400, 401, 403, 405, 413, 503], ['id', 'name', 'url', 'scope', 'hasAuthHeader']),
     },
   },

@@ -487,6 +487,8 @@ export async function mcpServers(db: DbClient, authorize: McpServerRoutesOptions
 - Mount `route` for `GET`, `POST`, `PATCH` and `DELETE` on `/api/mcp-servers` and everything below it, and add `buildMcpServerOpenApiRoutes()` to the OpenAPI description.
 - `authorize(request, action)` accepts a session or an API key and checks the right for `list`, `create`, `update`, `delete` or `test`. It returns the actor (with `groups`), `null` (401) or a refusal. Admins (role `admin` or scope `*`) manage shared servers; everyone manages their own.
 - In the page: `standardSettingsSections({ mcpServers: true, ... })`.
+- Pass `usedBy: ['Research agent', 'Import function']` to `createMcpServerRoutes` to name the service's agents or functions wired to these servers. `GET /api/mcp-servers` returns this service-wide `usedBy` array alongside `items` and `nextCursor`, including when the list is empty. Omitted `usedBy` means `[]`; registering a server does not itself wire an agent to it.
+- `mcpServersApi()` carries this metadata to `McpServersPanel` through `getUsedBy()`. A custom panel can instead pass `usedBy?: string[]` directly (also through `standardSettingsSections({ mcpServers: { api, isAdmin, usedBy } })`). Above the list it says `Used by: Research agent, Import function.` or `No agent of this service uses MCP servers yet. Servers you add here are saved for later.` The template uses the latter: its settings agent does not call external MCP servers.
 - In a session: `await registry.resolveMcpServers(user)` gives the servers the user may use, each with `required`, `effectiveDefault` and a `client` that applies the auth header, the address checks and the allowed tools.
 
 ### Settings and defaults
@@ -497,7 +499,7 @@ export async function mcpServers(db: DbClient, authorize: McpServerRoutesOptions
 
 ### What changes for users
 
-- The list answers `{ items, nextCursor }`; the auth value is never returned, and the field is `authHeaderValue`.
+- The list answers `{ items, nextCursor, usedBy }`; the auth value is never returned, and the field is `authHeaderValue`.
 - A new address of another origin needs the auth value entered again.
 - Own choices move from `users.preferences.mcpDefaultServerIds` into `mcp_client_server_choices`.
 

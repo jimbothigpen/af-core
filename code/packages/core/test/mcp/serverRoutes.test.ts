@@ -267,7 +267,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     });
 
     it('serves the panel client', async () => {
-      const { route } = setup();
+      const { route } = setup('private', { usedBy: ['research agent'] });
       const original = globalThis.fetch;
       globalThis.fetch = ((input: string, init: RequestInit) =>
         route(new Request(new URL(input, BASE), { ...init, headers: { ...(init.headers as object), authorization: 'Bearer alice' } }))) as typeof fetch;
@@ -275,6 +275,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         const api = mcpServersApi();
         await api.create({ name: 'Mine', url: fakeUrl, authHeaderValue: SECRET });
         const [server] = await api.list();
+        expect(api.getUsedBy?.()).toEqual(['research agent']);
         await api.update(server!.id, { name: 'Ours' });
         expect((await api.list())[0]!.name).toBe('Ours');
         await api.remove(server!.id);
