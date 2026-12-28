@@ -72,6 +72,21 @@ describe('toolPrefix', () => {
   });
 });
 
+describe('single tool name only', () => {
+  it('returns the normal unknown-tool answer for an old name even if formerNames is present at runtime', async () => {
+    const handler = handlerFor([
+      { ...tool('msgs_send'), formerNames: ['messages_send'] } as McpToolDefinition,
+    ]);
+    const eager = await call(handler, 'messages_send', { n: 3 });
+    expect(eager.result!.isError).toBe(true);
+    expect(eager.result!.content![0]!.text).toContain('Tool messages_send not found');
+
+    const lazy = await call(handler, 'mcp_call_tool', { name: 'messages_send', arguments: { n: 3 } }, '?mode=lazy');
+    expect(lazy.result!.isError).toBe(true);
+    expect(lazy.result!.content![0]!.text).toContain('Tool not found or forbidden');
+  });
+});
+
 describe('formerNames', () => {
   it('calls the same tool by a former name, which tools/list never shows', async () => {
     const handler = handlerFor(renamed(), { toolPrefix: 'msgs' });
