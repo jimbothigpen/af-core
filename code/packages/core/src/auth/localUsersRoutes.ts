@@ -710,7 +710,9 @@ export async function handleSelfPasswordChange(
       return jsonResponse({ error: 'account_disabled', message: 'Account is disabled' }, 403);
     }
 
-    const matches = await verifyPassword(body.currentPassword, user.passwordHash);
+    const matches = await verifyPassword(body.currentPassword, user.passwordHash, {
+      dummyParams: options.scryptParams,
+    });
     if (!matches) {
       return jsonResponse({ error: 'invalid_password', message: 'Current password is incorrect' }, 401);
     }

@@ -306,7 +306,7 @@ const oidc = createOidcHandlers({
 
 ### Local authentication and API keys
 
-`authenticateLocalUser` tries `[taskSaltHash, msgsScrypt]` by default; pass `legacy: []` to disable legacy formats or `rehashOnLogin: false` to disable automatic rehashing. `verifyPassword(..., { legacy: [taskSaltHash, msgsScrypt] })` accepts the same legacy `af-task` and `af-msgs` password formats explicitly.
+Passwords are read only as `scrypt$N$r$p$salt$hash`, with the N, r and p of the stored hash; any other form is refused like a wrong password. `authenticateLocalUser` renews a hash below today's parameters at sign-in; pass `rehashOnLogin: false` to disable that.
 Local usernames match case-insensitively; collisions raise
 `LocalUserConflictError`.
 

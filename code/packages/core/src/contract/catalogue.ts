@@ -1638,7 +1638,6 @@ export const internal: readonly InternalExport[] = Object.freeze([
   internalItem('@agent-fabric/core/auth', 'writeAuditLog', 'Duplicate re-export of @agent-fabric/core/db#writeAuditLog for internal auth use.'),
 
   // ── @agent-fabric/core/auth internal crypto, cookie, throttle & wire helpers
-  internalItem('@agent-fabric/core/auth', 'LEGACY_SCRYPT_PARAMS', 'Internal scrypt parameter preset for legacy hash verification.'),
   internalItem('@agent-fabric/core/auth', 'MAX_BUCKET_USERNAME_CHARS', 'Internal rate-limiter bucket key length cap.'),
   internalItem('@agent-fabric/core/auth', 'MAX_INTROSPECTION_STALENESS_MS', 'Internal upper bound on stale-if-error introspection cache.'),
   internalItem('@agent-fabric/core/auth', 'MAX_USERNAME_LENGTH', 'Internal username length constant.'),
@@ -1672,8 +1671,7 @@ export const internal: readonly InternalExport[] = Object.freeze([
   internalItem('@agent-fabric/core/auth', 'localLoginThrottleHeaders', 'Internal helper formatting Retry-After headers for throttled logins.'),
   internalItem('@agent-fabric/core/auth', 'localLoginThrottleResponse', 'Internal helper building 429 responses for throttled logins.'),
   internalItem('@agent-fabric/core/auth', 'mergeUserInfoClaims', 'Internal helper merging OIDC ID token and userinfo claims.'),
-  internalItem('@agent-fabric/core/auth', 'msgsScrypt', 'Internal legacy af-msgs scrypt hash verifier.'),
-  internalItem('@agent-fabric/core/auth', 'needsPasswordRehash', 'Internal helper checking whether a password hash uses legacy parameters.'),
+  internalItem('@agent-fabric/core/auth', 'needsPasswordRehash', 'Internal helper checking whether a password hash has lower scrypt parameters.'),
   internalItem('@agent-fabric/core/auth', 'normalizeTenantId', 'Internal helper normalizing tenant IDs in auth stores.'),
   internalItem('@agent-fabric/core/auth', 'parseAllowedGroups', 'Internal helper parsing OIDC allowed groups env config.'),
   internalItem('@agent-fabric/core/auth', 'parseDefaultRole', 'Internal helper parsing default OIDC role env config.'),
@@ -1686,7 +1684,6 @@ export const internal: readonly InternalExport[] = Object.freeze([
   internalItem('@agent-fabric/core/auth', 'sessionCookieName', 'Internal helper computing the service-scoped session cookie name.'),
   internalItem('@agent-fabric/core/auth', 'sessionServiceSlug', 'Internal helper normalizing service names for session cookies.'),
   internalItem('@agent-fabric/core/auth', 'signSessionToken', 'Internal HMAC-SHA256 session token signer.'),
-  internalItem('@agent-fabric/core/auth', 'taskSaltHash', 'Internal legacy af-task salted hash verifier.'),
   internalItem('@agent-fabric/core/auth', 'throttleLocalLogin', 'Internal synchronous local login throttle helper.'),
   internalItem('@agent-fabric/core/auth', 'throttleLocalLoginAsync', 'Internal async local login throttle helper.'),
   internalItem('@agent-fabric/core/auth', 'toPublicLocalUser', 'Internal mapper stripping passwordHash from local user records.'),

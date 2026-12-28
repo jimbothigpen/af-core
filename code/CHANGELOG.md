@@ -4,7 +4,6 @@
 
 ### Removed
 
-<<<<<<< HEAD
 - **Breaking** (`@agent-fabric/core`): each setting is read under one name only, and nothing is logged about another name. A setting still given under a removed name counts as unset. Removed names, each with the present one (`_FILE` forms included): (`core-936`)
   - `AUTH_SESSION_TTL_SECONDS`: use `AUTH_SESSION_MAX_AGE_SECONDS`
   - `DATABASE_SSL_MODE`: use `DB_SSL`
@@ -26,6 +25,7 @@
 - **Breaking** (`@agent-fabric/core`): the exports `ENV_OLD_NAMES` and `resetOldNameWarnings`, the `oldNames` field of `EnvSpec`, and the "Old names" column of the `envExample` README table. `@agent-fabric/verify` still names the present name in its findings. (`core-936`)
 - **Breaking (`0.4.4`)**: Removed `formerNames` (use `name`) on `McpToolDefinition` / `LazyMcpCatalogTool` and `formerName` (use `tool`) on `McpToolAuditEvent` from `@agent-fabric/core/mcp`. (`core-937`)
 - **Breaking (`0.4.4`)** (`@agent-fabric/core`): Remove `v1` session token support, `LEGACY_SESSION_TOKEN_VERSION`, `LEGACY_TOKEN_ENV`, `allowLegacyTokens`, and `SESSION_ALLOW_LEGACY_TOKENS` (use `v2` / `SESSION_TOKEN_VERSION` via `signSessionToken` / `verifySessionToken`); remove `resolveClientIp` (use `clientIp`); remove `users` from `GET /api/auth/local-users` responses (use `items`); remove `mapResponse` from `createLocalLoginHandler`, `createSessionInfoHandler`, `createLoginCapabilitiesHandler`, `createApiKeyRoutes`, and `createAuditRoutes` (use core's standard response shapes). (`core-938`)
+- **Breaking (`0.4.4`)** (`@agent-fabric/core`): passwords are read only as `scrypt$N$r$p$salt$hash`. Removed the verifiers `taskSaltHash` and `msgsScrypt`, the type `LegacyPasswordVerifier`, the option `legacy` of `verifyPassword` and `authenticateLocalUser`, and `LEGACY_SCRYPT_PARAMS`. A hash of another form is refused like a wrong password; such an account needs a new password. (`core-939`)
 
 ## 0.4.3 — 2026-12-27
 
