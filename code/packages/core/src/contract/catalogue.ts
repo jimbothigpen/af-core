@@ -20,6 +20,8 @@ export interface CatalogueEntry {
   readonly replaces: readonly string[];
   /** `true` when the capability applies to every `af-*` service. */
   readonly required: boolean;
+  /** `true` when every service must have this capability (noPlace refused; only an approved exception counts). */
+  readonly everyService?: boolean;
   /** Exports of other entries that bring this one along: a service that uses one of them uses this entry. */
   readonly includedIn?: readonly string[];
 }
@@ -263,6 +265,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service declares runtime configuration settings with defaults and types.',
     replaces: ['zod env/settings schemas without UI metadata', 'plain settings objects'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'settings-store',
@@ -282,6 +285,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service persists and hot-reloads runtime settings in the database.',
     replaces: ['custom app_config queries', 'hand-rolled config caching and Redis invalidation'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'secret-encryption',
@@ -1111,6 +1115,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service binds logical AI roles to configured model targets.',
     replaces: ['per-service model env vars', 'custom role-to-model config parsers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'ai-fallback',
@@ -1406,6 +1411,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service UI provides an administration or settings page.',
     replaces: ['custom /settings pages', 'custom API key, audit, and user management UIs'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'ui-assistant',
@@ -1595,6 +1601,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service instantiates or configures multi-provider LLM or embedding adapters.',
     replaces: ['@anthropic-ai/sdk', '@google/generative-ai', 'ollama', 'groq-sdk', 'ai (Vercel AI SDK)'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-catalogue',
@@ -1607,6 +1614,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service lists, caches, or resolves configured models across providers.',
     replaces: ['custom model catalogue tables and caches'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-provider-routes',
@@ -1630,6 +1638,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes /api/providers endpoints backed by ModelRegistry and ConfigManager.',
     replaces: ['per-service /api/providers route handlers and ConfigManager adapters'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-slot-runner',
@@ -1662,6 +1671,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service lets an administrator or API client configure its model roles.',
     replaces: ['own /api/model-roles handlers', 'own per-role model connection tests'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'models-rerank',
@@ -1684,6 +1694,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses @agent-fabric/models for document reranking or SystemOne classification.',
     replaces: ['custom rerank HTTP clients', 'custom fast-classifier LLM wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-specialists',
@@ -1708,6 +1719,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service performs OCR, speech-to-text, or text-to-speech.',
     replaces: ['custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'pii-guard',

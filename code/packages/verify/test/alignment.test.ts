@@ -471,8 +471,8 @@ describe('command line', () => {
     const unanswered = checkAlignment(dir, catalogue);
     expect(unanswered.errors).toHaveLength(catalogue.length);
     write(dir, config({
-      noPlace: Object.fromEntries(catalogue.filter((item) => !item.required).map((item) => [item.id, 'test fixture'])),
-      exceptions: catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved })),
+      noPlace: Object.fromEntries(catalogue.filter((item) => !item.required && !item.everyService).map((item) => [item.id, 'test fixture'])),
+      exceptions: catalogue.filter((item) => item.required || item.everyService).map((item) => ({ id: item.id, ...approved })),
     }));
     const result = await alignmentCheck(dir)(runOptions);
     expect(result.output).not.toContain('FAIL');

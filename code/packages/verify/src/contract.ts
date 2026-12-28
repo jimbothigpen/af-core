@@ -158,11 +158,18 @@ let typescript: typeof ts | undefined;
 const getTs = (): typeof ts => (typescript ??= require('typescript') as typeof ts);
 
 export async function loadCoreContract(dir: string): Promise<CoreContract> {
-  const fromService = createRequire(join(resolve(dir), 'package.json'));
-  let path: string;
-  try {
-    path = fromService.resolve('@agent-fabric/core/contract');
-  } catch {
+  const pkgPath = join(resolve(dir), 'package.json');
+  const sources = existsSync(pkgPath) ? [pkgPath] : [import.meta.url];
+  let path: string | undefined;
+  for (const from of sources) {
+    try {
+      path = createRequire(from).resolve('@agent-fabric/core/contract');
+      break;
+    } catch {
+      // Try the next place.
+    }
+  }
+  if (!path) {
     throw new Error('cannot load @agent-fabric/core/contract from the service; install @agent-fabric/core 0.4.3 or newer');
   }
   const loaded = (await import(pathToFileURL(path).href)) as Partial<CoreContract>;

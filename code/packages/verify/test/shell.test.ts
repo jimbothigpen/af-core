@@ -99,6 +99,9 @@ function createMockPlaywright(
                 throw new Error(`Missing reference slot for ${key}`);
               }
               const capture = cloneCapture(refSlot);
+              if (currentRoute === '/settings' && !capture.settingsSections) {
+                capture.settingsSections = ['Sign-in', 'Providers', 'Models'];
+              }
               if (options?.navCount !== undefined && capture.navItems.length > 0) {
                 const [first, second] = capture.navItems;
                 capture.navItems = Array.from({ length: options.navCount }, (_, idx) => {

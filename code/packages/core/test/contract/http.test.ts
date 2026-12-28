@@ -320,6 +320,17 @@ describe('httpContract', () => {
     await expectContract(await call({ authorization: 'Bearer t' }), 'mcp', 'POST');
     await expectContract(await call({}), 'mcp', 'POST');
     await expectContract(await mcp(req('/api/mcp')), 'mcp', 'POST');
+
+    const provider = { id: 'p1', name: 'OpenAI', type: 'openai', config: {}, chatModels: [], embeddingModels: [], status: 'ok' };
+    await expectContract(Response.json({ providers: [provider], types: [] }), 'providers', 'GET');
+    await expectContract(Response.json(provider, { status: 201 }), 'providers', 'POST');
+    await expectContract(Response.json(provider), 'provider', 'PATCH');
+    await expectContract(Response.json({ id: 'p1', deleted: true }), 'provider', 'DELETE');
+    await expectContract(Response.json({ providerId: 'p1', type: 'chat', key: 'gpt-4o', name: 'GPT-4o' }, { status: 201 }), 'providerModels', 'POST');
+    await expectContract(Response.json({ providerId: 'p1', type: 'chat', key: 'gpt-4o', deleted: true }), 'providerModels', 'DELETE');
+    await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'GET');
+    await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'PUT');
+    await expectContract(Response.json({ ok: true, latencyMs: 1 }), 'modelRolesTest', 'POST');
   });
 
   it('has driven every address and method of the table', () => {

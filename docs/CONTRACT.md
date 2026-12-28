@@ -150,6 +150,15 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `keys` | `/api/keys` | `localKeys` | POST | signed_in | 201, 400, 401, 403, 405, 413, 503 | `id`, `name`, `prefix`, `scopes`, `createdAt`, `key` |
 | `key` | `/api/keys/{id}` | `localKeys` | DELETE | signed_in | 200, 401, 403, 404, 405, 503 | `id`, `name`, `prefix`, `revokedAt` |
 | `audit` | `/api/audit` |  | GET | admin | 200, 400, 401, 403, 404, 405, 503 | `items`, `nextCursor` |
+| `providers` | `/api/providers` |  | GET | admin | 200, 401, 403, 405, 503 | `providers`, `types` |
+| `providers` | `/api/providers` |  | POST | admin | 201, 400, 401, 403, 405, 413, 503 | `id`, `name`, `type`, `config`, `chatModels`, `embeddingModels`, `status` |
+| `provider` | `/api/providers/{id}` |  | PATCH | admin | 200, 400, 401, 403, 404, 405, 413, 503 | `id`, `name`, `type`, `config`, `chatModels`, `embeddingModels`, `status` |
+| `provider` | `/api/providers/{id}` |  | DELETE | admin | 200, 401, 403, 404, 405, 503 | `id`, `deleted` |
+| `providerModels` | `/api/providers/{id}/models` |  | POST | admin | 201, 400, 401, 403, 404, 405, 413, 503 | `providerId`, `type`, `key`, `name` |
+| `providerModels` | `/api/providers/{id}/models` |  | DELETE | admin | 200, 400, 401, 403, 404, 405, 503 | `providerId`, `type`, `key`, `deleted` |
+| `modelRoles` | `/api/model-roles` |  | GET | admin | 200, 401, 403, 405, 503 | `definitions`, `roles` |
+| `modelRoles` | `/api/model-roles` |  | PUT | admin | 200, 400, 401, 403, 405, 409, 413, 503 | `definitions`, `roles` |
+| `modelRolesTest` | `/api/model-roles/test` |  | POST | admin | 200, 400, 401, 403, 405, 413, 503 | `ok`, `latencyMs` |
 | `mcp` | `/api/mcp` |  | POST | token | 200, 202, 400, 401, 403, 404, 405, 413, 429, 500, 503 | `jsonrpc` |
 
 Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCursor`.

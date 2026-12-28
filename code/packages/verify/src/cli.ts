@@ -269,9 +269,10 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
   }
   let wanted = selectedNames(options);
-  // A Go or Python service has no package.json; only its catalogue answers and repository files can be checked.
+  // A Go or Python service has no package.json; only its catalogue answers, repository files, DB, and live URL checks can run.
   if (!existsSync(join(options.dir, 'package.json'))) {
-    const readsFiles = new Set([...wanted].filter((name) => name === 'alignment' || name === 'repo' || name === 'db'));
+    const allowed = new Set(['alignment', 'repo', 'db', ...(options.url ? ['contract', 'http', 'mcp-events', 'shell'] : [])]);
+    const readsFiles = new Set([...wanted].filter((name) => allowed.has(name)));
     if (existsSync(options.dir) && readsFiles.size > 0) wanted = readsFiles;
     else {
       process.stderr.write(`af-verify: no package.json in ${options.dir}\n`);
