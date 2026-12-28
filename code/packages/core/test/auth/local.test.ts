@@ -784,24 +784,26 @@ describe('stored hash form', () => {
     const params = LOWER_N;
     const good = await hashPassword('pw', params);
     const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
-    const time = async (run: () => Promise<unknown>) => {
-      const samples: number[] = [];
-      for (let i = 0; i < 5; i += 1) {
-        const started = process.hrtime.bigint();
-        await run();
-        samples.push(Number(process.hrtime.bigint() - started));
-      }
-      return median(samples);
+    const elapsed = async (run: () => Promise<unknown>) => {
+      const started = process.hrtime.bigint();
+      await run();
+      return Number(process.hrtime.bigint() - started);
     };
     const signIn = (hash: string) => {
       const { store } = storeWith(hash);
       return () => authenticateLocalUser(store, { username: 'alice', password: 'wrong' }, { dummyParams: params });
     };
     await signIn('warm-up')();
-    const wrong = await time(signIn(good));
+    const wrong = signIn(good);
     for (const hash of [...OTHER_FORMS.map((form) => form.hash), 'plaintext', '']) {
       for (const run of [signIn(hash), () => verifyPassword('wrong', hash, { dummyParams: params })]) {
-        const ratio = (await time(run)) / wrong;
+        // Alternate the two so that a change in machine load falls on both.
+        const samples = { wrong: [] as number[], other: [] as number[] };
+        for (let i = 0; i < 5; i += 1) {
+          samples.wrong.push(await elapsed(wrong));
+          samples.other.push(await elapsed(run));
+        }
+        const ratio = median(samples.other) / median(samples.wrong);
         expect(ratio).toBeGreaterThan(0.5);
         expect(ratio).toBeLessThan(2);
       }
