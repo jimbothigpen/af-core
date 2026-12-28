@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### `@agent-fabric/verify`
+
+- **Non-breaking**: Add `--strict-db` metadata-only PostgreSQL/SQLite checks, operator-approved table exceptions, and `docs/adoption/database.md` run instructions. (`core-943`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`

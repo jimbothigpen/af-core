@@ -1633,6 +1633,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
 ]);
 
 export const internal: readonly InternalExport[] = Object.freeze([
+  internalItem('@agent-fabric/core/contract', 'CORE_TABLE_SHAPES', 'Authoritative table shapes consumed by af-verify database checks.'),
   // ── @agent-fabric/core/auth duplicate re-exports from @agent-fabric/core/db
   internalItem('@agent-fabric/core/auth', 'DEFAULT_TENANT_ID', 'Duplicate re-export of @agent-fabric/core/db#DEFAULT_TENANT_ID for internal auth use.'),
   internalItem('@agent-fabric/core/auth', 'buildAuditLogRow', 'Duplicate re-export of @agent-fabric/core/db#buildAuditLogRow for internal auth use.'),

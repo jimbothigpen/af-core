@@ -76,7 +76,7 @@ it('requires exactly one file source, never accepts a URL argument', () => {
 });
 
 it('reads SQLite structure, leaves rows untouched and checks the template-shaped core database', async () => {
-  const { CORE_TABLE_SHAPES } = await import('../../core/src/db/tableShape.js');
+  const { CORE_TABLE_SHAPES } = await import('@agent-fabric/core/contract');
   const dir = fixture(); const file = join(dir, 'copy.sqlite');
   const db = new Database(file);
   for (const [name, shape] of Object.entries(CORE_TABLE_SHAPES)) {

@@ -37,7 +37,7 @@ interface TableShapeSpec {
   extended: Record<string, ColumnSpec>;
 }
 
-const CORE_TABLE_SHAPES: Record<CoreTableName, TableShapeSpec> = {
+export const CORE_TABLE_SHAPES: Record<CoreTableName, TableShapeSpec> = {
   users: {
     base: {
       id: { pg: 'uuid', sqlite: 'text' },

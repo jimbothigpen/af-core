@@ -1,3 +1,4 @@
+export { CORE_TABLE_SHAPES } from '../db/tableShape.js';
 export {
   catalogue,
   internal,
