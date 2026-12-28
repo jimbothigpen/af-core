@@ -485,13 +485,14 @@ describe('createGuardedFetch resolve hook and allowLoopback: false (streamed)', 
       const outgoing = new EventEmitter() as http.ClientRequest;
       outgoing.end = (() => {
         queueMicrotask(() => {
-          const res = new PassThrough() as unknown as http.IncomingMessage;
+          const stream = new PassThrough();
+          const res = stream as unknown as http.IncomingMessage;
           res.statusCode = 302;
           res.statusMessage = 'Found';
           res.rawHeaders = ['Location', 'http://127.0.0.1/admin'];
           res.headers = { location: 'http://127.0.0.1/admin' };
           outgoing.emit('response', res);
-          res.end();
+          stream.end();
         });
         return outgoing;
       }) as typeof outgoing.end;

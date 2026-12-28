@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `safeFetch` and `createGuardedFetch` accept `allowLoopback` (defaulting to the existing behavior per `egress` mode) so services can permit private addresses while still refusing loopback, and `createGuardedFetch` accepts the `resolve` hook. (`core-981`)
+
 ## 0.4.6 — 2026-12-28
 
 ### Added
