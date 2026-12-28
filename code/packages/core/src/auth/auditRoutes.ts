@@ -19,7 +19,6 @@ import { normalizeTenantId, type Actor } from './actor.js';
 import {
   NO_STORE_HEADERS,
   routeErrorResponse,
-  withNoStoreAndCookies,
   type RouteErrorContext,
 } from './routeSupport.js';
 
@@ -54,11 +53,6 @@ export interface AuditRoutesOptions {
   maxLimit?: number;
   /** Backend hint when passing a raw Drizzle handle instead of a `DbClient`. */
   backend?: DbBackend;
-  /** Optional response mapper for keeping service-specific fields for one release. */
-  mapResponse?: (
-    payload: AuditRoutesResponsePayload,
-    context: { actor: Actor; tenantId: string },
-  ) => Promise<unknown> | unknown;
   /** Optional error hook called on unexpected failures. */
   onError?: (error: unknown, context: RouteErrorContext<'audit'>) => void;
 }
@@ -168,11 +162,7 @@ export async function handleListAudit(
       items: result.items.map(toAuditRouteItem),
       nextCursor: result.nextCursor,
     };
-    const body = options.mapResponse ? await options.mapResponse(payload, { actor, tenantId }) : payload;
-    if (body instanceof Response) {
-      return withNoStoreAndCookies(body);
-    }
-    return jsonResponse(body, 200, NO_STORE_HEADERS);
+    return jsonResponse(payload, 200, NO_STORE_HEADERS);
   } catch (error) {
     return routeErrorResponse(error, options.onError, 'audit', 'Audit service unavailable');
   }

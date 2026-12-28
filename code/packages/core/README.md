@@ -262,9 +262,9 @@ Use `resolveOidcAccess(claims, settings)` (`settings.env` defaults to `process.e
 ### Ready-made Auth Route Handlers
 
 `@agent-fabric/core/auth` exports Web-Standard handlers for local sign-in, session info, and login capabilities:
-- `createLocalLoginHandler({ sessions, verify, throttle, onSignedIn, mapResponse, onError })`: handles `POST` local sign-in with `LOCAL_LOGIN_ENABLED`, browser CSRF/`Content-Type` checks, throttling (`429` + `Retry-After`), uniform `401` invalid-credentials replies, session cookie issuance (destroying the session if `onSignedIn` fails), and `503` + `onError` on unexpected failures (preserving marked `PublicError`s).
-- `createSessionInfoHandler({ authenticate, mapResponse, onError })`: handles `GET` session info (`{ authenticated, user: { id, label, role, authMethod, tenantId } }`, or `{ authenticated: false, user: null }`).
-- `createLoginCapabilitiesHandler({ env, store, mapResponse, onError })`: handles `GET` login capabilities (`{ local, oidc, bootstrap }`).
+- `createLocalLoginHandler({ sessions, verify, throttle, onSignedIn, onError })`: handles `POST` local sign-in with `LOCAL_LOGIN_ENABLED`, browser CSRF/`Content-Type` checks, throttling (`429` + `Retry-After`), uniform `401` invalid-credentials replies, session cookie issuance (destroying the session if `onSignedIn` fails), and `503` + `onError` on unexpected failures (preserving marked `PublicError`s).
+- `createSessionInfoHandler({ authenticate, onError })`: handles `GET` session info (`{ authenticated, user: { id, label, role, authMethod, tenantId } }`, or `{ authenticated: false, user: null }`).
+- `createLoginCapabilitiesHandler({ env, store, onError })`: handles `GET` login capabilities (`{ local, oidc, bootstrap }`).
 
 ```ts
 const login = createLocalLoginHandler({ sessions, verify, onError: (err, { step }) => logger.warn({ step, err }) });
@@ -274,8 +274,8 @@ const capabilities = createLoginCapabilitiesHandler({ store });
 
 ### API Key & Audit Routes (`@agent-fabric/core/auth`)
 
-- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, mapResponse, onError, userId })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.
-- `createAuditRoutes({ client, authenticate, canRead, mapResponse, onError })`: Web-Standard `GET` handler/router (default `basePath: '/api/audit'`) supporting `cursor`, `limit`, `actor`, `action`, `from`, and `to` filters with keyset pagination (`{ items, nextCursor }`).
+- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, onError, userId })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.
+- `createAuditRoutes({ client, authenticate, canRead, onError })`: Web-Standard `GET` handler/router (default `basePath: '/api/audit'`) supporting `cursor`, `limit`, `actor`, `action`, `from`, and `to` filters with keyset pagination (`{ items, nextCursor }`).
 
 ### Testing services (`@agent-fabric/core/testing`)
 

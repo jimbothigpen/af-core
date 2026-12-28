@@ -98,7 +98,7 @@ export const httpContract = Object.freeze({
     path: '/api/auth/local-users',
     when: 'localLogin',
     methods: {
-      GET: method('admin', [200, 400, 401, 403, 405, 429, 501], [...LIST, 'users']),
+      GET: method('admin', [200, 400, 401, 403, 405, 429, 501], LIST),
       POST: method('admin', [201, 400, 401, 403, 405, 409, 413, 429], ['user']),
     },
   },
