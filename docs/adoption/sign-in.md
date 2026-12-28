@@ -216,10 +216,50 @@ The local-user router serves GET/POST at its base path, PATCH `/:id`, POST `/:id
 | `bootstrapFirstRunAdmin` | `store`, `username`, `password`, `env` | `env: process.env` | Returns configured env admin without writing; otherwise creates a DB admin if empty. Atomic only when store implements `createFirstUser`. `LOCAL_ADMIN_ENABLED` defaults to `true` and controls env break-glass, not DB bootstrap |
 | `verifyPassword` | `dummyParams` | `DEFAULT_SCRYPT_PARAMS` | Reads only `scrypt$N$r$p$salt$hash`; any other form is refused after the same work as a wrong password |
 | `throttleLocalLoginAsync` | `limiter`, `rpm`, `globalRpm`, `accountRpm`, `windowMs`, `onStoreError` | `rpm: 10` (`LOCAL_LOGIN_RPM`), `globalRpm: 100` (`LOCAL_LOGIN_GLOBAL_RPM`), `accountRpm: undefined` (off), `windowMs: 60_000` (`LOCAL_LOGIN_WINDOW_MS`), `onStoreError: 'closed'` | Counts all attempts, not only failures. Without a trusted client address, only per-user limits apply. `0` disables a limit; `windowMs <= 0` disables all limits |
-| `createFailedAttemptLimiter` | `limiter`, `perCredential`, `perAddress`, `windowMs`, `onStoreError` | Both limits off, `windowMs: 60_000`, `onStoreError: 'closed'` | `<= 0` or unset disables that limit; stores only SHA-256 of credential; `isBlocked` never increments |
+| `createFailedAttemptLimiter` | `limiter`, `perCredential`, `perAddressCredential`, `perAddress`, `countUnknownAddress`, `windowMs`, `onStoreError`, `probe`, `warn` | All limits off, `countUnknownAddress: false`, `windowMs: 60_000`, `onStoreError: 'closed'`, `probe: 'store'`, `warn: console.warn` | `<= 0` or unset disables that limit; stores only SHA-256 of credential and address; `isBlocked` never increments |
 | `createLocalLoginHandler` | `sessions`, `verify`, `throttle`, `onSignedIn`, `csrf`, `publicUrl`, `allowedOrigins`, `maxBodyBytes`, `trustProxy`, `onError` | — | POST only (`405` otherwise); `LOCAL_LOGIN_ENABLED=false` returns `403 local_login_disabled`. Enforces CSRF/media-type checks; invalid credentials return `401 invalid_credentials`; throttling returns `429` with `Retry-After`. Default throttle is per-process, not shared |
 | `createLocalUsersRouter` | `store`, `sessionManager`, `authenticate`, `requireRevocationClaims`, `csrf`, `basePath` | `requireRevocationClaims: true`, `csrf: {}`, `basePath: '/api/auth/local-users'` | Uses the local session authenticator when `authenticate` is omitted; custom local actors must forward revocation claims, including `sessionVersion` for logout revocation. Returns `501 { error: 'unsupported' }` if `updateUser` is missing and non-`isActive` fields are sent |
 | `createLocalUsersRouter` | `minPasswordLength`, `maxPasswordLength`, `maxBodyBytes`, `selfPasswordRpm`, `adminRpm`, `rateLimitWindowMs`, `onStoreError` | `8`, `1024`, `1_048_576`, `10`, `60`, `60_000`, `'closed'` | Usernames are at most 128 characters. Default rate limiter is per-process; supply `rateLimiter` to share limits. `<= 0` disables each rate limit |
+
+### Failed sign-ins when services share addresses
+
+If many callers reach a service from the same addresses, a low `perAddress` lets one bad key lock out all of them. Use a low limit per (address, credential) and a much higher one per address:
+
+```ts
+import type { Redis } from 'ioredis';
+import { createFailedAttemptLimiter } from '@agent-fabric/core/auth';
+import { createRateLimiter } from '@agent-fabric/core/cache';
+
+export function createKeyCheck(redis: Redis | null, lookUp: (token: string) => Promise<boolean>) {
+  const failedKeys = createFailedAttemptLimiter({
+    limiter: createRateLimiter({ client: redis, onStoreError: 'local' }),
+    perAddressCredential: 30,
+    perAddress: 900,
+    countUnknownAddress: true,
+    onStoreError: 'local',
+    probe: 'local',
+  });
+  const tooMany = (retryAfter: number) =>
+    new Response(null, { status: 429, headers: { 'Retry-After': String(retryAfter) } });
+
+  return async function checkKey(request: Request, token: string): Promise<Response | null> {
+    const before = await failedKeys.checkBlocked(request, token);
+    if (before.blocked) return tooMany(before.retryAfter);
+    if (await lookUp(token)) {
+      failedKeys.recordSuccess(request, token);
+      return null;
+    }
+    const after = await failedKeys.recordFailureDetailed(request, token);
+    return after.blocked ? tooMany(after.retryAfter) : new Response(null, { status: 401 });
+  };
+}
+```
+
+- A credential passed to `recordSuccess` is exempt from `perAddress` on this process until it fails. Its own limits still apply.
+- `countUnknownAddress: true` counts requests without a trusted address in one `anonymous` bucket. Without `TRUST_PROXY` behind a proxy, all callers can share it.
+- `onStoreError: 'local'` counts per process while Redis is missing or fails.
+- `probe: 'local'` saves the Redis round trip per request. A replica learns what its peers counted from its own next `recordFailure`.
+- Each kind of entry is capped at 10,000, so many credentials do not push out address entries. Reaching `perAddress` logs one line per window with a hash of the address.
 
 ### What changes for users
 

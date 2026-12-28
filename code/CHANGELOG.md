@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): limits that keep working when callers share addresses or Redis fails, as in `af-keys`. `onStoreError: 'local'` on `createRateLimiter` and `createFailedAttemptLimiter` counts per process until Redis answers again. `createFailedAttemptLimiter` gains `perAddressCredential`, `countUnknownAddress`, `probe: 'local'`, `warn`, `recordSuccess`, and `checkBlocked` / `recordFailureDetailed` with `retryAfter`; it caps its own entries at 10,000 per kind and logs one line per address window. Address buckets in the store are now keyed by the SHA-256 of the address, so running windows restart once on upgrade. Code that implements `FailedAttemptLimiter` itself needs the three new methods. (`core-978`)
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): Add `ActivityList` in `@agent-fabric/core/ui` (day-grouped chronological feed, kind filter, text search, cursor pagination, entry links/actions with error handling, and optional `EventSource` live updates) and showcase it on `/states`. (`core-972`)
 - **Non-breaking** (`@agent-fabric/core`): Add `@agent-fabric/core/a2a` (`createAgentCardHandler`, `createA2aHandler`, `buildAgentCard`, `validateAgentCard`, and A2A v1.0.0 types/schemas) and `docs/adoption/a2a.md`. (`core-971`)
 - **Non-breaking** (`@agent-fabric/core`): nine standard model roles for every service: `defineModelRoles`, `STANDARD_MODEL_ROLES` and `MODEL_ROLE_CATEGORY_LABELS` in `@agent-fabric/core/ai`. (`core-961`)
