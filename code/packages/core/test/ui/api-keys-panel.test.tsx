@@ -530,6 +530,128 @@ describe('ApiKeysPanel', () => {
     expect(container.textContent).toContain('Race Winner');
   });
 
+  it('sends the requests-per-minute limit from the create form', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({
+        ...SAMPLE_KEYS[0]!,
+        id: 'key-limited',
+        name: 'Limited Key',
+        rateLimitRpm: 60,
+        key: 'af_limited_secret',
+      }),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} defaultScopes={['read']} />);
+    await flushAsync();
+
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+    const rpmInput = container.querySelector<HTMLInputElement>('input[name="rateLimitRpm"]');
+    expect(rpmInput).not.toBeNull();
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Limited Key');
+      setInputValue(rpmInput!, '60');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+
+    expect(api.create).toHaveBeenCalledWith({
+      name: 'Limited Key',
+      scopes: ['read'],
+      expiresAt: null,
+      rateLimitRpm: 60,
+    });
+  });
+
+  it('shows the requests-per-minute limit in the table', async () => {
+    const limited: ApiKeyItem = { ...SAMPLE_KEYS[0]!, rateLimitRpm: 60 };
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([limited]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    expect(container.textContent).toContain('Limit');
+    expect(container.textContent).toContain('60/min');
+  });
+
+  it('refuses a requests-per-minute limit of 0 before creating', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    act(() => {
+      findButton(container, 'Create key').click();
+    });
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Zero Limit');
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="rateLimitRpm"]')!, '0');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+
+    expect(api.create).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Requests per minute must be a positive whole number.');
+  });
+
+  it('asks before deleting a revoked key permanently, then removes it from the list', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([SAMPLE_KEYS[2]!]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+      delete: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    act(() => {
+      findButton(container, 'Delete').click();
+    });
+
+    // First click only asks for confirmation.
+    expect(api.delete).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-component="dialog"]')).not.toBeNull();
+
+    await act(async () => {
+      findButton(document.body, 'Delete permanently').click();
+    });
+    await flushAsync();
+
+    expect(api.delete).toHaveBeenCalledTimes(1);
+    expect(api.delete).toHaveBeenCalledWith('key-revoked');
+    expect(container.textContent).not.toContain('Compromised Token');
+  });
+
+  it('shows no Delete button when the API has no delete function', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([SAMPLE_KEYS[2]!]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} scopes={SCOPES} />);
+    await flushAsync();
+
+    const labels = Array.from(container.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(labels).not.toContain('Delete');
+  });
+
   it('reports an error instead of an empty list when the API keys reply is unexpected', async () => {
     vi.stubGlobal(
       'fetch',
