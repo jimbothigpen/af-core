@@ -8,6 +8,7 @@
  * and never exposes `keyHash` (nor plaintext `key` outside `POST` create).
  */
 
+import { paginateList } from '../contract/http.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
@@ -53,7 +54,7 @@ export interface ApiKeyCreateRouteItem extends ApiKeyRouteItem {
 export type ApiKeyRouteAction = 'list' | 'create' | 'revoke';
 
 export type ApiKeyRouteResponsePayload =
-  | { items: ApiKeyRouteItem[] }
+  | { items: ApiKeyRouteItem[]; nextCursor: string | null }
   | ApiKeyCreateRouteItem
   | ApiKeyRouteItem;
 
@@ -335,7 +336,10 @@ async function formatResponse(
   return jsonResponse(body, status, NO_STORE_HEADERS);
 }
 
-/** `GET <basePath>` — lists API keys visible to the caller in their tenant. */
+/**
+ * `GET <basePath>` — lists API keys visible to the caller in their tenant.
+ * Optional `limit` and `cursor` page the list; without `limit` it is complete.
+ */
 export async function handleListApiKeys(
   request: Request,
   options: ApiKeyRoutesOptions,
@@ -347,12 +351,12 @@ export async function handleListApiKeys(
 
     const manageAll = await resolveCanManageAll(options, actor);
     if (!manageAll && (!actor.subject || actor.subject.trim() === '')) {
-      return await formatResponse(options, { items: [] }, { action: 'list', actor, tenantId }, 200);
+      return await formatResponse(options, { items: [], nextCursor: null }, { action: 'list', actor, tenantId }, 200);
     }
 
     const store = resolveStore(options, tenantId);
     if (!storeMatchesTenant(store, tenantId)) {
-      return await formatResponse(options, { items: [] }, { action: 'list', actor, tenantId }, 200);
+      return await formatResponse(options, { items: [], nextCursor: null }, { action: 'list', actor, tenantId }, 200);
     }
 
     const records = await store.list();
@@ -361,7 +365,8 @@ export async function handleListApiKeys(
       .filter((record) => manageAll || isOwnKey(record, actor.subject))
       .map(toApiKeyRouteItem);
 
-    return await formatResponse(options, { items }, { action: 'list', actor, tenantId }, 200);
+    const page = paginateList(items, new URL(request.url).searchParams);
+    return await formatResponse(options, page, { action: 'list', actor, tenantId }, 200);
   } catch (error) {
     return routeErrorResponse(error, options.onError, 'list', 'API key service unavailable');
   }

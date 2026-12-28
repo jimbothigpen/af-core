@@ -6,6 +6,8 @@
 import { randomBytes } from 'node:crypto';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { getEnvBool, getEnvOrFile } from '@agent-fabric/core/config';
+import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
+import { apiError } from '@agent-fabric/core/ops';
 import {
   authenticateLocalUser,
   createApiKeyRoutes,
@@ -38,6 +40,7 @@ import {
   type PublicLocalUser,
 } from '@agent-fabric/core/auth';
 import { TEMPLATE_SCOPES } from './capabilities';
+import { readTemplateEnv } from './config';
 import { config, getDb, log, migrate } from './server';
 
 const DEV_SESSION_SECRET_KEY = Symbol.for('af-template/dev-session-secret');
@@ -60,13 +63,11 @@ export function resolveSessionSecret(env: NodeJS.ProcessEnv = process.env): stri
 }
 
 function resolveCookieSecure(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const raw = getEnvOrFile('AUTH_COOKIE_SECURE', env);
-  if (raw === undefined || raw.trim() === '') return undefined;
-  return getEnvBool('AUTH_COOKIE_SECURE', true, env);
+  return readTemplateEnv(env).AF_TEMPLATE_AUTH_COOKIE_SECURE;
 }
 
 function resolveEffectivePublicUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return env.PUBLIC_URL?.trim() || config.publicUrl;
+  return readCoreEnv('PUBLIC_URL', env)?.trim() || config.publicUrl;
 }
 
 export async function getStoredSessionManager(env: NodeJS.ProcessEnv = process.env): Promise<AsyncSessionManager> {
@@ -332,10 +333,7 @@ export async function handleLocalUsersRequest(
 ): Promise<Response> {
   const store = await getLocalUserStore(env);
   if (!store) {
-    return Response.json(
-      { error: 'local_users_unavailable', message: 'Local user store is not available' },
-      { status: 503, headers: { 'cache-control': 'no-store' } },
-    );
+    return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Local user store is not available');
   }
   const sessionManager = await getStoredSessionManager(env);
   const router = createLocalUsersRouter({
@@ -364,10 +362,7 @@ export async function handleApiKeysRequest(
     log.warn('api keys service unavailable', {
       errorClass: error instanceof Error ? error.name : typeof error,
     });
-    return Response.json(
-      { error: 'service_unavailable', message: 'API key service unavailable' },
-      { status: 503, headers: { 'cache-control': 'no-store' } },
-    );
+    return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'API key service unavailable');
   }
 
   const handler = createApiKeyRoutes({
@@ -404,10 +399,7 @@ export async function handleAuditRequest(
     log.warn('audit service unavailable', {
       errorClass: error instanceof Error ? error.name : typeof error,
     });
-    return Response.json(
-      { error: 'service_unavailable', message: 'Audit service unavailable' },
-      { status: 503, headers: { 'cache-control': 'no-store' } },
-    );
+    return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Audit service unavailable');
   }
 
   const handler = createAuditRoutes({

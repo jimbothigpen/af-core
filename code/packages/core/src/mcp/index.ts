@@ -24,12 +24,18 @@ export {
   createMcpClient,
 } from './client.js';
 export type {
+  McpCallToolOptions,
   McpCallToolParams,
   McpCallToolResult,
+  McpCallToolStreamOptions,
   McpClient,
   McpClientOptions,
   McpContentItem,
+  McpLiveClient,
+  McpLogLevel,
   McpToolInfo,
+  McpToolMessage,
+  McpToolStreamEvent,
 } from './client.js';
 export type {
   LazyMcpCatalogTool,

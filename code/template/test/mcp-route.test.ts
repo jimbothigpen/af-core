@@ -37,7 +37,7 @@ describe('/api/mcp method handlers', () => {
       const response = handler();
       expect(response.status).toBe(405);
       expect(response.headers.get('allow')).toBe('POST');
-      expect(await response.json()).toEqual({ error: 'method_not_allowed' });
+      expect(await response.json()).toEqual({ error: 'method_not_allowed', message: 'Method not allowed' });
     });
   }
 });

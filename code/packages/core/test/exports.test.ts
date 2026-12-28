@@ -32,7 +32,9 @@ const specifiers = JSON.parse(process.argv[2]);
     if (!cjsMod || typeof cjsMod !== 'object') {
       throw new Error(\`require(\${spec}) did not return a module object\`);
     }
-    const esmMod = await import(spec);
+    const esmMod = spec.endsWith('.json')
+      ? await import(spec, { with: { type: 'json' } })
+      : await import(spec);
     if (!esmMod || typeof esmMod !== 'object') {
       throw new Error(\`import(\${spec}) did not return a module object\`);
     }

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { McpServer, createMcpHandler as createSdkHandler } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { loadMcpTools } from '../../src/agent/mcpTools.js';
@@ -558,5 +559,348 @@ describe('createMcpClient', () => {
     await expect(client.callTool({ name: 'ping' })).rejects.toThrow('HTTP 401');
     expect(seenAuth).toEqual(['Bearer same-key']);
     expect(tokenCalls).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('createMcpClient live messages', () => {
+  const closers: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (closers.length > 0) await closers.pop()!();
+  });
+
+  interface Live {
+    /** `_meta.progressToken` of the call. */
+    token: unknown;
+    id: unknown;
+    res: http.ServerResponse;
+    send(payload: Record<string, unknown>): void;
+    progress(progress: number, extra?: Record<string, unknown>): void;
+    log(data: unknown): void;
+    result(result?: Record<string, unknown>): void;
+  }
+
+  interface Fixture {
+    url: string;
+    calls: Array<{ params: { _meta?: Record<string, unknown> } }>;
+    /** Resolves when the response of the latest call is closed. */
+    closed: Promise<void>;
+  }
+
+  /** A server that keeps the SSE answer of `tools/call` open and writes it step by step. */
+  async function liveServer(onCall: (live: Live, attempt: number) => void | Promise<void>): Promise<Fixture> {
+    let markClosed!: () => void;
+    const fixture: Fixture = { url: '', calls: [], closed: new Promise<void>((resolve) => { markClosed = resolve; }) };
+    const server = http.createServer(async (req, res) => {
+      const body = req.method === 'POST'
+        ? JSON.parse(Buffer.from(await readNodeRequestBody(req)).toString()) as {
+          id?: unknown; method?: string; params: { _meta?: Record<string, unknown> };
+        }
+        : { params: {} };
+      const setup = handshake(body);
+      if (setup) {
+        res.writeHead(setup.status, Object.fromEntries(setup.headers));
+        res.end(await setup.text());
+        return;
+      }
+      fixture.calls.push(body);
+      res.on('close', markClosed);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const token = body.params._meta?.progressToken;
+      const send = (payload: Record<string, unknown>) => {
+        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', ...payload })}\n\n`);
+      };
+      await onCall({
+        token,
+        id: body.id,
+        res,
+        send,
+        progress: (progress, extra) => send({ method: 'notifications/progress', params: { progressToken: token, progress, ...extra } }),
+        log: (data) => send({ method: 'notifications/message', params: { level: 'info', data } }),
+        result: (result = { content: [{ type: 'text', text: 'done' }] }) => {
+          send({ id: body.id, result });
+          res.end();
+        },
+      }, fixture.calls.length);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    closers.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    fixture.url = `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`;
+    return fixture;
+  }
+
+  function gate(): { wait: Promise<void>; open: () => void } {
+    let open!: () => void;
+    const wait = new Promise<void>((resolve) => { open = resolve; });
+    return { wait, open };
+  }
+
+  const DONE = { content: [{ type: 'text', text: 'done' }] };
+
+  function clientFor(server: Fixture, extra: Record<string, unknown> = {}) {
+    return createMcpClient({ url: server.url, egress: 'private', timeoutMs: 5_000, ...extra });
+  }
+
+  async function collect(stream: AsyncIterable<unknown>, into: unknown[] = []): Promise<unknown[]> {
+    for await (const event of stream) into.push(event);
+    return into;
+  }
+
+  it('passes messages to onMessage as they come, in order, before the result', async () => {
+    const first = gate();
+    const server = await liveServer(async (live) => {
+      live.progress(1, { total: 2, message: 'half' });
+      await first.wait; // the rest is only written once the caller has the first message
+      live.log({ step: 2 });
+      live.progress(2, { total: 2 });
+      live.result();
+    });
+    const seen: unknown[] = [];
+    const result = await clientFor(server).callTool({ name: 'work' }, undefined, {
+      onMessage: (message) => { seen.push(message); first.open(); },
+    });
+    seen.push('result');
+    expect(result).toEqual(DONE);
+    expect(seen).toEqual([
+      { type: 'progress', params: { progress: 1, total: 2, message: 'half' } },
+      { type: 'log', params: { level: 'info', data: { step: 2 } } },
+      { type: 'progress', params: { progress: 2, total: 2 } },
+      'result',
+    ]);
+  });
+
+  it('gives an async sequence that ends with the result', async () => {
+    const first = gate();
+    const server = await liveServer(async (live) => {
+      live.progress(1);
+      await first.wait;
+      live.log('second');
+      live.result();
+    });
+    const seen: unknown[] = [];
+    for await (const event of clientFor(server).callTool({ name: 'work' }, { stream: true })) {
+      seen.push(event);
+      first.open();
+    }
+    expect(seen).toEqual([
+      { type: 'progress', params: { progress: 1 } },
+      { type: 'log', params: { level: 'info', data: 'second' } },
+      { type: 'result', result: DONE },
+    ]);
+  });
+
+  it('streams only the result when the server answers with plain JSON', async () => {
+    const server = await startServer(async (request) => {
+      const { id } = await request.json() as { id: number };
+      return Response.json({ jsonrpc: '2.0', id, result: DONE });
+    });
+    closers.push(server.close);
+    const client = createMcpClient({ url: server.url, egress: 'private' });
+    await expect(collect(client.callTool({ name: 'work' }, undefined, { stream: true })))
+      .resolves.toEqual([{ type: 'result', result: DONE }]);
+  });
+
+  it('ends a stream with McpToolError after the messages of a failed tool', async () => {
+    const server = await liveServer((live) => {
+      live.progress(1);
+      live.result({ isError: true, content: [{ type: 'text', text: 'tool broke' }] });
+    });
+    const seen: unknown[] = [];
+    const error = await collect(clientFor(server).callTool({ name: 'work' }, { stream: true }), seen)
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(McpToolError);
+    expect(seen).toEqual([{ type: 'progress', params: { progress: 1 } }]);
+  });
+
+  it('lets the caller abort between messages', async () => {
+    const server = await liveServer((live) => live.progress(1));
+    const controller = new AbortController();
+    const reason = new Error('caller stopped');
+    await expect(clientFor(server).callTool({ name: 'work' }, {
+      signal: controller.signal,
+      onMessage: () => controller.abort(reason),
+    })).rejects.toBe(reason);
+    await server.closed;
+  });
+
+  it('lets the caller abort a stream with its signal', async () => {
+    const server = await liveServer((live) => live.progress(1));
+    const controller = new AbortController();
+    const reason = new Error('caller stopped');
+    const run = async () => {
+      for await (const event of clientFor(server).callTool({ name: 'work' }, { stream: true, signal: controller.signal })) {
+        void event;
+        setTimeout(() => controller.abort(reason), 10);
+      }
+    };
+    await expect(run()).rejects.toBe(reason);
+    await server.closed;
+  });
+
+  it('closes the request when the caller leaves the stream', async () => {
+    const server = await liveServer((live) => live.progress(1));
+    for await (const event of clientFor(server).callTool({ name: 'work' }, { stream: true })) {
+      expect(event.type).toBe('progress');
+      break;
+    }
+    await server.closed;
+  });
+
+  it('rejects with the error of a throwing onMessage and closes the request', async () => {
+    const server = await liveServer((live) => live.progress(1));
+    const failure = new SyntaxError('consumer failed');
+    await expect(clientFor(server, { retries: 1 }).callTool({ name: 'work' }, {
+      onMessage: () => { throw failure; },
+    })).rejects.toBe(failure);
+    await server.closed;
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it('does not lose an error thrown by onMessage when the result is already there', async () => {
+    const server = await liveServer((live) => {
+      live.res.write([
+        { method: 'notifications/progress', params: { progressToken: live.token, progress: 1 } },
+        { id: live.id, result: DONE },
+      ].map((payload) => `data: ${JSON.stringify({ jsonrpc: '2.0', ...payload })}\n\n`).join(''));
+    });
+    const failure = new Error('consumer failed');
+    await expect(clientFor(server).callTool({ name: 'work' }, undefined, {
+      onMessage: () => { throw failure; },
+    })).rejects.toBe(failure);
+  });
+
+  it('rejects when an async onMessage rejects', async () => {
+    const server = await liveServer((live) => live.progress(1));
+    const failure = new Error('consumer failed later');
+    await expect(clientFor(server).callTool({ name: 'work' }, {
+      onMessage: async () => { throw failure; },
+    })).rejects.toBe(failure);
+    await server.closed;
+  });
+
+  it('applies maxResultBytes to the whole stream', async () => {
+    const server = await liveServer(async (live) => {
+      for (let step = 1; step <= 20 && !live.res.destroyed; step += 1) {
+        live.progress(step, { message: 'x'.repeat(100) });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    });
+    const seen: unknown[] = [];
+    await expect(collect(clientFor(server, { maxResultBytes: 600, retries: 2 })
+      .callTool({ name: 'work' }, { stream: true }), seen))
+      .rejects.toMatchObject({ code: 'body_too_large' });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.length).toBeLessThan(6);
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it('applies timeoutMs to the whole stream although messages keep coming', async () => {
+    const server = await liveServer(async (live) => {
+      for (let step = 1; !live.res.destroyed; step += 1) {
+        live.progress(step);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+    const seen: unknown[] = [];
+    await expect(clientFor(server, { timeoutMs: 300 }).callTool({ name: 'work' }, {
+      onMessage: (message) => { seen.push(message); },
+    })).rejects.toThrow(/timed out/i);
+    expect(seen.length).toBeGreaterThan(1);
+    await server.closed;
+  });
+
+  it('rejects when the connection is lost midway, without repeating the call', async () => {
+    const received = gate();
+    const server = await liveServer(async (live) => {
+      live.progress(1);
+      await received.wait;
+      live.res.destroy();
+    });
+    const seen: unknown[] = [];
+    await expect(clientFor(server, { retries: 2 }).callTool({ name: 'work' }, {
+      onMessage: (message) => { seen.push(message); received.open(); },
+    })).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it('rejects when the stream ends without a result', async () => {
+    const server = await liveServer((live) => {
+      live.progress(1);
+      live.res.end();
+    });
+    const seen: unknown[] = [];
+    await expect(collect(clientFor(server).callTool({ name: 'work' }, { stream: true }), seen))
+      .rejects.toMatchObject({ name: 'McpProtocolError' });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('does not repeat a call after a message was passed on', async () => {
+    const server = await liveServer((live, attempt) => {
+      if (attempt > 1) return live.result();
+      live.progress(1);
+      live.send({ id: live.id, error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2025-03-26'], requested: 'x' } } });
+      live.res.end();
+    });
+    await expect(clientFor(server, { retries: 2 }).callTool({ name: 'work' }, { onMessage: () => {} })).rejects.toThrow();
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it('still repeats a refused call when no message was passed on', async () => {
+    const server = await liveServer((live, attempt) => {
+      if (attempt > 1) return live.result();
+      live.send({ id: live.id, error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2025-03-26'], requested: 'x' } } });
+      live.res.end();
+    });
+    await expect(clientFor(server).callTool({ name: 'work' }, { onMessage: () => {} })).resolves.toEqual(DONE);
+    expect(server.calls).toHaveLength(2);
+  });
+
+  it('asks for no progress without onMessage or stream', async () => {
+    const server = await liveServer((live) => live.result());
+    await expect(clientFor(server).callTool({ name: 'work' })).resolves.toEqual(DONE);
+    expect(server.calls[0]!.params._meta?.progressToken).toBeUndefined();
+  });
+
+  it('receives progress and log messages from the MCP SDK server', async () => {
+    const sdk = createSdkHandler(() => {
+      const server = new McpServer({ name: 'live', version: '1' }, { capabilities: { logging: {} } });
+      server.registerTool('work', {}, async (ctx) => {
+        await ctx.mcpReq.notify({
+          method: 'notifications/progress',
+          params: { progressToken: ctx.mcpReq._meta!.progressToken!, progress: 1 },
+        });
+        await ctx.mcpReq.log('info', 'halfway');
+        return { content: [{ type: 'text', text: 'done' }] };
+      });
+      return server;
+    });
+    const http1 = http.createServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readNodeRequestBody(req) : undefined;
+      const response = await sdk.fetch(new Request(`http://127.0.0.1${req.url}`, {
+        method: req.method, headers: req.headers as Record<string, string>, body: body as BodyInit | undefined,
+      }));
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      for await (const chunk of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
+      res.end();
+    });
+    await new Promise<void>((resolve) => http1.listen(0, '127.0.0.1', resolve));
+    closers.push(async () => {
+      await sdk.close();
+      http1.closeAllConnections();
+      await new Promise<void>((resolve) => http1.close(() => resolve()));
+    });
+    const client = createMcpClient({
+      url: `http://127.0.0.1:${(http1.address() as { port: number }).port}/mcp`, egress: 'private',
+    });
+    const events = await collect(client.callTool({ name: 'work' }, { stream: true, logLevel: 'info' }));
+    expect(events).toMatchObject([
+      { type: 'progress', params: { progress: 1 } },
+      { type: 'log', params: { level: 'info', data: 'halfway' } },
+      { type: 'result', result: { content: [{ type: 'text', text: 'done' }] } },
+    ]);
   });
 });

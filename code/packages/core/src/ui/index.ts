@@ -5,6 +5,9 @@
 
 export { cx } from './cx.js';
 
+export { SearchField, useSearchParam } from './search-field.js';
+export type { SearchFieldProps } from './search-field.js';
+
 export { ThemeProvider, useTheme } from './theme-provider.js';
 export type { ResolvedTheme, ThemeContextValue, ThemeMode, ThemeProviderProps } from './theme-provider.js';
 

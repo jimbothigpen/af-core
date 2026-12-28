@@ -243,3 +243,31 @@ export function createRateLimitedHandler(
 ## 4. Repeat Protection and New Secrets
 
 `idempotent` from `@agent-fabric/core/ops` stores response bodies in clear text so it can replay them. Do not wrap routes that return a new secret (such as API-key creation, token issuance, or webhook signing-secret rotation) with `idempotent`, and exclude those routes from any shared repeat-protection middleware. Keep authentication, tenant isolation, permission checks, and rate limits on these routes; return the secret only in the original response with `Cache-Control: no-store`. That header alone does not prevent the repeat-protection store from retaining the body.
+
+---
+
+## 5. HTTP Contract, Error Codes, and Not-found Route (`0.4.3`)
+
+Every `af-*` service answers the same addresses and error codes; the generated tables are in [CONTRACT.md](../CONTRACT.md).
+
+- `httpContract` (`@agent-fabric/core/contract`): path, methods, right (`public`, `signed_in`, `admin`, `token`), statuses and answer fields of every core address (`/api/health`, `/api/ready`, `/api/auth/*`, `/api/keys`, `/api/audit`, `/api/mcp`, ...). `listContract` fixes list parameters (`limit`, `cursor`) and answer (`items`, `nextCursor`).
+- `errorCodes`: the closed list of `body.error` codes with status and meaning.
+- `defineErrorCodes(own)` adds a service's own codes. It throws for a code that is not small letters with underscores, that core already defines, that spells a common case another way (for example `bad_request`; use `invalid_request`), or has a status outside 400-599.
+- `createNotFoundRoute()` (`core-922`) is the handler of a catch-all `/api/*` route: an unknown address answers `404 { error: 'not_found', message }` instead of the framework's HTML page, and `HEAD` gets no body.
+
+```ts
+import { createNotFoundRoute, defineErrorCodes } from '@agent-fabric/core/contract';
+
+export const serviceErrorCodes = defineErrorCodes({
+  note_locked: { status: 423, meaning: 'The note is being edited' },
+});
+
+// app/api/[...path]/route.ts
+const notFound = createNotFoundRoute();
+export const GET = notFound;
+export const POST = notFound;
+```
+
+### How to go back
+
+- Keep your own error bodies and 404 page; nothing enforces the contract unless you run `af-verify --strict-contract`.

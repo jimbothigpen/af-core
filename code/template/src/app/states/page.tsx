@@ -1,11 +1,11 @@
 import { notFound } from 'next/navigation';
 import { EmptyState, PageHeader, RequestState, Section } from '@agent-fabric/core/ui';
+import { readTemplateEnv } from '@/lib/config';
 
 export const dynamic = 'force-dynamic';
 
 export default function StatesReferencePage() {
-  const enabled =
-    process.env.AF_STATES_PAGE === 'true' || process.env.ENABLE_STATES_PAGE === 'true';
+  const enabled = readTemplateEnv().AF_TEMPLATE_STATES_PAGE;
   if (!enabled) {
     notFound();
   }

@@ -194,7 +194,7 @@ export function createLocalLoginHandler<TUser extends AuthUserLike = AuthUserLik
     }
 
     const guardFailure = checkLoginCsrfAndMediaType(request, {
-      publicUrl: options.publicUrl ?? env.PUBLIC_URL,
+      publicUrl: options.publicUrl ?? getEnvOrFile('PUBLIC_URL', env),
       allowedOrigins: options.allowedOrigins,
       ...options.csrf,
     });
@@ -320,6 +320,7 @@ export interface SessionInfoHandlerOptions<TUser extends AuthUserLike = AuthUser
  *
  * Always responds with `200` (even when unauthenticated, returning
  * `{ authenticated: false, user: null }`) and `Cache-Control: no-store`.
+ * A `PublicError` with status `401` thrown by `authenticate` counts as unauthenticated.
  */
 export function createSessionInfoHandler<TUser extends AuthUserLike = AuthUserLike>(
   options: SessionInfoHandlerOptions<TUser>,
@@ -330,7 +331,14 @@ export function createSessionInfoHandler<TUser extends AuthUserLike = AuthUserLi
     }
 
     try {
-      const rawUser = (await options.authenticate(request)) ?? null;
+      let rawUser: TUser | null;
+      try {
+        rawUser = (await options.authenticate(request)) ?? null;
+      } catch (error) {
+        // "No session" answers 200 in every service, however authenticate says it.
+        if (!isPublicError(error) || error.status !== 401) throw error;
+        rawUser = null;
+      }
       const defaultPayload: SessionInfoResponse = rawUser
         ? { authenticated: true, user: toSessionInfoUser(rawUser) }
         : { authenticated: false, user: null };

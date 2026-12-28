@@ -29,9 +29,15 @@ describe('template MCP tool names', () => {
   });
 
   it('lists only prefixed tools, matching the advertised capabilities', async () => {
-    const names = (await rpc('tools/list')).result.tools!.map((tool) => tool.name);
+    const tools = (await rpc('tools/list')).result.tools as Array<{
+      name: string;
+      annotations?: { idempotentHint?: boolean };
+    }>;
+    const names = tools.map((tool) => tool.name);
     expect(names).toEqual(['template_echo', 'template_example_create']);
     expect(TEMPLATE_MCP_TOOLS.map((tool) => tool.name)).toEqual(names);
+    expect(tools.find((t) => t.name === 'template_echo')?.annotations?.idempotentHint).toBe(true);
+    expect(tools.find((t) => t.name === 'template_example_create')?.annotations?.idempotentHint).toBe(false);
   });
 
   it('calls the example tool', async () => {

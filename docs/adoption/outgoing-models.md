@@ -317,3 +317,66 @@ The fields are typed as the server documents them and are not checked at runtime
 ### How to go back
 
 - Call `ai.chat(modelId)` (or `new OpenAI(...)`) directly without `createFallbackLLM`, and replace `defineRoleCatalogue` with direct environment or config lookups.
+
+---
+
+## 5. Reranker Queue, Transactional Repeat Protection, Run Control, Blocked Ranges (`0.4.3`)
+
+### `RerankerClient` queue (`core-914`)
+
+`RerankerClient` from `@agent-fabric/models` limits and bounds calls to a shared GPU:
+
+- `maxConcurrent`: open requests per target; further calls wait in line. No limit when unset.
+- `budgetMs`: time one request to one target may take, counted from its start (the shorter of this and `timeoutMs` applies).
+- `totalMs`: time the whole call may take, the wait for a free target included. When it is over, the given order comes back with `reason: 'busy'`.
+
+```ts
+import { RerankerClient } from '@agent-fabric/models';
+
+const reranker = new RerankerClient({
+  baseUrl: 'http://reranker:8080',
+  maxConcurrent: 2,
+  budgetMs: 5_000,
+  totalMs: 8_000,
+});
+```
+
+With these options results also carry `reranked`. Targets of a client can set their own `maxConcurrent` and `budgetMs`.
+
+### `idempotentInTransaction` (`core-915`)
+
+`idempotentInTransaction(tx, { key, fingerprint, ttlSeconds, lookup? }, fn)` from `@agent-fabric/core/ops` claims the key inside the caller's transaction, so the record and the writes of `fn` commit or roll back together. It needs a transaction client (inside `withTransaction`); a root client throws `TypeError`. A reused key with another fingerprint answers `409 idempotency_conflict`. `lookup` finds keys the service stored in its own table before.
+
+### `createAgentRunner` `control` (`core-916`)
+
+`control` has the hooks `beforeStep(state)` and `afterStep(state)`, asked between steps. An answer is `'continue'` (or nothing), `{ pause: true }`, `{ addMessages }` (redirect), or `{ stop: true, reason }`. A paused run returns `status: 'paused'` and a `checkpoint`; `runner.resume(checkpoint, extraMessages?)` continues it, and the first `beforeStep` has `state.resumed === true` so a hook does not pause it twice.
+
+```ts
+import type { AgentControl } from '@agent-fabric/core/agent';
+
+export const control: AgentControl = {
+  beforeStep(state) {
+    if (state.resumed) return 'continue';
+    if (state.usedMs > 60_000) return { pause: true };
+    return undefined;
+  },
+  afterStep(state) {
+    if (state.answered && state.usedTokens > 100_000) return { stop: true, reason: 'token budget' };
+    return { addMessages: [] };
+  },
+};
+```
+
+Pass it as `control` in the run options.
+
+### `@agent-fabric/core/net/blocked-address-ranges.json` (`core-917`)
+
+The build writes the SSRF block list of `@agent-fabric/core/net` (`blockedAddressRanges`) to a JSON file, so non-TypeScript tools (proxies, Go or Python services, firewall rules) use the same ranges and reasons.
+
+```bash
+node -e "console.log(require('@agent-fabric/core/net/blocked-address-ranges.json'))"
+```
+
+### How to go back
+
+- Leave `maxConcurrent`, `budgetMs`, `totalMs` and `control` unset; use `idempotent` for repeat protection outside a transaction.

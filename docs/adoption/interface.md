@@ -2,7 +2,7 @@
 
 This guide shows how to move a service's pages, theme, settings, tables, sign-in flow, and verification checks onto the shared `@agent-fabric/core` UI primitives and `af-template` conventions.
 
-All symbol names, props, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.4.2, `@agent-fabric/verify` 0.4.2, `af-template` 0.2.1).
+All symbol names, props, and defaults below match `main` of `af-core` (`@agent-fabric/core` 0.4.3, `@agent-fabric/verify` 0.4.3, `af-template` 0.2.1).
 
 ---
 
@@ -916,3 +916,58 @@ af-verify --only shell --url http://localhost:3000 --cookie-file cookies.txt
 - Opens the running service in a browser and compares the computed styles of sidebar, content frame, and page title against the reference shipped with `af-template` (`SHELL_REFERENCE`), for each route, viewport, theme, and sidebar state.
 - `--cookie-file <file>` supplies the signed-in session; `--shell-shot <dir>` saves screenshots.
 - `af-verify shell-ref --url <base-url> [--cookie-file <file>] [--write]` captures a new reference from a running `af-template`; `--write` updates the reference in `packages/verify/src/shell.ts`. Use it only when the template shell changes on purpose.
+
+## 10. Search Field and Contract Checks (`0.4.3`)
+
+### `SearchField` and `useSearchParam` (`core-913`)
+
+`SearchField` from `@agent-fabric/core/ui` is a debounced search input that keeps the text in the address bar. `onSearch(value, signal)` is called after `delayMs` (default `300`); the `signal` is aborted when the user types again, so a slow request never overwrites a newer one. `useSearchParam(queryParam)` reads the same parameter (default `q`, `null` for none) so a page or server list can follow it.
+
+```tsx
+import { SearchField, useSearchParam } from '@agent-fabric/core/ui';
+
+export function UserSearch({ load }: { load(query: string, signal: AbortSignal): Promise<void> }) {
+  const query = useSearchParam('q');
+  return (
+    <SearchField
+      label="Search users"
+      placeholder="Name or email"
+      queryParam="q"
+      delayMs={300}
+      resultCount={query ? 10 : undefined}
+      onSearch={(value, signal) => load(value, signal)}
+    />
+  );
+}
+```
+
+- Props: `label` (required), `onSearch`, `value`, `placeholder`, `queryParam` (default `'q'`, `null` keeps the address unchanged), `delayMs`, `resultCount`.
+- Back and forward buttons update the field.
+
+### `af-verify --strict-contract` (`core-924`)
+
+```bash
+# Check settings names, error answers and, with --url, HTTP and MCP against core
+af-verify --strict-contract --url http://localhost:3000
+
+# Print the contract table: rule, kept, broken, excepted (implies --strict-contract)
+af-verify --report --url http://localhost:3000
+```
+
+The check compares the service with `httpContract`, `errorCodes`, `mcpContract` and `coreEnv` (see [CONTRACT.md](../CONTRACT.md)). Use `--cookie-file` for authenticated addresses.
+
+### `af-verify --alignment` (`core-926`)
+
+```bash
+# Answer every entry of core's capability catalogue
+af-verify --alignment
+
+# Also write the report as JSON
+af-verify --alignment --report alignment.json
+```
+
+Every `catalogue` entry needs one answer: used (imported from core), own version (needs an approved exception), no place (a reason), or same rules (Go and Python code). Answers live in `af-verify.json` under `alignment` (`noPlace`, `exceptions`, `sameRules`). An entry that a newer core adds and that has no answer is an error.
+
+### How to go back
+
+- Omit `--strict-contract` and `--alignment`; both are opt-in. Render the field with a plain `Input` if you do not want the address to change.

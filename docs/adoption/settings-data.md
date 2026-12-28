@@ -548,3 +548,59 @@ Inside a transaction, use `createMutationAuditor`, not `writeAudit`. `writeAudit
 
 - Use `mapResponse` in `createAuditRoutes` to preserve legacy response field names for one release.
 - Drop the `audit_logs_append_only_trg` (PostgreSQL) or `audit_logs_no_update` / `audit_logs_no_delete` (SQLite) triggers if a maintenance script must purge rows.
+
+---
+
+## 6. Text Filter, Full-text Search, and Settings Contract (`0.4.3`)
+
+### `createTextFilter` (`core-911`)
+
+`createTextFilter` from `@agent-fabric/core/db` turns an untrusted search string into a case-folded `WHERE` fragment with bound parameters for PostgreSQL or SQLite. It returns `null` for an empty query and throws `TextFilterError` when the query is too long (`maxChars`, default `256`) or has too many words (`maxWords`, default `20`).
+
+```ts
+import { createTextFilter } from '@agent-fabric/core/db';
+
+const filter = createTextFilter({
+  backend: 'postgres',
+  columns: ['name', 'email'],
+  query: 'ada lovelace',
+  paramOffset: 1,
+});
+const where = filter ? `AND ${filter.sql}` : '';
+const params = filter?.params ?? [];
+```
+
+### `fullTextMigrations` and `searchFullText` (`core-912`)
+
+`fullTextMigrations({ table, idColumn, columns, language? })` returns migrations (add them to your `runAdvisoryMigrations` list) that index the columns: a `tsvector` index on PostgreSQL (`language`, default `'english'`) and FTS5 on SQLite. `searchFullText(client, { table, query, limit, where? })` returns `{ id, rank, excerpt, parts }` hits where `excerpt` is plain text without HTML marks and `parts` is `{ text, match }[]` cut at the matched terms; `where` takes a predicate string or `{ sql, params }`, for example for tenant isolation.
+
+```ts
+import { fullTextMigrations, searchFullText } from '@agent-fabric/core/db';
+
+export const noteSearchMigrations = fullTextMigrations({
+  table: 'notes',
+  idColumn: 'id',
+  columns: ['title', 'body'],
+});
+
+export type NoteSearch = typeof searchFullText;
+```
+
+### `coreEnv`, `defineServiceEnv`, `envExample` (`core-921`)
+
+`coreEnv` (from `@agent-fabric/core/contract`) lists every setting of core and models with type, default, secret flag, description and old names; the full table is generated in [CONTRACT.md](../CONTRACT.md). `defineServiceEnv` adds a service's own settings in the same form, reads them with typed values, and warns about unknown names with the service prefix. `envExample` writes `.env.example` and the README settings table from both.
+
+```ts
+import { defineServiceEnv, envExample } from '@agent-fabric/core/contract';
+
+const env = defineServiceEnv('af-notes', {
+  AF_NOTES_PAGE_SIZE: { type: 'int', default: 20, secret: false, description: 'Notes per page' },
+});
+
+const example = envExample(env, { core: ['DATA_DIR'] });
+console.log(example.dotenv, example.markdown);
+```
+
+### How to go back
+
+- Keep your own `LIKE` filters, FTS tables and `process.env` reads; none of the three is required.

@@ -1,0 +1,953 @@
+/**
+ * `--alignment`: every entry of core's catalogue is answered for this service.
+ *
+ * Each entry gets one state: used (imported), own version (something of its
+ * `replaces` is in the service; needs an exception the operator approved), no
+ * place (a reason in `af-verify.json`) or, for Go and Python code, same rules.
+ * Anything else is an error, so an entry a newer core adds has to be answered.
+ *
+ * The catalogue is taken from the `@agent-fabric/core` the service has
+ * installed, else from the one installed next to af-verify.
+ */
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type * as ts from 'typescript';
+import type { CheckFn, CheckResult } from './exec.js';
+
+/** One entry of `catalogue` in `@agent-fabric/core/contract`. */
+export interface CatalogueEntry {
+  id: string;
+  area: string;
+  title: string;
+  exports: Readonly<Record<string, readonly string[]>>;
+  appliesWhen: string;
+  replaces: readonly string[];
+  required: boolean;
+}
+
+export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'unanswered';
+
+export interface AlignmentFinding {
+  replaces: string;
+  file: string;
+  line: number;
+}
+
+export interface AlignmentItem {
+  id: string;
+  area: string;
+  required: boolean;
+  state: AlignmentState;
+  /** Where the entry is imported. */
+  used: string[];
+  /** Where an own version was found. */
+  own: AlignmentFinding[];
+  /** Parts of `replaces` the source cannot show. */
+  notSearched: string[];
+  reason?: string;
+  coreLacks?: string;
+  approvedBy?: string;
+  sameRules?: string;
+}
+
+export interface AlignmentReport {
+  kind: 'af-alignment-report';
+  service: string;
+  coreVersion?: string;
+  entries: AlignmentItem[];
+  errors: string[];
+}
+
+export interface AlignmentCheckOptions {
+  /** Write the report as JSON to this file. */
+  reportFile?: string;
+}
+
+const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage']);
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
+/** Code that is not the running service. It counts as use only for `TEST_AREA` and `SCRIPT_AREAS`. */
+const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
+const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
+const TEST_AREA = 'testing';
+/** Areas whose parts are meant for build scripts too. */
+const SCRIPT_AREAS = new Set(['ui', TEST_AREA]);
+const SAME_RULES_EXTENSIONS = new Set(['.go', '.py']);
+
+const require = createRequire(import.meta.url);
+let typescript: typeof ts | undefined;
+const getTs = (): typeof ts => (typescript ??= require('typescript') as typeof ts);
+
+interface Source {
+  file: string;
+  text: string;
+  ast: ts.SourceFile;
+}
+
+function collectFiles(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) walk(path);
+      } else if (entry.isFile()) {
+        found.push(relative(root, path).replace(/\\/g, '/'));
+      }
+    }
+  };
+  walk(root);
+  return found.sort();
+}
+
+function parseSources(dir: string, files: readonly string[]): Source[] {
+  const t = getTs();
+  return files
+    .filter((file) => SOURCE_EXTENSIONS.has(extname(file)) && !/\.d\.[cm]?ts$/.test(file))
+    .map((file) => {
+      const kind = /\.[jt]sx$/.test(file) ? t.ScriptKind.TSX : /\.[cm]?js$/.test(file) ? t.ScriptKind.JS : t.ScriptKind.TS;
+      const text = readFileSync(join(dir, file), 'utf8');
+      return { file, text, ast: t.createSourceFile(file, text, t.ScriptTarget.Latest, true, kind) };
+    });
+}
+
+function walkNodes(node: ts.Node, visit: (node: ts.Node) => void): void {
+  visit(node);
+  node.forEachChild((child) => walkNodes(child, visit));
+}
+
+const lineOf = (node: ts.Node): number => node.getSourceFile().getLineAndCharacterOfPosition(node.getStart()).line + 1;
+
+function literalText(node: ts.Node | undefined): string | undefined {
+  const t = getTs();
+  return node && (t.isStringLiteral(node) || t.isNoSubstitutionTemplateLiteral(node)) ? node.text : undefined;
+}
+
+// ── imports ────────────────────────────────────────────────────────────────
+
+interface Imported {
+  module: string;
+  /** `undefined` when only the module is known to be loaded. */
+  name?: string;
+  line: number;
+}
+
+/** The module of `import('x')` or `require('x')`. */
+function loadedModule(node: ts.Node): string | undefined {
+  const t = getTs();
+  if (!t.isCallExpression(node)) return undefined;
+  const loads = node.expression.kind === t.SyntaxKind.ImportKeyword ||
+    (t.isIdentifier(node.expression) && node.expression.text === 'require');
+  return loads ? literalText(node.arguments[0]) : undefined;
+}
+
+/** Names taken from a binding that holds a whole module. */
+function membersOf(binding: ts.BindingName, scope: ts.Node): Array<{ name: string; node: ts.Node }> {
+  const t = getTs();
+  const found: Array<{ name: string; node: ts.Node }> = [];
+  if (t.isObjectBindingPattern(binding)) {
+    for (const element of binding.elements) {
+      const name = element.propertyName ?? element.name;
+      if (t.isIdentifier(name) || t.isStringLiteral(name)) found.push({ name: name.text, node: element });
+    }
+  } else if (t.isIdentifier(binding)) {
+    const alias = binding.text;
+    walkNodes(scope, (node) => {
+      if (t.isPropertyAccessExpression(node) && t.isIdentifier(node.expression) && node.expression.text === alias) {
+        found.push({ name: node.name.text, node });
+      } else if (t.isQualifiedName(node) && t.isIdentifier(node.left) && node.left.text === alias &&
+        t.isTypeQueryNode(node.parent)) {
+        found.push({ name: node.right.text, node });
+      } else if (t.isVariableDeclaration(node) && t.isObjectBindingPattern(node.name) && node.initializer &&
+        t.isIdentifier(node.initializer) && node.initializer.text === alias) {
+        found.push(...membersOf(node.name, scope));
+      }
+    });
+  }
+  return found;
+}
+
+/** Runtime imports of one file; type-only imports load nothing. */
+function importsOf({ ast }: Source): Imported[] {
+  const t = getTs();
+  const found: Imported[] = [];
+  walkNodes(ast, (node) => {
+    const add = (module: string, name: string | undefined, at: ts.Node = node): void => {
+      found.push({ module, ...(name === undefined ? {} : { name }), line: lineOf(at) });
+    };
+    if (t.isImportDeclaration(node)) {
+      const module = literalText(node.moduleSpecifier);
+      const clause = node.importClause;
+      if (!module || clause?.isTypeOnly) return;
+      const bindings = clause?.namedBindings;
+      if (bindings && t.isNamedImports(bindings)) {
+        const values = bindings.elements.filter((element) => !element.isTypeOnly);
+        if (values.length === 0 && bindings.elements.length > 0 && !clause.name) return;
+        add(module, undefined);
+        for (const element of values) add(module, (element.propertyName ?? element.name).text);
+      } else {
+        add(module, undefined);
+        if (bindings) for (const member of membersOf(bindings.name, ast)) add(module, member.name, member.node);
+      }
+    } else if (t.isExportDeclaration(node)) {
+      const module = literalText(node.moduleSpecifier);
+      if (!module || node.isTypeOnly || !node.exportClause || !t.isNamedExports(node.exportClause)) return;
+      for (const element of node.exportClause.elements) {
+        if (!element.isTypeOnly) add(module, (element.propertyName ?? element.name).text);
+      }
+    } else {
+      const module = loadedModule(node);
+      if (!module) return;
+      add(module, undefined);
+      let current: ts.Node = node;
+      while (t.isAwaitExpression(current.parent) || t.isParenthesizedExpression(current.parent)) current = current.parent;
+      const parent = current.parent;
+      if (t.isVariableDeclaration(parent)) {
+        for (const member of membersOf(parent.name, ast)) add(module, member.name, member.node);
+      } else if (t.isPropertyAccessExpression(parent)) {
+        if (parent.name.text !== 'then') add(module, parent.name.text);
+        else if (t.isCallExpression(parent.parent)) {
+          const callback = parent.parent.arguments[0];
+          if (callback && (t.isArrowFunction(callback) || t.isFunctionExpression(callback)) && callback.parameters[0]) {
+            for (const member of membersOf(callback.parameters[0].name, callback)) add(module, member.name, member.node);
+          }
+        }
+      }
+    }
+  });
+  return found;
+}
+
+// ── own versions ───────────────────────────────────────────────────────────
+
+interface Scan {
+  source: Source;
+  imports: Imported[];
+}
+
+/** Lines of one file where an own version shows. */
+type Detector = (scan: Scan) => number[];
+/** What the service as a whole holds; `ownRoute` needs the entry. */
+interface Context {
+  scans: readonly Scan[];
+  files: readonly string[];
+  entry: CatalogueEntry;
+}
+
+function nodes(match: (node: ts.Node) => boolean): Detector {
+  return ({ source }) => {
+    const lines: number[] = [];
+    walkNodes(source.ast, (node) => {
+      if (match(node)) lines.push(lineOf(node));
+    });
+    return lines;
+  };
+}
+
+/** Packages of which any runtime import counts; `name` narrows to one export. */
+function packages(names: readonly string[], name?: string): Detector {
+  return ({ imports }) =>
+    imports
+      .filter((item) => names.some((pkg) => item.module === pkg || item.module.startsWith(`${pkg}/`)))
+      .filter((item) => name === undefined || item.name === name)
+      .map((item) => item.line);
+}
+
+/** Text of a string or template, without the holes. */
+function stringText(node: ts.Node): string | undefined {
+  const t = getTs();
+  if (t.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join('?');
+  return literalText(node);
+}
+
+const strings = (pattern: RegExp): Detector => nodes((node) => pattern.test(stringText(node) ?? ''));
+
+function callee(node: ts.Node): string | undefined {
+  const t = getTs();
+  if (!t.isCallExpression(node) && !t.isNewExpression(node)) return undefined;
+  const target = node.expression;
+  if (t.isIdentifier(target)) return target.text;
+  if (t.isPropertyAccessExpression(target)) return `${t.isIdentifier(target.expression) ? target.expression.text : ''}.${target.name.text}`;
+  return undefined;
+}
+
+const calls = (pattern: RegExp): Detector => nodes((node) => pattern.test(callee(node) ?? ''));
+
+const envName = (node: ts.Node): string | undefined => {
+  const t = getTs();
+  const isEnv = (value: ts.Node): boolean => t.isPropertyAccessExpression(value) && value.getText() === 'process.env';
+  if (t.isPropertyAccessExpression(node) && isEnv(node.expression)) return node.name.text;
+  return t.isElementAccessExpression(node) && isEnv(node.expression) ? literalText(node.argumentExpression) ?? '?' : undefined;
+};
+
+function mentionsEnv(node: ts.Node): boolean {
+  let found = false;
+  walkNodes(node, (child) => {
+    found ||= envName(child) !== undefined;
+  });
+  return found;
+}
+
+/** Status of `Response.json(…, init)`, `NextResponse.json(…, init)` or `new Response(…, init)`. */
+function answeredStatus(node: ts.Node): number | undefined {
+  const t = getTs();
+  if (!/^(?:new )?(?:Next)?Response(?:\.json)?$/.test(`${t.isNewExpression(node) ? 'new ' : ''}${callee(node) ?? ''}`)) return undefined;
+  const init = (node as ts.CallExpression).arguments?.[1];
+  if (!init || !t.isObjectLiteralExpression(init)) return undefined;
+  for (const property of init.properties) {
+    if (t.isPropertyAssignment(property) && property.name.getText() === 'status' && t.isNumericLiteral(property.initializer)) {
+      return Number(property.initializer.text);
+    }
+  }
+  return undefined;
+}
+
+const jsx = (tag: RegExp, attribute?: { name: string; value: string }): Detector =>
+  nodes((node) => {
+    const t = getTs();
+    if (!t.isJsxOpeningElement(node) && !t.isJsxSelfClosingElement(node)) return false;
+    if (!tag.test(node.tagName.getText())) return false;
+    return !attribute || node.attributes.properties.some((property) =>
+      t.isJsxAttribute(property) && property.name.getText() === attribute.name &&
+      literalText(property.initializer) === attribute.value);
+  });
+
+/** Name of the variable or property that a value is stored in. */
+function holderName(node: ts.Node): string {
+  const t = getTs();
+  for (let current = node.parent; current; current = current.parent) {
+    if (t.isVariableDeclaration(current) || t.isPropertyDeclaration(current) || t.isPropertyAssignment(current) || t.isParameter(current)) {
+      return current.name.getText();
+    }
+    if (t.isBinaryExpression(current)) {
+      const operator = current.operatorToken.kind;
+      if (operator >= t.SyntaxKind.FirstAssignment && operator <= t.SyntaxKind.LastAssignment) return current.left.getText().split('.').pop()!;
+    } else if (!t.isParenthesizedExpression(current) && !t.isConditionalExpression(current) && !t.isCallExpression(current) &&
+      !t.isAsExpression(current) && !t.isSatisfiesExpression(current) && !t.isNonNullExpression(current)) {
+      break;
+    }
+  }
+  return '';
+}
+
+/**
+ * Name and text of the named function around a node, so that a callback such as
+ * in `useEffect` belongs to it; without a named one, of the outermost function.
+ */
+function surroundingFunction(node: ts.Node): string {
+  const t = getTs();
+  let found = '';
+  for (let current = node.parent; current; current = current.parent) {
+    if (!t.isFunctionLike(current)) continue;
+    const name = current.name?.getText() ?? (t.isArrowFunction(current) || t.isFunctionExpression(current) ? holderName(current) : '');
+    found = `${name} ${current.getText()}`;
+    if (name) break;
+  }
+  return found;
+}
+
+const registersResources = nodes((node) =>
+  getTs().isCallExpression(node) && /^(?:registerResource|resource|setRequestHandler)$/.test(callee(node)?.split('.').pop() ?? ''));
+const skillUris = strings(/^skill:\/\//);
+const passwordInputs = jsx(/^input$/, { name: 'type', value: 'password' });
+const loginSigns: readonly Detector[] = [
+  strings(/\/login/),
+  ...['name', 'autoComplete'].map((name) => jsx(/^input$/, { name, value: 'username' })),
+];
+
+/** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
+const DETECTORS: Readonly<Record<string, Detector>> = {
+  'drizzle-kit migrate': strings(/drizzle-kit\s+migrate/),
+  pg_advisory_lock: strings(/pg_(?:try_)?advisory_/),
+  'custom _migrations tables': strings(/CREATE TABLE[^(]*_migrations\b/i),
+  Pool: packages(['pg'], 'Pool'),
+  'BEGIN / COMMIT / ROLLBACK': strings(/^\s*(?:BEGIN(?:\s+(?:IMMEDIATE|EXCLUSIVE|TRANSACTION))?|COMMIT|ROLLBACK)\s*;?\s*$/),
+  'client.query("BEGIN")': strings(/^\s*BEGIN\s*;?\s*$/),
+  'async-mutex around sqlite': packages(['async-mutex']),
+  'SET LOCAL app.tenant_id': strings(/SET\s+(?:LOCAL\s+)?app\.tenant_id|set_config\(\s*'app\.tenant_id'/i),
+  'x-tenant-id header parsing': strings(/^x-tenant-id$/i),
+  'OFFSET/LIMIT pagination': strings(/\b(?:LIMIT\b[\s\S]*\bOFFSET|OFFSET\b[\s\S]*\bLIMIT)\s+[$?\d:]/i),
+  'process.env parsing': nodes((node) => {
+    const t = getTs();
+    if (t.isCallExpression(node)) {
+      return /^(?:Number\.)?(?:parseInt|parseFloat)$|^(?:Number|Boolean)$|^JSON\.parse$/.test(callee(node) ?? '') &&
+        node.arguments.some(mentionsEnv);
+    }
+    return t.isBinaryExpression(node) && envName(node.left) !== undefined &&
+      /^(?:true|false|1|0|yes|no|on|off)$/i.test(literalText(node.right) ?? '');
+  }),
+  'parseInt(process.env.X)': nodes((node) =>
+    /^(?:Number\.)?parseInt$|^Number$/.test(callee(node) ?? '') && (node as ts.CallExpression).arguments?.some(mentionsEnv) === true),
+  'fs.readFileSync(process.env.*_FILE)': nodes((node) => {
+    const first = /(?:^|\.)readFile(?:Sync)?$/.test(callee(node) ?? '') ? (node as ts.CallExpression).arguments[0] : undefined;
+    return first !== undefined && mentionsEnv(first);
+  }),
+  'untyped process.env access': nodes((node) => {
+    const name = envName(node);
+    return name !== undefined && !['NODE_ENV', 'PORT', 'HOSTNAME'].includes(name) && !name.startsWith('NEXT_');
+  }),
+  'AUTH_MODE env checks': nodes((node) => envName(node) === 'AUTH_MODE'),
+  'x-forwarded-for parsing': strings(/^x-forwarded-for$/i),
+  'custom secret length checks': nodes((node) => {
+    const t = getTs();
+    return t.isBinaryExpression(node) && /(?:secret|password|encryption_?key)\w*\??\.length$/i.test(node.left.getText()) &&
+      t.isNumericLiteral(node.right) && Number(node.right.text) >= 8;
+  }),
+  'placeholder secret checks': strings(/^change[-_]?me\b/i),
+  'timingSafeEqual wrappers': packages(['node:crypto', 'crypto'], 'timingSafeEqual'),
+  'node:crypto createCipheriv/createDecipheriv': ({ imports }) =>
+    imports.filter((item) => /^(?:node:)?crypto$/.test(item.module) && /^create(?:C|Dec)ipheriv$/.test(item.name ?? ''))
+      .map((item) => item.line),
+  'crypto.randomBytes key generation': nodes((node) => {
+    const t = getTs();
+    if (!/(?:^|\.)randomBytes$/.test(callee(node) ?? '')) return false;
+    for (let current = node.parent; current; current = current.parent) {
+      if ((t.isVariableDeclaration(current) || t.isFunctionDeclaration(current)) && /api_?key/i.test(current.name?.getText() ?? '')) return true;
+    }
+    return false;
+  }),
+  'jose cookie signing': packages(['jose'], 'SignJWT'),
+  'jose jwtVerify for OIDC': packages(['jose'], 'jwtVerify'),
+  'cookie parsing': packages(['cookie', 'cookie-parser']),
+  'Authorization: Bearer parsing': nodes((node) => {
+    const t = getTs();
+    if (t.isRegularExpressionLiteral(node)) return /\^?Bearer(?:\\s|\s)/i.test(node.text);
+    return /\.(?:startsWith|split|replace)$/.test(callee(node) ?? '') &&
+      /^Bearer\s*$/i.test(literalText((node as ts.CallExpression).arguments[0]) ?? '');
+  }),
+  'direct fetch to af-keys /introspect': strings(/\/introspect\b/),
+  'rate-limiter-flexible (memory)': packages(['rate-limiter-flexible'], 'RateLimiterMemory'),
+  'rate-limiter-flexible (Redis)': packages(['rate-limiter-flexible'], 'RateLimiterRedis'),
+  'Map<string, number[]> rate limiters': nodes((node) =>
+    callee(node) === 'Map' && (node as ts.NewExpression).typeArguments?.map((type) => type.getText()).join(',') === 'string,number[]' &&
+    /hit|rate|limit|bucket|window|attempt|request/i.test(holderName(node))),
+  'raw @modelcontextprotocol/server wiring': packages(['@modelcontextprotocol/server', '@modelcontextprotocol/sdk/server']),
+  'raw @modelcontextprotocol/client wiring': packages(['@modelcontextprotocol/client', '@modelcontextprotocol/sdk/client']),
+  'custom JSON-RPC fetch': nodes((node) => {
+    const t = getTs();
+    return t.isPropertyAssignment(node) && node.name.getText().replace(/["']/g, '') === 'jsonrpc';
+  }),
+  'custom skill:// resource handlers': (scan) => (registersResources(scan).length > 0 ? skillUris(scan) : []),
+  'gray-matter frontmatter parsing': packages(['gray-matter']),
+  'WWW-Authenticate header formatting': strings(/^www-authenticate$/i),
+  'NextResponse.json error wrappers': nodes((node) => (answeredStatus(node) ?? 0) >= 400),
+  'custom 404 JSON responses': nodes((node) => answeredStatus(node) === 404),
+  'custom AppError classes': nodes((node) => {
+    const t = getTs();
+    return t.isClassDeclaration(node) && /^(?:App|Api|Http)\w*Error$/.test(node.name?.text ?? '');
+  }),
+  'console.log JSON wrappers': nodes((node) => {
+    const first = /^console\.(?:log|info|warn|error)$/.test(callee(node) ?? '') ? (node as ts.CallExpression).arguments[0] : undefined;
+    return first !== undefined && callee(first) === 'JSON.stringify';
+  }),
+  'custom CSP and HSTS header maps': strings(/^(?:content-security-policy|strict-transport-security)$/i),
+  'request.json()': calls(/^(?:req|request)\.json$/),
+  'unbounded body reads': calls(/^(?:req|request)\.(?:text|arrayBuffer)$/),
+  'custom AF_UI_ENABLED middleware checks': nodes((node) => envName(node) === 'AF_UI_ENABLED'),
+  'Redis SETNX request dedupe': calls(/\.setnx$/i),
+  'raw fetch()': nodes((node) => {
+    // A path on the service itself is how its own pages call it.
+    if (callee(node) !== 'fetch') return false;
+    const target = (node as ts.CallExpression).arguments[0];
+    return target !== undefined && !(stringText(target) ?? '').startsWith('/');
+  }),
+  'custom webhook fetch + HMAC signing': ({ source, imports }) =>
+    /webhook/i.test(source.text) ? imports.filter((item) => item.name === 'createHmac').map((item) => item.line) : [],
+  'new Redis(process.env.REDIS_URL)': calls(/^(?:Redis|IORedis)$/),
+  'redis.get / redis.setex wrappers': calls(/^redis\.(?:get|setex)$/i),
+  'SET key val NX PX Lua unlock scripts': strings(/redis\.call\(\s*['"]del['"]/i),
+  'custom Redis INCR/EXPIRE': calls(/^redis\.incr$/i),
+  'ioredis duplicate().subscribe()': calls(/\.duplicate$/),
+  '@aws-sdk/client-s3 direct wiring': packages(['@aws-sdk/client-s3']),
+  'custom OTLP fetch exporters': strings(/\/v1\/traces\b/),
+  'custom OpenBao HTTP clients': strings(/^x-vault-token$/i),
+  'new OpenAI()': calls(/^OpenAI$/),
+  'custom /v1/models discovery': strings(/\/v1\/models\b/),
+  'manual SSE [DONE] checks': strings(/^(?:data: )?\[DONE\]$/),
+  'custom /rerank fetch wrappers': strings(/\/rerank\b/),
+  'custom cosine similarity functions': nodes((node) => {
+    const t = getTs();
+    return (t.isFunctionDeclaration(node) || t.isVariableDeclaration(node)) && /^cosine(?:Similarity|Distance)?$/i.test(node.name?.getText() ?? '');
+  }),
+  'js-tiktoken direct wiring': packages(['js-tiktoken']),
+  'langchain text splitters': packages(['@langchain/textsplitters', 'langchain/text_splitter']),
+  'custom ReadableStream SSE encoders': ({ source }) =>
+    source.text.includes('text/event-stream') ? nodes((node) => callee(node) === 'ReadableStream')({ source, imports: [] }) : [],
+  'custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers': strings(/\/audio\/(?:transcriptions|speech)\b/),
+  '@tanstack/react-table wrappers': packages(['@tanstack/react-table']),
+  'custom HTML tables': jsx(/^table$/),
+  'custom modal/dialog components': jsx(/^\w+$/, { name: 'role', value: 'dialog' }),
+  'window.confirm': calls(/^(?:window\.)?confirm$/),
+  'custom login forms': (scan) => (loginSigns.some((sign) => sign(scan).length > 0) ? passwordInputs(scan) : []),
+  'custom Button/Input/Card/Tabs components': nodes((node) => {
+    const t = getTs();
+    return (t.isFunctionDeclaration(node) || t.isVariableDeclaration(node)) && /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+      /^(?:Button|Input|Card|Tabs)$/.test(node.name?.getText() ?? '');
+  }),
+  'custom localStorage theme providers': nodes((node) => {
+    if (!/localStorage\.setItem$|^\.setItem$/.test(callee(node) ?? '')) return false;
+    const key = (node as ts.CallExpression).arguments?.[0]?.getText() ?? '';
+    return /theme/i.test(`${key} ${surroundingFunction(node)}`);
+  }),
+  'hand-drawn service SVGs': jsx(/^svg$/),
+  'custom tailwind.config colors and font tokens': nodes((node) => {
+    const t = getTs();
+    return /(?:^|\/)tailwind\.config\./.test(node.getSourceFile().fileName) && t.isPropertyAssignment(node) &&
+      /^(?:colors|fontFamily)$/.test(node.name.getText());
+  }),
+  'ai (Vercel AI SDK)': packages(['ai']),
+  'presidio clients': strings(/presidio/i),
+};
+
+/** Own route handlers and pages: the file, with what it imports locally, takes nothing of the entry. */
+const ROUTES: Readonly<Record<string, RegExp>> = {
+  'custom /api/auth/login and /api/local-users routes': /\/api\/(?:auth\/(?:login|local-users)|local-users)(?:\/.*)?\/route\.[jt]s$/,
+  'custom /api/audit GET handlers': /\/api\/audit\/route\.[jt]s$/,
+  'custom /api/capabilities handlers': /\/api\/capabilities\/route\.[jt]s$/,
+  'custom /health and /ready route handlers': /\/(?:health|ready)\/route\.[jt]s$/,
+  'custom /.well-known/oauth-protected-resource handlers': /\/\.well-known\/oauth-protected-resource(?:\/.*)?\/route\.[jt]s$/,
+  'custom /settings pages': /\/settings\/page\.[jt]sx$/,
+};
+
+/** Files that exist only as an own version. */
+const FILES: Readonly<Record<string, RegExp>> = {
+  'hand-written openapi.json': /(?:^|\/)openapi\.json$/,
+  'shadcn/ui duplicates': /(?:^|\/)components\/ui\/(?:button|input|card|tabs)\.[jt]sx$/i,
+};
+
+const PACKAGE_NAME_RE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][a-z0-9.-]*(?:\/[a-z0-9][a-z0-9.-]*)*$/;
+
+/** The files of the service a local import can mean. */
+function localFile(from: string, module: string, files: ReadonlySet<string>): string | undefined {
+  let bases: string[];
+  if (module.startsWith('.')) bases = [join(dirname(from), module)];
+  else if (module.startsWith('@/')) bases = [join('src', module.slice(2)), module.slice(2)];
+  else return undefined;
+  for (const raw of bases) {
+    const base = raw.replace(/\\/g, '/');
+    const bare = base.replace(/\.[cm]?js$/, '');
+    const found = [base, ...['.ts', '.tsx', '.js', '.jsx', '.mjs'].flatMap((ext) => [`${bare}${ext}`, `${base}/index${ext}`])]
+      .find((path) => files.has(path));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+const takes = (entry: CatalogueEntry, item: Imported): boolean =>
+  item.name !== undefined && (entry.exports[item.module]?.includes(item.name) ?? false);
+
+function reachesEntry(start: Scan, { scans, entry }: Context): boolean {
+  const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));
+  const known = new Set(byFile.keys());
+  const seen = new Set<Scan>([start]);
+  for (const scan of seen) {
+    if (scan.imports.some((item) => takes(entry, item))) return true;
+    for (const item of scan.imports) {
+      const next = byFile.get(localFile(scan.source.file, item.module, known) ?? '');
+      if (next) seen.add(next);
+    }
+  }
+  return false;
+}
+
+// ── browser code ───────────────────────────────────────────────────────────
+
+/** The directive at the top of a file, such as `'use client'`. */
+function hasDirective({ ast }: Source, directive: string): boolean {
+  const t = getTs();
+  for (const statement of ast.statements) {
+    if (!t.isExpressionStatement(statement) || !t.isStringLiteral(statement.expression)) return false;
+    if (statement.expression.text === directive) return true;
+  }
+  return false;
+}
+
+/** Directory, with a trailing slash, of the nearest `package.json` above a file; empty for the service itself. */
+function packageRoot(file: string, files: ReadonlySet<string>): string {
+  for (let dir = dirname(file); dir !== '.'; dir = dirname(dir)) {
+    if (files.has(`${dir}/package.json`)) return `${dir}/`;
+  }
+  return '';
+}
+
+/** Every module a file loads at run time; `importsOf` leaves out `export * from`. */
+function loadedModules({ source, imports }: Scan): string[] {
+  const t = getTs();
+  const stars = source.ast.statements.map((node) =>
+    t.isExportDeclaration(node) && !node.isTypeOnly && (!node.exportClause || t.isNamespaceExport(node.exportClause))
+      ? literalText(node.moduleSpecifier)
+      : undefined);
+  return [...imports.map((item) => item.module), ...stars.filter((module) => module !== undefined)];
+}
+
+/**
+ * Files that run only in the browser: `'use client'` files, files under `public/`,
+ * and files that nothing but such files import. Tests and scripts do not count as
+ * importers. A `'use server'` file runs on the server, whoever imports it.
+ */
+function browserFiles(scans: readonly Scan[], files: readonly string[]): Set<string> {
+  const all = new Set(files);
+  const known = new Set(scans.map((scan) => scan.source.file));
+  const imported = new Map<string, string[]>();
+  const importers = new Map<string, string[]>();
+  for (const scan of scans) {
+    const from = scan.source.file;
+    if (TEST_PATH_RE.test(from) || SCRIPT_PATH_RE.test(from)) continue;
+    const root = packageRoot(from, all);
+    for (const module of loadedModules(scan)) {
+      // `@/` starts at the package of the importing file.
+      const to = root && module.startsWith('@/')
+        ? localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
+          localFile(`${root}package.json`, `./${module.slice(2)}`, known)
+        : localFile(from, module, known);
+      if (!to) continue;
+      imported.set(from, [...(imported.get(from) ?? []), to]);
+      importers.set(to, [...(importers.get(to) ?? []), from]);
+    }
+  }
+  const server = new Set(scans.filter((scan) => hasDirective(scan.source, 'use server')).map((scan) => scan.source.file));
+  const marked = new Set(scans.filter(({ source }) =>
+    !server.has(source.file) &&
+    (hasDirective(source, 'use client') || source.file.startsWith(`${packageRoot(source.file, all)}public/`)))
+    .map((scan) => scan.source.file));
+  // Take all that marked files reach, then drop what something else imports too. This also holds for circles.
+  const browser = new Set(marked);
+  for (const file of browser) {
+    for (const next of imported.get(file) ?? []) if (!server.has(next)) browser.add(next);
+  }
+  let dropped = true;
+  while (dropped) {
+    dropped = false;
+    for (const file of browser) {
+      if (!marked.has(file) && importers.get(file)!.some((from) => !browser.has(from))) {
+        browser.delete(file);
+        dropped = true;
+      }
+    }
+  }
+  return browser;
+}
+
+/** Where one `replaces` text shows, or `undefined` when the source cannot show it. */
+function search(text: string, context: Context): AlignmentFinding[] | undefined {
+  const at = (file: string, line: number): AlignmentFinding => ({ replaces: text, file, line });
+  const own = context.scans.filter(({ source }) =>
+    context.entry.area === TEST_AREA || (!TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file)));
+
+  const route = ROUTES[text];
+  if (route) {
+    return own.filter((scan) => route.test(`/${scan.source.file}`) && !reachesEntry(scan, context))
+      .map((scan) => at(scan.source.file, 1));
+  }
+  const file = FILES[text];
+  if (file) return context.files.filter((path) => file.test(path)).map((path) => at(path, 1));
+  const detector = DETECTORS[text] ?? (PACKAGE_NAME_RE.test(text) ? packages([text]) : undefined);
+  if (!detector) return undefined;
+  // `safe-fetch` protects a server, so a fetch in the browser is no own version.
+  const browser = text === 'raw fetch()' ? browserFiles(context.scans, context.files) : new Set<string>();
+  // One finding per file and text is enough to act on.
+  return own.filter(({ source }) => !browser.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
+}
+
+// ── af-verify.json ─────────────────────────────────────────────────────────
+
+interface Exception {
+  reason: string;
+  coreLacks: string;
+  approvedBy: string;
+}
+
+interface Answers {
+  noPlace: Map<string, string>;
+  exceptions: Map<string, Exception>;
+  sameRules: Map<string, string>;
+  errors: string[];
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const filled = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
+
+function loadAnswers(dir: string): Answers {
+  const answers: Answers = { noPlace: new Map(), exceptions: new Map(), sameRules: new Map(), errors: [] };
+  const fail = (message: string): void => {
+    answers.errors.push(`af-verify.json: ${message}`);
+  };
+  const path = join(dir, 'af-verify.json');
+  if (!existsSync(path)) return answers;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    answers.errors.push(`invalid af-verify.json: ${error instanceof Error ? error.message : String(error)}`);
+    return answers;
+  }
+  const alignment = isObject(parsed) ? parsed.alignment : undefined;
+  if (alignment === undefined) return answers;
+  if (!isObject(alignment)) {
+    fail('alignment must be an object');
+    return answers;
+  }
+  for (const key of Object.keys(alignment)) {
+    if (!['noPlace', 'exceptions', 'sameRules'].includes(key)) {
+      fail(`unknown key alignment.${key} (noPlace, exceptions, sameRules)`);
+    }
+  }
+  for (const key of ['noPlace', 'sameRules'] as const) {
+    const map = alignment[key] ?? {};
+    if (!isObject(map)) {
+      fail(`alignment.${key} must be an object of id to text`);
+      continue;
+    }
+    for (const [id, value] of Object.entries(map)) {
+      const text = filled(value);
+      if (!text) fail(`alignment.${key}.${id} must be a non-empty text`);
+      answers[key].set(id, text ?? '');
+    }
+  }
+  const list = alignment.exceptions ?? [];
+  if (!Array.isArray(list)) {
+    fail('alignment.exceptions must be a list');
+    return answers;
+  }
+  for (const entry of list as unknown[]) {
+    const id = isObject(entry) ? filled(entry.id) : undefined;
+    if (!isObject(entry) || !id) {
+      fail('every alignment.exceptions entry needs an id');
+      continue;
+    }
+    const missing = ['reason', 'coreLacks', 'approvedBy'].filter((field) => !filled(entry[field]));
+    if (missing.length > 0) fail(`exception for "${id}" requires ${missing.join(', ')}`);
+    if (answers.exceptions.has(id)) fail(`exception for "${id}" is listed twice`);
+    answers.exceptions.set(id, {
+      reason: filled(entry.reason) ?? '',
+      coreLacks: filled(entry.coreLacks) ?? '',
+      approvedBy: filled(entry.approvedBy) ?? '',
+    });
+  }
+  return answers;
+}
+
+const complete = (exception: Exception | undefined): exception is Exception =>
+  exception !== undefined && Boolean(exception.reason && exception.coreLacks && exception.approvedBy);
+
+function sameRulesProblem(dir: string, file: string): string | undefined {
+  const path = resolve(dir, file);
+  if (relative(resolve(dir), path).startsWith('..')) return 'must be a file inside the service';
+  if (!SAME_RULES_EXTENSIONS.has(extname(path))) return 'must name a Go or Python file';
+  return existsSync(path) && statSync(path).isFile() ? undefined : `${file} does not exist`;
+}
+
+// ── judging ────────────────────────────────────────────────────────────────
+
+function serviceName(dir: string): string {
+  const read = (file: string): string => {
+    try {
+      return readFileSync(join(dir, file), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  let name: string | undefined;
+  try {
+    name = (JSON.parse(read('package.json')) as { name?: string }).name;
+  } catch {
+    name = undefined;
+  }
+  return name ??
+    /^module\s+(?:\S*\/)?(\S+)/m.exec(read('go.mod'))?.[1] ??
+    /^name\s*=\s*["']([^"']+)["']/m.exec(read('pyproject.toml'))?.[1] ??
+    basename(resolve(dir));
+}
+
+/** One state per catalogue entry, and what is wrong. */
+export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[], coreVersion?: string): AlignmentReport {
+  const files = collectFiles(dir);
+  const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
+  const answers = loadAnswers(dir);
+  const errors = [...answers.errors];
+
+  const ids = new Set(catalogue.map((entry) => entry.id));
+  for (const [list, map] of [['noPlace', answers.noPlace], ['exceptions', answers.exceptions], ['sameRules', answers.sameRules]] as const) {
+    for (const id of map.keys()) {
+      if (!ids.has(id)) errors.push(`af-verify.json: unknown id "${id}" in alignment.${list}; the installed core has no such entry`);
+    }
+  }
+
+  const entries = catalogue.map((entry): AlignmentItem => {
+    const used = scans
+      .filter(({ source }) =>
+        (entry.area === TEST_AREA || !TEST_PATH_RE.test(source.file)) &&
+        (SCRIPT_AREAS.has(entry.area) || !SCRIPT_PATH_RE.test(source.file)))
+      .flatMap(({ source, imports }) =>
+        imports.filter((item) => takes(entry, item)).slice(0, 1).map((item) => `${source.file}:${item.line}`));
+
+    const own: AlignmentFinding[] = [];
+    const notSearched: string[] = [];
+    for (const text of entry.replaces) {
+      const found = search(text, { scans, files, entry });
+      if (found) own.push(...found);
+      else notSearched.push(text);
+    }
+
+    const noPlace = answers.noPlace.get(entry.id);
+    const exception = answers.exceptions.get(entry.id);
+    let sameRules = answers.sameRules.get(entry.id);
+    if (sameRules) {
+      const problem = sameRulesProblem(dir, sameRules);
+      if (problem) {
+        errors.push(`af-verify.json: alignment.sameRules.${entry.id} ${problem}`);
+        sameRules = undefined;
+      }
+    }
+    const item = (state: AlignmentState, more: Partial<AlignmentItem> = {}): AlignmentItem => ({
+      id: entry.id, area: entry.area, required: entry.required, state, used, own, notSearched,
+      ...(sameRules ? { sameRules } : {}), ...more,
+    });
+
+    if (noPlace !== undefined) {
+      if (exception) errors.push(`"${entry.id}" has both noPlace and an exception; keep one`);
+      if (sameRules) errors.push(`"${entry.id}" has both noPlace and sameRules; keep one`);
+      if (entry.required) errors.push(`noPlace "${entry.id}" is a required entry; use it, or add an approved exception`);
+      else if (used.length > 0) errors.push(`noPlace "${entry.id}" is in use (${used[0]}); remove it`);
+      else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
+    }
+
+    if (complete(exception)) {
+      // Where the source can show every own version and shows none, the exception is stale.
+      if (used.length > 0 && own.length === 0 && notSearched.length === 0) {
+        errors.push(`exception for "${entry.id}" is not needed: core's part is used and no own version is left; remove it`);
+      } else {
+        return item('excepted', exception);
+      }
+    }
+    if (own.length > 0) {
+      const places = own.map((found) => `${found.file}:${found.line} (${found.replaces})`).join(', ');
+      errors.push(`own version of "${entry.id}": ${places}. Use core, or add an approved exception (reason, coreLacks, approvedBy)`);
+      return item('own');
+    }
+    if (used.length > 0) return item('used');
+    if (sameRules) return item('same-rules');
+    if (noPlace && !entry.required && !exception) return item('no-place', { reason: noPlace });
+    const how = entry.required ? 'required: use it, or add an approved exception' : 'use it, or give alignment.noPlace a reason';
+    errors.push(`unanswered "${entry.id}": ${how}. Applies when: ${entry.appliesWhen}`);
+    return item('unanswered');
+  });
+
+  return {
+    kind: 'af-alignment-report',
+    service: serviceName(dir),
+    ...(coreVersion ? { coreVersion } : {}),
+    entries,
+    errors,
+  };
+}
+
+const COLUMNS: ReadonlyArray<[AlignmentState, string]> = [
+  ['used', 'used'], ['own', 'own'], ['excepted', 'excepted'], ['no-place', 'no place'],
+  ['same-rules', 'same rules'], ['unanswered', 'unanswered'],
+];
+
+export function formatAlignmentTable(report: AlignmentReport): string {
+  const areas = [...new Set(report.entries.map((entry) => entry.area))];
+  return [
+    `alignment: ${report.service}${report.coreVersion ? ` (core ${report.coreVersion})` : ''}`,
+    `| area | ${COLUMNS.map(([, title]) => title).join(' | ')} |`,
+    `| --- |${' ---: |'.repeat(COLUMNS.length)}`,
+    ...areas.map((area) => {
+      const counts = COLUMNS.map(([state]) => report.entries.filter((e) => e.area === area && e.state === state).length);
+      return `| ${area} | ${counts.join(' | ')} |`;
+    }),
+  ].join('\n');
+}
+
+/** One column per service, then what two or more keep for themselves: candidates for core. */
+export function compareAlignmentReports(reports: readonly AlignmentReport[]): string {
+  const rows = new Map<string, string>();
+  for (const report of reports) for (const entry of report.entries) rows.set(entry.id, entry.area);
+  const find = (report: AlignmentReport, id: string): AlignmentItem | undefined => report.entries.find((entry) => entry.id === id);
+
+  const candidates: string[] = [];
+  for (const id of rows.keys()) {
+    const holders = reports.filter((report) => ['own', 'excepted'].includes(find(report, id)?.state ?? ''));
+    if (holders.length < 2) continue;
+    candidates.push(`- ${id}: ${holders.map((report) => report.service).join(', ')}`);
+    for (const report of holders) {
+      const lacks = find(report, id)!.coreLacks;
+      if (lacks) candidates.push(`    ${report.service}: core lacks ${lacks}`);
+    }
+  }
+  return [
+    `| area | entry | ${reports.map((report) => report.service).join(' | ')} |`,
+    `| --- | --- |${' --- |'.repeat(reports.length)}`,
+    ...[...rows].map(([id, area]) => `| ${area} | ${id} | ${reports.map((report) => find(report, id)?.state ?? '-').join(' | ')} |`),
+    '',
+    'candidates for core (own version or exception in two or more services):',
+    ...(candidates.length > 0 ? candidates : ['none']),
+  ].join('\n');
+}
+
+/** The comparison of saved JSON reports, or `undefined` when none of the files is one. */
+export function compareAlignmentReportFiles(files: readonly string[]): string | undefined {
+  const reports = files.map((file): AlignmentReport | undefined => {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<AlignmentReport>;
+      return parsed.kind === 'af-alignment-report' && Array.isArray(parsed.entries) ? (parsed as AlignmentReport) : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  if (reports.every((report) => report === undefined)) return undefined;
+  const other = files.find((_, index) => !reports[index]);
+  if (other) throw new Error(`${other} holds no alignment report; save it with --alignment --report <file>`);
+  return compareAlignmentReports(reports as AlignmentReport[]);
+}
+
+export async function loadCatalogue(dir: string): Promise<{ catalogue: CatalogueEntry[]; version?: string }> {
+  let path: string | undefined;
+  for (const from of [join(resolve(dir), 'package.json'), import.meta.url]) {
+    try {
+      path = createRequire(from).resolve('@agent-fabric/core/contract');
+      break;
+    } catch {
+      // Try the next place.
+    }
+  }
+  if (!path) {
+    throw new Error('cannot load @agent-fabric/core/contract; install @agent-fabric/core 0.4.3 or newer in the service or next to af-verify');
+  }
+  const { catalogue } = (await import(pathToFileURL(path).href)) as { catalogue?: CatalogueEntry[] };
+  if (!catalogue) throw new Error('the installed @agent-fabric/core has no catalogue; install 0.4.3 or newer');
+  let version: string | undefined;
+  for (let current = dirname(path); current !== dirname(current); current = dirname(current)) {
+    const manifest = join(current, 'package.json');
+    if (!existsSync(manifest)) continue;
+    version = (JSON.parse(readFileSync(manifest, 'utf8')) as { version?: string }).version;
+    break;
+  }
+  return { catalogue, ...(version ? { version } : {}) };
+}
+
+export function alignmentCheck(dir: string, options: AlignmentCheckOptions = {}): CheckFn {
+  return async (): Promise<CheckResult> => {
+    const started = Date.now();
+    const result = (ok: boolean, detail: string | undefined, output: string): CheckResult => ({
+      name: 'alignment', ok, detail, output, durationMs: Date.now() - started,
+    });
+    try {
+      const { catalogue, version } = await loadCatalogue(dir);
+      const report = checkAlignment(dir, catalogue, version);
+      if (options.reportFile) {
+        mkdirSync(dirname(resolve(options.reportFile)), { recursive: true });
+        writeFileSync(options.reportFile, `${JSON.stringify(report, null, 2)}\n`);
+      }
+      const ok = report.errors.length === 0;
+      const output = [...report.errors.map((error) => `FAIL ${error}`), formatAlignmentTable(report)].join('\n');
+      return result(ok, ok ? undefined : `${report.errors.length} error(s)`, output);
+    } catch (error) {
+      return result(false, 'could not run', error instanceof Error ? error.message : String(error));
+    }
+  };
+}

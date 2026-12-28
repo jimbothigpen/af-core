@@ -407,3 +407,278 @@ describe('RerankerClient', () => {
     expect(res.reason).not.toContain('upstream error');
   });
 });
+
+describe('RerankerClient targets, queue and time limits', () => {
+  const docs = ['d0', 'd1', 'd2', 'd3'];
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const answer = () =>
+    new Response(
+      JSON.stringify({ results: docs.map((_, index) => ({ index, score: (index + 1) / 10 })) }),
+      { status: 200 },
+    );
+
+  /** Fetch whose answers the test gives; it ignores the abort signal unless asked. */
+  function manualFetch() {
+    const calls: {
+      url: string;
+      body: { query: string; model?: string };
+      headers: Record<string, string>;
+      signal: AbortSignal;
+      reply: (res?: Response) => void;
+    }[] = [];
+    const fetch = (input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((resolve) => {
+        calls.push({
+          url: String(input),
+          body: JSON.parse(String(init?.body)),
+          headers: init?.headers as Record<string, string>,
+          signal: init?.signal as AbortSignal,
+          reply: (res = answer()) => resolve(res),
+        });
+      });
+    return { calls, fetch: fetch as typeof globalThis.fetch };
+  }
+
+  const request = (query: string) => ({ query, documents: docs });
+
+  it('serves waiting calls first in, first out, maxConcurrent at a time', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      baseUrl: 'http://fifo.example.test',
+      maxConcurrent: 2,
+      fetch,
+    });
+    const pending = ['a', 'b', 'c', 'd', 'e'].map((q) => client.rerank(request(q)));
+    await sleep(5);
+    expect(calls.map((c) => c.body.query)).toEqual(['a', 'b']);
+    calls[1]!.reply();
+    await sleep(5);
+    expect(calls.map((c) => c.body.query)).toEqual(['a', 'b', 'c']);
+    calls[0]!.reply();
+    await sleep(5);
+    expect(calls.map((c) => c.body.query)).toEqual(['a', 'b', 'c', 'd']);
+    calls[2]!.reply();
+    calls[3]!.reply();
+    await sleep(5);
+    calls[4]!.reply();
+    const results = await Promise.all(pending);
+    expect(results.every((r) => r.reranked === true && !r.failOpen)).toBe(true);
+    expect(results[0]?.results[0]?.index).toBe(3);
+  });
+
+  it('shares the queue between clients of the same target', async () => {
+    const { calls, fetch } = manualFetch();
+    const options = { baseUrl: 'http://shared.example.test', maxConcurrent: 1, fetch };
+    const first = rerankDocuments(request('a'), options);
+    const second = rerankDocuments(request('b'), options);
+    await sleep(5);
+    expect(calls).toHaveLength(1);
+    calls[0]!.reply();
+    await sleep(5);
+    expect(calls).toHaveLength(2);
+    calls[1]!.reply();
+    await Promise.all([first, second]);
+  });
+
+  it('counts the wait into totalMs and returns the given order with reranked: false', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      baseUrl: 'http://total.example.test',
+      maxConcurrent: 1,
+      totalMs: 80,
+      fetch,
+    });
+    const start = Date.now();
+    const [first, second] = await Promise.all([
+      client.rerank(request('a')),
+      client.rerank(request('b')),
+    ]);
+    expect(Date.now() - start).toBeLessThan(1000);
+    for (const res of [first, second]) {
+      expect(res).toMatchObject({ reranked: false, failOpen: true, reason: 'busy' });
+      expect(res.results.map((r) => r.document)).toEqual(docs);
+    }
+    // The second call never got a turn, and the queue is free again.
+    expect(calls.map((c) => c.body.query)).toEqual(['a']);
+    expect(calls[0]!.signal.aborted).toBe(true);
+    const third = client.rerank(request('c'));
+    await sleep(5);
+    calls[1]!.reply();
+    expect((await third).reranked).toBe(true);
+  });
+
+  it('gives a call that waited only what is left of totalMs', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      baseUrl: 'http://left.example.test',
+      maxConcurrent: 1,
+      totalMs: 150,
+      fetch,
+    });
+    const first = client.rerank(request('a'));
+    await sleep(60);
+    const start = Date.now();
+    const second = client.rerank(request('b'));
+    await sleep(60);
+    calls[0]!.reply();
+    expect((await first).reranked).toBe(true);
+    expect((await second).reason).toBe('busy');
+    expect(calls).toHaveLength(2);
+    expect(Date.now() - start).toBeLessThan(600);
+  });
+
+  it('removes a call from the queue at once when its caller aborts while waiting', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      baseUrl: 'http://abort.example.test',
+      maxConcurrent: 1,
+      fetch,
+    });
+    const controller = new AbortController();
+    const first = client.rerank(request('a'));
+    const given = client.rerank(request('b'), { signal: controller.signal });
+    const third = client.rerank(request('c'));
+    await sleep(5);
+    controller.abort();
+    // Settles while the first request is still open.
+    expect(await given).toMatchObject({ reranked: false, failOpen: true, reason: 'aborted' });
+    calls[0]!.reply();
+    await sleep(5);
+    expect(calls.map((c) => c.body.query)).toEqual(['a', 'c']);
+    calls[1]!.reply();
+    await Promise.all([first, third]);
+  });
+
+  it('frees the target when the caller aborts a request the transport does not end', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      baseUrl: 'http://abort-open.example.test',
+      maxConcurrent: 1,
+      fetch,
+    });
+    const controller = new AbortController();
+    const first = client.rerank(request('a'), { signal: controller.signal });
+    const second = client.rerank(request('b'));
+    await sleep(5);
+    controller.abort();
+    expect((await first).reason).toBe('aborted');
+    await sleep(5);
+    expect(calls.map((c) => c.body.query)).toEqual(['a', 'b']);
+    calls[1]!.reply();
+    expect((await second).reranked).toBe(true);
+  });
+
+  it('asks the second target after the first failed, with its own model, key and headers', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      targets: [
+        { baseUrl: 'http://one.example.test', model: 'm1' },
+        {
+          baseUrl: 'http://two.example.test/v1/',
+          model: 'm2',
+          apiKey: 'k2',
+          headers: { 'X-Target': '2' },
+        },
+      ],
+      headers: { 'X-Client': 'c' },
+      fetch,
+    });
+    const pending = client.rerank(request('a'));
+    await sleep(5);
+    expect(calls.map((c) => c.url)).toEqual(['http://one.example.test/rerank']);
+    calls[0]!.reply(new Response('down', { status: 503 }));
+    await sleep(5);
+    expect(calls[1]!.url).toBe('http://two.example.test/v1/rerank');
+    expect(calls[1]!.body.model).toBe('m2');
+    expect(calls[1]!.headers).toEqual({
+      'X-Client': 'c',
+      'X-Target': '2',
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer k2',
+    });
+    calls[1]!.reply();
+    expect(await pending).toMatchObject({ reranked: true, failOpen: false });
+  });
+
+  it('ends a request at the budgetMs of its target and moves on', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      targets: [
+        { baseUrl: 'http://slow.example.test', budgetMs: 30 },
+        { baseUrl: 'http://next.example.test' },
+      ],
+      budgetMs: 5_000,
+      fetch,
+    });
+    const pending = client.rerank(request('a'));
+    await sleep(80);
+    expect(calls[0]!.signal.aborted).toBe(true);
+    calls[1]!.reply();
+    expect((await pending).reranked).toBe(true);
+  });
+
+  it('reports the last failure when no target answered', async () => {
+    const { fetch } = manualFetch();
+    const client = new RerankerClient({
+      targets: [
+        { baseUrl: 'http://none-1.example.test' },
+        { baseUrl: 'http://none-2.example.test' },
+      ],
+      budgetMs: 20,
+      fetch,
+    });
+    const res = await client.rerank(request('a'));
+    expect(res).toMatchObject({
+      reranked: false,
+      failOpen: true,
+      reason: 'Reranker request timed out after 20ms',
+    });
+    expect(res.results.map((r) => r.document)).toEqual(docs);
+  });
+
+  it('takes a free later target when the first one is busy', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      targets: [
+        { baseUrl: 'http://busy-1.example.test' },
+        { baseUrl: 'http://busy-2.example.test' },
+      ],
+      maxConcurrent: 1,
+      fetch,
+    });
+    const pending = ['a', 'b', 'c'].map((q) => client.rerank(request(q)));
+    await sleep(5);
+    expect(calls.map((c) => c.url)).toEqual([
+      'http://busy-1.example.test/rerank',
+      'http://busy-2.example.test/rerank',
+    ]);
+    calls[1]!.reply();
+    await sleep(5);
+    expect(calls[2]!.url).toBe('http://busy-2.example.test/rerank');
+    calls[0]!.reply();
+    calls[2]!.reply();
+    await Promise.all(pending);
+  });
+
+  it('rejects invalid targets and limits', () => {
+    const baseUrl = 'http://bad.example.test';
+    expect(() => new RerankerClient({ targets: [] })).toThrow(/targets/);
+    expect(() => new RerankerClient({ targets: [{ baseUrl: 'nope' }] })).toThrow(/baseUrl/);
+    expect(() => new RerankerClient({ baseUrl, maxConcurrent: 1.5 })).toThrow(/maxConcurrent/);
+    expect(() => new RerankerClient({ baseUrl, budgetMs: 0 })).toThrow(/budgetMs/);
+    expect(() => new RerankerClient({ baseUrl, totalMs: 2 ** 31 })).toThrow(/totalMs/);
+  });
+
+  it('changes nothing without the new options: no queue and no added result field', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({ baseUrl: 'http://plain.example.test', fetch });
+    const pending = ['a', 'b', 'c'].map((q) => client.rerank(request(q)));
+    await sleep(5);
+    expect(calls).toHaveLength(3);
+    calls.forEach((c) => c.reply());
+    for (const res of await Promise.all(pending)) {
+      expect(Object.keys(res).sort()).toEqual(['failOpen', 'results', 'skipped']);
+    }
+  });
+});

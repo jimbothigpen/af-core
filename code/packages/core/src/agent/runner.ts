@@ -10,6 +10,9 @@
  *   (`status`, `text_delta`, `tool_call`, `tool_result`, `done`, `error`) that
  *   can be serialized to an SSE `Response` via `toSseResponse()`.
  *
+ * The `control` option is asked between steps; a paused run is continued from
+ * its JSON checkpoint with `resume()` / `resumeStream()`.
+ *
  * Scope is deliberately limited to a single agent (optionally a subagent): it
  * never coordinates other services. Cross-service orchestration is `af-orch`.
  */
@@ -32,6 +35,9 @@ import { createLogger, redactSensitiveFields } from '../ops/logger.js';
 import { resolvePublicAgentError, toSseResponse, type ToSseResponseOptions } from './sse.js';
 import type {
   AgentAuditSummary,
+  AgentCheckpoint,
+  AgentControl,
+  AgentControlStatus,
   AgentEvent,
   AgentFinishReason,
   AgentInput,
@@ -49,12 +55,28 @@ export interface AgentRunOptions {
   signal?: AbortSignal;
   detached?: boolean;
   maxQueuedEvents?: number;
+  /** Asked between steps to pause, redirect or stop the run. Not kept in a checkpoint. */
+  control?: AgentControl;
 }
 
 /** The runner surface returned by {@link createAgentRunner}. */
 export interface AgentRunner {
   run(input: AgentInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   stream(input: AgentInput, options?: AgentRunOptions): AgentStream;
+}
+
+/** A runner that can go on from a checkpoint, with what is left of `maxSteps`, tokens and time. */
+export interface ResumableAgentRunner extends AgentRunner {
+  resume(
+    checkpoint: AgentCheckpoint,
+    extraMessages?: ChatMessage[],
+    options?: AgentRunOptions,
+  ): Promise<AgentRunResult>;
+  resumeStream(
+    checkpoint: AgentCheckpoint,
+    extraMessages?: ChatMessage[],
+    options?: AgentRunOptions,
+  ): AgentStream;
 }
 
 const DEFAULT_MAX_STEPS = 8;
@@ -158,6 +180,88 @@ function buildInitialMessages(
     messages.push(...input.messages);
   }
   return messages;
+}
+
+const countSchema = z.number().int().nonnegative();
+const toolCallSchema = z.object({ id: z.string(), name: z.string(), arguments: z.string() });
+const messageSchema = z.discriminatedUnion('role', [
+  z.object({ role: z.enum(['system', 'user']), content: z.string() }),
+  z.object({
+    role: z.literal('assistant'),
+    content: z.string().nullable(),
+    toolCalls: z.array(toolCallSchema).optional(),
+  }),
+  z.object({ role: z.literal('tool'), content: z.string(), toolCallId: z.string(), name: z.string().optional() }),
+]);
+const usageSchema = z.object({
+  promptTokens: z.number().optional(),
+  completionTokens: z.number().optional(),
+  totalTokens: z.number().optional(),
+});
+// A checkpoint comes back from storage: a damaged counter must not open a budget.
+const checkpointSchema = z.object({
+  version: z.literal(1),
+  tenantId: z.string(),
+  step: countSchema,
+  messages: z.array(messageSchema),
+  usedTokens: z.number().nonnegative(),
+  usage: usageSchema.optional(),
+  usedMs: z.number().nonnegative(),
+  toolCalls: countSchema,
+  trace: z.array(z.looseObject({ step: countSchema, type: z.enum(['model', 'tool']), durationMs: z.number() })),
+  text: z.string(),
+  answered: z.boolean(),
+});
+
+function parseCheckpoint(value: unknown, tenantId: string): AgentCheckpoint {
+  const parsed = checkpointSchema.safeParse(value);
+  if (!parsed.success) throw new TypeError('Invalid agent checkpoint');
+  if (parsed.data.tenantId !== tenantId) throw new TypeError('Agent checkpoint belongs to another tenant');
+  // A copy of the original, so the step trace keeps its key order.
+  return structuredClone(value) as AgentCheckpoint;
+}
+
+// The pick* helpers copy known fields only, so that whatever else a caller or
+// provider hung on these objects never reaches a checkpoint.
+const pickToolCall = ({ id, name, arguments: args }: ChatToolCall): ChatToolCall => ({
+  id,
+  name,
+  arguments: args,
+});
+
+function pickUsage({ promptTokens, completionTokens, totalTokens }: TokenUsage): TokenUsage {
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
+}
+
+function pickMessage(message: ChatMessage): ChatMessage {
+  if (message.role === 'tool') {
+    return {
+      role: 'tool',
+      content: message.content,
+      toolCallId: message.toolCallId,
+      ...(message.name !== undefined ? { name: message.name } : {}),
+    };
+  }
+  if (message.role === 'assistant') {
+    return {
+      role: 'assistant',
+      content: message.content,
+      ...(message.toolCalls ? { toolCalls: message.toolCalls.map(pickToolCall) } : {}),
+    };
+  }
+  return { role: message.role, content: message.content };
+}
+
+function pickTrace(trace: AgentStepTrace): AgentStepTrace {
+  return {
+    ...trace,
+    ...(trace.toolCalls ? { toolCalls: trace.toolCalls.map(pickToolCall) } : {}),
+    ...(trace.usage ? { usage: pickUsage(trace.usage) } : {}),
+  };
 }
 
 interface ToolContext {
@@ -270,6 +374,8 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 interface ExecuteContext {
   config: AgentRunnerConfig;
   input: AgentInput;
+  /** A validated checkpoint to go on from; `input` is then not used. */
+  resume?: { checkpoint: AgentCheckpoint; extraMessages: ChatMessage[] };
   options: AgentRunOptions;
   emit: (event: AgentEvent) => Promise<void>;
   onAbort?: () => void;
@@ -278,7 +384,9 @@ interface ExecuteContext {
 }
 
 async function execute(context: ExecuteContext): Promise<AgentRunResult> {
-  const { config, input, options, emit, tools } = context;
+  const { config, input, options, emit, tools, resume } = context;
+  const checkpoint = resume?.checkpoint;
+  const { control } = options;
   const now = config.now ?? (() => Date.now());
   const sleep = config.sleep ?? defaultSleep;
   const startedAt = now();
@@ -287,6 +395,8 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxToolResultChars = config.maxToolResultChars ?? DEFAULT_MAX_TOOL_RESULT_CHARS;
   const tenantId = normalizeTenantId(config.tenantId ?? DEFAULT_TENANT_ID);
+  const usedMsBefore = checkpoint?.usedMs ?? 0;
+  const usedMs = (): number => usedMsBefore + (now() - startedAt);
   const retry = {
     maxRetries: config.retry?.maxRetries ?? DEFAULT_MAX_RETRIES,
     baseDelayMs: config.retry?.baseDelayMs ?? DEFAULT_RETRY_BASE_MS,
@@ -296,10 +406,13 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
 
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => {
+  const onTimeout = (): void => {
     timedOut = true;
     controller.abort(new Error('timeout'));
-  }, timeoutMs);
+  };
+  const timeLeftMs = timeoutMs - usedMsBefore;
+  if (checkpoint && timeLeftMs <= 0) onTimeout();
+  const timer = setTimeout(onTimeout, timeLeftMs);
   const external = options.signal;
   const onExternalAbort = (): void => controller.abort(external?.reason);
   if (external) {
@@ -311,17 +424,71 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
   signal.addEventListener('abort', onAbort, { once: true });
   if (signal.aborted) onAbort();
 
-  const messages = buildInitialMessages(config, input);
-  const steps: AgentStepTrace[] = [];
-  let totalUsage: TokenUsage | undefined;
-  let toolCallCount = 0;
+  const messages = resume
+    ? [...resume.checkpoint.messages, ...resume.extraMessages]
+    : buildInitialMessages(config, input);
+  const steps: AgentStepTrace[] = checkpoint ? [...checkpoint.trace] : [];
+  let totalUsage: TokenUsage | undefined =
+    checkpoint?.usage ?? (checkpoint?.usedTokens ? { totalTokens: checkpoint.usedTokens } : undefined);
+  let toolCallCount = checkpoint?.toolCalls ?? 0;
   let finishReason: AgentFinishReason = 'stop';
   let error: string | undefined;
-  let lastContent = '';
+  let lastContent = checkpoint?.text ?? '';
   let finished = false;
   let model: ChatModel | undefined;
+  let nextStep = checkpoint?.step ?? 0;
+  let resumed = checkpoint !== undefined;
+  let answered = checkpoint !== undefined && checkpoint.answered && resume!.extraMessages.length === 0;
+  let controlStatus: AgentControlStatus | undefined;
+  let stopReason: string | undefined;
+  let pausedAt: AgentCheckpoint | undefined;
+
+  const overTokenBudget = (): boolean =>
+    config.maxTotalTokens !== undefined &&
+    totalUsage?.totalTokens !== undefined &&
+    totalUsage.totalTokens > config.maxTotalTokens;
+
+  /** Asks one control hook; returns `end` for pause and stop, `added` when messages came in. */
+  const consult = async (
+    hook: 'beforeStep' | 'afterStep',
+    step: number,
+  ): Promise<'end' | 'added' | 'continue'> => {
+    if (!control?.[hook]) return 'continue';
+    const state = {
+      step,
+      messages: messages.map(pickMessage),
+      usedTokens: totalUsage?.totalTokens ?? 0,
+      usedMs: usedMs(),
+      resumed: hook === 'beforeStep' && resumed,
+      answered: hook === 'afterStep' && answered,
+    };
+    const answer = await raceAbort(Promise.resolve(control[hook](state)), signal);
+    if (signal.aborted) throw signal.reason ?? new Error('aborted');
+    if (!answer || answer === 'continue') return 'continue';
+    if ('stop' in answer) {
+      controlStatus = 'stopped';
+      stopReason = answer.reason;
+      return 'end';
+    }
+    if ('pause' in answer) {
+      controlStatus = 'paused';
+      return 'end';
+    }
+    messages.push(...answer.addMessages);
+    if (answer.addMessages.length === 0) return 'continue';
+    answered = false;
+    return 'added';
+  };
 
   await emit({ type: 'status', status: 'started' });
+  if (checkpoint) {
+    await emit({
+      type: 'run_resumed',
+      step: checkpoint.step,
+      usedTokens: checkpoint.usedTokens,
+      usedMs: checkpoint.usedMs,
+    });
+  }
 
   try {
     if (signal.aborted) {
@@ -350,11 +517,22 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
       }
     };
 
-    for (let step = 0; step < maxSteps; step += 1) {
+    if (checkpoint && (answered || overTokenBudget())) {
+      finished = true;
+      if (!answered) finishReason = 'budget';
+    }
+
+    for (let step = nextStep; !finished && step < maxSteps; step += 1) {
       if (signal.aborted) {
         finishReason = timedOut ? 'timeout' : 'aborted';
         break;
       }
+
+      if ((await consult('beforeStep', step)) === 'end') {
+        finished = true;
+        break;
+      }
+      resumed = false;
 
       await emit({ type: 'status', status: 'thinking' });
       if (signal.aborted) throw signal.reason ?? new Error('aborted');
@@ -392,17 +570,18 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         ...(completion.usage !== undefined ? { usage: completion.usage } : {}),
       });
 
-      if (
-        config.maxTotalTokens !== undefined &&
-        totalUsage?.totalTokens !== undefined &&
-        totalUsage.totalTokens > config.maxTotalTokens
-      ) {
+      nextStep = step + 1;
+
+      if (overTokenBudget()) {
         finished = true;
         finishReason = 'budget';
         break;
       }
 
       if (completion.toolCalls.length === 0) {
+        answered = true;
+        const next = await consult('afterStep', step);
+        if (next === 'added') continue;
         finished = true;
         finishReason = 'stop';
         break;
@@ -449,12 +628,41 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
         finishReason = timedOut ? 'timeout' : 'aborted';
         break;
       }
+
+      if ((await consult('afterStep', step)) === 'end') {
+        finished = true;
+        break;
+      }
     }
 
     if (!finished && finishReason === 'stop') {
       finishReason = signal.aborted ? (timedOut ? 'timeout' : 'aborted') : 'max_steps';
     }
-    if (finishReason !== 'aborted' && finishReason !== 'timeout') {
+    if (controlStatus === 'paused') {
+      const usage = totalUsage ? pickUsage(totalUsage) : undefined;
+      // The JSON round trip makes the checkpoint exactly what storage gives back.
+      pausedAt = JSON.parse(
+        JSON.stringify({
+          version: 1,
+          tenantId,
+          step: nextStep,
+          messages: messages.map(pickMessage),
+          usedTokens: usage?.totalTokens ?? 0,
+          usage,
+          usedMs: usedMs(),
+          toolCalls: toolCallCount,
+          trace: steps.map(pickTrace),
+          text: lastContent,
+          answered,
+        } satisfies AgentCheckpoint),
+      ) as AgentCheckpoint;
+      await emit({
+        type: 'run_paused',
+        step: pausedAt.step,
+        usedTokens: pausedAt.usedTokens,
+        usedMs: pausedAt.usedMs,
+      });
+    } else if (finishReason !== 'aborted' && finishReason !== 'timeout') {
       await emit({ type: 'status', status: 'finalizing' });
     }
   } catch (runError) {
@@ -486,16 +694,27 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
     ...(totalUsage?.promptTokens !== undefined ? { promptTokens: totalUsage.promptTokens } : {}),
     ...(totalUsage?.completionTokens !== undefined ? { completionTokens: totalUsage.completionTokens } : {}),
     ...(totalUsage?.totalTokens !== undefined ? { totalTokens: totalUsage.totalTokens } : {}),
-    durationMs: now() - startedAt,
+    durationMs: usedMs(),
     finishReason,
     ...(error !== undefined ? { error } : {}),
+    ...(controlStatus !== undefined ? { status: controlStatus } : {}),
+    ...(stopReason !== undefined ? { stopReason } : {}),
   };
   // Not awaited: a slow or stuck audit write must not hold up a finished run.
   void (async () => config.onAudit?.(audit))().catch((auditError: unknown) => {
     (config.logger ?? createLogger('af-core')).error('Agent audit hook failed', { error: redactSensitiveFields(auditError) });
   });
 
-  return { text: lastContent, messages, steps, audit, finishReason };
+  return {
+    text: lastContent,
+    messages,
+    steps,
+    audit,
+    finishReason,
+    ...(controlStatus !== undefined ? { status: controlStatus } : {}),
+    ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(pausedAt !== undefined ? { checkpoint: pausedAt } : {}),
+  };
 }
 
 interface Channel {
@@ -603,7 +822,7 @@ function createAgentStream(
  * const result = await runner.run('Summarize the latest notes.');
  * ```
  */
-export function createAgentRunner(config: AgentRunnerConfig): AgentRunner {
+export function createAgentRunner(config: AgentRunnerConfig): ResumableAgentRunner {
   const allTools = [...(config.tools ?? []), ...(config.mcpTools ?? [])];
   const toolMap = new Map<string, AgentTool>();
   for (const tool of allTools) {
@@ -612,61 +831,87 @@ export function createAgentRunner(config: AgentRunnerConfig): AgentRunner {
   }
   const tools: ToolContext = { toolMap, toolDefs: allTools.map(toToolDefinition) };
 
+  const prepareResume = (
+    value: AgentCheckpoint,
+    extraMessages: ChatMessage[],
+  ): NonNullable<ExecuteContext['resume']> => ({
+    checkpoint: parseCheckpoint(value, normalizeTenantId(config.tenantId ?? DEFAULT_TENANT_ID)),
+    extraMessages: [...extraMessages],
+  });
+
+  const startStream = (
+    input: AgentInput,
+    options: AgentRunOptions,
+    resume?: ExecuteContext['resume'],
+  ): AgentStream => {
+    const maxQueuedEvents = options.maxQueuedEvents ?? 1000;
+    if (!Number.isSafeInteger(maxQueuedEvents) || maxQueuedEvents < 1) {
+      throw new RangeError('maxQueuedEvents must be a positive safe integer');
+    }
+    const controller = new AbortController();
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+    const channel = createChannel(maxQueuedEvents, () => {
+      if (!options.detached) controller.abort(new Error('stream reader closed'));
+    });
+    const onAbort = (): void => channel.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) channel.abort();
+    void (async () => {
+      let publicErrorMessage: string | undefined;
+      try {
+        const result = await execute({
+          config,
+          input,
+          resume,
+          options: { ...options, signal },
+          emit: (event) => channel.push(event),
+          onAbort: () => channel.abort(),
+          onPublicError: (message) => {
+            publicErrorMessage = message;
+          },
+          tools,
+        });
+        const streamResult =
+          publicErrorMessage !== undefined && result.audit.error !== undefined
+            ? { ...result, audit: { ...result.audit, error: publicErrorMessage } }
+            : result;
+        await channel.push({ type: 'done', result: streamResult });
+      } catch (streamError) {
+        const message = signal.aborted
+          ? 'aborted'
+          : resolvePublicAgentError(streamError, {
+              logger: config.logger,
+              onError: config.onError,
+              context: { source: 'stream' },
+              logMessage: 'Agent stream error',
+            }).message;
+        await channel.push({ type: 'error', error: message, finishReason: 'error' });
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+        channel.close();
+      }
+    })();
+    return createAgentStream(channel.stream, {
+      logger: config.logger,
+      onError: config.onError,
+    });
+  };
+
   return {
     run: (input, options = {}) =>
       execute({ config, input, options, emit: async () => undefined, tools }),
-    stream(input, options = {}) {
-      const maxQueuedEvents = options.maxQueuedEvents ?? 1000;
-      if (!Number.isSafeInteger(maxQueuedEvents) || maxQueuedEvents < 1) {
-        throw new RangeError('maxQueuedEvents must be a positive safe integer');
-      }
-      const controller = new AbortController();
-      const signal = options.signal
-        ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
-      const channel = createChannel(maxQueuedEvents, () => {
-        if (!options.detached) controller.abort(new Error('stream reader closed'));
-      });
-      const onAbort = (): void => channel.abort();
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) channel.abort();
-      void (async () => {
-        let publicErrorMessage: string | undefined;
-        try {
-          const result = await execute({
-            config,
-            input,
-            options: { ...options, signal },
-            emit: (event) => channel.push(event),
-            onAbort: () => channel.abort(),
-            onPublicError: (message) => {
-              publicErrorMessage = message;
-            },
-            tools,
-          });
-          const streamResult =
-            publicErrorMessage !== undefined && result.audit.error !== undefined
-              ? { ...result, audit: { ...result.audit, error: publicErrorMessage } }
-              : result;
-          await channel.push({ type: 'done', result: streamResult });
-        } catch (streamError) {
-          const message = signal.aborted
-            ? 'aborted'
-            : resolvePublicAgentError(streamError, {
-                logger: config.logger,
-                onError: config.onError,
-                context: { source: 'stream' },
-                logMessage: 'Agent stream error',
-              }).message;
-          await channel.push({ type: 'error', error: message, finishReason: 'error' });
-        } finally {
-          signal.removeEventListener('abort', onAbort);
-          channel.close();
-        }
-      })();
-      return createAgentStream(channel.stream, {
-        logger: config.logger,
-        onError: config.onError,
-      });
-    },
+    stream: (input, options = {}) => startStream(input, options),
+    resume: async (checkpoint, extraMessages = [], options = {}) =>
+      execute({
+        config,
+        input: '',
+        resume: prepareResume(checkpoint, extraMessages),
+        options,
+        emit: async () => undefined,
+        tools,
+      }),
+    resumeStream: (checkpoint, extraMessages = [], options = {}) =>
+      startStream('', options, prepareResume(checkpoint, extraMessages)),
   };
 }

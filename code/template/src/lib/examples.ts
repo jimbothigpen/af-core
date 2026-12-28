@@ -53,7 +53,7 @@ export const exampleCreateTool: McpToolDefinition = {
   description: 'Saves an example and reports the event example.created.',
   inputSchema: exampleCreateInputSchema,
   scopes: ['template:mcp:invoke'],
-  annotations: { readOnlyHint: false, destructiveHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   handler: async (args, { tenantId }) => {
     const { title } = args as z.infer<typeof exampleCreateInputSchema>;
     const id = randomUUID();

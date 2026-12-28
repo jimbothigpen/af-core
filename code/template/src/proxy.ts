@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { readCoreEnv } from '@agent-fabric/core/contract';
 import { applySecurityHeaders, createUiGate } from '@agent-fabric/core/ops';
 
 const uiGate = createUiGate();
@@ -13,8 +14,8 @@ export function proxy(request: NextRequest | Request): Response {
   const blocked = uiGate(request);
   const response = blocked ?? NextResponse.next();
   return applySecurityHeaders(response, {
-    publicUrl: process.env.PUBLIC_URL,
-    hsts: process.env.NODE_ENV === 'production' ? true : undefined,
+    publicUrl: readCoreEnv('PUBLIC_URL'),
+    hsts: readCoreEnv('NODE_ENV') === 'production' ? true : undefined,
   });
 }
 

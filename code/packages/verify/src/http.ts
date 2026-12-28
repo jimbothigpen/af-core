@@ -7,9 +7,14 @@
  * - `POST /api/mcp` without a token → `401` + `WWW-Authenticate: Bearer`.
  * - `GET /api/mcp` → `405` with `Allow: POST`.
  * - `skill://index.json` via MCP when a bearer token is supplied.
+ *
+ * `contractProbes` holds the probes of `--strict-contract`.
  */
 
+import { readFileSync } from 'node:fs';
 import type { CheckFn, CheckResult } from './exec.js';
+import type { ContractItem, ContractOutcome, ContractRule, CoreContract } from './contract.js';
+import { parseCookieFile } from './shell.js';
 
 export interface HttpCheckOptions {
   baseUrl: string;
@@ -146,4 +151,318 @@ export function httpCheck(options: HttpCheckOptions): CheckFn {
       durationMs: Date.now() - started,
     } satisfies CheckResult;
   };
+}
+
+export interface ContractProbeOptions {
+  baseUrl: string;
+  /** Cookie file of a signed-in user. */
+  cookieFile?: string;
+  mcpToken?: string;
+  /** Per-request timeout. Default 10s. */
+  timeoutMs?: number;
+}
+
+/** Larger than any body limit core sets by default (MCP: 4 MiB). */
+const TOO_LARGE_BYTES = 5 * 1024 * 1024;
+const UNKNOWN_ID = 'af-verify-no-such-id';
+const UNKNOWN_PATH = '/api/af-verify-no-such-address';
+const INVALID = ['invalid_request', 'invalid_json', 'validation_error', 'missing_username'];
+const TOO_LARGE = ['body_too_large', 'payload_too_large'];
+
+interface Answer {
+  status: number;
+  body: unknown;
+}
+
+/** The body as JSON, also when it comes as one server-sent event. */
+function eventBody(body: unknown): unknown {
+  if (typeof body !== 'string') return body;
+  const data = body.split(/\r?\n/).filter((line) => line.startsWith('data:')).at(-1)?.slice('data:'.length);
+  if (data === undefined) return body;
+  try {
+    return JSON.parse(data);
+  } catch {
+    return body;
+  }
+}
+
+/** Only cookies meant for this host are sent. */
+function cookieHeader(file: string, baseUrl: string): string {
+  const host = new URL(baseUrl).hostname;
+  return parseCookieFile(file, baseUrl)
+    .filter((cookie) => {
+      const domain = cookie.domain?.replace(/^\./, '');
+      return !domain || host === domain || host.endsWith(`.${domain}`);
+    })
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .join('; ');
+}
+
+/** Status and error code only: a body may hold what a log must not. */
+function describe(answer: Answer): string {
+  const code = isRecord(answer.body) && typeof answer.body.error === 'string' ? ` ${answer.body.error}` : '';
+  return `${answer.status}${code}`;
+}
+
+/** What is wrong with an answer, or `undefined`. */
+function judge(
+  answer: Answer,
+  expected: { statuses: readonly number[]; codes?: readonly string[]; fields?: readonly string[] },
+  contract: CoreContract,
+): string | undefined {
+  if (!expected.statuses.includes(answer.status)) {
+    return `answered ${describe(answer)}, expected ${expected.statuses.join(' or ')}`;
+  }
+  const body = isRecord(answer.body) ? answer.body : undefined;
+  if (answer.status >= 400) {
+    const code = body?.error;
+    if (typeof code !== 'string') return `answered ${answer.status} without { error: <code> }`;
+    if (expected.codes ? !expected.codes.includes(code) : !Object.hasOwn(contract.errorCodes, code)) {
+      return `answered ${answer.status} with the code "${code}", expected ${expected.codes?.join(' or ') ?? 'one of errorCodes'}`;
+    }
+  } else if (answer.status < 300 && expected.fields?.length) {
+    const missing = expected.fields.filter((field) => !body || !Object.hasOwn(body, field));
+    if (missing.length > 0) return `the ${answer.status} answer lacks ${missing.join(', ')}`;
+  }
+  return undefined;
+}
+
+/**
+ * Rules 4 and 5 of `--strict-contract`, against a running service.
+ *
+ * Nothing it sends changes data: with a session, only reads, unknown ids and
+ * bodies that must be refused are sent, and nobody is signed out.
+ */
+export async function contractProbes(
+  contract: CoreContract,
+  options: ContractProbeOptions,
+): Promise<ContractOutcome & { service?: string }> {
+  const base = options.baseUrl.replace(/\/+$/, '');
+  const origin = new URL(base).origin;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const items: ContractItem[] = [];
+  const notes: string[] = [];
+  const add = (rule: ContractRule, subject: string, label: string, message: string | undefined): void => {
+    items.push({ rule, subject, ...(message ? { message: `${label}: ${message}` } : {}) });
+  };
+
+  const cookie = options.cookieFile ? cookieHeader(options.cookieFile, base) : '';
+  if (!options.cookieFile) notes.push('the addresses with a session (give --cookie-file <file>)');
+
+  const send = async (
+    method: string,
+    path: string,
+    init: { body?: string; session?: boolean; headers?: Record<string, string> } = {},
+  ): Promise<Answer | string> => {
+    const headers: Record<string, string> = { ...init.headers };
+    if (init.body !== undefined) headers['content-type'] ??= 'application/json';
+    if (init.session) {
+      headers.cookie = cookie;
+      // As a browser would, for the cross-site check. Without a cookie no Origin is sent, as by MCP and API clients.
+      if (method !== 'GET') headers.origin = origin;
+    }
+    try {
+      const answer = await fetchJson(`${base}${path}`, { method, headers, body: init.body, redirect: 'manual' }, timeoutMs);
+      return { status: answer.status, body: eventBody(answer.body) };
+    } catch (error) {
+      const cause = error instanceof Error && error.cause instanceof Error ? ` (${error.cause.message})` : '';
+      return `no answer: ${error instanceof Error ? error.message : String(error)}${cause}`;
+    }
+  };
+  const probe = async (
+    rule: ContractRule,
+    subject: string,
+    label: string,
+    answer: Answer | string,
+    expected: Parameters<typeof judge>[1],
+  ): Promise<void> => {
+    if (typeof answer !== 'string' && answer.status === 429 && !expected.statuses.includes(429)) {
+      notes.push(`${label} (429, rate limited)`);
+      return;
+    }
+    add(rule, subject, label, typeof answer === 'string' ? answer : judge(answer, expected, contract));
+  };
+
+  const health = await send('GET', contract.httpContract.health!.path);
+  if (typeof health === 'string') {
+    add('http-addresses', 'health', `GET ${contract.httpContract.health!.path}`, health);
+    notes.push('the other addresses (the service does not answer)');
+    return { items, notes };
+  }
+  const service = isRecord(health.body) && typeof health.body.service === 'string' ? health.body.service : undefined;
+
+  const capabilities = await send('GET', contract.httpContract.authCapabilities!.path);
+  const offered = typeof capabilities !== 'string' && isRecord(capabilities.body) ? capabilities.body : {};
+  const keys = await send('GET', contract.httpContract.keys!.path);
+  const features = {
+    localLogin: offered['local'] !== false,
+    oidc: offered.oidc === true,
+    localKeys: typeof keys === 'string' || keys.status !== 404,
+  };
+  if (!features.localLogin) notes.push('the local sign-in addresses (the service reports local: false)');
+  if (!features.oidc) notes.push('the OIDC addresses (the service reports oidc: false)');
+  if (!features.localKeys) notes.push('/api/keys (the service answers 404: no local keys)');
+
+  if (cookie) {
+    const session = await send('GET', contract.httpContract.session!.path, { session: true });
+    const signedIn = typeof session !== 'string' && isRecord(session.body) && session.body.authenticated === true;
+    add('http-addresses', 'session', 'GET /api/auth/session with a session',
+      signedIn ? undefined : 'the cookie file is not accepted as a session (authenticated is not true)');
+  } else if (options.cookieFile) {
+    add('http-addresses', 'session', 'with a session', 'the cookie file holds no cookie for this host');
+  }
+
+  const routes = Object.entries(contract.httpContract).filter(([, route]) => !route.when || features[route.when]);
+  for (const [name, route] of routes) {
+    const path = route.path.replace('{id}', UNKNOWN_ID);
+    const byId = path !== route.path;
+    for (const [method, expected] of Object.entries(route.methods)) {
+      const label = `${method} ${route.path}`;
+      const body = method === 'GET' || method === 'DELETE' ? undefined : '{}';
+      if (expected.right === 'public') {
+        const answer = await send(method, path, { body });
+        // 405 is never right for a method the contract names.
+        const statuses = method === 'GET'
+          ? expected.statuses.filter((status) =>
+              status < 400 || status === 503 || (name.startsWith('oidc') && status < 500 && status !== 405))
+          : name === 'login'
+            // An empty body is refused; the login never succeeds here.
+            ? [400, 401]
+            : expected.statuses.filter((status) => status < 400);
+        // Readiness answers 503 with the state of its checks, not with an error.
+        if (name === 'ready' && typeof answer !== 'string' && answer.status === 503) {
+          add('http-addresses', name, label, undefined);
+        } else {
+          await probe('http-addresses', name, label, answer, { statuses, fields: expected.fields });
+        }
+        continue;
+      }
+      await probe('http-addresses', name, `${label} without a session`, await send(method, path, { body }),
+        { statuses: [401], codes: ['unauthorized'] });
+      if (!cookie || expected.right === 'token') continue;
+      const answer = await send(method, path, { body, session: true });
+      // A read succeeds; a change gets an empty body or an unknown id and is refused.
+      const statuses = expected.statuses.filter((status) =>
+        method === 'GET'
+          ? status < 300 || status === 403
+          : status >= 400 && status < 500 && status !== 401 && status !== 405 && (byId || status !== 404));
+      // 403: a signed-in caller without the right. 501: a user store that cannot do it.
+      await probe('http-addresses', name, `${label} with a session`, answer, {
+        statuses: expected.statuses.includes(501) ? [...statuses, 501] : statuses,
+        fields: expected.fields,
+      });
+    }
+
+    const wrong = await send('PUT', path, { session: Boolean(cookie) });
+    let message: string | undefined;
+    if (typeof wrong === 'string') message = wrong;
+    else if (wrong.status !== 405) message = `answered ${describe(wrong)}, expected 405`;
+    // Next answers 405 without a body; a body has to carry the code.
+    else if (wrong.body !== undefined && !(isRecord(wrong.body) && wrong.body.error === 'method_not_allowed')) {
+      message = 'answered 405 with a body without the code method_not_allowed';
+    }
+    add('http-wrong-method', name, `PUT ${route.path}`, message);
+  }
+
+  await probe('http-unknown-address', 'get', `GET ${UNKNOWN_PATH}`, await send('GET', UNKNOWN_PATH),
+    { statuses: [404], codes: ['not_found'] });
+  await probe('http-unknown-address', 'post', `POST ${UNKNOWN_PATH}`, await send('POST', UNKNOWN_PATH, { body: '{}' }),
+    { statuses: [404], codes: ['not_found'] });
+
+  const bearer: Record<string, string> = options.mcpToken
+    ? { authorization: `Bearer ${options.mcpToken}`, accept: 'application/json, text/event-stream' }
+    : {};
+  const targets = [
+    { name: 'login', when: features.localLogin, session: false, wrong: { username: 1, password: ['x'] } },
+    { name: 'keys', when: features.localKeys && Boolean(cookie), session: true, wrong: { name: 1, scopes: 'x' } },
+    { name: 'localUsers', when: features.localLogin && Boolean(cookie), session: true, wrong: { username: 1, password: ['x'] } },
+    { name: 'mcp', when: Boolean(options.mcpToken), session: false, wrong: { jsonrpc: 1, method: ['x'] } },
+  ];
+  if (!options.mcpToken) notes.push('the MCP body, tools and refusal (set AF_VERIFY_MCP_TOKEN)');
+  for (const target of targets) {
+    const route = contract.httpContract[target.name];
+    if (!route || !target.when) continue;
+    const headers = target.name === 'mcp' ? bearer : {};
+    const bodies = [
+      { kind: 'malformed', body: '{"af-verify":', statuses: [400], codes: INVALID },
+      { kind: 'wrongly typed', body: JSON.stringify(target.wrong), statuses: [400], codes: INVALID },
+      { kind: 'too large', body: JSON.stringify({ padding: 'x'.repeat(TOO_LARGE_BYTES) }), statuses: [413], codes: TOO_LARGE },
+    ];
+    for (const { kind, body, statuses, codes } of bodies) {
+      const answer = await send('POST', route.path, { body, session: target.session, headers });
+      const label = `POST ${route.path} with a ${kind} body`;
+      // MCP may refuse in the form of its protocol.
+      if (target.name === 'mcp' && typeof answer !== 'string' && statuses.includes(answer.status) &&
+        isRecord(answer.body) && isRecord(answer.body.error)) {
+        add('http-bad-body', target.name, label, undefined);
+        continue;
+      }
+      await probe('http-bad-body', target.name, label, answer, { statuses, codes });
+    }
+  }
+
+  if (options.mcpToken) await mcpProbes();
+  return { items, notes, service };
+
+  async function mcpProbes(): Promise<void> {
+    const path = contract.httpContract.mcp!.path;
+    const rpc = async (method: string, params: unknown): Promise<Record<string, unknown> | string> => {
+      const answer = await send('POST', path, {
+        headers: bearer,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+      if (typeof answer === 'string') return answer;
+      const result = answer.status === 200 ? rpcResult(answer.body) : undefined;
+      return result ?? `answered ${describe(answer)} without a result`;
+    };
+
+    const tools: Array<Record<string, unknown>> = [];
+    let cursor: unknown;
+    // The page count is bounded so that a repeating cursor cannot hold the check.
+    for (let page = 0; page < 100; page += 1) {
+      const listed = await rpc('tools/list', typeof cursor === 'string' ? { cursor } : {});
+      if (typeof listed === 'string' || !Array.isArray(listed.tools)) {
+        add('mcp-tools', 'tools/list', 'tools/list', typeof listed === 'string' ? listed : 'the result has no tools');
+        return;
+      }
+      tools.push(...listed.tools.filter(isRecord));
+      cursor = listed.nextCursor;
+      if (typeof cursor !== 'string') break;
+    }
+
+    const findings = contract.lintTools(tools, service ?? 'unknown');
+    for (const tool of tools) {
+      const name = String(tool.name);
+      const own = findings.filter((finding) => finding.tool === name);
+      if (own.length === 0) add('mcp-tools', name, name, undefined);
+      for (const finding of own) add('mcp-tools', name, name, `${finding.rule}: ${finding.message}`);
+    }
+
+    // A read-only tool with a field it does not know: refused, and harmless if it is not.
+    const readOnly = tools.find((tool) => isRecord(tool.annotations) && tool.annotations.readOnlyHint === true);
+    if (!readOnly) {
+      notes.push('the refused MCP call (no tool is marked read-only)');
+      return;
+    }
+    const name = String(readOnly.name);
+    const result = await rpc('tools/call', { name, arguments: { af_verify_unknown_field: true } });
+    let message: string | undefined;
+    if (typeof result === 'string') message = result;
+    else if (result.isError !== true) message = 'an unknown field was not refused';
+    else {
+      const first = Array.isArray(result.content) ? (result.content[0] as unknown) : undefined;
+      let refusal: unknown;
+      try {
+        refusal = JSON.parse(String(isRecord(first) ? first.text : ''));
+      } catch {
+        refusal = undefined;
+      }
+      if (!isRecord(refusal) || typeof refusal.error !== 'string' || typeof refusal.message !== 'string') {
+        message = "the refusal is not { error, message } (createMcpHandler: errorForm 'contract')";
+      } else if (!Object.hasOwn(contract.errorCodes, refusal.error)) {
+        message = `the refusal carries the code "${refusal.error}", which is not in errorCodes`;
+      }
+    }
+    add('mcp-refusal', name, `refused call of ${name}`, message);
+  }
 }

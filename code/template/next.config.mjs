@@ -1,3 +1,4 @@
+import { readCoreEnv } from '@agent-fabric/core/contract';
 import { buildSecurityHeaders } from '@agent-fabric/core/ops';
 
 /** @type {import('next').NextConfig} */
@@ -12,8 +13,8 @@ const nextConfig = {
   serverExternalPackages: ['better-sqlite3', 'pg'],
   async headers() {
     const securityHeaders = buildSecurityHeaders({
-      publicUrl: process.env.PUBLIC_URL,
-      hsts: process.env.NODE_ENV === 'production' ? true : undefined,
+      publicUrl: readCoreEnv('PUBLIC_URL'),
+      hsts: readCoreEnv('NODE_ENV') === 'production' ? true : undefined,
     });
     return [
       {

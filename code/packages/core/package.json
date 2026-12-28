@@ -1,6 +1,6 @@
 {
   "name": "@agent-fabric/core",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Agent Fabric shared core: db, config, auth, mcp, ops, ai, agent, ui, tailwind",
   "license": "MIT",
   "author": "Jeremy Jones <jimbothigpen@gmail.com>",
@@ -31,6 +31,11 @@
       "types": "./dist/config/schema.d.ts",
       "import": "./dist/config/schema.js",
       "default": "./dist/config/schema.js"
+    },
+    "./contract": {
+      "types": "./dist/contract/index.d.ts",
+      "import": "./dist/contract/index.js",
+      "default": "./dist/contract/index.js"
     },
     "./auth": {
       "types": "./dist/auth/index.d.ts",
@@ -88,6 +93,7 @@
       "import": "./dist/net/index.js",
       "default": "./dist/net/index.js"
     },
+    "./net/blocked-address-ranges.json": "./dist/net/blocked-address-ranges.json",
     "./cache": {
       "types": "./dist/cache/index.d.ts",
       "import": "./dist/cache/index.js",
@@ -122,7 +128,7 @@
   ],
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs",
+    "build": "npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs && node scripts/write-address-ranges.mjs",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
