@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkLoginCsrfAndMediaType } from '../../src/auth/csrf.js';
 import { createSessionManager } from '../../src/auth/session.js';
-import { ENV_OLD_NAMES, getEnvOrFile, resetOldNameWarnings } from '../../src/config/env.js';
+import * as configExports from '../../src/config/index.js';
+import * as envModule from '../../src/config/env.js';
+import { getEnvOrFile } from '../../src/config/env.js';
 import { coreEnv, defineServiceEnv, envExample, readCoreEnv } from '../../src/contract/index.js';
 import { createDbClient, resolveBackend } from '../../src/db/client.js';
 import { resolveVersion } from '../../src/ops/version.js';
@@ -23,7 +25,6 @@ let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   vi.restoreAllMocks();
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  resetOldNameWarnings();
 });
 
 const warnings = (): string[] => warn.mock.calls.map((call: unknown[]) => String(call[0]));
@@ -78,7 +79,7 @@ describe('coreEnv', () => {
   it('lists every variable the source of core and models reads', () => {
     const source = namesInSource();
     expect(source.size).toBeGreaterThan(80);
-    const known = new Set([...Object.keys(table), ...Object.values(ENV_OLD_NAMES).flat()]);
+    const known = new Set(Object.keys(table));
     expect([...source].filter((name) => !known.has(name)).sort()).toEqual([]);
   });
 
@@ -97,7 +98,6 @@ describe('coreEnv', () => {
       expect(spec.description.length, name).toBeGreaterThan(0);
     }
     expect(table).not.toHaveProperty('LOCAL_ADMIN_PASSWORD');
-    expect(Object.values(ENV_OLD_NAMES).flat()).not.toContain('LOCAL_ADMIN_PASSWORD');
   });
 
   it('reads typed values with the default from the table', () => {
@@ -110,7 +110,7 @@ describe('coreEnv', () => {
   });
 });
 
-const OLD_NAMES: [string, string][] = [
+const OTHER_NAMES: [string, string][] = [
   ['AUTH_SESSION_TTL_SECONDS', 'AUTH_SESSION_MAX_AGE_SECONDS'],
   ['DATABASE_SSL_MODE', 'DB_SSL'],
   ['OIDC_ISSUER_URL', 'OIDC_ISSUER'],
@@ -130,110 +130,65 @@ const OLD_NAMES: [string, string][] = [
   ['DATABASE_POOL_MAX', 'DB_POOL_MAX'],
 ];
 
-describe('old names', () => {
-  it.each(OLD_NAMES)('%s is read as %s, with one log line', (old, name) => {
-    expect(getEnvOrFile(name, { [old]: 'value-1' })).toBe('value-1');
-    expect(getEnvOrFile(name, { [old]: 'value-1' })).toBe('value-1');
-    expect(warnings().filter((line) => line.includes(old))).toHaveLength(1);
-    expect(warnings().join()).not.toContain('value-1');
-    expect((coreEnv as Record<string, { oldNames?: readonly string[] }>)[name]!.oldNames).toContain(old);
+describe('one name per setting', () => {
+  it.each(OTHER_NAMES)('%s is not read for %s, and nothing is logged', (other, name) => {
+    expect(getEnvOrFile(name, { [other]: 'value-1' })).toBeUndefined();
+    expect(getEnvOrFile(name, { [`${other}_FILE`]: secretFile(other, 'filed\n') })).toBeUndefined();
+    expect(warnings()).toEqual([]);
   });
 
-  it.each(OLD_NAMES)('%s loses against %s when both are set', (old, name) => {
-    expect(getEnvOrFile(name, { [old]: 'old', [name]: 'new' })).toBe('new');
-    expect(getEnvOrFile(name, { [old]: 'old', [`${name}_FILE`]: secretFile(name, 'filed\n') })).toBe('filed');
-    expect(warnings()).toHaveLength(1);
+  it('keeps no list of other names, in the table or in the exports', () => {
+    const fields = ['type', 'default', 'secret', 'description', 'declaredOnly'];
+    for (const [name, spec] of Object.entries(coreEnv)) {
+      expect(Object.keys(spec).filter((key) => !fields.includes(key)), name).toEqual([]);
+    }
+    for (const exported of [configExports, envModule]) {
+      expect(exported).not.toHaveProperty('ENV_OLD_NAMES');
+      expect(exported).not.toHaveProperty('resetOldNameWarnings');
+    }
   });
 
-  it('works as _FILE and treats an empty core name as unset', () => {
-    const path = secretFile('old-issuer', 'https://id.example.test\n');
-    expect(getEnvOrFile('OIDC_ISSUER', { OIDC_ISSUER: '', OIDC_ISSUER_URL_FILE: path })).toBe('https://id.example.test');
-  });
-
-  it('leaves names without an old name alone', () => {
-    expect(getEnvOrFile('constructor', Object.create(null) as NodeJS.ProcessEnv)).toBeUndefined();
-    expect(getEnvOrFile('PUBLIC_URL', { PUBLIC_URL: '' })).toBe('');
-  });
-
-  it('applies to the session age, after the option of the caller', () => {
-    const maxAge = (env: NodeJS.ProcessEnv, maxAgeSeconds?: number): string =>
-      createSessionManager({ service: 'rsch', secret: 'k7Qv2mXr9LpZt4Nw8HbY3cJf6GsD1aEu', env, maxAgeSeconds })
-        .create({ sub: 'user-1' })
-        .setCookie.match(/Max-Age=(\d+)/)![1]!;
-    expect(maxAge({})).toBe('604800');
-    expect(maxAge({ AUTH_SESSION_MAX_AGE_SECONDS: '60' })).toBe('60');
-    expect(maxAge({ AUTH_SESSION_TTL_SECONDS: '90' })).toBe('90');
-    expect(maxAge({ AUTH_SESSION_MAX_AGE_SECONDS: '60' }, 30)).toBe('30');
-    expect(() => maxAge({ AUTH_SESSION_MAX_AGE_SECONDS: '0' })).toThrow('AUTH_SESSION_MAX_AGE_SECONDS');
-  });
-
-  it('applies to the public URL of the login guard', () => {
+  it('holds for the session age, the public URL and the version', () => {
+    const cookie = createSessionManager({ service: 'rsch', secret: 'k7Qv2mXr9LpZt4Nw8HbY3cJf6GsD1aEu', env: { AUTH_SESSION_TTL_SECONDS: '90' } })
+      .create({ sub: 'user-1' }).setCookie;
+    expect(cookie).toContain('Max-Age=604800');
     const request = new Request('http://internal:3000/api/auth/local', {
       method: 'POST',
       headers: { origin: 'https://app.example.test', 'content-type': 'application/json' },
     });
     vi.stubEnv('PUBLIC_URL', '');
-    expect(checkLoginCsrfAndMediaType(request)).not.toBeNull();
     vi.stubEnv('NEXTAUTH_URL', 'https://app.example.test');
-    expect(checkLoginCsrfAndMediaType(request)).toBeNull();
+    expect(checkLoginCsrfAndMediaType(request)).not.toBeNull();
     vi.unstubAllEnvs();
-  });
-
-  it('applies to version, build and commit, and keeps the existing names first', () => {
-    const at = (env: NodeJS.ProcessEnv) => resolveVersion({ env, packageJsonPath: join(dir, 'none.json') });
-    expect(at({ APP_VERSION: '1.2.3', BUILD_TAG: 't7', APP_REVISION: 'abc' })).toEqual({ version: '1.2.3', build: 't7', commit: 'abc' });
-    expect(
-      at({ SERVICE_VERSION: '2.0.0', BUILD_VERSION: '1.2.3', BUILD_ID: '9', BUILD_TAG: 't7', GIT_COMMIT: 'def', GIT_SHA: 'abc' }),
-    ).toEqual({ version: '2.0.0', build: '9', commit: 'def' });
+    const found = resolveVersion({ env: { APP_VERSION: '1.2.3', APP_REVISION: 'abc' }, packageJsonPath: join(dir, 'none.json') });
+    expect(found.version).not.toBe('1.2.3');
+    expect(found.commit).not.toBe('abc');
   });
 });
 
-describe('database address parts', () => {
-  const parts = {
-    DATABASE_HOST: 'pg.example.test',
-    DATABASE_PORT: '6543',
-    DATABASE_NAME: 'app',
-    DATABASE_USER: 'svc',
-    DATABASE_PASSWORD: 'pw',
-    DATABASE_POOL_MAX: '3',
-  };
-
-  async function poolOptions(env: NodeJS.ProcessEnv, options: Parameters<typeof createDbClient>[0] = {}) {
-    const client = await createDbClient({ ...options, env });
+describe('database settings', () => {
+  async function poolOptions(env: NodeJS.ProcessEnv) {
+    const client = await createDbClient({ env });
     if (client.backend !== 'postgres') throw new Error('expected postgres');
     const found = client.pool.options;
     await client.close();
     return found;
   }
 
-  it('builds the address when no URL is set', async () => {
-    expect(await poolOptions(parts)).toMatchObject({ host: 'pg.example.test', port: 6543, database: 'app', user: 'svc', password: 'pw', max: 3 });
+  it('builds the address from the DB_ parts', async () => {
+    const env = { DB_HOST: 'pg.example.test', DB_PORT: '6543', DB_NAME: 'app', DB_USER: 'svc', DB_PASSWORD: 'pw', DB_POOL_MAX: '3' };
+    expect(await poolOptions(env)).toMatchObject({ host: 'pg.example.test', port: 6543, database: 'app', user: 'svc', password: 'pw', max: 3 });
   });
 
-  it.each([
-    ['DATABASE_URL', { DATABASE_URL: 'postgres://u:p@db.example.test/app' }, {}],
-    ['databaseUrl', {}, { databaseUrl: 'postgres://u:p@db.example.test/app' }],
-  ])('ignores the parts when %s is set', async (_label, extra, options) => {
-    const found = await poolOptions({ ...parts, ...extra }, options);
-    expect(found.connectionString).toContain('db.example.test');
-    expect(found.host).toBeUndefined();
+  it('does not read DATABASE_HOST alone', () => {
+    expect(resolveBackend({ DATABASE_HOST: 'pg.example.test' })).toBe(resolveBackend({}));
+    expect(getEnvOrFile('DB_HOST', { DATABASE_HOST: 'pg.example.test' })).toBeUndefined();
   });
 
-  it('treats an empty databaseUrl option as unset', async () => {
-    expect((await poolOptions(parts, { databaseUrl: '' })).host).toBe('pg.example.test');
-  });
-
-  it('ignores the parts with DB_BACKEND=sqlite or the backend option', () => {
-    expect(resolveBackend({ ...parts, DB_BACKEND: 'sqlite' })).toBe('sqlite');
-    expect(resolveBackend(parts, { backend: 'sqlite' })).toBe('sqlite');
-  });
-
-  it('takes DATABASE_SSL_MODE, but never fails where 0.4.1 did not', async () => {
+  it('does not read DATABASE_SSL_MODE', async () => {
     const url = 'postgres://u:p@db.example.test/app';
-    expect((await poolOptions({ DATABASE_URL: url, DATABASE_SSL_MODE: 'require' })).ssl).toEqual({ rejectUnauthorized: false });
-    expect((await poolOptions({ DATABASE_URL: `${url}?sslmode=disable`, DATABASE_SSL_MODE: 'require' })).ssl).toBeUndefined();
-    expect((await poolOptions({ DATABASE_URL: url, DATABASE_SSL_MODE: 'prefer' })).ssl).toBeUndefined();
-    await expect(poolOptions({ DATABASE_URL: url, DB_SSL: 'prefer' })).rejects.toThrow('Invalid DB_SSL');
+    expect((await poolOptions({ DATABASE_URL: url, DATABASE_SSL_MODE: 'require' })).ssl).toBeUndefined();
+    expect(warnings()).toEqual([]);
   });
 });
 
@@ -302,12 +257,12 @@ describe('envExample', () => {
       ].join('\n'),
     );
     expect(markdown.split('\n').slice(0, 4)).toEqual([
-      '| Name | Type | Default | Secret | What it does | Old names |',
-      '| --- | --- | --- | --- | --- | --- |',
-      '| `AF_XYZ_LIMIT` | int | `5` | no | Upper limit |  |',
-      '| `AF_XYZ_TOKEN` | string |  | yes | Token \\| upstream |  |',
+      '| Name | Type | Default | Secret | What it does |',
+      '| --- | --- | --- | --- | --- |',
+      '| `AF_XYZ_LIMIT` | int | `5` | no | Upper limit |',
+      '| `AF_XYZ_TOKEN` | string |  | yes | Token \\| upstream |',
     ]);
-    expect(markdown).toContain('`NEXTAUTH_URL`');
+    expect(markdown).not.toContain('NEXTAUTH_URL');
     expect(markdown).not.toContain('never-printed');
   });
 
