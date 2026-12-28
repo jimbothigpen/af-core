@@ -1,4 +1,5 @@
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
+import { createLogger } from '../ops/logger.js';
 import type { DbBackend, DbClient, PgDbClient, SqliteDbClient } from './client.js';
 import { connectWithErrorGuard } from './poolClient.js';
 import {
@@ -87,6 +88,38 @@ CREATE TABLE IF NOT EXISTS ${table} (
 )`;
 
 /** Gives a `ran_migrations` table made by an earlier release its current form. */
+/**
+ * A migration step failed and was rolled back. `code` is the database's error
+ * code, when it has one, and `cause` is the original error.
+ */
+export class MigrationError extends Error {
+  readonly migrationId: string;
+  readonly code?: string;
+
+  constructor(migrationId: string, cause: unknown) {
+    super(`Migration ${migrationId} failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'MigrationError';
+    this.migrationId = migrationId;
+    const { code } = (cause ?? {}) as { code?: unknown };
+    if (typeof code === 'string') this.code = code;
+  }
+}
+
+function stepError(migrationId: string, error: unknown): unknown {
+  return error instanceof TableShapeError ? error : new MigrationError(migrationId, error);
+}
+
+/** Names what failed. The message and `detail` are left out: they can hold row data. */
+function logMigrationError(error: MigrationError): void {
+  const { table, constraint } = (error.cause ?? {}) as { table?: string; constraint?: string };
+  createLogger('af-core').error('Migration failed', {
+    migrationId: error.migrationId,
+    code: error.code,
+    table,
+    constraint,
+  });
+}
+
 async function upgradeAppliedPg(connection: { query: (sql: string) => Promise<{ rows: unknown[] }> }): Promise<void> {
   const { rows } = await connection.query(`SELECT 1 FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = 'ran_migrations' AND column_name = 'created_at'`);
@@ -1045,7 +1078,7 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
         applied.push(migration.id);
       } catch (error) {
         await connection.query('ROLLBACK');
-        throw error;
+        throw stepError(migration.id, error);
       }
     }
     return { applied, skipped };
@@ -1114,6 +1147,8 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
       sqlite.pragma('foreign_keys = OFF');
     }
 
+    // Set once the step itself starts, so a failure to get the write lock is not blamed on it.
+    let inStep = false;
     try {
       let wasApplied = false;
       const applyOne = sqlite.transaction(() => {
@@ -1123,6 +1158,7 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
         if (sqlite.prepare('SELECT 1 FROM ran_migrations WHERE id = ?').get(migration.id)) {
           return;
         }
+        inStep = true;
         if (migration.targetTable && !checkedTables.has(migration.targetTable)) {
           const shape = checkSqliteTableShape(sqlite, migration.targetTable, true);
           if (!shape.matches) {
@@ -1174,6 +1210,8 @@ function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptio
       } else {
         skipped.push(migration.id);
       }
+    } catch (error) {
+      throw inStep ? stepError(migration.id, error) : error;
     } finally {
       if (disableFk) {
         sqlite.pragma('foreign_keys = ON');
@@ -1197,5 +1235,10 @@ export async function runAdvisoryMigrations(
     const pendingIds = new Set(pending);
     return { applied: [], skipped: migrations.filter((migration) => !pendingIds.has(migration.id)).map((migration) => migration.id), pending };
   }
-  return client.backend === 'postgres' ? runPgMigrations(client, options) : runSqliteMigrations(client, options);
+  try {
+    return client.backend === 'postgres' ? await runPgMigrations(client, options) : runSqliteMigrations(client, options);
+  } catch (error) {
+    if (error instanceof MigrationError) logMigrationError(error);
+    throw error;
+  }
 }
