@@ -817,6 +817,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: true,
   }),
   entry({
+    id: 'sigterm-drain',
+    area: 'ops',
+    title: 'SIGTERM HTTP keep-alive connection drain',
+    exports: {
+      '@agent-fabric/core/ops': ['installDrain'],
+    },
+    appliesWhen: 'The Node.js HTTP service handles SIGTERM during rolling replacement.',
+    replaces: ['custom SIGTERM diagnostics_channel connection drainers'],
+    required: true,
+  }),
+  entry({
     id: 'structured-logging',
     area: 'ops',
     title: 'Structured JSON logger and secret redaction',

@@ -2,6 +2,10 @@
 
 ## 0.4.8 — 2026-12-28
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): `installDrain` in `@agent-fabric/core/ops` marks HTTP keep-alive responses `Connection: close` from `SIGTERM` on, closes connections that become idle afterwards, and ignores repeat calls; `af-template` installs it in `src/instrumentation.ts`. (`core-993`)
+
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/core`): `createSqliteClient` now sets `busy_timeout` before checking/enabling WAL mode, skips `journal_mode = WAL` when already in WAL mode, and retries `SQLITE_BUSY` every 50 ms for up to 5 s so concurrent process startups on a new SQLite file succeed. (`core-991`)
