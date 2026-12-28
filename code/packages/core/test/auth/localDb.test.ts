@@ -3,7 +3,6 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
-  LEGACY_SCRYPT_PARAMS,
   LocalUserConflictError,
   LocalUserReadOnlyError,
   authenticateLocalUser,
@@ -164,10 +163,10 @@ describe('createDbLocalUserStore (SQLite)', () => {
     ).rejects.toBeInstanceOf(LocalUserConflictError);
   });
 
-  it('transparently upgrades legacy scrypt hashes in the database on login', async () => {
+  it('transparently upgrades lower-cost scrypt hashes in the database on login', async () => {
     const client = await createMemorySqliteClient();
     const store = createDbLocalUserStore(client);
-    const legacyHash = await hashPassword('legacy-password', LEGACY_SCRYPT_PARAMS);
+    const legacyHash = await hashPassword('legacy-password', { ...DEFAULT_SCRYPT_PARAMS, N: 16_384 });
 
     const created = await store.createUser({
       username: 'legacy-user',

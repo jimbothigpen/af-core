@@ -6,7 +6,6 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
-  LEGACY_SCRYPT_PARAMS,
   LocalUserConflictError,
   authenticateLocalUser,
   bootstrapFirstRunAdmin,
@@ -27,12 +26,6 @@ import {
   type LocalUserRecord,
   type LocalUserStore,
 } from '../../src/auth/local.js';
-import {
-  msgsScrypt,
-  taskSaltHash,
-  type LegacyPasswordVerifier,
-  type VerifyPasswordOptions,
-} from '../../src/auth/index.js';
 import { createDbLocalUserStore } from '../../src/auth/localDb.js';
 import { createSessionManager } from '../../src/auth/session.js';
 import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
@@ -42,6 +35,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 // Lower cost for fast tests while still exercising the real scrypt path.
 const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
+// A stored hash made with less cost than today's numbers.
+const LOWER_N = { ...DEFAULT_SCRYPT_PARAMS, N: 16_384 };
 
 describe('hashPassword / verifyPassword', () => {
   it('produces the documented scrypt wire format', async () => {
@@ -104,13 +99,13 @@ describe('M5 scrypt cost', () => {
     expect(scryptMaxmem({ N: 1024, r: 8, maxmem: 1234 })).toBe(1234);
   });
 
-  it('hashes new passwords at N=2^17 and verifies legacy N=16384 hashes', async () => {
+  it('hashes new passwords at N=2^17 and verifies lower N=16384 hashes', async () => {
     expect(DEFAULT_SCRYPT_PARAMS.N).toBe(131_072);
     const modern = await hashPassword('new-password');
     expect(parsePasswordHash(modern)?.params.N).toBe(131_072);
     await expect(verifyPassword('new-password', modern)).resolves.toBe(true);
 
-    const legacy = await hashPassword('old-password', LEGACY_SCRYPT_PARAMS);
+    const legacy = await hashPassword('old-password', LOWER_N);
     expect(parsePasswordHash(legacy)?.params.N).toBe(16_384);
     await expect(verifyPassword('old-password', legacy)).resolves.toBe(true);
     await expect(verifyPassword('wrong', legacy)).resolves.toBe(false);
@@ -330,7 +325,7 @@ describe('LocalUserStore', () => {
   });
 
   it('detects hashes below target scrypt params via needsPasswordRehash', async () => {
-    const legacy = await hashPassword('pw', LEGACY_SCRYPT_PARAMS);
+    const legacy = await hashPassword('pw', LOWER_N);
     const fast = await hashPassword('pw', FAST);
     const customTarget = { ...FAST, N: 2048 };
     expect(needsPasswordRehash(legacy)).toBe(true);
@@ -343,7 +338,7 @@ describe('LocalUserStore', () => {
   });
 
   it('rehashes a legacy N=16384 password on login and skips rehash on subsequent logins', async () => {
-    const legacyHash = await hashPassword('legacy-pw', LEGACY_SCRYPT_PARAMS);
+    const legacyHash = await hashPassword('legacy-pw', LOWER_N);
     const userRecord = {
       id: 'u-legacy',
       username: 'alice',
@@ -376,7 +371,7 @@ describe('LocalUserStore', () => {
   }, 60_000);
 
   it('does not rehash when rehashOnLogin is false', async () => {
-    const legacyHash = await hashPassword('legacy-pw', LEGACY_SCRYPT_PARAMS);
+    const legacyHash = await hashPassword('legacy-pw', LOWER_N);
     const setPassword = vi.fn();
     const s = {
       findByUsername: (username: string) =>
@@ -398,7 +393,7 @@ describe('LocalUserStore', () => {
   });
 
   it('succeeds cleanly when setPassword throws on a read-only store with a legacy N=16384 hash', async () => {
-    const legacyHash = await hashPassword('break-glass', LEGACY_SCRYPT_PARAMS);
+    const legacyHash = await hashPassword('break-glass', LOWER_N);
     const envStore = createEnvLocalAdminStore({
       LOCAL_ADMIN_USERNAME: 'admin',
       LOCAL_ADMIN_PASSWORD_HASH: legacyHash,
@@ -745,87 +740,92 @@ describe('CORE-001/004/005/017 unit coverage', () => {
   });
 });
 
-describe('legacy password verifiers and case-insensitive usernames (core-306)', () => {
-  const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
+describe('stored hash form', () => {
+  // Fixed samples in two forms core does not read: <salt>:<hash> and scrypt$<salt>$<hash base64url>.
+  const OTHER_FORMS = [
+    {
+      password: 'task-secret-pw',
+      hash: 'YWYtdGFzay1zYWx0LTAwMQ==:WSpjf++ubkCy/V2yczG3ebIrOx8/s95aLY+GyTwt+76GvilDXziDO4RvV4fbSW08KVTejfOswlzktTPU3tR5KA==',
+    },
+    {
+      password: 'msgs-secret-pw',
+      hash: 'scrypt$af-msgs-salt-001$FzoB2p07kqzHLpn6Sqq1cHRtXyv3oUUZPqLgMFy6HKbx9ssdIgTYpLz-a2wgn1ScuzWy1hiS7EOFM9KxNG4-nQ',
+    },
+  ];
 
-  // Fixed sample hashes generated once for af-task (<salt base64>:<hash base64>)
-  // and af-msgs (scrypt$<salt>$<hash base64url>).
-  const TASK_LEGACY_HASH =
-    'YWYtdGFzay1zYWx0LTAwMQ==:WSpjf++ubkCy/V2yczG3ebIrOx8/s95aLY+GyTwt+76GvilDXziDO4RvV4fbSW08KVTejfOswlzktTPU3tR5KA==';
-  const MSGS_LEGACY_HASH =
-    'scrypt$af-msgs-salt-001$FzoB2p07kqzHLpn6Sqq1cHRtXyv3oUUZPqLgMFy6HKbx9ssdIgTYpLz-a2wgn1ScuzWy1hiS7EOFM9KxNG4-nQ';
+  const storeWith = (passwordHash: string) => {
+    const record: LocalUserRecord = {
+      id: 'u-form',
+      username: 'alice',
+      passwordHash,
+      role: 'user',
+      isActive: true,
+      tenantId: 'default',
+    };
+    const setPassword = vi.fn();
+    const store: LocalUserStore = {
+      findByUsername: (username) => (username === record.username ? { ...record } : null),
+      createUser: () => record,
+      setPassword,
+    };
+    return { store, setPassword };
+  };
 
-  it('verifies fixed taskSaltHash and msgsScrypt sample hashes when legacy verifiers are provided', async () => {
-    await expect(verifyPassword('task-secret-pw', TASK_LEGACY_HASH)).resolves.toBe(false);
-    await expect(verifyPassword('msgs-secret-pw', MSGS_LEGACY_HASH)).resolves.toBe(false);
-
-    const legacy: readonly LegacyPasswordVerifier[] = [taskSaltHash, msgsScrypt];
-    const opts: VerifyPasswordOptions = { legacy };
-    await expect(verifyPassword('task-secret-pw', TASK_LEGACY_HASH, opts)).resolves.toBe(true);
-    await expect(verifyPassword('wrong-password', TASK_LEGACY_HASH, opts)).resolves.toBe(false);
-
-    await expect(verifyPassword('msgs-secret-pw', MSGS_LEGACY_HASH, opts)).resolves.toBe(true);
-    await expect(verifyPassword('wrong-password', MSGS_LEGACY_HASH, opts)).resolves.toBe(false);
-
-    await expect(verifyPassword('anything', 'not:a:valid:hash', opts)).resolves.toBe(false);
-    await expect(verifyPassword('anything', 'scrypt$onlysalt$', opts)).resolves.toBe(false);
-    await expect(verifyPassword('anything', '!!!:!!!', opts)).resolves.toBe(false);
+  it.each(OTHER_FORMS)('refuses the right password for a hash of another form: $password', async ({ password, hash }) => {
+    const { store, setPassword } = storeWith(hash);
+    await expect(verifyPassword(password, hash, { dummyParams: FAST })).resolves.toBe(false);
+    await expect(
+      authenticateLocalUser(store, { username: 'alice', password }, { dummyParams: FAST, rehashParams: FAST }),
+    ).resolves.toBeNull();
+    expect(setPassword).not.toHaveBeenCalled();
   });
 
-  it('rehashes taskSaltHash and msgsScrypt passwords once on sign-in and rejects wrong passwords', async () => {
-    const cases = [
-      { id: 'u-task', username: 'taskuser', hash: TASK_LEGACY_HASH, password: 'task-secret-pw' },
-      { id: 'u-msgs', username: 'msgsuser', hash: MSGS_LEGACY_HASH, password: 'msgs-secret-pw' },
-    ];
-
-    for (const entry of cases) {
-      const record: LocalUserRecord = {
-        id: entry.id,
-        username: entry.username,
-        passwordHash: entry.hash,
-        role: 'user',
-        isActive: true,
-        tenantId: 'default',
-      };
-      const setPassword = vi.fn((id: string, passwordHash: string) => {
-        if (id === record.id) record.passwordHash = passwordHash;
-      });
-      const store: LocalUserStore = {
-        findByUsername: (username) =>
-          username.trim().toLowerCase() === record.username.toLowerCase() ? { ...record } : null,
-        createUser: () => record,
-        setPassword,
-      };
-
-      // Wrong password must fail and must not rehash.
-      const bad = await authenticateLocalUser(
-        store,
-        { username: entry.username, password: 'wrong-password' },
-        { rehashParams: FAST, dummyParams: FAST },
-      );
-      expect(bad).toBeNull();
-      expect(setPassword).not.toHaveBeenCalled();
-
-      // First correct sign-in upgrades hash to current scrypt format.
-      const first = await authenticateLocalUser(
-        store,
-        { username: entry.username, password: entry.password },
-        { rehashParams: FAST, dummyParams: FAST },
-      );
-      expect(first?.id).toBe(entry.id);
-      expect(setPassword).toHaveBeenCalledTimes(1);
-      expect(parsePasswordHash(record.passwordHash)?.params.N).toBe(FAST.N);
-
-      // Second sign-in uses upgraded hash without rehashing again.
-      const second = await authenticateLocalUser(
-        store,
-        { username: entry.username, password: entry.password },
-        { rehashParams: FAST, dummyParams: FAST },
-      );
-      expect(second?.id).toBe(entry.id);
-      expect(setPassword).toHaveBeenCalledTimes(1);
+  it('takes as long to refuse another form, or no hash, as a wrong password', async () => {
+    const params = LOWER_N;
+    const good = await hashPassword('pw', params);
+    const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
+    const time = async (run: () => Promise<unknown>) => {
+      const samples: number[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        const started = process.hrtime.bigint();
+        await run();
+        samples.push(Number(process.hrtime.bigint() - started));
+      }
+      return median(samples);
+    };
+    const signIn = (hash: string) => {
+      const { store } = storeWith(hash);
+      return () => authenticateLocalUser(store, { username: 'alice', password: 'wrong' }, { dummyParams: params });
+    };
+    await signIn('warm-up')();
+    const wrong = await time(signIn(good));
+    for (const hash of [...OTHER_FORMS.map((form) => form.hash), 'plaintext', '']) {
+      for (const run of [signIn(hash), () => verifyPassword('wrong', hash, { dummyParams: params })]) {
+        const ratio = (await time(run)) / wrong;
+        expect(ratio).toBeGreaterThan(0.5);
+        expect(ratio).toBeLessThan(2);
+      }
     }
+  }, 60_000);
+
+  it('accepts a hash with its own lower N, r and p and renews it at sign-in', async () => {
+    const own = { N: 2048, r: 4, p: 2, keylen: 32 };
+    const hash = await hashPassword('pw-own', own);
+    await expect(verifyPassword('pw-own', hash)).resolves.toBe(true);
+    const { store, setPassword } = storeWith(hash);
+    const user = await authenticateLocalUser(
+      store,
+      { username: 'alice', password: 'pw-own' },
+      { dummyParams: FAST, rehashParams: FAST },
+    );
+    expect(user?.id).toBe('u-form');
+    expect(setPassword).toHaveBeenCalledTimes(1);
+    expect(parsePasswordHash(user!.passwordHash)?.params).toEqual(FAST);
   });
+});
+
+describe('case-insensitive usernames (core-306)', () => {
+  const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
 
   it('compares usernames case-insensitively in authenticateLocalUser and composite listUsers', async () => {
     const hash = await hashPassword('pw-case', FAST);
