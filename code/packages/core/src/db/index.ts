@@ -35,7 +35,7 @@ export {
   checkTableShape,
   type TableShapeCheckResult,
 } from './tableShape.js';
-export { MigrationValueError, type MigrationMisfit } from './normalize.js';
+export { MigrationValueError, type MigrationMisfit, type MigrationMisfitRow } from './normalize.js';
 export { mcpServersMigrations } from './mcpServers.js';
 
 export {

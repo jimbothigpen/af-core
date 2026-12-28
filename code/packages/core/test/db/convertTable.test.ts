@@ -1759,6 +1759,19 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(error.message).not.toMatch(/maybe|1\.5/);
     });
 
+    if (pg) it('passes on a database error from a converter as it is', async () => {
+      await source([{}]);
+      await expect(
+        withTransaction(client, async (tx) => {
+          if (tx.backend !== 'postgres') return;
+          await convertTable(tx, {
+            table: 'audit_logs',
+            columns: { ...direct, summary: async () => (await tx.client.query('SELECT 1/0 AS n')).rows[0].n },
+          });
+        }),
+      ).rejects.toThrow('division by zero');
+    });
+
     if (pg) it('refuses an upper-case id, which a cast would rewrite', async () => {
       await source([{ id: UUID(1).replace(/0000-4000/, 'ABCD-4000') }]);
       const error = await refused({ table: 'audit_logs', columns: direct });

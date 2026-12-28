@@ -17,6 +17,27 @@ export interface MigrationMisfit {
   count: number;
   /** What the values have to fit. */
   expected: string;
+  /** Column of the source table, when it has another name. */
+  source?: string;
+  /** The first ten rows with such a value. Never the value itself: it can be a secret. */
+  rows?: MigrationMisfitRow[];
+}
+
+export interface MigrationMisfitRow {
+  /** Primary key of the row, or its position when there is none that can be shown. */
+  key: string;
+  /** Type of the value. */
+  type: string;
+  length?: number;
+}
+
+function describeMisfit(m: MigrationMisfit): string {
+  const column = m.source ? `${m.table}.${m.column} (from "${m.source}")` : `${m.table}.${m.column}`;
+  const shown = m.rows && m.rows.length < m.count ? ` (first ${m.rows.length} rows)` : '';
+  const rows = (m.rows ?? []).map(
+    (r) => `\n    ${r.key}: ${r.length === undefined ? r.type : `${r.type} of length ${r.length}`}`,
+  );
+  return `- ${column}: ${m.count} value${m.count === 1 ? ' does' : 's do'} not fit ${m.expected}${shown}${rows.join('')}`;
 }
 
 export class MigrationValueError extends Error {
@@ -24,9 +45,7 @@ export class MigrationValueError extends Error {
 
   constructor(misfits: MigrationMisfit[]) {
     super(
-      `Migration stopped, nothing was changed:\n${misfits
-        .map((m) => `- ${m.table}.${m.column}: ${m.count} value${m.count === 1 ? ' does' : 's do'} not fit ${m.expected}`)
-        .join('\n')}`,
+      `Migration stopped, nothing was changed:\n${misfits.map(describeMisfit).join('\n')}`,
     );
     this.name = 'MigrationValueError';
     this.misfits = misfits;

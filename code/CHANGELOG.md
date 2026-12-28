@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7 — unreleased
+
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): `convertTable` checks every value before its first change and throws `MigrationValueError` with table, column, the primary key of the first ten rows, the number of all of them, and type and length of each value, never the value. Values that converted before now stop it: an upper-case UUID on PostgreSQL, a text time that is not ISO 8601, a `NULL` or empty id on SQLite, and text in a whole-number column on SQLite. A converter function now runs twice for every row. (`core-985`)
+
 ## 0.4.6 — 2026-12-28
 
 ### Added
