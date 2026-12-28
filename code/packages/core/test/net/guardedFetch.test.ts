@@ -438,14 +438,14 @@ describe('createGuardedFetch resolve hook and allowLoopback: false (streamed)', 
         controller.close();
       },
     });
-    const response = await fetch(`http://service.internal.test:${url.port}/upload`, {
+    const response = await fetch(`http://service.example.test:${url.port}/upload`, {
       method: 'POST',
       body: stream,
       duplex: 'half',
     } as RequestInit);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('POST:streamed-body');
-    expect(resolve).toHaveBeenCalledWith('service.internal.test');
+    expect(resolve).toHaveBeenCalledWith('service.example.test');
   });
 
   it.each([
@@ -476,7 +476,7 @@ describe('createGuardedFetch resolve hook and allowLoopback: false (streamed)', 
         { address: '127.0.0.1', family: 4 },
       ],
     });
-    await expect(fetch('http://mixed.internal.test/')).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(fetch('http://mixed.example.test/')).rejects.toMatchObject({ code: 'blocked_address' });
     expect(requestSpy).not.toHaveBeenCalled();
   });
 
@@ -504,11 +504,11 @@ describe('createGuardedFetch resolve hook and allowLoopback: false (streamed)', 
       egress: 'private',
       allowLoopback: false,
       resolve: async (host) =>
-        host === 'private.internal.test'
+        host === 'private.example.test'
           ? [{ address: '10.0.0.5', family: 4 }] // af-verify-scrub-ignore: deliberate SSRF security fixture
           : [{ address: host, family: 4 }],
     });
-    await expect(fetch('http://private.internal.test/start')).rejects.toMatchObject({ code: 'blocked_address' });
+    await expect(fetch('http://private.example.test/start')).rejects.toMatchObject({ code: 'blocked_address' });
     expect(requestSpy).toHaveBeenCalledTimes(1);
   });
 

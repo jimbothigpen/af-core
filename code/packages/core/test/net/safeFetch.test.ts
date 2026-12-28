@@ -1008,7 +1008,7 @@ describe('allowLoopback: false with egress: private (buffered)', () => {
     const requestSpy = vi.spyOn(http, 'request');
     try {
       await expect(
-        safeFetch('http://mixed.internal.test/', {
+        safeFetch('http://mixed.example.test/', {
           egress: 'private',
           allowLoopback: false,
           resolve: async () => [
@@ -1025,7 +1025,7 @@ describe('allowLoopback: false with egress: private (buffered)', () => {
 
   it('allows private addresses and refuses redirects to loopback in safeFetch', async () => {
     await expect(
-      resolveTarget(new URL('http://private.internal.test/'), {
+      resolveTarget(new URL('http://private.example.test/'), {
         egress: 'private',
         allowLoopback: false,
         resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
@@ -1054,11 +1054,11 @@ describe('allowLoopback: false with egress: private (buffered)', () => {
 
     try {
       await expect(
-        safeFetch('http://private.internal.test/start', {
+        safeFetch('http://private.example.test/start', {
           egress: 'private',
           allowLoopback: false,
           resolve: async (host) =>
-            host === 'private.internal.test'
+            host === 'private.example.test'
               ? [{ address: '10.0.0.5', family: 4 }] // af-verify-scrub-ignore: deliberate SSRF security fixture
               : [{ address: host, family: 4 }],
         }),
