@@ -4,6 +4,7 @@ import {
 } from '../../src/db/index.js';
 import { createSqlSessionStore } from '../../src/auth/sessionStore.js';
 import { K1, K2, L1, U1, release044, rows044 } from './normalizeFixture.js';
+import { convertsSessions, keepsOrphanKeyOwner, movesSecretsAndFullText } from './normalizeExtra.js';
 
 const clients: SqliteDbClient[] = [];
 afterEach(() => { for (const c of clients.splice(0)) c.close(); });
@@ -82,5 +83,34 @@ describe('0.4.4 database (SQLite)', () => {
     expect(client.sqlite.prepare("SELECT user_id FROM user_sessions WHERE id IN ('n1','n2','n3') ORDER BY id").all())
       .toEqual([{ user_id: U1 }, { user_id: null }, { user_id: null }]);
     expect(await store.revokeSubject('idp|new')).toBe(1);
+  });
+
+  const empty = async () => {
+    const client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' }) as SqliteDbClient;
+    clients.push(client);
+    const q = async (sql: string) => {
+      const statement = client.sqlite.prepare(sql);
+      if (statement.reader) return statement.all() as Array<Record<string, unknown>>;
+      statement.run();
+      return [];
+    };
+    return { client, q };
+  };
+
+  it('moves app_secrets and the full-text bookkeeping', async () => {
+    const { client, q } = await empty();
+    await movesSecretsAndFullText(client, q);
+  });
+
+  it('leaves an owner that names no user and adds no foreign key', async () => {
+    const { client, q } = await empty();
+    client.sqlite.unsafeMode(true);
+    await keepsOrphanKeyOwner(client, q, async () =>
+      (client.sqlite.pragma('foreign_key_list(api_keys)') as unknown[]).length > 0);
+  });
+
+  it('converts a service\'s session table', async () => {
+    const { client, q } = await empty();
+    await convertsSessions(client, q);
   });
 });

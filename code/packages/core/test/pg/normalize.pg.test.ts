@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { coreMigrations, runAdvisoryMigrations, type PgDbClient } from '../../src/db/index.js';
+import { coreMigrations, createDbClient, runAdvisoryMigrations, type PgDbClient } from '../../src/db/index.js';
 import { createSqlSessionStore } from '../../src/auth/sessionStore.js';
 import { createDbLocalUserStore } from '../../src/auth/localDb.js';
 import { K1, K2, L1, U1, release044, rows044 } from '../db/normalizeFixture.js';
-import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from './helpers.js';
+import { convertsSessions, keepsOrphanKeyOwner, movesSecretsAndFullText } from '../db/normalizeExtra.js';
+import { buildSchemaDatabaseUrl, createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from './helpers.js';
 
 const testDbUrl = getTestDatabaseUrl();
 if (!testDbUrl) logPgSkip('normalize.pg.test.ts');
@@ -85,5 +86,34 @@ describe.skipIf(!testDbUrl)('0.4.4 database (PostgreSQL)', () => {
     }
     expect(await store.revokeSubject('idp|new')).toBe(1);
     expect(await createDbLocalUserStore(client).findById!('not-a-uuid')).toBeNull();
+  });
+
+  const empty = async () => {
+    const client = await schema.createClient();
+    const q = async (sql: string) => (await client.pool.query(sql)).rows as Array<Record<string, unknown>>;
+    return { client, q };
+  };
+
+  it('moves app_secrets and the full-text bookkeeping', async () => {
+    // `public` too: the server may have pg_trgm installed there.
+    const client = await createDbClient({
+      backend: 'postgres', assertHa: false, databaseUrl: buildSchemaDatabaseUrl(testDbUrl!, `${schema.schemaName},public`),
+    }) as PgDbClient;
+    try {
+      await movesSecretsAndFullText(client, async (sql) => (await client.pool.query(sql)).rows);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('leaves an owner that names no user and adds no foreign key', async () => {
+    const { client, q } = await empty();
+    await keepsOrphanKeyOwner(client, q, async () => (await q(`SELECT 1 FROM pg_constraint
+      WHERE conrelid = to_regclass('api_keys') AND contype = 'f'`)).length > 0);
+  });
+
+  it('converts a service\'s session table', async () => {
+    const { client, q } = await empty();
+    await convertsSessions(client, q);
   });
 });
