@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` reports a service that uses `createOidcHandlers` and does not answer `/api/auth/oidc/login`, `/api/auth/oidc/callback` or `/api/auth/oidc/logout`, as a route file, a catch-all, or in the source of its own start program (`walk.start`); an approved exception for `oidc-sso` answers it. A service with sign-on under other addresses now fails the check. (`core-997`)
 - **Non-breaking** (`@agent-fabric/core`): `createGuardedCache` in `@agent-fabric/core/cache` adds `invalidate(event)` and `subscribe(handler)` with `keysFor(event)` (exact keys, prefixes via `SCAN` + `DEL`, or full sweep), queuing pending invalidations across Redis outages and flushing them before any `get`, collapsing > 64 queued events into a single full sweep. (`core-996`)
 - **Non-breaking** (`@agent-fabric/core`): `createGuardedCache` in `@agent-fabric/core/cache` provides fail-open `get`, `set`, `del`, `countInWindow`, `probe`, and `close` with per-operation deadlines (default 250 ms), independent cache and counter circuit breakers (default 5 s), and `probe` bypass for readiness recovery. (`core-995`)
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): `installDrain` in `@agent-fabric/core/ops` marks HTTP keep-alive responses `Connection: close` from `SIGTERM` on, closes connections that become idle afterwards, and ignores repeat calls; `af-template` installs it in `src/instrumentation.ts`. (`core-993`)
