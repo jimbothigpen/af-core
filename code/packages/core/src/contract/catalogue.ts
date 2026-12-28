@@ -1237,6 +1237,31 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
 
+  // ── a2a ───────────────────────────────────────────────────────────────────
+  entry({
+    id: 'a2a-server',
+    area: 'a2a',
+    title: 'Agent-to-Agent (A2A v1.0.0) Agent Card and JSON-RPC handler',
+    exports: {
+      '@agent-fabric/core/a2a': [
+        'A2A_INTERFACE_VERSION',
+        'A2A_JSONRPC_ERROR_CODES',
+        'A2A_PROTOCOL_VERSION',
+        'A2aError',
+        'agentCardSchema',
+        'agentInterfaceSchema',
+        'agentSkillSchema',
+        'buildAgentCard',
+        'createA2aHandler',
+        'createAgentCardHandler',
+        'validateAgentCard',
+      ],
+    },
+    appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
+    replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
+    required: false,
+  }),
+
   // ── ui / next / tailwind / icons ──────────────────────────────────────────
   entry({
     id: 'ui-shell',

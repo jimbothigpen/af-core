@@ -31,6 +31,8 @@ Adopt the shared modules in this order so each layer builds on the previous one:
    Emit transactional SEP-3415 events (`createEventLog`, `defineMcpEvent`), consume events (`subscribeMcpEvents`, `af-mcp-events`), and enable webhook delivery (`eventOptions.webhooks`).
 7. **Interface (`@agent-fabric/core/ui`, `af-template`, `af-verify`)** — [docs/adoption/interface.md](./adoption/interface.md)
    Adopt `SuiteShell`, theme, settings panels, tables, sign-in UI, `af-template` conventions, and `af-verify` checks.
+8. **Agent-to-Agent Interface (`@agent-fabric/core/a2a`)** — [docs/adoption/a2a.md](./adoption/a2a.md)
+   Optional (for services with A2A, such as `af-task`, `af-msgs`, `af-rsch`): expose A2A v1.0.0 `/.well-known/agent-card.json` and `POST /api/a2a` with `createAgentCardHandler` and `createA2aHandler`.
 
 ## Verification
 
