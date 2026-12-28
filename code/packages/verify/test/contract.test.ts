@@ -750,3 +750,103 @@ describe('rule logging', () => {
     expect(row(result.output, 'logging')).toEqual([0, 2, 0]);
   });
 });
+
+describe('rule server-actions', () => {
+  it('keeps services without "use server" directives and ignores tests', async () => {
+    const dir = service({
+      'src/app/api/items/route.ts': 'export async function GET() { return Response.json({ items: [] }); }\n',
+      'test/actions.test.ts': `'use server';\nexport async function fakeAction() {}\n`,
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'server-actions')).toEqual([1, 0, 0]);
+  });
+
+  it('finds top-level and function-level "use server" directives', async () => {
+    const dir = service({
+      'src/actions.ts': `'use server';\nexport async function saveItem() {}\n`,
+      'src/page.tsx': `export default function Page() { async function submit() { 'use server'; } return submit.name; }\n`,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'server-actions')).toEqual([0, 2, 0]);
+    expect(result.output).toContain('FAIL server-actions src/actions.ts:1');
+    expect(result.output).toContain('FAIL server-actions src/page.tsx:1');
+  });
+});
+
+describe('rule api-coverage', () => {
+  it('passes when observed /api/ requests are in openapi.json and accept an API key', async () => {
+    const { checkApiRequestsCoverage } = await import('../src/http.js');
+    const baseUrl = await listen(async (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/api/openapi.json') {
+        return Response.json({
+          openapi: '3.1.0',
+          paths: {
+            '/api/auth/login': { post: {} },
+            '/api/auth/logout': { post: {} },
+            '/api/auth/local-users/password': { patch: {} },
+            '/api/items': { get: {}, post: {} },
+            '/api/items/{id}': { delete: {} },
+          },
+        });
+      }
+      if (pathname.startsWith('/api/items')) {
+        if (request.headers.get('authorization') === 'Bearer test-key') {
+          return Response.json({ ok: true });
+        }
+        return Response.json({ error: 'unauthorized' }, { status: 401 });
+      }
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    const items = await checkApiRequestsCoverage({
+      baseUrl,
+      apiKey: 'test-key',
+      requests: [
+        { method: 'POST', path: '/api/auth/login' },
+        { method: 'POST', path: '/api/auth/logout' },
+        { method: 'PATCH', path: '/api/auth/local-users/password' },
+        { method: 'GET', path: '/api/items?limit=10' },
+        { method: 'POST', path: '/api/items' },
+        { method: 'DELETE', path: '/api/items/item-123' },
+      ],
+    });
+    expect(items.filter((item) => item.message)).toEqual([]);
+    expect(items.length).toBeGreaterThan(0);
+  });
+
+  it('finds a route missing in openapi.json and a route that only accepts a session', async () => {
+    const { checkApiRequestsCoverage } = await import('../src/http.js');
+    const baseUrl = await listen(async (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/api/openapi.json') {
+        return Response.json({
+          openapi: '3.1.0',
+          paths: {
+            '/api/session-only': { get: {} },
+          },
+        });
+      }
+      if (pathname === '/api/session-only') {
+        return Response.json({ error: 'unauthorized' }, { status: 401 });
+      }
+      if (pathname === '/api/undocumented') {
+        return Response.json({ ok: true });
+      }
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    const items = await checkApiRequestsCoverage({
+      baseUrl,
+      apiKey: 'test-key',
+      requests: [
+        { method: 'GET', path: '/api/session-only' },
+        { method: 'POST', path: '/api/undocumented' },
+      ],
+    });
+    const broken = items.filter((item) => item.message);
+    expect(broken).toHaveLength(2);
+    expect(broken.some((item) => item.message!.includes('GET /api/session-only') && item.message!.includes('API key'))).toBe(true);
+    expect(broken.some((item) => item.message!.includes('POST /api/undocumented') && item.message!.includes('openapi.json'))).toBe(true);
+  });
+});
