@@ -220,6 +220,15 @@ export type {
   AuditPanelProps,
 } from './audit-panel.js';
 
+export { ActivityList } from './activity-list.js';
+export type {
+  ActivityAction,
+  ActivityEntry,
+  ActivityLink,
+  ActivityListProps,
+  ActivityPage,
+} from './activity-list.js';
+
 export {
   DEFAULT_GLYPH,
   SERVICE_GLYPHS,
