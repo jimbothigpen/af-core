@@ -329,7 +329,8 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     sqlite.exec(`
       CREATE TABLE user_sessions (
         id text PRIMARY KEY,
-        user_id text NOT NULL,
+        user_id text,
+        subject text NOT NULL,
         data text,
         expires_at integer NOT NULL,
         tenant_id text NOT NULL DEFAULT 'default',
