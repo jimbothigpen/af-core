@@ -587,3 +587,37 @@ describe('custom JSON-RPC fetch', () => {
     expect(found(`${message}\nawait globalThis.fetch(url);`)).toBe(1);
   });
 });
+
+describe('WWW-Authenticate from core', () => {
+  it('is no finding when the value comes from formatBearerWwwAuthenticate', () => {
+    const prm = catalogue.find((item) => item.id === 'mcp-prm')!;
+    const core = `import { formatBearerWwwAuthenticate as format } from '@agent-fabric/core/mcp';
+      import * as mcp from '@agent-fabric/core/mcp';`;
+    const dir = service({
+      'src/property.ts': `${core}\nexport const a = new Response(null, { headers: { 'WWW-Authenticate': format({}) } });`,
+      'src/set.ts': `${core}\nexport const b = (h: Headers) => { const value = mcp.formatBearerWwwAuthenticate({}); h.set('www-authenticate', value); };`,
+      'src/index.ts': `${core}\nexport const c = (h: Record<string, string>) => { h['www-authenticate'] = format({}); return [['www-authenticate', format({})]]; };`,
+      'src/own.ts': `export const d = { 'www-authenticate': 'Bearer realm="x"' };`,
+      'src/mixed.ts': `${core}\nexport const e = [{ 'www-authenticate': format({}) },\n { 'www-authenticate': 'Bearer' }];`,
+      'src/lookalike.ts': `const formatBearerWwwAuthenticate = () => 'Bearer';\nexport const f = { 'www-authenticate': formatBearerWwwAuthenticate() };`,
+      'src/shadowed.ts': `${core}\nconst value = format({});\nexport const g = (value: string) => ({ 'www-authenticate': value });`,
+    });
+    const own = checkAlignment(dir, [prm]).entries[0]!.own;
+    expect(own.map((item) => `${item.file}:${item.line}`).sort()).toEqual([
+      'src/lookalike.ts:2', 'src/mixed.ts:4', 'src/own.ts:1', 'src/shadowed.ts:4',
+    ]);
+  });
+});
+
+describe('parts that ServiceDocument and ServiceShell bring along', () => {
+  it('count as used when the service uses the one that brings them', () => {
+    const picked = catalogue.filter((item) => ['ui-theme', 'suite-icons'].includes(item.id));
+    const states = (code: string): AlignmentState[] => {
+      const report = checkAlignment(service({ 'src/layout.tsx': code }), picked);
+      return ['ui-theme', 'suite-icons'].map((id) => state(report, id));
+    };
+    expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';`)).toEqual(['used', 'unanswered']);
+    expect(states(`import { ServiceShell } from '@agent-fabric/core/next';`)).toEqual(['used', 'used']);
+    expect(states(`import { ServiceShell } from './shell';`)).toEqual(['unanswered', 'unanswered']);
+  });
+});
