@@ -173,6 +173,165 @@ describe('normalizeColumns (sqlite)', () => {
   });
 });
 
+describe('normalizeColumns (sqlite) rebuild safety', () => {
+  let client: SqliteDbClient;
+
+  beforeEach(async () => {
+    const c = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', assertHa: false });
+    if (c.backend !== 'sqlite') throw new Error('Expected sqlite client');
+    client = c;
+  });
+
+  afterEach(() => {
+    client.close();
+  });
+
+  const day = (n: number) => `2026-01-0${n}`;
+  const ms = (n: number) => Date.UTC(2026, 0, n);
+  const all = (sql: string) => client.sqlite.prepare<[], Record<string, unknown>>(sql).all();
+  const tableSql = () => all(`SELECT name, sql FROM sqlite_master ORDER BY name`);
+  const toMs = () =>
+    withTransaction(client, (tx) =>
+      normalizeColumns(tx, { table: 't', columns: { at: { to: 'timestamptz' } } }),
+    );
+  const toText = () =>
+    withTransaction(client, (tx) =>
+      normalizeColumns(tx, { table: 't', columns: { at: { to: 'text' } } }),
+    );
+
+  const createParentAndChild = () => {
+    client.sqlite.exec(`
+      CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, at TEXT);
+      CREATE TABLE child (id TEXT PRIMARY KEY, t_id TEXT REFERENCES T(id) ON DELETE CASCADE);
+      INSERT INTO t VALUES ('r1', '${day(1)}');
+      INSERT INTO child VALUES ('c1', 'r1');
+    `);
+  };
+
+  it('gives every row its own date when rowids have gaps', async () => {
+    client.sqlite.exec(`CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, at TEXT)`);
+    for (let n = 1; n <= 5; n++) {
+      client.sqlite.prepare(`INSERT INTO t VALUES (?, ?)`).run(`r${n}`, day(n));
+    }
+    client.sqlite.exec(`DELETE FROM t WHERE id = 'r2'`);
+
+    const result = await toMs();
+
+    expect(result.rows).toBe(4);
+    expect(all(`SELECT id, at FROM t ORDER BY id`)).toEqual(
+      [1, 3, 4, 5].map((n) => ({ id: `r${n}`, at: ms(n) })),
+    );
+  });
+
+  it('stops when another table references this one and foreign_keys is ON', async () => {
+    client.sqlite.pragma('foreign_keys = ON');
+    createParentAndChild();
+    const before = tableSql();
+
+    await expect(toMs()).rejects.toThrow(
+      'Cannot convert table "t" while SQLite PRAGMA foreign_keys is ON; set sqliteForeignKeysOff: true on the Migration',
+    );
+
+    expect(tableSql()).toEqual(before);
+    expect(all(`SELECT * FROM child`)).toHaveLength(1);
+    expect(all(`SELECT at FROM t`)).toEqual([{ at: day(1) }]);
+  });
+
+  it('converts a referenced table in a migration with sqliteForeignKeysOff', async () => {
+    client.sqlite.pragma('foreign_keys = ON');
+    createParentAndChild();
+
+    await runAdvisoryMigrations(client, {
+      migrations: [
+        {
+          id: 'normalize-t',
+          pg: [],
+          sqlite: [],
+          sqliteForeignKeysOff: true,
+          run: (tx) =>
+            normalizeColumns(tx, { table: 't', columns: { at: { to: 'timestamptz' } } }),
+        },
+      ],
+    });
+
+    expect(all(`SELECT at FROM t`)).toEqual([{ at: ms(1) }]);
+    expect(all(`SELECT * FROM child`)).toHaveLength(1);
+    expect(all(`PRAGMA foreign_key_list(child)`)[0]!.table).toBe('T');
+    expect(client.sqlite.pragma('legacy_alter_table', { simple: true })).toBe(0);
+  });
+
+  it('converts a WITHOUT ROWID table both ways', async () => {
+    client.sqlite.exec(`
+      CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, at TEXT) WITHOUT ROWID;
+      CREATE INDEX t_at_idx ON t (at);
+      INSERT INTO t VALUES ('a', '${day(1)}'), ('b', NULL), ('c', '${day(3)}');
+    `);
+
+    expect((await toMs()).rows).toBe(2);
+    expect(all(`SELECT id, at FROM t ORDER BY id`)).toEqual([
+      { id: 'a', at: ms(1) },
+      { id: 'b', at: null },
+      { id: 'c', at: ms(3) },
+    ]);
+    expect(all(`SELECT name FROM sqlite_master WHERE name = 't_at_idx'`)).toHaveLength(1);
+
+    await toText();
+    expect(all(`SELECT at FROM t WHERE id = 'c'`)).toEqual([{ at: '2026-01-03T00:00:00.000Z' }]);
+  });
+
+  it('converts a WITHOUT ROWID table whose column is already INTEGER', async () => {
+    client.sqlite.exec(`
+      CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, at INTEGER) WITHOUT ROWID;
+      INSERT INTO t VALUES ('a', '${day(1)}'), ('b', NULL);
+    `);
+
+    expect((await toMs()).rows).toBe(1);
+    expect(all(`SELECT at FROM t ORDER BY id`)).toEqual([{ at: ms(1) }, { at: null }]);
+  });
+
+  for (const fk of ['ON', 'OFF']) {
+    for (const action of ['CASCADE', 'SET NULL', 'RESTRICT']) {
+      it(`keeps a self reference (ON DELETE ${action}, foreign_keys ${fk})`, async () => {
+        client.sqlite.pragma(`foreign_keys = ${fk}`);
+        client.sqlite.exec(`
+          CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, parent TEXT REFERENCES t(id) ON DELETE ${action}, at TEXT);
+          INSERT INTO t VALUES ('a', NULL, '${day(1)}'), ('b', 'a', '${day(2)}'), ('c', 'b', '${day(3)}');
+        `);
+
+        await toMs();
+
+        expect(all(`SELECT id, parent, at FROM t ORDER BY id`)).toEqual([
+          { id: 'a', parent: null, at: ms(1) },
+          { id: 'b', parent: 'a', at: ms(2) },
+          { id: 'c', parent: 'b', at: ms(3) },
+        ]);
+        expect(all(`PRAGMA foreign_key_list(t)`)[0]!.table).toBe('t');
+      });
+    }
+  }
+
+  it('stops when the copy has fewer rows than the original', async () => {
+    client.sqlite.exec(`
+      CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, at TEXT UNIQUE ON CONFLICT REPLACE);
+      INSERT INTO t VALUES ('a', '2026-01-01'), ('b', '2026-01-01T00:00:00Z');
+    `);
+
+    await expect(toMs()).rejects.toThrow('row count changed from 2 to 1');
+
+    expect(all(`SELECT id FROM t`)).toHaveLength(2);
+  });
+
+  it('stops when foreign_key_check finds a violation', async () => {
+    client.sqlite.pragma('foreign_keys = OFF');
+    createParentAndChild();
+    client.sqlite.exec(`INSERT INTO child VALUES ('orphan', 'missing')`);
+
+    await expect(toMs()).rejects.toThrow('PRAGMA foreign_key_check');
+
+    expect(all(`SELECT at FROM t`)).toEqual([{ at: day(1) }]);
+  });
+});
+
 describe.skipIf(!getTestDatabaseUrl())('normalizeColumns (postgres)', () => {
   let schema: PgTestSchema;
   let client: DbClient;
