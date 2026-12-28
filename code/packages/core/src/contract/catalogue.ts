@@ -1094,7 +1094,10 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     title: 'Service AI role bindings and catalogue',
     exports: {
       '@agent-fabric/core/ai': [
+        'MODEL_ROLE_CATEGORY_LABELS',
         'RoleNotConfiguredError',
+        'STANDARD_MODEL_ROLES',
+        'defineModelRoles',
         'defineRoleCatalogue',
         'defineServiceRoles',
         'formatTargets',
