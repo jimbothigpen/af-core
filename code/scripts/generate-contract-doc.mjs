@@ -22,14 +22,13 @@ export function generateContractDoc(contract) {
     '',
     '## Settings (`coreEnv`)',
     '',
-    '| Name | Type | Default | Secret | What it does | Old names |',
-    '| --- | --- | --- | --- | --- | --- |',
+    '| Name | Type | Default | Secret | What it does |',
+    '| --- | --- | --- | --- | --- |',
   );
   for (const [name, spec] of Object.entries(coreEnv)) {
     const fallback = spec.secret || spec.default === undefined ? '' : code(spec.default);
-    const olds = (spec.oldNames ?? []).map(code).join(', ');
     const note = spec.declaredOnly ? ' (declared only; core does not read it)' : '';
-    out.push(`| ${code(name)} | ${spec.type} | ${fallback} | ${spec.secret ? 'yes' : 'no'} | ${cell(spec.description)}${note} | ${olds} |`);
+    out.push(`| ${code(name)} | ${spec.type} | ${fallback} | ${spec.secret ? 'yes' : 'no'} | ${cell(spec.description)}${note} |`);
   }
 
   out.push('', '## HTTP Addresses (`httpContract`)', '', '| Name | Path | Only when | Method | Right | Statuses | Answer fields |', '| --- | --- | --- | --- | --- | --- | --- |');

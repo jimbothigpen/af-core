@@ -103,11 +103,10 @@ export function createSessions(client: DbClient, redis: Redis | null, secret: st
 | `createSessionManager` | `idleTimeoutSeconds`, `maxAgeSeconds` | `undefined`, `604_800` (7d) | `idleTimeoutSeconds` requires `store` |
 | `createSessionManager` | `touchIntervalMs` | `60_000` (1m) | Minimum ms between `store.touch` writes; `0` = every `get()`; never more than half of `idleTimeoutSeconds`; idle expiry may be earlier by at most `touchIntervalMs` |
 | `createSessionManager` | `publicUrl`, `secure`, `path`, `sameSite` | `secure: true` unless `publicUrl` starts with `http://`, `path: '/'`, `sameSite: 'lax'` | `clearSessionCookie` uses the same `path`, `sameSite`, and `secure` attributes |
-| `createSessionManager` | `allowLegacyTokens` / `SESSION_ALLOW_LEGACY_TOKENS` | `false` | Stateless managers can accept `v1` tokens without `typ`; store-backed managers only read opaque IDs |
 | `createSqlSessionStore` | `tenantId`, `now` | `'default'`, `() => new Date()` | Uses `user_sessions` table |
 | `createRedisSessionStore` | `prefix`, `tenantId`, `now` | `'af:sess'`, `'default'`, `() => new Date()` | Stores hashed session IDs with TTL |
-| `createSessionInfoHandler` | `authenticate`, `mapResponse`, `onError` | — | GET returns `200 { authenticated, user }`, including unsigned users; other methods return `405`; unexpected errors return `503 service_unavailable` |
-| `createLoginCapabilitiesHandler` | `env`, `store`, `local`, `oidc`, `bootstrap`, `mapResponse`, `onError` | `env: process.env`, `local: true`, `bootstrap: false` without store | GET returns `{ local, oidc, bootstrap }` with `Cache-Control: no-store`; other methods return `405`. `LOCAL_LOGIN_ENABLED` controls local; store emptiness and env admin determine bootstrap. See [Single Sign-On](#3-single-sign-on) for OIDC advertising |
+| `createSessionInfoHandler` | `authenticate`, `onError` | — | GET returns `200 { authenticated, user }`, including unsigned users; other methods return `405`; unexpected errors return `503 service_unavailable` |
+| `createLoginCapabilitiesHandler` | `env`, `store`, `local`, `oidc`, `bootstrap`, `onError` | `env: process.env`, `local: true`, `bootstrap: false` without store | GET returns `{ local, oidc, bootstrap }` with `Cache-Control: no-store`; other methods return `405`. `LOCAL_LOGIN_ENABLED` controls local; store emptiness and env admin determine bootstrap. See [Single Sign-On](#3-single-sign-on) for OIDC advertising |
 | `parseJsonBody` | `maxBytes`, `timeoutMs` | `1_048_576`, no timeout | Requires `application/json` or `+json` (`415 unsupported_media_type`); throws `413` for oversized bodies, `400 invalid_json` for bad JSON, or `400 invalid_request` for schema failures (field paths only). See [Requests](requests.md) |
 
 ### What changes for users
@@ -118,9 +117,7 @@ export function createSessions(client: DbClient, redis: Redis | null, secret: st
 
 ### How to go back
 
-- Set `SESSION_ALLOW_LEGACY_TOKENS=true` (or `allowLegacyTokens: true`) temporarily to accept `v1` session cookies during rollout.
 - Omit `store` on `createSessionManager` to fall back to stateless signed tokens.
-- Use `mapResponse` on `createSessionInfoHandler` / `createLoginCapabilitiesHandler` to keep legacy JSON keys for one release.
 
 ---
 
@@ -217,23 +214,22 @@ The local-user router serves GET/POST at its base path, PATCH `/:id`, POST `/:id
 | --- | --- | --- | --- |
 | `createDbLocalUserStore` | `tenantId`, `idFactory` | `'default'`, `randomUUID` | Implements atomic `createFirstUser`; usernames are compared case-insensitively |
 | `bootstrapFirstRunAdmin` | `store`, `username`, `password`, `env` | `env: process.env` | Returns configured env admin without writing; otherwise creates a DB admin if empty. Atomic only when store implements `createFirstUser`. `LOCAL_ADMIN_ENABLED` defaults to `true` and controls env break-glass, not DB bootstrap |
-| `verifyPassword` | `legacy` | `undefined` | Pass `[taskSaltHash, msgsScrypt]` to accept legacy hashes; `rehashOnLogin` defaults to `true` in `authenticateLocalUser` |
+| `verifyPassword` | `dummyParams` | `DEFAULT_SCRYPT_PARAMS` | Reads only `scrypt$N$r$p$salt$hash`; any other form is refused after the same work as a wrong password |
 | `throttleLocalLoginAsync` | `limiter`, `rpm`, `globalRpm`, `accountRpm`, `windowMs`, `onStoreError` | `rpm: 10` (`LOCAL_LOGIN_RPM`), `globalRpm: 100` (`LOCAL_LOGIN_GLOBAL_RPM`), `accountRpm: undefined` (off), `windowMs: 60_000` (`LOCAL_LOGIN_WINDOW_MS`), `onStoreError: 'closed'` | Counts all attempts, not only failures. Without a trusted client address, only per-user limits apply. `0` disables a limit; `windowMs <= 0` disables all limits |
 | `createFailedAttemptLimiter` | `limiter`, `perCredential`, `perAddress`, `windowMs`, `onStoreError` | Both limits off, `windowMs: 60_000`, `onStoreError: 'closed'` | `<= 0` or unset disables that limit; stores only SHA-256 of credential; `isBlocked` never increments |
-| `createLocalLoginHandler` | `sessions`, `verify`, `throttle`, `onSignedIn`, `mapResponse`, `csrf`, `publicUrl`, `allowedOrigins`, `maxBodyBytes`, `trustProxy`, `onError` | — | POST only (`405` otherwise); `LOCAL_LOGIN_ENABLED=false` returns `403 local_login_disabled`. Enforces CSRF/media-type checks; invalid credentials return `401 invalid_credentials`; throttling returns `429` with `Retry-After`. Default throttle is per-process, not shared |
+| `createLocalLoginHandler` | `sessions`, `verify`, `throttle`, `onSignedIn`, `csrf`, `publicUrl`, `allowedOrigins`, `maxBodyBytes`, `trustProxy`, `onError` | — | POST only (`405` otherwise); `LOCAL_LOGIN_ENABLED=false` returns `403 local_login_disabled`. Enforces CSRF/media-type checks; invalid credentials return `401 invalid_credentials`; throttling returns `429` with `Retry-After`. Default throttle is per-process, not shared |
 | `createLocalUsersRouter` | `store`, `sessionManager`, `authenticate`, `requireRevocationClaims`, `csrf`, `basePath` | `requireRevocationClaims: true`, `csrf: {}`, `basePath: '/api/auth/local-users'` | Uses the local session authenticator when `authenticate` is omitted; custom local actors must forward revocation claims, including `sessionVersion` for logout revocation. Returns `501 { error: 'unsupported' }` if `updateUser` is missing and non-`isActive` fields are sent |
 | `createLocalUsersRouter` | `minPasswordLength`, `maxPasswordLength`, `maxBodyBytes`, `selfPasswordRpm`, `adminRpm`, `rateLimitWindowMs`, `onStoreError` | `8`, `1024`, `1_048_576`, `10`, `60`, `60_000`, `'closed'` | Usernames are at most 128 characters. Default rate limiter is per-process; supply `rateLimiter` to share limits. `<= 0` disables each rate limit |
 
 ### What changes for users
 
 - With the DB store's atomic `createFirstUser`, concurrent first-run startups create exactly one admin user.
-- `authenticateLocalUser` accepts legacy `af-task` and `af-msgs` password hashes by default and rehashes writable accounts on login. Direct `verifyPassword` calls need `legacy: [taskSaltHash, msgsScrypt]`; verification alone does not persist upgrades.
+- Passwords are read only as `scrypt$N$r$p$salt$hash`. A hash of another form is refused like a wrong password; set a new password for such an account. `authenticateLocalUser` renews writable accounts whose hash has lower parameters.
 - The example shares login attempt limits across replicas only when Redis is supplied; `redis: null` counts per process. `accountRpm` caps attempts across all IPs. `failedKeys` is separate: call `isBlocked` before verification and `recordFailure` only on failure; constructing it alone does not limit login.
 
 ### How to go back
 
-- Keep `legacy: [taskSaltHash, msgsScrypt]` in `verifyPassword` until all active accounts have signed in and rehashed.
-- Use `mapResponse` on `createLocalLoginHandler` to keep legacy login response shapes for one release.
+- Core writes and reads only `scrypt$N$r$p$salt$hash`. Before returning to code that reads the older `af-task` or `af-msgs` forms, keep a copy of those hashes: a renewed hash replaces the old one.
 
 ---
 
@@ -446,7 +442,7 @@ export function setupApiKeys(
 | `getEnvAfKeysClient` | `AF_KEYS_URL`, `AF_KEYS_INTROSPECT_TOKEN`, `acceptWildcardGrants` | `acceptWildcardGrants: false` | Returns `null` if either env value is missing; otherwise one cached client per configuration. Drops service-map `'*'` grants unless `acceptWildcardGrants: true` |
 | `getEnvAfKeysClient` | `ttlMs`, `staleIfErrorMs`, `negativeTtlMs`, `introspectionRpm`, `timeoutMs`, `maxRetries` overrides | `30_000`, `30_000`, `0`, `60`, `5_000`, `1` | Fresh + stale acceptance capped at 60s and key expiry. Previously active answers may authorize during bounded outages/throttling; otherwise unavailable returns `503`, client introspection throttle `429`, with `Retry-After` |
 | `createDbApiKeyStore` | `service`, `tenantId`, `hasher`, `hashKind`, `prefixLength` | required service; `'default'`, `hashApiKey`, `'sha256'`, `16` | Service must be nonempty and not `'af'`; custom hasher defaults `hashKind` to `null`. Default prefix grows for long service names to hold 6 random characters after `_live_`. Plaintext `key` is returned only by `create()` |
-| `createApiKeyRoutes` | `store`, `authenticate`, `allowedScopes`, `canManageAll`, `audit`, `basePath`, `csrf`, `mapResponse` | `canManageAll: false`, `basePath: '/api/keys'`, `csrf: {}` | Explicit actor scopes/grants must cover requested scopes (`'*'` covers all); actors without either may grant allowlisted scopes only with `canManageAll`. Explicit empty arrays deny nonempty grants even for admins. Revoke hides foreign keys/tenants with `404`; mismatched store tenant yields an empty list on GET and `403` on create |
+| `createApiKeyRoutes` | `store`, `authenticate`, `allowedScopes`, `canManageAll`, `audit`, `basePath`, `csrf` | `canManageAll: false`, `basePath: '/api/keys'`, `csrf: {}` | Explicit actor scopes/grants must cover requested scopes (`'*'` covers all); actors without either may grant allowlisted scopes only with `canManageAll`. Explicit empty arrays deny nonempty grants even for admins. Revoke hides foreign keys/tenants with `404`; mismatched store tenant yields an empty list on GET and `403` on create |
 
 Integration details:
 

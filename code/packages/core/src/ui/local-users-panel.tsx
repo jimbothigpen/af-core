@@ -177,12 +177,12 @@ export function LocalUsersPanel({
       setFetchFailure(null);
       setFetchErrorMessage(null);
       try {
-        const data = await apiJson<{ users?: LocalUserListItem[] }>(normalizedBaseUrl, { signal });
+        const data = await apiJson<{ items?: LocalUserListItem[] }>(normalizedBaseUrl, { signal });
         if (!signal?.aborted) {
-          if (!Array.isArray(data?.users)) {
+          if (!Array.isArray(data?.items)) {
             throw new Error('Unexpected reply from the local users list');
           }
-          setFetchedUsers(data.users);
+          setFetchedUsers(data.items);
         }
       } catch (fetchErr) {
         if (!signal?.aborted) {

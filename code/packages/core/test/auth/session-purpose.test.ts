@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
 import {
-  LEGACY_SESSION_TOKEN_VERSION,
   SESSION_TOKEN_VERSION,
   createSessionManager,
   deriveSessionKey,
@@ -15,7 +14,7 @@ const fixedNow = () => new Date('2026-01-02T03:04:05.000Z');
 
 function legacyToken(payload: Record<string, unknown>, secret = SECRET): string {
   const encoded = base64UrlEncode(JSON.stringify(payload));
-  const input = `${LEGACY_SESSION_TOKEN_VERSION}.${encoded}`;
+  const input = `v1.${encoded}`;
   const signature = createHmac('sha256', secret).update(input).digest('base64url');
   return `${input}.${signature}`;
 }
@@ -71,46 +70,22 @@ describe('session token purpose separation (X4)', () => {
   });
 });
 
-describe('legacy v1 token compatibility', () => {
+import * as authIndex from '../../src/auth/index.js';
+
+describe('legacy v1 token removal', () => {
   const legacy = legacyToken({ v: 'v1', sub: 'legacy-user', tenantId: 'default', iat: 1767323045, exp: 4102444800 });
 
-  it('rejects legacy tokens by default', () => {
+  it('rejects v1 tokens even when the removed legacy env flag is set', () => {
+    const legacyFlag = ['SESSION', 'ALLOW', 'LEGACY', 'TOKENS'].join('_');
     expect(verifySessionToken(legacy, { secret: SECRET, now: fixedNow })).toBeNull();
-  });
-
-  it('rejects legacy tokens when the env flag is off', () => {
     expect(
-      verifySessionToken(legacy, { secret: SECRET, now: fixedNow, env: { SESSION_ALLOW_LEGACY_TOKENS: 'false' } }),
+      verifySessionToken(legacy, { secret: SECRET, now: fixedNow, env: { [legacyFlag]: 'true' } }),
     ).toBeNull();
   });
 
-  it('accepts legacy tokens as sessions when the flag is on, warning once', () => {
-    const warnings: string[] = [];
-    const env = { SESSION_ALLOW_LEGACY_TOKENS: 'true' };
-    const payload = verifySessionToken(legacy, { secret: SECRET, now: fixedNow, env, warn: (m) => warnings.push(m) });
-    expect(payload?.sub).toBe('legacy-user');
-    expect(payload?.typ).toBe('session');
-    verifySessionToken(legacy, { secret: SECRET, now: fixedNow, env, warn: (m) => warnings.push(m) });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toMatch(/legacy v1 session token/);
-  });
-
-  it('never accepts legacy tokens for non-session purposes', () => {
-    const payload = verifySessionToken(legacy, {
-      secret: SECRET,
-      purpose: 'oidc-tx',
-      now: fixedNow,
-      allowLegacyTokens: true,
-      warn: () => {},
-    });
-    expect(payload).toBeNull();
-  });
-
-  it('rejects legacy tokens with an expired exp', () => {
-    const expired = legacyToken({ v: 'v1', sub: 'x', iat: 1, exp: 2 });
-    expect(
-      verifySessionToken(expired, { secret: SECRET, now: fixedNow, allowLegacyTokens: true, warn: () => {} }),
-    ).toBeNull();
+  it('does not export LEGACY_SESSION_TOKEN_VERSION or LEGACY_TOKEN_ENV', () => {
+    expect('LEGACY_SESSION_TOKEN_VERSION' in authIndex).toBe(false);
+    expect('LEGACY_TOKEN_ENV' in authIndex).toBe(false);
   });
 });
 

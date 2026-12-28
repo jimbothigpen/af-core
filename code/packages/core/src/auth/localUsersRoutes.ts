@@ -455,8 +455,7 @@ export async function handleListLocalUsers(
   const users = await options.store.listUsers(guard.tenantId);
   try {
     const page = paginateList(users.map(toPublicLocalUser), new URL(request.url).searchParams);
-    // `users` is the older name of `items`.
-    return jsonResponse({ users: page.items, ...page }, 200);
+    return jsonResponse(page, 200);
   } catch (error) {
     if (!isPublicError(error)) throw error;
     return jsonResponse({ error: error.code, message: error.message }, error.status);
@@ -711,7 +710,9 @@ export async function handleSelfPasswordChange(
       return jsonResponse({ error: 'account_disabled', message: 'Account is disabled' }, 403);
     }
 
-    const matches = await verifyPassword(body.currentPassword, user.passwordHash);
+    const matches = await verifyPassword(body.currentPassword, user.passwordHash, {
+      dummyParams: options.scryptParams,
+    });
     if (!matches) {
       return jsonResponse({ error: 'invalid_password', message: 'Current password is incorrect' }, 401);
     }

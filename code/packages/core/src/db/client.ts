@@ -329,43 +329,7 @@ function resolvePoolSettings(
   };
 }
 
-const OLD_ADDRESS_PARTS = ['DATABASE_HOST', 'DATABASE_PORT', 'DATABASE_NAME', 'DATABASE_USER', 'DATABASE_PASSWORD'];
-const SSL_MODES = ['disable', 'require', 'verify-full'];
-
-function without(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
-  const copy = { ...env };
-  for (const name of names) {
-    delete copy[name];
-    delete copy[`${name}_FILE`];
-  }
-  return copy;
-}
-
-/**
- * Old names were not read before, so they must not make a working setup fail: the
- * old address parts give way to `databaseUrl`, and `DATABASE_SSL_MODE` is left
- * out when core does not know its value or an address already sets TLS.
- */
-function dropUnusableOldNames(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const result = nonEmpty(options.databaseUrl) !== undefined ? without(env, OLD_ADDRESS_PARTS) : env;
-  if (nonEmpty(result.DB_SSL) !== undefined || result.DB_SSL_FILE) return result;
-  const mode = nonEmpty(getEnvOrFile('DB_SSL', result));
-  if (mode === undefined) return result;
-
-  const addresses = [
-    options.databaseUrl ?? getEnvOrFile('DATABASE_URL', result),
-    options.useReadReplica === false ? undefined : (options.readUrl ?? getEnvOrFile('DATABASE_READ_URL', result)),
-  ];
-  const usable =
-    SSL_MODES.includes(mode.toLowerCase()) &&
-    !addresses.some((address) => address !== undefined && findSslAddressParams(address).length > 0);
-  if (usable) return result;
-  console.warn('[db] DATABASE_SSL_MODE is ignored: unknown mode, or the database address already sets TLS');
-  return without(result, ['DATABASE_SSL_MODE']);
-}
-
-async function createPgClient(options: CreateDbClientOptions, rawEnv: NodeJS.ProcessEnv): Promise<PgDbClient> {
-  const env = dropUnusableOldNames(options, rawEnv);
+async function createPgClient(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): Promise<PgDbClient> {
   const address = resolvePgAddress(options, env);
   const readConnectionString =
     options.useReadReplica === false ? undefined : nonEmpty(options.readUrl ?? getEnvOrFile('DATABASE_READ_URL', env));

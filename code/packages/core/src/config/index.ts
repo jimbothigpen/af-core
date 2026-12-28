@@ -7,14 +7,12 @@ export {
 } from './coreEnv.js';
 
 export {
-  ENV_OLD_NAMES,
   getEnvBool,
   getEnvBoolStrict,
   getEnvInt,
   getEnvIntStrict,
   getEnvOrFile,
   requireEnvOrFile,
-  resetOldNameWarnings,
   type EnvBoolStrictOptions,
   type EnvIntStrictOptions,
 } from './env.js';

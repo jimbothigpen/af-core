@@ -536,7 +536,7 @@ Inside a transaction, use `createMutationAuditor`, not `writeAudit`. `writeAudit
 | `listAudit` | `tenantId`, `filter` (`actor`, `authMethod`, `resourceType`, `resourceId`, `action`, `ip`, `from`, `to`), `cursor`, `limit` | `tenantId: 'default'`, `limit: 50`, `maxLimit: 200` | Keyset pagination using `encodeCursor` / `decodeCursor`; `filter.ip` requires `auditMigrations` |
 | `auditAppendOnly` | Migration | opt-in | Installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_logs` |
 | `redactText` | `text` | — | Strips credentials in URLs, labelled/JSON/header secrets, PEM blocks, bearer credentials, prefixed keys, and provider tokens (GitHub, Slack, GitLab, AWS, Google, npm, Hugging Face, Vault, OpenBao, JWT, `whsec_`, `af_live_`, `enc:v1`/`enc:v2`) (`redactSensitiveText` is an alias) |
-| `createAuditRoutes` | `client`, `authenticate`, `canRead`, `basePath`, `maxLimit`, `backend`, `mapResponse`, `onError` | `canRead`: `'admin'` role, `basePath: '/api/audit'`, `maxLimit: 200` | Returns `{ items, nextCursor }` with `Cache-Control: no-store` |
+| `createAuditRoutes` | `client`, `authenticate`, `canRead`, `basePath`, `maxLimit`, `backend`, `onError` | `canRead`: `'admin'` role, `basePath: '/api/audit'`, `maxLimit: 200` | Returns `{ items, nextCursor }` with `Cache-Control: no-store` |
 
 ### What changes for users
 
@@ -546,7 +546,6 @@ Inside a transaction, use `createMutationAuditor`, not `writeAudit`. `writeAudit
 
 ### How to go back
 
-- Use `mapResponse` in `createAuditRoutes` to preserve legacy response field names for one release.
 - Drop the `audit_logs_append_only_trg` (PostgreSQL) or `audit_logs_no_update` / `audit_logs_no_delete` (SQLite) triggers if a maintenance script must purge rows.
 
 ---
@@ -588,7 +587,7 @@ export type NoteSearch = typeof searchFullText;
 
 ### `coreEnv`, `defineServiceEnv`, `envExample` (`core-921`)
 
-`coreEnv` (from `@agent-fabric/core/contract`) lists every setting of core and models with type, default, secret flag, description and old names; the full table is generated in [CONTRACT.md](../CONTRACT.md). `defineServiceEnv` adds a service's own settings in the same form, reads them with typed values, and warns about unknown names with the service prefix. `envExample` writes `.env.example` and the README settings table from both.
+`coreEnv` (from `@agent-fabric/core/contract`) lists every setting of core and models with type, default, secret flag and description; the full table is generated in [CONTRACT.md](../CONTRACT.md). `defineServiceEnv` adds a service's own settings in the same form, reads them with typed values, and warns about unknown names with the service prefix. `envExample` writes `.env.example` and the README settings table from both.
 
 ```ts
 import { defineServiceEnv, envExample } from '@agent-fabric/core/contract';

@@ -81,7 +81,6 @@ const floodTool = {
 
 const renamedTool = {
   name: 'new_lookup',
-  formerNames: ['old_lookup'],
   description: 'Renamed lookup',
   inputSchema: z.object({ query: z.string() }).strict(),
   annotations: { readOnlyHint: true, destructiveHint: false },
@@ -138,7 +137,6 @@ function lazyCatalog(): LazyMcpCatalogTool[] {
     },
     {
       name: 'new_lookup',
-      formerNames: ['old_lookup'],
       description: 'Renamed lookup',
       inputSchema: schema({ query: { type: 'string' } }),
       annotations: { readOnlyHint: true },

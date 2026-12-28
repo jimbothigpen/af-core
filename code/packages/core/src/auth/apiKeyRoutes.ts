@@ -20,7 +20,6 @@ import {
   NO_STORE_HEADERS,
   notifyRouteError,
   routeErrorResponse,
-  withNoStoreAndCookies,
   type RouteErrorContext,
 } from './routeSupport.js';
 import { isPlainObject } from './util.js';
@@ -79,11 +78,6 @@ export interface ApiKeyRoutesOptions {
   csrf?: CsrfConfig | false;
   /** Maximum JSON request body size in bytes; defaults to `DEFAULT_MAX_JSON_BYTES`. */
   maxBodyBytes?: number;
-  /** Optional response mapper for keeping service-specific fields for one release. */
-  mapResponse?: (
-    payload: ApiKeyRouteResponsePayload,
-    context: { action: ApiKeyRouteAction; actor: Actor; tenantId: string },
-  ) => unknown;
   /** Clock override for expiry calculation and audit timestamps. */
   now?: () => Date;
   /** Optional error hook called on unexpected failures. */
@@ -324,16 +318,12 @@ async function authenticateRequest(
 }
 
 async function formatResponse(
-  options: ApiKeyRoutesOptions,
+  _options: ApiKeyRoutesOptions,
   payload: ApiKeyRouteResponsePayload,
-  context: { action: ApiKeyRouteAction; actor: Actor; tenantId: string },
+  _context: { action: ApiKeyRouteAction; actor: Actor; tenantId: string },
   status: number,
 ): Promise<Response> {
-  const body = options.mapResponse ? await options.mapResponse(payload, context) : payload;
-  if (body instanceof Response) {
-    return withNoStoreAndCookies(body);
-  }
-  return jsonResponse(body, status, NO_STORE_HEADERS);
+  return jsonResponse(payload, status, NO_STORE_HEADERS);
 }
 
 /**
@@ -441,7 +431,7 @@ export async function handleCreateApiKey(
       try {
         await storeRef.revoke(createdKeyId, options.now ? options.now() : new Date());
       } catch {
-        // Best-effort rollback if audit or mapResponse failed after key creation.
+        // Best-effort rollback if audit failed after key creation.
       }
     }
     return routeErrorResponse(error, options.onError, 'create', 'API key service unavailable');
