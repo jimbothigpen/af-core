@@ -15,7 +15,7 @@ import {
   type ModelRoleRoutesOptions,
 } from '../src/index.js';
 
-const SECRET = 'sk-role-secret-key-1234567890';
+const SECRET = 'test-role-secret-key-1234567890';
 const KINDS: StandardModelRoleKey[] = [
   'agent',
   'utility',

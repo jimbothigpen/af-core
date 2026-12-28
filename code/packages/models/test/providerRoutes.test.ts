@@ -29,8 +29,8 @@ import {
 } from '../src/index.js';
 
 const ENCRYPTION_KEY = 'a'.repeat(64);
-const SECRET_API_KEY = 'sk-super-secret-test-key-123456';
-const SECOND_API_KEY = 'sk-updated-secret-test-key-789012';
+const SECRET_API_KEY = 'test-super-secret-test-key-123456';
+const SECOND_API_KEY = 'test-updated-secret-test-key-789012';
 
 function createInMemoryPubSub(): {
   hookFor: () => RedisInvalidationHook;

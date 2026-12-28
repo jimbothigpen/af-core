@@ -65,7 +65,7 @@ export const GET = createAgentCardHandler({
   name: 'Example Service',
   description: 'Exposes example A2A skills.',
   version: '1.0.0',
-  url: 'https://example.agent-fabric.local/api/a2a',
+  url: 'https://service.example.com/api/a2a',
   skills,
 });
 

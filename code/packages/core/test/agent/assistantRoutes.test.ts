@@ -535,7 +535,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     });
 
     it('never leaks secrets to the model or into af_agent_decisions', async () => {
-      const secretValue = 'sk-secret-token-xyz-12345';
+      const secretValue = 'test-secret-token-xyz-12345';
       const server = await startFakeModelServer(() => ({ content: 'Secrets are redacted.' }));
       closers.push(server.close);
       const { route, manager } = setup(server.baseUrl);

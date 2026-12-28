@@ -236,7 +236,7 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
   private readonly clock: () => number;
   private readonly log: (message: string) => void;
   /** Spent on every `'local'` request, so it already holds earlier traffic when an outage starts. */
-  private readonly local: MemoryAsyncRateLimiter;
+  private readonly localFallback: MemoryAsyncRateLimiter;
   private lastLocalWarnAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: CreateRateLimiterOptions & { client: Redis }) {
@@ -245,7 +245,7 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
     this.onStoreError = options.onStoreError ?? 'closed';
     this.clock = options.now ?? Date.now;
     this.log = options.log ?? console.warn;
-    this.local = new MemoryAsyncRateLimiter(options.maxKeys, this.clock);
+    this.localFallback = new MemoryAsyncRateLimiter(options.maxKeys, this.clock);
   }
 
   /** One line per interval and without the key: an outage hits every request. */
@@ -272,7 +272,7 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
 
     const local =
       (options.onStoreError ?? this.onStoreError) === 'local'
-        ? await this.local.check(redisKey, { ...options, now })
+        ? await this.localFallback.check(redisKey, { ...options, now })
         : undefined;
 
     try {
@@ -331,7 +331,7 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
 
     const local =
       (options.onStoreError ?? this.onStoreError) === 'local'
-        ? await this.local.peek(redisKey, { ...options, now })
+        ? await this.localFallback.peek(redisKey, { ...options, now })
         : undefined;
 
     try {

@@ -208,7 +208,7 @@ describe('createSettingsAgent', () => {
   });
 
   it('never sends secret values to the model and refuses proposing secret changes', async () => {
-    const secretValue = 'sk-super-secret-value-98765';
+    const secretValue = 'test-super-secret-value-98765';
     const server = await startFakeModelServer((_req, idx) => {
       if (idx === 0) {
         return {
