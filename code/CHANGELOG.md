@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 — 2026-12-27
 
 ### Removed
+
+- **Breaking** (`@agent-fabric/core`): remove `v1` config secret format (`af:<service>:<key>` / old unversioned names) and legacy secret compatibility fallbacks. (`core-933`)
 
 - **Breaking** (`@agent-fabric/core`): each setting is read under one name only, and nothing is logged about another name. A setting still given under a removed name counts as unset. Removed names, each with the present one (`_FILE` forms included): (`core-936`)
   - `AUTH_SESSION_TTL_SECONDS`: use `AUTH_SESSION_MAX_AGE_SECONDS`
