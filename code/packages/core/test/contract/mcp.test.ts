@@ -21,7 +21,7 @@ function tool(extra: Partial<LintableMcpTool> = {}): McpToolDefinition {
     description: 'Returns one thread with its messages.',
     inputSchema: strict({ threadId: z.string() }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-    scopes: ['msgs:read'],
+    scopes: ['msgs:thread:read'],
     handler: () => ({ id: 't1' }),
     ...extra,
   } as McpToolDefinition;
@@ -64,10 +64,13 @@ describe('lintTools', () => {
   it('annotations: true to the needed right', () => {
     const write = { readOnlyHint: false, destructiveHint: true, idempotentHint: false };
     const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
-    expect(rules({ annotations: write, scopes: ['msgs:write'] })).toEqual([]);
+    expect(rules({ annotations: write, scopes: ['msgs:message:write'] })).toEqual([]);
     expect(rules({ annotations: read, scopes: ['msgs:admin'] })).toEqual([]);
-    expect(rules({ annotations: read, scopes: ['msgs:write:threads'] })).toEqual(['annotations']);
-    expect(rules({ annotations: write, scopes: ['msgs:read'] })).toEqual(['annotations']);
+    expect(rules({ annotations: read, scopes: ['msgs:message:delete'] })).toEqual(['annotations']);
+    expect(rules({ annotations: read, scopes: ['msgs:message:write'] })).toEqual(['annotations']);
+    expect(rules({ annotations: read, scopes: ['msgs:job:run'] })).toEqual(['annotations']);
+    expect(rules({ annotations: read, scopes: ['msgs:item:approve'] })).toEqual(['annotations']);
+    expect(rules({ annotations: write, scopes: ['msgs:message:read'] })).toEqual(['annotations']);
     expect(rules({ annotations: { ...read, destructiveHint: true } })).toEqual(['annotations']);
   });
 
@@ -106,10 +109,13 @@ describe('lintTools', () => {
     expect(rules({ ...list, outputSchema: z.object({ threads: z.array(z.string()) }) })).toEqual(['list']);
   });
 
-  it('scopes: read, write, admin of the service and finer ones under them', () => {
-    expect(rules({ scopes: ['msgs:read', 'msgs:read:threads'] })).toEqual([]);
+  it('scopes: <short>:<thing>:<verb> with rightVerbs or <short>:admin', () => {
+    const write = { readOnlyHint: false, destructiveHint: true, idempotentHint: false };
+    expect('scopeLevels' in mcpContract).toBe(false);
+    expect(rules({ scopes: ['msgs:message:read', 'msgs:admin'] })).toEqual([]);
+    expect(rules({ annotations: write, scopes: ['msgs:message:delete'] })).toEqual([]);
     expect(rules({ scopes: undefined })).toEqual([]);
-    for (const scope of ['read', 'messages:read', 'msgs:mcp:invoke', 'msgs:threads:read']) {
+    for (const scope of ['read', 'msgs:read', 'msgs:read:x', 'msgs:message:send', 'other:message:read']) {
       expect(rules({ scopes: [scope] }), scope).toEqual(['scopes']);
     }
   });
@@ -125,7 +131,7 @@ function setup(tools: McpToolDefinition[], extra: Partial<McpHandlerOptions> = {
   const handler = createMcpHandler({
     name: 'af-msgs',
     version: '1',
-    authenticate: () => ({ subject: 'u', scopes: ['msgs:read'] }),
+    authenticate: () => ({ subject: 'u', scopes: ['msgs:thread:read'] }),
     tools,
     logger: { error: () => {}, warn } as McpHandlerOptions['logger'],
     ...extra,
@@ -155,7 +161,7 @@ describe('createMcpHandler and the contract', () => {
 
   it('takes the short name from toolPrefix', () => {
     vi.stubEnv('NODE_ENV', 'development');
-    const agents = tool({ name: 'agnt_run', scopes: ['agnt:read'] });
+    const agents = tool({ name: 'agnt_run', scopes: ['agnt:agent:read'] });
     expect(setup([agents], { name: 'af-agents', toolPrefix: 'agnt' }).warnings()).toEqual([]);
   });
 
@@ -223,7 +229,7 @@ describe('createMcpHandler and the contract', () => {
       throw new PublicError(404, 'not_found', 'No such thread');
     },
   } as Partial<LintableMcpTool>);
-  const secured = tool({ name: 'msgs_write', scopes: ['msgs:write'] });
+  const secured = tool({ name: 'msgs_write', scopes: ['msgs:message:write'] });
 
   it('keeps the message-only refusal text of 0.4.1 by default', async () => {
     const { call } = setup([refusing]);
