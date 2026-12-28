@@ -8,6 +8,7 @@ import {
   createDbClient,
   intToBoolean,
   isoTextToTimestamp,
+  MigrationValueError,
   revertTable,
   runAdvisoryMigrations,
   toBoolean,
@@ -1611,4 +1612,168 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       });
     },
   );
+}
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(`convertTable value check (${backend})`, () => {
+    let client: DbClient;
+    let schema: PgTestSchema | undefined;
+    const pg = backend === 'postgres';
+
+    beforeEach(async () => {
+      if (pg) {
+        schema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_conv_values');
+        client = await schema.createClient({ env: {} });
+      } else {
+        client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
+      }
+    });
+
+    afterEach(async () => {
+      if (schema) await schema.drop();
+      else await client?.close();
+    });
+
+    const query = async (sql: string): Promise<Record<string, unknown>[]> =>
+      client.backend === 'postgres'
+        ? (await client.pool.query(sql)).rows
+        : (client.sqlite.prepare(sql).all() as Record<string, unknown>[]);
+    const exec = async (sql: string): Promise<void> => {
+      if (client.backend === 'postgres') await client.pool.query(sql);
+      else client.sqlite.exec(sql);
+    };
+
+    const UUID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const lit = (value: string | null) => (value === null ? 'NULL' : `'${value}'`);
+
+    /** A source table `audit_logs` with its own key, so that a bad id is not the key. */
+    async function source(rows: Array<{ id?: string | null; at?: string | null; detail?: string | null }>) {
+      await exec('CREATE TABLE audit_logs (row_no integer PRIMARY KEY, id text, what text, "createdAt" text, detail text)');
+      for (const [i, row] of rows.entries()) {
+        const { id = UUID(i + 1), at = '2026-01-01T10:00:00.000Z', detail = null } = row;
+        await exec(`INSERT INTO audit_logs VALUES (${i + 1}, ${lit(id)}, 'n', ${lit(at)}, ${lit(detail)})`);
+      }
+    }
+
+    const direct = { id: 'id', action: 'what', created_at: 'createdAt', detail_data: 'detail' };
+
+    /** Converts, expects a refusal and checks, inside the same transaction, that nothing changed. */
+    async function refused(options: Parameters<typeof convertTable>[1], keyColumn = 'row_no'): Promise<MigrationValueError> {
+      const table = options.table;
+      const select = `SELECT * FROM "${table}" ORDER BY "${keyColumn}"`;
+      const before = await query(select);
+      let caught: unknown;
+      await withTransaction(client, async (tx) => {
+        try {
+          await convertTable(tx, options);
+        } catch (error) {
+          caught = error;
+        }
+        const found = tx.backend === 'postgres'
+          ? (await tx.client.query(`SELECT to_regclass('${table}_before_core') AS t`)).rows[0].t
+          : (tx.sqlite.prepare(`SELECT name FROM sqlite_master WHERE name = '${table}_before_core'`).get() ?? null);
+        expect(found).toBeNull();
+        const now = tx.backend === 'postgres'
+          ? (await tx.client.query(select)).rows
+          : tx.sqlite.prepare(select).all();
+        expect(now).toEqual(before);
+      });
+      expect(caught).toBeInstanceOf(MigrationValueError);
+      return caught as MigrationValueError;
+    }
+
+    it('names every bad time, id and JSON value and changes nothing', async () => {
+      const badId = pg ? 'not-a-uuid' : '';
+      await source([{}, { at: '{now_iso}' }, { id: badId }, { detail: '{oops' }, { id: null }]);
+
+      const error = await refused({ table: 'audit_logs', columns: direct });
+
+      expect(error.message).toBe(
+        [
+          'Migration stopped, nothing was changed:',
+          '- audit_logs.id: 2 values do not fit uuid',
+          `    row_no=3: string of length ${badId.length}`,
+          '    row_no=5: null',
+          '- audit_logs.created_at (from "createdAt"): 1 value does not fit timestamptz',
+          '    row_no=2: string of length 9',
+          '- audit_logs.detail_data (from "detail"): 1 value does not fit jsonb',
+          '    row_no=4: string of length 5',
+        ].join('\n'),
+      );
+      expect(error.misfits.map((m) => [m.table, m.column, m.count])).toEqual([
+        ['audit_logs', 'id', 2],
+        ['audit_logs', 'created_at', 1],
+        ['audit_logs', 'detail_data', 1],
+      ]);
+      expect(error.message).not.toMatch(/now_iso|oops|not-a-uuid/);
+    });
+
+    it('names the row on which a converter throws, without its message', async () => {
+      await source([{}, { at: '{now_iso}' }]);
+
+      const error = await refused({
+        table: 'audit_logs',
+        columns: { ...direct, created_at: (row) => isoTextToTimestamp(row.createdAt) },
+      });
+
+      expect(error.message).toContain('- audit_logs.created_at: 1 value does not fit its converter\n    row_no=2: converter threw Error');
+      expect(error.message).not.toContain('now_iso');
+    });
+
+    it('lists the first ten rows and counts all of them, across batches', async () => {
+      await source(Array.from({ length: 13 }, (_, i) => (i === 0 ? {} : { at: '2026-02-30' })));
+
+      const error = await refused({ table: 'audit_logs', batchSize: 4, columns: direct });
+
+      expect(error.misfits[0]!.count).toBe(12);
+      expect(error.misfits[0]!.rows!.map((r) => r.key)).toEqual(Array.from({ length: 10 }, (_, i) => `row_no=${i + 2}`));
+      expect(error.message).toContain('12 values do not fit timestamptz (first 10 rows)');
+    });
+
+    it('never prints a bad value that is the primary key itself', async () => {
+      await exec('CREATE TABLE audit_logs (id text PRIMARY KEY, what text, "createdAt" text, detail text)');
+      const secret = pg ? 'sk-secret-value' : '';
+      await exec(`INSERT INTO audit_logs VALUES ('${secret}', 'n', '2026-01-01T10:00:00Z', NULL)`);
+
+      const error = await refused({ table: 'audit_logs', columns: direct }, 'id');
+
+      expect(error.message).toContain(`    ${pg ? 'ctid=(0,1)' : 'rowid=1'}: string of length ${secret.length}`);
+      expect(error.message).not.toContain('sk-secret');
+    });
+
+    it('checks yes/no, number, required and JSON values', async () => {
+      await exec('CREATE TABLE users (row_no integer PRIMARY KEY, id text, active text, version text, groups text)');
+      await exec(`INSERT INTO users VALUES (1, '${UUID(1)}', 'maybe', '1.5', NULL)`);
+
+      const error = await refused({
+        table: 'users',
+        columns: { id: 'id', is_active: 'active', session_version: 'version', groups: 'groups', created_at: () => new Date('x'), updated_at: () => new Date(0) },
+      });
+
+      expect(error.misfits.map((m) => [m.column, m.expected])).toEqual([
+        ['is_active', 'boolean'],
+        ['session_version', 'integer'],
+        ['groups', 'a value (the column is NOT NULL)'],
+        ['created_at', 'timestamptz'],
+      ]);
+      expect(error.message).not.toMatch(/maybe|1\.5/);
+    });
+
+    if (pg) it('refuses an upper-case id, which a cast would rewrite', async () => {
+      await source([{ id: UUID(1).replace(/0000-4000/, 'ABCD-4000') }]);
+      const error = await refused({ table: 'audit_logs', columns: direct });
+      expect(error.misfits.map((m) => m.column)).toEqual(['id']);
+    });
+
+    if (pg) it('copies typed times whatever the DateStyle of the session', async () => {
+      await exec(`CREATE TABLE audit_logs (id uuid PRIMARY KEY, what text, at timestamptz)`);
+      await exec(`INSERT INTO audit_logs VALUES ('${UUID(1)}', 'n', '2026-03-04T05:06:07Z')`);
+      await withTransaction(client, async (tx) => {
+        if (tx.backend !== 'postgres') return;
+        await tx.client.query(`SET LOCAL DateStyle = 'German'`);
+        await convertTable(tx, { table: 'audit_logs', columns: { id: 'id', action: 'what', created_at: 'at' } });
+      });
+      expect((await query('SELECT count(*)::int AS n FROM audit_logs'))[0]).toEqual({ n: 1 });
+    });
+  });
 }
