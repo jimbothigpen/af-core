@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8 — 2026-12-28
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): `createSqliteClient` now sets `busy_timeout` before checking/enabling WAL mode, skips `journal_mode = WAL` when already in WAL mode, and retries `SQLITE_BUSY` every 50 ms for up to 5 s so concurrent process startups on a new SQLite file succeed. (`core-991`)
+
 ## 0.4.7 — 2026-12-28
 
 ### Added
