@@ -52,19 +52,6 @@ export const DEFAULT_SCRYPT_PARAMS: ScryptParams = {
   keylen: 64,
 };
 
-/**
- * Lower-cost scrypt parameters (`N = 16384`, `r = 8`, `p = 1`); retained for
- * legacy-hash verification tests and migration. Stored `scrypt$N$r$p$salt$hash`
- * strings carry their own parameters, so `verifyPassword` does not depend on
- * this constant at runtime.
- */
-export const LEGACY_SCRYPT_PARAMS: ScryptParams = {
-  N: 16_384,
-  r: 8,
-  p: 1,
-  keylen: 64,
-};
-
 export const PASSWORD_HASH_PREFIX = 'scrypt';
 const SALT_BYTES = 16;
 const HASH_PATTERN = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)$/;
@@ -140,84 +127,34 @@ export function needsPasswordRehash(
   );
 }
 
-export type LegacyPasswordVerifier = (
-  password: string,
-  stored: string,
-) => Promise<boolean> | boolean;
-
 export interface VerifyPasswordOptions {
   /**
-   * Optional ordered list of legacy password verifiers tried when `stored`
-   * does not match the current `scrypt$N$r$p$salt$hash` format.
+   * scrypt params for the dummy derivation that a missing hash, or one of
+   * another form, costs before it is refused (default `DEFAULT_SCRYPT_PARAMS`).
    */
-  legacy?: readonly LegacyPasswordVerifier[];
-}
-
-function scryptDefault(password: string, salt: string | Buffer, keylen: number): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    scryptCallback(password, salt, keylen, (error, key) => {
-      if (error) reject(error);
-      else resolve(key as Buffer);
-    });
-  });
-}
-
-/** Legacy `af-task` password verifier (`<salt base64>:<hash base64>`). */
-export async function taskSaltHash(password: string, encoded: string): Promise<boolean> {
-  const [saltValue, hashValue, ...extra] = encoded.split(':');
-  if (!saltValue || !hashValue || extra.length) return false;
-  const expected = Buffer.from(hashValue, 'base64');
-  const salt = Buffer.from(saltValue, 'base64');
-  if (expected.length === 0 || salt.length === 0) return false;
-  const actual = await scryptDefault(password, salt, expected.length);
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
-}
-
-/** Legacy `af-msgs` password verifier (`scrypt$<salt>$<hash base64url>`). */
-export async function msgsScrypt(password: string, encoded: string): Promise<boolean> {
-  const parts = encoded.split('$');
-  if (parts.length !== 3) return false;
-  const [algorithm, salt, expected] = parts as [string, string, string];
-  if (algorithm !== 'scrypt' || !salt || !expected) return false;
-  const target = Buffer.from(expected, 'base64url');
-  if (target.length === 0) return false;
-  const hash = await scryptDefault(password, salt, 64);
-  return target.length === hash.length && timingSafeEqual(target, hash);
+  dummyParams?: ScryptParams;
 }
 
 /**
- * Verifies a password against a stored `scrypt$…` hash in constant time,
- * optionally falling back to `options.legacy` verifiers for older formats.
- * Malformed hashes return `false` rather than throwing.
+ * Verifies a password against a stored `scrypt$N$r$p$salt$hash` hash in
+ * constant time, with the N, r and p of that hash. Anything else returns
+ * `false` rather than throwing, after the same work as a wrong password.
  */
 export async function verifyPassword(
   password: string,
   stored: string | null | undefined,
   options?: VerifyPasswordOptions,
 ): Promise<boolean> {
-  if (!stored) return false;
-  const parsed = parsePasswordHash(stored);
+  const parsed = stored ? parsePasswordHash(stored) : null;
   if (parsed) {
-    let derived: Buffer;
     try {
-      derived = await scryptWithParams(password, parsed.salt, parsed.params);
+      const derived = await scryptWithParams(password, parsed.salt, parsed.params);
+      return derived.length === parsed.hash.length && timingSafeEqual(derived, parsed.hash);
     } catch {
-      return false;
-    }
-    if (derived.length !== parsed.hash.length) return false;
-    return timingSafeEqual(derived, parsed.hash);
-  }
-  if (options?.legacy) {
-    for (const verifyLegacy of options.legacy) {
-      try {
-        if (await verifyLegacy(password, stored)) {
-          return true;
-        }
-      } catch {
-        // Malformed hashes for one legacy verifier must not block subsequent verifiers.
-      }
+      // Unusable numbers (such as an N that is no power of two): refused below.
     }
   }
+  await dummyVerify(password, options?.dummyParams);
   return false;
 }
 
@@ -488,11 +425,6 @@ export interface AuthenticateLocalOptions {
   rehashOnLogin?: boolean;
   /** Target scrypt params for transparent login rehash (default `DEFAULT_SCRYPT_PARAMS`). */
   rehashParams?: ScryptParams;
-  /**
-   * Legacy password verifiers tried when a stored hash is not in the current
-   * `scrypt$N$r$p$salt$hash` format. Defaults to `[taskSaltHash, msgsScrypt]`.
-   */
-  legacy?: readonly LegacyPasswordVerifier[];
   /** Warning sink for operator-visible auth anomalies (such as case collisions); defaults to `console.warn`. */
   warn?: (message: string) => void;
 }
@@ -595,11 +527,12 @@ export async function authenticateLocalUser(
     }
   }
 
-  const legacy = options.legacy ?? [taskSaltHash, msgsScrypt];
   let authenticated: LocalUserRecord | null = null;
   for (const candidate of effectiveCandidates) {
     const usernameMatches = timingSafeEqualString(foldAsciiLower(candidate.username.trim()), normalizedUsername);
-    const verified = await verifyPassword(password, candidate.passwordHash, { legacy });
+    const verified = await verifyPassword(password, candidate.passwordHash, {
+      dummyParams: options.dummyParams,
+    });
     if (!authenticated && usernameMatches && candidate.isActive && verified) {
       authenticated = candidate;
       break;
@@ -613,8 +546,7 @@ export async function authenticateLocalUser(
     options.rehashOnLogin !== false &&
     !authenticated.readOnly &&
     authenticated.passwordHash &&
-    (needsPasswordRehash(authenticated.passwordHash, targetParams) ||
-      !parsePasswordHash(authenticated.passwordHash))
+    needsPasswordRehash(authenticated.passwordHash, targetParams)
   ) {
     const writeTenantId = tenantId ?? (authenticated.tenantId ? normalizeTenantId(authenticated.tenantId) : undefined);
     const resolveAfterCas = async (swapped: boolean | void): Promise<LocalUserRecord | null> => {

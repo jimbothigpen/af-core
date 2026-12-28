@@ -14,9 +14,9 @@ export default function UsersReferencePage() {
     void fetch('/api/auth/local-users', { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error('Unable to load users.');
-        return response.json() as Promise<{ users: LocalUserListItem[] }>;
+        return response.json() as Promise<{ items: LocalUserListItem[] }>;
       })
-      .then((data) => { if (!controller.signal.aborted) setUsers(data.users); })
+      .then((data) => { if (!controller.signal.aborted) setUsers(data.items); })
       .catch(() => { if (!controller.signal.aborted) setError('Unable to load users.'); });
     return () => controller.abort();
   }, []);

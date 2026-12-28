@@ -174,9 +174,9 @@ describe('template local auth, session revocation, and local-users router', () =
       }),
     );
     expect(listRes.status).toBe(200);
-    const listBody = (await listRes.json()) as { users: Array<{ username: string; passwordHash?: unknown }> };
-    expect(listBody.users.some((u) => u.username === 'alice')).toBe(true);
-    expect(listBody.users.every((u) => !('passwordHash' in u))).toBe(true);
+    const listBody = (await listRes.json()) as { items: Array<{ username: string; passwordHash?: unknown }> };
+    expect(listBody.items.some((u) => u.username === 'alice')).toBe(true);
+    expect(listBody.items.every((u) => !('passwordHash' in u))).toBe(true);
 
     // Alice logs in and gets her own session cookie
     const aliceLoginRes = await postLogin(

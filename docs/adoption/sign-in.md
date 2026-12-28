@@ -214,7 +214,7 @@ The local-user router serves GET/POST at its base path, PATCH `/:id`, POST `/:id
 | --- | --- | --- | --- |
 | `createDbLocalUserStore` | `tenantId`, `idFactory` | `'default'`, `randomUUID` | Implements atomic `createFirstUser`; usernames are compared case-insensitively |
 | `bootstrapFirstRunAdmin` | `store`, `username`, `password`, `env` | `env: process.env` | Returns configured env admin without writing; otherwise creates a DB admin if empty. Atomic only when store implements `createFirstUser`. `LOCAL_ADMIN_ENABLED` defaults to `true` and controls env break-glass, not DB bootstrap |
-| `verifyPassword` | `legacy` | `undefined` | Pass `[taskSaltHash, msgsScrypt]` to accept legacy hashes; `rehashOnLogin` defaults to `true` in `authenticateLocalUser` |
+| `verifyPassword` | `dummyParams` | `DEFAULT_SCRYPT_PARAMS` | Reads only `scrypt$N$r$p$salt$hash`; any other form is refused after the same work as a wrong password |
 | `throttleLocalLoginAsync` | `limiter`, `rpm`, `globalRpm`, `accountRpm`, `windowMs`, `onStoreError` | `rpm: 10` (`LOCAL_LOGIN_RPM`), `globalRpm: 100` (`LOCAL_LOGIN_GLOBAL_RPM`), `accountRpm: undefined` (off), `windowMs: 60_000` (`LOCAL_LOGIN_WINDOW_MS`), `onStoreError: 'closed'` | Counts all attempts, not only failures. Without a trusted client address, only per-user limits apply. `0` disables a limit; `windowMs <= 0` disables all limits |
 | `createFailedAttemptLimiter` | `limiter`, `perCredential`, `perAddress`, `windowMs`, `onStoreError` | Both limits off, `windowMs: 60_000`, `onStoreError: 'closed'` | `<= 0` or unset disables that limit; stores only SHA-256 of credential; `isBlocked` never increments |
 | `createLocalLoginHandler` | `sessions`, `verify`, `throttle`, `onSignedIn`, `csrf`, `publicUrl`, `allowedOrigins`, `maxBodyBytes`, `trustProxy`, `onError` | — | POST only (`405` otherwise); `LOCAL_LOGIN_ENABLED=false` returns `403 local_login_disabled`. Enforces CSRF/media-type checks; invalid credentials return `401 invalid_credentials`; throttling returns `429` with `Retry-After`. Default throttle is per-process, not shared |
@@ -224,12 +224,12 @@ The local-user router serves GET/POST at its base path, PATCH `/:id`, POST `/:id
 ### What changes for users
 
 - With the DB store's atomic `createFirstUser`, concurrent first-run startups create exactly one admin user.
-- `authenticateLocalUser` accepts legacy `af-task` and `af-msgs` password hashes by default and rehashes writable accounts on login. Direct `verifyPassword` calls need `legacy: [taskSaltHash, msgsScrypt]`; verification alone does not persist upgrades.
+- Passwords are read only as `scrypt$N$r$p$salt$hash`. A hash of another form is refused like a wrong password; set a new password for such an account. `authenticateLocalUser` renews writable accounts whose hash has lower parameters.
 - The example shares login attempt limits across replicas only when Redis is supplied; `redis: null` counts per process. `accountRpm` caps attempts across all IPs. `failedKeys` is separate: call `isBlocked` before verification and `recordFailure` only on failure; constructing it alone does not limit login.
 
 ### How to go back
 
-- Keep `legacy: [taskSaltHash, msgsScrypt]` in `verifyPassword` until all active accounts have signed in and rehashed.
+- Core writes and reads only `scrypt$N$r$p$salt$hash`. Before returning to code that reads the older `af-task` or `af-msgs` forms, keep a copy of those hashes: a renewed hash replaces the old one.
 
 ---
 
