@@ -35,6 +35,12 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
+function selectValue(select: HTMLSelectElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  descriptor?.set?.call(select, value);
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 function findButton(root: ParentNode, text: string): HTMLButtonElement {
   const btn = Array.from(root.querySelectorAll('button')).find((el) => el.textContent?.trim() === text);
   if (!btn) throw new Error(`Button "${text}" not found`);
@@ -390,5 +396,82 @@ describe('ModelRolesPanel', () => {
 
     expect(assistantCard.textContent).not.toContain('Stale OK');
     expect(writerCard.textContent).toContain('Writer OK');
+  });
+
+  it('supports reordering (up/down), removing, and typing a custom model via "Other model ..."', async () => {
+    const api = makeApi();
+    const providersApi = {
+      list: vi.fn().mockResolvedValue([
+        {
+          id: 'openai',
+          type: 'openai',
+          name: 'OpenAI',
+          config: {},
+          chatModels: [
+            { key: 'gpt-4o', name: 'GPT-4o' },
+            { key: 'gpt-4o-mini', name: 'GPT-4o Mini' },
+          ],
+        },
+      ]),
+    };
+    const container = mount(
+      <ModelRolesPanel api={api} providersApi={providersApi} categoryLabels={CATEGORY_LABELS} />,
+    );
+    await flushAsync();
+
+    const assistantCard = container.querySelector('[data-role-key="assistant"]')!;
+    // No separate "Targets" text field; one "Model" select and "Go on without this model if it fails" with explanation
+    expect(assistantCard.textContent).not.toContain('Add fallback model');
+    expect(assistantCard.textContent).toContain('Go on without this model if it fails');
+    const modelSelect = assistantCard.querySelector('select[name="assistant.model"]') as HTMLSelectElement;
+    expect(modelSelect).not.toBeNull();
+
+    // Ordered list starts with [openai::gpt-4o, gpt-4o-mini]; move second item up
+    const listItems = () => Array.from(assistantCard.querySelectorAll('ol li'));
+    expect(listItems()).toHaveLength(2);
+    const moveUpSecond = listItems()[1]!.querySelector('button[aria-label^="Move up"]') as HTMLButtonElement;
+    act(() => {
+      moveUpSecond.click();
+    });
+
+    // Add a fallback by typing a custom model via "Other model ..."
+    const addFallbackBtn = findButton(assistantCard, 'Add a fallback');
+    act(() => {
+      addFallbackBtn.click();
+    });
+    const fallbackSelect = assistantCard.querySelector('select[name="assistant.fallback"]') as HTMLSelectElement;
+    act(() => {
+      selectValue(fallbackSelect, '__other__');
+    });
+    const fallbackInput = assistantCard.querySelector('input[name="assistant.fallbackOther"]') as HTMLInputElement;
+    act(() => {
+      setInputValue(fallbackInput, 'anthropic::claude-3-7-sonnet');
+    });
+    act(() => {
+      findButton(assistantCard, 'Add').click();
+    });
+    expect(listItems()).toHaveLength(3);
+
+    // Remove the middle item (openai::gpt-4o)
+    const removeSecond = listItems()[1]!.querySelector('button[aria-label^="Remove"]') as HTMLButtonElement;
+    act(() => {
+      removeSecond.click();
+    });
+    expect(listItems()).toHaveLength(2);
+
+    await act(async () => {
+      findButton(container, 'Save').click();
+    });
+
+    expect(api.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assistant: {
+          enabled: true,
+          targets: [{ modelKey: 'gpt-4o-mini' }, { providerId: 'anthropic', modelKey: 'claude-3-7-sonnet' }],
+          failOpen: false,
+        },
+      }),
+      { changed: ['assistant'] },
+    );
   });
 });
