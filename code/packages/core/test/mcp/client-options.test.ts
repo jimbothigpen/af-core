@@ -33,7 +33,7 @@ async function startServer() {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ jsonrpc: '2.0', id: seen.id, ...body }));
       };
-      const failure = { error: { code: -32002, message: 'No such skill', data: { uri: 'skill://none' } } };
+      const failure = { error: { code: -32050, message: 'No such skill', data: { uri: 'skill://none' } } };
       if (seen.method === 'initialize') {
         reply({ result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } } });
       } else if (seen.method === 'tools/list') {
@@ -137,7 +137,7 @@ describe('request', () => {
     const caught = (work: Promise<unknown>) => work.then(() => { throw new Error('no error'); }, (error: unknown) => error as Error);
     const called = await caught(client.callTool({ name: 'none' }));
     const requested = await caught(client.request('skills/get', { uri: 'skill://none' }));
-    expect(requested).toMatchObject({ code: -32002, message: expect.stringContaining('No such skill'), data: { uri: 'skill://none' } });
+    expect(requested).toMatchObject({ code: -32050, message: expect.stringContaining('No such skill'), data: { uri: 'skill://none' } });
     expect(requested.constructor).toBe(called.constructor);
     expect(requested.name).toBe(called.name);
   });

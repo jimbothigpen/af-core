@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.9 — 2026-12-28
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createMcpClient` takes `resolve` (used by every address check, under the `egress` rules) and `clientInfo`, and the client has `request(method, params?, { signal })` for methods without a function of their own, such as `skills/get`. A service with its own class that implements `McpLiveClient` must add `request`. (`core-999`)
+
 ## 0.4.8 — 2026-12-28
 
 ### Added

@@ -130,6 +130,13 @@ export interface McpClientOptions {
   fetch?: typeof fetch;
   /** SSRF egress policy forwarded to `safeFetch`. */
   egress?: SafeFetchOptions['egress'];
+  /**
+   * Gives the addresses of a name in place of DNS, for every address check of every request and
+   * redirect. The `egress` rules apply to what it returns.
+   */
+  resolve?: SafeFetchOptions['resolve'];
+  /** What the server is told about the client (default `@agent-fabric/core`). */
+  clientInfo?: { name: string; version: string };
   /** Number of retries on transient transport/5xx/429 failures (default 0). */
   retries?: number;
   maxPages?: number;
@@ -190,6 +197,11 @@ export interface McpLiveClient extends McpClient {
     options?: McpRequestOptions,
   ): Promise<{ resourceTemplates: McpResourceTemplateInfo[] }>;
   readResource(params: { uri: string }, options?: McpRequestOptions): Promise<McpReadResourceResult>;
+  /**
+   * Sends a method that has no function of its own, such as `skills/get`, and returns the result as
+   * the server sent it. Every method but `tools/call` is retried as a read is.
+   */
+  request(method: string, params?: Record<string, unknown>, options?: McpRequestOptions): Promise<unknown>;
   callTool(params: McpCallToolParams, options: McpCallToolStreamOptions): AsyncIterable<McpToolStreamEvent>;
   callTool(
     params: McpCallToolParams,
@@ -275,7 +287,7 @@ function bodyTooLarge(limit: number, status: number, bytesRead: number): McpBody
 }
 
 type CheckedFetchOptions = Pick<SafeFetchOptions,
-  'method' | 'body' | 'egress' | 'allowedPorts' | 'allowedHosts' | 'onResponseChunk' | 'signal'>
+  'method' | 'body' | 'egress' | 'resolve' | 'allowedPorts' | 'allowedHosts' | 'onResponseChunk' | 'signal'>
   & { headers: Record<string, string>; timeoutMs: number; maxRedirects: number };
 
 /**
@@ -298,13 +310,13 @@ async function checkedFetch(send: typeof fetch, rawUrl: string, options: Checked
     work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
   try {
-    const { allowedPorts, allowedHosts, egress } = options;
+    const { allowedPorts, allowedHosts, egress, resolve } = options;
     let url = assertPublicUrl(rawUrl, { allowedPorts });
     let method = (options.method ?? 'GET').toUpperCase();
     let body = options.body;
     let headers = options.headers;
     for (let hop = 0; hop <= options.maxRedirects; hop += 1) {
-      await bounded(resolveTargets(url, { egress, allowedHosts }));
+      await bounded(resolveTargets(url, { egress, allowedHosts, resolve }));
       signal.throwIfAborted();
       const response = await bounded(send(url.href, {
         method, headers, body: body as BodyInit | undefined, redirect: 'manual', signal,
@@ -677,6 +689,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
       timeoutMs,
       maxRedirects,
       egress: options.egress,
+      resolve: options.resolve,
       allowedPorts,
       allowedHosts: options.allowedHosts,
       signal: AbortSignal.any(signals),
@@ -746,7 +759,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     if (!connection) {
       const seen: Seen = {};
       connection = callSignals.run({ fail() {}, seen, stops: new Set() }, async () => {
-        const client = new Client({ name: '@agent-fabric/core', version: '0.0.0' }, {
+        const client = new Client(options.clientInfo ?? { name: '@agent-fabric/core', version: '0.0.0' }, {
           versionNegotiation: { mode: stateless ? 'legacy' : 'auto' },
           inputRequired: { autoFulfill: false },
         });
@@ -997,6 +1010,10 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
         throw new McpProtocolError('MCP resources/read result must contain a contents array', seen.answer);
       }
       return result;
+    },
+
+    async request(method: string, params: Record<string, unknown> = {}, { signal }: McpRequestOptions = {}) {
+      return rpc<unknown>(method, params, signal);
     },
 
     callTool,
