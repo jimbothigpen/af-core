@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { STANDARD_MODEL_ROLES } from '@agent-fabric/core/ai';
 import { PiiUnavailableError, scrubPii } from '../src/piiGuard.js';
-import { ModelSlotRunner, type RoleSlotConfig } from '../src/slotRunner.js';
+import { ModelSlotRunner, RoleCircuitBreaker, circuitKey, type RoleSlotConfig } from '../src/slotRunner.js';
 
 const NINE_ROLES = new Set<string>(STANDARD_MODEL_ROLES.map((r) => r.key));
 
@@ -386,5 +386,54 @@ describe('scrubPii', () => {
       entityTypes: [],
       degraded: false,
     });
+  });
+
+  it('uses pii_guard for lookup, target priority, and circuit-breaker events', async () => {
+    const breaker = new RoleCircuitBreaker();
+    breaker.recordFailure(circuitKey('pii_guard', { modelKey: 'pii-cooled' }), new Error('HTTP 500'));
+
+    const orderedModels: string[] = [];
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      orderedModels.push(body.model);
+      if (body.model === 'pii-ready') {
+        return new Response('down', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ hadPii: false, entityTypes: [] }) } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const runner = new ModelSlotRunner({
+      getRoleSlot: (role) => {
+        if (!NINE_ROLES.has(role)) throw new Error(`Unknown model role: ${role}`);
+        return role === 'pii_guard'
+          ? {
+              enabled: true,
+              targets: [{ modelKey: 'pii-cooled' }, { modelKey: 'pii-ready' }],
+              failOpen: false,
+            }
+          : undefined;
+      },
+      resolveEndpoint: (target, defaultTimeoutMs) => ({
+        baseURL: 'https://gateway.example.com/v1',
+        apiKey: 'test-key',
+        headers: { Authorization: 'Bearer test-key' },
+        modelKey: target.modelKey,
+        timeoutMs: target.timeoutMs ?? defaultTimeoutMs,
+      }),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      circuitBreaker: breaker,
+      enableSlotProbing: false,
+    });
+
+    await expect(scrubPii('hello world', runner)).rejects.toThrow(PiiUnavailableError);
+    // pii-cooled is skipped because its pii_guard circuit is open; pii-ready is tried and opened.
+    expect(orderedModels).toEqual(['pii-ready']);
+    expect(breaker.isOpen(circuitKey('pii_guard', { modelKey: 'pii-cooled' }))).toBe(true);
+    expect(breaker.isOpen(circuitKey('pii_guard', { modelKey: 'pii-ready' }))).toBe(true);
   });
 });
