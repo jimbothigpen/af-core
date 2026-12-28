@@ -234,11 +234,10 @@ async function tryTarget(options: ModelRoleRoutesOptions, attempt: Attempt): Pro
   }
 
   // The specialist clients read a role slot; give them one that holds this target only.
-  const slotName = role === 'pii_guard' ? 'piiGuard' : role;
   endpoint();
   const runner = new ModelSlotRunner({
     getRoleSlot: (name) =>
-      name === slotName ? { enabled: true, targets: [{ ...target, timeoutMs }], failOpen: false } : undefined,
+      name === role ? { enabled: true, targets: [{ ...target, timeoutMs }], failOpen: false } : undefined,
     resolveEndpoint,
     fetchImpl: attempt.fetch,
     enableSlotProbing: false,

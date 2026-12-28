@@ -18,13 +18,20 @@ import {
   transcribeAudioWithStt,
 } from '../src/specialists.js';
 
+const NINE_ROLES = new Set<string>(coreAi.STANDARD_MODEL_ROLES.map((r) => r.key));
+
 function createRunner(
   slots: Record<string, RoleSlotConfig>,
   fetchImpl?: typeof fetch,
   circuitBreaker?: RoleCircuitBreaker,
 ) {
   return new ModelSlotRunner({
-    getRoleSlot: (role) => slots[role],
+    getRoleSlot: (role) => {
+      if (!NINE_ROLES.has(role)) {
+        throw new Error(`Unknown model role: ${role}`);
+      }
+      return slots[role];
+    },
     resolveEndpoint: createGatewayEndpointResolver({
       getConfiguredProviders: () => [
         {
@@ -95,7 +102,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     expect(await extractTextWithOcr(Buffer.from('abc'), 'image/png', failRunner)).toBeNull();
   });
 
-  it('transcribes audio via STT and falls back to audioUnderstanding', async () => {
+  it('transcribes audio via STT and falls back to further stt targets', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       calls += 1;
@@ -113,12 +120,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
       {
         stt: {
           enabled: true,
-          targets: [{ modelKey: 'stt-primary' }],
-          failOpen: true,
-        },
-        audioUnderstanding: {
-          enabled: true,
-          targets: [{ modelKey: 'audio-fallback' }],
+          targets: [{ modelKey: 'stt-primary' }, { modelKey: 'stt-fallback' }],
           failOpen: true,
         },
       },
@@ -129,7 +131,7 @@ describe('specialists (OCR, STT, TTS) and RoleCircuitBreaker', () => {
     expect(calls).toBe(2);
     expect(result).toEqual({
       text: 'hello from fallback',
-      model: 'audio-fallback',
+      model: 'stt-fallback',
     });
   });
 
