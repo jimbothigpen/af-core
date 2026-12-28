@@ -11,6 +11,8 @@
 
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  const { installDrain } = await import('@agent-fabric/core/ops');
+  installDrain();
   // Before every module that reads settings, so that one message names all wrong ones.
   const { assertCoreEnv } = await import('@agent-fabric/core/config');
   assertCoreEnv();

@@ -87,6 +87,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'usersMigrations',
         'pendingMigrations',
         'runAdvisoryMigrations',
+        'MigrationError',
       ],
     },
     appliesWhen: 'The service runs SQL schema migrations in PostgreSQL or SQLite.',
@@ -554,6 +555,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'createInMemoryApiKeyStore',
         'generateApiKey',
         'handleCreateApiKey',
+        'handleDeleteApiKey',
         'handleListApiKeys',
         'handleRevokeApiKey',
         'hmacSha256',
@@ -817,6 +819,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: true,
   }),
   entry({
+    id: 'sigterm-drain',
+    area: 'ops',
+    title: 'SIGTERM HTTP keep-alive connection drain',
+    exports: {
+      '@agent-fabric/core/ops': ['installDrain'],
+    },
+    appliesWhen: 'The Node.js HTTP service handles SIGTERM during rolling replacement.',
+    replaces: ['custom SIGTERM diagnostics_channel connection drainers'],
+    required: true,
+  }),
+  entry({
     id: 'structured-logging',
     area: 'ops',
     title: 'Structured JSON logger and secret redaction',
@@ -991,7 +1004,12 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'cache',
     title: 'Redis-backed JSON cache',
     exports: {
-      '@agent-fabric/core/cache': ['createCache'],
+      '@agent-fabric/core/cache': [
+        'DEFAULT_GUARDED_BREAKER_MS',
+        'DEFAULT_GUARDED_OP_TIMEOUT_MS',
+        'createCache',
+        'createGuardedCache',
+      ],
     },
     appliesWhen: 'The service caches JSON values in Redis.',
     replaces: ['redis.get / redis.setex wrappers', 'keyv'],

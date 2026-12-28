@@ -23,6 +23,8 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http`, `mcp-events`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
 - `--checks <names>` — Enable opt-in checks (`adapters`, `ui`).
+- `--alignment` — Check `@agent-fabric/core/contract` capability alignment (uses `af-verify.json` `alignment` answers).
+- `--report <file>` — Write the alignment report JSON to `<file>` (used with `--alignment`).
 - `--strict-adapters` — Fail the `adapters` check on R01-R25 copy findings instead of warning.
 - `--mode <mode>` — Service layout mode for adapter copy detection (`auto`, `next`, `single-package`, `non-next`; default `auto`).
 - `--strict-ui-tokens` — Fail the `ui` check on raw Tailwind color or arbitrary-size classes instead of warning.
@@ -38,6 +40,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - **`tool-prefix`** — Looks for `createMcpHandler({ … })` calls without `toolPrefix` and prints a note naming each one. It never fails the gate.
 - **`ui`** (opt-in) — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason }`).
 - **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports and stay within the adapter line budget using a TypeScript AST/scanner masker.
+- **`alignment`** (opt-in, `--alignment`) — Verifies every `@agent-fabric/core/contract` `catalogue` entry has an answer (`noPlace`, `exceptions`, `sameRules`) in `af-verify.json` under `alignment`. When a service imports `createOidcHandlers`, it also checks that `/api/auth/oidc/login`, `/api/auth/oidc/callback`, and `/api/auth/oidc/logout` are answered (as route files, a catch-all reaching `createOidcHandlers`, or in the source of `walk.start`) unless an approved `oidc-sso` exception in `alignment.exceptions` covers the file(s) using `createOidcHandlers`.
 - **`http`** — Verifies `/api/health`, `/api/ready`, `/api/mcp` (`405` on `GET`, `401` + `WWW-Authenticate: Bearer` on unauthenticated `POST`), and optional authenticated MCP calls via `AF_VERIFY_MCP_TOKEN`.
 - **`mcp-events`** — Verifies `/api/capabilities`, `server/discover`, legacy `initialize`, `thing.happened` event names, descriptions, `payloadSchema`, and `capabilities` vs `events/list` agreement when `--url` is supplied (passes when a service has no events). The key in `AF_VERIFY_MCP_TOKEN` needs the scopes of all events.
 

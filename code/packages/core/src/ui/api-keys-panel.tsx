@@ -58,6 +58,8 @@ export interface ApiKeysApi {
   list(): Promise<readonly ApiKeyItem[]>;
   create(input: CreateApiKeyInput): Promise<CreateApiKeyResult>;
   revoke(id: string): Promise<ApiKeyItem | void>;
+  /** Permanently deletes a revoked key; omit when the store does not support it. */
+  delete?(id: string): Promise<void>;
 }
 
 export interface ApiKeysPanelProps {
@@ -83,7 +85,7 @@ export class ApiKeysApiError extends Error {
   }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(url: string, init?: RequestInit, onResponse?: (response: Response) => void): Promise<T> {
   const res = await fetch(url, {
     ...init,
     credentials: 'same-origin',
@@ -96,6 +98,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     throw new ApiKeysApiError(res.status, await readApiError(res));
   }
+  onResponse?.(res);
   if (res.status === 204) {
     return undefined as T;
   }
@@ -109,9 +112,13 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export function apiKeysApi(baseUrl = '/api/keys'): ApiKeysApi {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, '') || '/api/keys';
 
-  return {
+  const client: ApiKeysApi = {
     async list(): Promise<readonly ApiKeyItem[]> {
-      const data = await requestJson<ApiKeyItem[] | { items?: ApiKeyItem[] }>(normalizedBaseUrl);
+      const data = await requestJson<ApiKeyItem[] | { items?: ApiKeyItem[] }>(normalizedBaseUrl, undefined, (response) => {
+        if (response.headers.get('x-api-key-permanent-delete') === 'false') {
+          delete client.delete;
+        }
+      });
       if (Array.isArray(data)) return data;
       if (Array.isArray(data?.items)) return data.items;
       throw new Error('Unexpected reply from the API keys list');
@@ -132,7 +139,15 @@ export function apiKeysApi(baseUrl = '/api/keys'): ApiKeysApi {
       if (!data) return undefined;
       return 'id' in data ? data : undefined;
     },
+
+    async delete(id: string): Promise<void> {
+      await requestJson<unknown>(
+        `${normalizedBaseUrl}/${encodeURIComponent(id)}?permanent=true`,
+        { method: 'DELETE' },
+      );
+    },
   };
+  return client;
 }
 
 function isNoAccessError(err: unknown): boolean {
@@ -202,6 +217,10 @@ export function ApiKeysPanel({
   const [showCreate, setShowCreate] = useState(false);
   const [keyName, setKeyName] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
+  const [rateLimitRpm, setRateLimitRpm] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<ApiKeyItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
   const [selectedScopes, setSelectedScopes] = useState<string[]>(() => [...defaultScopes]);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -274,6 +293,7 @@ export function ApiKeysPanel({
     setActionError(null);
     setKeyName('');
     setExpiresAt('');
+    setRateLimitRpm('');
     setSelectedScopes([...defaultScopes]);
     setShowCreate(true);
   };
@@ -320,6 +340,15 @@ export function ApiKeysPanel({
       normalizedExpiresAt = parsed.toISOString();
     }
 
+    const normalizedRateLimitRpm = rateLimitRpm.trim() === '' ? null : Number(rateLimitRpm);
+    if (
+      normalizedRateLimitRpm !== null &&
+      (!Number.isInteger(normalizedRateLimitRpm) || normalizedRateLimitRpm <= 0)
+    ) {
+      setActionError('Requests per minute must be a positive whole number.');
+      return;
+    }
+
     creatingRef.current = true;
     setCreating(true);
     try {
@@ -327,11 +356,13 @@ export function ApiKeysPanel({
         name: trimmedName,
         scopes: selectedScopes,
         expiresAt: normalizedExpiresAt,
+        rateLimitRpm: normalizedRateLimitRpm,
       });
       setCreatedSecret(result.key);
       setShowCreate(false);
       setKeyName('');
       setExpiresAt('');
+      setRateLimitRpm('');
       setSelectedScopes([...defaultScopes]);
       const { key: _secret, ...createdItem } = result;
       loadSeqRef.current += 1;
@@ -370,6 +401,27 @@ export function ApiKeysPanel({
     } finally {
       revokingRef.current = false;
       setRevoking(false);
+    }
+  };
+
+  const handleConfirmDelete = async (): Promise<void> => {
+    if (!deleteTarget || deletingRef.current || !apiRef.current.delete) return;
+    setActionError(null);
+    deletingRef.current = true;
+    setDeleting(true);
+    try {
+      await apiRef.current.delete(deleteTarget.id);
+      const targetId = deleteTarget.id;
+      loadSeqRef.current += 1;
+      setRefreshing(false);
+      setKeys((prev) => prev.filter((item) => item.id !== targetId));
+      setDeleteTarget(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to delete API key');
+      setDeleteTarget(null);
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
   };
 
@@ -423,6 +475,11 @@ export function ApiKeysPanel({
         ]
       : []),
     {
+      key: 'rateLimitRpm',
+      header: 'Requests per minute',
+      render: (row) => row.rateLimitRpm ?? 'Service default',
+    },
+    {
       key: 'status',
       header: 'Status',
       render: (row) => <KeyStatusBadge item={row} />,
@@ -440,18 +497,34 @@ export function ApiKeysPanel({
       key: 'actions',
       header: 'Actions',
       render: (row) => (
-        <Button
-          type="button"
-          variant="danger"
-          size="sm"
-          disabled={isRevoked(row) || revoking}
-          onClick={() => {
-            setActionError(null);
-            setRevokeTarget(row);
-          }}
-        >
-          Revoke
-        </Button>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            disabled={isRevoked(row) || revoking || deleting}
+            onClick={() => {
+              setActionError(null);
+              setRevokeTarget(row);
+            }}
+          >
+            Revoke
+          </Button>
+          {isRevoked(row) && resolvedApi.delete ? (
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              disabled={revoking || deleting}
+              onClick={() => {
+                setActionError(null);
+                setDeleteTarget(row);
+              }}
+            >
+              Delete
+            </Button>
+          ) : null}
+        </div>
       ),
     },
   ];
@@ -538,6 +611,23 @@ export function ApiKeysPanel({
                   value={expiresAt}
                   disabled={creating}
                   onChange={(event) => setExpiresAt(event.target.value)}
+                />
+              </FormField>
+
+              <FormField
+                label="Requests per minute"
+                htmlFor={`${baseId}-rpm`}
+                hint="Optional; empty uses the service default"
+              >
+                <Input
+                  id={`${baseId}-rpm`}
+                  name="rateLimitRpm"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={rateLimitRpm}
+                  disabled={creating}
+                  onChange={(event) => setRateLimitRpm(event.target.value)}
                 />
               </FormField>
             </div>
@@ -634,6 +724,25 @@ export function ApiKeysPanel({
           <p>
             Revoke <strong>{revokeTarget.name}</strong> (<code>{revokeTarget.prefix}…</code>)?
             Any clients using this key will immediately lose access.
+          </p>
+        ) : null}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete API key permanently"
+        confirmLabel="Delete key"
+        destructive
+        busy={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+      >
+        {deleteTarget ? (
+          <p>
+            Delete <strong>{deleteTarget.name}</strong> (<code>{deleteTarget.prefix}…</code>)
+            permanently? This cannot be undone.
           </p>
         ) : null}
       </ConfirmDialog>

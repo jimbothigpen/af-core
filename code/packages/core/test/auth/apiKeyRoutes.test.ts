@@ -425,4 +425,80 @@ describe('apiKeyRoutes', () => {
       await db.cleanup();
     }
   });
+
+  it('permanently deletes a revoked key, audits it, and refuses an active key with 409', async () => {
+    const actor = createActor({ subject: user1Id, tenantId: 'acme', scopes: ['read:items'] });
+    const { router, store, audit, setActor } = setup({
+      actor,
+      tenantId: 'acme',
+      allowedScopes: ['read:items'],
+    });
+
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'zero', rateLimitRpm: 0 }))).status).toBe(400);
+    const createRes = await router(jsonReq('/api/keys', 'POST', { name: 'to-delete', scopes: ['read:items'] }));
+    const created = (await createRes.json()) as { id: string };
+
+    // An active key cannot be deleted for good.
+    const activeDelete = await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'));
+    expect(activeDelete.status).toBe(409);
+    expect((await store.list())[0]?.revokedAt).toBeNull();
+    expect(audit.rows.filter((r) => r.action === 'api_key.delete')).toHaveLength(0);
+
+    // Revoke first, then delete permanently.
+    expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
+    setActor(createActor({ subject: user2Id, tenantId: 'acme' }));
+    expect((await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'))).status).toBe(404);
+    setActor(createActor({ subject: user1Id, tenantId: 'other' }));
+    expect((await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'))).status).toBe(404);
+    setActor(actor);
+    const deleteRes = await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'));
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.headers.get('cache-control')).toBe('no-store');
+    const deleted = (await deleteRes.json()) as Record<string, unknown>;
+    expect(deleted).toMatchObject({ id: created.id, deleted: true });
+    expect(await store.list()).toEqual([]);
+
+    const deleteAudits = audit.rows.filter((r) => r.action === 'api_key.delete');
+    expect(deleteAudits).toHaveLength(1);
+    expect(deleteAudits[0]).toMatchObject({
+      actor: user1Id,
+      resourceType: 'api_key',
+      resourceId: created.id,
+      tenantId: 'acme',
+    });
+
+    // Gone for good.
+    expect((await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'))).status).toBe(404);
+  });
+
+  it('answers 404 for a permanent delete when the store has no delete function', async () => {
+    const actor = createActor({ subject: user1Id, tenantId: 'acme', scopes: ['read:items'] });
+    const fullStore = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });
+    const store = {
+      tenantId: fullStore.tenantId,
+      create: fullStore.create.bind(fullStore),
+      list: fullStore.list.bind(fullStore),
+      revoke: fullStore.revoke.bind(fullStore),
+      findByHash: fullStore.findByHash.bind(fullStore),
+      touchLastUsed: fullStore.touchLastUsed.bind(fullStore),
+    };
+    const audit = createInMemoryAuditStore();
+    const router = createApiKeyRoutes({
+      store,
+      authenticate: () => actor,
+      allowedScopes: ['read:items'],
+      audit,
+    });
+
+    const createRes = await router(jsonReq('/api/keys', 'POST', { name: 'no-delete', scopes: ['read:items'] }));
+    const created = (await createRes.json()) as { id: string };
+    expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
+
+    expect((await router(jsonReq('/api/keys', 'GET'))).headers.get('x-api-key-permanent-delete')).toBe('false');
+    const permanentDelete = await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'));
+    expect(permanentDelete.status).toBe(404);
+    expect(audit.rows.filter((r) => r.action === 'api_key.delete')).toHaveLength(0);
+    // The revoked key remains when the store cannot delete it.
+    expect((await fullStore.list())[0]?.id).toBe(created.id);
+  });
 });

@@ -183,9 +183,20 @@ const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
   /^\$\{[^{}]+\}$/,
 ];
 
+const PLACEHOLDER_FRAGMENTS: readonly string[] = [
+  'change-me',
+  'changeme',
+  'change_me',
+  'replace-me',
+  'replace_me',
+  'replaceme',
+  'placeholder',
+];
+
 /**
  * Returns `true` when `value` matches a known placeholder, template, or
- * published development secret (case-insensitively, ignoring surrounding whitespace).
+ * published development secret, or contains a placeholder fragment
+ * (case-insensitively, ignoring surrounding whitespace).
  */
 export function isPlaceholderSecret(value: string, extraPlaceholders?: readonly string[]): boolean {
   const normalized = value.trim().toLowerCase();
@@ -196,7 +207,10 @@ export function isPlaceholderSecret(value: string, extraPlaceholders?: readonly 
       if (normalized === extra.trim().toLowerCase()) return true;
     }
   }
-  return PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(normalized));
+  return (
+    PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(normalized)) ||
+    PLACEHOLDER_FRAGMENTS.some((fragment) => normalized.includes(fragment))
+  );
 }
 
 /**

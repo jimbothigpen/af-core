@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.8 — 2026-12-28
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` reports a service that uses `createOidcHandlers` and does not answer `/api/auth/oidc/login`, `/api/auth/oidc/callback` or `/api/auth/oidc/logout`, as a route file, a catch-all, or in the source of its own start program (`walk.start`); an approved exception for `oidc-sso` answers it. A service with sign-on under other addresses now fails the check. (`core-997`)
+- **Non-breaking** (`@agent-fabric/core`): `ApiKeysPanel` accepts and shows requests-per-minute limits; revoked keys can be permanently deleted after confirmation using `DELETE /api/keys/:id?permanent=true` with optional `store.delete`, the same rights as revoke, and `api_key.delete` audit events. (`core-992`)
+- **Non-breaking** (`@agent-fabric/core`): `createGuardedCache` in `@agent-fabric/core/cache` adds `invalidate(event)` and `subscribe(handler)` with `keysFor(event)` (exact keys, prefixes via `SCAN` + `DEL`, or full sweep), queuing pending invalidations across Redis outages and flushing them before any `get`, collapsing > 64 queued events into a single full sweep. (`core-996`)
+- **Non-breaking** (`@agent-fabric/core`): `createGuardedCache` in `@agent-fabric/core/cache` provides fail-open `get`, `set`, `del`, `countInWindow`, `probe`, and `close` with per-operation deadlines (default 250 ms), independent cache and counter circuit breakers (default 5 s), and `probe` bypass for readiness recovery. (`core-995`)
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): `installDrain` in `@agent-fabric/core/ops` marks HTTP keep-alive responses `Connection: close` from `SIGTERM` on, closes connections that become idle afterwards, and ignores repeat calls; `af-template` installs it in `src/instrumentation.ts`. (`core-993`)
+
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): `assertSecrets` and `validateSecret` refuse a secret that merely contains a placeholder fragment (`change-me`, `changeme`, `change_me`, `replace-me`, `replace_me`, `replaceme`, `placeholder`, in any case), so a service that used a value like `my-change-me-secret-123` may now be refused at start; the message names the setting, never the value. (`core-994`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): a failed migration step now names itself: `runAdvisoryMigrations` throws `MigrationError` (`migrationId`, `code`, `cause`; message `Migration <id> failed: <original message>`) and logs the id, code, table and constraint. Code that tests the class of an error thrown inside a step must read `cause`. (`core-998`)
+- **Non-breaking** (`@agent-fabric/core`): `createSqliteClient` now sets `busy_timeout` before checking/enabling WAL mode, skips `journal_mode = WAL` when already in WAL mode, and retries `SQLITE_BUSY` every 50 ms for up to 5 s so concurrent process startups on a new SQLite file succeed. (`core-991`)
+
 ## 0.4.7 — 2026-12-28
 
 ### Added

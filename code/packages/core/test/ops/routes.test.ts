@@ -112,5 +112,9 @@ describe('coreRoutes and OpenAPI canonical path merging', () => {
 
     const revokeKey = byId.get('revokeApiKey');
     expect(revokeKey?.responses).toHaveProperty('405');
+    expect(revokeKey?.responses).toHaveProperty('409');
+    const query = revokeKey?.query as z.ZodType;
+    expect(query.safeParse({ permanent: 'true' }).success).toBe(true);
+    expect(query.safeParse({ permanent: 'yes' }).success).toBe(false);
   });
 });

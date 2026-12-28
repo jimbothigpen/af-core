@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
 import { isSystemEnvName } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
+import { startArgs } from './walkStart.js';
 
 /** One entry of `catalogue` in `@agent-fabric/core/contract`. */
 export interface CatalogueEntry {
@@ -733,6 +734,102 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
   return own.filter(({ source }) => !browser.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
 }
 
+// ── sign-on routes ─────────────────────────────────────────────────────────
+
+const SIGN_ON = '/api/auth/oidc';
+const SIGN_ON_ROUTES = ['login', 'callback', 'logout'].map((step) => `${SIGN_ON}/${step}`);
+const HANDLERS = 'createOidcHandlers';
+
+const makesHandlers = (item: Imported): boolean => item.name === HANDLERS && item.module.startsWith('@agent-fabric/core');
+
+/** Whether a Next route file answers `address`; a catch-all does when it reaches the handlers. */
+function routeFileAnswers(scan: Scan, address: string, scans: readonly Scan[], files: ReadonlySet<string>): boolean {
+  const { file } = scan.source;
+  const route = /^(?:src\/)?(?:app\/(.*\/)?route|pages\/(.*))\.[cm]?[jt]sx?$/.exec(file.slice(packageRoot(file, files).length));
+  if (!route) return false;
+  const segments = (route[1] ?? route[2] ?? '').split('/')
+    .filter((segment) => segment && segment !== 'index' && !/^(\(.*\)|@.*)$/.test(segment));
+  const wanted = address.slice(1).split('/');
+  const rest = segments.findIndex((segment) => /^\[\[?\.\.\./.test(segment));
+  const matches = (segment: string, i: number): boolean => segment === wanted[i] || /^\[[^.]/.test(segment);
+  if (rest < 0 && segments.length === wanted.length && segments.every((segment, i) => segment === wanted[i])) return true;
+  const catchAll = rest < 0
+    ? segments.length === wanted.length && segments.every(matches)
+    : segments.slice(0, rest).every(matches) && (rest < wanted.length || segments[rest]!.startsWith('[['));
+  return catchAll && reached(scan, scans).some((next) => next.imports.some(makesHandlers));
+}
+
+/** A file and what it imports locally. */
+function reached(start: Scan, scans: readonly Scan[]): Scan[] {
+  const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));
+  const known = new Set(byFile.keys());
+  const seen = new Set<Scan>([start]);
+  for (const scan of seen) {
+    for (const module of loadedModules(scan)) {
+      const next = byFile.get(localFile(scan.source.file, module, known) ?? '');
+      if (next) seen.add(next);
+    }
+  }
+  return [...seen];
+}
+
+/**
+ * The addresses a program's source answers: texts and patterns that are a path.
+ * A full URL or a redirect address says where to go, not what is answered.
+ */
+function programPaths(scans: readonly Scan[]): string[] {
+  const t = getTs();
+  const paths: string[] = [];
+  for (const { source } of scans) {
+    walkNodes(source.ast, (node) => {
+      const text = t.isRegularExpressionLiteral(node)
+        ? node.text.slice(1, node.text.lastIndexOf('/')).replace(/\\\//g, '/').replace(/^\^|\$$/g, '')
+        : stringText(node);
+      if (text !== undefined && !/redirect|callbackUrl/i.test(holderName(node))) {
+        paths.push(text.replace(/^(?:GET|POST) /, ''));
+      }
+    });
+  }
+  return paths;
+}
+
+/** A prefix or pattern that takes every address below sign-on. */
+const BELOW_SIGN_ON_RE = /^\/api\/auth(?:\/oidc\/(?:$|\*|:|\(|\.\*)|\/\*)/;
+
+/** The scan of `walk.start` of af-verify.json, when the service has its own start program. */
+function startProgram(dir: string, scans: readonly Scan[], errors: string[]): Scan | undefined {
+  try {
+    const config = JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as { walk?: { start?: unknown } } | null;
+    if (config?.walk?.start === undefined) return undefined;
+  } catch {
+    // No file, or one that `loadAnswers` reports.
+    return undefined;
+  }
+  try {
+    const file = relative(resolve(dir), startArgs(resolve(dir), 0)[0]!).replace(/\\/g, '/');
+    return scans.find((scan) => scan.source.file === file);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+    return undefined;
+  }
+}
+
+/** Where the service makes core's sign-on handlers, and which of their addresses it does not answer. */
+function signOnRoutes(dir: string, scans: readonly Scan[], files: readonly string[], errors: string[]):
+  { places: AlignmentFinding[]; missing: string[] } {
+  const running = scans.filter(({ source }) => !TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file));
+  const places = running.flatMap((scan) =>
+    scan.imports.filter(makesHandlers).slice(0, 1).map((item) => ({ replaces: HANDLERS, file: scan.source.file, line: item.line })));
+  if (places.length === 0) return { places, missing: [] };
+  const known = new Set(files);
+  const start = startProgram(dir, scans, errors);
+  const paths = start ? programPaths(reached(start, scans)) : [];
+  const missing = SIGN_ON_ROUTES.filter((address) =>
+    !running.some((scan) => routeFileAnswers(scan, address, scans, known)) &&
+    !paths.some((path) => path.replace(/\/?(?:\?.*)?$/, '') === address || BELOW_SIGN_ON_RE.test(path)));
+  return { places, missing };
+}
+
 // ── af-verify.json ─────────────────────────────────────────────────────────
 
 export interface Exception {
@@ -879,6 +976,8 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     }
   }
 
+  const signOn = signOnRoutes(dir, scans, files, errors);
+
   const entries = catalogue.map((entry): AlignmentItem => {
     const used = scans
       .filter(({ source }) =>
@@ -919,22 +1018,31 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
       else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
     }
 
+    // Missing sign-on routes are answered under the entry that brings the handlers.
+    const routes = Object.values(entry.exports).some((names) => names.includes(HANDLERS)) ? signOn : { places: [], missing: [] };
+    const unrouted = routes.missing.length > 0 ? routes.places : [];
+    let routeErrors = routes.missing.map((address) =>
+      `no sign-on route ${address} (${routes.places.map((found) => `${found.file}:${found.line}`).join(', ')} uses ${HANDLERS}). ` +
+      `Add the route, or add an approved exception for "${entry.id}" (reason, coreLacks, approvedBy, files)`);
+
     let uncovered = own;
     if (complete(exception)) {
       const paths = exception.files!;
       uncovered = own.filter((found) => !paths.some((path) => names(path, found.file)));
+      if (paths.some((path) => unrouted.some((found) => names(path, found.file)))) routeErrors = [];
       for (const path of paths) {
-        if (!own.some((found) => names(path, found.file))) {
+        if (![...own, ...unrouted].some((found) => names(path, found.file))) {
           errors.push(`exception for "${entry.id}": no own version in ${path}; remove it from files`);
         }
       }
       // Where the source can show every own version and shows none, the exception is stale.
-      if (used.length > 0 && own.length === 0 && notSearched.length === 0) {
+      if (used.length > 0 && own.length === 0 && unrouted.length === 0 && notSearched.length === 0) {
         errors.push(`exception for "${entry.id}" is not needed: core's part is used and no own version is left; remove it`);
-      } else if (uncovered.length === 0) {
+      } else if (uncovered.length === 0 && routeErrors.length === 0) {
         return item('excepted', exception);
       }
     }
+    errors.push(...routeErrors);
     if (uncovered.length > 0) {
       const places = uncovered.map((found) => `${found.file}:${found.line} (${found.replaces})`).join(', ');
       errors.push(`own version of "${entry.id}": ${places}. Use core, or add an approved exception (reason, coreLacks, approvedBy, files)`);
