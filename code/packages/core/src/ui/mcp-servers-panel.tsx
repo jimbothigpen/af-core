@@ -414,7 +414,7 @@ export function McpServersPanel({ api, isAdmin, usedBy, onChanged, className }: 
         </p>
       ) : null}
 
-      <Section title="MCP Servers" description="External Model Context Protocol servers available to this workspace.">
+      <Section description="External Model Context Protocol servers available to this workspace.">
         <Toolbar
           actions={
             <button type="button" disabled={busy} onClick={formOpen ? closeForm : openCreate} className={BTN_PRIMARY}>

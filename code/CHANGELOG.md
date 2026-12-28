@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk --local` (also with `--api`) starts a service with its own start program, named as `"walk": {"start": ["node", "src/server.ts"]}` in `af-verify.json`, and a service that does not get ready is reported with the last 10 lines of its output. (`core-990`)
+
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): MCP servers names the agents/functions using them through `usedBy` on the routes, list response and panel, or explains that servers are saved for later when none use them. (`core-989`)
 
 - **Non-breaking** (`@agent-fabric/core`): what an MCP gateway needs from `createMcpClient`: `listResources`, `listResourceTemplates`, `readResource`, `signal` for each of these and `listTools`, `session: 'auto' | 'stateless'`, `maxRedirects`, `fetch` (after `safeFetch`'s address check, without DNS pinning) and `maxResultBytes: 0` for no limit. An HTTP refusal is now an `McpProtocolError` with `status`, `retryAfter` and `body`; `body_too_large` carries `status` and `bytesRead`. (`core-980`)
@@ -21,6 +23,7 @@
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` step 11 now checks `/api/auth/capabilities` and accepts local-only (immediate form), SSO-only (`Sign in with SSO` button without form), and both (`Sign in with SSO` button plus two-field form after clicking `Local admin sign in`). (`core-988`)
 - **Non-breaking** (`@agent-fabric/verify`): `--strict-contract --url` checks OpenAPI list pagination (`items`, `nextCursor`, `limit`, `cursor`) and rejects legacy fields/queries; always-complete lists declare `x-complete-list: true`. Rights checks read scope `id` as well as `name` and reject non-core verbs. Document API-backed page search (checked by the walk, not strict-contract). (`core-983`)
 - **Non-breaking** (`@agent-fabric/core`): the `listApiKeys` OpenAPI route declares `limit`, `cursor` and `nextCursor`, matching the handler. (`core-983`)
+- **Non-breaking** (`@agent-fabric/core`): `McpServersPanel` drops its duplicate `"MCP Servers"` heading while keeping its description. (PM fix)
 
 ## 0.4.6 — 2026-12-28
 
