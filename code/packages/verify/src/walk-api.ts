@@ -12,11 +12,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomInt } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createRequire } from 'node:module';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkApiRequestsCoverage, type ApiRequestRecord } from './http.js';
+import { startArgs, watchOutput } from './walkStart.js';
 
 export interface FakeApiWalkServer {
   url: string;
@@ -425,8 +425,7 @@ export async function runWalkApi(options: WalkApiOptions): Promise<WalkApiResult
       const port = await getFreePort();
       baseUrl = `http://127.0.0.1:${port}`;
       dataDir = mkdtempSync(join(tmpdir(), 'af-walk-api-'));
-      const require = createRequire(join(options.dir, 'package.json'));
-      const nextBin = require.resolve('next/dist/bin/next');
+      const args = startArgs(options.dir, port);
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
@@ -445,12 +444,17 @@ export async function runWalkApi(options: WalkApiOptions): Promise<WalkApiResult
         APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
         ...(options.databaseUrl ? { DB_BACKEND: 'postgres', DATABASE_URL: options.databaseUrl } : {}),
       };
-      child = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(port)], {
+      child = spawn(process.execPath, args, {
         cwd: options.dir,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      await waitForHealth(baseUrl, child, timeoutMs);
+      const notReady = watchOutput(child);
+      try {
+        await waitForHealth(baseUrl, child, timeoutMs);
+      } catch (error) {
+        throw await notReady(error instanceof Error ? error.message : String(error));
+      }
     }
 
     const ctx: WalkApiStepContext = {

@@ -15,7 +15,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,6 +23,7 @@ import { checkApiRequestsCoverage, type ApiRequestRecord } from './http.js';
 import type { WalkApiOptions, WalkApiResult } from './walk-api.js';
 import { FAKE_CHAT_MODEL, FAKE_TOOL_NAME, startFakeServer, type FakeServer } from './walkFake.js';
 import { parseCookieFile } from './shell.js';
+import { NOT_READY, startArgs, watchOutput } from './walkStart.js';
 
 export { startFakeServer } from './walkFake.js';
 
@@ -48,6 +48,8 @@ export class WalkSkip extends Error {}
 
 function firstLine(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
+  // The last lines of the service are part of this finding.
+  if (message.startsWith(NOT_READY)) return message;
   // Playwright adds a call log; its first lines say what was waited for.
   const lines = message.replace(/\u001b\[[0-9;]*m/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
   const waited = lines.find((line) => line.startsWith('- waiting for'));
@@ -992,13 +994,13 @@ function freePort(): Promise<number> {
   });
 }
 
-async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<LocalService> {
+export async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<LocalService> {
   // Loaded here, so that the other commands of the built CLI need no core.
   const { hashPassword } = await import('@agent-fabric/core/auth');
   const root = resolve(dir);
-  if (!existsSync(join(root, '.next'))) throw new Error(`no build in ${root}: run npm run build first`);
-  const nextBin = createRequire(join(root, 'package.json')).resolve('next/dist/bin/next');
   const port = await freePort();
+  const args = startArgs(root, port);
+  if (!existsSync(join(root, '.next'))) throw new Error(`no build in ${root}: run npm run build first`);
   const base = `http://127.0.0.1:${port}`;
   const dataDir = mkdtempSync(join(tmpdir(), 'af-walk-'));
   const operator = { username: 'walk-operator', password: newPassword() };
@@ -1007,6 +1009,8 @@ async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<LocalSer
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     NODE_ENV: 'production',
+    PORT: String(port),
+    HOSTNAME: '127.0.0.1',
     PUBLIC_URL: base,
     AF_TEMPLATE_AUTH_COOKIE_SECURE: 'false',
     AUTH_SESSION_SECRET: randomBytes(32).toString('hex'),
@@ -1020,26 +1024,24 @@ async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<LocalSer
   for (const name of ['DB_BACKEND', 'DATABASE_URL']) if (process.env[name]) env[name] = process.env[name];
 
   let child: ChildProcess | undefined;
-  let output = '';
   const start = async () => {
-    const started = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(port)], {
+    const started = spawn(process.execPath, args, {
       cwd: root,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child = started;
-    for (const stream of [started.stdout, started.stderr]) {
-      stream!.on('data', (chunk: Buffer) => {
-        output = (output + String(chunk)).slice(-4000);
-      });
-    }
+    const notReady = watchOutput(started);
     const deadline = Date.now() + 60_000;
+    let last = 0;
     while (Date.now() < deadline && started.exitCode === null) {
       const status = await fetch(`${base}/api/ready`).then((response) => response.status, () => 0);
       if (status === 200) return;
+      last = status;
       await new Promise((done) => setTimeout(done, 200));
     }
-    throw new Error(`the service did not get ready:\n${output}`);
+    const reason = started.exitCode !== null ? `exited with code ${started.exitCode}` : last ? `HTTP ${last}` : 'no answer';
+    throw await notReady(reason);
   };
   const halt = async () => {
     const running = child;
