@@ -1,0 +1,53 @@
+# Service standard
+
+Operator decision, 2026-12-27, after comparing ten services: everything that can be the same in all services is the same. An exception needs a very good reason and explicit operator approval. Report the place and reason to the PM; do not grant an exception yourself. Workers make no live changes.
+
+[code/template](../../code/template) is the reference for shared files, names, versions, and CI. The numbers below are stable rule identifiers for the service-standard check; keep them when referring to findings. This page specifies the standard, not a claim that every existing service already complies.
+
+## 1. Repository
+
+Use the files and names from `code/template`: `test/`, `entrypoint.sh`, configuration files as `.mjs`, `af-verify.json`, `compose.yaml`, `.env.example`, `.dockerignore`, README, CHANGELOG, LICENSE (MIT), SECURITY, CONTRIBUTING, `docs/ARCHITECTURE.md`, and `docs/CHARTER.md`. Do not add service-owned Prettier or lint configuration.
+
+## 2. Packages
+
+Use the template's exact version ranges for `next`, `react`, `typescript`, `tailwindcss`, `eslint`, `vitest`, `zod`, `drizzle-orm`, and `pg`, and the template's `engines.node` range. Service packages must be `private` and use license `MIT`.
+
+## 3. Scripts
+
+Provide `build`, `dev`, `icons`, `lint`, `start`, `test`, `typecheck`, and `verify`. Run tests with Vitest (`vitest`).
+
+## 4. Image
+
+Use the template's Node image pinned by digest. Run as user `node`, expose port `3000`, and define a `HEALTHCHECK` on `/api/health`. Set `org.opencontainers.image.version`, `org.opencontainers.image.revision`, and `org.opencontainers.image.source` labels.
+
+## 5. Deployment
+
+Start the new container before stopping the old one. Automatically roll back on failure. Set a memory limit and the same three image labels from rule 4 on the deployed container. Name Docker secrets `af_<service>_<setting in lower case>_v<n>`, using the setting's name from the contract, lowercased, and the secret version for `<n>`.
+
+## 6. Rights
+
+Name rights `<service>:<thing>:<verb>`. Allowed verbs are `read`, `write`, `delete`, `run`, and `approve`. Only `<service>:admin` has two parts.
+
+## 7. Audit actions
+
+Name audit actions `<thing>.<verb>`, in lower case. Record tool calls as core writes them: `mcp.tool.call`, with the tool in `resource_id`. Do not audit reads of health, readiness, or pages, or heartbeats.
+
+## 8. Redis names
+
+Use `af:<service>:<purpose>:…` through core's Redis prefix, rather than constructing a separate service prefix.
+
+## 9. Addresses
+
+Use core's addresses for everything common: `/api/keys`, never `/api/api-keys`. Service-owned addresses use plural nouns: `/api/<things>/{id}`.
+
+## 10. Logs
+
+Use core's logger. Emit one JSON line per event with service, version, and request id. Do not use `console` in server code.
+
+## 11. CI
+
+Use the template's single workflow file unchanged.
+
+## 12. Other languages and headless services
+
+Services in another language or without a web interface, including af-schd's server, af-orch, and af-fntn's worker, follow every point that does not name a Node tool. This is not a blanket exemption from the service standard; any further exception needs operator approval.
