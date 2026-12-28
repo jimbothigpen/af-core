@@ -225,11 +225,14 @@ export async function callRemoteTool(
 | `url` | Required | Target Streamable HTTP MCP endpoint URL |
 | `token` | `undefined` | Optional Bearer token or sync/async provider (`() => string \| Promise<string>`) sent in `Authorization`; a provider is re-invoked once on `401` and retried if the token changed |
 | `timeoutMs` (`DEFAULT_MCP_CLIENT_TIMEOUT_MS`) | `30_000` | Per-request timeout in ms |
-| `maxResultBytes` (`DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES`) | `1_048_576` (`1024 * 1024`) | Maximum HTTP response body size in bytes |
+| `maxResultBytes` (`DEFAULT_MCP_CLIENT_MAX_RESULT_BYTES`) | `1_048_576` (`1024 * 1024`) | Maximum HTTP response body size in bytes; `0` means no limit (`timeoutMs` still applies) |
+| `session` | `'auto'` | `'auto'` negotiates and keeps the server's session; `'stateless'` sends each request alone |
+| `maxRedirects` | `5` | Redirects followed per request; `0` refuses a redirect |
+| `fetch` | `undefined` | Sends the requests after `safeFetch`'s checks (see below) |
 | `egress` | `'public'` (`safeFetch` default) | `'public'`, `'private'`, or `'any'` forwarded to `safeFetch` |
 | `retries` (`DEFAULT_MCP_CLIENT_RETRIES`) | `0` | Retries on transient transport / `429` / `503` (and `502`/`504`/timeout on non-`tools/call`) |
-| `maxPages` | `100` | Maximum `tools/list` pagination pages (positive safe integer) |
-| `maxTools` | `1000` | Maximum total tools collected by `listTools` (positive safe integer) |
+| `maxPages` | `100` | Maximum pagination pages of any list call (positive safe integer) |
+| `maxTools` | `1000` | Maximum total entries collected by any list call: tools, resources or templates (positive safe integer) |
 | `headers` | `undefined` | Extra headers merged into every request |
 | `allowedPorts` | `[80, 443]` + `url` port | Forwarded to `safeFetch`. Setting it replaces the default, including the port of `url`: normally leave it out |
 | `allowedHosts` | `undefined` (`OUTBOUND_ALLOWED_HOSTS`) | Hosts that may be private; forwarded to `safeFetch`. Setting it, even to `[]`, replaces the environment value |
@@ -239,8 +242,35 @@ export async function callRemoteTool(
 - Outbound MCP requests run through `safeFetch`, blocking loopback, private, and metadata IPs unless `egress` or `allowedHosts` permits them.
 - `listTools` automatically paginates through `nextCursor` (detecting duplicate cursors) up to `maxPages` and `maxTools`.
 - Tool failures (`isError: true`) throw `McpToolError` with `toolName`, `content`, and `structuredContent`, and malformed server replies throw `McpProtocolError`.
-- Expired sessions (`404`) or server protocol downgrades automatically trigger one re-negotiation and retry.
+- With `session: 'auto'`, expired sessions (`404`) or server protocol downgrades automatically trigger one re-negotiation and retry.
 - When using `loadMcpTools` with an `@modelcontextprotocol/client` `Client`, stopping an agent run forwards its `AbortSignal` to `client.callTool` as `{ signal }` so in-flight tool calls abort immediately.
+
+### Resources, errors and gateways
+
+`createMcpClient` also has `listResources`, `listResourceTemplates` and `readResource({ uri })`. Every list call and `readResource` take `{ signal }` as their second argument; `listTools` does too:
+
+```ts
+import { McpProtocolError, createMcpClient } from '@agent-fabric/core/mcp';
+import { SafeFetchError } from '@agent-fabric/core/net';
+
+export async function readFirst(url: string, signal: AbortSignal) {
+  const client = createMcpClient({ url, session: 'stateless', maxRedirects: 0 });
+  try {
+    const { resources } = await client.listResources(undefined, { signal });
+    return resources[0] ? await client.readResource({ uri: resources[0].uri }, { signal }) : null;
+  } catch (error) {
+    if (error instanceof McpProtocolError && error.status === 429) return { retryAfter: error.retryAfter };
+    if (error instanceof SafeFetchError && error.code === 'body_too_large') return null;
+    throw error;
+  }
+}
+```
+
+- **Sessions.** `'stateless'` sends no `initialize`, no discovery and no session id, speaks protocol `2025-06-18` and repeats nothing on `404`. Use it only for a server that accepts a request without a handshake; a server that speaks only `2026-07-28` or later needs `'auto'`.
+- **Refusals.** An HTTP status other than 2xx throws an error that is an `McpProtocolError` with `status`, `retryAfter` (the header as sent) and `body` (the first 4 KiB). An answer that is not MCP carries `status` and `body` too. A JSON-RPC `error` in an answer is thrown as before and has none of these.
+- **The body is the other server's text.** It can hold secrets. The client never logs it and it is not part of the message, `JSON.stringify` or `util.inspect`; do not log it yourself or pass it on unchecked.
+- **Too large.** `body_too_large` is a `SafeFetchError` with `status` and `bytesRead` (type `McpBodyTooLargeError`), also when the large answer was a refusal; it then has no `body` or `retryAfter`.
+- **Your own `fetch`.** Before every request and every redirect the client checks the URL, port and addresses as `safeFetch` does (`egress`, `allowedPorts`, `allowedHosts`); this cannot be turned off. Time limit, size limit and redirect rules stay. What is lost is pinning: your `fetch` resolves the name again, so a server that changes its DNS answer between the two (rebinding) is not caught. Leave `fetch` out unless you need it, and do not let it follow redirects itself (the client passes `redirect: 'manual'`).
 
 ### How to go back
 
@@ -457,6 +487,8 @@ export async function mcpServers(db: DbClient, authorize: McpServerRoutesOptions
 - Mount `route` for `GET`, `POST`, `PATCH` and `DELETE` on `/api/mcp-servers` and everything below it, and add `buildMcpServerOpenApiRoutes()` to the OpenAPI description.
 - `authorize(request, action)` accepts a session or an API key and checks the right for `list`, `create`, `update`, `delete` or `test`. It returns the actor (with `groups`), `null` (401) or a refusal. Admins (role `admin` or scope `*`) manage shared servers; everyone manages their own.
 - In the page: `standardSettingsSections({ mcpServers: true, ... })`.
+- Pass `usedBy: ['Research agent', 'Import function']` to `createMcpServerRoutes` to name the service's agents or functions wired to these servers. `GET /api/mcp-servers` returns this service-wide `usedBy` array alongside `items` and `nextCursor`, including when the list is empty. Omitted `usedBy` means `[]`; registering a server does not itself wire an agent to it.
+- `mcpServersApi()` carries this metadata to `McpServersPanel` through `getUsedBy()`. A custom panel can instead pass `usedBy?: string[]` directly (also through `standardSettingsSections({ mcpServers: { api, isAdmin, usedBy } })`). Above the list it says `Used by: Research agent, Import function.` or `No agent of this service uses MCP servers yet. Servers you add here are saved for later.` The template uses the latter: its settings agent does not call external MCP servers.
 - In a session: `await registry.resolveMcpServers(user)` gives the servers the user may use, each with `required`, `effectiveDefault` and a `client` that applies the auth header, the address checks and the allowed tools.
 
 ### Settings and defaults
@@ -467,7 +499,7 @@ export async function mcpServers(db: DbClient, authorize: McpServerRoutesOptions
 
 ### What changes for users
 
-- The list answers `{ items, nextCursor }`; the auth value is never returned, and the field is `authHeaderValue`.
+- The list answers `{ items, nextCursor, usedBy }`; the auth value is never returned, and the field is `authHeaderValue`.
 - A new address of another origin needs the auth value entered again.
 - Own choices move from `users.preferences.mcpDefaultServerIds` into `mcp_client_server_choices`.
 

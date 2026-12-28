@@ -938,6 +938,12 @@ export function UserSearch({ load }: { load(query: string, signal: AbortSignal):
 - Props: `label` (required), `onSearch`, `value`, `placeholder`, `queryParam` (default `'q'`, `null` keeps the address unchanged), `delayMs`, `resultCount`.
 - Back and forward buttons update the field.
 
+#### The search word (`core-986`)
+
+A list that can be searched takes the query parameter `q`: optional, at most 200 characters (`listContract.search`). A page address uses the same name, which is the default of `queryParam`; `onSearch` sends the text to the API as `q`. MCP tools keep `query`.
+
+`af-verify --strict-contract --url <base-url>` reports a list operation in `/api/openapi.json` with a parameter `search`, `query`, `searchQuery`, `search_query` or `text` and no `q`. Rename the parameter to `q` in the route, its OpenAPI description and every caller. A list without a search is no finding.
+
 ### `af-verify --strict-contract` (`core-924`)
 
 ```bash

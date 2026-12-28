@@ -57,6 +57,7 @@ export type McpServerUpdate = Partial<McpServerInput>;
 
 export interface McpServersApi {
   list(): Promise<McpServer[]>;
+  getUsedBy?(): string[];
   create(input: McpServerInput): Promise<unknown>;
   update(id: string, patch: McpServerUpdate): Promise<unknown>;
   remove(id: string): Promise<unknown>;
@@ -66,6 +67,7 @@ export interface McpServersApi {
 export interface McpServersPanelProps {
   api: McpServersApi;
   isAdmin: boolean;
+  usedBy?: string[];
   onChanged?(): Promise<void> | void;
   className?: string;
 }
@@ -119,7 +121,7 @@ const emptyForm = (): FormState => ({
   toolMode: 'all',
 });
 
-export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServersPanelProps): ReactNode {
+export function McpServersPanel({ api, isAdmin, usedBy, onChanged, className }: McpServersPanelProps): ReactNode {
   const idPrefix = useId();
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -397,6 +399,7 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
   const extraAllowedTools = form.allowedTools.filter((name) => !offeredNames.has(name));
   const showToolsSection = testResult !== null || form.allowedTools.length > 0;
   const showInitialState = !hasLoadedRef.current && (loading || Boolean(loadError));
+  const consumers = usedBy ?? api.getUsedBy?.() ?? [];
 
   return (
     <div data-panel="mcp-servers" className={cx('space-y-6', className)}>
@@ -423,6 +426,12 @@ export function McpServersPanel({ api, isAdmin, onChanged, className }: McpServe
             {servers.length} server{servers.length === 1 ? '' : 's'}
           </span>
         </Toolbar>
+
+        <p className="text-sm text-af-dark-300 dark:text-af-light-300">
+          {consumers.length > 0
+            ? `Used by: ${consumers.join(', ')}.`
+            : 'No agent of this service uses MCP servers yet. Servers you add here are saved for later.'}
+        </p>
 
         {formOpen ? (
           <Card title={editingId ? 'Edit MCP server' : 'New MCP server'}>

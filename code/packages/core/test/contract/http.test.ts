@@ -78,6 +78,12 @@ async function expectContract(res: Response, name: keyof typeof httpContract, me
   return body;
 }
 
+describe('listContract.search', () => {
+  it('names the search word of HTTP lists and page addresses', () => {
+    expect(listContract.search).toEqual({ query: 'q', maxChars: 200 });
+  });
+});
+
 describe('httpContract', () => {
   let client: SqliteDbClient;
 

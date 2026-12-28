@@ -3,7 +3,6 @@ import {
   ModelSlotRunner,
   resolveSlotRunner,
   type ModelSlotRunnerContext,
-  type RoleTarget,
 } from './slotRunner.js';
 
 export type SpeechTranscriptionResult = {
@@ -88,8 +87,8 @@ export async function extractTextWithOcr(
 }
 
 /**
- * Transcribes audio via the `stt` role (`/audio/transcriptions`), falling back
- * to `audioUnderstanding` if configured. Fails open (returns null) if unavailable.
+ * Transcribes audio via the `stt` role (`/audio/transcriptions`).
+ * Fails open (returns null) if unavailable.
  */
 export async function transcribeAudio(
   buffer: Buffer,
@@ -98,35 +97,15 @@ export async function transcribeAudio(
   runnerOrContext: ModelSlotRunner | ModelSlotRunnerContext,
 ): Promise<SpeechTranscriptionResult | null> {
   const runner = resolveSlotRunner(runnerOrContext);
-  const sttSlot = runner.getRoleSlot('stt');
-  const audioSlot = runner.getRoleSlot('audioUnderstanding');
-  const candidates: { role: string; target: RoleTarget }[] = [];
-
-  if (sttSlot?.enabled && sttSlot.targets.length > 0) {
-    for (const target of await runner.orderedCandidates(
-      'stt',
-      sttSlot.targets,
-      45_000,
-    )) {
-      candidates.push({ role: 'stt', target });
-    }
-  }
-  if (audioSlot?.enabled && audioSlot.targets.length > 0) {
-    for (const target of await runner.orderedCandidates(
-      'audioUnderstanding',
-      audioSlot.targets,
-      45_000,
-    )) {
-      candidates.push({ role: 'audioUnderstanding', target });
-    }
-  }
-
-  if (candidates.length === 0) {
+  const slot = runner.getRoleSlot('stt');
+  if (!slot?.enabled || slot.targets.length === 0) {
     return null;
   }
 
+  const ordered = await runner.orderedCandidates('stt', slot.targets, 45_000);
+
   return runner.runEntries(
-    candidates,
+    ordered.map((target) => ({ role: 'stt', target })),
     45_000,
     async ({ endpoint, fetchFn }) => {
       const form = new FormData();

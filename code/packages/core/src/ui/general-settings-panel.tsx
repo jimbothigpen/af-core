@@ -15,9 +15,28 @@ export interface GeneralSettingsPanelProps {
   api?: SettingsApi;
 }
 
-function hintFor(field: SettingsFieldItem, data: SettingsPayload): string {
+/** Turns an internal setting key (e.g. `agent.decisions.retentionDays`) into a readable label. */
+function labelFromKey(key: string): string {
+  const segments = key.split('.').filter(Boolean);
+  const relevant = segments.length > 2 ? segments.slice(1) : segments;
+  const words = relevant
+    .flatMap((segment) =>
+      segment
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .replace(/[_-]+/g, ' ')
+        .trim()
+        .split(/\s+/),
+    )
+    .filter(Boolean);
+  if (words.length === 0) return key;
+  const formatted = words.map((word) => (/^[A-Z]{2,}$/.test(word) ? word : word.toLowerCase())).join(' ');
+  return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+}
+
+function hintFor(field: SettingsFieldItem, data: SettingsPayload): ReactNode {
   const source = data.sources[field.key];
-  return [
+  const details = [
     field.description,
     source === 'environment' && field.env ? `Set by the environment variable ${field.env}.` : undefined,
     field.locked && source !== 'environment' ? 'Locked by the deployment.' : undefined,
@@ -26,6 +45,12 @@ function hintFor(field: SettingsFieldItem, data: SettingsPayload): string {
   ]
     .filter(Boolean)
     .join(' ');
+  return (
+    <>
+      {details ? <span className="block">{details}</span> : null}
+      <code className="block text-[11px]">{field.key}</code>
+    </>
+  );
 }
 
 /** The service's own settings, read and saved through `/api/settings`. */
@@ -51,7 +76,11 @@ export function GeneralSettingsPanel({ schema, api }: GeneralSettingsPanelProps)
     const fieldOptions: Record<string, FieldRendererFieldOverride> = {};
     const values: Record<string, unknown> = { ...data.values };
     for (const field of data.fields) {
-      fieldOptions[field.key] = { disabled: field.locked, hint: hintFor(field, data) };
+      fieldOptions[field.key] = {
+        disabled: field.locked,
+        label: field.label ?? schema.get(field.key)?.label ?? labelFromKey(field.key),
+        hint: hintFor(field, data),
+      };
       // The renderer takes a string as JSON text.
       if (field.type === 'json' && typeof values[field.key] === 'string') {
         values[field.key] = JSON.stringify(values[field.key]);

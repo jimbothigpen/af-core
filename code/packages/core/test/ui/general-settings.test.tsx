@@ -105,6 +105,26 @@ it('shows why the values could not be loaded', async () => {
   expect(host.querySelector('form')).toBeNull();
 });
 
+it('shows human-readable labels (from schema or key) with the key small below the field', async () => {
+  const labeledSchema = defineSettings({
+    title: { type: 'string', label: 'Site title', default: 'Wiki' },
+    'agent.decisions.retentionDays': { type: 'int', default: 90, description: 'Days to keep decisions.' },
+  });
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({
+    fields: [
+      { key: 'title', type: 'string', label: 'Site title', locked: false, restart: false },
+      { key: 'agent.decisions.retentionDays', type: 'int', locked: false, restart: false, description: 'Days to keep decisions.' },
+    ],
+    values: { title: 'Wiki', 'agent.decisions.retentionDays': 90 },
+    sources: { title: 'default', 'agent.decisions.retentionDays': 'default' },
+  })));
+  const host = await mount(<GeneralSettingsPanel schema={labeledSchema} />);
+  const labels = Array.from(host.querySelectorAll('label')).map((el) => el.textContent?.trim());
+  expect(labels).toEqual(['Site title', 'Decisions retention days']);
+  expect(host.querySelector('[data-field="agent.decisions.retentionDays"] code')?.textContent).toBe('agent.decisions.retentionDays');
+  expect(host.querySelector('[data-field="title"] code')?.textContent).toBe('title');
+});
+
 it('adds a General section for admins only, and none without own settings', () => {
   const admin = { isAdmin: true } as never;
   const ids = (input: Parameters<typeof standardSettingsSections>[0]) => standardSettingsSections(input).map((s) => s.id);

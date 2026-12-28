@@ -13,11 +13,14 @@ const CROSS_ORIGIN_ALLOWED_HEADER_SET = new Set(CROSS_ORIGIN_ALLOWED_HEADERS);
 
 export interface GuardedFetchOptions {
   egress?: 'public' | 'private' | 'any';
+  allowLoopback?: boolean;
   /** Explicit host allow-list; defaults to `OUTBOUND_ALLOWED_HOSTS` (or `SCRAPER_ALLOWED_INTERNAL_HOSTS`). */
   allowedHosts?: Iterable<string>;
   env?: NodeJS.ProcessEnv;
   allowedPorts?: Iterable<number | string>;
   connectTimeoutMs?: number;
+  /** Injectable resolver for tests. */
+  resolve?: (hostname: string) => Promise<{ address: string; family: number }[]>;
 }
 
 function requestOnce(target: ResolvedTarget, source: Request, signal: AbortSignal, connected: () => void): Promise<Response> {
@@ -148,8 +151,10 @@ export function createGuardedFetchWithConnectTimeout(
         request.signal.addEventListener('abort', abort, { once: true });
         void resolveTargets(url, {
           egress: options.egress,
+          allowLoopback: options.allowLoopback,
           allowedHosts,
           env: options.env,
+          resolve: options.resolve,
         }).then(resolve, reject).finally(() => {
           request.signal.removeEventListener('abort', abort);
         });

@@ -181,3 +181,191 @@ describe('walk /api/ coverage', () => {
     }
   });
 });
+
+describe('walk step 11 login page', () => {
+  interface LoginPageState {
+    ssoButton: boolean;
+    localButton: boolean;
+    usernameField: boolean;
+    passwordField: boolean;
+    onLocalClick?: (state: LoginPageState) => void;
+  }
+
+  function fakeBrowser(makeLoginState: () => LoginPageState) {
+    const makeLocator = (present: () => boolean, onClick?: () => void) => {
+      const loc: any = {
+        first: () => loc,
+        count: async () => (present() ? 1 : 0),
+        isVisible: async () => present(),
+        waitFor: async () => {
+          if (!present()) throw new Error('element not visible');
+        },
+        click: async () => {
+          if (!present()) throw new Error('element not visible');
+          onClick?.();
+        },
+      };
+      return loc;
+    };
+
+    const makePage = (state: LoginPageState, isSettings: { value: boolean }) => ({
+      setDefaultTimeout: () => {},
+      on: () => {},
+      goto: async (url: string) => {
+        isSettings.value = new URL(url).pathname === '/settings';
+        return { status: () => 200 };
+      },
+      locator: (selector: string) =>
+        makeLocator(() => isSettings.value && selector === '[data-component="settings-page"]'),
+      getByRole: (role: string, options?: { name?: string | RegExp }) => {
+        if (role === 'button' && options?.name === 'Sign in with SSO') {
+          return makeLocator(() => !isSettings.value && state.ssoButton);
+        }
+        if (role === 'button' && options?.name === 'Local admin sign in') {
+          return makeLocator(
+            () => !isSettings.value && state.localButton,
+            () => state.onLocalClick?.(state),
+          );
+        }
+        return makeLocator(() => false);
+      },
+      getByLabel: (label: string | RegExp) => {
+        const text = String(label);
+        if (text.includes('Username')) return makeLocator(() => !isSettings.value && state.usernameField);
+        if (text.includes('Password')) return makeLocator(() => !isSettings.value && state.passwordField);
+        return makeLocator(() => false);
+      },
+      close: async () => {},
+    });
+
+    const sessionPage = makePage(
+      { ssoButton: false, localButton: false, usernameField: false, passwordField: false },
+      { value: true },
+    );
+
+    return {
+      sessionPage,
+      browser: {
+        newContext: async () => ({
+          addCookies: async () => {},
+          cookies: async () => [{ name: 'sid', value: '1' }],
+          newPage: async () => makePage(makeLoginState(), { value: false }),
+          close: async () => {},
+        }),
+        close: async () => {},
+      },
+    };
+  }
+
+  async function runStep11(
+    capabilities: { local: boolean; oidc: boolean },
+    makeLoginState: () => LoginPageState,
+  ) {
+    const server = createServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/api/health') return res.end(JSON.stringify({ version: '1.0.0' }));
+      if (req.url === '/api/ready') return res.end(JSON.stringify({ ok: true }));
+      if (req.url === '/api/openapi.json') {
+        return res.end(JSON.stringify({ openapi: '3.1.0', info: { version: '1.0.0' }, paths: { '/api/health': { get: {} } } }));
+      }
+      if (req.url === '/api/auth/capabilities') {
+        return res.end(JSON.stringify({ ...capabilities, bootstrap: false }));
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const { browser, sessionPage } = fakeBrowser(makeLoginState);
+    const step11 = WALK_STEPS.find((s) => s.id === '11')!;
+    try {
+      const [result] = await runWalkSteps(
+        [step11],
+        {
+          base,
+          browser: browser as any,
+          write: false,
+          timeoutMs: 500,
+          cookies: [],
+          page: sessionPage as any,
+          session: { cookies: async () => [{ name: 'sid', value: '1' }] } as any,
+          created: [],
+          undo: [],
+          expected: [],
+          apiRequests: [],
+        },
+        { write: false },
+      );
+      return result!;
+    } finally {
+      server.close();
+    }
+  }
+
+  it('accepts local-only capabilities with an immediate two-field form', async () => {
+    const result = await runStep11({ local: true, oidc: false }, () => ({
+      ssoButton: false,
+      localButton: false,
+      usernameField: true,
+      passwordField: true,
+    }));
+    expect(result.status).toBe('passed');
+  });
+
+  it('accepts SSO-only capabilities with the SSO button and no form', async () => {
+    const result = await runStep11({ local: false, oidc: true }, () => ({
+      ssoButton: true,
+      localButton: false,
+      usernameField: false,
+      passwordField: false,
+    }));
+    expect(result.status).toBe('passed');
+  });
+
+  it('accepts both capabilities with the SSO button and a two-field form after clicking Local admin sign in', async () => {
+    const result = await runStep11({ local: true, oidc: true }, () => ({
+      ssoButton: true,
+      localButton: true,
+      usernameField: false,
+      passwordField: false,
+      onLocalClick: (state) => {
+        state.usernameField = true;
+        state.passwordField = true;
+      },
+    }));
+    expect(result.status).toBe('passed');
+  });
+
+  it('fails when the login page has neither button nor form', async () => {
+    const result = await runStep11({ local: true, oidc: true }, () => ({
+      ssoButton: false,
+      localButton: false,
+      usernameField: false,
+      passwordField: false,
+    }));
+    expect(result.status).toBe('missing');
+  });
+
+  it('fails when SSO-only capabilities show a sign-in form', async () => {
+    const result = await runStep11({ local: false, oidc: true }, () => ({
+      ssoButton: true,
+      localButton: false,
+      usernameField: true,
+      passwordField: true,
+    }));
+    expect(result.status).toBe('missing');
+  });
+
+  it('fails when both capabilities are on and clicking Local admin sign in does not open two fields', async () => {
+    const result = await runStep11({ local: true, oidc: true }, () => ({
+      ssoButton: true,
+      localButton: true,
+      usernameField: false,
+      passwordField: false,
+      onLocalClick: (state) => {
+        state.usernameField = true;
+      },
+    }));
+    expect(result.status).toBe('missing');
+  });
+});

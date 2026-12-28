@@ -110,8 +110,7 @@ export async function getModelHelpers(env: NodeJS.ProcessEnv = process.env) {
     env,
   });
   const runner = new ModelSlotRunner({
-    // The PII guard reads its slot under another name than the role key.
-    getRoleSlot: (name) => roles.getSlot((name === 'piiGuard' ? 'pii_guard' : name) as StandardModelRoleKey),
+    getRoleSlot: (name) => roles.getSlot(name as StandardModelRoleKey),
     resolveEndpoint,
   });
   const targetsOf = (role: StandardModelRoleKey) => {

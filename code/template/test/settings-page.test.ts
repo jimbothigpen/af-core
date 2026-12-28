@@ -199,6 +199,47 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
     expect(agentsContainer.querySelector('nav [aria-current="page"]')?.textContent).toBe('Agents');
   });
 
+  it('shows in template Settings that no agent uses MCP servers yet', async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/mcp-servers')) {
+        return new Response(JSON.stringify({ items: [], nextCursor: null, usedBy: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/auth/session')) {
+        return new Response(JSON.stringify({ authenticated: false }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    window.history.replaceState(null, '', '/settings?section=mcp-servers');
+    const container = mount(
+      createElement(SettingsPanel, {
+        service: 'af-template',
+        version: '0.2.1',
+        localEnabled: true,
+        oidcEnabled: false,
+        user: {
+          id: 'user-1',
+          username: 'alice',
+          displayName: 'Alice Admin',
+          email: 'alice@example.test',
+          role: 'admin' as const,
+          isActive: true,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      }),
+    );
+    await flushMicrotasks();
+    expect(container.querySelector('[data-panel="mcp-servers"]')).not.toBeNull();
+    expect(container.textContent).toContain('No agent of this service uses MCP servers yet. Servers you add here are saved for later.');
+  });
+
   it('gates /settings behind AuthGate so unauthenticated visitors do not see SettingsPage', async () => {
     const element = await SettingsRoutePage();
     const container = mount(element);

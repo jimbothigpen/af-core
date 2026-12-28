@@ -14,6 +14,7 @@ const VALID_SETTING_TYPES = new Set<SettingType>([
 
 export interface SettingFieldDefinition {
   type: SettingType;
+  label?: string;
   secret?: boolean;
   /** Dot-separated paths (or leaf keys) inside a `json`/`document` setting to encrypt individually. */
   secretPaths?: readonly string[];
@@ -76,6 +77,9 @@ export function defineSettings<T extends SettingsDefinition>(definition: T): Set
     }
     if (field.env !== undefined && (typeof field.env !== 'string' || field.env.trim() === '')) {
       throw new Error(`Invalid env name for setting "${key}"`);
+    }
+    if (field.label !== undefined && (typeof field.label !== 'string' || field.label.trim() === '')) {
+      throw new Error(`Invalid label for setting "${key}"`);
     }
     if (
       field.secretPaths !== undefined &&

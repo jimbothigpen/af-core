@@ -23,7 +23,7 @@ const PII_SYSTEM_PROMPT =
   'Detect and redact personally identifiable information (emails, phone numbers, SSNs, street addresses, credit cards, API keys/passwords, personal full names tied to private records) from the user text. Preserve search intent. Return ONLY valid JSON: {"redactedText":"...","hadPii":boolean,"entityTypes":["..."]}.';
 
 /**
- * Masks PII from outbound queries using the configured `piiGuard` role.
+ * Masks PII from outbound queries using the configured `pii_guard` role.
  */
 export async function scrubPii(
   text: string,
@@ -34,19 +34,19 @@ export async function scrubPii(
   }
 
   const runner = resolveSlotRunner(runnerOrContext);
-  const slot = runner.getRoleSlot('piiGuard');
+  const slot = runner.getRoleSlot('pii_guard');
   if (!slot?.enabled) {
     return { text, redacted: false, entityTypes: [], degraded: false };
   }
 
   const ordered = await runner.orderedCandidates(
-    'piiGuard',
+    'pii_guard',
     slot.targets,
     4000,
   );
 
   const result = await runner.runEntries<PiiScrubResult>(
-    ordered.map((target) => ({ role: 'piiGuard', target })),
+    ordered.map((target) => ({ role: 'pii_guard', target })),
     4000,
     async ({ endpoint, fetchFn }) => {
       const res = await fetchFn(`${endpoint.baseURL}/chat/completions`, {

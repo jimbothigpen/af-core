@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.7 — unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): MCP servers names the agents/functions using them through `usedBy` on the routes, list response and panel, or explains that servers are saved for later when none use them. (`core-989`)
+
+- **Non-breaking** (`@agent-fabric/core`): what an MCP gateway needs from `createMcpClient`: `listResources`, `listResourceTemplates`, `readResource`, `signal` for each of these and `listTools`, `session: 'auto' | 'stateless'`, `maxRedirects`, `fetch` (after `safeFetch`'s address check, without DNS pinning) and `maxResultBytes: 0` for no limit. An HTTP refusal is now an `McpProtocolError` with `status`, `retryAfter` and `body`; `body_too_large` carries `status` and `bytesRead`. (`core-980`)
+- **Non-breaking** (`@agent-fabric/core`): `safeFetch` and `createGuardedFetch` accept `allowLoopback` (defaulting to the existing behavior per `egress` mode) so services can permit private addresses while still refusing loopback, and `createGuardedFetch` accepts the `resolve` hook. (`core-981`)
+
+### Changed
+
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/models`, `@agent-fabric/verify`, `af-template`): Settings > Models now uses one full-width `Model` selection per role (with `"Other model ..."` for unlisted models), an ordered list of chosen models with up/down/remove controls and `"Add a fallback"`, and renames `"Fail open"` to `"Go on without this model if it fails"` with a one-line explanation. Settings > General and `defineSettings` support an optional `label` (humanized from the key when omitted, with the key shown small below the field); template, default provider, and `UIConfigField` settings include labels, and `af-verify --only walk` is updated for the new Models form. (`core-984`)
+- **Breaking** (`@agent-fabric/core`): `convertTable` checks every value before its first change and throws `MigrationValueError` with table, column, the primary key of the first ten rows, the number of all of them, and type and length of each value, never the value. Values that converted before now stop it: an upper-case UUID on PostgreSQL, a text time that is not ISO 8601, a `NULL` or empty id on SQLite, and text in a whole-number column on SQLite. A converter function now runs twice for every row. (`core-985`)
+- **Breaking** (`@agent-fabric/models`, `af-template`): `scrubPii` now uses `pii_guard` instead of `piiGuard` for slot lookup, target priority, and circuit-breaker events (no alias), `transcribeAudio` no longer falls back to `audioUnderstanding` (`stt` carries its own fallback list), and `af-template` and `modelRoleRoutes` no longer translate `piiGuard` in `getRoleSlot`. (`core-987`)
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): the list contract names the search word of HTTP lists and page addresses, `q` (`listContract.search`: optional, at most 200 characters; MCP tools keep `query`). `af-verify --strict-contract --url` now fails a service whose OpenAPI list has `search`, `query`, `searchQuery`, `search_query` or `text` instead of `q`. (`core-986`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` step 11 now checks `/api/auth/capabilities` and accepts local-only (immediate form), SSO-only (`Sign in with SSO` button without form), and both (`Sign in with SSO` button plus two-field form after clicking `Local admin sign in`). (`core-988`)
+- **Non-breaking** (`@agent-fabric/verify`): `--strict-contract --url` checks OpenAPI list pagination (`items`, `nextCursor`, `limit`, `cursor`) and rejects legacy fields/queries; always-complete lists declare `x-complete-list: true`. Rights checks read scope `id` as well as `name` and reject non-core verbs. Document API-backed page search (checked by the walk, not strict-contract). (`core-983`)
+- **Non-breaking** (`@agent-fabric/core`): the `listApiKeys` OpenAPI route declares `limit`, `cursor` and `nextCursor`, matching the handler. (`core-983`)
+
 ## 0.4.6 — 2026-12-28
 
 ### Added

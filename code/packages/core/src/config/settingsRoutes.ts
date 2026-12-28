@@ -32,6 +32,7 @@ export type SettingSource = 'environment' | 'saved' | 'default';
 export interface SettingsFieldItem {
   key: string;
   type: SettingType;
+  label?: string;
   secret: boolean;
   /** A change takes effect only after a restart. */
   restart: boolean;
@@ -185,6 +186,7 @@ function snapshot(options: SettingsWriteOptions): SettingsPayload {
     fields.push({
       key,
       type: field.type,
+      ...(field.label ? { label: field.label } : {}),
       secret: options.schema.isSecret(key),
       restart: field.restart === true,
       locked: options.manager.isLocked || source === 'environment',

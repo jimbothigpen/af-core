@@ -27,10 +27,15 @@ export interface ContractRoute {
   methods: Readonly<Record<string, ContractMethod>>;
 }
 
-/** Query parameters and answer fields of a list address. Both parameters are optional. */
+/**
+ * Query parameters and answer fields of a list address. All parameters are optional.
+ * `search` is the word an HTTP list or a page address searches by, for lists that
+ * can be searched; MCP tools call it `query` (`mcpContract.fields`).
+ */
 export const listContract = Object.freeze({
   query: Object.freeze(['limit', 'cursor'] as const),
   fields: Object.freeze(['items', 'nextCursor'] as const),
+  search: Object.freeze({ query: 'q', maxChars: 200 } as const),
 });
 
 const method = (right: ContractRight, statuses: readonly number[], fields: readonly string[] = []): ContractMethod => ({
@@ -178,7 +183,7 @@ export const httpContract = Object.freeze({
   mcpServers: {
     path: '/api/mcp-servers',
     methods: {
-      GET: method('signed_in', [200, 400, 401, 403, 405, 503], LIST),
+      GET: method('signed_in', [200, 400, 401, 403, 405, 503], [...LIST, 'usedBy']),
       POST: method('signed_in', [201, 400, 401, 403, 405, 413, 503], ['id', 'name', 'url', 'scope', 'hasAuthHeader']),
     },
   },

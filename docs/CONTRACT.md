@@ -161,7 +161,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `modelRoles` | `/api/model-roles` |  | GET | admin | 200, 401, 403, 405, 503 | `definitions`, `roles` |
 | `modelRoles` | `/api/model-roles` |  | PUT | admin | 200, 400, 401, 403, 405, 409, 413, 503 | `definitions`, `roles` |
 | `modelRolesTest` | `/api/model-roles/test` |  | POST | admin | 200, 400, 401, 403, 405, 413, 503 | `ok`, `latencyMs` |
-| `mcpServers` | `/api/mcp-servers` |  | GET | signed_in | 200, 400, 401, 403, 405, 503 | `items`, `nextCursor` |
+| `mcpServers` | `/api/mcp-servers` |  | GET | signed_in | 200, 400, 401, 403, 405, 503 | `items`, `nextCursor`, `usedBy` |
 | `mcpServers` | `/api/mcp-servers` |  | POST | signed_in | 201, 400, 401, 403, 405, 413, 503 | `id`, `name`, `url`, `scope`, `hasAuthHeader` |
 | `mcpServer` | `/api/mcp-servers/{id}` |  | PATCH | signed_in | 200, 400, 401, 403, 404, 405, 413, 503 | `id`, `name`, `url`, `scope`, `hasAuthHeader` |
 | `mcpServer` | `/api/mcp-servers/{id}` |  | DELETE | signed_in | 200, 401, 403, 404, 405, 503 | `id`, `deleted` |
@@ -169,6 +169,14 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `mcp` | `/api/mcp` |  | POST | token | 200, 202, 400, 401, 403, 404, 405, 413, 429, 500, 503 | `jsonrpc` |
 
 Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCursor`.
+
+A list that can be searched takes the optional query parameter `q` (at most 200 characters), and a page keeps its search text under the same name in its address. MCP tools call the word `query`.
+
+`af-verify --strict-contract --url <base-url>` reports a list in the OpenAPI document that has a parameter `search`, `query`, `searchQuery`, `search_query` or `text` instead of `q`. A list without a search is no finding.
+
+`af-verify --strict-contract --url <base-url>` reads `/api/openapi.json`: successful GET answers with an array `items` need `nextCursor` and query parameters `limit`, `cursor`. Answer fields `next`, `next_cursor`, `hasMore` and query parameters `offset`, `page` are findings, even beside the standard names. An always-complete list declares `x-complete-list: true` on its operation, response or schema; it need not declare pagination. Local OpenAPI references and `allOf` properties are followed.
+
+A page's search field must send its text to the API, not filter only rows already loaded. The walk (core-973), not the strict-contract check, covers search.
 
 ## Error Codes (`errorCodes`)
 
@@ -311,6 +319,7 @@ Lists accept the query parameters `limit`, `cursor` and answer `items`, `nextCur
 
 - Shape: `<service>:<thing>:<verb>` (only `<service>:admin` has two parts).
 - Allowed verbs: `read`, `write`, `delete`, `run`, `approve`.
+- `af-verify --strict-contract` reads both `name` and `id` in scope entries; the last part must be a core right verb or `admin`.
 
 ## Audit Actions (`auditContract`)
 

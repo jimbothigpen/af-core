@@ -1,5 +1,12 @@
 import type { PgTransactionClient, SqliteTransactionClient, TransactionClient } from './transaction.js';
-import { userSessionsForm } from './normalize.js';
+import {
+  checkRow,
+  collectMisfits,
+  converterFailed,
+  type CheckedValue,
+  type MisfitCollector,
+} from './convertCheck.js';
+import { MigrationValueError, userSessionsForm } from './normalize.js';
 
 export type CoreTableName =
   | 'app_config'
@@ -16,7 +23,11 @@ export type ColumnMapper =
 export interface ConvertTableOptions {
   /** Target core table name (`users`, `api_keys`, `audit_logs`, etc.). */
   table: CoreTableName | (string & {});
-  /** Mapping of `<core column>` to either `<old column>` or a row converter function. */
+  /**
+   * Mapping of `<core column>` to either `<old column>` or a row converter function.
+   * A function runs twice for every row, first to check the value and then to copy it,
+   * so it has to return the same for the same row.
+   */
   columns: Record<string, ColumnMapper>;
   /** Name for the renamed original table. Defaults to `<table>_before_core`. */
   backupName?: string;
@@ -687,6 +698,12 @@ function assertSyncConvertersForSqlite(
   }
 }
 
+class AsyncConverterError extends Error {
+  constructor(column: string) {
+    super(`Async column converter for "${column}" is not supported on SQLite`);
+  }
+}
+
 function mapRowSqlite(
   row: Record<string, unknown>,
   coreColumns: string[],
@@ -702,9 +719,7 @@ function mapRowSqlite(
       raw = mapper(row);
       if (isThenable(raw)) {
         Promise.resolve(raw).catch(() => {});
-        throw new Error(
-          `Async column converter for "${coreCol}" is not supported on SQLite`,
-        );
+        throw new AsyncConverterError(coreCol);
       }
     }
     if (raw === undefined) raw = null;
@@ -757,6 +772,93 @@ function assertSqliteFkCheckPasses(
       throw new Error(`Foreign key check failed on SQLite table "${tbl}" ${context}`);
     }
   }
+}
+
+/**
+ * Checks every value before the first change. Throws `MigrationValueError`, which
+ * names the column and the rows, never a value.
+ */
+async function checkValuesPg(
+  tx: PgTransactionClient,
+  validated: ReturnType<typeof validateConvertOptions>,
+): Promise<void> {
+  const { spec, table, batchSize, coreColumns, columns } = validated;
+  const qTable = quoteIdent(table);
+  // No row may arrive between the check and the copy.
+  await tx.client.query(`LOCK TABLE ${qTable} IN ACCESS EXCLUSIVE MODE`);
+  const { rows: meta } = await tx.client.query<{ name: string; type: string; key_position: number | null }>(
+    `SELECT a.attname::text AS name, t.typname::text AS type,
+            array_position(i.indkey::int2[], a.attnum) AS key_position
+     FROM pg_attribute a
+     JOIN pg_type t ON t.oid = a.atttypid
+     LEFT JOIN pg_index i ON i.indrelid = a.attrelid AND i.indisprimary
+     WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped`,
+    [qTable],
+  );
+  const primaryKey = meta
+    .filter((c) => c.key_position !== null)
+    .sort((a, b) => a.key_position! - b.key_position!)
+    .map((c) => c.name);
+  const types = new Map(meta.map((c) => [c.name, c.type]));
+  const collector = collectMisfits('postgres', spec, table, coreColumns, columns, primaryKey, types);
+  const directTimes = directTimeColumns(spec, coreColumns, columns);
+  const timeColumns = directTimes.map((source, i) => `, ${quoteIdent(source)}::text AS af_time_${i}`).join('');
+
+  let lastRow = '(0,0)';
+  while (true) {
+    const { rows: batch } = await tx.client.query<Record<string, unknown>>(
+      `SELECT *, ctid::text AS af_row${timeColumns} FROM ${qTable} WHERE ctid > $2::tid ORDER BY ctid LIMIT $1`,
+      [batchSize, lastRow],
+    );
+    if (batch.length === 0) break;
+    lastRow = String(batch[batch.length - 1]!.af_row);
+    for (const row of batch) {
+      const position = `ctid=${String(row.af_row)}`;
+      const exact = takeExactTimes(row, directTimes);
+      const values: CheckedValue[] = [];
+      for (const coreCol of coreColumns) {
+        try {
+          const [value] = await mapRow(row, [coreCol], columns, 'postgres', exact);
+          values.push({ value });
+        } catch (error) {
+          // A database error has aborted the transaction: nothing more can be read.
+          const fromDatabase = typeof error === 'object' && error !== null && 'severity' in error;
+          if (typeof columns[coreCol] !== 'function' || fromDatabase) throw error;
+          values.push(converterFailed(error));
+        }
+      }
+      checkRow(collector, row, position, values);
+    }
+  }
+  throwOnMisfits(collector);
+}
+
+function throwOnMisfits(collector: MisfitCollector): void {
+  const misfits = collector.misfits();
+  if (misfits.length > 0) throw new MigrationValueError(misfits);
+}
+
+/** Source columns that are copied as they are into a time column. */
+function directTimeColumns(
+  spec: CoreTableSpec,
+  coreColumns: string[],
+  columns: Record<string, ColumnMapper>,
+): string[] {
+  return coreColumns.flatMap((column) => {
+    const source = columns[column];
+    return typeof source === 'string' && spec.columnTypesPg[column] === 'timestamptz' ? [source] : [];
+  });
+}
+
+/** Takes the helper columns of a batch query off the row and returns the times as text. */
+function takeExactTimes(row: Record<string, unknown>, directTimes: string[]): Record<string, unknown> {
+  const exact: Record<string, unknown> = {};
+  directTimes.forEach((source, i) => {
+    exact[source] = row[`af_time_${i}`];
+    delete row[`af_time_${i}`];
+  });
+  delete row.af_row;
+  return exact;
 }
 
 async function convertTablePg(
@@ -819,6 +921,8 @@ async function convertTablePg(
       `Cannot convert table "${table}": foreign key "${first.constraint_name}" on table "${first.table_name}" references it`,
     );
   }
+
+  await checkValuesPg(tx, validated);
 
   const savedFks: PgSavedFk[] = [];
   const rewiredForeignKeys: Array<{ table: string; constraint: string }> = [];
@@ -957,10 +1061,7 @@ async function convertTablePg(
 
   const quotedCols = coreColumns.map(quoteIdent).join(', ');
   // A `Date` holds milliseconds only: a time that is copied as it is travels as text and keeps its microseconds.
-  const directTimes = coreColumns.flatMap((column) => {
-    const source = validated.columns[column];
-    return typeof source === 'string' && spec.columnTypesPg[column] === 'timestamptz' ? [source] : [];
-  });
+  const directTimes = directTimeColumns(spec, coreColumns, validated.columns);
   const timeColumns = directTimes.map((source, i) => `, ${quoteIdent(source)}::text AS af_time_${i}`).join('');
   let lastRow = '(0,0)';
   while (true) {
@@ -975,12 +1076,7 @@ async function convertTablePg(
     const valueTuples: string[] = [];
     let paramIdx = 1;
     for (const row of batch) {
-      const exact: Record<string, unknown> = {};
-      directTimes.forEach((source, i) => {
-        exact[source] = row[`af_time_${i}`];
-        delete row[`af_time_${i}`];
-      });
-      delete row.af_row;
+      const exact = takeExactTimes(row, directTimes);
       const mapped = await mapRow(row, coreColumns, validated.columns, 'postgres', exact);
       const placeholders = mapped.map(() => `$${paramIdx++}`);
       valueTuples.push(`(${placeholders.join(', ')})`);
@@ -1082,6 +1178,40 @@ function rewriteSqliteCreateIndex(sql: string, newIndexName: string, tableName: 
   return `${match[1]}${quoteIdent(newIndexName)}${match[2]}${quoteIdent(tableName)}${match[3]}`;
 }
 
+/** The SQLite form of `checkValuesPg`. */
+function checkValuesSqlite(
+  sqlite: SqliteTransactionClient['sqlite'],
+  validated: ReturnType<typeof validateConvertOptions>,
+): void {
+  const { spec, table, batchSize, coreColumns, columns } = validated;
+  const qTable = quoteIdent(table);
+  const meta = sqlite.prepare(`PRAGMA table_info(${qTable})`).all() as Array<{ name: string; pk: number }>;
+  const primaryKey = meta.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
+  const collector = collectMisfits('sqlite', spec, table, coreColumns, columns, primaryKey, new Map());
+  const select = sqlite.prepare(
+    `SELECT CAST(rowid AS text) AS af_row, * FROM ${qTable} ORDER BY rowid LIMIT ? OFFSET ?`,
+  );
+
+  for (let offset = 0; ; offset += batchSize) {
+    const batch = select.all(batchSize, offset) as Array<Record<string, unknown>>;
+    if (batch.length === 0) break;
+    for (const row of batch) {
+      const position = `rowid=${String(row.af_row)}`;
+      delete row.af_row;
+      const values = coreColumns.map((coreCol): CheckedValue => {
+        try {
+          return { value: mapRowSqlite(row, [coreCol], columns)[0] };
+        } catch (error) {
+          if (error instanceof AsyncConverterError || typeof columns[coreCol] !== 'function') throw error;
+          return converterFailed(error);
+        }
+      });
+      checkRow(collector, row, position, values);
+    }
+  }
+  throwOnMisfits(collector);
+}
+
 function convertTableSqlite(
   tx: SqliteTransactionClient,
   options: ConvertTableOptions,
@@ -1133,6 +1263,8 @@ function convertTableSqlite(
       );
     }
   }
+
+  checkValuesSqlite(sqlite, validated);
 
   const useLegacyAlter = referencingFks.length > 0;
   const referencingTableNames = [...new Set(referencingFks.map((fk) => fk.table))];

@@ -120,7 +120,7 @@ const ISO_DATE_PATTERN = '[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])' +
   '(Z|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)?)?';
 const ISO_DATE_RE = new RegExp(`^${ISO_DATE_PATTERN}$`);
 
-function parseUtcDateToMs(raw: string): number | null {
+export function parseUtcDateToMs(raw: string): number | null {
   const trimmed = raw.trim();
   if (!ISO_DATE_RE.test(trimmed)) return null;
   const year = Number(trimmed.slice(0, 4));

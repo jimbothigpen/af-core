@@ -121,6 +121,51 @@ Awaiting operator approval:
 
 ---
 
+## Moving a Service's Table to Core's (`convertTable`)
+
+Before its first change `convertTable` checks every value it is going to copy. When one does not fit its core column it throws `MigrationValueError`, and the table stays as it is. The error names the column, the number of such values and the first ten rows by their primary key (by `ctid` or `rowid` where the key would print the value). Of a value it gives type and length only: it can be a secret.
+
+```
+Migration stopped, nothing was changed:
+- audit_logs.created_at (from "createdAt"): 1 value does not fit timestamptz
+    id="a2": string of length 9
+```
+
+| Core column | A value fits when |
+|---|---|
+| time (`timestamptz`) | it is a `Date` or ISO 8601 text of a real date; on SQLite also a number (milliseconds) |
+| id (`uuid`) | PostgreSQL: a UUID in the lower-case hyphenated form. SQLite: any value but an empty one |
+| structured (`jsonb`) | it is JSON |
+| yes/no | it is a yes/no value (`true`, `false`, `0`, `1`, ...); SQLite takes `0` and `1` only |
+| whole number | it is a whole number that fits 32 bits |
+| `NOT NULL` column | it is not `NULL` |
+
+A converter function is checked by what it returns; one that throws is reported for the row it threw on. It runs twice for every row, so it has to return the same for the same row. Unique and foreign keys are not part of this check: the database reports them during the copy, and the transaction is rolled back.
+
+### Look for such rows before a go-live
+
+The surest way is to run the service's migrations against a restored copy of the live database. To look in the live table without changing it, query the source columns. Here `events` is a table of the service with the text columns `created_at`, `id` and `detail`:
+
+```sql
+-- PostgreSQL 16 and later
+SELECT ctid, length(created_at) FROM events
+WHERE created_at IS NOT NULL
+  AND (btrim(created_at) !~ '^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$'
+       OR NOT pg_input_is_valid(btrim(created_at), 'timestamptz'));
+SELECT ctid, length(id) FROM events
+WHERE id IS NULL OR id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+SELECT ctid, length(detail) FROM events
+WHERE detail IS NOT NULL AND NOT pg_input_is_valid(detail, 'jsonb');
+
+-- SQLite
+SELECT rowid, length(created_at) FROM events
+WHERE typeof(created_at) = 'text' AND (created_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' OR julianday(created_at) IS NULL);
+SELECT rowid FROM events WHERE id IS NULL OR id = '';
+SELECT rowid, length(detail) FROM events WHERE detail IS NOT NULL AND NOT json_valid(detail);
+```
+
+The service repairs such rows, in its own migration before the `convertTable` call or by hand. Core does not: only the service knows what the value should have been.
+
 ## Running Migrations with Core
 
 Register service migrations alongside `coreMigrations` and run them with `runAdvisoryMigrations`:
