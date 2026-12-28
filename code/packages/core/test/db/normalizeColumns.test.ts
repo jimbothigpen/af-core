@@ -289,8 +289,23 @@ describe('normalizeColumns (sqlite) rebuild safety', () => {
     expect(all(`SELECT at FROM t ORDER BY id`)).toEqual([{ at: ms(1) }, { at: null }]);
   });
 
+  it('stops on a RESTRICT self reference when foreign_keys is ON', async () => {
+    client.sqlite.pragma('foreign_keys = ON');
+    client.sqlite.exec(`
+      CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, parent TEXT REFERENCES t(id) ON DELETE RESTRICT, at TEXT);
+      INSERT INTO t VALUES ('a', NULL, '${day(1)}'), ('b', 'a', '${day(2)}');
+    `);
+    const before = tableSql();
+
+    await expect(toMs()).rejects.toThrow('set sqliteForeignKeysOff: true on the Migration');
+
+    expect(tableSql()).toEqual(before);
+    expect(all(`SELECT at FROM t ORDER BY id`)).toEqual([{ at: day(1) }, { at: day(2) }]);
+  });
+
   for (const fk of ['ON', 'OFF']) {
-    for (const action of ['CASCADE', 'SET NULL', 'RESTRICT']) {
+    for (const action of ['CASCADE', 'SET NULL', 'NO ACTION', 'RESTRICT']) {
+      if (fk === 'ON' && action === 'RESTRICT') continue;
       it(`keeps a self reference (ON DELETE ${action}, foreign_keys ${fk})`, async () => {
         client.sqlite.pragma(`foreign_keys = ${fk}`);
         client.sqlite.exec(`

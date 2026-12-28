@@ -614,71 +614,69 @@ function normalizeSqliteColumns(
     })
     .map(([col]) => col);
 
-  // 1. Validate & precompute date conversions before touching schema/data.
-  const intUpdates = new Map<string, Array<{ rowid: number | bigint; ms: number }>>();
-  for (const col of dateToIntCols) {
-    const rows = tx.sqlite
-      .prepare<[], { _rowid: number | bigint; val: unknown }>(
-        `SELECT rowid AS _rowid, ${quoteIdent(col)} AS val FROM ${qTable} WHERE ${quoteIdent(col)} IS NOT NULL`,
-      )
-      .all();
-    const converted: Array<{ rowid: number | bigint; ms: number }> = [];
-    for (const r of rows) {
-      if (typeof r.val === 'number') {
-        if (!Number.isFinite(r.val)) {
-          throw new NormalizeColumnsError(
-            table,
-            `Cannot normalize column "${table}"."${col}" to timestamptz: invalid numeric value ${r.val}`,
-            col,
-          );
-        }
-        converted.push({ rowid: r._rowid, ms: Math.trunc(r.val) });
-      } else if (typeof r.val === 'string') {
-        const ms = parseUtcDateToMs(r.val);
-        if (ms === null) {
-          throw new NormalizeColumnsError(
-            table,
-            `Cannot normalize column "${table}"."${col}" to timestamptz: invalid date "${r.val}"`,
-            col,
-          );
-        }
-        converted.push({ rowid: r._rowid, ms });
-      } else {
+  // 1. Validate date values before touching schema/data.
+  const toMs = (val: unknown, col: string): number | null => {
+    if (val === null) return null;
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) {
         throw new NormalizeColumnsError(
           table,
-          `Cannot normalize column "${table}"."${col}" to timestamptz: unsupported value type ${typeof r.val}`,
+          `Cannot normalize column "${table}"."${col}" to timestamptz: invalid numeric value ${val}`,
           col,
         );
       }
+      return Math.trunc(val);
     }
-    intUpdates.set(col, converted);
+    if (typeof val === 'string') {
+      const ms = parseUtcDateToMs(val);
+      if (ms === null) {
+        throw new NormalizeColumnsError(
+          table,
+          `Cannot normalize column "${table}"."${col}" to timestamptz: invalid date "${val}"`,
+          col,
+        );
+      }
+      return ms;
+    }
+    throw new NormalizeColumnsError(
+      table,
+      `Cannot normalize column "${table}"."${col}" to timestamptz: unsupported value type ${typeof val}`,
+      col,
+    );
+  };
+  const toIso = (val: unknown, col: string): unknown => {
+    if (typeof val === 'number' && Number.isFinite(val)) return new Date(val).toISOString();
+    if (typeof val !== 'string') return val;
+    const ms = parseUtcDateToMs(val);
+    if (ms === null) {
+      throw new NormalizeColumnsError(
+        table,
+        `Cannot revert column "${table}"."${col}" to text: invalid date "${val}"`,
+        col,
+      );
+    }
+    return new Date(ms).toISOString();
+  };
+
+  const conversions = new Map<string, 'af_normalize_ms' | 'af_normalize_iso'>();
+  for (const col of dateToIntCols) conversions.set(col, 'af_normalize_ms');
+  for (const col of dateToTextCols) conversions.set(col, 'af_normalize_iso');
+
+  for (const [col, fn] of conversions) {
+    const convert = fn === 'af_normalize_ms' ? toMs : toIso;
+    const values = tx.sqlite
+      .prepare<[], { val: unknown }>(`SELECT ${quoteIdent(col)} AS val FROM ${qTable}`)
+      .iterate();
+    for (const { val } of values) convert(val, col);
   }
 
-  const textUpdates = new Map<string, Array<{ rowid: number | bigint; iso: string }>>();
-  for (const col of dateToTextCols) {
-    const rows = tx.sqlite
-      .prepare<[], { _rowid: number | bigint; val: unknown }>(
-        `SELECT rowid AS _rowid, ${quoteIdent(col)} AS val FROM ${qTable} WHERE ${quoteIdent(col)} IS NOT NULL`,
-      )
-      .all();
-    const converted: Array<{ rowid: number | bigint; iso: string }> = [];
-    for (const r of rows) {
-      if (typeof r.val === 'number' && Number.isFinite(r.val)) {
-        converted.push({ rowid: r._rowid, iso: new Date(r.val).toISOString() });
-      } else if (typeof r.val === 'string') {
-        const ms = parseUtcDateToMs(r.val);
-        if (ms === null) {
-          throw new NormalizeColumnsError(
-            table,
-            `Cannot revert column "${table}"."${col}" to text: invalid date "${r.val}"`,
-            col,
-          );
-        }
-        converted.push({ rowid: r._rowid, iso: new Date(ms).toISOString() });
-      }
-    }
-    textUpdates.set(col, converted);
-  }
+  // Values are converted row by row inside SQL, so no row has to be found again by rowid.
+  tx.sqlite.function('af_normalize_ms', (val: unknown, col: unknown) => toMs(val, col as string));
+  tx.sqlite.function('af_normalize_iso', (val: unknown, col: unknown) => toIso(val, col as string));
+  const convertExpr = (col: string): string => {
+    const fn = conversions.get(col);
+    return fn ? `${fn}(${quoteIdent(col)}, '${col.replace(/'/g, "''")}')` : quoteIdent(col);
+  };
 
   // 2. Rebuild table if any date column needs its SQLite declared type changed (TEXT <-> INTEGER).
   const typeOverrides = new Map<string, 'INTEGER' | 'TEXT'>();
@@ -691,11 +689,37 @@ function normalizeSqliteColumns(
     typeOverrides.set(col, 'TEXT');
   }
 
-  const touchedRowIds = new Set<number | bigint>();
+  // Dropping the old table would run ON DELETE actions in the tables that reference it.
+  // A RESTRICT self reference makes SQLite refuse the drop, so it stops here too.
+  if (typeOverrides.size > 0 && tx.sqlite.pragma('foreign_keys', { simple: true })) {
+    const referenced = tx.sqlite
+      .prepare<[string, string]>(
+        `SELECT 1 FROM sqlite_master AS m, pragma_foreign_key_list(m.name) AS f
+         WHERE m.type = 'table' AND f."table" = ? COLLATE NOCASE
+           AND (m.name <> ? COLLATE NOCASE OR f.on_delete = 'RESTRICT')`,
+      )
+      .get(table, table);
+    if (referenced) {
+      throw new NormalizeColumnsError(
+        table,
+        `Cannot convert table "${table}" while SQLite PRAGMA foreign_keys is ON; set sqliteForeignKeysOff: true on the Migration`,
+      );
+    }
+  }
+
+  const countRows = (where = ''): number =>
+    tx.sqlite.prepare<[], { n: number }>(`SELECT count(*) AS n FROM ${qTable} ${where}`).get()!.n;
+  const rowsBefore = countRows();
+  const convertedRows =
+    conversions.size > 0
+      ? countRows(
+          `WHERE ${[...conversions.keys()].map((col) => `${quoteIdent(col)} IS NOT NULL`).join(' OR ')}`,
+        )
+      : 0;
 
   if (typeOverrides.size > 0) {
-    const tmpTable = `_af_norm_tmp_${table}_${Date.now()}`;
-    const qTmp = quoteIdent(tmpTable);
+    const oldTable = `_af_norm_old_${table}_${Date.now()}`;
+    const qOld = quoteIdent(oldTable);
     const savedObjects = tx.sqlite
       .prepare<[string], { type: string; sql: string }>(
         `SELECT type, sql FROM sqlite_master
@@ -703,55 +727,42 @@ function normalizeSqliteColumns(
       )
       .all(table);
 
-    const rebuiltSql = rewriteSqliteCreateTableDdl(masterRow.sql, table, tmpTable, typeOverrides);
+    const rebuiltSql = rewriteSqliteCreateTableDdl(masterRow.sql, table, table, typeOverrides);
     const allColNames = pragmaCols.map((c) => quoteIdent(c.name)).join(', ');
+    const selectList = pragmaCols.map((c) => convertExpr(c.name)).join(', ');
 
+    // The old table moves out of the way first. A new table under a temporary name
+    // would be a child of the old one on a self reference, and DROP TABLE would
+    // then delete or blank its rows. legacy_alter_table keeps REFERENCES in other
+    // tables pointing at the original name.
+    const legacyAlter = tx.sqlite.pragma('legacy_alter_table', { simple: true });
+    tx.sqlite.pragma('legacy_alter_table = ON');
+    try {
+      tx.sqlite.exec(`ALTER TABLE ${qTable} RENAME TO ${qOld}`);
+    } finally {
+      tx.sqlite.pragma(`legacy_alter_table = ${legacyAlter ? 'ON' : 'OFF'}`);
+    }
     tx.sqlite.exec(rebuiltSql);
-    tx.sqlite.exec(`INSERT INTO ${qTmp} (${allColNames}) SELECT ${allColNames} FROM ${qTable}`);
-
-    for (const [col, list] of intUpdates) {
-      const stmt = tx.sqlite.prepare<[number, number | bigint]>(
-        `UPDATE ${qTmp} SET ${quoteIdent(col)} = ? WHERE rowid = ?`,
-      );
-      for (const item of list) {
-        stmt.run(item.ms, item.rowid);
-        touchedRowIds.add(item.rowid);
-      }
-    }
-    for (const [col, list] of textUpdates) {
-      const stmt = tx.sqlite.prepare<[string, number | bigint]>(
-        `UPDATE ${qTmp} SET ${quoteIdent(col)} = ? WHERE rowid = ?`,
-      );
-      for (const item of list) {
-        stmt.run(item.iso, item.rowid);
-        touchedRowIds.add(item.rowid);
-      }
-    }
-
-    tx.sqlite.exec(`DROP TABLE ${qTable}`);
-    tx.sqlite.exec(`ALTER TABLE ${qTmp} RENAME TO ${qTable}`);
+    tx.sqlite.exec(`INSERT INTO ${qTable} (${allColNames}) SELECT ${selectList} FROM ${qOld}`);
+    tx.sqlite.exec(`DROP TABLE ${qOld}`);
     for (const obj of savedObjects) {
       tx.sqlite.exec(obj.sql);
     }
   } else {
-    for (const [col, list] of intUpdates) {
-      const stmt = tx.sqlite.prepare<[number, number | bigint]>(
-        `UPDATE ${qTable} SET ${quoteIdent(col)} = ? WHERE rowid = ?`,
+    for (const col of conversions.keys()) {
+      tx.sqlite.exec(
+        `UPDATE ${qTable} SET ${quoteIdent(col)} = ${convertExpr(col)} WHERE ${quoteIdent(col)} IS NOT NULL`,
       );
-      for (const item of list) {
-        stmt.run(item.ms, item.rowid);
-        touchedRowIds.add(item.rowid);
-      }
     }
-    for (const [col, list] of textUpdates) {
-      const stmt = tx.sqlite.prepare<[string, number | bigint]>(
-        `UPDATE ${qTable} SET ${quoteIdent(col)} = ? WHERE rowid = ?`,
-      );
-      for (const item of list) {
-        stmt.run(item.iso, item.rowid);
-        touchedRowIds.add(item.rowid);
-      }
-    }
+  }
+
+  // A conflict clause such as ON CONFLICT REPLACE can drop rows without an error.
+  const rowsAfter = countRows();
+  if (rowsAfter !== rowsBefore) {
+    throw new NormalizeColumnsError(
+      table,
+      `Cannot convert table "${table}": row count changed from ${rowsBefore} to ${rowsAfter}`,
+    );
   }
 
   // 3. Rename columns (SQLite 3.25+ updates indexes, constraints, and triggers automatically).
@@ -769,9 +780,18 @@ function normalizeSqliteColumns(
     .filter(([col, spec]) => spec.to === 'timestamptz' || (spec.rename && spec.rename !== col) || dateToTextCols.includes(col))
     .map(([col, spec]) => spec.rename ?? col);
 
+  const fkViolations = tx.sqlite.prepare<[], { table: string }>('PRAGMA foreign_key_check').all();
+  if (fkViolations.length > 0) {
+    const tables = [...new Set(fkViolations.map((v) => v.table))].join(', ');
+    throw new NormalizeColumnsError(
+      table,
+      `Cannot convert table "${table}": PRAGMA foreign_key_check failed in: ${tables}`,
+    );
+  }
+
   return {
     table,
-    rows: touchedRowIds.size,
+    rows: convertedRows,
     columns: changedColumns,
     renamedColumns,
     rewiredForeignKeys: [],
