@@ -20,6 +20,7 @@ Every service database must follow these rules. Any exception (specific file or 
    - PostgreSQL: `timestamptz`
    - SQLite: `integer` (Unix epoch milliseconds)
    - Column names must end in `_at` (for example, `published_at`). Include `created_at` in every table and `updated_at` in every table whose rows change. Never store dates as `text`.
+   - Precision: PostgreSQL keeps microseconds and never cuts them on write or conversion. The API, events, web interface and SQLite use milliseconds (`YYYY-MM-DDTHH:mm:ss.sssZ`). Lists sorted by time page with the exact database value (the cursor carries the full microsecond value, not the rounded one).
 5. **Tenancy**: Include `tenant_id text NOT NULL DEFAULT 'default'` in every table, including child tables.
 6. **Structured and encrypted values**:
    - Structured values: PostgreSQL `jsonb`, SQLite `text` (JSON-encoded). Never include `_json` in the column name (use e.g. `metadata`, `settings`, `payload`).

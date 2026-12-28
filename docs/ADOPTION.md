@@ -6,7 +6,7 @@ Each guide in [docs/adoption/](./adoption) follows the same structure: the old p
 
 ## Service standard
 
-Follow the [service standard](./adoption/service-standard.md) for the twelve numbered rules shared by all services. Exceptions require a very good reason and operator approval; raise the place and reason with the PM before deviating.
+Follow the [service standard](./adoption/service-standard.md) for the thirteen numbered rules shared by all services. Exceptions require a very good reason and operator approval; raise the place and reason with the PM before deviating.
 
 ## Order of work
 
@@ -14,6 +14,8 @@ Adopt the shared modules in this order so each layer builds on the previous one:
 
 0. **Upgrading from 0.3 to 0.4** — [docs/adoption/upgrade-0.4.md](./adoption/upgrade-0.4.md)
    Every breaking change in `0.4.0` in the order a service developer meets it, from install through models.
+   - **Upgrading from 0.4.5 to 0.4.6** — [docs/adoption/upgrade-0.4.5-to-0.4.6.md](./adoption/upgrade-0.4.5-to-0.4.6.md)
+     What a service adds from `0.4.5` to `0.4.6`, in one screen.
 1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
    Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
    - **Database Schema Conventions** — [docs/adoption/database.md](./adoption/database.md)
