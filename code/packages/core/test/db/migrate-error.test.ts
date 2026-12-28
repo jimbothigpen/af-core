@@ -88,18 +88,20 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(logLines()[0]).not.toContain(ROW_VALUE);
     });
 
-    it.runIf(backend === 'postgres')('keeps the code of a raised exception', async () => {
-      const raise = {
-        ...step('raise'),
-        pg: [`DO $$ BEGIN RAISE EXCEPTION 'refused' USING DETAIL = '${ROW_VALUE}'; END $$`],
-      };
-      const error = await failure([raise]);
+    if (backend === 'postgres') {
+      it('keeps the code of a raised exception', async () => {
+        const raise = {
+          ...step('raise'),
+          pg: [`DO $$ BEGIN RAISE EXCEPTION 'refused' USING DETAIL = '${ROW_VALUE}'; END $$`],
+        };
+        const error = await failure([raise]);
 
-      expect(error).toMatchObject({ migrationId: 'raise', code: 'P0001', message: 'Migration raise failed: refused' });
-      expect(logLines()).toHaveLength(1);
-      expect(logLines()[0]).toContain('"code":"P0001"');
-      expect(logLines()[0]).not.toContain(ROW_VALUE);
-    });
+        expect(error).toMatchObject({ migrationId: 'raise', code: 'P0001', message: 'Migration raise failed: refused' });
+        expect(logLines()).toHaveLength(1);
+        expect(logLines()[0]).toContain('"code":"P0001"');
+        expect(logLines()[0]).not.toContain(ROW_VALUE);
+      });
+    }
 
     it('leaves a TableShapeError from a step as it is', async () => {
       const thrown = new TableShapeError('users', []);
