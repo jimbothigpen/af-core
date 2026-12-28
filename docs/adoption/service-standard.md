@@ -28,6 +28,32 @@ Start the new container before stopping the old one. Automatically roll back on 
 
 Name rights `<service>:<thing>:<verb>`. Allowed verbs are `read`, `write`, `delete`, `run`, and `approve`. Only `<service>:admin` has two parts.
 
+Check rights with core's matcher, in REST routes, MCP tools and events alike:
+
+```ts
+import { createMcpHandler, createScopeMatcher, type McpAuthenticate } from '@agent-fabric/core/mcp';
+
+const scopeMatcher = createScopeMatcher({ service: 'keys' });
+
+// REST: check one right of the caller.
+export const mayRead = (scopes: readonly string[]) => scopeMatcher(scopes, 'keys:items:read');
+
+// MCP tools and events: hand the same matcher to the handler.
+export const mcp = (authenticate: McpAuthenticate) =>
+  createMcpHandler({ name: 'af-keys', version: '1.0.0', authenticate, tools: [], scopeMatcher });
+```
+
+| Held by the caller | Covers |
+| --- | --- |
+| `keys:items:read` | that right only |
+| `keys:*` or `keys:admin` | every right that begins with `keys:` |
+| `*` | every right, of every service |
+| `admin` | nothing |
+
+Wildcards are read only in what the caller holds, never in what is asked for. Names are case-sensitive. A right of another service is never covered by `keys:*` or `keys:admin`, and `wiki:*` covers nothing here beyond its own name. `af-verify --strict-contract` reports a service that still uses `defaultScopeMatcher`, also by leaving `scopeMatcher` out, or calls `createScopeMatcher` without `service` (exception name `rights:scope-matcher`).
+
+A caller whose key holds only `admin` loses access on the switch: give such keys `<service>:admin` first. A service that must keep them for a time says so itself with `aliases: { admin: ['keys:admin'] }`.
+
 ## 7. Audit actions
 
 Name audit actions `<thing>.<verb>`, in lower case. Record tool calls as core writes them: `mcp.tool.call`, with the tool in `resource_id`. Do not audit reads of health, readiness, or pages, or heartbeats.

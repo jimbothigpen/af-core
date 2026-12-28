@@ -606,6 +606,48 @@ describe('rule rights', () => {
     expect(row(result.output, 'rights')).toEqual([0, 3, 0]);
     expect(result.output).toContain('not checked:');
   });
+  it('names a service that uses the default scope matcher without its service name', async () => {
+    const dir = service({
+      'src/route.ts': `
+        import { createMcpHandler, createLazyMcpGatewayHandler, createScopeMatcher, defaultScopeMatcher } from '@agent-fabric/core/mcp';
+        export const a = createScopeMatcher();
+        export const b = createScopeMatcher({ aliases: {} });
+        export const c = createMcpHandler({ name: 'x', tools: [] });
+        export const d = createLazyMcpGatewayHandler({ name: 'x', scopeMatcher: { aliases: {} } });
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'rights')).toEqual([0, 5, 0]);
+    expect(result.output).toContain("createScopeMatcher({ service: 'xyz' })");
+  });
+
+  it('keeps matchers that name the service, custom matchers and other libraries', async () => {
+    const dir = service({
+      'src/route.ts': `
+        import { createMcpHandler, createScopeMatcher } from '@agent-fabric/core/mcp';
+        import { createMcpHandler as sdk } from '@modelcontextprotocol/server';
+        const matcher = createScopeMatcher({ service: 'xyz' });
+        export const a = createMcpHandler({ name: 'x', scopeMatcher: matcher, tools: [] });
+        export const b = createMcpHandler({ name: 'x', scopeMatcher: { service: 'xyz' }, tools: [] });
+        export const c = createMcpHandler({ name: 'x', scopeMatcher: (held, asked) => held.includes(asked), tools: [] });
+        export const d = sdk({ name: 'x' });
+      `,
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'rights')).toEqual([2, 0, 0]);
+  });
+
+  it('accepts an approved exception for the scope matcher', async () => {
+    const dir = service({
+      'src/route.ts': `import { defaultScopeMatcher } from '@agent-fabric/core/mcp';`,
+      'af-verify.json': exceptions({ rule: 'rights:scope-matcher', ...approved }),
+    });
+    const result = await run(dir);
+    expect(result.ok, result.output).toBe(true);
+    expect(row(result.output, 'rights')).toEqual([0, 0, 1]);
+  });
 });
 
 describe('rule audit-actions', () => {

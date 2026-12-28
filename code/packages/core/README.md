@@ -169,7 +169,7 @@ serve MCP protocol `2026-07-28` and older MCP protocol versions at the same addr
 support:
 
 - `enabled` (`boolean | () => boolean`, defaulting to `MCP_ENABLED`, `true` when unset)
-- `scopeMatcher` (`McpScopeMatcher | McpScopeMatcherOptions`, defaulting to exact match plus `admin`/`*` wildcard; `createScopeMatcher({ aliases, adminScopes })` adds scope aliases)
+- `scopeMatcher` (`McpScopeMatcher | McpScopeMatcherOptions`, defaulting to exact match plus `admin`/`*` wildcard; `createScopeMatcher({ service: 'keys' })` covers `keys:*`, `keys:admin` and `*` instead, see [rights](https://github.com/jimbothigpen/af-core/blob/main/docs/adoption/service-standard.md#6-rights); `aliases` adds scope aliases)
 - `rateLimit` (`{ limiter?, limit, windowMs, key? }`, enforced after authentication)
 - `maxBodyBytes` (default 4 MiB; `0` or `Infinity` disables; `413` on overflow) and `allowedOrigins` (default `PUBLIC_URL` origin or request origin; `'any'` disables; `403` when `Origin` is present and unlisted)
 - `listTtlMs` (non-negative integer `tools/list` private cache hint TTL in ms, defaulting to `60000`)

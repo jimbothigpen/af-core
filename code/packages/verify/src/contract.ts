@@ -63,6 +63,8 @@ export interface CoreContract {
   >;
   lintTools(tools: readonly unknown[], service: string): Array<{ tool: string; rule: string; message: string }>;
   rightVerbs?: readonly string[];
+  /** `serviceWildcards` is absent in a core whose matcher does not take `service`. */
+  rightsContract?: { serviceWildcards?: readonly string[] };
   auditContract?: {
     verbs: readonly string[];
     mcpToolAction: string;
@@ -911,6 +913,80 @@ function rightsChecks(
   return items;
 }
 
+const CORE_MCP_MODULE = '@agent-fabric/core/mcp';
+const MCP_HANDLERS = new Set(['createMcpHandler', 'createLazyMcpGatewayHandler']);
+
+/** Every use of core's default scope matcher, and of one made without `service` (rule 6). */
+function scopeMatcherChecks(
+  sources: readonly Source[],
+  lookup: Lookup,
+  contract: CoreContract,
+  serviceShort: string | undefined,
+): ContractItem[] {
+  if (!contract.rightsContract?.serviceWildcards) return [];
+  const t = getTs();
+  const items: ContractItem[] = [];
+  const wanted = `createScopeMatcher({ service: '${serviceShort ?? '<service>'}' })`;
+
+  for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
+    const add = (node: ts.Node, problem?: string): void => {
+      items.push({
+        rule: 'rights',
+        subject: 'scope-matcher',
+        file,
+        line: lineOf(node),
+        ...(problem ? { message: `${problem}; use ${wanted}` } : {}),
+      });
+    };
+    // Local name -> name exported by core. Same-named functions of other libraries are not core's.
+    const imported = new Map<string, string>();
+    for (const statement of ast.statements) {
+      if (!t.isImportDeclaration(statement) || literalText(statement.moduleSpecifier) !== CORE_MCP_MODULE) continue;
+      const bindings = statement.importClause?.namedBindings;
+      if (!bindings || !t.isNamedImports(bindings)) continue;
+      for (const element of bindings.elements) {
+        if (statement.importClause?.isTypeOnly || element.isTypeOnly) continue;
+        const name = (element.propertyName ?? element.name).text;
+        imported.set(element.name.text, name);
+        if (name === 'defaultScopeMatcher') add(element, 'defaultScopeMatcher does not name the service');
+      }
+    }
+
+    /** `undefined` when the options cannot be read from the source. */
+    const namesService = (options: ts.ObjectLiteralExpression): boolean | undefined => {
+      if (objectProperty(options, 'service')) return true;
+      return options.properties.some(t.isSpreadAssignment) ? undefined : false;
+    };
+
+    walkNodes(ast, (node) => {
+      if (!t.isCallExpression(node) || !t.isIdentifier(node.expression)) return;
+      const callee = imported.get(node.expression.text);
+      if (!callee) return;
+      const arg = node.arguments[0];
+      const options = resolveExpr(arg, lookup);
+      if (callee === 'createScopeMatcher') {
+        if (!arg) return add(node, 'createScopeMatcher() does not name the service');
+        if (!options || !t.isObjectLiteralExpression(options)) return;
+        const named = namesService(options);
+        if (named !== undefined) add(node, named ? undefined : 'createScopeMatcher() does not name the service');
+        return;
+      }
+      if (!MCP_HANDLERS.has(callee) || !options || !t.isObjectLiteralExpression(options)) return;
+      const matcher = objectProperty(options, 'scopeMatcher');
+      if (!matcher) {
+        if (!options.properties.some(t.isSpreadAssignment)) add(node, `${callee} takes the default scope matcher`);
+        return;
+      }
+      const value = resolveExpr(matcher, lookup);
+      if (!value || !t.isObjectLiteralExpression(value)) return;
+      const named = namesService(value);
+      if (named !== undefined) add(matcher, named ? undefined : 'scopeMatcher does not name the service');
+    });
+  }
+  return items;
+}
+
 const AUDIT_EXCLUDED_READ_THINGS = new Set(['health', 'readiness', 'ready', 'page', 'pages']);
 const AUDIT_EXCLUDED_THINGS = new Set(['heartbeat', 'heartbeats']);
 const AUDIT_READ_VERBS = new Set(['read', 'get', 'view', 'list']);
@@ -1108,6 +1184,7 @@ export function contractSourceOutcome(dir: string, contract: CoreContract): Cont
     ...errorResponses(sources, lookup),
     ...composeSecrets(dir, names, serviceShort),
     ...rightsChecks(sources, lookup, contract, serviceShort, notes),
+    ...scopeMatcherChecks(sources, lookup, contract, serviceShort),
     ...auditActionChecks(sources, lookup, contract, notes),
     ...redisNameChecks(sources, lookup, serviceShort, notes),
     ...loggingChecks(sources, lookup),
