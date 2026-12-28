@@ -1,0 +1,384 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  createDbClient,
+  normalizeColumns,
+  runAdvisoryMigrations,
+  withTransaction,
+  type DbClient,
+  type Migration,
+  type SqliteDbClient,
+} from '../../src/db/index.js';
+import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
+
+describe('normalizeColumns (sqlite)', () => {
+  let client: SqliteDbClient;
+
+  beforeEach(async () => {
+    const c = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', assertHa: false });
+    if (c.backend !== 'sqlite') throw new Error('Expected sqlite client');
+    client = c;
+  });
+
+  afterEach(() => {
+    client.close();
+  });
+
+  it('converts text dates to integer milliseconds (UTC when no zone) and renames other columns', async () => {
+    client.sqlite.exec(`
+      CREATE TABLE widgets (
+        id TEXT PRIMARY KEY NOT NULL,
+        ownerId TEXT NOT NULL,
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        isActive TEXT NOT NULL DEFAULT 'true',
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT
+      );
+      CREATE INDEX widgets_owner_idx ON widgets (ownerId);
+      CREATE INDEX widgets_created_idx ON widgets (createdAt);
+    `);
+
+    const id1 = '550e8400-e29b-41d4-a716-446655440001';
+    const owner1 = '550e8400-e29b-41d4-a716-446655440002';
+    client.sqlite
+      .prepare(
+        `INSERT INTO widgets (id, ownerId, meta_json, isActive, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id1, owner1, '{"k":1}', 'true', '2026-03-15 10:20:30', '2026-03-15T12:00:00+02:00');
+
+    const result = await withTransaction(client, (tx) =>
+      normalizeColumns(tx, {
+        table: 'widgets',
+        columns: {
+          id: { to: 'uuid' },
+          ownerId: { to: 'uuid', rename: 'owner_id' },
+          meta_json: { to: 'jsonb', rename: 'meta' },
+          isActive: { to: 'boolean', rename: 'is_active' },
+          createdAt: { to: 'timestamptz', rename: 'created_at' },
+          updatedAt: { to: 'timestamptz', rename: 'updated_at' },
+        },
+      }),
+    );
+
+    expect(result.table).toBe('widgets');
+    expect(result.rows).toBe(1);
+    expect(result.columns).toEqual(
+      expect.arrayContaining(['owner_id', 'meta', 'is_active', 'created_at', 'updated_at']),
+    );
+
+    const cols = client.sqlite
+      .prepare<[], { name: string; type: string }>(`PRAGMA table_info("widgets")`)
+      .all();
+    const colTypes = Object.fromEntries(cols.map((c) => [c.name, c.type.toUpperCase()]));
+    expect(colTypes.created_at).toBe('INTEGER');
+    expect(colTypes.updated_at).toBe('INTEGER');
+    expect(colTypes.owner_id).toBe('TEXT');
+    expect(colTypes.meta).toBe('TEXT');
+    expect(colTypes.is_active).toBe('TEXT');
+
+    const row = client.sqlite
+      .prepare<[], Record<string, unknown>>(`SELECT * FROM widgets`)
+      .get()!;
+    expect(row.id).toBe(id1);
+    expect(row.owner_id).toBe(owner1);
+    expect(row.meta).toBe('{"k":1}');
+    expect(row.is_active).toBe('true');
+    expect(row.created_at).toBe(Date.UTC(2026, 2, 15, 10, 20, 30));
+    expect(row.updated_at).toBe(Date.UTC(2026, 2, 15, 10, 0, 0));
+
+    // Indexes stay
+    const indexes = client.sqlite
+      .prepare<[], { name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'widgets'`)
+      .all()
+      .map((r) => r.name);
+    expect(indexes).toContain('widgets_owner_idx');
+    expect(indexes).toContain('widgets_created_idx');
+  });
+
+  it('rejects an invalid date value on sqlite and leaves table unchanged', async () => {
+    client.sqlite.exec(`
+      CREATE TABLE events_old (
+        id TEXT PRIMARY KEY NOT NULL,
+        createdAt TEXT NOT NULL
+      );
+      INSERT INTO events_old (id, createdAt) VALUES ('1', 'not-a-date');
+    `);
+
+    await expect(
+      withTransaction(client, (tx) =>
+        normalizeColumns(tx, {
+          table: 'events_old',
+          columns: {
+            createdAt: { to: 'timestamptz', rename: 'created_at' },
+          },
+        }),
+      ),
+    ).rejects.toThrow(/events_old.*createdAt/i);
+
+    const cols = client.sqlite
+      .prepare<[], { name: string }>(`PRAGMA table_info("events_old")`)
+      .all()
+      .map((c) => c.name);
+    expect(cols).toEqual(['id', 'createdAt']);
+  });
+
+  it('supports the inverse call on sqlite and works inside runAdvisoryMigrations', async () => {
+    client.sqlite.exec(`
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY NOT NULL,
+        createdAt TEXT NOT NULL,
+        meta_json TEXT NOT NULL
+      );
+      INSERT INTO tasks (id, createdAt, meta_json) VALUES ('id-1', '2026-01-02T03:04:05.000Z', '{"a":1}');
+    `);
+
+    const forward: Migration[] = [
+      {
+        id: '0001_normalize_tasks',
+        pg: [],
+        sqlite: [],
+        run: (tx) =>
+          normalizeColumns(tx, {
+            table: 'tasks',
+            columns: {
+              createdAt: { to: 'timestamptz', rename: 'created_at' },
+              meta_json: { to: 'jsonb', rename: 'meta' },
+            },
+          }),
+      },
+    ];
+    await runAdvisoryMigrations(client, { migrations: forward });
+
+    const afterForward = client.sqlite
+      .prepare<[], Record<string, unknown>>(`SELECT * FROM tasks`)
+      .get()!;
+    expect(afterForward.created_at).toBe(Date.UTC(2026, 0, 2, 3, 4, 5));
+    expect(afterForward.meta).toBe('{"a":1}');
+
+    await withTransaction(client, (tx) =>
+      normalizeColumns(tx, {
+        table: 'tasks',
+        columns: {
+          created_at: { to: 'text', rename: 'createdAt' },
+          meta: { to: 'text', rename: 'meta_json' },
+        },
+      }),
+    );
+
+    const afterRevert = client.sqlite
+      .prepare<[], Record<string, unknown>>(`SELECT * FROM tasks`)
+      .get()!;
+    expect(afterRevert.id).toBe('id-1');
+    expect(afterRevert.createdAt).toBe('2026-01-02T03:04:05.000Z');
+    expect(afterRevert.meta_json).toBe('{"a":1}');
+  });
+});
+
+describe.skipIf(!getTestDatabaseUrl())('normalizeColumns (postgres)', () => {
+  let schema: PgTestSchema;
+  let client: DbClient;
+
+  beforeEach(async () => {
+    schema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_norm_cols');
+    client = await schema.createClient();
+  });
+
+  afterEach(async () => {
+    await schema.drop();
+  });
+
+  it('converts timestamptz, uuid, jsonb, boolean, renames columns, keeps indexes, and supports inverse call', async () => {
+    if (client.backend !== 'postgres') throw new Error('Expected postgres');
+
+    await client.pool.query(`
+      CREATE TABLE items (
+        id text PRIMARY KEY,
+        created_at_txt text NOT NULL,
+        updated_at_txt text,
+        meta_json text NOT NULL,
+        is_enabled_txt text NOT NULL
+      );
+      CREATE INDEX items_created_idx ON items (created_at_txt);
+      CREATE UNIQUE INDEX items_meta_key ON items ((meta_json));
+    `);
+
+    const itemId = '550e8400-e29b-41d4-a716-446655440010';
+    await client.pool.query(
+      `INSERT INTO items (id, created_at_txt, updated_at_txt, meta_json, is_enabled_txt)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [itemId, '2026-05-01 08:30:00', '2026-05-01T10:30:00+02:00', '{"tags":["a"]}', 'true'],
+    );
+
+    const res = await withTransaction(client, (tx) =>
+      normalizeColumns(tx, {
+        table: 'items',
+        columns: {
+          id: { to: 'uuid' },
+          created_at_txt: { to: 'timestamptz', rename: 'created_at' },
+          updated_at_txt: { to: 'timestamptz', rename: 'updated_at' },
+          meta_json: { to: 'jsonb', rename: 'meta' },
+          is_enabled_txt: { to: 'boolean', rename: 'is_enabled' },
+        },
+      }),
+    );
+
+    expect(res.table).toBe('items');
+    expect(res.rows).toBe(1);
+    expect(res.columns).toEqual(
+      expect.arrayContaining(['id', 'created_at', 'updated_at', 'meta', 'is_enabled']),
+    );
+
+    const { rows: colRows } = await client.pool.query<{ column_name: string; data_type: string; udt_name: string }>(
+      `SELECT column_name, data_type, udt_name
+       FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = 'items'
+       ORDER BY ordinal_position`,
+    );
+    const types = Object.fromEntries(colRows.map((r) => [r.column_name, r.udt_name]));
+    expect(types.id).toBe('uuid');
+    expect(types.created_at).toBe('timestamptz');
+    expect(types.updated_at).toBe('timestamptz');
+    expect(types.meta).toBe('jsonb');
+    expect(types.is_enabled).toBe('bool');
+
+    const { rows: dataRows } = await client.pool.query<Record<string, unknown>>(`SELECT * FROM items`);
+    expect(dataRows[0]!.id).toBe(itemId);
+    expect((dataRows[0]!.created_at as Date).toISOString()).toBe('2026-05-01T08:30:00.000Z');
+    expect((dataRows[0]!.updated_at as Date).toISOString()).toBe('2026-05-01T08:30:00.000Z');
+    expect(dataRows[0]!.meta).toEqual({ tags: ['a'] });
+    expect(dataRows[0]!.is_enabled).toBe(true);
+
+    // Indexes stay
+    const { rows: idxRows } = await client.pool.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'items'`,
+    );
+    const idxNames = idxRows.map((r) => r.indexname);
+    expect(idxNames).toContain('items_created_idx');
+    expect(idxNames).toContain('items_meta_key');
+
+    // Inverse call
+    await withTransaction(client, (tx) =>
+      normalizeColumns(tx, {
+        table: 'items',
+        columns: {
+          id: { to: 'text' },
+          created_at: { to: 'text', rename: 'created_at_txt' },
+          updated_at: { to: 'text', rename: 'updated_at_txt' },
+          meta: { to: 'text', rename: 'meta_json' },
+          is_enabled: { to: 'text', rename: 'is_enabled_txt' },
+        },
+      }),
+    );
+
+    const { rows: reverted } = await client.pool.query<Record<string, unknown>>(`SELECT * FROM items`);
+    expect(reverted[0]!.id).toBe(itemId);
+    expect(reverted[0]!.created_at_txt).toBe('2026-05-01T08:30:00.000Z');
+  });
+
+  it('stops when a value does not fit and leaves the table untouched', async () => {
+    if (client.backend !== 'postgres') throw new Error('Expected postgres');
+
+    await client.pool.query(`
+      CREATE TABLE bad_rows (
+        id text PRIMARY KEY,
+        created_at text NOT NULL,
+        meta_json text NOT NULL,
+        is_ok text NOT NULL
+      );
+      INSERT INTO bad_rows VALUES ('not-a-uuid', '2026-01-01T00:00:00Z', '{}', 'true');
+    `);
+
+    await expect(
+      withTransaction(client, (tx) =>
+        normalizeColumns(tx, {
+          table: 'bad_rows',
+          columns: {
+            id: { to: 'uuid' },
+            created_at: { to: 'timestamptz' },
+          },
+        }),
+      ),
+    ).rejects.toThrow(/bad_rows.*id/i);
+
+    const { rows } = await client.pool.query<{ data_type: string }>(
+      `SELECT data_type FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = 'bad_rows' AND column_name = 'id'`,
+    );
+    expect(rows[0]!.data_type).toBe('text');
+  });
+
+  it('moves referencing foreign keys in the same call', async () => {
+    if (client.backend !== 'postgres') throw new Error('Expected postgres');
+
+    await client.pool.query(`
+      CREATE TABLE parents (
+        id text PRIMARY KEY,
+        name text NOT NULL
+      );
+      CREATE TABLE children (
+        id text PRIMARY KEY,
+        parent_id text NOT NULL REFERENCES parents(id) ON DELETE CASCADE
+      );
+    `);
+
+    const pId = '550e8400-e29b-41d4-a716-446655440020';
+    const cId = '550e8400-e29b-41d4-a716-446655440021';
+    await client.pool.query(`INSERT INTO parents (id, name) VALUES ($1, 'p1')`, [pId]);
+    await client.pool.query(`INSERT INTO children (id, parent_id) VALUES ($1, $2)`, [cId, pId]);
+
+    const res = await withTransaction(client, (tx) =>
+      normalizeColumns(tx, {
+        table: 'parents',
+        columns: {
+          id: { to: 'uuid' },
+        },
+      }),
+    );
+
+    expect(res.rewiredForeignKeys).toHaveLength(1);
+    expect(res.rewiredForeignKeys[0]!.table).toBe('children');
+
+    const { rows: childCol } = await client.pool.query<{ udt_name: string }>(
+      `SELECT udt_name FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = 'children' AND column_name = 'parent_id'`,
+    );
+    expect(childCol[0]!.udt_name).toBe('uuid');
+
+    // FK is still enforced
+    await expect(
+      client.pool.query(`INSERT INTO children (id, parent_id) VALUES ('c2', gen_random_uuid())`),
+    ).rejects.toThrow();
+  });
+
+  it('normalizes 200,000 rows in under a minute on PostgreSQL', { timeout: 60_000 }, async () => {
+    if (client.backend !== 'postgres') throw new Error('Expected postgres');
+
+    await client.pool.query(`
+      CREATE TABLE bulk_items (
+        id text PRIMARY KEY,
+        createdAt text NOT NULL,
+        meta_json text NOT NULL,
+        is_active text NOT NULL
+      );
+      INSERT INTO bulk_items (id, createdAt, meta_json, is_active)
+      SELECT gen_random_uuid()::text, '2026-06-01 12:00:00', '{"n":1}', 'true'
+      FROM generate_series(1, 200000);
+    `);
+
+    const start = Date.now();
+    const res = await withTransaction(client, (tx) =>
+      normalizeColumns(tx, {
+        table: 'bulk_items',
+        columns: {
+          id: { to: 'uuid' },
+          createdAt: { to: 'timestamptz', rename: 'created_at' },
+          meta_json: { to: 'jsonb', rename: 'meta' },
+          is_active: { to: 'boolean' },
+        },
+      }),
+    );
+    const elapsedMs = Date.now() - start;
+
+    expect(res.rows).toBe(200_000);
+    expect(elapsedMs).toBeLessThan(60_000);
+  });
+});
