@@ -42,6 +42,7 @@ const handler = createMcpHandler({
   version: config.version,
   authenticate,
   toolPrefix: MCP_TOOL_PREFIX,
+  scopeMatcher: { service: 'template' },
   tools: [echo, exampleCreateTool],
   events: [exampleCreatedEvent],
   errorForm: 'contract',

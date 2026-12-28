@@ -636,7 +636,7 @@ describe('rule rights', () => {
     });
     const result = await run(dir);
     expect(result.ok, result.output).toBe(true);
-    expect(row(result.output, 'rights')).toEqual([3, 0, 0]);
+    expect(row(result.output, 'rights')).toEqual([2, 0, 0]);
   });
 
   it('accepts an approved exception for the scope matcher', async () => {

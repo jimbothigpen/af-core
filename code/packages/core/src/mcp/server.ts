@@ -33,6 +33,7 @@ import {
   type McpLintFinding,
   type McpLintOptions,
 } from '../contract/mcp.js';
+import { serviceRightCovers } from '../contract/rights.js';
 import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
 import { readBodyWithLimit } from '../ops/bodyLimit.js';
@@ -139,9 +140,15 @@ export type McpScopeMatcher = (
 
 /** Configuration for {@link createScopeMatcher}. */
 export interface McpScopeMatcherOptions {
+  /**
+   * Short name of the service, such as `keys`. Held `keys:*` and `keys:admin`
+   * then cover every right that begins with `keys:`, `*` covers all, and the
+   * plain word `admin` covers nothing. Cannot be combined with `adminScopes`.
+   */
+  service?: string;
   /** Map of granted scope -> additional implied scopes. */
   aliases?: Record<string, readonly string[]>;
-  /** Scopes that grant access to all tools; defaults to `['admin', '*']`. */
+  /** Scopes that grant access to all tools; defaults to `['admin', '*']`. Not for use with `service`. */
   adminScopes?: readonly string[];
 }
 
@@ -415,19 +422,34 @@ function getDefaultMcpLogger(): Logger {
 }
 
 /**
- * Builds an {@link McpScopeMatcher} that grants exact matches, `admin`/`*`
- * super-scopes, and any configured scope aliases.
+ * Builds an {@link McpScopeMatcher}. With `service`, it grants exact matches,
+ * `<service>:*`, `<service>:admin` and `*`; without it, exact matches and the
+ * `admin`/`*` super-scopes. Both forms read the configured scope aliases.
+ *
+ * The matcher takes the held rights and one asked right, so REST routes use the
+ * same one as MCP tools and events.
  */
 export function createScopeMatcher(options: McpScopeMatcherOptions = {}): McpScopeMatcher {
+  const { service } = options;
+  if (service !== undefined) {
+    if (!/^[a-z][a-z0-9_-]*$/.test(service)) {
+      throw new TypeError(`createScopeMatcher: service must be the short lower-case name, got "${service}"`);
+    }
+    if (options.adminScopes !== undefined) {
+      throw new TypeError('createScopeMatcher: adminScopes cannot be combined with service');
+    }
+  }
   const adminScopes = new Set(options.adminScopes ?? DEFAULT_ADMIN_SCOPES);
   const aliases = options.aliases ?? {};
+  const covers =
+    service !== undefined
+      ? (held: string, asked: string) => serviceRightCovers(service, held, asked)
+      : (held: string, asked: string) => held === asked || adminScopes.has(held);
   return (grantedScopes, requiredScope) => {
     for (const granted of grantedScopes) {
-      if (granted === requiredScope || adminScopes.has(granted)) return true;
+      if (covers(granted, requiredScope)) return true;
       const implied = Object.hasOwn(aliases, granted) ? aliases[granted] : undefined;
-      if (implied?.some((scope) => scope === requiredScope || adminScopes.has(scope))) {
-        return true;
-      }
+      if (implied?.some((scope) => covers(scope, requiredScope))) return true;
     }
     return false;
   };

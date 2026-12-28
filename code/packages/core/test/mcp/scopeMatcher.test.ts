@@ -127,11 +127,11 @@ describe("createScopeMatcher({ service: 'keys' })", () => {
 });
 
 describe('MCP handlers with { service }', () => {
-  const call = async (handler: (request: Request) => Promise<Response>, name: string, args: unknown) => {
+  const call = async (handler: (request: Request) => Promise<Response>, name: string, args: unknown, mode = 'eager') => {
     const response = await handler(
       new Request('http://localhost/api/mcp', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-mcp-mode': mode },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
       }),
     );
@@ -142,6 +142,7 @@ describe('MCP handlers with { service }', () => {
     description: 'Lists keys.',
     inputSchema: z.object({}).strict(),
     scopes: ['keys:items:read'],
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     handler: () => 'listed-keys',
   };
 
@@ -158,7 +159,8 @@ describe('MCP handlers with { service }', () => {
       scopeMatcher: { service: 'keys' },
       tools: [tool],
     });
-    expect((await call(handler, 'keys_list', {})).includes('listed-keys')).toBe(allowed);
+    const body = await call(handler, 'keys_list', {});
+    expect(body.includes('listed-keys')).toBe(allowed);
     const lazy = createLazyMcpGatewayHandler({
       name: 'af-keys',
       version: '1.0.0',
@@ -167,7 +169,7 @@ describe('MCP handlers with { service }', () => {
       catalog: () => [{ name: tool.name, description: tool.description, inputSchema: {}, scopes: tool.scopes }],
       dispatch: () => 'listed-keys',
     });
-    const names = await call(lazy, 'mcp_call_tool', { name: 'keys_list', arguments: {} });
+    const names = await call(lazy, 'mcp_call_tool', { name: 'keys_list', arguments: {} }, 'lazy');
     expect(names.includes('listed-keys')).toBe(allowed);
   });
 });

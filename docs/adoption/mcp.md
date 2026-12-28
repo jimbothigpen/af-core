@@ -114,7 +114,7 @@ The sample omits `enabled` so core reads `MCP_ENABLED`, including its `_FILE` fo
 | `authenticate` | Required | Returns `McpAuthContext`, `McpAuthRejection`, or `null` (`401` + `WWW-Authenticate`); thrown `PublicError` keeps its status; other thrown errors log and return `503 authentication_unavailable` with `Retry-After: 5` |
 | `tools` | Required | Array of `McpToolDefinition`; names have 1 to 128 letters, digits, `_`, `-` or `.`; `inputSchema` must use `z.object(...).strict()` |
 | `toolPrefix` | `undefined` | When set, every tool `name` must start with `<toolPrefix>_` (empty string throws) |
-| `scopeMatcher` | `defaultScopeMatcher` | Exact match plus `admin` and `*` super-scopes; accepts a function or `{ aliases?, adminScopes? }` |
+| `scopeMatcher` | `defaultScopeMatcher` | Exact match plus `admin` and `*` super-scopes; accepts a function or `{ service?, aliases?, adminScopes? }`. Set `{ service: '<name>' }` ([rights](service-standard.md#6-rights)) |
 | `rateLimit` | `undefined` | Disabled unless set; `{ limiter?, limit, windowMs, key? }` (`limiter` defaults to in-memory `createRateLimiter()`; `key` defaults to `mcp:<tenantId>:<subject ?? 'anonymous'>`) |
 | `maxBodyBytes` | 4 MiB (`4 * 1024 * 1024`) | Positive integer; `0` or `Infinity` disables both handler and protocol body limits; exceeding returns `413` |
 | `listTtlMs` (`DEFAULT_MCP_LIST_TTL_MS`) | `60_000` | Private `tools/list` cache hint TTL in ms (non-negative integer) |
