@@ -908,30 +908,37 @@ export interface LocalSessionAuthenticatorOptions {
   onBeforeRevoke?: (info: LocalSessionRevocationInfo) => void | Promise<void>;
 }
 
+/** What `createLocalUserSession` reads of a local user. */
+type LocalSessionUser = Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'> &
+  Partial<Pick<LocalUserRecord, 'username' | 'displayName'>>;
+
 /**
  * Mints a session cookie carrying the local user's live `role`, `tenantId`,
- * `sessionVersion`, and millisecond-precision `issuedAtMs`.
+ * `sessionVersion`, millisecond-precision `issuedAtMs`, and `name`
+ * (`displayName`, else `username`).
  */
 export function createLocalUserSession(
   sessionManager: SessionManager,
-  user: Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'>,
+  user: LocalSessionUser,
   extraData?: Record<string, unknown>,
   now?: () => Date,
 ): { token: string; setCookie: string };
 export function createLocalUserSession(
   sessionManager: AsyncSessionManager,
-  user: Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'>,
+  user: LocalSessionUser,
   extraData?: Record<string, unknown>,
   now?: () => Date,
 ): Promise<{ token: string; setCookie: string }>;
 export function createLocalUserSession(
   sessionManager: SessionManager | AsyncSessionManager,
-  user: Pick<LocalUserRecord, 'id' | 'role' | 'tenantId' | 'sessionVersion'>,
+  user: LocalSessionUser,
   extraData?: Record<string, unknown>,
   now: () => Date = () => new Date(),
 ): { token: string; setCookie: string } | Promise<{ token: string; setCookie: string }> {
+  const name = user.displayName?.trim() || user.username?.trim();
   return sessionManager.create({
     ...extraData,
+    ...(name ? { name } : {}),
     sub: user.id,
     tenantId: normalizeTenantId(user.tenantId),
     authMethod: 'local',

@@ -20,6 +20,8 @@ export interface CatalogueEntry {
   readonly replaces: readonly string[];
   /** `true` when the capability applies to every `af-*` service. */
   readonly required: boolean;
+  /** Exports of other entries that bring this one along: a service that uses one of them uses this entry. */
+  readonly includedIn?: readonly string[];
 }
 
 export interface InternalExport {
@@ -37,6 +39,7 @@ function entry(item: CatalogueEntry): CatalogueEntry {
       ),
     ),
     replaces: Object.freeze([...item.replaces]),
+    ...(item.includedIn ? { includedIn: Object.freeze([...item.includedIn]) } : {}),
   });
 }
 
@@ -1267,6 +1270,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders a web UI with light and dark theme support.',
     replaces: ['next-themes', 'custom localStorage theme providers'],
     required: false,
+    includedIn: ['ServiceDocument', 'ServiceShell'],
   }),
   entry({
     id: 'ui-auth',
@@ -1458,6 +1462,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders suite branding, navigation icons, or PWA metadata.',
     replaces: ['hand-drawn service SVGs', 'custom manifest.json / favicon generators'],
     required: false,
+    includedIn: ['ServiceShell'],
   }),
 
   // ── testing ───────────────────────────────────────────────────────────────
