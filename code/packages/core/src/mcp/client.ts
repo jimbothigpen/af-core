@@ -596,7 +596,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
       const seen = callSignals.getStore()?.seen;
       if (seen) seen.answer = seen.refusal = undefined;
       try {
-        return await policyFetchOnce(input, init, currentToken);
+        return await policyFetchOnce(input, init, currentToken, message);
       } catch (error) {
         const signal = callSignals.getStore()?.signal;
         if (
@@ -625,7 +625,12 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     }
   }
 
-  async function policyFetchOnce(input: string | URL | Request, init?: RequestInit, token?: string): Promise<Response> {
+  async function policyFetchOnce(
+    input: string | URL | Request,
+    init?: RequestInit,
+    token?: string,
+    message?: ReturnType<typeof parseJSONRPCMessage>,
+  ): Promise<Response> {
     const context = callSignals.getStore();
     const headers = new Headers(baseHeaders);
     if (token !== undefined && token !== '') {
@@ -712,6 +717,16 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
       if (!response.ok) {
         const refused = new HttpStatusError(answer);
         if (context?.seen) context.seen.refusal = refused;
+        // An older server may answer 404 to the method it does not know: an empty 400 lets the SDK
+        // go on to `initialize`. With a session, a 404 says that the session is unknown.
+        if (response.status === 404 && message && 'method' in message && message.method === 'server/discover'
+          && 'id' in message && !headers.has('mcp-session-id')) {
+          const body: unknown = await response.json().catch(() => undefined);
+          // An error without a request has id null; any other id belongs to another request.
+          if (isPlainObject(body) && body.id !== undefined && body.id !== null && body.id !== message.id) throw refused;
+          resolveResponse(new Response(null, { status: 400 }));
+          return;
+        }
         if (response.status === 400) {
           let rpcCode: number | undefined;
           try {
