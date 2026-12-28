@@ -12,7 +12,7 @@ describe('walk arguments', () => {
   it('knows --only walk with --local and --write', () => {
     const { options, errors } = parseArgs(['--only', 'walk', '--local', '--write', 'template']);
     expect(errors).toEqual([]);
-    expect(options).toMatchObject({ local: true, write: true, dir: 'template' });
+    expect(options).toMatchObject({ localBuild: true, write: true, dir: 'template' });
   });
 
   it('refuses a walk with neither --url nor --local', async () => {

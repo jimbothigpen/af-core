@@ -15,7 +15,6 @@ import { createRequire } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { hashPassword } from '@agent-fabric/core/auth';
 import type { CheckFn, CheckResult } from './exec.js';
 import { FAKE_CHAT_MODEL, FAKE_TOOL_NAME, startFakeServer, type FakeServer } from './walkFake.js';
 import { parseCookieFile } from './shell.js';
@@ -317,14 +316,14 @@ interface SettingField {
 }
 
 /** An own setting of the service that the walk may change. */
-async function changeableSetting(page: Page): Promise<{ key: string; value: string; next: string }> {
+async function changeableSetting(page: Page): Promise<{ key: string; value: string; next: string; saved: boolean }> {
   const { status, body } = await api(page, '/api/settings');
   need(status === 200, `GET /api/settings answers ${status}`);
   const found = (body.fields as SettingField[]).find((item) => !item.locked && ['int', 'number', 'string'].includes(item.type));
   need(found, 'the service has no own setting that can be changed');
   const value = String(body.values[found.key] ?? '');
   const next = found.type === 'string' ? `walk-${random()}` : String((Number(value) || 0) + 1);
-  return { key: found.key, value, next };
+  return { key: found.key, value, next, saved: body.sources?.[found.key] !== 'default' };
 }
 
 async function settingValue(context: WalkContext, page: Page, key: string): Promise<string> {
@@ -333,11 +332,12 @@ async function settingValue(context: WalkContext, page: Page, key: string): Prom
   return input.inputValue();
 }
 
-function restoreSetting(context: WalkContext, page: Page, key: string, value: string): void {
+/** A setting that was never saved goes back to its default, not to a saved copy of it. */
+function restoreSetting(context: WalkContext, page: Page, { key, value, saved }: { key: string; value: string; saved: boolean }): void {
   context.undo.push({
     what: `setting ${key}`,
     run: async () => {
-      await api(page, '/api/settings', 'PATCH', { [key]: value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : value });
+      await api(page, '/api/settings', 'PATCH', { [key]: !saved || value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : value });
     },
   });
 }
@@ -621,9 +621,10 @@ export const WALK_STEPS: readonly WalkStep[] = [
     writes: true,
     async run(context) {
       const page = await admin(context);
-      const { key, value, next } = await changeableSetting(page);
+      const setting = await changeableSetting(page);
+      const { key, next } = setting;
       const panel = await section(context, page, 'general', 'General');
-      restoreSetting(context, page, key, value);
+      restoreSetting(context, page, setting);
       await fill(panel.locator(`[name="${key}"]`), next, `General has no field for ${key}`);
       await click(button(panel, 'Save'), 'General has no Save button');
       await until(context, `${key} was not saved`, async () => String((await api(page, '/api/settings')).body.values[key]) === next);
@@ -727,15 +728,16 @@ export const WALK_STEPS: readonly WalkStep[] = [
     writes: true,
     async run(context) {
       const page = await admin(context);
-      const { key, value, next } = await changeableSetting(page);
+      const setting = await changeableSetting(page);
+      const { key, next } = setting;
       // Step 4 gave the agent role the fake model; without it, choose it here.
       const roles = await api(page, '/api/model-roles');
       const targets = roles.body?.roles?.agent?.targets as { modelKey?: string }[] | undefined;
       need(targets?.[0]?.modelKey === FAKE_CHAT_MODEL, 'the assistant has no fake model (step 4)');
-      restoreSetting(context, page, key, value);
+      restoreSetting(context, page, setting);
       await decide(context, await propose(context, page, key, next), 'Apply', 'applied');
       need((await settingValue(context, page, key)) === next, `the applied proposal did not set ${key}`);
-      const refused = key.length && /^\d+$/.test(next) ? String(Number(next) + 1) : `walk-${random()}`;
+      const refused = /^\d+$/.test(next) ? String(Number(next) + 1) : `walk-${random()}`;
       await decide(context, await propose(context, page, key, refused), 'Reject', 'rejected');
       need((await settingValue(context, page, key)) === next, `the rejected proposal changed ${key}`);
       expect(context, '8a', /apply|approve/, /reject/);
@@ -810,7 +812,7 @@ export interface WalkCheckOptions {
   baseUrl?: string;
   cookieFile?: string;
   /** Start the built service in `dir` with an empty database. */
-  local?: boolean;
+  localBuild?: boolean;
   /** Also run the steps that leave something behind (implied by `local`). */
   write?: boolean;
   /** Name under which the walked service reaches this machine (default `127.0.0.1`). */
@@ -840,6 +842,8 @@ function freePort(): Promise<number> {
 }
 
 async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<LocalService> {
+  // Loaded here, so that the other commands of the built CLI need no core.
+  const { hashPassword } = await import('@agent-fabric/core/auth');
   const root = resolve(dir);
   if (!existsSync(join(root, '.next'))) throw new Error(`no build in ${root}: run npm run build first`);
   const nextBin = createRequire(join(root, 'package.json')).resolve('next/dist/bin/next');
@@ -939,16 +943,16 @@ export function walkCheck(options: WalkCheckOptions): CheckFn {
       output,
       durationMs: Date.now() - started,
     });
-    if (!options.local && !options.baseUrl) return done(false, 'needs --url <base-url> or --local');
+    if (!options.localBuild && !options.baseUrl) return done(false, 'needs --url <base-url> or --local');
     let local: LocalService | undefined;
     let context: WalkContext | undefined;
     try {
       const playwright = options.playwright ?? (await loadPlaywright());
       let cookies: unknown[] = [];
-      if (options.local) local = await startLocal(options.dir, options.fakeHost);
+      if (options.localBuild) local = await startLocal(options.dir, options.fakeHost);
       const base = (local?.base ?? options.baseUrl!).replace(/\/+$/, '');
       if (!local && options.cookieFile) cookies = parseCookieFile(options.cookieFile, base);
-      const write = Boolean(options.local || options.write);
+      const write = Boolean(options.localBuild || options.write);
       const browser = await playwright.chromium.launch();
       context = {
         base,

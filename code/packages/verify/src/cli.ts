@@ -174,7 +174,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
         dir,
         baseUrl: options.url,
         cookieFile: options.cookieFile,
-        local: options.local,
+        localBuild: options.localBuild,
         write: options.write,
         fakeHost: options.fakeHost,
       }),

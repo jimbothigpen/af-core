@@ -17,7 +17,7 @@ export interface CliOptions {
   /** Directory to save `--checks shell` screenshots. */
   shellShot?: string;
   /** With `--only walk`: start the built service in `dir` with an empty database. */
-  local: boolean;
+  localBuild: boolean;
   /** With `--only walk`: also run the steps that leave something behind. */
   write: boolean;
   /** With `--only walk`: name under which the walked service reaches this machine. */
@@ -111,7 +111,7 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     verbose: false,
     timeoutSeconds: 600,
     help: false,
-    local: false,
+    localBuild: false,
     write: false,
   };
   const errors: string[] = [];
@@ -144,7 +144,7 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         break;
       }
       case '--local':
-        options.local = true;
+        options.localBuild = true;
         break;
       case '--write':
         options.write = true;
@@ -297,7 +297,7 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
     }
   }
   const walkEnabled = options.only?.has('walk') || options.checks.has('walk');
-  if (!walkEnabled && (options.local || options.write || options.fakeHost !== undefined)) {
+  if (!walkEnabled && (options.localBuild || options.write || options.fakeHost !== undefined)) {
     errors.push('--local, --write and --fake-host require --only walk or --checks walk');
   }
   const dbEnabled = options.strictDb || options.only?.has('db') || options.checks.has('db');

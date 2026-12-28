@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` goes in a real browser through everything a finished service must be able to do, against a built service (`--local`) or a running one (`--url`, `--cookie-file`, `--write`). See `docs/adoption/walk.md`. (`core-973`)
+- **Non-breaking** (`@agent-fabric/core`): the Providers and Models pages work against `createProviderRoutes` and `createModelRoleRoutes`: adding a provider, listing it and testing a role failed. `ProvidersPanelApi` gains an optional `types()`; the address field of the default provider type is `baseURL`. (`core-973`)
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): applying or rejecting a proposal of the assistant writes `assistant_proposal.approve` or `assistant_proposal.reject` to the audit log (new audit verb `reject`); the template also records sign-in, sign-out, user changes and MCP tool calls, and its sign-in page no longer logs a 401. (`core-973`)
 - **Non-breaking** (`af-template`): every setting works from the first start. The template serves `/api/providers`, `/api/model-roles`, `/api/settings` and `/api/mcp-servers`, shows General, Providers, Models and MCP servers under Settings, saves them in its database, and gives the assistant and `getModelHelpers()` the saved models. New right `template:admin`; `AF_TEMPLATE_ROLE_ASSISTANT` -> `AF_TEMPLATE_ROLE_AGENT`. The template now depends on `@agent-fabric/models`. (`core-965`)
 - **Non-breaking** (`@agent-fabric/core`): the error codes `unknown_role` and `role_locked` of the model role addresses are part of `errorCodes`, so `af-verify` accepts them. (`core-965`)
 - **Non-breaking** (`@agent-fabric/models`): a Next.js build no longer fails when the optional `@huggingface/transformers` is not installed. (`core-965`)
