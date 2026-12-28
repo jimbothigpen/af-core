@@ -2,6 +2,10 @@
 
 ## 0.4.5 — 2026-12-28
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/models`): Add Web-Standard HTTP handlers (`createProviderRoutes`, `createProviderHandlers`, `handleListProviders`, `handleCreateProvider`, `handleUpdateProvider`, `handleRemoveProvider`, `handleAddProviderModel`, `handleRemoveProviderModel`), `createConfigManagerProviderStore`, `buildProviderOpenApiRoutes`, and `MODEL_KINDS` (`chat`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`) for managing model providers with encrypted secrets, `********` preservation, audit logging, and `CONFIG_INVALIDATE_CHANNEL` cross-replica sync. (`core-962`)
+
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only shell` treats a password field as a sign-in page only when the page has no shell side bar (`<aside>`), so authenticated settings pages with a password-change form no longer false-positive. (`core-959`)
