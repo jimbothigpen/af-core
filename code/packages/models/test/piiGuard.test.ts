@@ -1,13 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
+import { STANDARD_MODEL_ROLES } from '@agent-fabric/core/ai';
 import { PiiUnavailableError, scrubPii } from '../src/piiGuard.js';
 import { ModelSlotRunner, type RoleSlotConfig } from '../src/slotRunner.js';
+
+const NINE_ROLES = new Set<string>(STANDARD_MODEL_ROLES.map((r) => r.key));
 
 function createRunner(options: {
   slot?: Omit<RoleSlotConfig, 'failOpen'> & { failOpen?: boolean };
   fetchImpl?: typeof fetch;
 }) {
   return new ModelSlotRunner({
-    getRoleSlot: (role) => (role === 'piiGuard' ? options.slot as RoleSlotConfig | undefined : undefined),
+    getRoleSlot: (role) => {
+      if (!NINE_ROLES.has(role)) {
+        throw new Error(`Unknown model role: ${role}`);
+      }
+      return role === 'pii_guard' ? (options.slot as RoleSlotConfig | undefined) : undefined;
+    },
     resolveEndpoint: (target, defaultTimeoutMs) => ({
       baseURL: 'https://gateway.example.com/v1',
       apiKey: 'test-key',
@@ -110,7 +118,7 @@ describe('scrubPii', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('is a no-op when the piiGuard slot is disabled or has no targets', async () => {
+  it('is a no-op when the pii_guard slot is disabled or has no targets', async () => {
     const fetchMock = vi.fn();
     const disabledRunner = createRunner({
       slot: { enabled: false, targets: [{ modelKey: 'pii-1' }], failOpen: true },
