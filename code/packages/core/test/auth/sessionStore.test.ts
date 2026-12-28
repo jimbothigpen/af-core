@@ -270,10 +270,11 @@ describe.skipIf(!getTestRedisUrl())('createRedisSessionStore (Redis)', () => {
     const db = drizzle(sqlite);
     const { coreMigrations, runAdvisoryMigrations } = await import('../../src/db/migrate.js');
     const m5 = coreMigrations.find((m) => m.id === '0005_user_sessions_text_user_id')!;
-    await runAdvisoryMigrations({ backend: 'sqlite', db, sqlite } as never, { migrations: [m5] });
+    const m14 = coreMigrations.find((m) => m.id === '0014_user_sessions_form')!;
+    await runAdvisoryMigrations({ backend: 'sqlite', db, sqlite } as never, { migrations: [m5, m14] });
 
-    const rows = sqlite.prepare('SELECT id, user_id FROM user_sessions').all() as Array<{ id: string; user_id: string }>;
-    expect(rows).toEqual([{ id: 's-old', user_id: 'u-1' }]);
+    const rows = sqlite.prepare('SELECT id, subject FROM user_sessions').all() as Array<{ id: string; subject: string }>;
+    expect(rows).toEqual([{ id: 's-old', subject: 'u-1' }]);
 
     const store = createSqlSessionStore({ backend: 'sqlite', db, sqlite } as never, { tenantId: 'acme' });
     const manager = createSessionManager({
