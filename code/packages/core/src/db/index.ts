@@ -189,3 +189,12 @@ export {
   type FullTextWhereClause,
   type SearchFullTextOptions,
 } from './fullText.js';
+
+export {
+  NormalizeColumnsError,
+  normalizeColumns,
+  type NormalizeColumnSpec,
+  type NormalizeColumnTarget,
+  type NormalizeColumnsOptions,
+  type NormalizeColumnsResult,
+} from './normalizeColumns.js';
