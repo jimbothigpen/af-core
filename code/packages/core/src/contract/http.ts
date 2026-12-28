@@ -168,6 +168,24 @@ export const httpContract = Object.freeze({
       POST: method('admin', [200, 400, 401, 403, 405, 413, 503], ['ok', 'latencyMs']),
     },
   },
+  mcpServers: {
+    path: '/api/mcp-servers',
+    methods: {
+      GET: method('signed_in', [200, 400, 401, 403, 405, 503], LIST),
+      POST: method('signed_in', [201, 400, 401, 403, 405, 413, 503], ['id', 'name', 'url', 'scope', 'hasAuthHeader']),
+    },
+  },
+  mcpServer: {
+    path: '/api/mcp-servers/{id}',
+    methods: {
+      PATCH: method('signed_in', [200, 400, 401, 403, 404, 405, 413, 503], ['id', 'name', 'url', 'scope', 'hasAuthHeader']),
+      DELETE: method('signed_in', [200, 401, 403, 404, 405, 503], ['id', 'deleted']),
+    },
+  },
+  mcpServersTest: {
+    path: '/api/mcp-servers/test',
+    methods: { POST: method('signed_in', [200, 400, 401, 403, 404, 405, 413, 503], ['ok', 'message', 'tools']) },
+  },
   mcp: {
     path: '/api/mcp',
     methods: { POST: method('token', [200, 202, 400, 401, 403, 404, 405, 413, 429, 500, 503], ['jsonrpc']) },
@@ -198,6 +216,9 @@ export type HttpContractName =
   | 'providerModels'
   | 'modelRoles'
   | 'modelRolesTest'
+  | 'mcpServers'
+  | 'mcpServer'
+  | 'mcpServersTest'
   | 'mcp';
 
 /**

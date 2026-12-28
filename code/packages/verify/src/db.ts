@@ -78,6 +78,8 @@ const CORE_TABLES = new Set([
   'api_keys',
   'audit_logs',
   'local_users',
+  'mcp_client_servers',
+  'mcp_client_server_choices',
   'af_events',
   'af_event_marks',
   'af_event_webhooks',

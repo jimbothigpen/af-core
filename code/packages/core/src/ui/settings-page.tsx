@@ -18,6 +18,7 @@ import { GeneralSettingsPanel, type GeneralSettingsPanelProps } from './general-
 import { providersApi, modelRolesApi } from './modelApis.js';
 import { AuthenticationSection, type AuthenticationSectionProps } from './local-users-panel.js';
 import { McpServersPanel, type McpServersPanelProps } from './mcp-servers-panel.js';
+import { mcpServersApi } from './mcpServersApi.js';
 import { ModelRolesPanel, type ModelRolesPanelProps } from './model-roles-panel.js';
 import { Card, EmptyState, PageHeader, PageLayout } from './primitives.js';
 import { ProvidersPanel, type ProvidersPanelProps } from './providers-panel.js';
@@ -46,7 +47,8 @@ export interface StandardSettingsSectionsInput {
   audit?: StandardSettingsPart<AuditPanelProps<AuditListItem>>;
   modelRoles?: true | StandardSettingsPart<ModelRolesPanelProps>;
   providers?: true | StandardSettingsPart<ProvidersPanelProps>;
-  mcpServers?: StandardSettingsPart<McpServersPanelProps>;
+  /** `true` uses the addresses of `createMcpServerRoutes`. */
+  mcpServers?: true | StandardSettingsPart<McpServersPanelProps>;
   assistant?: StandardSettingsPart<ConfigAssistantPanelProps>;
   /** Service-specific sections, rendered before the audit log. */
   own?: readonly SettingsSection[];
@@ -120,7 +122,7 @@ export function standardSettingsSections({
   }
 
   sections.push(
-    standardSection<McpServersPanelProps>('mcp-servers', 'MCP servers', mcpServers, (props) => (
+    standardSection<McpServersPanelProps>('mcp-servers', 'MCP servers', mcpServers === true ? { api: mcpServersApi(), isAdmin } : mcpServers, (props) => (
       <McpServersPanel {...props} />
     )),
   );
