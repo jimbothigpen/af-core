@@ -44,6 +44,8 @@ Use `encodeCursor` / `decodeCursor` for pagination cursors; invalid cursors thro
 
 Inspect pending migrations without applying them with `pendingMigrations` or `runAdvisoryMigrations(client, { dryRun: true })`; see the [migration adoption guide](../../../docs/adoption/settings-data.md#4-migrations).
 
+A migration step that fails is rolled back and `runAdvisoryMigrations` throws `MigrationError` with `migrationId`, the database's `code` and the original error as `cause`. It also logs one error line with the id, the code and, when the database names them, the table and constraint. `TableShapeError` and errors outside a step (lock, connection) are thrown unchanged. The error message repeats the database's message, which can quote a value.
+
 ### Opt-in Shared Table Migrations & Shape Validation
 
 Opt-in `usersMigrations`, `apiKeysMigrations`, and `auditMigrations` extend shared tables and validate existing shapes with `checkTableShape`; see the [migration adoption guide](../../../docs/adoption/settings-data.md#4-migrations).

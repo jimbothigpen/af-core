@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): a failed migration step now names itself: `runAdvisoryMigrations` throws `MigrationError` (`migrationId`, `code`, `cause`; message `Migration <id> failed: <original message>`) and logs the id, code, table and constraint. Code that tests the class of an error thrown inside a step must read `cause`. (`core-998`)
 - **Non-breaking** (`@agent-fabric/core`): `createSqliteClient` now sets `busy_timeout` before checking/enabling WAL mode, skips `journal_mode = WAL` when already in WAL mode, and retries `SQLITE_BUSY` every 50 ms for up to 5 s so concurrent process startups on a new SQLite file succeed. (`core-991`)
 
 ## 0.4.7 — 2026-12-28

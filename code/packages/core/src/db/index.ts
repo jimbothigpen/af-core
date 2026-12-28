@@ -20,6 +20,7 @@ export {
   eventWebhookMigrations,
   localUsersMigrations,
   idempotencyMigrations,
+  MigrationError,
   pendingMigrations,
   runAdvisoryMigrations,
   sessionMigrations,
