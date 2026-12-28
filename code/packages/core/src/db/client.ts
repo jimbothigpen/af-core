@@ -369,6 +369,36 @@ async function createPgClient(options: CreateDbClientOptions, env: NodeJS.Proces
   };
 }
 
+const SQLITE_WAL_RETRY_INTERVAL_MS = 50;
+const SQLITE_WAL_RETRY_TIMEOUT_MS = 5000;
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return false;
+  }
+  const { code } = error as { code?: unknown };
+  return typeof code === 'string' && (code === 'SQLITE_BUSY' || code.startsWith('SQLITE_BUSY_'));
+}
+
+async function ensureWalMode(sqlite: BetterSqliteDatabase): Promise<void> {
+  const deadline = Date.now() + SQLITE_WAL_RETRY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const mode = sqlite.pragma('journal_mode', { simple: true });
+      if (typeof mode === 'string' && mode.toLowerCase() === 'wal') {
+        return;
+      }
+      sqlite.pragma('journal_mode = WAL');
+      return;
+    } catch (error) {
+      if (!isSqliteBusyError(error) || Date.now() >= deadline) {
+        throw error;
+      }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, SQLITE_WAL_RETRY_INTERVAL_MS));
+    }
+  }
+}
+
 async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): Promise<SqliteDbClient> {
   const path = resolveSqlitePath(env, options);
   if (path !== ':memory:') {
@@ -380,9 +410,9 @@ async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.Pr
 
   const sqlite = new BetterSqlite(path);
   try {
-    sqlite.pragma('journal_mode = WAL');
-    sqlite.pragma('foreign_keys = ON');
     sqlite.pragma('busy_timeout = 5000');
+    await ensureWalMode(sqlite);
+    sqlite.pragma('foreign_keys = ON');
   } catch (error) {
     sqlite.close();
     throw error;

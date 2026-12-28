@@ -1,8 +1,11 @@
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import BetterSqlite from 'better-sqlite3';
+import { buildSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
 import { corePgTables, coreSqliteTables, pendingMigrations } from '../../src/db/index.js';
@@ -188,6 +191,191 @@ describe('createDbClient (sqlite)', () => {
       assertHa: false,
     })) as SqliteDbClient;
     expect(client.backend).toBe('sqlite');
+  });
+
+  it('opens the same new SQLite file from 8 concurrent processes across 5 rounds without SQLITE_BUSY', async () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const coreRoot = resolve(testDir, '../..');
+    const workerEntry = join(dir, 'concurrent-open.ts');
+    const workerOut = join(dir, 'concurrent-open.mjs');
+
+    writeFileSync(
+      workerEntry,
+      `
+import { createDbClient, type SqliteDbClient } from ${JSON.stringify(resolve(coreRoot, 'src/db/client.js'))};
+
+async function main() {
+  const [sqlitePath] = process.argv.slice(2);
+  await new Promise<void>((resolveGo) => {
+    process.once('message', () => resolveGo());
+    process.send?.('ready');
+  });
+  const client = (await createDbClient({
+    backend: 'sqlite',
+    sqlitePath,
+    assertHa: false,
+  })) as SqliteDbClient;
+  try {
+    const journalMode = client.sqlite.pragma('journal_mode', { simple: true });
+    const busyTimeout = client.sqlite.pragma('busy_timeout', { simple: true });
+    if (journalMode !== 'wal' || busyTimeout !== 5000) {
+      throw new Error(\`unexpected pragmas: journal_mode=\${String(journalMode)} busy_timeout=\${String(busyTimeout)}\`);
+    }
+  } finally {
+    client.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`,
+    );
+
+    symlinkSync(resolve(coreRoot, '../../node_modules'), join(dir, 'node_modules'));
+    buildSync({
+      entryPoints: [workerEntry],
+      outfile: workerOut,
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      packages: 'external',
+    });
+
+    const runRound = async (dbPath: string): Promise<void> => {
+      const children: ReturnType<typeof spawn>[] = [];
+      const readyPromises: Promise<void>[] = [];
+      const donePromises: Promise<void>[] = [];
+
+      for (let i = 0; i < 8; i += 1) {
+        const child = spawn(process.execPath, [workerOut, dbPath], {
+          cwd: coreRoot,
+          stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+        });
+        children.push(child);
+        let stderr = '';
+        child.stderr?.on('data', (d) => {
+          stderr += String(d);
+        });
+        readyPromises.push(
+          new Promise<void>((resolveReady, rejectReady) => {
+            child.once('message', (msg) => {
+              if (msg === 'ready') resolveReady();
+            });
+            child.once('error', rejectReady);
+            child.once('close', (code) => {
+              rejectReady(new Error(`child exited before ready (${code}): ${stderr}`));
+            });
+          }),
+        );
+        donePromises.push(
+          new Promise<void>((resolveDone, rejectDone) => {
+            child.once('error', rejectDone);
+            child.once('close', (code) => {
+              if (code === 0) {
+                resolveDone();
+              } else {
+                rejectDone(new Error(`child exited ${code}: ${stderr}`));
+              }
+            });
+          }),
+        );
+      }
+
+      await Promise.all(readyPromises);
+      for (const child of children) {
+        child.send('go');
+      }
+      await Promise.all(donePromises);
+    };
+
+    for (let round = 0; round < 5; round += 1) {
+      const dbPath = join(dir, `concurrent-${round}.sqlite`);
+      await runRound(dbPath);
+    }
+  }, 30_000);
+
+  it('sets busy_timeout before journal_mode and skips journal_mode = WAL when already in WAL mode', async () => {
+    const calls: string[] = [];
+    const origPragma = BetterSqlite.prototype.pragma;
+    const pragma = vi.spyOn(BetterSqlite.prototype, 'pragma').mockImplementation(function (
+      this: BetterSqlite.Database,
+      sql: string,
+      options?: BetterSqlite.PragmaOptions,
+    ) {
+      calls.push(sql);
+      if (sql === 'journal_mode') {
+        return 'wal';
+      }
+      return origPragma.call(this, sql, options);
+    });
+
+    try {
+      client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+      expect(calls.indexOf('busy_timeout = 5000')).toBeGreaterThanOrEqual(0);
+      expect(calls.indexOf('journal_mode')).toBeGreaterThan(calls.indexOf('busy_timeout = 5000'));
+      expect(calls).not.toContain('journal_mode = WAL');
+    } finally {
+      pragma.mockRestore();
+    }
+  });
+
+  it('retries journal_mode = WAL on SQLITE_BUSY and succeeds when the lock clears', async () => {
+    const origPragma = BetterSqlite.prototype.pragma;
+    let walAttempts = 0;
+    const pragma = vi.spyOn(BetterSqlite.prototype, 'pragma').mockImplementation(function (
+      this: BetterSqlite.Database,
+      sql: string,
+      options?: BetterSqlite.PragmaOptions,
+    ) {
+      if (sql === 'journal_mode = WAL') {
+        walAttempts += 1;
+        if (walAttempts < 3) {
+          const err = new Error('database is locked') as Error & { code?: string };
+          err.code = 'SQLITE_BUSY';
+          throw err;
+        }
+      }
+      return origPragma.call(this, sql, options);
+    });
+
+    try {
+      client = (await createDbClient({ env: sqliteEnv() })) as SqliteDbClient;
+      expect(walAttempts).toBe(3);
+      expect(client.sqlite.pragma('journal_mode', { simple: true })).toBe('wal');
+    } finally {
+      pragma.mockRestore();
+    }
+  });
+
+  it('closes the SQLite handle and throws after 5 s of SQLITE_BUSY on journal_mode = WAL', async () => {
+    vi.useFakeTimers();
+    const origPragma = BetterSqlite.prototype.pragma;
+    const busyError = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    const close = vi.spyOn(BetterSqlite.prototype, 'close');
+    const pragma = vi.spyOn(BetterSqlite.prototype, 'pragma').mockImplementation(function (
+      this: BetterSqlite.Database,
+      sql: string,
+      options?: BetterSqlite.PragmaOptions,
+    ) {
+      if (sql === 'journal_mode = WAL') {
+        throw busyError;
+      }
+      return origPragma.call(this, sql, options);
+    });
+
+    try {
+      const promise = createDbClient({ env: sqliteEnv() });
+      const assertion = expect(promise).rejects.toBe(busyError);
+      await vi.advanceTimersByTimeAsync(5100);
+      await assertion;
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      pragma.mockRestore();
+      close.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

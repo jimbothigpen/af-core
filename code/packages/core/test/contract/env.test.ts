@@ -42,6 +42,7 @@ function namesInSource(): Set<string> {
     'INVALID_REQUEST',
     'INVALID_RESPONSE',
     'NETWORK_ERROR',
+    'SQLITE_BUSY',
     'SQLITE_CONSTRAINT',
     'UND_ERR_BODY_TIMEOUT',
     'UND_ERR_CONNECT_TIMEOUT',
