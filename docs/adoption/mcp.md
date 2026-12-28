@@ -37,7 +37,6 @@ const logger = createLogger('af-example-mcp');
 
 const echoTool: McpToolDefinition = {
   name: 'example_echo',
-  formerNames: ['echo'],
   description: 'Echoes the supplied message.',
   inputSchema: z.object({ message: z.string().min(1).max(500) }).strict(),
   annotations: { readOnlyHint: true, destructiveHint: false },

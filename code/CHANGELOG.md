@@ -23,6 +23,7 @@
   - `DATABASE_PASSWORD`: use `DB_PASSWORD`
   - `DATABASE_POOL_MAX`: use `DB_POOL_MAX`
 - **Breaking** (`@agent-fabric/core`): the exports `ENV_OLD_NAMES` and `resetOldNameWarnings`, the `oldNames` field of `EnvSpec`, and the "Old names" column of the `envExample` README table. `@agent-fabric/verify` still names the present name in its findings. (`core-936`)
+- **Breaking (`0.4.4`)**: Removed `formerNames` (use `name`) on `McpToolDefinition` / `LazyMcpCatalogTool` and `formerName` (use `tool`) on `McpToolAuditEvent` from `@agent-fabric/core/mcp`. (`core-937`)
 
 ## 0.4.3 — 2026-12-27
 
