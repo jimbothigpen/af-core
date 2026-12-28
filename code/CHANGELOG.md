@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8 — 2026-12-28
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): the API key page has a "Requests per minute" field and a Limit column, and a revoked key can be deleted for good with `DELETE /api/keys/:id?permanent=true` (`api_key.delete` audit, `409` while the key is active, no button unless the store has the optional `delete` function). (`core-992`)
+
 ## 0.4.7 — 2026-12-28
 
 ### Added

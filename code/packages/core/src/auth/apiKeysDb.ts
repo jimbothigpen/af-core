@@ -108,6 +108,8 @@ export interface DbApiKeyStore extends ApiKeyStore {
   create(input: CreateDbApiKeyInput): Promise<CreatedApiKey>;
   list(options?: ListDbApiKeysOptions): Promise<PublicApiKeyRecord[]>;
   revoke(id: string, at?: Date): Promise<PublicApiKeyRecord | null>;
+  /** Permanently removes a key row; optional so existing stores keep working. */
+  delete?(id: string): Promise<boolean>;
   findByHash(hash: string): Promise<DbApiKeyRecord | null>;
   touchLastUsed(id: string, at?: Date): Promise<void>;
 }
@@ -319,6 +321,15 @@ export function createDbApiKeyStore(
         .where(and(eq(table.tenantId, tenant), eq(table.id, id), isNull(table.revokedAt)))
         .returning());
       return rows[0] ? toPublicRecord(rows[0] as ApiKeyRow) : null;
+    },
+
+    async delete(id: string): Promise<boolean> {
+      if (!id || !isId(id)) return false;
+      const rows = await withWriteLock(client, () => db
+        .delete(table)
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id)))
+        .returning({ id: table.id }));
+      return rows.length > 0;
     },
 
     async findByHash(hash: string): Promise<DbApiKeyRecord | null> {

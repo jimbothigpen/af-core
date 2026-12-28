@@ -358,6 +358,7 @@ export {
   createApiKeyHandlers,
   createApiKeyRoutes,
   handleCreateApiKey,
+  handleDeleteApiKey,
   handleListApiKeys,
   handleRevokeApiKey,
 } from './apiKeyRoutes.js';

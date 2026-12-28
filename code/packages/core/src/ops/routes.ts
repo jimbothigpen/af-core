@@ -510,16 +510,20 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
         method: 'DELETE',
         path: `${base}/{id}`,
         operationId: 'revokeApiKey',
-        summary: 'Revoke a tenant-scoped API key',
+        summary: 'Revoke a tenant-scoped API key, or delete a revoked key for good with permanent=true',
         tags: ['API Keys'],
         security: cookieSecurity,
         params: apiKeyIdParamSchema,
+        query: z.object({ permanent: z.enum(['true']).optional() }),
         responses: {
           200: {
             description: 'Revoked API key',
             schema: apiKeyItemSchema,
           },
-          ...errorResponses(401, 403, 404, 405, 429, 503),
+          204: {
+            description: 'Revoked key permanently deleted (permanent=true)',
+          },
+          ...errorResponses(401, 403, 404, 405, 409, 429, 503),
         },
       },
     );

@@ -133,7 +133,7 @@ export const httpContract = Object.freeze({
   key: {
     path: '/api/keys/{id}',
     when: 'localKeys',
-    methods: { DELETE: method('signed_in', [200, 401, 403, 404, 405, 503], ['id', 'name', 'prefix', 'revokedAt']) },
+    methods: { DELETE: method('signed_in', [200, 204, 401, 403, 404, 405, 409, 503], ['id', 'name', 'prefix', 'revokedAt']) },
   },
   userPreferences: {
     path: '/api/user/preferences',
