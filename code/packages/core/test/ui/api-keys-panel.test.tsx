@@ -680,6 +680,17 @@ describe('ApiKeysPanel', () => {
     expect(labels).not.toContain('Delete');
   });
 
+  it('hides Delete in the default client when the list advertises no store support', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ items: [SAMPLE_KEYS[2]!] }),
+      { headers: { 'content-type': 'application/json', 'x-api-key-permanent-delete': 'false' } },
+    )));
+    const container = mount(<ApiKeysPanel />);
+    await flushAsync();
+    expect(container.textContent).toContain('Compromised Token');
+    expect(Array.from(container.querySelectorAll('button')).map((button) => button.textContent?.trim())).not.toContain('Delete');
+  });
+
   it('apiKeysApi permanently deletes a key at baseUrl routes', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);

@@ -428,12 +428,13 @@ describe('apiKeyRoutes', () => {
 
   it('permanently deletes a revoked key, audits it, and refuses an active key with 409', async () => {
     const actor = createActor({ subject: user1Id, tenantId: 'acme', scopes: ['read:items'] });
-    const { router, store, audit } = setup({
+    const { router, store, audit, setActor } = setup({
       actor,
       tenantId: 'acme',
       allowedScopes: ['read:items'],
     });
 
+    expect((await router(jsonReq('/api/keys', 'POST', { name: 'zero', rateLimitRpm: 0 }))).status).toBe(400);
     const createRes = await router(jsonReq('/api/keys', 'POST', { name: 'to-delete', scopes: ['read:items'] }));
     const created = (await createRes.json()) as { id: string };
 
@@ -445,6 +446,11 @@ describe('apiKeyRoutes', () => {
 
     // Revoke first, then delete permanently.
     expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
+    setActor(createActor({ subject: user2Id, tenantId: 'acme' }));
+    expect((await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'))).status).toBe(404);
+    setActor(createActor({ subject: user1Id, tenantId: 'other' }));
+    expect((await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'))).status).toBe(404);
+    setActor(actor);
     const deleteRes = await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'));
     expect(deleteRes.status).toBe(200);
     expect(deleteRes.headers.get('cache-control')).toBe('no-store');
@@ -488,6 +494,7 @@ describe('apiKeyRoutes', () => {
     const created = (await createRes.json()) as { id: string };
     expect((await router(jsonReq(`/api/keys/${created.id}`, 'DELETE'))).status).toBe(200);
 
+    expect((await router(jsonReq('/api/keys', 'GET'))).headers.get('x-api-key-permanent-delete')).toBe('false');
     const permanentDelete = await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'));
     expect(permanentDelete.status).toBe(404);
     expect(audit.rows.filter((r) => r.action === 'api_key.delete')).toHaveLength(0);

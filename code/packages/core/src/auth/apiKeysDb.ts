@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { DbClient } from '../db/client.js';
 import { withWriteLock } from '../db/transaction.js';
@@ -319,6 +319,15 @@ export function createDbApiKeyStore(
         .where(and(eq(table.tenantId, tenant), eq(table.id, id), isNull(table.revokedAt)))
         .returning());
       return rows[0] ? toPublicRecord(rows[0] as ApiKeyRow) : null;
+    },
+
+    async delete(id: string): Promise<boolean> {
+      if (!id || !isId(id)) return false;
+      const rows = await withWriteLock(client, () => db
+        .delete(table)
+        .where(and(eq(table.tenantId, tenant), eq(table.id, id), isNotNull(table.revokedAt)))
+        .returning({ id: table.id }));
+      return rows.length > 0;
     },
 
     async findByHash(hash: string): Promise<DbApiKeyRecord | null> {

@@ -510,16 +510,17 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
         method: 'DELETE',
         path: `${base}/{id}`,
         operationId: 'revokeApiKey',
-        summary: 'Revoke a tenant-scoped API key',
+        summary: 'Revoke an API key, or permanently delete an already revoked key',
         tags: ['API Keys'],
         security: cookieSecurity,
         params: apiKeyIdParamSchema,
+        query: z.object({ permanent: z.literal('true').optional().describe('Delete an already revoked key for good; requires store.delete, otherwise 404. Active keys return 409.') }),
         responses: {
           200: {
-            description: 'Revoked API key',
-            schema: apiKeyItemSchema,
+            description: 'Revoked API key, or permanently deleted key',
+            schema: z.union([apiKeyItemSchema, z.object({ id: z.string(), deleted: z.literal(true) })]),
           },
-          ...errorResponses(401, 403, 404, 405, 429, 503),
+          ...errorResponses(401, 403, 404, 405, 409, 429, 503),
         },
       },
     );

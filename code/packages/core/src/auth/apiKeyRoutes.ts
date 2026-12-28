@@ -50,11 +50,18 @@ export interface ApiKeyCreateRouteItem extends ApiKeyRouteItem {
   key: string;
 }
 
-export type ApiKeyRouteAction = 'list' | 'create' | 'revoke';
+/** Answer of a permanent delete: the key is gone for good. */
+export interface ApiKeyDeleteRouteItem {
+  id: string;
+  deleted: true;
+}
+
+export type ApiKeyRouteAction = 'list' | 'create' | 'revoke' | 'delete';
 
 export type ApiKeyRouteResponsePayload =
   | { items: ApiKeyRouteItem[]; nextCursor: string | null }
   | ApiKeyCreateRouteItem
+  | ApiKeyDeleteRouteItem
   | ApiKeyRouteItem;
 
 export type ApiKeyAuditSink =
@@ -70,7 +77,7 @@ export interface ApiKeyRoutesOptions {
   allowedScopes?: readonly string[];
   /** Whether the caller can list and revoke all keys of their tenant; defaults to `false`. */
   canManageAll?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
-  /** Optional audit store or callback for `api_key.create` and `api_key.revoke` events. */
+  /** Optional audit store or callback for `api_key.create`, `api_key.revoke` and `api_key.delete` events. */
   audit?: ApiKeyAuditSink;
   /** Base path prefix for {@link createApiKeyRoutes}; defaults to `'/api/keys'`. */
   basePath?: string;
@@ -90,6 +97,7 @@ export interface ApiKeyHandlers {
   list(request: Request): Promise<Response>;
   create(request: Request): Promise<Response>;
   revoke(request: Request, keyId: string): Promise<Response>;
+  delete(request: Request, keyId: string): Promise<Response>;
   collection(request: Request): Promise<Response>;
 }
 
@@ -163,7 +171,7 @@ async function emitAudit(
   options: ApiKeyRoutesOptions,
   actor: Actor,
   tenantId: string,
-  action: 'api_key.create' | 'api_key.revoke',
+  action: 'api_key.create' | 'api_key.revoke' | 'api_key.delete',
   record: PublicApiKeyRecord,
   summary: string,
 ): Promise<void> {
@@ -356,7 +364,9 @@ export async function handleListApiKeys(
       .map(toApiKeyRouteItem);
 
     const page = paginateList(items, new URL(request.url).searchParams);
-    return await formatResponse(options, page, { action: 'list', actor, tenantId }, 200);
+    const response = await formatResponse(options, page, { action: 'list', actor, tenantId }, 200);
+    response.headers.set('x-api-key-permanent-delete', String(typeof store.delete === 'function'));
+    return response;
   } catch (error) {
     return routeErrorResponse(error, options.onError, 'list', 'API key service unavailable');
   }
@@ -495,6 +505,71 @@ export async function handleRevokeApiKey(
   }
 }
 
+/**
+ * `DELETE <basePath>/:id?permanent=true` — removes an already revoked key for
+ * good (or any tenant key if `canManageAll`). An active key answers 409; a store
+ * without a `delete` function answers 404.
+ */
+export async function handleDeleteApiKey(
+  request: Request,
+  keyId: string,
+  options: ApiKeyRoutesOptions,
+): Promise<Response> {
+  try {
+    const auth = await authenticateRequest(request, options, true);
+    if (auth instanceof Response) return auth;
+    const { actor, tenantId } = auth;
+
+    const trimmedId = keyId.trim();
+    if (!trimmedId) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    const manageAll = await resolveCanManageAll(options, actor);
+    const store = resolveStore(options, tenantId);
+    if (typeof store.delete !== 'function' || !storeMatchesTenant(store, tenantId)) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    const existing = (await store.list()).find(
+      (record) => record.id === trimmedId && normalizeTenantId(record.tenantId) === tenantId,
+    );
+    if (!existing || (!manageAll && !isOwnKey(existing, actor.subject))) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+    if (existing.revokedAt === null) {
+      return jsonResponse(
+        { error: 'conflict', message: 'Only a revoked API key can be deleted' },
+        409,
+        NO_STORE_HEADERS,
+      );
+    }
+
+    const deleted = await store.delete(trimmedId);
+    if (!deleted) {
+      return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+    }
+
+    try {
+      await emitAudit(
+        options,
+        actor,
+        tenantId,
+        'api_key.delete',
+        existing,
+        `Deleted API key ${existing.name}`,
+      );
+    } catch (auditErr) {
+      notifyRouteError(options.onError, auditErr, 'delete');
+    }
+
+    const payload: ApiKeyDeleteRouteItem = { id: existing.id, deleted: true };
+    return await formatResponse(options, payload, { action: 'delete', actor, tenantId }, 200);
+  } catch (error) {
+    return routeErrorResponse(error, options.onError, 'delete', 'API key service unavailable');
+  }
+}
+
 function methodNotAllowed(allow: string): Response {
   return jsonResponse({ error: 'method_not_allowed', message: 'Method not allowed' }, 405, {
     allow,
@@ -507,6 +582,7 @@ export function createApiKeyHandlers(options: ApiKeyRoutesOptions): ApiKeyHandle
     list: (request) => handleListApiKeys(request, options),
     create: (request) => handleCreateApiKey(request, options),
     revoke: (request, keyId) => handleRevokeApiKey(request, keyId, options),
+    delete: (request, keyId) => handleDeleteApiKey(request, keyId, options),
     async collection(request) {
       if (request.method === 'GET') return handleListApiKeys(request, options);
       if (request.method === 'POST') return handleCreateApiKey(request, options);
@@ -519,7 +595,8 @@ export function createApiKeyHandlers(options: ApiKeyRoutesOptions): ApiKeyHandle
  * Single Web-Standard router matching:
  * - `GET    <basePath>`
  * - `POST   <basePath>`
- * - `DELETE <basePath>/:id`
+ * - `DELETE <basePath>/:id` (revoke)
+ * - `DELETE <basePath>/:id?permanent=true` (delete a revoked key)
  */
 export function createApiKeyRoutes(
   options: ApiKeyRoutesOptions,
@@ -528,7 +605,8 @@ export function createApiKeyRoutes(
   const handlers = createApiKeyHandlers(options);
 
   return async function apiKeyRouter(request: Request): Promise<Response> {
-    const pathname = new URL(request.url).pathname.replace(/\/+$/, '') || '/';
+    const url = new URL(request.url);
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
     if (pathname === basePath) {
       return handlers.collection(request);
     }
@@ -545,6 +623,9 @@ export function createApiKeyRoutes(
         keyId = decodeURIComponent(segments[0]!);
       } catch {
         return jsonResponse({ error: 'not_found', message: 'API key not found' }, 404, NO_STORE_HEADERS);
+      }
+      if (url.searchParams.get('permanent') === 'true') {
+        return handlers.delete(request, keyId);
       }
       return handlers.revoke(request, keyId);
     }
