@@ -39,12 +39,12 @@ describe('template discovery triad routes', () => {
     expect(body.runtimeFlags.ui).toBe(true);
     expect(body.runtimeFlags.uiEnabled).toBe(true);
     expect(body.runtimeFlags.localLogin).toBe(true);
-    expect(body.scopes.map((s) => s.name)).toContain('template:users:manage');
+    expect(body.scopes.map((s) => s.name)).toContain('template:users:write');
     expect(body.mcpTools.map((t) => t.name)).toContain('template_echo');
     expect(body.events).toContainEqual({
       name: 'example.created',
       description: 'An example was created.',
-      scopes: ['template:mcp:invoke'],
+      scopes: ['template:mcp:run'],
     });
 
     const hints = Object.values(body.config.uiHints);

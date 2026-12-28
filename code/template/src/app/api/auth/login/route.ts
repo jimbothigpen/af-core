@@ -21,7 +21,7 @@ function getLoginLimiter(): AsyncRateLimiter {
     });
     loginLimiter = createRateLimiter({
       client,
-      keyPrefix: `${config.service}:login:rl:`,
+      keyPrefix: 'af:template:login:rl:',
       log: (message) => log.warn(message),
     });
   }

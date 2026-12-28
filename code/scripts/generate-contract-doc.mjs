@@ -9,9 +9,9 @@ const cell = (text) => String(text).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
 const code = (text) => `\`${cell(text)}\``;
 const list = (items) => (items.length ? items.map(code).join(', ') : '—');
 
-/** @param {{ coreEnv: any, httpContract: any, errorCodes: any, mcpContract: any, catalogue: readonly any[], listContract?: any }} contract */
+/** @param {{ coreEnv: any, httpContract: any, errorCodes: any, mcpContract: any, catalogue: readonly any[], listContract?: any, rightsContract?: any, auditContract?: any }} contract */
 export function generateContractDoc(contract) {
-  const { coreEnv, httpContract, errorCodes, mcpContract, catalogue } = contract;
+  const { coreEnv, httpContract, errorCodes, mcpContract, catalogue, rightsContract, auditContract } = contract;
   const out = [];
   out.push(
     '# Contract',
@@ -62,6 +62,27 @@ export function generateContractDoc(contract) {
     '| --- | --- |',
   );
   for (const [word, others] of Object.entries(mcpContract.fields)) out.push(`| ${code(word)} | ${list(others)} |`);
+
+  if (rightsContract) {
+    out.push(
+      '',
+      '## Rights (`rightsContract`)',
+      '',
+      `- Shape: \`<service>:<thing>:<verb>\` (only \`<service>:${rightsContract.adminVerb}\` has two parts).`,
+      `- Allowed verbs: ${list(rightsContract.verbs)}.`,
+    );
+  }
+
+  if (auditContract) {
+    out.push(
+      '',
+      '## Audit Actions (`auditContract`)',
+      '',
+      `- Shape: \`<thing>.<verb>\`, lower case; tools are written as ${code(auditContract.mcpToolAction)} with the tool name in \`resource_id\`.`,
+      `- Common verbs: ${list(auditContract.verbs)}.`,
+      `- Excluded from auditing: reads of ${list(auditContract.excludedReadThings)}, and ${list(auditContract.excludedThings)}.`,
+    );
+  }
 
   out.push('', '## Capability Catalogue (`catalogue`)', '', '| Id | Area | Title | Required | Applies when | Exports | Replaces |', '| --- | --- | --- | --- | --- | --- | --- |');
   for (const item of catalogue) {

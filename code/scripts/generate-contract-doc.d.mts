@@ -5,4 +5,6 @@ export function generateContractDoc(contract: {
   mcpContract: any;
   catalogue: readonly any[];
   listContract?: any;
+  rightsContract?: any;
+  auditContract?: any;
 }): string;
