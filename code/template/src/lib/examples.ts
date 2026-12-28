@@ -16,8 +16,8 @@ export const exampleMigrations: Migration[] = [
     id: 'template_0001_examples',
     pg: [
       `CREATE TABLE IF NOT EXISTS template_examples (
-        id text PRIMARY KEY,
-        tenant_id text NOT NULL,
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id text NOT NULL DEFAULT 'default',
         title text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
       )`,
@@ -25,7 +25,7 @@ export const exampleMigrations: Migration[] = [
     sqlite: [
       `CREATE TABLE IF NOT EXISTS template_examples (
         id text PRIMARY KEY,
-        tenant_id text NOT NULL,
+        tenant_id text NOT NULL DEFAULT 'default',
         title text NOT NULL,
         created_at integer NOT NULL DEFAULT (unixepoch() * 1000)
       )`,
