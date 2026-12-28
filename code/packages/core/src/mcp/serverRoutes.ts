@@ -75,6 +75,7 @@ export interface McpServerRoutesOptions {
   audit: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
   /** Defaults to `'/api/mcp-servers'`. */
   basePath?: string;
+  usedBy?: string[];
   /** CSRF config for writes and tests; pass `false` to disable. Defaults to `{}`. */
   csrf?: CsrfConfig | false;
   /** Maximum JSON request body size in bytes; defaults to 64 KiB. */
@@ -279,7 +280,7 @@ function list(request: Request, options: McpServerRoutesOptions): Promise<Respon
     const items = (await options.store.list(call.tenantId))
       .filter((server) => mcpServerAccess(server, call.user).visible)
       .map((server) => toItem(server, call.user, chosen.get(server.id)));
-    return json(paginateList(items, new URL(request.url).searchParams), 200, NO_STORE_HEADERS);
+    return json({ ...paginateList(items, new URL(request.url).searchParams), usedBy: options.usedBy ?? [] }, 200, NO_STORE_HEADERS);
   });
 }
 
@@ -530,7 +531,7 @@ export function buildMcpServerOpenApiRoutes(options: McpServerOpenApiOptions = {
       summary: 'List the own and the usable shared MCP servers; auth values are never returned',
       query: z.object({ limit: z.number().int().min(1).optional(), cursor: z.string().optional() }),
       responses: {
-        200: { description: 'The servers', schema: z.object({ items: z.array(item), nextCursor: z.string().nullable() }) },
+        200: { description: 'The servers', schema: z.object({ items: z.array(item), nextCursor: z.string().nullable(), usedBy: z.array(z.string()) }) },
         ...refusals(bad),
       },
     },

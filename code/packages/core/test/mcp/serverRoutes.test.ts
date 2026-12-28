@@ -97,9 +97,9 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     });
     afterEach(() => db.cleanup());
 
-    function setup(egress: 'public' | 'private' = 'private') {
+    function setup(egress: 'public' | 'private' = 'private', extra: Partial<McpServerRoutesOptions> = {}) {
       const registry = createMcpServerRegistry(client, { env: ENV, egress });
-      const route = createMcpServerRoutes({ store: registry, authorize, audit: (entry) => void audit.push(entry), onError: () => undefined });
+      const route = createMcpServerRoutes({ store: registry, authorize, audit: (entry) => void audit.push(entry), onError: () => undefined, ...extra });
       const send = async (who: string | null, method: string, path = '', body?: unknown) => {
         const response = await route(call(who, method, path, body));
         return { status: response.status, body: (await response.json()) as any };
@@ -257,8 +257,17 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(audit).toEqual([]);
     });
 
+    it('reports usedBy in GET /api/mcp-servers, empty by default', async () => {
+      const plain = setup();
+      await plain.add('alice');
+      expect((await plain.send('alice', 'GET')).body.usedBy).toEqual([]);
+      const named = setup('private', { usedBy: ['research agent', 'notes function'] });
+      expect((await named.send('alice', 'GET')).body.usedBy).toEqual(['research agent', 'notes function']);
+      expect((await named.send('alice', 'GET', '?limit=1')).body.usedBy).toEqual(['research agent', 'notes function']);
+    });
+
     it('serves the panel client', async () => {
-      const { route } = setup();
+      const { route } = setup('private', { usedBy: ['research agent'] });
       const original = globalThis.fetch;
       globalThis.fetch = ((input: string, init: RequestInit) =>
         route(new Request(new URL(input, BASE), { ...init, headers: { ...(init.headers as object), authorization: 'Bearer alice' } }))) as typeof fetch;
@@ -266,6 +275,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         const api = mcpServersApi();
         await api.create({ name: 'Mine', url: fakeUrl, authHeaderValue: SECRET });
         const [server] = await api.list();
+        expect(api.getUsedBy?.()).toEqual(['research agent']);
         await api.update(server!.id, { name: 'Ours' });
         expect((await api.list())[0]!.name).toBe('Ours');
         await api.remove(server!.id);
