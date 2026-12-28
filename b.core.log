@@ -1,0 +1,159 @@
+
+> @agent-fabric/core@0.4.2 build
+> npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs && node scripts/write-address-ranges.mjs
+
+
+> @agent-fabric/core@0.4.2 clean
+> node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"
+
+CLI Building entry: {"db/index":"src/db/index.ts","config/index":"src/config/index.ts","config/schema":"src/config/schema.ts","contract/index":"src/contract/index.ts","auth/index":"src/auth/index.ts","mcp/index":"src/mcp/index.ts","ops/index":"src/ops/index.ts","ai/index":"src/ai/index.ts","agent/index":"src/agent/index.ts","icons/index":"src/icons/index.ts","net/index":"src/net/index.ts","cache/index":"src/cache/index.ts","storage/index":"src/storage/index.ts","otel/index":"src/otel/index.ts","testing/index":"src/testing/index.ts","secrets/index":"src/secrets/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"tailwind/index":"src/tailwind/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"next/document":"src/next/document.tsx"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"ui/index":"src/ui/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"next/index":"src/next/index.tsx"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"mcp/eventCli":"src/mcp/eventCli.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/core/tsup.config.ts
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CJS Build start
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+ESM dist/next/document.js     587.00 B
+ESM dist/next/document.js.map 1.50 KB
+ESM ⚡️ Build success in 72ms
+ESM dist/tailwind/index.js     2.95 KB
+ESM dist/tailwind/index.js.map 7.33 KB
+ESM ⚡️ Build success in 74ms
+CJS dist/tailwind/index.cjs     3.73 KB
+CJS dist/tailwind/index.cjs.map 7.37 KB
+CJS ⚡️ Build success in 74ms
+dist/next/index.js (1:0): Module level directives cause errors when bundled, "use client" in "dist/next/index.js" was ignored.
+ESM dist/next/index.js     29.82 KB
+ESM dist/next/index.js.map 54.28 KB
+ESM ⚡️ Build success in 147ms
+ESM dist/mcp/eventCli.js     16.72 KB
+ESM dist/mcp/eventCli.js.map 43.67 KB
+ESM ⚡️ Build success in 146ms
+DTS Build start
+DTS Build start
+DTS Build start
+"drizzle" is imported from external module "drizzle-orm/node-postgres" but never used in "dist/config/index.js".
+DTS Build start
+"randomUUID" is imported from external module "crypto" but never used in "dist/contract/index.js".
+"randomUUID" is imported from external module "crypto" but never used in "dist/ui/index.js".
+DTS Build start
+"timingSafeEqual" and "createHmac" are imported from external module "crypto" but never used in "dist/ops/index.js".
+"createCipheriv", "randomBytes" and "timingSafeEqual" are imported from external module "crypto" but never used in "dist/ai/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/agent/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/secrets/index.js".
+"McpServer" and "ProtocolErrorCode" are imported from external module "@modelcontextprotocol/server" but never used in "dist/auth/index.js".
+"z" is imported from external module "zod" but never used in "dist/auth/index.js".
+"drizzle" is imported from external module "drizzle-orm/node-postgres" but never used in "dist/auth/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/mcp/index.js".
+"drizzle" is imported from external module "drizzle-orm/node-postgres" but never used in "dist/mcp/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/db/index.js".
+DTS ⚡️ Build success in 877ms
+DTS dist/tailwind/index.d.ts  3.94 KB
+DTS dist/tailwind/index.d.cts 3.94 KB
+DTS ⚡️ Build success in 1253ms
+DTS dist/next/document.d.ts 780.00 B
+ESM dist/ui/index.js     269.20 KB
+ESM dist/ui/index.js.map 608.87 KB
+ESM ⚡️ Build success in 1561ms
+ESM dist/config/index.js       68.42 KB
+ESM dist/contract/index.js     93.80 KB
+ESM dist/ai/index.js           70.85 KB
+ESM dist/ops/index.js          101.29 KB
+ESM dist/icons/index.js        13.73 KB
+ESM dist/agent/index.js        46.58 KB
+ESM dist/net/index.js          33.94 KB
+ESM dist/storage/index.js      9.22 KB
+ESM dist/cache/index.js        34.06 KB
+ESM dist/otel/index.js         12.70 KB
+ESM dist/testing/index.js      77.17 KB
+ESM dist/secrets/index.js      110.58 KB
+ESM dist/config/schema.js      3.14 KB
+ESM dist/auth/index.js         284.78 KB
+ESM dist/db/index.js           178.45 KB
+ESM dist/mcp/index.js          213.76 KB
+ESM dist/config/index.js.map   173.21 KB
+ESM dist/contract/index.js.map 195.78 KB
+ESM dist/ai/index.js.map       203.60 KB
+ESM dist/ops/index.js.map      313.96 KB
+ESM dist/agent/index.js.map    145.73 KB
+ESM dist/net/index.js.map      84.01 KB
+ESM dist/icons/index.js.map    29.77 KB
+ESM dist/storage/index.js.map  27.10 KB
+ESM dist/cache/index.js.map    85.88 KB
+ESM dist/otel/index.js.map     40.43 KB
+ESM dist/secrets/index.js.map  270.34 KB
+ESM dist/config/schema.js.map  9.51 KB
+ESM dist/testing/index.js.map  176.18 KB
+ESM dist/db/index.js.map       404.50 KB
+ESM dist/mcp/index.js.map      560.26 KB
+ESM dist/auth/index.js.map     852.17 KB
+ESM ⚡️ Build success in 1563ms
+DTS ⚡️ Build success in 1665ms
+DTS dist/next/index.d.ts 10.29 KB
+DTS ⚡️ Build success in 1690ms
+DTS dist/ui/index.d.ts 61.37 KB
+DTS ⚡️ Build success in 9552ms
+DTS dist/agent/index.d.ts              18.80 KB
+DTS dist/ai/index.d.ts                 22.08 KB
+DTS dist/auth/index.d.ts               86.63 KB
+DTS dist/cache/index.d.ts              5.12 KB
+DTS dist/config/index.d.ts             7.01 KB
+DTS dist/config/schema.d.ts            1.76 KB
+DTS dist/contract/index.d.ts           20.86 KB
+DTS dist/db/index.d.ts                 19.80 KB
+DTS dist/icons/index.d.ts              11.60 KB
+DTS dist/mcp/index.d.ts                48.13 KB
+DTS dist/net/index.d.ts                1.42 KB
+DTS dist/ops/index.d.ts                30.89 KB
+DTS dist/otel/index.d.ts               1.83 KB
+DTS dist/secrets/index.d.ts            11.29 KB
+DTS dist/storage/index.d.ts            3.50 KB
+DTS dist/testing/index.d.ts            1.95 KB
+DTS dist/client-Bs3pQ8Gg.d.ts          8.28 KB
+DTS dist/manager-C_h7PMtR.d.ts         6.82 KB
+DTS dist/audit-C_sEjK75.d.ts           7.33 KB
+DTS dist/mcp-CeRWmgf-.d.ts             3.40 KB
+DTS dist/safeFetch-YOQYtKhR.d.ts       3.80 KB
+DTS dist/errors-Bm_BtSwZ.d.ts          11.62 KB
+DTS dist/publicErrorMark-DKNTny4D.d.ts 608.00 B
+DTS dist/crypto-CtNq7I8K.d.ts          4.13 KB
+DTS dist/types-DnTW8TPL.d.ts           2.67 KB
+DTS dist/apiKeys-DYum7oCq.d.ts         34.73 KB
+DTS dist/rateLimit-MJmUcQn4.d.ts       1.99 KB
+DTS dist/migrate-BPbZISjv.d.ts         4.29 KB
+DTS dist/transaction-C9mxeq44.d.ts     2.12 KB
+DTS dist/client-DMJXFO71.d.ts          311.69 KB
+af: 'use client'; ensured in dist/ui/index.js
+af: 'use client'; ensured in dist/next/index.js
+af: dist/styles.css copied
+af: dist/net/blocked-address-ranges.json written (15 IPv4, 11 IPv6)

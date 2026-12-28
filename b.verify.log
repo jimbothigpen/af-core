@@ -1,0 +1,14 @@
+
+> @agent-fabric/verify@0.4.2 build
+> tsup
+
+CLI Building entry: {"cli":"src/cli.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/verify/tsup.config.ts
+CLI Target: node22
+CLI Cleaning output folder
+ESM Build start
+ESM dist/cli.js     396.03 KB
+ESM dist/cli.js.map 691.89 KB
+ESM ⚡️ Build success in 27ms

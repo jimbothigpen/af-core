@@ -1,0 +1,38 @@
+
+> @agent-fabric/models@0.4.2 build
+> npm run clean && tsup
+
+
+> @agent-fabric/models@0.4.2 clean
+> node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"
+
+CLI Building entry: {"index":"src/index.ts","providers/index":"src/providers/index.ts","registry":"src/registry.ts","specialists":"src/specialists.ts","piiGuard":"src/piiGuard.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261223T041310Z-c3b78598/cb1/code/packages/models/tsup.config.ts
+CLI Target: node22
+ESM Build start
+"extractTargetCooldownMs" and "parseRoleTargets" are imported from external module "@agent-fabric/core/ai" but never used in "dist/specialists.js".
+"extractTargetCooldownMs" and "parseRoleTargets" are imported from external module "@agent-fabric/core/ai" but never used in "dist/piiGuard.js".
+DTS Build start
+ESM dist/specialists.js         13.13 KB
+ESM dist/providers/index.js     62.84 KB
+ESM dist/piiGuard.js            10.41 KB
+ESM dist/registry.js            70.59 KB
+ESM dist/index.js               129.71 KB
+ESM dist/specialists.js.map     33.72 KB
+ESM dist/providers/index.js.map 145.40 KB
+ESM dist/piiGuard.js.map        26.66 KB
+ESM dist/registry.js.map        167.54 KB
+ESM dist/index.js.map           310.15 KB
+ESM ⚡️ Build success in 269ms
+DTS ⚡️ Build success in 2570ms
+DTS dist/index.d.ts               15.20 KB
+DTS dist/piiGuard.d.ts            619.00 B
+DTS dist/registry.d.ts            3.98 KB
+DTS dist/specialists.d.ts         1.73 KB
+DTS dist/providers/index.d.ts     1.15 KB
+DTS dist/index-CTEkGqc0.d.ts      10.53 KB
+DTS dist/provider-BUvWH88U.d.ts   2.78 KB
+DTS dist/slotRunner-K7h20J4W.d.ts 4.09 KB
+DTS dist/types-Bg_Xt2Dv.d.ts      5.68 KB
