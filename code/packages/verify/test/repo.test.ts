@@ -160,6 +160,7 @@ describe('rule 9: addresses', () => {
     const dir = service();
     put(dir, 'src/app/api/(admin)/widgets/[id]/rotate/route.ts', 'export {};\n');
     put(dir, 'src/app/api/audit/route.ts', 'export {};\n');
+    put(dir, 'src/app/api/user/preferences/route.ts', 'export {};\n');
     expect(checkRepo(dir).findings).toEqual([]);
   });
 });

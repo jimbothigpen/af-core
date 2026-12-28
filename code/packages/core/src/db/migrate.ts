@@ -633,11 +633,27 @@ export const eventWebhookMigrations: Migration[] = [
   eventWebhookDeliveriesForm,
 ];
 
+const localUsersPreferences: Migration = {
+  id: '0023_local_users_preferences',
+  pg: [],
+  sqlite: [],
+  run(tx) {
+    if (tx.backend === 'sqlite') {
+      addMissingSqliteColumns(tx, 'local_users', [{ name: 'preferences', definition: `text NOT NULL DEFAULT '{}'` }]);
+      return undefined;
+    }
+    return (async () => {
+      await tx.client.query(`ALTER TABLE local_users ADD COLUMN IF NOT EXISTS preferences jsonb NOT NULL DEFAULT '{}'`);
+    })();
+  },
+};
+
 /** Migrations for `local_users`. `createDbApiKeyStore` reads this table, also in services with users of their own. */
 export const localUsersMigrations: Migration[] = [
   migration0002LocalUsers,
   migration0003LocalUserRevocation,
   localUsersForm,
+  localUsersPreferences,
 ];
 
 /** Migrations for `af_idempotency`. */
@@ -930,6 +946,7 @@ export const coreMigrations: Migration[] = [
   eventWebhooksForm,
   eventWebhookDeliveriesForm,
   migration0011AgentDecisions,
+  localUsersPreferences,
 ];
 
 export interface MigrationResult {

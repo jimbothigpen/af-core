@@ -130,6 +130,13 @@ export const httpContract = Object.freeze({
     when: 'localKeys',
     methods: { DELETE: method('signed_in', [200, 401, 403, 404, 405, 503], ['id', 'name', 'prefix', 'revokedAt']) },
   },
+  userPreferences: {
+    path: '/api/user/preferences',
+    methods: {
+      GET: method('signed_in', [200, 401, 403, 405, 503], ['preferences']),
+      PATCH: method('signed_in', [200, 400, 401, 403, 405, 413, 503], ['preferences']),
+    },
+  },
   audit: {
     path: '/api/audit',
     methods: { GET: method('admin', [200, 400, 401, 403, 404, 405, 503], LIST) },
@@ -210,6 +217,7 @@ export type HttpContractName =
   | 'localUserPassword'
   | 'keys'
   | 'key'
+  | 'userPreferences'
   | 'audit'
   | 'providers'
   | 'provider'

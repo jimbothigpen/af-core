@@ -1375,6 +1375,23 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'user-preferences',
+    area: 'auth',
+    title: 'Preferences of a user, the same in every service',
+    exports: {
+      '@agent-fabric/core/auth': [
+        'buildPreferencesOpenApiRoutes',
+        'createDbPreferencesStore',
+        'createPreferencesHandlers',
+        'createPreferencesRoutes',
+      ],
+      '@agent-fabric/core/ui': ['PreferencesPanel', 'preferencesApi'],
+    },
+    appliesWhen: 'Signed-in users set anything for themselves.',
+    replaces: ['own user settings tables', 'personalization fields', 'theme or language kept in the browser only'],
+    required: false,
+  }),
+  entry({
     id: 'ui-theme',
     area: 'ui',
     title: 'Theme provider and toggle button',

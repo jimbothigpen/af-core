@@ -7,11 +7,18 @@ import { randomBytes } from 'node:crypto';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { getEnvBool, getEnvOrFile } from '@agent-fabric/core/config';
 import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
+import { createScopeMatcher } from '@agent-fabric/core/mcp';
 import { apiError } from '@agent-fabric/core/ops';
 import {
   authenticateLocalUser,
   createApiKeyRoutes,
   createAuditRoutes,
+  apiKeyAuthHeaders,
+  authenticateApiKey,
+  createDbPreferencesStore,
+  createPreferencesRoutes,
+  type PreferencesRouteAction,
+  type PreferencesUser,
   createLocalSessionAuthenticator,
   createLocalUserSession,
   createLocalUsersRouter,
@@ -379,6 +386,68 @@ export async function handleApiKeysRequest(
     },
     onError: (error, context) => {
       log.warn('api keys route error', {
+        step: context.step,
+        errorClass: error instanceof Error ? error.name : typeof error,
+      });
+    },
+  });
+  return handler(request);
+}
+
+const coversRight = createScopeMatcher({ service: 'template' });
+
+/**
+ * Whose preferences the request may reach: the signed-in user, or the owner of
+ * an API key that holds `template:preferences:read` or `:write`.
+ */
+async function authorizePreferences(
+  request: Request,
+  action: PreferencesRouteAction,
+  env: NodeJS.ProcessEnv,
+): Promise<PreferencesUser | Response | null> {
+  if (!request.headers.has('authorization') && !request.headers.has('x-api-key')) {
+    return authenticateRequest(request, env);
+  }
+  const store = await getApiKeyStore();
+  const result = await authenticateApiKey(request, { service: config.service, store });
+  if (!result.ok) {
+    return apiError(result.status, result.code, result.message, { headers: apiKeyAuthHeaders(result) });
+  }
+  const right = `template:preferences:${action}`;
+  if (!coversRight(result.scopes, right)) {
+    return apiError(errorCodes.forbidden.status, 'forbidden', `The key lacks the right ${right}`);
+  }
+  // Keys made on this service record their maker, not a `userId`.
+  const owner = result.subject ?? (await store.list()).find((key) => key.id === result.keyId)?.createdBy;
+  return { subject: owner ?? undefined, tenantId: result.tenantId, authMethod: result.authMethod };
+}
+
+export async function handlePreferencesRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Response> {
+  let db;
+  try {
+    await migrate();
+    db = await getDb();
+  } catch (error) {
+    log.warn('preferences service unavailable', {
+      errorClass: error instanceof Error ? error.name : typeof error,
+    });
+    return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Preferences unavailable');
+  }
+
+  const handler = createPreferencesRoutes({
+    store: createDbPreferencesStore(db),
+    authorize: (req, action) => authorizePreferences(req, action, env),
+    audit: createDbAuditStore(db),
+    csrf: {
+      publicUrl: env.PUBLIC_URL ?? config.publicUrl,
+      sessionCookieName: sessionCookieName(config.service),
+      prefersBearer: false,
+    },
+    onError: (error, context) => {
+      log.warn('preferences route error', {
         step: context.step,
         errorClass: error instanceof Error ? error.name : typeof error,
       });
