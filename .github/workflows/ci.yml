@@ -112,4 +112,9 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build template Docker image
-        run: docker build -f code/template/Dockerfile -t af-template:ci .
+        run: |
+          ctx="$RUNNER_TEMP/template-docker"
+          rm -rf "$ctx"
+          cp -a code/template "$ctx"
+          (cd "$ctx" && npm install --package-lock-only --ignore-scripts)
+          docker build -t af-template:ci "$ctx"
