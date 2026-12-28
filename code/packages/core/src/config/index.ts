@@ -33,6 +33,7 @@ export {
 } from './manager.js';
 
 export {
+  applySettingsChanges,
   buildSettingsOpenApiRoutes,
   createSettingsHandlers,
   createSettingsRoutes,
@@ -45,6 +46,7 @@ export {
   type SettingsRouteAction,
   type SettingsRoutesOptions,
   type SettingsUpdatePayload,
+  type SettingsWriteOptions,
 } from './settingsRoutes.js';
 
 export {

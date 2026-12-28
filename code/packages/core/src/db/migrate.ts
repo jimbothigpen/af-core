@@ -331,6 +331,50 @@ const migration0010EventWebhookDeliveries: Migration = {
   },
 };
 
+const migration0011AgentDecisions: Migration = {
+  id: '0011_agent_decisions',
+  pg: [
+    `CREATE TABLE IF NOT EXISTS af_agent_decisions (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id text NOT NULL DEFAULT 'default',
+        agent text NOT NULL,
+        version integer NOT NULL,
+        subject text NOT NULL,
+        input text NOT NULL,
+        proposal jsonb,
+        status text NOT NULL DEFAULT 'pending' CHECK (status IN ('none', 'pending', 'applied', 'rejected', 'expired')),
+        decided_by text,
+        decided_at timestamptz,
+        expires_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`,
+    `CREATE INDEX IF NOT EXISTS af_agent_decisions_tenant_id_created_at_idx ON af_agent_decisions (tenant_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS af_agent_decisions_agent_created_at_idx ON af_agent_decisions (agent, created_at)`,
+    `CREATE INDEX IF NOT EXISTS af_agent_decisions_expires_at_idx ON af_agent_decisions (expires_at)`,
+  ],
+  sqlite: [
+    `CREATE TABLE IF NOT EXISTS af_agent_decisions (
+        id text PRIMARY KEY,
+        tenant_id text NOT NULL DEFAULT 'default',
+        agent text NOT NULL,
+        version integer NOT NULL,
+        subject text NOT NULL,
+        input text NOT NULL,
+        proposal text,
+        status text NOT NULL DEFAULT 'pending' CHECK (status IN ('none', 'pending', 'applied', 'rejected', 'expired')),
+        decided_by text,
+        decided_at integer,
+        expires_at integer,
+        created_at integer NOT NULL,
+        updated_at integer NOT NULL
+      )`,
+    `CREATE INDEX IF NOT EXISTS af_agent_decisions_tenant_id_created_at_idx ON af_agent_decisions (tenant_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS af_agent_decisions_agent_created_at_idx ON af_agent_decisions (agent, created_at)`,
+    `CREATE INDEX IF NOT EXISTS af_agent_decisions_expires_at_idx ON af_agent_decisions (expires_at)`,
+  ],
+};
+
 const migration0002LocalUsers: Migration = {
   id: '0002_local_users',
   pg: [
@@ -862,6 +906,8 @@ export const auditMigrations: Migration[] = [
 
 const without = (migrations: Migration[], form: Migration): Migration[] => migrations.filter((m) => m !== form);
 
+export const agentDecisionsMigrations: Migration[] = [migration0011AgentDecisions];
+
 /**
  * Core schema shared by every `af-*` service, in one form: `users`, `api_keys`
  * and `audit_logs` carry the shared columns.
@@ -883,6 +929,7 @@ export const coreMigrations: Migration[] = [
   eventCursorsForm,
   eventWebhooksForm,
   eventWebhookDeliveriesForm,
+  migration0011AgentDecisions,
 ];
 
 export interface MigrationResult {

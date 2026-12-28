@@ -203,6 +203,30 @@ export const afEventCursors = pgTable(
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
 );
 
+export const afAgentDecisions = pgTable(
+  'af_agent_decisions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    agent: text('agent').notNull(),
+    version: integer('version').notNull(),
+    subject: text('subject').notNull(),
+    input: text('input').notNull(),
+    proposal: jsonb('proposal').$type<unknown>(),
+    status: text('status').notNull().default('pending'),
+    decidedBy: text('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('af_agent_decisions_tenant_id_created_at_idx').on(table.tenantId, table.createdAt),
+    index('af_agent_decisions_agent_created_at_idx').on(table.agent, table.createdAt),
+    index('af_agent_decisions_expires_at_idx').on(table.expiresAt),
+  ],
+);
+
 export const corePgTables = {
   appConfig,
   users,
@@ -217,6 +241,7 @@ export const corePgTables = {
   afEventMarks,
   afEventWebhooks,
   afEventCursors,
+  afAgentDecisions,
 } as const;
 
 export type CorePgTables = typeof corePgTables;

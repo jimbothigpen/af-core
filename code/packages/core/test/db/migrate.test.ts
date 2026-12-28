@@ -15,6 +15,7 @@ import {
 } from '../../src/db/convertTable.js';
 import {
   auditMigrations,
+  agentDecisionsMigrations,
   coreMigrations,
   eventMigrations,
   eventWebhookMigrations,
@@ -601,6 +602,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           idempotencyMigrations,
           eventMigrations,
           eventWebhookMigrations,
+          agentDecisionsMigrations,
         ];
         for (const list of partLists) {
           expect(Array.isArray(list)).toBe(true);
@@ -637,6 +639,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
         const tables = await listTableNames(client);
         expect(tables).toEqual([
+          'af_agent_decisions',
           'af_event_cursors',
           'af_event_marks',
           'af_event_webhook_deliveries',
@@ -674,6 +677,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           idempotencyMigrations,
           eventMigrations,
           eventWebhookMigrations,
+          agentDecisionsMigrations,
         ];
         for (const list of partLists) {
           expect(Array.isArray(list)).toBe(true);
@@ -695,6 +699,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         const tablesB = await listTableNames(extraClient);
         expect(tablesA).toEqual(tablesB);
         expect(tablesA).toEqual([
+          'af_agent_decisions',
           'af_event_cursors',
           'af_event_marks',
           'af_event_webhook_deliveries',

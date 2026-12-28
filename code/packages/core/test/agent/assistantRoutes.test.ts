@@ -8,7 +8,7 @@ import {
   pruneAgentDecisions,
   type AssistantRoutesOptions,
 } from '../../src/agent/index.js';
-import { createOpenAICompatibleChatModel, defineModelRoles } from '../../src/ai/index.js';
+import { OpenAiChatModel, createOpenAiClient, defineModelRoles } from '../../src/ai/index.js';
 import { createActor, deriveKeyRole, type AuditEntryInput } from '../../src/auth/index.js';
 import { ConfigManager, createDbConfigStore, createSettingsRoutes, defineSettings } from '../../src/config/index.js';
 import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
@@ -44,7 +44,7 @@ const schema = defineSettings({
   },
 });
 
-const authorize: AssistantRoutesOptions['authorize'] = (request) => {
+const authorize = (request: Request) => {
   const key = request.headers.get('authorization')?.replace('Bearer ', '');
   if (!key) return null;
   if (key === 'svc_live_admin') {
@@ -113,7 +113,9 @@ async function startFakeModelServer(handler: FakeStepHandler): Promise<{
 async function readSseEvents(response: Response): Promise<Array<{ event?: string; data: unknown }>> {
   const events: Array<{ event?: string; data: unknown }> = [];
   for await (const frame of parseSse(response.body!)) {
-    events.push({ event: frame.event, data: JSON.parse(frame.data) });
+    const obj = frame as unknown as { type?: string; id?: string };
+    const event = obj.type ?? (typeof obj.id === 'string' ? 'proposal' : undefined);
+    events.push({ event, data: obj });
   }
   return events;
 }
@@ -158,10 +160,15 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     ) {
       const store = createDbConfigStore(client);
       const manager = new ConfigManager({ store, schema, env: { APP_ENCRYPTION_KEY: 'k'.repeat(48) } });
-      const modelRoles = defineModelRoles('svc', {
+      const roles = defineModelRoles('svc', {
         env: opts.configured === false ? {} : { AF_SVC_ROLE_AGENT: 'fake::fake-model' },
-        createModel: () => createOpenAICompatibleChatModel({ baseUrl, apiKey: 'fake-key', model: 'fake-model' }),
       });
+      const modelRoles = {
+        resolveRole: (role: string) =>
+          roles.resolveRole(role as 'agent', {
+            createModel: () => new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey: 'fake-key' }), 'fake-model'),
+          }),
+      };
       const route = createAssistantRoutes({
         db: client,
         schema,
@@ -539,11 +546,15 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       );
       await readSseEvents(res2);
 
+      // Chat runs best-effort pruning; calling pruneAgentDecisions directly also prunes older rows.
+      const rowsAfterChat = await queryDecisionRows(client);
+      expect(rowsAfterChat).toHaveLength(1);
+      expect(rowsAfterChat[0]!.input).toBe('Recent question');
+
+      currentMs += 91 * 24 * 60 * 60 * 1000;
       const deleted = await pruneAgentDecisions(client, { retentionDays: 90, now: () => new Date(currentMs) });
       expect(deleted).toBe(1);
-      const rows = await queryDecisionRows(client);
-      expect(rows).toHaveLength(1);
-      expect(rows[0]!.input).toBe('Recent question');
+      expect(await queryDecisionRows(client)).toHaveLength(0);
     });
 
     it('documents all assistant endpoints in OpenAPI with bearerAuth and cookieAuth', () => {

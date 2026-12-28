@@ -6,7 +6,7 @@ import {
   SETTINGS_AGENT_DEFINITION,
   createSettingsAgent,
 } from '../../src/agent/index.js';
-import { createOpenAICompatibleChatModel, defineModelRoles } from '../../src/ai/index.js';
+import { OpenAiChatModel, createOpenAiClient, defineModelRoles } from '../../src/ai/index.js';
 import { ConfigManager, defineSettings, type ConfigRow, type ConfigStore } from '../../src/config/index.js';
 
 interface RecordedModelRequest {
@@ -116,15 +116,19 @@ describe('createSettingsAgent', () => {
   });
 
   function setupModelRoles(baseUrl: string, configured = true) {
-    return defineModelRoles('testsvc', {
+    const roles = defineModelRoles('testsvc', {
       env: configured ? { AF_TESTSVC_ROLE_AGENT: 'fake::fake-model' } : {},
-      createModel: () =>
-        createOpenAICompatibleChatModel({
-          baseUrl,
-          apiKey: 'fake-key',
-          model: 'fake-model',
-        }),
     });
+    return {
+      resolveRole: (role: string) =>
+        roles.resolveRole(role as 'agent', {
+          createModel: () =>
+            new OpenAiChatModel(
+              createOpenAiClient({ baseUrl, apiKey: 'fake-key' }),
+              'fake-model',
+            ),
+        }),
+    };
   }
 
   it('has no tool that writes and uses propose_config_diff', () => {
@@ -327,8 +331,14 @@ describe('createSettingsAgent', () => {
     const modelRoles = setupModelRoles(server.baseUrl, false);
     const agent = createSettingsAgent({ schema, manager, modelRoles });
 
-    await expect(agent.run('Hello')).rejects.toSatisfy((err: unknown) => {
-      return err instanceof NoModelForRoleError && err.status === 409 && /models/i.test(err.message);
-    });
+    let caught: unknown;
+    try {
+      await agent.run('Hello');
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(NoModelForRoleError);
+    expect((caught as NoModelForRoleError).status).toBe(409);
+    expect((caught as NoModelForRoleError).message).toMatch(/models/i);
   });
 });

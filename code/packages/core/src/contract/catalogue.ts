@@ -75,6 +75,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/db': [
         'coreMigrations',
+        'agentDecisionsMigrations',
         'apiKeysMigrations',
         'auditMigrations',
         'eventMigrations',
@@ -124,6 +125,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'afEventsSqlite',
         'afEventMarksPg',
         'afEventMarksSqlite',
+        'afAgentDecisionsPg',
+        'afAgentDecisionsSqlite',
       ],
     },
     appliesWhen: 'The service defines or inspects core SQL tables across PostgreSQL and SQLite.',
@@ -272,7 +275,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'config',
     title: 'API to read and change the settings of a service',
     exports: {
-      '@agent-fabric/core/config': ['buildSettingsOpenApiRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
+      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
     },
     appliesWhen: 'The service lets admins change its own settings at runtime.',
     replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms'],
@@ -1271,6 +1274,32 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes built-in agents that admins can toggle or customize with additional instructions.',
     replaces: ['hand-written agent definition registries and /api/agents routes'],
+    required: false,
+  }),
+  entry({
+    id: 'settings-agent',
+    area: 'agent',
+    title: 'Settings assistant agent and HTTP/SSE proposal routes',
+    exports: {
+      '@agent-fabric/core/agent': [
+        'AGENT_DECISION_RETENTION_SETTING_KEY',
+        'DEFAULT_AGENT_DECISION_RETENTION_DAYS',
+        'NoModelForRoleError',
+        'SETTINGS_AGENT_DEFINITION',
+        'SETTINGS_AGENT_KEY',
+        'SETTINGS_AGENT_TOOLS',
+        'SETTINGS_AGENT_VERSION',
+        'buildAssistantOpenApiRoutes',
+        'createAssistantHandlers',
+        'createAssistantRoutes',
+        'createSettingsAgent',
+        'pruneAgentDecisions',
+        'publicSettingStringValue',
+        'redactKnownSecrets',
+      ],
+    },
+    appliesWhen: 'The service exposes the admin settings assistant chat and proposal apply/reject endpoints.',
+    replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
     required: false,
   }),
 
