@@ -99,6 +99,25 @@ export type {
   SqlWebhookSubscriptionStoreOptions,
 } from './eventWebhooks.js';
 
+export { createMcpServerRegistry, effectiveMcpDefault, isMcpServerAdmin, mcpServerAccess } from './serverRegistry.js';
+export type {
+  McpServerRecord,
+  McpServerRegistry,
+  McpServerRegistryOptions,
+  McpServerScopeName,
+  McpServerUser,
+  NewMcpServer,
+  ResolvedMcpServer,
+} from './serverRegistry.js';
+export { buildMcpServerOpenApiRoutes, createMcpServerHandlers, createMcpServerRoutes } from './serverRoutes.js';
+export type {
+  McpServerHandlers,
+  McpServerItem,
+  McpServerOpenApiOptions,
+  McpServerRouteAction,
+  McpServerRoutesOptions,
+} from './serverRoutes.js';
+
 export { paginate } from './paginate.js';
 export type { PaginateOptions, PaginateResult } from './paginate.js';
 

@@ -388,6 +388,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
       'is_active',
       'password_changed_at',
       'session_version',
+      'preferences',
       'created_at',
       'updated_at',
     ]),
@@ -402,6 +403,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
       is_active: 'boolean',
       password_changed_at: 'timestamptz',
       session_version: 'integer',
+      preferences: 'jsonb',
       created_at: 'timestamptz',
       updated_at: 'timestamptz',
     },
@@ -418,6 +420,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
         is_active boolean NOT NULL DEFAULT true,
         password_changed_at timestamptz,
         session_version integer NOT NULL DEFAULT 1,
+        preferences jsonb NOT NULL DEFAULT '{}',
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       )`,
@@ -436,6 +439,7 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
         is_active integer NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
         password_changed_at integer,
         session_version integer NOT NULL DEFAULT 1,
+        preferences text NOT NULL DEFAULT '{}',
         created_at integer NOT NULL,
         updated_at integer NOT NULL
       )`,

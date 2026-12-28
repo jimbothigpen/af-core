@@ -222,28 +222,27 @@ describe('standardSettingsSections', () => {
       mcpServers: { api: {} as McpServersApi, isAdmin: true },
       audit: { api: {} as AuditApi },
       own: [{ id: 'service', title: 'Service', render: () => null }],
-      assistant: { config: { toPublicEntries: () => [], isLocked: true } },
     });
 
     expect(sections.map((section) => section.id)).toEqual([
       'auth',
       'api-keys',
-      'models',
       'providers',
+      'models',
+      'agents',
       'mcp-servers',
-      'audit',
       'service',
-      'assistant',
+      'audit',
     ]);
     expect(sections.map((section) => section.title)).toEqual([
       'Sign-in',
       'API keys',
-      'Models',
       'Providers',
+      'Models',
+      'Agents',
       'MCP servers',
-      'Audit log',
       'Service',
-      'Assistant',
+      'Audit log',
     ]);
   });
 
@@ -253,7 +252,7 @@ describe('standardSettingsSections', () => {
       apiKeys: { scopes: [] },
     });
 
-    expect(sections.map((section) => section.id)).toEqual(['auth', 'api-keys']);
+    expect(sections.map((section) => section.id)).toEqual(['auth', 'api-keys', 'agents']);
   });
 
   it('shows an unavailable part locked with its reason', () => {
@@ -284,7 +283,6 @@ describe('standardSettingsSections', () => {
       mcpServers: { api: {} as McpServersApi, isAdmin: false },
       audit: { api: {} as AuditApi },
       own: [{ id: 'service', title: 'Service', render: () => null }],
-      assistant: { config: { toPublicEntries: () => [], isLocked: true } },
     });
 
     expect(sections.map((section) => section.id)).toEqual([
@@ -292,7 +290,6 @@ describe('standardSettingsSections', () => {
       'api-keys',
       'mcp-servers',
       'service',
-      'assistant',
     ]);
   });
 
@@ -305,5 +302,19 @@ describe('standardSettingsSections', () => {
     });
 
     expect(sections.map((section) => section.id)).toEqual(['auth']);
+  });
+});
+
+describe('standardSettingsSections mcpServers', () => {
+  it('takes `true` for the panel over core\'s own addresses', () => {
+    const sections = standardSettingsSections({
+      authentication: { unavailable: 'none' },
+      mcpServers: true,
+    });
+    expect(sections.map((section) => section.id)).toContain('mcp-servers');
+    const section = sections.find((entry) => entry.id === 'mcp-servers')!;
+    const element = section.render({} as never) as { props: { isAdmin: boolean; api: { list: unknown } } };
+    expect(element.props.isAdmin).toBe(false);
+    expect(typeof element.props.api.list).toBe('function');
   });
 });

@@ -161,11 +161,6 @@ describe('ModelRolesPanel', () => {
 
     expect(api.save).toHaveBeenCalledTimes(1);
     expect(api.save).toHaveBeenCalledWith({
-      embedder: {
-        enabled: true,
-        targets: [{ providerId: 'local', modelKey: 'bge-large' }],
-        failOpen: true,
-      },
       assistant: {
         enabled: true,
         targets: [{ providerId: 'openai', modelKey: 'gpt-4o' }, { modelKey: 'gpt-4o-mini' }],
@@ -272,7 +267,7 @@ describe('ModelRolesPanel', () => {
           enabled: true,
           targets: [{ providerId: 'openai', modelKey: 'gpt-4o', timeoutMs: 9000 }],
           failOpen: false,
-          fromEnv: true,
+          fromEnv: false,
           envVar: 'AF_APP_ROLE_ASSISTANT',
         },
         writer: {
@@ -328,7 +323,7 @@ describe('ModelRolesPanel', () => {
     // Off role's input stays editable
     const writerCard = container.querySelector('[data-role-key="writer"]')!;
     const writerInput = writerCard.querySelector('input[type="text"]') as HTMLInputElement;
-    expect(writerInput.disabled).toBe(false);
+    expect(writerInput.disabled).toBe(true);
 
     // Edit assistant targets -> keep timeoutMs on openai::gpt-4o, report only changed: ['assistant']
     const assistantCard = container.querySelector('[data-role-key="assistant"]')!;

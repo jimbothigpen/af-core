@@ -6,7 +6,7 @@ Each guide in [docs/adoption/](./adoption) follows the same structure: the old p
 
 ## Service standard
 
-Follow the [service standard](./adoption/service-standard.md) for the twelve numbered rules shared by all services. Exceptions require a very good reason and operator approval; raise the place and reason with the PM before deviating.
+Follow the [service standard](./adoption/service-standard.md) for the thirteen numbered rules shared by all services. Exceptions require a very good reason and operator approval; raise the place and reason with the PM before deviating.
 
 ## Order of work
 
@@ -14,6 +14,8 @@ Adopt the shared modules in this order so each layer builds on the previous one:
 
 0. **Upgrading from 0.3 to 0.4** — [docs/adoption/upgrade-0.4.md](./adoption/upgrade-0.4.md)
    Every breaking change in `0.4.0` in the order a service developer meets it, from install through models.
+   - **Upgrading from 0.4.5 to 0.4.6** — [docs/adoption/upgrade-0.4.5-to-0.4.6.md](./adoption/upgrade-0.4.5-to-0.4.6.md)
+     What a service adds from `0.4.5` to `0.4.6`, in one screen.
 1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
    Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
    - **Database Schema Conventions** — [docs/adoption/database.md](./adoption/database.md)
@@ -31,6 +33,10 @@ Adopt the shared modules in this order so each layer builds on the previous one:
    Emit transactional SEP-3415 events (`createEventLog`, `defineMcpEvent`), consume events (`subscribeMcpEvents`, `af-mcp-events`), and enable webhook delivery (`eventOptions.webhooks`).
 7. **Interface (`@agent-fabric/core/ui`, `af-template`, `af-verify`)** — [docs/adoption/interface.md](./adoption/interface.md)
    Adopt `SuiteShell`, theme, settings panels, tables, sign-in UI, `af-template` conventions, and `af-verify` checks.
+8. **Agent-to-Agent Interface (`@agent-fabric/core/a2a`)** — [docs/adoption/a2a.md](./adoption/a2a.md)
+   Optional (for services with A2A, such as `af-task`, `af-msgs`, `af-rsch`): expose A2A v1.0.0 `/.well-known/agent-card.json` and `POST /api/a2a` with `createAgentCardHandler` and `createA2aHandler`.
+9. **The walk (`af-verify --only walk`)** — [docs/adoption/walk.md](./adoption/walk.md)
+   Go through a finished service in a real browser: every step names what is missing.
 
 ## Verification
 

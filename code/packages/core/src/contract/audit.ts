@@ -14,6 +14,7 @@ export const auditVerbs = Object.freeze([
   'deleted',
   'run',
   'approve',
+  'reject',
   'revoke',
   'revoked',
   'call',

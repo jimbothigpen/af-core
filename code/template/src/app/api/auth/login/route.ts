@@ -8,6 +8,7 @@ import {
   getStoredSessionManager,
   isLocalLoginEnabled,
 } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 import { config, log } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -33,6 +34,7 @@ export async function POST(request: Request): Promise<Response> {
     return apiError(403, 'local_login_disabled', 'Local login is disabled');
   }
 
+  let signedIn: Parameters<typeof recordAudit>[0] | undefined;
   const handler = createLocalLoginHandler({
     sessions: await getStoredSessionManager(),
     publicUrl: readCoreEnv('PUBLIC_URL') ?? config.publicUrl,
@@ -43,7 +45,19 @@ export async function POST(request: Request): Promise<Response> {
       }),
     verify: async ({ username, password, tenantId }) => {
       const store = await getLocalUserStore();
-      return store ? authenticateLocalUser(store, { username, password, tenantId }, { tenantId }) : null;
+      const user = store ? await authenticateLocalUser(store, { username, password, tenantId }, { tenantId }) : null;
+      if (user) {
+        signedIn = {
+          actor: user.id,
+          authMethod: 'local',
+          tenantId: user.tenantId,
+          resourceType: 'session',
+          resourceId: user.id,
+          action: 'session.login',
+          summary: `Signed in ${user.username}`,
+        };
+      }
+      return user;
     },
     onError: (error, context) => {
       log.warn('local login error', {
@@ -52,7 +66,9 @@ export async function POST(request: Request): Promise<Response> {
       });
     },
   });
-  return handler(request);
+  const response = await handler(request);
+  if (signedIn && response.status < 400) await recordAudit(signedIn);
+  return response;
 }
 
 function methodNotAllowed(): Response {

@@ -282,7 +282,7 @@ Use `<SettingsPage>` and compose the shared panels exported by `@agent-fabric/co
 - `AuthenticationSection` and `LocalUsersPanel`
 - `ApiKeysPanel`
 - `AuditPanel`
-- `ConfigAssistantPanel`
+- `AgentsPanel` (and `AssistantPage` for `/assistant`)
 - `ProvidersPanel` and `FieldRenderer`
 - `McpServersPanel`
 - `ModelRolesPanel`
@@ -298,14 +298,13 @@ import {
   ApiKeysPanel,
   AuditPanel,
   AuthenticationSection,
-  ConfigAssistantPanel,
+  AgentsPanel,
   FieldRenderer,
   McpServersPanel,
   ModelRolesPanel,
   ProvidersPanel,
   SettingsPage,
   auditApi,
-  type ConfigAssistantConfig,
   type McpServersApi,
   type ModelRolesApi,
   type ProvidersPanelApi,
@@ -338,14 +337,6 @@ export function FullSettingsExample({
   modelRolesApi: ModelRolesApi;
 }) {
   const audit = useMemo(() => auditApi('/api/audit'), []);
-  const assistantConfig = useMemo<ConfigAssistantConfig>(
-    () => ({
-      toPublicEntries: () => [{ key: 'service', value: 'af-example', isSecret: false }],
-      isLocked: true,
-    }),
-    [],
-  );
-
   const sections: SettingsSection[] = [
     {
       id: 'auth',
@@ -404,9 +395,9 @@ export function FullSettingsExample({
         ]
       : []),
     {
-      id: 'assistant',
-      title: 'Assistant',
-      render: () => <ConfigAssistantPanel config={assistantConfig} service="af-example" />,
+      id: 'agents',
+      title: 'Agents',
+      render: () => <AgentsPanel />,
     },
   ];
 
@@ -441,14 +432,16 @@ export function FullSettingsExample({
   - `api`: required (`McpServersApi`), `isAdmin`: required (`boolean`).
 - `ModelRolesPanel` (`ModelRolesPanelProps`):
   - `api`: required (`ModelRolesApi`), `categoryLabels`: required (`Readonly<Record<string, string>>`).
-- `ConfigAssistantPanel` (`ConfigAssistantPanelProps`):
-  - `config`: required (`ConfigAssistantConfig`), optional `runner` (`ConfigAssistantRunner`), `schema`, `applyDiff`, `onEscalate`.
+- `AgentsPanel` (`AgentsPanelProps`):
+  - optional `api` (`AgentsApi`, default `/api/agents`), `modelsHref`.
+- `AssistantPage` (`AssistantPageProps`):
+  - optional `basePath` (default `/api/assistant`), `sessionUrl`, `modelsHref`.
 
 ### What changes for users
 
 - Settings opens on `/settings` instead of a modal dialog, supports deep-linking via `?section=<id>` and browser back/forward navigation, and disables read-only sections consistently.
-- Every service shares identical user management, API key creation (`SecretOnceDialog`), audit filtering, provider/model-role editing, MCP server configuration, and config assistant diff confirmation (`ConfirmDialog`).
-- Settings assistant (`ConfigAssistantPanel`) deletion proposals compare the current value (or `updatedAt` for secret settings) before deleting and return `409 Conflict` if the setting changed since the proposal was created.
+- Every service shares identical user management, API key creation (`SecretOnceDialog`), audit filtering, provider/model-role editing, MCP server configuration, and agent settings; admins change settings by conversation on the Assistant page, one proposal card at a time.
+- A proposal of the assistant answers `409 Conflict` if a target setting changed since it was made, and expires after 15 minutes.
 - MCP server settings (`McpServersPanel`) separate **All tools** from **Only selected tools**; choosing **Only selected tools** requires at least one ticked tool before saving (preventing accidental permission widening), while an empty `allowedTools` list in storage still means all tools.
 
 ### How to go back
@@ -693,7 +686,7 @@ Follow the reference structure in `code/template/`:
 - `tailwind.config.mjs`: `presets: [afPreset]` and `darkMode: ['class', '[data-theme="dark"]']`.
 - `src/components/TemplateShell.tsx`: client wrapper passing `usePathname()` as `currentPath` and `settingsHref="/settings"` to `<SuiteShell>`.
 - `src/app/layout.tsx`: server layout reading `getCurrentPublicUser(cookieStore)` → `toSuiteUser(...)`, wrapping `<TemplateShell>` inside `<ThemeProvider>`. `NAV` contains only service routes (no `settings` entry).
-- `src/components/settings-panel.tsx` and `src/app/settings/page.tsx`: `<AuthGate>` wrapping `<SettingsPanel>` (`SettingsPage` with `AuthenticationSection`, `ApiKeysPanel`, admin-only `AuditPanel`, and `ConfigAssistantPanel`).
+- `src/components/settings-panel.tsx` and `src/app/settings/page.tsx`: `<AuthGate>` wrapping `<SettingsPanel>` (`SettingsPage` with `AuthenticationSection`, `ApiKeysPanel`, admin-only `AuditPanel`); `src/app/assistant/page.tsx` with `AssistantPage`, served by `src/lib/assistant.ts`.
 - `src/components/login-view.tsx` and `src/app/login/page.tsx`: `<LoginScreen>` wired to `/api/auth/login` and `/api/auth/oidc/login`, mapping OIDC error query codes.
 - `src/app/assistant/page.tsx`: `<AuthGate>` wrapping `<SplitWorkspace>` + `<AssistantChat>` + `<GenerativeWidgetView>`.
 
@@ -783,7 +776,7 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 
 `af-verify gallery` (`captureSuiteGallery` / `runGalleryCommand`):
 - `--out`: defaults to `'gallery'`.
-- `--routes` (`DEFAULT_GALLERY_ROUTES`): defaults to `['/settings', '/users', '/states']`. On `af-template`, `/states` returns HTTP 404 unless `AF_STATES_PAGE=true` (or `ENABLE_STATES_PAGE=true`) is set on the service; pass `--routes` to omit `/states` when running without it.
+- `--routes` (`DEFAULT_GALLERY_ROUTES`): defaults to `['/settings', '/assistant', '/users', '/states']`. On `af-template`, `/states` returns HTTP 404 unless `AF_STATES_PAGE=true` (or `ENABLE_STATES_PAGE=true`) is set on the service; pass `--routes` to omit `/states` when running without it.
 - `--viewports` (`DEFAULT_GALLERY_VIEWPORTS`): defaults to `[1440, 390]`.
 - `--themes` (`DEFAULT_GALLERY_THEMES`): defaults to `['light', 'dark']`.
 - `waitUntil`: defaults to `'networkidle'` in `captureSuiteGallery`.
@@ -873,9 +866,10 @@ const sections = standardSettingsSections({
 });
 ```
 
-- Fixed ids, titles, and order: `auth` (Sign-in), `api-keys` (API keys), `models` (Models), `providers` (Providers), `mcp-servers` (MCP servers), `audit` (Audit log), your `own` sections, then `assistant` (Assistant).
+- Fixed ids, titles, and order: `auth` (Sign-in), `api-keys` (API keys), `models` (Models), `providers` (Providers), `agents` (Agents), `mcp-servers` (MCP servers), your `own` sections, then `audit` (Audit log). `agents` is there for admins without being passed.
+- The assistant is not a settings section. `ServiceShell` adds the menu entry "Assistant" (`/assistant`) for admins; the service adds that page (`export default () => <AuthGate><AssistantPage /></AuthGate>`) and serves `createAssistantRoutes` at `/api/assistant` and `createAgentDefinitionRoutes` at `/api/agents` (see `code/template/src/lib/assistant.ts`).
 - Pass `{ unavailable: 'reason' }` instead of props to keep the section visible but locked with that reason.
-- `models`, `providers`, and `audit` are admin-only: they appear only when `authentication.isAdmin` is `true`.
+- `models`, `providers`, `agents`, and `audit` are admin-only: they appear only when `authentication.isAdmin` is `true`.
 
 ### What changes for users
 
@@ -967,6 +961,8 @@ af-verify --alignment --report alignment.json
 ```
 
 Every `catalogue` entry needs one answer: used (imported from core), own version (needs an approved exception), no place (a reason), or same rules (Go and Python code). Answers live in `af-verify.json` under `alignment` (`noPlace`, `exceptions`, `sameRules`). An entry that a newer core adds and that has no answer is an error. An entry with `includedIn` also counts as used when the service imports one of those exports.
+
+Entries marked `everyService: true` (the model-settings capabilities: `settings-schema`, `settings-store`, `ai-roles`, `model-providers`, `model-catalogue`, `model-provider-routes`, `model-role-routes`, `model-specialists`, `models-rerank`, and `ui-settings-page`) apply to every Node service: `noPlace` is refused, and only an exception with `approvedBy` counts. Services without npm packages (Go, Python) are checked by the nine `/api/providers` and `/api/model-roles` HTTP addresses (`--strict-contract`) instead. `--only shell` with `--url` also checks that `/settings` has the `Providers` and `Models` sections.
 
 Each entry of `alignment.exceptions` needs `id`, `reason`, `coreLacks`, `approvedBy` and `files`. An exception covers only the files it was approved for:
 

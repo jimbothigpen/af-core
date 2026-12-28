@@ -86,6 +86,38 @@ export async function updateSettingsFromRoute(manager: ConfigManager, input: Set
 }
 ```
 
+### Settings on the page and over the API
+
+Declare the service's own settings once, in a module the browser may import, and let core serve both sides:
+
+```ts
+import type { Actor, AuditStore } from '@agent-fabric/core/auth';
+import { createSettingsRoutes, type ConfigManager, type SettingsSchema } from '@agent-fabric/core/config';
+import { standardSettingsSections, type StandardSettingsSectionsInput } from '@agent-fabric/core/ui';
+
+// app/api/settings/route.ts
+export function settingsRoute(
+  settingsSchema: SettingsSchema,
+  manager: ConfigManager,
+  authorize: (request: Request) => Promise<Actor | null>,
+  audit: AuditStore,
+) {
+  const settings = createSettingsRoutes({ schema: settingsSchema, manager, authorize, audit });
+  return { GET: settings, PATCH: settings };
+}
+
+// the settings page
+export function sections(settingsSchema: SettingsSchema, authentication: StandardSettingsSectionsInput['authentication']) {
+  return standardSettingsSections({ authentication, general: { schema: settingsSchema } });
+}
+```
+
+- `authorize(request)` returns the `Actor` for a session or an API key; only the role `admin` (or the scope `*`) gets through. For API keys, derive the role with `deriveKeyRole`.
+- Add `buildSettingsOpenApiRoutes()` to the OpenAPI description.
+- `PATCH` takes `{ key: value }`. `null` removes the saved value; `********` keeps a secret. A key set by its environment variable is locked, unless a value was saved earlier: the saved value then applies, as in `ConfigManager`.
+- A change reaches other replicas through `createConfigInvalidation` and `manager.subscribe()`. Server code must read the value where it uses it, not copy it at startup; a setting that cannot work that way gets `restart: true`.
+- All or none: if the store fails halfway, the earlier values are written back. This is not a database transaction; a process that dies between two writes leaves the first ones saved.
+
 ### Settings and options with defaults
 
 | Symbol / Env | Option / Setting | Default | Notes |

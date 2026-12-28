@@ -39,6 +39,9 @@ export interface RoleCatalogueEntry<Key extends string = string> {
   placeholder?: string;
 }
 
+/** Where a slot's value comes from. */
+export type RoleSlotSource = 'saved' | 'environment' | 'default';
+
 /** Minimal persistence contract compatible with `ConfigManager`. */
 export interface RoleSettingsStore {
   get(key: string): string | undefined;
@@ -69,6 +72,8 @@ export interface RoleCatalogue<Key extends string = string> {
   getDefinition(key: Key): RoleCatalogueEntry<Key>;
   getSlot(key: Key): RoleSlot;
   getAllSlots(): Record<Key, RoleSlot>;
+  /** Source of the value {@link getSlot} returns for `key`. */
+  getSlotSource(key: Key): RoleSlotSource;
   saveSlot(key: Key, slot: Partial<RoleSlot>): Promise<void>;
   clearSlot(key: Key): Promise<void>;
   invalidate(key?: Key): void;
@@ -360,6 +365,11 @@ export function defineRoleCatalogue<Key extends string>(
         out[entry.key] = this.getSlot(entry.key);
       }
       return out;
+    },
+    getSlotSource(key: Key): RoleSlotSource {
+      requireEntry(key);
+      if (readSavedRaw(key) !== undefined) return 'saved';
+      return getEnvOrFile(roleEnvVar(service, key), env)?.trim() ? 'environment' : 'default';
     },
     async saveSlot(key: Key, slot: Partial<RoleSlot>): Promise<void> {
       const entry = requireEntry(key);

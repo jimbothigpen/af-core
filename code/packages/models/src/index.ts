@@ -137,3 +137,31 @@ export type {
 
 export { toChatModel, toEmbedder } from './coreAdapter.js';
 export type { CoreAdapterOptions } from './coreAdapter.js';
+
+export { buildModelRoleOpenApiRoutes, createModelRoleRoutes } from './modelRoleRoutes.js';
+export type { ModelRoleRoutesOptions, ModelRoleTestResult } from './modelRoleRoutes.js';
+
+export {
+  buildProviderOpenApiRoutes,
+  createConfigManagerProviderStore,
+  createProviderHandlers,
+  createProviderRoutes,
+  handleAddProviderModel,
+  handleCreateProvider,
+  handleListProviders,
+  handleRemoveProvider,
+  handleRemoveProviderModel,
+  handleUpdateProvider,
+} from './providerRoutes.js';
+export type {
+  ConfigManagerProviderStoreOptions,
+  ProviderAuthorize,
+  ProviderHandlers,
+  ProviderListResponsePayload,
+  ProviderOpenApiOptions,
+  ProviderRouteAction,
+  ProviderRouteItem,
+  ProviderRoutesAuditSink,
+  ProviderRoutesOptions,
+  ProviderTypeRouteItem,
+} from './providerRoutes.js';

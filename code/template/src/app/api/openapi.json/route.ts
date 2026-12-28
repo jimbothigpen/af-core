@@ -1,5 +1,9 @@
+import { buildAgentDefinitionOpenApiRoutes, buildAssistantOpenApiRoutes } from '@agent-fabric/core/agent';
+import { buildSettingsOpenApiRoutes } from '@agent-fabric/core/config';
+import { buildMcpServerOpenApiRoutes } from '@agent-fabric/core/mcp';
 import { buildCoreRoutes, createOpenApiHandler } from '@agent-fabric/core/ops';
-import { sessionCookieName } from '@agent-fabric/core/auth';
+import { buildModelRoleOpenApiRoutes, buildProviderOpenApiRoutes } from '@agent-fabric/models';
+import { buildPreferencesOpenApiRoutes, sessionCookieName } from '@agent-fabric/core/auth';
 import { config } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -21,6 +25,13 @@ const handler = createOpenApiHandler({
   },
   routes: [
     ...routes,
+    ...buildPreferencesOpenApiRoutes(),
+    ...buildAssistantOpenApiRoutes(),
+    ...buildAgentDefinitionOpenApiRoutes(),
+    ...buildProviderOpenApiRoutes(),
+    ...buildModelRoleOpenApiRoutes(),
+    ...buildSettingsOpenApiRoutes(),
+    ...buildMcpServerOpenApiRoutes(),
     {
       method: 'GET',
       path: '/api/openapi.json',

@@ -130,9 +130,68 @@ export const httpContract = Object.freeze({
     when: 'localKeys',
     methods: { DELETE: method('signed_in', [200, 401, 403, 404, 405, 503], ['id', 'name', 'prefix', 'revokedAt']) },
   },
+  userPreferences: {
+    path: '/api/user/preferences',
+    methods: {
+      GET: method('signed_in', [200, 401, 403, 405, 503], ['preferences']),
+      PATCH: method('signed_in', [200, 400, 401, 403, 405, 413, 503], ['preferences']),
+    },
+  },
   audit: {
     path: '/api/audit',
     methods: { GET: method('admin', [200, 400, 401, 403, 404, 405, 503], LIST) },
+  },
+  providers: {
+    path: '/api/providers',
+    methods: {
+      GET: method('admin', [200, 401, 403, 405, 503], ['providers', 'types']),
+      POST: method('admin', [201, 400, 401, 403, 405, 413, 503], ['id', 'name', 'type', 'config', 'chatModels', 'embeddingModels', 'status']),
+    },
+  },
+  provider: {
+    path: '/api/providers/{id}',
+    methods: {
+      PATCH: method('admin', [200, 400, 401, 403, 404, 405, 413, 503], ['id', 'name', 'type', 'config', 'chatModels', 'embeddingModels', 'status']),
+      DELETE: method('admin', [200, 401, 403, 404, 405, 503], ['id', 'deleted']),
+    },
+  },
+  providerModels: {
+    path: '/api/providers/{id}/models',
+    methods: {
+      POST: method('admin', [201, 400, 401, 403, 404, 405, 413, 503], ['providerId', 'type', 'key', 'name']),
+      DELETE: method('admin', [200, 400, 401, 403, 404, 405, 503], ['providerId', 'type', 'key', 'deleted']),
+    },
+  },
+  modelRoles: {
+    path: '/api/model-roles',
+    methods: {
+      GET: method('admin', [200, 401, 403, 405, 503], ['definitions', 'roles']),
+      PUT: method('admin', [200, 400, 401, 403, 405, 409, 413, 503], ['definitions', 'roles']),
+    },
+  },
+  modelRolesTest: {
+    path: '/api/model-roles/test',
+    methods: {
+      POST: method('admin', [200, 400, 401, 403, 405, 413, 503], ['ok', 'latencyMs']),
+    },
+  },
+  mcpServers: {
+    path: '/api/mcp-servers',
+    methods: {
+      GET: method('signed_in', [200, 400, 401, 403, 405, 503], LIST),
+      POST: method('signed_in', [201, 400, 401, 403, 405, 413, 503], ['id', 'name', 'url', 'scope', 'hasAuthHeader']),
+    },
+  },
+  mcpServer: {
+    path: '/api/mcp-servers/{id}',
+    methods: {
+      PATCH: method('signed_in', [200, 400, 401, 403, 404, 405, 413, 503], ['id', 'name', 'url', 'scope', 'hasAuthHeader']),
+      DELETE: method('signed_in', [200, 401, 403, 404, 405, 503], ['id', 'deleted']),
+    },
+  },
+  mcpServersTest: {
+    path: '/api/mcp-servers/test',
+    methods: { POST: method('signed_in', [200, 400, 401, 403, 404, 405, 413, 503], ['ok', 'message', 'tools']) },
   },
   mcp: {
     path: '/api/mcp',
@@ -158,7 +217,16 @@ export type HttpContractName =
   | 'localUserPassword'
   | 'keys'
   | 'key'
+  | 'userPreferences'
   | 'audit'
+  | 'providers'
+  | 'provider'
+  | 'providerModels'
+  | 'modelRoles'
+  | 'modelRolesTest'
+  | 'mcpServers'
+  | 'mcpServer'
+  | 'mcpServersTest'
   | 'mcp';
 
 /**

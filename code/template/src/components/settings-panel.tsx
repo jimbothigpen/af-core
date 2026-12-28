@@ -8,8 +8,8 @@ import {
   standardSettingsSections,
   userLabel,
   type ApiKeyScopeOption,
-  type ConfigAssistantConfig,
 } from '@agent-fabric/core/ui';
+import { settingsSchema } from '@/lib/settings';
 
 export interface SettingsPanelProps {
   service: string;
@@ -19,6 +19,8 @@ export interface SettingsPanelProps {
   user: PublicLocalUser | null;
   authMethod?: string | null;
   scopes?: readonly ApiKeyScopeOption[];
+  /** No model is chosen for the service's agent yet. */
+  noModel?: boolean;
 }
 
 export function SettingsPanel({
@@ -29,22 +31,12 @@ export function SettingsPanel({
   user,
   authMethod,
   scopes = [],
+  noModel = false,
 }: SettingsPanelProps) {
   const audit = useMemo(() => auditApi(), []);
-  const assistantConfig = useMemo<ConfigAssistantConfig>(
-    () => ({
-      toPublicEntries: () => [
-        { key: 'service', value: service, isSecret: false },
-        { key: 'version', value: version, isSecret: false },
-        { key: 'localLoginEnabled', value: String(localEnabled), isSecret: false },
-        { key: 'oidcEnabled', value: String(oidcEnabled), isSecret: false },
-      ],
-      isLocked: true,
-    }),
-    [service, version, localEnabled, oidcEnabled],
-  );
   const label = userLabel(user);
   const sections = standardSettingsSections({
+    general: { schema: settingsSchema },
     authentication: {
       localEnabled,
       oidcEnabled,
@@ -54,17 +46,19 @@ export function SettingsPanel({
       currentUserLabel: label ? `Signed in as ${label} (${user?.role})` : undefined,
     },
     apiKeys: { canManageAll: user?.role === 'admin', scopes },
-    modelRoles: { unavailable: 'Model roles are not configured for this service.' },
-    providers: { unavailable: 'Providers are not configured for this service.' },
-    mcpServers: { unavailable: 'MCP servers are not configured for this service.' },
+    preferences: true,
+    modelRoles: true,
+    providers: true,
+    mcpServers: true,
     audit: { api: audit },
-    assistant: { config: assistantConfig, service },
   });
 
   return (
     <SettingsPage
       title="Settings"
-      description={`Runtime configuration and account management for ${service} (v${version}).`}
+      description={`Runtime configuration and account management for ${service} (v${version}).${
+        noModel ? ' No model is set yet: add a provider under Providers, then choose it under Models.' : ''
+      }`}
       sections={sections}
     />
   );

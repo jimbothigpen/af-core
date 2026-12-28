@@ -1,0 +1,183 @@
+import { createServer, type Server } from 'node:http';
+import { resolve } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { describe, expect, it } from 'vitest';
+import { parseArgs } from '../src/args.js';
+import {
+  WALK_STEPS,
+  WalkSkip,
+  checkWalkApiCoverage,
+  formatWalkResults,
+  noteApiRequest,
+  runWalkSteps,
+  startFakeServer,
+  walkCheck,
+  type WalkStep,
+} from '../src/walk.js';
+
+const run = { cwd: '.', timeoutMs: 5_000, verbose: false };
+
+function step(id: string, writes: boolean, fn: () => void = () => {}): WalkStep<unknown> {
+  return { id, title: `step ${id}`, writes, run: async () => fn() };
+}
+
+describe('walk arguments', () => {
+  it('knows --only walk with --local and --write', () => {
+    const { options, errors } = parseArgs(['--only', 'walk', '--local', '--write', 'template']);
+    expect(errors).toEqual([]);
+    expect(options).toMatchObject({ localBuild: true, write: true, dir: 'template' });
+  });
+
+  it('knows --api with --local', () => {
+    const { options, errors } = parseArgs(['--only', 'walk', '--api', '--local', 'template']);
+    expect(errors).toEqual([]);
+    expect(options).toMatchObject({ api: true, localBuild: true });
+  });
+
+  it('refuses --api without the walk, or against a running service', () => {
+    expect(parseArgs(['--api', 'template']).errors.join()).toContain('--only walk');
+    expect(parseArgs(['--only', 'walk', '--api', '--url', 'http://x', 'template']).errors.join()).toContain('--api needs --local');
+  });
+
+  it('hands --api to the API walk, without a browser', async () => {
+    const asked: unknown[] = [];
+    const result = await walkCheck({
+      dir: '.',
+      localBuild: true,
+      api: true,
+      walkApi: async (options) => {
+        asked.push(options);
+        return {
+          ok: false,
+          steps: [
+            { id: 'a', title: 'first', status: 'passed' },
+            { id: 'b', title: 'second', status: 'failed', detail: 'no' },
+          ],
+          observedApiRequests: [],
+          output: 'the lines',
+        };
+      },
+    })(run);
+    expect(asked).toEqual([expect.objectContaining({ dir: resolve('.') })]);
+    expect(result).toMatchObject({ name: 'walk', ok: false, output: 'the lines' });
+    expect(result.detail).toBe('1/2 steps passed, missing in step b');
+  });
+
+  it('refuses a walk with neither --url nor --local', async () => {
+    const result = await walkCheck({ dir: '.' })(run);
+    expect(result).toMatchObject({ name: 'walk', ok: false });
+    expect(result.detail).toContain('--url');
+  });
+});
+
+describe('walk steps', () => {
+  it('are the steps of the brief, in order', () => {
+    expect(WALK_STEPS.map((s) => s.id)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '8a', '9', '10', '11']);
+    expect(WALK_STEPS.filter((s) => !s.writes).map((s) => s.id)).toEqual(['9', '10', '11']);
+  });
+
+  it('name what is missing and go on with the next', async () => {
+    const results = await runWalkSteps([
+      step('1', true, () => { throw new Error('no Sign out button'); }),
+      step('2', true),
+    ], {}, { write: true });
+    expect(results).toEqual([
+      { id: '1', title: 'step 1', status: 'missing', detail: 'no Sign out button' },
+      { id: '2', title: 'step 2', status: 'passed' },
+    ]);
+    expect(formatWalkResults(results)).toContain('✗ 1 step 1: no Sign out button');
+  });
+
+  it('leave a live service alone without --write', async () => {
+    let wrote = false;
+    const results = await runWalkSteps([step('1', true, () => { wrote = true; }), step('11', false)], {}, { write: false });
+    expect(wrote).toBe(false);
+    expect(results.map((r) => r.status)).toEqual(['skipped', 'passed']);
+  });
+});
+
+describe('walk fake server', () => {
+  it('answers models, chat, embeddings and MCP on a local port, and proposes the asked setting', async () => {
+    const fake = await startFakeServer();
+    try {
+      const post = async (path: string, body: unknown) =>
+        (await fetch(`${fake.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      const models = await (await fetch(`${fake.url}/v1/models`)).json() as { data: { id: string }[] };
+      expect(models.data.length).toBeGreaterThan(0);
+      const embedded = await (await post('/v1/embeddings', { model: 'm', input: ['ping'] })).json() as { data: { embedding: number[] }[] };
+      expect(embedded.data[0]!.embedding.length).toBeGreaterThan(0);
+      const chat = await (await post('/v1/chat/completions', {
+        model: 'm',
+        tools: [{ type: 'function', function: { name: 'propose_config_diff' } }],
+        messages: [{ role: 'user', content: 'Set agent.decisions.retentionDays to 33' }],
+      })).json() as { choices: { message: { tool_calls?: { function: { arguments: string } }[] } }[] };
+      expect(JSON.parse(chat.choices[0]!.message.tool_calls![0]!.function.arguments)).toMatchObject({
+        diffs: [{ key: 'agent.decisions.retentionDays', after: '33' }],
+      });
+      const tools = await (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json() as { result: { tools: unknown[] } };
+      expect(tools.result.tools).toHaveLength(1);
+    } finally {
+      await fake.close();
+    }
+  });
+});
+
+describe('walk /api/ coverage', () => {
+  async function service(): Promise<{ server: Server; base: string }> {
+    const server = createServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/api/openapi.json') {
+        res.end(JSON.stringify({ openapi: '3.1.0', paths: { '/api/ok': { get: {} }, '/api/session-only/{id}': { get: {} } } }));
+        return;
+      }
+      res.statusCode = req.url?.startsWith('/api/session-only') ? 401 : 200;
+      res.end('{}');
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  }
+
+  it('notes the /api/ requests of the walked service only', () => {
+    const noted: { method: string; path: string }[] = [];
+    noteApiRequest(noted, 'http://a.test', 'get', 'http://a.test/api/ok?limit=1');
+    noteApiRequest(noted, 'http://a.test', 'GET', 'http://a.test/settings');
+    noteApiRequest(noted, 'http://a.test', 'GET', 'http://b.test/api/ok');
+    expect(noted).toEqual([{ method: 'GET', path: '/api/ok' }]);
+  });
+
+  it('names what is not described and what refuses a key, and revokes the key', async () => {
+    const { server, base } = await service();
+    let revoked = false;
+    const requests = [
+      { method: 'GET', path: '/api/ok' },
+      { method: 'GET', path: '/api/unknown' },
+      { method: 'GET', path: '/api/session-only/1' },
+    ];
+    try {
+      const failed = await checkWalkApiCoverage(
+        { base, write: true, timeoutMs: 2_000, apiRequests: requests },
+        async () => ({ key: 'k', revoke: async () => { revoked = true; } }),
+      ).then(() => '', (error: Error) => error.message);
+      expect(failed).toContain('GET /api/unknown: missing in /api/openapi.json');
+      expect(failed).toContain('GET /api/session-only/1: rejected API key');
+      expect(failed).not.toContain('/api/ok:');
+      expect(revoked).toBe(true);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('makes no key without --write and says what is not checked', async () => {
+    const { server, base } = await service();
+    let minted = false;
+    try {
+      await expect(checkWalkApiCoverage(
+        { base, write: false, timeoutMs: 2_000, apiRequests: [{ method: 'GET', path: '/api/ok' }] },
+        async () => { minted = true; return { key: 'k', revoke: async () => {} }; },
+      )).rejects.toBeInstanceOf(WalkSkip);
+      expect(minted).toBe(false);
+    } finally {
+      server.close();
+    }
+  });
+});

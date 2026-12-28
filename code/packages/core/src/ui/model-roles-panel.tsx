@@ -16,6 +16,8 @@ import {
   type RoleCatalogueEntry,
   type RoleSlot,
 } from '../ai/roleSettings.js';
+import { MODEL_ROLE_CATEGORY_LABELS } from '../ai/standardRoles.js';
+import { providerModels, type ProviderListItem, type ProviderModelType, type ProvidersPanelApi } from './providers-panel.js';
 import { cx } from './cx.js';
 import {
   Button,
@@ -30,6 +32,7 @@ import { StatusPill } from './status-pill.js';
 
 export interface ModelRoleDefinition extends RoleCatalogueEntry {
   envVar?: string;
+kind?: ProviderModelType;
 }
 
 export interface ModelRoleSlotState extends RoleSlot {
@@ -57,7 +60,8 @@ export interface ModelRolesApi {
 
 export interface ModelRolesPanelProps {
   api: ModelRolesApi;
-  categoryLabels: Readonly<Record<string, string>>;
+  categoryLabels?: Readonly<Record<string, string>>;
+  providersApi?: Pick<ProvidersPanelApi, 'list'>;
   className?: string;
 }
 
@@ -217,6 +221,7 @@ interface RoleRowProps {
   testing: boolean;
   disabled: boolean;
   baseId: string;
+  models: { value: string; label: string }[];
   onChange(patch: Partial<RoleDraft>): void;
   onTest(): void;
 }
@@ -229,6 +234,7 @@ function RoleRow({
   testing,
   disabled,
   baseId,
+  models,
   onChange,
   onTest,
 }: RoleRowProps): ReactNode {
@@ -295,6 +301,20 @@ function RoleRow({
         </div>
 
         <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+          <label className="text-sm">
+            Add fallback model
+            <select
+              aria-label={`Add model for ${definition.name}`}
+              value=""
+              disabled={disabled}
+              onChange={(event) => {
+                if (event.target.value) onChange({ targetsText: [draft.targetsText.trim(), event.target.value].filter(Boolean).join(', ') });
+              }}
+            >
+              <option value="">Choose a model</option>
+              {models.map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
+            </select>
+          </label>
           <FormField
             label="Targets"
             htmlFor={inputId}
@@ -334,7 +354,8 @@ function RoleRow({
  */
 export function ModelRolesPanel({
   api,
-  categoryLabels,
+  categoryLabels = MODEL_ROLE_CATEGORY_LABELS,
+  providersApi,
   className,
 }: ModelRolesPanelProps): ReactNode {
   const baseId = useId();
@@ -345,6 +366,9 @@ export function ModelRolesPanel({
   const initialDraftsRef = useRef<Record<string, RoleDraft>>({});
   const loadedTimeoutsRef = useRef<Record<string, Map<string, number>>>({});
 
+  const providersRef = useRef(providersApi);
+  providersRef.current = providersApi;
+  const [providers, setProviders] = useState<readonly ProviderListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [definitions, setDefinitions] = useState<readonly ModelRoleDefinition[]>([]);
@@ -363,8 +387,9 @@ export function ModelRolesPanel({
     }
     setLoadError(null);
     try {
-      const result = await apiRef.current.load();
+      const [result, availableProviders] = await Promise.all([apiRef.current.load(), providersRef.current?.list() ?? Promise.resolve([])]);
       if (seq !== loadSeqRef.current) return;
+      setProviders(availableProviders);
       const nextDrafts = buildInitialDrafts(result.definitions, result.roles);
       initialDraftsRef.current = nextDrafts;
       loadedTimeoutsRef.current = buildLoadedTimeouts(result.definitions, result.roles);
@@ -449,7 +474,7 @@ export function ModelRolesPanel({
     const changed: string[] = [];
     for (const def of definitions) {
       const draft = drafts[def.key];
-      if (!draft) continue;
+      if (!draft || draft.fromEnv) continue;
       const isChanged = isRoleDraftChanged(draft, initialDraftsRef.current[def.key]);
       if (isChanged) {
         changed.push(def.key);
@@ -471,7 +496,7 @@ export function ModelRolesPanel({
     const payload: Record<string, RoleSlot> = {};
     for (const def of definitions) {
       const draft = drafts[def.key];
-      if (draft) {
+      if (draft && !draft.fromEnv) {
         payload[def.key] = toRoleSlot(draft, loadedTimeoutsRef.current[def.key]);
       }
     }
@@ -522,7 +547,10 @@ export function ModelRolesPanel({
                   fieldError={fieldErrors[def.key]}
                   testResult={testResults[def.key]}
                   testing={Boolean(testingKeys[def.key])}
-                  disabled={saving}
+                  disabled={saving || draft.fromEnv}
+                  models={providers.flatMap(provider => providerModels(provider)
+                    .filter(model => model.type === (def.kind ?? (def.key === 'agent' || def.key === 'utility' ? 'chat' : def.key)))
+                    .map(model => ({ value: `${provider.id}::${model.key}`, label: `${provider.name}: ${model.name}` })))}
                   baseId={baseId}
                   onChange={(patch) => updateDraft(def.key, patch)}
                   onTest={() => void handleTest(def.key)}

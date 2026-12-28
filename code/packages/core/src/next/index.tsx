@@ -14,6 +14,7 @@ import {
   PageHeader,
   ThemeToggleButton,
   cx,
+  isAdminSession,
   userLabel,
   type NavItem,
   type SuiteUser,
@@ -150,7 +151,18 @@ function isAssistantNavItem(item: ServiceShellNavItem): boolean {
   );
 }
 
-function orderServiceNav(nav: readonly ServiceShellNavItem[]): ServiceShellNavItem[] {
+const ASSISTANT_NAV_ITEM: ServiceShellNavItem = {
+  id: 'assistant',
+  label: 'Assistant',
+  href: '/assistant',
+  icon: 'assistant',
+};
+
+/**
+ * Assistant last, Settings not in the list. Admins get the Assistant entry (the
+ * settings agent) without the service declaring it.
+ */
+function orderServiceNav(nav: readonly ServiceShellNavItem[], isAdmin: boolean): ServiceShellNavItem[] {
   const primary: ServiceShellNavItem[] = [];
   const assistant: ServiceShellNavItem[] = [];
   for (const item of nav) {
@@ -161,6 +173,7 @@ function orderServiceNav(nav: readonly ServiceShellNavItem[]): ServiceShellNavIt
       primary.push(item);
     }
   }
+  if (isAdmin && assistant.length === 0) assistant.push(ASSISTANT_NAV_ITEM);
   return [...primary, ...assistant];
 }
 
@@ -368,7 +381,7 @@ export function ServiceShell({
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
-  const orderedNav = orderServiceNav(nav);
+  const orderedNav = orderServiceNav(nav, isAdminSession(session));
   const resolvedActiveId = resolveActiveNavId(orderedNav, pathname);
   const normalizedPath = normalizePath(pathname);
   const isSettingsActive =

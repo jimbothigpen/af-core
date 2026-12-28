@@ -208,6 +208,8 @@ function checkImage(dir: string, node: boolean, add: Add): void {
       .map((match) => match[1]!)));
   for (const label of LABELS) if (!labels.has(label)) differs(`no label ${label}`, `label ${label}`);
 }
+/** Core addresses whose first part is open to no other route. */
+const CORE_PATHS = new Set(['user/preferences']);
 
 const plural = (word: string): boolean => /s$/.test(word) && !/(ss|us|is)$/.test(word);
 
@@ -217,7 +219,7 @@ function addressProblem(segments: readonly string[]): { present: string; wanted:
   const [first] = segments;
   if (first === undefined || first.startsWith('[...') || first.startsWith('[[...')) return undefined;
   if (Object.hasOwn(ALIASES, first)) return { present, wanted: `/api/${[ALIASES[first], ...segments.slice(1)].join('/')}` };
-  if (CORE_ADDRESSES.has(first)) return undefined;
+  if (CORE_ADDRESSES.has(first) || CORE_PATHS.has(segments.join('/'))) return undefined;
   const nouns = segments.filter((segment, i) => i === 0 || (!segment.startsWith('[') && segments[i + 1]?.startsWith('[')));
   if (nouns.every((noun) => !noun.startsWith('[') && plural(noun))) return undefined;
   return { present, wanted: '/api/<things>/{id} with plural nouns' };

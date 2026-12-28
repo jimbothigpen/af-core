@@ -318,7 +318,7 @@ describe('Suite Chrome gallery', () => {
     ).rejects.toThrow(/playwright/i);
   });
 
-  it('gallery command creates all pictures for settings, users, and states at 1440 and 390 in light and dark', async () => {
+  it('gallery command creates all pictures for settings, assistant, users, and states at 1440 and 390 in light and dark', async () => {
     const dir = scratch();
     const outDir = join(dir, 'gallery-out');
     const visited: Array<{ url: string; width: number; theme: string }> = [];
@@ -358,13 +358,13 @@ describe('Suite Chrome gallery', () => {
       },
     };
 
-    expect(DEFAULT_GALLERY_ROUTES).toEqual(['/settings', '/users', '/states']);
+    expect(DEFAULT_GALLERY_ROUTES).toEqual(['/settings', '/assistant', '/users', '/states']);
 
     const code = await runGalleryCommand(['--url', 'http://127.0.0.1:3000', '--out', outDir], {
       playwright: mockPlaywright,
     });
     expect(code).toBe(0);
-    expect(visited).toHaveLength(12);
+    expect(visited).toHaveLength(16);
 
     const expectedFiles = [
       'settings-1440-light.png',

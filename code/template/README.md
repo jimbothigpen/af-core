@@ -43,9 +43,21 @@ The template supports local username/password sign-in (`LOCAL_LOGIN_ENABLED`, `L
 - Sessions are persisted in the configured SQL database (`af-template` uses opaque session IDs in the signed session cookie). `POST /api/auth/logout` and `POST /api/auth/oidc/logout` enforce same-origin CSRF checks and revoke the active session. `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required in production.
 - `/api/mcp` uses the shared tenant-scoped database API key adapter (`createDbApiKeyStore`) by default; `setApiKeyStore` remains available for test overrides. `apiKeysMigrations` runs once per process during `migrate()`.
 
+## Settings and Models
+
+Admins change everything under `/settings`; nothing has to be configured before the first start. Without a model the service starts and is ready, and the page says so.
+
+1. **Providers**: add a model server (for an OpenAI-compatible one: its base URL and key) and its models.
+2. **Models**: choose a model per role (`agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`) and press Test. `AF_TEMPLATE_ROLE_<ROLE>` sets a role from the environment until one is saved.
+3. **General** and **MCP servers**: the service's own settings (declared in `src/lib/settings.ts`) and the external MCP servers.
+
+The addresses are `/api/providers`, `/api/model-roles`, `/api/settings` and `/api/mcp-servers` (see `/api/openapi.json`). They take a signed-in admin or an API key with `template:admin`; a signed-in user may also manage their own MCP servers. Call the chosen models through `getModelHelpers()` in `src/lib/models.ts`.
+
+Saved keys are encrypted with `APP_ENCRYPTION_KEY`, which production needs before a key can be saved.
+
 ## Pages & Navigation
 
-The start page (`/`) is public and omits the service version, database backend, and runtime mode (both on `/` and in the shell header) unless a user session is active. `/settings` and `/assistant` are wrapped in `AuthGate`. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `api-keys` (API Keys), `audit` (Audit Log, admin-only), and `assistant` (Assistant), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.
+The start page (`/`) is public and omits the service version, database backend, and runtime mode (both on `/` and in the shell header) unless a user session is active. `/settings` and `/assistant` are wrapped in `AuthGate`. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `preferences`, `api-keys` (API Keys) and, for admins, `general`, `providers`, `models`, `agents`, `mcp-servers` and `audit` (Audit Log), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.
 
 ## Development / Tests
 

@@ -8,8 +8,9 @@
 
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { preferencesApi } from './preferencesApi.js';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -21,9 +22,12 @@ export interface ThemeContextValue {
   resolved: ResolvedTheme;
   setMode(mode: ThemeMode): void;
   toggle(): void;
+  /** Applies a mode that is already saved in the user's preferences. */
+  adoptMode(mode: ThemeMode): void;
 }
 
-const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
+/** For parts that also work outside a provider. */
+export const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
 const STORAGE_KEY = 'af-theme';
 
@@ -66,6 +70,12 @@ export interface ThemeProviderProps {
   darkMode?: 'class' | 'data-attribute';
   /** Persist the selection to `localStorage`. Defaults to `true`. */
   persist?: boolean;
+  /**
+   * Address of the user's preferences (`/api/user/preferences`). The switch
+   * saves there, and the stored theme wins over the one of this browser, which
+   * only serves the first paint. Without a session nothing changes.
+   */
+  preferencesPath?: string;
 }
 
 export function ThemeProvider({
@@ -73,17 +83,48 @@ export function ThemeProvider({
   defaultMode = 'system',
   darkMode = 'data-attribute',
   persist = true,
+  preferencesPath,
 }: ThemeProviderProps): ReactNode {
   const [mode, setModeState] = useState<ThemeMode>(defaultMode);
   const [resolved, setResolved] = useState<ResolvedTheme>(() =>
     defaultMode === 'system' ? 'light' : defaultMode,
   );
 
-  // Hydrate the stored preference after mount (avoids SSR mismatch).
+  const api = useMemo(() => (preferencesPath ? preferencesApi(preferencesPath) : null), [preferencesPath]);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  // A choice made here is newer than an answer still on its way.
+  const chosen = useRef(false);
+  const writes = useRef<Promise<unknown>>(Promise.resolve());
+
+  const adoptMode = useCallback(
+    (next: ThemeMode) => {
+      chosen.current = true;
+      modeRef.current = next;
+      setModeState(next);
+      if (persist) storeMode(next);
+    },
+    [persist],
+  );
+
+  // Hydrate after mount (avoids SSR mismatch): the browser value first, then the saved one.
   useEffect(() => {
-    const stored = persist ? readStoredMode(defaultMode) : defaultMode;
-    setModeState(stored);
-  }, [defaultMode, persist]);
+    let live = true;
+    chosen.current = false;
+    setModeState(persist ? readStoredMode(defaultMode) : defaultMode);
+    api?.get().then(
+      ({ theme }) => {
+        if (!live || chosen.current || !theme) return;
+        setModeState(theme);
+        if (persist) storeMode(theme);
+      },
+      // Signed out or unreachable: the browser value stays.
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [defaultMode, persist, api]);
 
   // Resolve and apply whenever the mode changes.
   useEffect(() => {
@@ -109,24 +150,21 @@ export function ThemeProvider({
 
   const setMode = useCallback(
     (next: ThemeMode) => {
-      setModeState(next);
-      if (persist) storeMode(next);
+      adoptMode(next);
+      // One after the other, so the last choice is the one that stays.
+      if (api) writes.current = writes.current.then(() => api.update({ theme: next })).catch(() => undefined);
     },
-    [persist],
+    [adoptMode, api],
   );
 
   const toggle = useCallback(() => {
-    setModeState((current) => {
-      const currentResolved: ResolvedTheme = current === 'system' ? systemTheme() : current;
-      const next: ThemeMode = currentResolved === 'dark' ? 'light' : 'dark';
-      if (persist) storeMode(next);
-      return next;
-    });
-  }, [persist]);
+    const current = modeRef.current === 'system' ? systemTheme() : modeRef.current;
+    setMode(current === 'dark' ? 'light' : 'dark');
+  }, [setMode]);
 
   const value = useMemo<ThemeContextValue>(
-    () => ({ mode, resolved, setMode, toggle }),
-    [mode, resolved, setMode, toggle],
+    () => ({ mode, resolved, setMode, toggle, adoptMode }),
+    [mode, resolved, setMode, toggle, adoptMode],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

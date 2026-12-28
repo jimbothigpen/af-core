@@ -1,7 +1,8 @@
 import { CsrfError, assertCsrf } from '@agent-fabric/core/auth';
 import { readCoreEnv } from '@agent-fabric/core/contract';
 import { apiError } from '@agent-fabric/core/ops';
-import { createLogoutHandler, handleLogoutRequest, sessionCookieName } from '@/lib/auth';
+import { authenticateRequest, createLogoutHandler, handleLogoutRequest, sessionCookieName } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 import { config } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -24,7 +25,21 @@ export async function POST(request: Request): Promise<Response> {
     }
     throw error;
   }
-  return handleLogoutRequest(request);
+  // Read who is signed in before the session is revoked.
+  const actor = await authenticateRequest(request).catch(() => null);
+  const response = await handleLogoutRequest(request);
+  if (actor?.subject && response.status < 400) {
+    await recordAudit({
+      actor: actor.subject,
+      authMethod: actor.authMethod ?? null,
+      tenantId: actor.tenantId,
+      resourceType: 'session',
+      resourceId: actor.subject,
+      action: 'session.logout',
+      summary: 'Signed out',
+    });
+  }
+  return response;
 }
 
 export function GET(request: Request): Response {

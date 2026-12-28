@@ -24,14 +24,14 @@ export const viewport: Viewport = serviceViewport();
 
 const NAV: readonly ServiceShellNavItem[] = [
   { id: 'home', label: 'Home', href: '/', icon: 'home' },
-  { id: 'assistant', label: 'Assistant', href: '/assistant', icon: 'assistant' },
 ];
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const user = await cookies().then(getCurrentPublicUser).catch(() => null);
 
+  // Signed out there are no saved preferences to read; asking answers 401 in the browser console.
   return (
-    <ServiceDocument fontClassName={montserrat.variable}>
+    <ServiceDocument fontClassName={montserrat.variable} preferencesPath={user ? undefined : false}>
       <ServiceShell
         service={{ slug: config.service, version: user ? config.version : undefined }}
         nav={NAV}

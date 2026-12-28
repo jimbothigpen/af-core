@@ -51,6 +51,7 @@ const coreCodes = {
   invalid_limit: { status: 400, meaning: 'limit is not a positive integer' },
   invalid_cursor: { status: 400, meaning: 'cursor does not belong to the list' },
   invalid_date: { status: 400, meaning: 'A date filter is not ISO 8601' },
+  blocked_address: { status: 400, meaning: 'The address is private or reserved', sameAs: 'invalid_request' },
   invalid_event_cursor: { status: 400, meaning: 'The event cursor is invalid' },
   unknown_setting: { status: 400, meaning: 'No setting has this key' },
   config_locked: { status: 409, meaning: 'Runtime configuration changes are locked' },
@@ -135,6 +136,13 @@ const coreCodes = {
   unknown_key: { status: 401, meaning: 'OIDC sign-in failed' },
   unsupported_alg: { status: 401, meaning: 'OIDC sign-in failed' },
   userinfo_failed: { status: 401, meaning: 'OIDC sign-in failed' },
+  no_model_for_role: { status: 409, meaning: 'No model is configured for the requested role' },
+  agent_disabled: { status: 409, meaning: 'The agent is turned off in the settings' },
+  proposal_expired: { status: 410, meaning: 'The assistant proposal has expired' },
+  proposal_already_decided: { status: 409, meaning: 'The assistant proposal has already been applied or rejected' },
+  proposal_conflict: { status: 409, meaning: 'A target setting changed since the proposal was created' },
+  unknown_role: { status: 400, meaning: 'The service has no such model role' },
+  role_locked: { status: 409, meaning: 'The environment sets the model role' },
 } satisfies Record<string, ErrorCodeDefinition>;
 
 export type ErrorCode = CommonErrorCode | keyof typeof coreCodes;

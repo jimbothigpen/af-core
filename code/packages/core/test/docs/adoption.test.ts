@@ -110,6 +110,7 @@ describe('adoption guide documentation', () => {
       '10. Logs',
       '11. CI',
       '12. Other languages and headless services',
+      '13. API first',
     ]);
     expect(doc).toContain('operator approval');
     expect(doc).toContain('af_<service>_<setting in lower case>_v<n>');

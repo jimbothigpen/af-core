@@ -19,6 +19,76 @@ export { buildSystemPrompt, createAgentRunner, toToolDefinition } from './runner
 export type { AgentRunOptions, AgentRunner, ResumableAgentRunner } from './runner.js';
 
 export {
+  DEFAULT_AGENT_MODEL_ROLE,
+  MAX_AGENT_ADDITIONAL_INSTRUCTIONS_LENGTH,
+  composeAgentInstructions,
+  createBuiltInAgentRegistry,
+  defineBuiltInAgent,
+  validateBuiltInAgents,
+} from './definitions.js';
+export type {
+  AgentDefinitionSettingsStore,
+  BuiltInAgentDefinition,
+  BuiltInAgentInput,
+  BuiltInAgentModelRole,
+  BuiltInAgentRegistry,
+  BuiltInAgentRegistryOptions,
+  BuiltInAgentRole,
+  BuiltInAgentSource,
+  BuiltInAgentState,
+  BuiltInAgentUpdate,
+  BuiltInAgentView,
+  ResolvedBuiltInAgent,
+  ValidateBuiltInAgentsOptions,
+} from './definitions.js';
+
+export {
+  buildAgentDefinitionOpenApiRoutes,
+  createAgentDefinitionHandlers,
+  createAgentDefinitionRoutes,
+} from './definitionRoutes.js';
+export type {
+  AgentDefinitionAuthorize,
+  AgentDefinitionHandlers,
+  AgentDefinitionOpenApiOptions,
+  AgentDefinitionRouteAction,
+  AgentDefinitionRoutesOptions,
+} from './definitionRoutes.js';
+
+export {
+  NoModelForRoleError,
+  SETTINGS_AGENT_DEFINITION,
+  SETTINGS_AGENT_KEY,
+  SETTINGS_AGENT_TOOLS,
+  SETTINGS_AGENT_VERSION,
+  createSettingsAgent,
+  publicSettingStringValue,
+  redactKnownSecrets,
+} from './settingsAgent.js';
+export type {
+  SettingsAgentDiff,
+  SettingsAgentOptions,
+  SettingsAgentProposal,
+  SettingsAgentRefusedDiff,
+} from './settingsAgent.js';
+
+export {
+  AGENT_DECISION_RETENTION_SETTING_KEY,
+  DEFAULT_AGENT_DECISION_RETENTION_DAYS,
+  buildAssistantOpenApiRoutes,
+  createAssistantHandlers,
+  createAssistantRoutes,
+  pruneAgentDecisions,
+} from './assistantRoutes.js';
+export type {
+  AssistantAuthorize,
+  AssistantHandlers,
+  AssistantOpenApiOptions,
+  AssistantRouteAction,
+  AssistantRoutesOptions,
+} from './assistantRoutes.js';
+
+export {
   SSE_HEADERS,
   createSseResponse,
   encodeSseEvent,

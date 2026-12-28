@@ -24,6 +24,8 @@ import type { SettingsSchema } from './schema.js';
 
 export const REDACTED = '********';
 export const CONFIG_INVALIDATE_CHANNEL = 'config:invalidate';
+/** Keys core's built-in agents store themselves; a service does not declare them. */
+const CORE_OWNED_KEY = /^agent\.(?:builtin\.[A-Za-z0-9][A-Za-z0-9._-]*|decisions\.retentionDays)$/;
 const RELOAD_RETRY_BASE_MS = 1000;
 const RELOAD_RETRY_MAX_MS = 60_000;
 
@@ -183,7 +185,7 @@ function encryptDocumentLeaves(
   return value;
 }
 
-function redactDocumentLeaves(
+export function redactDocumentLeaves(
   value: unknown,
   secretPaths: ReadonlySet<string> = new Set(),
   path = '',
@@ -726,7 +728,7 @@ export class ConfigManager {
         }
         this.cache.clear();
         for (const row of rows) {
-          if (!this.schema || this.schema.has(row.key)) {
+          if (!this.schema || this.schema.has(row.key) || CORE_OWNED_KEY.test(row.key)) {
             this.cache.set(row.key, row);
           }
         }
@@ -773,7 +775,7 @@ export class ConfigManager {
   }
 
   private assertKnownKey(key: string): void {
-    if (this.schema) this.schema.assertKnownKey(key);
+    if (this.schema && !CORE_OWNED_KEY.test(key)) this.schema.assertKnownKey(key);
   }
 
   private decryptRow(row: ConfigRow): string {

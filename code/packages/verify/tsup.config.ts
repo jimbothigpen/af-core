@@ -5,6 +5,8 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: { cli: 'src/cli.ts' },
   format: ['esm'],
+  // One file: `cli.js` runs when copied alone, also with the walks loaded on demand.
+  splitting: false,
   target: 'node22',
   dts: false,
   clean: true,

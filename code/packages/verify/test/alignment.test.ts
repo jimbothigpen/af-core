@@ -471,8 +471,8 @@ describe('command line', () => {
     const unanswered = checkAlignment(dir, catalogue);
     expect(unanswered.errors).toHaveLength(catalogue.length);
     write(dir, config({
-      noPlace: Object.fromEntries(catalogue.filter((item) => !item.required).map((item) => [item.id, 'test fixture'])),
-      exceptions: catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved })),
+      noPlace: Object.fromEntries(catalogue.filter((item) => !item.required && !item.everyService).map((item) => [item.id, 'test fixture'])),
+      exceptions: catalogue.filter((item) => item.required || item.everyService).map((item) => ({ id: item.id, ...approved })),
     }));
     const result = await alignmentCheck(dir)(runOptions);
     expect(result.output).not.toContain('FAIL');
@@ -619,5 +619,111 @@ describe('parts that ServiceDocument and ServiceShell bring along', () => {
     expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';`)).toEqual(['used', 'unanswered']);
     expect(states(`import { ServiceShell } from '@agent-fabric/core/next';`)).toEqual(['used', 'used']);
     expect(states(`import { ServiceShell } from './shell';`)).toEqual(['unanswered', 'unanswered']);
+  });
+});
+
+describe('everyService model settings entries', () => {
+  const EVERY_SERVICE_IDS = [
+    'settings-schema',
+    'settings-store',
+    'ai-roles',
+    'model-providers',
+    'model-catalogue',
+    'model-provider-routes',
+    'model-role-routes',
+    'model-specialists',
+    'models-rerank',
+    'ui-settings-page',
+  ] as const;
+
+  const otherNonEvery = (): Record<string, string> =>
+    Object.fromEntries(
+      catalogue
+        .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id as (typeof EVERY_SERVICE_IDS)[number]))
+        .map((item) => [item.id, 'not needed in this small service']),
+    );
+
+  const requiredExceptions = () =>
+    catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved }));
+
+  it('marks the ten model-settings entries with everyService: true in the catalogue', () => {
+    for (const id of EVERY_SERVICE_IDS) {
+      const found = catalogue.find((item) => item.id === id);
+      expect(found, `missing catalogue entry ${id}`).toBeDefined();
+      expect(found?.everyService, `expected everyService: true on ${id}`).toBe(true);
+    }
+  });
+
+  it('passes when a small Node service imports all everyService model-settings entries', () => {
+    const imports = EVERY_SERVICE_IDS.map((id, index) => {
+      const item = catalogue.find((entry) => entry.id === id)!;
+      const [mod, names] = Object.entries(item.exports)[0]!;
+      return `import { ${names[0]} as exp_${index} } from '${mod}';\nvoid exp_${index};`;
+    }).join('\n');
+    const dir = service({
+      'src/models.ts': imports,
+      ...config({ noPlace: otherNonEvery(), exceptions: requiredExceptions() }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors).toEqual([]);
+    for (const id of EVERY_SERVICE_IDS) {
+      expect(state(report, id)).toBe('used');
+    }
+  });
+
+  it('fails when a small Node service lacks the everyService model-settings entries', () => {
+    const dir = service({
+      ...config({ noPlace: otherNonEvery(), exceptions: requiredExceptions() }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors.length).toBeGreaterThanOrEqual(EVERY_SERVICE_IDS.length);
+    for (const id of EVERY_SERVICE_IDS) {
+      expect(state(report, id)).toBe('unanswered');
+    }
+  });
+
+  it('refuses noPlace for an everyService entry in a Node service', () => {
+    const dir = service({
+      ...config({
+        noPlace: { ...otherNonEvery(), 'model-provider-routes': 'not needed' },
+        exceptions: requiredExceptions(),
+      }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors.some((err) => err.includes('noPlace "model-provider-routes"'))).toBe(true);
+    expect(state(report, 'model-provider-routes')).toBe('unanswered');
+  });
+
+  it('accepts an approved exception for an everyService entry in a Node service', () => {
+    const dir = service({
+      ...config({
+        noPlace: otherNonEvery(),
+        exceptions: [
+          ...requiredExceptions(),
+          ...EVERY_SERVICE_IDS.map((id) => ({ id, ...approved })),
+        ],
+      }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors).toEqual([]);
+    for (const id of EVERY_SERVICE_IDS) {
+      expect(state(report, id)).toBe('excepted');
+    }
+  });
+
+  it('allows noPlace for everyService entries in a Go or Python service without package.json', () => {
+    const dir = tempDir({
+      'go.mod': 'module example.com/af-go-svc\n',
+      'main.go': 'package main\nfunc main() {}\n',
+      ...config({
+        noPlace: {
+          ...otherNonEvery(),
+          ...Object.fromEntries(EVERY_SERVICE_IDS.map((id) => [id, 'Go service checked by HTTP addresses only'])),
+        },
+        sameRules: Object.fromEntries(catalogue.filter((item) => item.required).map((item) => [item.id, 'main.go'])),
+      }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors).toEqual([]);
   });
 });

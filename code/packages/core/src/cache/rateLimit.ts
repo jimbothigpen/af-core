@@ -1,6 +1,10 @@
 import type { Redis } from 'ioredis';
 
-export type OnStoreError = 'open' | 'closed';
+/**
+ * What to do when the store fails: `'open'` allows, `'closed'` denies, `'local'` lets each
+ * process count by itself until the store answers again.
+ */
+export type OnStoreError = 'open' | 'closed' | 'local';
 
 export interface AsyncRateLimitOptions {
   /** Maximum number of allowed requests per window. Values <= 0 disable limiting. */
@@ -36,7 +40,10 @@ export interface CreateRateLimiterOptions {
   client?: Redis | null;
   /** Prefix for Redis keys (default: 'af:rl:'). */
   keyPrefix?: string;
-  /** Behavior when Redis store errors: 'open' allows requests, 'closed' denies requests. */
+  /**
+   * Behavior when Redis store errors: 'open' allows requests, 'closed' denies requests,
+   * 'local' counts per process until Redis answers again.
+   */
   onStoreError?: OnStoreError;
   /** Max keys tracked in memory mode (default: 10_000). */
   maxKeys?: number;
@@ -48,6 +55,7 @@ export interface CreateRateLimiterOptions {
 
 const DEFAULT_MAX_KEYS = 10_000;
 const DEFAULT_KEY_PREFIX = 'af:rl:';
+const LOCAL_WARN_INTERVAL_MS = 60_000;
 
 const REDIS_RATE_LIMIT_LUA = `
 local current = tonumber(redis.call('GET', KEYS[1]) or '0')
@@ -227,6 +235,9 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
   private readonly onStoreError: OnStoreError;
   private readonly clock: () => number;
   private readonly log: (message: string) => void;
+  /** Spent on every `'local'` request, so it already holds earlier traffic when an outage starts. */
+  private readonly localFallback: MemoryAsyncRateLimiter;
+  private lastLocalWarnAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: CreateRateLimiterOptions & { client: Redis }) {
     this.client = options.client;
@@ -234,6 +245,15 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
     this.onStoreError = options.onStoreError ?? 'closed';
     this.clock = options.now ?? Date.now;
     this.log = options.log ?? console.warn;
+    this.localFallback = new MemoryAsyncRateLimiter(options.maxKeys, this.clock);
+  }
+
+  /** One line per interval and without the key: an outage hits every request. */
+  private warnLocal(now: number, error: unknown): void {
+    if (now - this.lastLocalWarnAt < LOCAL_WARN_INTERVAL_MS) return;
+    this.lastLocalWarnAt = now;
+    const message = error instanceof Error ? error.message : String(error);
+    this.log(`redis rate limit unavailable, counting per process: ${message}`);
   }
 
   private fullKey(key: string): string {
@@ -249,6 +269,11 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
     const now = options.now ?? this.clock();
     const redisKey = this.fullKey(key);
     const windowMsInt = Math.max(1, Math.ceil(windowMs));
+
+    const local =
+      (options.onStoreError ?? this.onStoreError) === 'local'
+        ? await this.localFallback.check(redisKey, { ...options, now })
+        : undefined;
 
     try {
       const raw = (await this.client.eval(
@@ -273,6 +298,10 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
         },
       };
     } catch (error) {
+      if (local) {
+        this.warnLocal(now, error);
+        return local;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.log(`redis rate limit check failed key=${redisKey}: ${message}`);
       if ((options.onStoreError ?? this.onStoreError) === 'open') {
@@ -299,6 +328,11 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
     const now = options.now ?? this.clock();
     const redisKey = this.fullKey(key);
     const windowMsInt = Math.max(1, Math.ceil(windowMs));
+
+    const local =
+      (options.onStoreError ?? this.onStoreError) === 'local'
+        ? await this.localFallback.peek(redisKey, { ...options, now })
+        : undefined;
 
     try {
       const raw = (await this.client.eval(
@@ -334,6 +368,10 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
         },
       };
     } catch (error) {
+      if (local) {
+        this.warnLocal(now, error);
+        return local;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.log(`redis rate limit peek failed key=${redisKey}: ${message}`);
       if ((options.onStoreError ?? this.onStoreError) === 'open') {

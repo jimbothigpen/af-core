@@ -20,6 +20,7 @@ Every service database must follow these rules. Any exception (specific file or 
    - PostgreSQL: `timestamptz`
    - SQLite: `integer` (Unix epoch milliseconds)
    - Column names must end in `_at` (for example, `published_at`). Include `created_at` in every table and `updated_at` in every table whose rows change. Never store dates as `text`.
+   - Precision: PostgreSQL keeps microseconds and never cuts them on write or conversion. The API, events, web interface and SQLite use milliseconds (`YYYY-MM-DDTHH:mm:ss.sssZ`). Lists sorted by time page with the exact database value (the cursor carries the full microsecond value, not the rounded one).
 5. **Tenancy**: Include `tenant_id text NOT NULL DEFAULT 'default'` in every table, including child tables.
 6. **Structured and encrypted values**:
    - Structured values: PostgreSQL `jsonb`, SQLite `text` (JSON-encoded). Never include `_json` in the column name (use e.g. `metadata`, `settings`, `payload`).
@@ -27,7 +28,7 @@ Every service database must follow these rules. Any exception (specific file or 
 7. **Booleans and state**:
    - Yes/no flags: PostgreSQL `boolean`, SQLite `integer` (`0` or `1`, enforced with `CHECK (<col> IN (0, 1))`). Column names must start with `is_` or `has_` (for example, `is_active`, `has_webhooks`).
    - State: `text` column named `status` with a `CHECK` constraint listing the allowed values (for example, `CHECK (status IN ('draft', 'active', 'archived'))`).
-8. **Core-owned tables**: Users (`users`), local users (`local_users`), sessions (`user_sessions`), API keys (`api_keys`), audit rows (`audit_logs`), settings (`app_config`, `app_secrets`), idempotency (`af_idempotency`), events (`af_events`, `af_event_marks`, `af_event_webhooks`, `af_event_webhook_deliveries`, `af_event_cursors`), and applied migrations (`ran_migrations`) must use only core's tables in core's form.
+8. **Core-owned tables**: Users (`users`), local users (`local_users`), sessions (`user_sessions`), API keys (`api_keys`), audit rows (`audit_logs`), settings (`app_config`, `app_secrets`), idempotency (`af_idempotency`), events (`af_events`, `af_event_marks`, `af_event_webhooks`, `af_event_webhook_deliveries`, `af_event_cursors`), external MCP servers (`mcp_client_servers`, `mcp_client_server_choices`; `mcpServersMigrations`), and applied migrations (`ran_migrations`) must use only core's tables in core's form.
 9. **Migrations**: Apply schema changes only through core's migration runner (`runAdvisoryMigrations` from `@agent-fabric/core/db`). Never edit a migration that has already been applied; add a new migration instead.
 
 ---

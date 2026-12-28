@@ -10,12 +10,16 @@
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { AgentsPanel, type AgentsPanelProps } from './agents-panel.js';
 import { ApiKeysPanel, type ApiKeysPanelProps } from './api-keys-panel.js';
 import { AuditPanel, type AuditListItem, type AuditPanelProps } from './audit-panel.js';
-import { ConfigAssistantPanel, type ConfigAssistantPanelProps } from './config-assistant-panel.js';
 import { cx } from './cx.js';
+import { GeneralSettingsPanel, type GeneralSettingsPanelProps } from './general-settings-panel.js';
+import { providersApi, modelRolesApi } from './modelApis.js';
+import { PreferencesPanel, type PreferencesPanelProps } from './preferences-panel.js';
 import { AuthenticationSection, type AuthenticationSectionProps } from './local-users-panel.js';
 import { McpServersPanel, type McpServersPanelProps } from './mcp-servers-panel.js';
+import { mcpServersApi } from './mcpServersApi.js';
 import { ModelRolesPanel, type ModelRolesPanelProps } from './model-roles-panel.js';
 import { Card, EmptyState, PageHeader, PageLayout } from './primitives.js';
 import { ProvidersPanel, type ProvidersPanelProps } from './providers-panel.js';
@@ -38,13 +42,19 @@ export type StandardSettingsPart<P> = P | { unavailable: string };
 
 export interface StandardSettingsSectionsInput {
   authentication: StandardSettingsPart<AuthenticationSectionProps>;
+  /** The service's own settings; left out when its schema has no keys. Admins only. */
+  general?: StandardSettingsPart<GeneralSettingsPanelProps>;
   apiKeys?: StandardSettingsPart<ApiKeysPanelProps>;
   audit?: StandardSettingsPart<AuditPanelProps<AuditListItem>>;
-  modelRoles?: StandardSettingsPart<ModelRolesPanelProps>;
-  providers?: StandardSettingsPart<ProvidersPanelProps>;
-  mcpServers?: StandardSettingsPart<McpServersPanelProps>;
-  assistant?: StandardSettingsPart<ConfigAssistantPanelProps>;
-  /** Service-specific sections, rendered between the audit log and the assistant. */
+  modelRoles?: true | StandardSettingsPart<ModelRolesPanelProps>;
+  providers?: true | StandardSettingsPart<ProvidersPanelProps>;
+  /** `true` uses the addresses of `createMcpServerRoutes`. */
+  mcpServers?: true | StandardSettingsPart<McpServersPanelProps>;
+  /** Built-in agents; shown to admins without being passed, at `/api/agents`. */
+  agents?: StandardSettingsPart<AgentsPanelProps> | true;
+  /** The signed-in user's own preferences; `true` uses `/api/user/preferences`. */
+  preferences?: StandardSettingsPart<PreferencesPanelProps> | true;
+  /** Service-specific sections, rendered before the audit log. */
   own?: readonly SettingsSection[];
 }
 
@@ -76,21 +86,32 @@ function standardSection<P extends object>(
  */
 export function standardSettingsSections({
   authentication,
+  general,
   apiKeys,
   audit,
   modelRoles,
   providers,
   mcpServers,
-  assistant,
+  preferences,
+  agents = true,
   own = [],
 }: StandardSettingsSectionsInput): SettingsSection[] {
   const isAdmin =
     unavailableReason(authentication) === undefined &&
     (authentication as AuthenticationSectionProps).isAdmin === true;
 
+  const hasGeneral =
+    isAdmin && general !== undefined && (unavailableReason(general) !== undefined || (general as GeneralSettingsPanelProps).schema.keys.length > 0);
+
   const sections: (SettingsSection | null)[] = [
+    standardSection<GeneralSettingsPanelProps>('general', 'General', hasGeneral ? general : undefined, (props) => (
+      <GeneralSettingsPanel {...props} />
+    )),
     standardSection<AuthenticationSectionProps>('auth', 'Sign-in', authentication, (props) => (
       <AuthenticationSection {...props} />
+    )),
+    standardSection<PreferencesPanelProps>('preferences', 'Preferences', preferences === true ? {} : preferences, (props) => (
+      <PreferencesPanel {...props} />
     )),
     standardSection<ApiKeysPanelProps>('api-keys', 'API keys', apiKeys, (props) => (
       <ApiKeysPanel {...props} />
@@ -99,20 +120,25 @@ export function standardSettingsSections({
 
   if (isAdmin) {
     sections.push(
-      standardSection<ModelRolesPanelProps>('models', 'Models', modelRoles, (props) => (
+      standardSection<ProvidersPanelProps>('providers', 'Providers', providers === true ? { api: providersApi() } : providers, (props) => (
+        <ProvidersPanel {...props} />
+      )),
+      standardSection<ModelRolesPanelProps>('models', 'Models', modelRoles === true ? { api: modelRolesApi(), providersApi: providersApi() } : modelRoles, (props) => (
         <ModelRolesPanel {...props} />
       )),
-      standardSection<ProvidersPanelProps>('providers', 'Providers', providers, (props) => (
-        <ProvidersPanel {...props} />
+      standardSection<AgentsPanelProps>('agents', 'Agents', agents === true ? {} : agents, (props) => (
+        <AgentsPanel {...props} />
       )),
     );
   }
 
   sections.push(
-    standardSection<McpServersPanelProps>('mcp-servers', 'MCP servers', mcpServers, (props) => (
+    standardSection<McpServersPanelProps>('mcp-servers', 'MCP servers', mcpServers === true ? { api: mcpServersApi(), isAdmin } : mcpServers, (props) => (
       <McpServersPanel {...props} />
     )),
   );
+
+  sections.push(...own);
 
   if (isAdmin) {
     sections.push(
@@ -121,14 +147,6 @@ export function standardSettingsSections({
       )),
     );
   }
-
-  sections.push(...own);
-
-  sections.push(
-    standardSection<ConfigAssistantPanelProps>('assistant', 'Assistant', assistant, (props) => (
-      <ConfigAssistantPanel {...props} />
-    )),
-  );
 
   return sections.filter((section): section is SettingsSection => section !== null);
 }

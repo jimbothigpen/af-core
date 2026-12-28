@@ -3,13 +3,18 @@ import BaseModelProvider, {
   createProviderInstance,
   type ProviderConstructor,
 } from './base/provider.js';
-import { providers as defaultProviders } from './providers/index.js';
+import {
+  getModelProvidersUIConfigSection,
+  providers as defaultProviders,
+} from './providers/index.js';
 import type {
   ConfigModelProvider,
   FetchLike,
   MinimalProvider,
   Model,
+  ModelKind,
   ModelList,
+  ModelProviderUISection,
   ProviderRuntimeContext,
   ProviderStatus,
   ThinkingLevel,
@@ -75,12 +80,12 @@ export interface ModelRegistryOptions {
   /** Optional custom model persistence hooks. */
   addProviderModel?: (
     providerId: string,
-    type: 'embedding' | 'chat',
+    type: ModelKind,
     model: Model,
   ) => any | Promise<any>;
   removeProviderModel?: (
     providerId: string,
-    type: 'embedding' | 'chat',
+    type: ModelKind,
     modelKey: string,
   ) => void | Promise<void>;
   /** Optional cache adapter (defaults to an in-memory TTL cache). */
@@ -191,6 +196,21 @@ export class ModelRegistry {
     await this.cache.del(this.cacheKey);
   }
 
+  /** Returns UI configuration sections for all registered provider types. */
+  getProviderTypes(): ModelProviderUISection[] {
+    return getModelProvidersUIConfigSection(this.providerMap);
+  }
+
+  /** Returns the provider constructor for a registered type, if any. */
+  getProviderClass(type: string): ProviderConstructor<any> | undefined {
+    return this.providerMap[type];
+  }
+
+  /** Returns the configured providers from the backing store. */
+  getConfiguredProviders(): ConfigModelProvider[] {
+    return this.options.loadProviders();
+  }
+
   private async fetchProviderModelsSafe(
     instance: BaseModelProvider<any>,
     type: string,
@@ -250,6 +270,7 @@ export class ModelRegistry {
               name: p.name,
               chatModels: result.models.chat,
               embeddingModels: result.models.embedding,
+              ...(p.models !== undefined ? { models: p.models } : {}),
               status: result.status,
               ...(result.error !== undefined ? { error: result.error } : {}),
             });
@@ -410,7 +431,7 @@ export class ModelRegistry {
 
   async addProviderModel(
     providerId: string,
-    type: 'embedding' | 'chat',
+    type: ModelKind,
     model: Model,
   ): Promise<any> {
     if (!this.options.addProviderModel) {
@@ -421,19 +442,21 @@ export class ModelRegistry {
       type,
       model,
     );
+    this.initializeActiveProviders();
     await this.cache.del(this.cacheKey);
     return addedModel;
   }
 
   async removeProviderModel(
     providerId: string,
-    type: 'embedding' | 'chat',
+    type: ModelKind,
     modelKey: string,
   ): Promise<void> {
     if (!this.options.removeProviderModel) {
       throw new Error('ModelRegistry: removeProviderModel option is required');
     }
     await this.options.removeProviderModel(providerId, type, modelKey);
+    this.initializeActiveProviders();
     await this.cache.del(this.cacheKey);
   }
 }

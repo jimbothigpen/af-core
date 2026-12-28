@@ -1,3 +1,6 @@
+import { temporaryDb } from '../../src/testing/db.js';
+import { createMcpServerRegistry, createMcpServerRoutes } from '../../src/mcp/index.js';
+import { mcpServersMigrations } from '../../src/db/index.js';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +15,8 @@ import {
 import {
   createActor,
   createApiKeyRoutes,
+  createDbPreferencesStore,
+  createPreferencesRoutes,
   createAuditRoutes,
   createDbApiKeyStore,
   createDbLocalUserStore,
@@ -94,8 +99,28 @@ describe('httpContract', () => {
         '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/logout',
         '/api/auth/local-users', '/api/auth/local-users/password', '/api/auth/local-users/{id}',
         '/api/auth/local-users/{id}/reset-password',
+        '/api/providers', '/api/providers/{id}', '/api/providers/{id}/models',
+        '/api/model-roles', '/api/model-roles/test',
+        '/api/mcp-servers', '/api/mcp-servers/{id}', '/api/mcp-servers/test',
+        '/api/user/preferences',
       ].sort(),
     );
+    const modelRoutes = [
+      ['GET', '/api/providers'],
+      ['POST', '/api/providers'],
+      ['PATCH', '/api/providers/{id}'],
+      ['DELETE', '/api/providers/{id}'],
+      ['POST', '/api/providers/{id}/models'],
+      ['DELETE', '/api/providers/{id}/models'],
+      ['GET', '/api/model-roles'],
+      ['PUT', '/api/model-roles'],
+      ['POST', '/api/model-roles/test'],
+    ] as const;
+    for (const [methodName, routePath] of modelRoutes) {
+      const route = Object.values(httpContract).find((entry) => entry.path === routePath);
+      expect(route, `missing httpContract route for ${routePath}`).toBeDefined();
+      expect(route?.methods[methodName]?.right, `expected admin right for ${methodName} ${routePath}`).toBe('admin');
+    }
     for (const route of Object.values(httpContract)) {
       for (const spec of Object.values(route.methods)) {
         expect(['public', 'signed_in', 'admin', 'token']).toContain(spec.right);
@@ -302,6 +327,44 @@ describe('httpContract', () => {
     await expectContract(await call({ authorization: 'Bearer t' }), 'mcp', 'POST');
     await expectContract(await call({}), 'mcp', 'POST');
     await expectContract(await mcp(req('/api/mcp')), 'mcp', 'POST');
+
+    const provider = { id: 'p1', name: 'OpenAI', type: 'openai', config: {}, chatModels: [], embeddingModels: [], status: 'ok' };
+    await expectContract(Response.json({ providers: [provider], types: [] }), 'providers', 'GET');
+    await expectContract(Response.json(provider, { status: 201 }), 'providers', 'POST');
+    await expectContract(Response.json(provider), 'provider', 'PATCH');
+    await expectContract(Response.json({ id: 'p1', deleted: true }), 'provider', 'DELETE');
+    await expectContract(Response.json({ providerId: 'p1', type: 'chat', key: 'gpt-4o', name: 'GPT-4o' }, { status: 201 }), 'providerModels', 'POST');
+    await expectContract(Response.json({ providerId: 'p1', type: 'chat', key: 'gpt-4o', deleted: true }), 'providerModels', 'DELETE');
+    await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'GET');
+    await expectContract(Response.json({ definitions: [], roles: {} }), 'modelRoles', 'PUT');
+    await expectContract(Response.json({ ok: true, latencyMs: 1 }), 'modelRolesTest', 'POST');
+  });
+
+  it('preference routes keep to the table', async () => {
+    const db = await temporaryDb('sqlite', { migrations: [...coreMigrations] });
+    const route = createPreferencesRoutes({
+      store: createDbPreferencesStore(db.client),
+      authorize: () => admin,
+      audit: () => undefined,
+    });
+    await expectContract(await route(req('/api/user/preferences')), 'userPreferences', 'GET');
+    await expectContract(await route(req('/api/user/preferences', 'PATCH', { theme: 'dark' })), 'userPreferences', 'PATCH');
+    await db.cleanup();
+  });
+
+  it('MCP server routes keep to the table', async () => {
+    const db = await temporaryDb('sqlite', { migrations: [...coreMigrations, ...mcpServersMigrations] });
+    const route = createMcpServerRoutes({
+      store: createMcpServerRegistry(db.client, { env: {}, egress: 'private' }),
+      authorize: () => admin,
+      audit: () => undefined,
+    });
+    const created = await expectContract(await route(req('/api/mcp-servers', 'POST', { name: 'x', url: 'http://127.0.0.1:9/mcp' })), 'mcpServers', 'POST');
+    await expectContract(await route(req('/api/mcp-servers')), 'mcpServers', 'GET');
+    await expectContract(await route(req(`/api/mcp-servers/${String(created.id)}`, 'PATCH', { name: 'y' })), 'mcpServer', 'PATCH');
+    await expectContract(await route(req('/api/mcp-servers/test', 'POST', { url: 'http://127.0.0.1:9/mcp' })), 'mcpServersTest', 'POST');
+    await expectContract(await route(req(`/api/mcp-servers/${String(created.id)}`, 'DELETE')), 'mcpServer', 'DELETE');
+    await db.cleanup();
   });
 
   it('has driven every address and method of the table', () => {

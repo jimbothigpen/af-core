@@ -20,6 +20,8 @@ export interface CatalogueEntry {
   readonly replaces: readonly string[];
   /** `true` when the capability applies to every `af-*` service. */
   readonly required: boolean;
+  /** `true` when every service must have this capability (noPlace refused; only an approved exception counts). */
+  readonly everyService?: boolean;
   /** Exports of other entries that bring this one along: a service that uses one of them uses this entry. */
   readonly includedIn?: readonly string[];
 }
@@ -73,6 +75,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/db': [
         'coreMigrations',
+        'agentDecisionsMigrations',
         'apiKeysMigrations',
         'auditMigrations',
         'eventMigrations',
@@ -122,6 +125,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'afEventsSqlite',
         'afEventMarksPg',
         'afEventMarksSqlite',
+        'afAgentDecisionsPg',
+        'afAgentDecisionsSqlite',
       ],
     },
     appliesWhen: 'The service defines or inspects core SQL tables across PostgreSQL and SQLite.',
@@ -263,6 +268,18 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service declares runtime configuration settings with defaults and types.',
     replaces: ['zod env/settings schemas without UI metadata', 'plain settings objects'],
     required: false,
+    everyService: true,
+  }),
+  entry({
+    id: 'settings-routes',
+    area: 'config',
+    title: 'API to read and change the settings of a service',
+    exports: {
+      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
+    },
+    appliesWhen: 'The service lets admins change its own settings at runtime.',
+    replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms'],
+    required: false,
   }),
   entry({
     id: 'settings-store',
@@ -282,6 +299,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service persists and hot-reloads runtime settings in the database.',
     replaces: ['custom app_config queries', 'hand-rolled config caching and Redis invalidation'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'secret-encryption',
@@ -662,6 +680,26 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service calls remote MCP servers.',
     replaces: ['raw @modelcontextprotocol/client wiring', 'custom JSON-RPC fetch'],
+    required: false,
+  }),
+  entry({
+    id: 'mcp-server-registry',
+    area: 'mcp',
+    title: 'External MCP servers: table, routes and the servers a session may use',
+    exports: {
+      '@agent-fabric/core/db': ['mcpServersMigrations'],
+      '@agent-fabric/core/mcp': [
+        'buildMcpServerOpenApiRoutes',
+        'createMcpServerHandlers',
+        'createMcpServerRegistry',
+        'createMcpServerRoutes',
+        'effectiveMcpDefault',
+        'isMcpServerAdmin',
+        'mcpServerAccess',
+      ],
+    },
+    appliesWhen: 'Users or admins of the service add external MCP servers that its sessions call.',
+    replaces: ['own mcp_client_servers table', 'own /api/mcp-servers routes', 'hand-written JSON-RPC calls to MCP servers'],
     required: false,
   }),
   entry({
@@ -1094,7 +1132,10 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     title: 'Service AI role bindings and catalogue',
     exports: {
       '@agent-fabric/core/ai': [
+        'MODEL_ROLE_CATEGORY_LABELS',
         'RoleNotConfiguredError',
+        'STANDARD_MODEL_ROLES',
+        'defineModelRoles',
         'defineRoleCatalogue',
         'defineServiceRoles',
         'formatTargets',
@@ -1108,6 +1149,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service binds logical AI roles to configured model targets.',
     replaces: ['per-service model env vars', 'custom role-to-model config parsers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'ai-fallback',
@@ -1233,6 +1275,78 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['custom run-folder JSON schemas'],
     required: false,
   }),
+  entry({
+    id: 'agent-definitions',
+    area: 'agent',
+    title: 'Built-in agent definitions and admin settings routes',
+    exports: {
+      '@agent-fabric/core/agent': [
+        'DEFAULT_AGENT_MODEL_ROLE',
+        'MAX_AGENT_ADDITIONAL_INSTRUCTIONS_LENGTH',
+        'buildAgentDefinitionOpenApiRoutes',
+        'composeAgentInstructions',
+        'createAgentDefinitionHandlers',
+        'createAgentDefinitionRoutes',
+        'createBuiltInAgentRegistry',
+        'defineBuiltInAgent',
+        'validateBuiltInAgents',
+      ],
+    },
+    appliesWhen: 'The service exposes built-in agents that admins can toggle or customize with additional instructions.',
+    replaces: ['hand-written agent definition registries and /api/agents routes'],
+    required: false,
+  }),
+  entry({
+    id: 'settings-agent',
+    area: 'agent',
+    title: 'Settings assistant agent and HTTP/SSE proposal routes',
+    exports: {
+      '@agent-fabric/core/agent': [
+        'AGENT_DECISION_RETENTION_SETTING_KEY',
+        'DEFAULT_AGENT_DECISION_RETENTION_DAYS',
+        'NoModelForRoleError',
+        'SETTINGS_AGENT_DEFINITION',
+        'SETTINGS_AGENT_KEY',
+        'SETTINGS_AGENT_TOOLS',
+        'SETTINGS_AGENT_VERSION',
+        'buildAssistantOpenApiRoutes',
+        'createAssistantHandlers',
+        'createAssistantRoutes',
+        'createSettingsAgent',
+        'pruneAgentDecisions',
+        'publicSettingStringValue',
+        'redactKnownSecrets',
+      ],
+    },
+    appliesWhen: 'The service exposes the admin settings assistant chat and proposal apply/reject endpoints.',
+    replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
+    required: false,
+  }),
+
+  // ── a2a ───────────────────────────────────────────────────────────────────
+  entry({
+    id: 'a2a-server',
+    area: 'a2a',
+    title: 'Agent-to-Agent (A2A v1.0.0) Agent Card and JSON-RPC handler',
+    exports: {
+      '@agent-fabric/core/a2a': [
+        'A2A_INTERFACE_VERSION',
+        'A2A_JSONRPC_ERROR_CODES',
+        'A2A_PROTOCOL_VERSION',
+        'A2aError',
+        'agentCardSchema',
+        'agentInterfaceSchema',
+        'agentSkillSchema',
+        'buildAgentCard',
+        'createA2aHandler',
+        'createAgentCardHandler',
+        'validateAgentCard',
+      ],
+    },
+    appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
+    replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
+    required: false,
+  }),
 
   // ── ui / next / tailwind / icons ──────────────────────────────────────────
   entry({
@@ -1258,6 +1372,23 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service renders a web UI.',
     replaces: ['custom app navigation sidebars', 'custom Next.js layout shells'],
+    required: false,
+  }),
+  entry({
+    id: 'user-preferences',
+    area: 'auth',
+    title: 'Preferences of a user, the same in every service',
+    exports: {
+      '@agent-fabric/core/auth': [
+        'buildPreferencesOpenApiRoutes',
+        'createDbPreferencesStore',
+        'createPreferencesHandlers',
+        'createPreferencesRoutes',
+      ],
+      '@agent-fabric/core/ui': ['PreferencesPanel', 'preferencesApi'],
+    },
+    appliesWhen: 'Signed-in users set anything for themselves.',
+    replaces: ['own user settings tables', 'personalization fields', 'theme or language kept in the browser only'],
     required: false,
   }),
   entry({
@@ -1363,6 +1494,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'ApiKeysPanel',
         'AuditPanel',
         'AuthenticationSection',
+        'GeneralSettingsPanel',
         'LocalUsersPanel',
         'McpServersPanel',
         'ModelRolesPanel',
@@ -1370,41 +1502,53 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'SettingsPage',
         'apiKeysApi',
         'auditApi',
+        'mcpServersApi',
+        'providersApi',
+        'modelRolesApi',
+        'settingsApi',
         'standardSettingsSections',
       ],
     },
     appliesWhen: 'The service UI provides an administration or settings page.',
     replaces: ['custom /settings pages', 'custom API key, audit, and user management UIs'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'ui-assistant',
     area: 'ui',
-    title: 'Configuration assistant chat and generative widgets',
+    title: 'Assistant page, Agents settings section and generative widgets',
     exports: {
       '@agent-fabric/core/ui': [
+        'AgentsPanel',
         'AssistantChat',
-        'CONFIG_DIFF_TOOL',
-        'CONFIG_ESCALATION_TOOL',
-        'ConfigAssistantPanel',
+        'AssistantPage',
         'GenerativeWidgetRegistry',
         'GenerativeWidgetView',
-        'applyConfigDiffs',
-        'buildConfigAssistantSystemPrompt',
+        'agentsApi',
         'createGenerativeWidgetRegistry',
-        'extractConfigProposal',
-        'extractFeatureEscalation',
         'getDefaultGenerativeWidgetRegistry',
         'initialAssistantChatState',
+        'isAdminSession',
         'isGenerativeWidget',
         'parseGenerativeWidgets',
         'readAgentSse',
         'reduceAssistantChat',
-        'validateConfigProposal',
       ],
     },
-    appliesWhen: 'The service UI embeds the configuration assistant chat.',
-    replaces: ['custom assistant chat panels', 'custom config diff proposal UIs'],
+    appliesWhen: 'The service has a UI: the Assistant page and the Agents settings section.',
+    replaces: ['custom assistant chat panels', 'custom config diff proposal UIs', 'own settings assistants'],
+    required: false,
+  }),
+  entry({
+    id: 'ui-activity-list',
+    area: 'ui',
+    title: 'Chronological activity feed',
+    exports: {
+      '@agent-fabric/core/ui': ['ActivityList'],
+    },
+    appliesWhen: 'The service UI displays a chronological feed of recent events or activity.',
+    replaces: ['custom activity feeds', 'custom event timeline components'],
     required: false,
   }),
   entry({
@@ -1554,6 +1698,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service instantiates or configures multi-provider LLM or embedding adapters.',
     replaces: ['@anthropic-ai/sdk', '@google/generative-ai', 'ollama', 'groq-sdk', 'ai (Vercel AI SDK)'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-catalogue',
@@ -1566,6 +1711,31 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service lists, caches, or resolves configured models across providers.',
     replaces: ['custom model catalogue tables and caches'],
     required: false,
+    everyService: true,
+  }),
+  entry({
+    id: 'model-provider-routes',
+    area: 'models',
+    title: 'Model provider HTTP routes and ConfigManager store',
+    exports: {
+      '@agent-fabric/models': [
+        'MODEL_KINDS',
+        'buildProviderOpenApiRoutes',
+        'createConfigManagerProviderStore',
+        'createProviderHandlers',
+        'createProviderRoutes',
+        'handleAddProviderModel',
+        'handleCreateProvider',
+        'handleListProviders',
+        'handleRemoveProvider',
+        'handleRemoveProviderModel',
+        'handleUpdateProvider',
+      ],
+    },
+    appliesWhen: 'The service exposes /api/providers endpoints backed by ModelRegistry and ConfigManager.',
+    replaces: ['per-service /api/providers route handlers and ConfigManager adapters'],
+    required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-slot-runner',
@@ -1589,6 +1759,18 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'model-role-routes',
+    area: 'models',
+    title: 'Server side of the model roles (read, save, test)',
+    exports: {
+      '@agent-fabric/models': ['buildModelRoleOpenApiRoutes', 'createModelRoleRoutes'],
+    },
+    appliesWhen: 'The service lets an administrator or API client configure its model roles.',
+    replaces: ['own /api/model-roles handlers', 'own per-role model connection tests'],
+    required: false,
+    everyService: true,
+  }),
+  entry({
     id: 'models-rerank',
     area: 'models',
     title: 'Models reranker and SystemOne client',
@@ -1609,6 +1791,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses @agent-fabric/models for document reranking or SystemOne classification.',
     replaces: ['custom rerank HTTP clients', 'custom fast-classifier LLM wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-specialists',
@@ -1633,6 +1816,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service performs OCR, speech-to-text, or text-to-speech.',
     replaces: ['custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'pii-guard',

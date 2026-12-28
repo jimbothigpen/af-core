@@ -12,6 +12,10 @@ export { ThemeProvider, useTheme } from './theme-provider.js';
 export type { ResolvedTheme, ThemeContextValue, ThemeMode, ThemeProviderProps } from './theme-provider.js';
 
 export { ThemeToggleButton } from './theme-toggle.js';
+export { PreferencesPanel } from './preferences-panel.js';
+export type { PreferencesPanelProps } from './preferences-panel.js';
+export { preferencesApi } from './preferencesApi.js';
+export type { PreferencesApi } from './preferencesApi.js';
 export type { ThemeToggleButtonProps } from './theme-toggle.js';
 
 export { StatusPill } from './status-pill.js';
@@ -108,6 +112,13 @@ export type {
   StandardSettingsSectionsInput,
 } from './settings-page.js';
 
+export { providersApi, modelRolesApi } from './modelApis.js';
+export { mcpServersApi } from './mcpServersApi.js';
+export { settingsApi } from './settingsApi.js';
+export type { SettingsApi } from './settingsApi.js';
+export { GeneralSettingsPanel } from './general-settings-panel.js';
+export type { GeneralSettingsPanelProps } from './general-settings-panel.js';
+export type { SettingSource, SettingsFieldItem, SettingsPayload, SettingsUpdatePayload } from '../config/settingsRoutes.js';
 export { ProvidersPanel } from './providers-panel.js';
 export type { ProviderListItem, ProviderModelType, ProviderTypeDefinition, ProvidersPanelApi, ProvidersPanelProps } from './providers-panel.js';
 
@@ -119,28 +130,13 @@ export type {
   FieldRendererTestResult,
 } from './field-renderer.js';
 
-export {
-  CONFIG_DIFF_TOOL,
-  CONFIG_ESCALATION_TOOL,
-  ConfigAssistantPanel,
-  applyConfigDiffs,
-  buildConfigAssistantSystemPrompt,
-  extractConfigProposal,
-  extractFeatureEscalation,
-  validateConfigProposal,
-} from './config-assistant-panel.js';
-export type {
-  ConfigAssistantConfig,
-  ConfigAssistantEntry,
-  ConfigAssistantPanelProps,
-  ConfigAssistantRunner,
-  ConfigAssistantSchemaEntry,
-  ConfigDiff,
-  ConfigProposal,
-  FeatureEscalationRequest,
-  RefusedConfigDiff,
-  ValidatedConfigProposal,
-} from './config-assistant-panel.js';
+export { AssistantPage } from './assistant-page.js';
+export type { AssistantPageProps } from './assistant-page.js';
+export { AgentsPanel } from './agents-panel.js';
+export type { AgentsPanelProps } from './agents-panel.js';
+export { agentsApi } from './agentsApi.js';
+export type { AgentsApi } from './agentsApi.js';
+export { isAdminSession } from './is-admin.js';
 
 export { AssistantChat, initialAssistantChatState, readAgentSse, reduceAssistantChat } from './assistant-chat.js';
 export type {
@@ -219,6 +215,15 @@ export type {
   AuditListResult,
   AuditPanelProps,
 } from './audit-panel.js';
+
+export { ActivityList } from './activity-list.js';
+export type {
+  ActivityAction,
+  ActivityEntry,
+  ActivityLink,
+  ActivityListProps,
+  ActivityPage,
+} from './activity-list.js';
 
 export {
   DEFAULT_GLYPH,

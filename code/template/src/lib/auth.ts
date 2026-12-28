@@ -7,11 +7,18 @@ import { randomBytes } from 'node:crypto';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { getEnvBool, getEnvOrFile } from '@agent-fabric/core/config';
 import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
+import { createScopeMatcher } from '@agent-fabric/core/mcp';
 import { apiError } from '@agent-fabric/core/ops';
 import {
   authenticateLocalUser,
   createApiKeyRoutes,
   createAuditRoutes,
+  apiKeyAuthHeaders,
+  authenticateApiKey,
+  createDbPreferencesStore,
+  createPreferencesRoutes,
+  type PreferencesRouteAction,
+  type PreferencesUser,
   createLocalSessionAuthenticator,
   createLocalUserSession,
   createLocalUsersRouter,
@@ -39,6 +46,7 @@ import {
   type LoginCapabilities,
   type PublicLocalUser,
 } from '@agent-fabric/core/auth';
+import { authorizeActor } from './admin';
 import { TEMPLATE_SCOPES } from './capabilities';
 import { readTemplateEnv } from './config';
 import { config, getDb, log, migrate } from './server';
@@ -323,9 +331,21 @@ export async function handleLogoutRequest(
 }
 
 /**
+ * For a request with an API key: the key holder when it covers `template:admin`,
+ * else the refusal. `undefined` for a request without a key (browser session).
+ */
+async function authorizeAdminKey(request: Request, env: NodeJS.ProcessEnv): Promise<Actor | Response | undefined> {
+  if (!request.headers.has('authorization') && !request.headers.has('x-api-key')) return undefined;
+  const actor = await authorizeActor(request, env);
+  if (!actor || actor instanceof Response) return actor ?? undefined;
+  if (actor.roles?.includes('admin')) return actor;
+  return apiError(errorCodes.forbidden.status, 'forbidden', 'The key lacks the right template:admin');
+}
+
+/**
  * Routes `/api/auth/local-users*` requests through `@agent-fabric/core`'s
  * `createLocalUsersRouter` wired with `authenticateRequest` (OIDC + local) and
- * cookie-first CSRF enforcement.
+ * cookie-first CSRF enforcement. An API key needs `template:admin`.
  */
 export async function handleLocalUsersRequest(
   request: Request,
@@ -335,11 +355,14 @@ export async function handleLocalUsersRequest(
   if (!store) {
     return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Local user store is not available');
   }
+  const keyActor = await authorizeAdminKey(request, env);
+  if (keyActor instanceof Response) return keyActor;
   const sessionManager = await getStoredSessionManager(env);
   const router = createLocalUsersRouter({
     store,
     sessionManager,
-    authenticate: (req) => authenticateRequest(req, env),
+    authenticate: (req) => keyActor ?? authenticateRequest(req, env),
+    auditStore: createDbAuditStore(await getDb()),
     env,
     csrf: {
       publicUrl: env.PUBLIC_URL ?? config.publicUrl,
@@ -365,9 +388,12 @@ export async function handleApiKeysRequest(
     return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'API key service unavailable');
   }
 
+  const keyActor = await authorizeAdminKey(request, env);
+  if (keyActor instanceof Response) return keyActor;
+
   const handler = createApiKeyRoutes({
     store: (tenantId) => createDbApiKeyStore(db, { service: config.service, tenantId }),
-    authenticate: (req) => authenticateRequest(req, env),
+    authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     userId: () => null,
     canManageAll: (actor) => actor.roles?.includes('admin') ?? false,
     allowedScopes: TEMPLATE_SCOPES.map((s) => (typeof s === 'string' ? s : s.name)),
@@ -379,6 +405,68 @@ export async function handleApiKeysRequest(
     },
     onError: (error, context) => {
       log.warn('api keys route error', {
+        step: context.step,
+        errorClass: error instanceof Error ? error.name : typeof error,
+      });
+    },
+  });
+  return handler(request);
+}
+
+const coversRight = createScopeMatcher({ service: 'template' });
+
+/**
+ * Whose preferences the request may reach: the signed-in user, or the owner of
+ * an API key that holds `template:preferences:read` or `:write`.
+ */
+async function authorizePreferences(
+  request: Request,
+  action: PreferencesRouteAction,
+  env: NodeJS.ProcessEnv,
+): Promise<PreferencesUser | Response | null> {
+  if (!request.headers.has('authorization') && !request.headers.has('x-api-key')) {
+    return authenticateRequest(request, env);
+  }
+  const store = await getApiKeyStore();
+  const result = await authenticateApiKey(request, { service: config.service, store });
+  if (!result.ok) {
+    return apiError(result.status, result.code, result.message, { headers: apiKeyAuthHeaders(result) });
+  }
+  const right = `template:preferences:${action}`;
+  if (!coversRight(result.scopes, right)) {
+    return apiError(errorCodes.forbidden.status, 'forbidden', `The key lacks the right ${right}`);
+  }
+  // Keys made on this service record their maker, not a `userId`.
+  const owner = result.subject ?? (await store.list()).find((key) => key.id === result.keyId)?.createdBy;
+  return { subject: owner ?? undefined, tenantId: result.tenantId, authMethod: result.authMethod };
+}
+
+export async function handlePreferencesRequest(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Response> {
+  let db;
+  try {
+    await migrate();
+    db = await getDb();
+  } catch (error) {
+    log.warn('preferences service unavailable', {
+      errorClass: error instanceof Error ? error.name : typeof error,
+    });
+    return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Preferences unavailable');
+  }
+
+  const handler = createPreferencesRoutes({
+    store: createDbPreferencesStore(db),
+    authorize: (req, action) => authorizePreferences(req, action, env),
+    audit: createDbAuditStore(db),
+    csrf: {
+      publicUrl: env.PUBLIC_URL ?? config.publicUrl,
+      sessionCookieName: sessionCookieName(config.service),
+      prefersBearer: false,
+    },
+    onError: (error, context) => {
+      log.warn('preferences route error', {
         step: context.step,
         errorClass: error instanceof Error ? error.name : typeof error,
       });
@@ -402,9 +490,12 @@ export async function handleAuditRequest(
     return apiError(errorCodes.service_unavailable.status, 'service_unavailable', 'Audit service unavailable');
   }
 
+  const keyActor = await authorizeAdminKey(request, env);
+  if (keyActor instanceof Response) return keyActor;
+
   const handler = createAuditRoutes({
     client: db,
-    authenticate: (req) => authenticateRequest(req, env),
+    authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     onError: (error, context) => {
       log.warn('audit route error', {
         step: context.step,

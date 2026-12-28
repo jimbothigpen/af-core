@@ -111,6 +111,8 @@ export interface ShellAdditionalElement {
 export interface ShellPageCapture {
   /** The page shows a password field: the check was not signed in. */
   signInShown?: boolean;
+  /** Settings section titles on `/settings`. */
+  settingsSections?: string[];
   elements: Record<string, ComputedStyleSnapshot | undefined>;
   navItems: ShellNavItemCapture[];
   additionalElements: ShellAdditionalElement[];
@@ -378,6 +380,21 @@ export function compareShellCapture(
     });
   }
 
+  if (ctx.route === '/settings') {
+    const sections = found.settingsSections ?? [];
+    for (const required of ['Providers', 'Models']) {
+      if (!sections.includes(required)) {
+        mismatches.push({
+          ...ctx,
+          element: `settings-section.${required}`,
+          property: 'present',
+          expected: 'true',
+          found: 'false',
+        });
+      }
+    }
+  }
+
   return mismatches;
 }
 
@@ -491,6 +508,7 @@ function collectDomCaptureInBrowser(viewport: ShellViewport): ShellPageCapture {
   interface DomElementLike {
     tagName: string;
     className?: string;
+    textContent?: string | null;
     children: ArrayLike<DomElementLike>;
     getAttribute(name: string): string | null;
     querySelector(sel: string): DomElementLike | null;
@@ -643,9 +661,17 @@ function collectDomCaptureInBrowser(viewport: ShellViewport): ShellPageCapture {
     }
   }
 
+  const settingsNav = doc.querySelector('nav[aria-label="Settings sections"]');
+  const settingsSections = settingsNav
+    ? Array.from(settingsNav.querySelectorAll('button, a'))
+        .map((el) => (el.querySelector('span:first-child')?.textContent ?? el.textContent ?? '').trim())
+        .filter(Boolean)
+    : undefined;
+
   return {
     // A signed-in page may ask for a password too; only the sign-in page has no side bar of the shell.
     signInShown: doc.querySelector('aside') === null && doc.querySelector('input[type="password"]') !== null,
+    ...(settingsSections ? { settingsSections } : {}),
     elements,
     navItems,
     additionalElements,
