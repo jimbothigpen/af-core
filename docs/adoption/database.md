@@ -14,6 +14,7 @@ Every service database must follow these rules. Any exception (specific file or 
    - SQLite: `id text PRIMARY KEY`
    - Append-only tables may use a `bigint` identity primary key (`bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY` in PostgreSQL; `integer PRIMARY KEY` in SQLite).
    - An external name, slug, hash, or address is never used as `id`: store it in its own column (`name`, `slug`, `hash`, etc.) with a unique index (`<table>_<columns>_key`).
+   - A table whose rows are already identified by a natural or combined key (settings, marks, link tables, applied migrations) has that key as primary key and needs no `id`. An identifier that a protocol defines and that leaves the service, such as the webhook subscription id, stays `text`.
 3. **References**: Name foreign-key columns `<thing>_id` with the same type as the referenced `id` (`uuid` / `text`, or `bigint` / `integer` for append-only tables), and declare a `FOREIGN KEY` (`REFERENCES <things>(id)`) whenever the target table is in the same database.
 4. **Dates and timestamps**:
    - PostgreSQL: `timestamptz`
