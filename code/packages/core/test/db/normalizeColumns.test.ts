@@ -10,6 +10,67 @@ import {
 } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
 
+const goodDates = [
+  '2026-03-04',
+  '2024-02-29',
+  '2026-03-04T12:34Z',
+  '2026-03-04 12:34:56.123',
+  '2026-03-04T12:34:56.123+02:30',
+  '2026-03-04 12:34-05',
+  '2026-03-04T12:34:56+0230',
+];
+const badDates = [
+  'tomorrow', '03/04/2026', '2026-02-31', '2025-02-29', '', '   ',
+  '2026-13-01', '2026-04-31', '2026-01-00', '2026-03-04T24:00Z',
+  '2026-03-04T12:60Z', '2026-03-04T12:34:60Z',
+];
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(`strict dates (${backend})`, () => {
+    let client: DbClient;
+    let schema: PgTestSchema | undefined;
+    const query = async (sql: string, params: string[] = []) => {
+      if (client.backend === 'postgres') return (await client.pool.query(sql, params)).rows;
+      const statement = client.sqlite.prepare(sql.replace(/\$\d+/g, '?'));
+      if (statement.reader) return statement.all(...params);
+      statement.run(...params);
+      return [];
+    };
+    beforeEach(async () => {
+      if (backend === 'postgres') {
+        schema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_strict_dates');
+        client = await schema.createClient();
+      } else {
+        client = await createDbClient({ backend, sqlitePath: ':memory:', assertHa: false });
+      }
+      await query('CREATE TABLE dates (at text)');
+    });
+    afterEach(async () => {
+      if (schema) await schema.drop();
+      else await client.close();
+    });
+    it.each(goodDates)('accepts ISO date %s', async (value) => {
+      await query('INSERT INTO dates VALUES ($1), (NULL)', [value]);
+      await withTransaction(client, (tx) => normalizeColumns(tx, {
+        table: 'dates', columns: { at: { to: 'timestamptz' } },
+      }));
+      const rows = await query('SELECT at FROM dates');
+      const normalized = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+      const expected = Date.parse(normalized.length === 10 ? `${normalized}T00:00Z` : /(?:Z|[+-]\d{2}:\d{2})$/.test(normalized) ? normalized : `${normalized}Z`);
+      expect(rows[0].at instanceof Date ? rows[0].at.getTime() : rows[0].at).toBe(expected);
+      expect(rows[1].at).toBeNull();
+    });
+    it.each(badDates)('refuses ambiguous or invalid date %s without changing table', async (value) => {
+      await query('INSERT INTO dates VALUES ($1), ($2), ($3)', [value, value, '2026-01-01']);
+      const before = await query('SELECT * FROM dates');
+      await expect(withTransaction(client, (tx) => normalizeColumns(tx, {
+        table: 'dates', columns: { at: { to: 'timestamptz', rename: 'converted' } },
+      }))).rejects.toThrow('Cannot normalize column "dates"."at" to timestamptz: 2 value(s) do not fit');
+      expect(await query('SELECT * FROM dates')).toEqual(before);
+    });
+  });
+}
+
 describe('normalizeColumns (sqlite)', () => {
   let client: SqliteDbClient;
 
@@ -479,6 +540,53 @@ describe.skipIf(!getTestDatabaseUrl())('normalizeColumns (postgres)', () => {
     );
     expect(rows[0]!.data_type).toBe('text');
   });
+
+  it.each([
+    '550e8400e29b41d4a716446655440010',
+    '550E8400-E29B-41D4-A716-446655440010',
+    '{550e8400-e29b-41d4-a716-446655440010}',
+    ' 550e8400-e29b-41d4-a716-446655440010 ',
+  ])('refuses noncanonical uuid %s without exposing it', async (value) => {
+    if (client.backend !== 'postgres') throw new Error('Expected postgres');
+    await client.pool.query('CREATE TABLE ids (id text)');
+    await client.pool.query('INSERT INTO ids VALUES ($1)', [value]);
+    await expect(withTransaction(client, (tx) => normalizeColumns(tx, {
+      table: 'ids', columns: { id: { to: 'uuid' } },
+    }))).rejects.toThrow('Cannot normalize column "ids"."id" to uuid: 1 value(s) do not fit');
+    expect((await client.pool.query('SELECT id FROM ids')).rows).toEqual([{ id: value }]);
+  });
+
+  it('stops on an unrecognized default and reports column and expression', async () => {
+    if (client.backend !== 'postgres') throw new Error('Expected postgres');
+    await client.pool.query(`CREATE TABLE defaults (at text DEFAULT md5(random()::text))`);
+    const before = (await client.pool.query(`SELECT column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'defaults'`)).rows;
+    await expect(withTransaction(client, (tx) => normalizeColumns(tx, {
+      table: 'defaults', columns: { at: { to: 'timestamptz' } },
+    }))).rejects.toThrow(/defaults.*at.*md5\(\(random\(\)\)::text\)/);
+    expect((await client.pool.query(`SELECT column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'defaults'`)).rows).toEqual(before);
+  });
+
+  it('uses an explicit replacement default for an unrecognized expression', async () => {
+    if (client.backend !== 'postgres') throw new Error('Expected postgres');
+    await client.pool.query(`CREATE TABLE defaults (at text DEFAULT md5(random()::text))`);
+    await withTransaction(client, (tx) => normalizeColumns(tx, {
+      table: 'defaults', columns: { at: { to: 'timestamptz', default: "'2026-01-01'::timestamptz" } },
+    }));
+    await client.pool.query('INSERT INTO defaults DEFAULT VALUES');
+    expect((await client.pool.query('SELECT at FROM defaults')).rows[0].at.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+  });
+
+  it.each(['now()', 'CURRENT_TIMESTAMP', 'clock_timestamp()', "to_char(clock_timestamp(), 'YYYY-MM-DD')", '(CURRENT_TIMESTAMP)::text', "to_char(now(), 'YYYY-MM-DD')"])(
+    'restores wrapped date default %s as now()', async (expr) => {
+      if (client.backend !== 'postgres') throw new Error('Expected postgres');
+      await client.pool.query(`CREATE TABLE defaults (at text DEFAULT (${expr})::text)`);
+      await withTransaction(client, (tx) => normalizeColumns(tx, {
+        table: 'defaults', columns: { at: { to: 'timestamptz' } },
+      }));
+      const { rows } = await client.pool.query(`SELECT column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'defaults'`);
+      expect(rows[0].column_default).toBe('now()');
+    },
+  );
 
   it('moves referencing foreign keys in the same call', async () => {
     if (client.backend !== 'postgres') throw new Error('Expected postgres');
