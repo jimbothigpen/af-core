@@ -18,7 +18,17 @@ npm run build
 af-verify --only walk --local .
 ```
 
-`--local` starts `next start` with its own `DATA_DIR`, a first admin from `LOCAL_ADMIN_*`, and `OUTBOUND_ALLOWED_HOSTS` set to the fake server. Of your environment only `PATH`, `HOME`, `DB_BACKEND` and `DATABASE_URL` reach the service. With `DATABASE_URL`, give it an empty database made for this run: the walk writes to it and leaves it that way.
+`--local` starts `next start` (or the [own start program](#a-service-with-its-own-start-program)) with its own `DATA_DIR`, a first admin from `LOCAL_ADMIN_*`, and `OUTBOUND_ALLOWED_HOSTS` set to the fake server. Of your environment only `PATH`, `HOME`, `DB_BACKEND` and `DATABASE_URL` reach the service. With `DATABASE_URL`, give it an empty database made for this run: the walk writes to it and leaves it that way.
+
+### A service with its own start program
+
+A service that runs one process of its own for API and pages names it in `af-verify.json`:
+
+```json
+{ "walk": { "start": ["node", "src/server.ts"] } }
+```
+
+The list has two entries: `node` and a file inside the repository. Anything else is an error. Both forms of the walk (browser and `--api`) and every restart run this program, in the service's directory, with the environment described above and `PORT` and `HOSTNAME=127.0.0.1`; it has to listen there. The build (`npm run build`) is still needed. A service that does not get ready is reported with the last 10 lines of its output.
 
 Against a running service, with the cookie of a signed-in admin:
 

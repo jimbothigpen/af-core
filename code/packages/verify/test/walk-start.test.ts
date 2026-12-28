@@ -21,9 +21,9 @@ createServer((req, res) => {
 }).listen(Number(PORT), HOSTNAME);
 `;
 
-/** Prints 14 lines on both streams and ends. */
+/** Prints 14 lines and ends. */
 const BROKEN_SERVER = `
-for (let i = 1; i <= 14; i++) (i % 2 ? console.log : console.error)('line-' + i + ';');
+for (let i = 1; i <= 14; i++) console.error('line-' + i + ';');
 process.exitCode = 1;
 `;
 

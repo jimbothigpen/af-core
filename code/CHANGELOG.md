@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk --local` (also with `--api`) starts a service with its own start program, named as `"walk": {"start": ["node", "src/server.ts"]}` in `af-verify.json`, and a service that does not get ready is reported with the last 10 lines of its output. (`core-990`)
+
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): MCP servers names the agents/functions using them through `usedBy` on the routes, list response and panel, or explains that servers are saved for later when none use them. (`core-989`)
 
 - **Non-breaking** (`@agent-fabric/core`): what an MCP gateway needs from `createMcpClient`: `listResources`, `listResourceTemplates`, `readResource`, `signal` for each of these and `listTools`, `session: 'auto' | 'stateless'`, `maxRedirects`, `fetch` (after `safeFetch`'s address check, without DNS pinning) and `maxResultBytes: 0` for no limit. An HTTP refusal is now an `McpProtocolError` with `status`, `retryAfter` and `body`; `body_too_large` carries `status` and `bytesRead`. (`core-980`)
