@@ -9,6 +9,7 @@ import { defineSettings } from '@agent-fabric/core/config/schema';
 export const settingsSchema = defineSettings({
   'agent.decisions.retentionDays': {
     type: 'int',
+    label: 'Decisions retention days',
     default: 90,
     description: 'Days to keep the recorded decisions of the assistant.',
   },

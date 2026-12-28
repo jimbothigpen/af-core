@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7 — Unreleased
+
+### Changed
+
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/models`, `@agent-fabric/verify`, `af-template`): Settings > Models now uses one full-width `Model` selection per role (with `"Other model ..."` for unlisted models), an ordered list of chosen models with up/down/remove controls and `"Add a fallback"`, and renames `"Fail open"` to `"Go on without this model if it fails"` with a one-line explanation. Settings > General and `defineSettings` support an optional `label` (humanized from the key when omitted, with the key shown small below the field); template, default provider, and `UIConfigField` settings include labels, and `af-verify --only walk` is updated for the new Models form. (`core-984`)
+
 ## 0.4.6 — 2026-12-28
 
 ### Added

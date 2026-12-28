@@ -150,14 +150,32 @@ describe('ModelRolesPanel', () => {
     const writerCard = container.querySelector('[data-role-key="writer"]')!;
     const writerEnableSwitch = writerCard.querySelector('button[role="switch"][name="writer.enabled"]') as HTMLButtonElement;
     const writerFailOpenSwitch = writerCard.querySelector('button[role="switch"][name="writer.failOpen"]') as HTMLButtonElement;
-    const writerInput = writerCard.querySelector('input[type="text"]') as HTMLInputElement;
+    const writerSelect = writerCard.querySelector('select[name="writer.model"]') as HTMLSelectElement;
 
     act(() => {
       writerEnableSwitch.click();
     });
     act(() => {
       writerFailOpenSwitch.click();
-      setInputValue(writerInput, 'anthropic::claude-3-7-sonnet, gpt-4o-mini');
+      selectValue(writerSelect, '__other__');
+    });
+    const writerOtherInput = writerCard.querySelector('input[name="writer.otherModel"]') as HTMLInputElement;
+    act(() => {
+      setInputValue(writerOtherInput, 'anthropic::claude-3-7-sonnet');
+    });
+    act(() => {
+      findButton(writerCard, 'Add a fallback').click();
+    });
+    const writerFallbackSelect = writerCard.querySelector('select[name="writer.fallback"]') as HTMLSelectElement;
+    act(() => {
+      selectValue(writerFallbackSelect, '__other__');
+    });
+    const writerFallbackInput = writerCard.querySelector('input[name="writer.fallbackOther"]') as HTMLInputElement;
+    act(() => {
+      setInputValue(writerFallbackInput, 'gpt-4o-mini');
+    });
+    act(() => {
+      findButton(writerCard, 'Add').click();
     });
 
     const saveBtn = findButton(container, 'Save');
@@ -326,16 +344,26 @@ describe('ModelRolesPanel', () => {
     await flushAsync();
     expect(loadFn).toHaveBeenCalledTimes(1);
 
-    // Off role's input stays editable
+    // Off role's select stays disabled
     const writerCard = container.querySelector('[data-role-key="writer"]')!;
-    const writerInput = writerCard.querySelector('input[type="text"]') as HTMLInputElement;
-    expect(writerInput.disabled).toBe(true);
+    const writerSelect = writerCard.querySelector('select[name="writer.model"]') as HTMLSelectElement;
+    expect(writerSelect.disabled).toBe(true);
 
-    // Edit assistant targets -> keep timeoutMs on openai::gpt-4o, report only changed: ['assistant']
+    // Edit assistant targets -> keep timeoutMs on openai::gpt-4o, add fallback claude-3, report only changed: ['assistant']
     const assistantCard = container.querySelector('[data-role-key="assistant"]')!;
-    const assistantInput = assistantCard.querySelector('input[type="text"]') as HTMLInputElement;
-    await act(async () => {
-      setInputValue(assistantInput, 'openai::gpt-4o, claude-3');
+    act(() => {
+      findButton(assistantCard, 'Add a fallback').click();
+    });
+    const fallbackSelect = assistantCard.querySelector('select[name="assistant.fallback"]') as HTMLSelectElement;
+    act(() => {
+      selectValue(fallbackSelect, '__other__');
+    });
+    const fallbackInput = assistantCard.querySelector('input[name="assistant.fallbackOther"]') as HTMLInputElement;
+    act(() => {
+      setInputValue(fallbackInput, 'claude-3');
+    });
+    act(() => {
+      findButton(assistantCard, 'Add').click();
     });
     const saveBtn = findButton(container, 'Save');
     await act(async () => {

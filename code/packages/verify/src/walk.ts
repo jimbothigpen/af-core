@@ -431,13 +431,17 @@ async function chooseModels(context: WalkContext, page: Page, providerId: string
     if (!(await row(role).count())) absent.push(role);
     else if (before.body.roles?.[role]?.source === 'environment') locked.push(role);
     else {
-      const targets = row(role).locator('input[id$="-targets"]');
+      const modelSelect = row(role).locator(`select[name="${role}.model"]`);
       if (role === 'agent' || role === 'utility') {
         // A chat model must be one the provider lists: take it from the list, as a user does.
-        await targets.fill('');
-        await row(role).locator('select[aria-label^="Add model for"]').selectOption(`${providerId}::${FAKE_CHAT_MODEL}`);
+        await modelSelect.selectOption(`${providerId}::${FAKE_CHAT_MODEL}`);
       } else {
-        await targets.fill(`${providerId}::walk-${role}`);
+        await modelSelect.selectOption('__other__');
+        await fill(
+          row(role).locator(`input[name="${role}.otherModel"]`),
+          `${providerId}::walk-${role}`,
+          `the role ${role} has no Other model input`,
+        );
       }
       const enabled = row(role).getByRole('switch', { name: /^Enable / });
       if ((await enabled.getAttribute('aria-checked')) === 'false') await enabled.click();

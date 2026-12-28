@@ -234,9 +234,11 @@ function assertNoRedactedOnCreate(
 }
 
 function uiFieldToSettingField(field: UIConfigField): SettingFieldDefinition {
+  const label = field.name ? { label: field.name } : {};
   if (field.type === 'password') {
     return {
       type: 'string',
+      ...label,
       secret: true,
       ...(field.default !== undefined ? { default: field.default } : {}),
       ...(field.env ? { env: field.env } : {}),
@@ -246,6 +248,7 @@ function uiFieldToSettingField(field: UIConfigField): SettingFieldDefinition {
   if (field.type === 'switch') {
     return {
       type: 'boolean',
+      ...label,
       ...(field.default !== undefined ? { default: field.default } : {}),
       ...(field.env ? { env: field.env } : {}),
       description: field.description,
@@ -254,6 +257,7 @@ function uiFieldToSettingField(field: UIConfigField): SettingFieldDefinition {
   if (field.type === 'select') {
     return {
       type: 'choice',
+      ...label,
       options: field.options.map((o) => o.value),
       ...(field.default !== undefined ? { default: field.default } : {}),
       ...(field.env ? { env: field.env } : {}),
@@ -262,6 +266,7 @@ function uiFieldToSettingField(field: UIConfigField): SettingFieldDefinition {
   }
   return {
     type: 'string',
+    ...label,
     ...(field.default !== undefined ? { default: field.default } : {}),
     ...(field.env ? { env: field.env } : {}),
     description: field.description,

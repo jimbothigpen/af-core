@@ -2,19 +2,21 @@
  * Model roles configuration panel for `@agent-fabric/core/ui`.
  *
  * Renders role definitions grouped by `categoryLabels`, with per-role enabled
- * switch, ordered targets text (`provider::model, model`), fail-open switch,
+ * switch, full-width Model selector (including "Other model ..."), ordered
+ * fallback list with up/down/remove and "Add a fallback", fail-open switch,
  * environment-source indicator, and per-role Test action.
  */
 
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import {
   formatTargets,
   parseTargets,
   type RoleCatalogueEntry,
   type RoleSlot,
+  type RoleSlotTarget,
 } from '../ai/roleSettings.js';
 import { MODEL_ROLE_CATEGORY_LABELS } from '../ai/standardRoles.js';
 import { providerModels, type ProviderListItem, type ProviderModelType, type ProvidersPanelApi } from './providers-panel.js';
@@ -26,6 +28,7 @@ import {
   Input,
   RequestState,
   Section,
+  Select,
   Switch,
 } from './primitives.js';
 import { StatusPill } from './status-pill.js';
@@ -65,12 +68,16 @@ export interface ModelRolesPanelProps {
   className?: string;
 }
 
+const OTHER_MODEL_VALUE = '__other__';
+
 interface RoleDraft {
   enabled: boolean;
-  targetsText: string;
+  targets: RoleSlotTarget[];
   failOpen: boolean;
   fromEnv: boolean;
   envVar?: string;
+  otherMode: boolean;
+  otherText: string;
 }
 
 interface CategoryGroup {
@@ -84,34 +91,28 @@ function isSlotFromEnv(slot: ModelRoleSlotState | undefined): boolean {
   return slot.fromEnv === true || slot.source === 'env' || slot.source === 'environment';
 }
 
-/** Validates `'provider::model, model'` text and returns an error message when malformed. */
-function validateTargetsText(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (trimmed === '') return undefined;
-
-  const segments = raw.split(',');
-  for (const segment of segments) {
-    const entry = segment.trim();
-    if (!entry) {
-      return 'Empty target entry; remove extra commas';
-    }
-    const separator = entry.indexOf('::');
-    if (separator !== -1) {
-      const providerId = entry.slice(0, separator).trim();
-      const modelKey = entry.slice(separator + 2).trim();
-      if (!modelKey) {
-        return 'Target must include a model name after "::"';
-      }
-      if (/\s/.test(providerId) || /\s/.test(modelKey)) {
-        return 'Provider and model names cannot contain spaces';
-      }
-    } else if (/\s/.test(entry)) {
-      return 'Model names cannot contain spaces (separate targets with commas)';
-    }
+/** Validates a single `'provider::model'` or `'model'` entry and returns an error message when malformed. */
+function validateSingleTarget(raw: string): string | undefined {
+  const entry = raw.trim();
+  if (!entry) return undefined;
+  if (entry.includes(',')) {
+    return 'Enter one model target here (use "Add a fallback" for more)';
   }
-
-  if (parseTargets(trimmed).length === 0) {
-    return 'Enter at least one valid model target';
+  const separator = entry.indexOf('::');
+  if (separator !== -1) {
+    const providerId = entry.slice(0, separator).trim();
+    const modelKey = entry.slice(separator + 2).trim();
+    if (!modelKey) {
+      return 'Target must include a model name after "::"';
+    }
+    if (/\s/.test(providerId) || /\s/.test(modelKey)) {
+      return 'Provider and model names cannot contain spaces';
+    }
+  } else if (/\s/.test(entry)) {
+    return 'Model names cannot contain spaces';
+  }
+  if (parseTargets(entry).length === 0) {
+    return 'Enter a valid model target';
   }
   return undefined;
 }
@@ -123,12 +124,15 @@ function buildInitialDrafts(
   const drafts: Record<string, RoleDraft> = {};
   for (const def of definitions) {
     const slot = roles[def.key];
+    const targets = slot?.targets ? slot.targets.map((target) => ({ ...target })) : [];
     drafts[def.key] = {
       enabled: slot ? Boolean(slot.enabled) : true,
-      targetsText: slot ? formatTargets(slot.targets ?? []) : '',
+      targets,
       failOpen: slot ? Boolean(slot.failOpen) : Boolean(def.defaultFailOpen),
       fromEnv: isSlotFromEnv(slot),
       envVar: slot?.envVar ?? def.envVar,
+      otherMode: false,
+      otherText: targets[0] ? formatTargets([targets[0]]) : '',
     };
   }
   return drafts;
@@ -197,13 +201,13 @@ function isRoleDraftChanged(draft: RoleDraft, initial: RoleDraft | undefined): b
   return (
     draft.enabled !== initial.enabled ||
     draft.failOpen !== initial.failOpen ||
-    draft.targetsText.trim() !== initial.targetsText.trim()
+    formatTargets(draft.targets) !== formatTargets(initial.targets)
   );
 }
 
 function toRoleSlot(draft: RoleDraft, timeouts?: Map<string, number>): RoleSlot {
-  const targets = parseTargets(draft.targetsText).map((target) => {
-    const timeoutMs = timeouts?.get(targetIdentityKey(target));
+  const targets = draft.targets.map((target) => {
+    const timeoutMs = target.timeoutMs ?? timeouts?.get(targetIdentityKey(target));
     return timeoutMs !== undefined ? { ...target, timeoutMs } : target;
   });
   return {
@@ -211,6 +215,16 @@ function toRoleSlot(draft: RoleDraft, timeouts?: Map<string, number>): RoleSlot 
     targets,
     failOpen: draft.failOpen,
   };
+}
+
+function resolveTargetWithTimeout(
+  raw: string,
+  timeouts?: Map<string, number>,
+): RoleSlotTarget | undefined {
+  const [parsed] = parseTargets(raw);
+  if (!parsed) return undefined;
+  const timeoutMs = timeouts?.get(targetIdentityKey(parsed));
+  return timeoutMs !== undefined ? { ...parsed, timeoutMs } : parsed;
 }
 
 interface RoleRowProps {
@@ -222,7 +236,8 @@ interface RoleRowProps {
   disabled: boolean;
   baseId: string;
   models: { value: string; label: string }[];
-  onChange(patch: Partial<RoleDraft>): void;
+  timeouts?: Map<string, number>;
+  onChange(patch: Partial<RoleDraft>, error?: string): void;
   onTest(): void;
 }
 
@@ -235,10 +250,142 @@ function RoleRow({
   disabled,
   baseId,
   models,
+  timeouts,
   onChange,
   onTest,
 }: RoleRowProps): ReactNode {
-  const inputId = `${baseId}-${definition.key}-targets`;
+  const selectId = `${baseId}-${definition.key}-model`;
+  const [addingFallback, setAddingFallback] = useState(false);
+  const [fallbackOtherMode, setFallbackOtherMode] = useState(false);
+  const [fallbackOtherText, setFallbackOtherText] = useState('');
+  const [fallbackError, setFallbackError] = useState<string | undefined>();
+
+  const modelLabels = new Map(models.map((m) => [m.value, m.label]));
+  const primaryTarget = draft.targets[0];
+  const primaryValue = primaryTarget ? formatTargets([primaryTarget]) : '';
+  const primaryIsListed = Boolean(primaryValue && models.some((m) => m.value === primaryValue));
+  const showOtherInput = draft.otherMode || (Boolean(primaryValue) && !primaryIsListed);
+  const selectValue = showOtherInput ? OTHER_MODEL_VALUE : primaryValue;
+  const otherInputValue = draft.otherMode ? draft.otherText : primaryValue;
+
+  const handlePrimarySelect = (value: string): void => {
+    if (value === '') {
+      onChange({ otherMode: false, otherText: '', targets: draft.targets.slice(1) }, undefined);
+      return;
+    }
+    if (value === OTHER_MODEL_VALUE) {
+      onChange({ otherMode: true, otherText: '', targets: draft.targets.slice(1) }, undefined);
+      return;
+    }
+    const target = resolveTargetWithTimeout(value, timeouts);
+    if (!target) return;
+    onChange(
+      { otherMode: false, otherText: value, targets: [target, ...draft.targets.slice(1)] },
+      undefined,
+    );
+  };
+
+  const handleOtherInput = (value: string): void => {
+    const error = validateSingleTarget(value);
+    if (error) {
+      onChange({ otherMode: true, otherText: value }, error);
+      return;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      onChange({ otherMode: true, otherText: value, targets: draft.targets.slice(1) }, undefined);
+      return;
+    }
+    const target = resolveTargetWithTimeout(trimmed, timeouts);
+    onChange(
+      {
+        otherMode: true,
+        otherText: value,
+        targets: target ? [target, ...draft.targets.slice(1)] : draft.targets.slice(1),
+      },
+      undefined,
+    );
+  };
+
+  const moveTarget = (index: number, delta: -1 | 1): void => {
+    const swapIndex = index + delta;
+    if (swapIndex < 0 || swapIndex >= draft.targets.length) return;
+    const next = [...draft.targets];
+    const current = next[index]!;
+    next[index] = next[swapIndex]!;
+    next[swapIndex] = current;
+    onChange(
+      {
+        targets: next,
+        otherMode: false,
+        otherText: next[0] ? formatTargets([next[0]]) : '',
+      },
+      undefined,
+    );
+  };
+
+  const removeTarget = (index: number): void => {
+    const next = draft.targets.filter((_, idx) => idx !== index);
+    onChange(
+      {
+        targets: next,
+        otherMode: false,
+        otherText: next[0] ? formatTargets([next[0]]) : '',
+      },
+      undefined,
+    );
+  };
+
+  const closeFallback = (): void => {
+    setAddingFallback(false);
+    setFallbackOtherMode(false);
+    setFallbackOtherText('');
+    setFallbackError(undefined);
+  };
+
+  const handleFallbackSelect = (value: string): void => {
+    if (!value) return;
+    if (value === OTHER_MODEL_VALUE) {
+      setFallbackOtherMode(true);
+      setFallbackOtherText('');
+      setFallbackError(undefined);
+      return;
+    }
+    const target = resolveTargetWithTimeout(value, timeouts);
+    if (!target) return;
+    onChange({ targets: [...draft.targets, target] }, undefined);
+    closeFallback();
+  };
+
+  const commitFallbackOther = (): void => {
+    const trimmed = fallbackOtherText.trim();
+    if (!trimmed) {
+      setFallbackError('Enter a model target');
+      return;
+    }
+    const error = validateSingleTarget(trimmed);
+    if (error) {
+      setFallbackError(error);
+      return;
+    }
+    const target = resolveTargetWithTimeout(trimmed, timeouts);
+    if (!target) {
+      setFallbackError('Enter a valid model target');
+      return;
+    }
+    onChange({ targets: [...draft.targets, target] }, undefined);
+    closeFallback();
+  };
+
+  const handleFallbackKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitFallbackOther();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closeFallback();
+    }
+  };
 
   return (
     <Card>
@@ -300,48 +447,174 @@ function RoleRow({
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-          <label className="text-sm">
-            Add fallback model
-            <select
-              aria-label={`Add model for ${definition.name}`}
-              value=""
-              disabled={disabled}
-              onChange={(event) => {
-                if (event.target.value) onChange({ targetsText: [draft.targetsText.trim(), event.target.value].filter(Boolean).join(', ') });
-              }}
-            >
-              <option value="">Choose a model</option>
-              {models.map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
-            </select>
-          </label>
+        <div className="space-y-3">
           <FormField
-            label="Targets"
-            htmlFor={inputId}
-            hint="Ordered targets: provider::model, model"
+            label="Model"
+            htmlFor={selectId}
             error={fieldError}
           >
-            <Input
-              id={inputId}
-              type="text"
-              value={draft.targetsText}
-              placeholder={definition.placeholder ?? 'provider::model, model'}
-              disabled={disabled}
-              aria-invalid={fieldError ? true : undefined}
-              onChange={(event) => onChange({ targetsText: event.target.value })}
-            />
+            <div className="space-y-2">
+              <Select
+                id={selectId}
+                name={`${definition.key}.model`}
+                aria-label={`Model for ${definition.name}`}
+                value={selectValue}
+                disabled={disabled}
+                aria-invalid={fieldError ? true : undefined}
+                onChange={(event) => handlePrimarySelect(event.target.value)}
+              >
+                <option value="">Choose a model</option>
+                {models.map((model) => (
+                  <option key={model.value} value={model.value}>
+                    {model.label}
+                  </option>
+                ))}
+                <option value={OTHER_MODEL_VALUE}>Other model ...</option>
+              </Select>
+              {showOtherInput ? (
+                <Input
+                  type="text"
+                  name={`${definition.key}.otherModel`}
+                  aria-label={`Other model for ${definition.name}`}
+                  value={otherInputValue}
+                  placeholder={definition.placeholder ?? 'provider::model or model'}
+                  disabled={disabled}
+                  aria-invalid={fieldError ? true : undefined}
+                  onChange={(event) => handleOtherInput(event.target.value)}
+                />
+              ) : null}
+            </div>
           </FormField>
 
-          <div className="pb-1">
-            <Switch
-              name={`${definition.key}.failOpen`}
-              label="Fail open"
-              aria-label={`Fail open for ${definition.name}`}
-              checked={draft.failOpen}
-              disabled={disabled}
-              onCheckedChange={(failOpen) => onChange({ failOpen })}
-            />
-          </div>
+          {draft.targets.length > 0 ? (
+            <div className="space-y-2">
+              <ol className="space-y-2">
+                {draft.targets.map((target, index) => {
+                  const raw = formatTargets([target]);
+                  const label = modelLabels.get(raw) ?? raw;
+                  return (
+                    <li
+                      key={`${raw}-${index}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-af border border-af-light-200 bg-af-light-primary px-3 py-2 text-sm dark:border-af-dark-200 dark:bg-af-dark-primary"
+                    >
+                      <span className="min-w-0 flex-1 break-all text-af-dark-primary dark:text-af-light-primary">
+                        <span className="mr-2 text-xs text-af-dark-300 dark:text-af-light-300">
+                          {index + 1}.
+                        </span>
+                        {label}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`Move up ${label}`}
+                          disabled={disabled || index === 0}
+                          onClick={() => moveTarget(index, -1)}
+                        >
+                          Up
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`Move down ${label}`}
+                          disabled={disabled || index === draft.targets.length - 1}
+                          onClick={() => moveTarget(index, 1)}
+                        >
+                          Down
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`Remove ${label}`}
+                          disabled={disabled}
+                          onClick={() => removeTarget(index)}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+
+              {!disabled ? (
+                addingFallback ? (
+                  <div className="space-y-2 rounded-af border border-af-light-200 bg-af-light-primary p-3 dark:border-af-dark-200 dark:bg-af-dark-primary">
+                    <FormField
+                      label="Fallback model"
+                      error={fallbackError}
+                    >
+                      <div className="space-y-2">
+                        <Select
+                          name={`${definition.key}.fallback`}
+                          aria-label={`Add fallback for ${definition.name}`}
+                          value={fallbackOtherMode ? OTHER_MODEL_VALUE : ''}
+                          onChange={(event) => handleFallbackSelect(event.target.value)}
+                        >
+                          <option value="">Choose a fallback model</option>
+                          {models.map((model) => (
+                            <option key={model.value} value={model.value}>
+                              {model.label}
+                            </option>
+                          ))}
+                          <option value={OTHER_MODEL_VALUE}>Other model ...</option>
+                        </Select>
+                        {fallbackOtherMode ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                              type="text"
+                              name={`${definition.key}.fallbackOther`}
+                              aria-label={`Other fallback model for ${definition.name}`}
+                              value={fallbackOtherText}
+                              placeholder={definition.placeholder ?? 'provider::model or model'}
+                              wrapperClassName="min-w-0 flex-1"
+                              onChange={(event) => {
+                                setFallbackOtherText(event.target.value);
+                                setFallbackError(undefined);
+                              }}
+                              onKeyDown={handleFallbackKeyDown}
+                            />
+                            <Button type="button" variant="secondary" size="sm" onClick={commitFallbackOther}>
+                              Add
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </FormField>
+                    <div>
+                      <Button type="button" variant="secondary" size="sm" onClick={closeFallback}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setAddingFallback(true)}
+                    >
+                      Add a fallback
+                    </Button>
+                  </div>
+                )
+              ) : null}
+            </div>
+          ) : null}
+
+          <Switch
+            name={`${definition.key}.failOpen`}
+            label="Go on without this model if it fails"
+            hint="When enabled, the service falls back to its default model or skips this step instead of failing."
+            aria-label={`Go on without this model if it fails for ${definition.name}`}
+            checked={draft.failOpen}
+            disabled={disabled}
+            onCheckedChange={(failOpen) => onChange({ failOpen })}
+          />
         </div>
       </div>
     </Card>
@@ -416,7 +689,7 @@ export function ModelRolesPanel({
     };
   }, [loadRoles]);
 
-  const updateDraft = (key: string, patch: Partial<RoleDraft>): void => {
+  const updateDraft = (key: string, patch: Partial<RoleDraft>, error?: string): void => {
     setSaveNotice(null);
     setSaveError(null);
     setDrafts((prev) => {
@@ -424,12 +697,11 @@ export function ModelRolesPanel({
       if (!current) return prev;
       return { ...prev, [key]: { ...current, ...patch } };
     });
-    if (patch.targetsText !== undefined || patch.enabled !== undefined || patch.failOpen !== undefined) {
+    if (patch.targets !== undefined || patch.enabled !== undefined || patch.failOpen !== undefined) {
       testSeqRef.current[key] = (testSeqRef.current[key] ?? 0) + 1;
       setTestResults((prev) => ({ ...prev, [key]: undefined }));
     }
-    if (patch.targetsText !== undefined) {
-      const error = validateTargetsText(patch.targetsText);
+    if (patch.targets !== undefined || patch.otherText !== undefined) {
       setFieldErrors((prev) => ({ ...prev, [key]: error }));
     }
   };
@@ -438,7 +710,7 @@ export function ModelRolesPanel({
     const draft = drafts[key];
     if (!draft) return;
 
-    const validationError = validateTargetsText(draft.targetsText);
+    const validationError = fieldErrors[key] ?? (draft.otherMode ? validateSingleTarget(draft.otherText) : undefined);
     if (validationError) {
       setFieldErrors((prev) => ({ ...prev, [key]: validationError }));
       return;
@@ -482,7 +754,7 @@ export function ModelRolesPanel({
       if (!draft.enabled && !isChanged) {
         continue;
       }
-      const err = validateTargetsText(draft.targetsText);
+      const err = fieldErrors[def.key] ?? (draft.otherMode ? validateSingleTarget(draft.otherText) : undefined);
       if (err) {
         nextErrors[def.key] = err;
         hasError = true;
@@ -552,7 +824,8 @@ export function ModelRolesPanel({
                     .filter(model => model.type === (def.kind ?? (def.key === 'agent' || def.key === 'utility' ? 'chat' : def.key)))
                     .map(model => ({ value: `${provider.id}::${model.key}`, label: `${provider.name}: ${model.name}` })))}
                   baseId={baseId}
-                  onChange={(patch) => updateDraft(def.key, patch)}
+                  timeouts={loadedTimeoutsRef.current[def.key]}
+                  onChange={(patch, error) => updateDraft(def.key, patch, error)}
                   onTest={() => void handleTest(def.key)}
                 />
               );

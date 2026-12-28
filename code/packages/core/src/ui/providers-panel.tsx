@@ -15,7 +15,10 @@ const modelKinds: readonly ProviderModelType[] = ['chat', 'embedding', 'reranker
 const defaultProviderTypes: readonly ProviderTypeDefinition[] = [{
 key: 'openai',
 name: 'OpenAI-compatible',
-fields: defineSettings({ baseURL: { type: 'string', description: 'API base URL' }, apiKey: { type: 'string', secret: true } }),
+fields: defineSettings({
+  baseURL: { type: 'string', label: 'Base URL', description: 'API base URL' },
+  apiKey: { type: 'string', label: 'API key', secret: true },
+}),
 }];
 
 export function providerModels(provider: ProviderListItem): { key: string; name: string; type: ProviderModelType }[] {

@@ -336,7 +336,7 @@ export function FieldRenderer({
 
         const override = fieldOptions?.[key];
         const fieldId = `${formId}-${key}`;
-        const label = override?.label ?? key;
+        const label = override?.label ?? field.label ?? key;
         const hint = override?.hint ?? override?.description ?? field.description;
         const fieldDisabled = disabled || override?.disabled === true;
         const required = override?.required === true;
