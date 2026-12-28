@@ -19,53 +19,8 @@ function readSecretFile(path: string, name: string): string {
   }
 }
 
-/**
- * Older names that are still read, by core's name. When both are set, core's name
- * wins. Each old name that is found set gives one log line per process.
- */
-export const ENV_OLD_NAMES: Readonly<Record<string, readonly string[]>> = {
-  AUTH_SESSION_MAX_AGE_SECONDS: ['AUTH_SESSION_TTL_SECONDS'],
-  BUILD_VERSION: ['APP_VERSION', 'NEXT_PUBLIC_VERSION'],
-  DB_HOST: ['DATABASE_HOST'],
-  DB_NAME: ['DATABASE_NAME'],
-  DB_PASSWORD: ['DATABASE_PASSWORD'],
-  DB_POOL_MAX: ['DATABASE_POOL_MAX'],
-  DB_PORT: ['DATABASE_PORT'],
-  DB_SSL: ['DATABASE_SSL_MODE'],
-  DB_USER: ['DATABASE_USER'],
-  GIT_COMMIT: ['COMMIT_SHA', 'GIT_SHA', 'APP_REVISION'],
-  OIDC_ISSUER: ['OIDC_ISSUER_URL'],
-  PUBLIC_URL: ['NEXTAUTH_URL'],
-  REDIS_SENTINELS: ['REDIS_SENTINEL_HOSTS', 'REDIS_SENTINEL_NODES'],
-};
-
-/** Old address parts give way to a whole address and to SQLite, instead of conflicting with them. */
-const ADDRESS_PARTS = new Set(['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD']);
-
-// On globalThis because every entry point of the package is bundled with its own copy of this module.
-const WARNED = Symbol.for('@agent-fabric/core:env-old-names');
-
-function warnedNames(): Set<string> {
-  const store = globalThis as { [WARNED]?: Set<string> };
-  return (store[WARNED] ??= new Set());
-}
-
-/** Lets the log lines about old names appear again; meant for tests. */
-export function resetOldNameWarnings(): void {
-  warnedNames().clear();
-}
-
-function warnOnce(oldName: string, message: string): void {
-  if (warnedNames().has(oldName)) return;
-  warnedNames().add(oldName);
-  console.warn(`[env] ${message}`);
-}
-
-function isSet(name: string, env: NodeJS.ProcessEnv): boolean {
-  return Boolean(env[`${name}_FILE`]) || Boolean(env[name]?.trim());
-}
-
-function readNamed(name: string, env: NodeJS.ProcessEnv): string | undefined {
+/** Returns the value of `<name>_FILE` if set, otherwise `process.env[name]`. */
+export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const filePath = env[`${name}_FILE`];
   if (filePath !== undefined && filePath !== '') {
     return readSecretFile(filePath, name);
@@ -73,31 +28,6 @@ function readNamed(name: string, env: NodeJS.ProcessEnv): string | undefined {
   const inline = env[name];
   if (inline === undefined) return undefined;
   return inline.replace(TRAILING_NEWLINES, '');
-}
-
-/**
- * Returns the value of `<name>_FILE` if set, otherwise `process.env[name]`.
- * When core's name is unset, its old names ({@link ENV_OLD_NAMES}) are read the same way.
- */
-export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const olds = Object.hasOwn(ENV_OLD_NAMES, name) ? ENV_OLD_NAMES[name]! : [];
-  const found = olds.filter((old) => isSet(old, env));
-  if (found.length === 0) return readNamed(name, env);
-
-  let reason: string | undefined;
-  if (isSet(name, env)) {
-    reason = `${name} is set`;
-  } else if (ADDRESS_PARTS.has(name)) {
-    if (isSet('DATABASE_URL', env)) reason = 'DATABASE_URL is set';
-    else if (readNamed('DB_BACKEND', env)?.trim().toLowerCase() === 'sqlite') reason = 'DB_BACKEND is sqlite';
-  }
-
-  const used = reason === undefined ? found[0] : undefined;
-  for (const old of found) {
-    if (old === used) warnOnce(old, `${old} is an old name; use ${name}`);
-    else warnOnce(old, `${old} is ignored because ${reason ?? `${used} is set`}`);
-  }
-  return readNamed(used ?? name, env);
 }
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);

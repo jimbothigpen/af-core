@@ -233,7 +233,6 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       '@agent-fabric/core/config': [
         'CORE_BOOL_ENV_VARS',
         'CORE_INT_ENV_VARS',
-        'ENV_OLD_NAMES',
         'assertCoreEnv',
         'getEnvBool',
         'getEnvBoolStrict',
@@ -241,7 +240,6 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'getEnvIntStrict',
         'getEnvOrFile',
         'requireEnvOrFile',
-        'resetOldNameWarnings',
       ],
     },
     appliesWhen: 'The service reads boolean, integer, or _FILE-backed environment variables.',
