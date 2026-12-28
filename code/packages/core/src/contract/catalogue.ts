@@ -1272,6 +1272,27 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['custom run-folder JSON schemas'],
     required: false,
   }),
+  entry({
+    id: 'agent-definitions',
+    area: 'agent',
+    title: 'Built-in agent definitions and admin settings routes',
+    exports: {
+      '@agent-fabric/core/agent': [
+        'DEFAULT_AGENT_MODEL_ROLE',
+        'MAX_AGENT_ADDITIONAL_INSTRUCTIONS_LENGTH',
+        'buildAgentDefinitionOpenApiRoutes',
+        'composeAgentInstructions',
+        'createAgentDefinitionHandlers',
+        'createAgentDefinitionRoutes',
+        'createBuiltInAgentRegistry',
+        'defineBuiltInAgent',
+        'validateBuiltInAgents',
+      ],
+    },
+    appliesWhen: 'The service exposes built-in agents that admins can toggle or customize with additional instructions.',
+    replaces: ['hand-written agent definition registries and /api/agents routes'],
+    required: false,
+  }),
 
   // ── a2a ───────────────────────────────────────────────────────────────────
   entry({
