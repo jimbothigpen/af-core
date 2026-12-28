@@ -475,10 +475,11 @@ export function buildCoreRoutes(options: CoreRouteOptions = {}): OpenApiRoute[] 
         summary: 'List tenant-scoped API keys',
         tags: ['API Keys'],
         security: cookieSecurity,
+        query: z.object({ limit: z.number().int().min(1).optional(), cursor: z.string().optional() }),
         responses: {
           200: {
             description: 'API keys',
-            schema: z.object({ items: z.array(apiKeyItemSchema) }),
+            schema: z.object({ items: z.array(apiKeyItemSchema), nextCursor: z.string().nullable() }),
           },
           ...errorResponses(401, 403, 429, 503),
         },

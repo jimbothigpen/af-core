@@ -44,6 +44,16 @@ describe('coreRoutes and OpenAPI canonical path merging', () => {
     expect(doc.paths['/api/audit']?.get?.operationId).toBe('listAudit');
   });
 
+  it('documents API key list pagination like the handler', () => {
+    const doc = createOpenApiDocument({ title: 'Test Service', version: '1.0.0', includeCoreRoutes: true });
+    const operation = doc.paths['/api/keys']?.get;
+    const query = (operation?.parameters ?? []).filter((parameter) => parameter.in === 'query').map((parameter) => parameter.name);
+    expect(query).toEqual(expect.arrayContaining(['limit', 'cursor']));
+    const schema = operation?.responses['200']?.content?.['application/json']?.schema as { properties?: Record<string, unknown> };
+    expect(schema.properties).toHaveProperty('items');
+    expect(schema.properties).toHaveProperty('nextCursor');
+  });
+
   it('documents capabilities events/mcpProtocolVersions, MCP 400/404, local users 503, and revokeApiKey 405', () => {
     const routes = buildCoreRoutes();
     const byId = new Map(routes.map((route) => [route.operationId, route]));

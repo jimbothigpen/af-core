@@ -332,6 +332,7 @@ function fakeService(faults: Faults = {}): { handle: (request: Request) => Promi
       return Response.json({ authenticated: session, user: null }, { status: faults.sessionStatus ?? 200 });
     }
     if (name === 'authCapabilities') return Response.json({ local: true, oidc: false, bootstrap: false });
+    if (name === 'openapi') return Response.json({ openapi: '3.1.0', info: { version: '1.0.0' }, paths: {} });
     const answer = Object.fromEntries(method.fields.map((field) => [field, field === 'service' ? 'af-xyz' : null]));
     return Response.json(answer);
   };
@@ -368,6 +369,63 @@ async function probe(faults: Faults = {}, files: Record<string, string> = {}) {
   });
   return { result, seen: fake.seen };
 }
+
+describe('OpenAPI list contract', () => {
+  async function checkList(properties: object, query: string[], complete = false, referenced = false) {
+    const fake = fakeService();
+    const schema = { type: 'object', properties: { items: { type: 'array', items: { type: 'object' } }, ...properties } };
+    const spec = {
+      openapi: '3.1.0', info: { version: '1.0.0' },
+      components: { schemas: { List: schema }, parameters: { Limit: { in: 'query', name: 'limit', schema: { type: 'integer' } } } },
+      paths: { '/api/jobs': {
+        parameters: query.filter((name) => name === 'limit').map(() => ({ $ref: '#/components/parameters/Limit' })),
+        get: {
+          ...(complete ? { 'x-complete-list': true } : {}),
+          parameters: query.filter((name) => name !== 'limit').map((name) => ({ in: 'query', name, schema: { type: 'string' } })),
+          responses: { '200': { description: 'Jobs', content: { 'application/json': { schema: referenced ? { $ref: '#/components/schemas/List' } : schema } } } },
+        },
+      } },
+    };
+    return run(service(), { baseUrl: await listen(async (request) =>
+      request.method === 'GET' && new URL(request.url).pathname === '/api/openapi.json' ? Response.json(spec) : fake.handle(request)) });
+  }
+
+  it.each(['next', 'next_cursor', 'hasMore'])('finds legacy answer field %s', async (field) => {
+    const result = await checkList({ nextCursor: { type: 'string' }, [field]: {} }, ['limit', 'cursor']);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('FAIL lists');
+    expect(result.output).toContain(field);
+  });
+
+  it.each(['offset', 'page'])('finds legacy query %s', async (name) => {
+    const result = await checkList({ nextCursor: {} }, ['limit', 'cursor', name]);
+    expect(result.output).toContain(`FAIL lists`);
+    expect(result.output).toContain(name);
+  });
+
+  it.each(['nextCursor', 'limit', 'cursor'])('finds missing %s', async (name) => {
+    const result = await checkList(name === 'nextCursor' ? {} : { nextCursor: {} }, ['limit', 'cursor'].filter((value) => value !== name));
+    expect(result.output).toContain('FAIL lists');
+    expect(result.output).toContain(name);
+  });
+
+  it('keeps cursor lists, including local schema and parameter references', async () => {
+    const result = await checkList({ nextCursor: {} }, ['limit', 'cursor'], false, true);
+    expect(result.ok).toBe(true);
+    expect(row(result.output, 'lists')).toEqual([1, 0, 0]);
+  });
+
+  it('keeps explicitly complete lists', async () => {
+    const result = await checkList({}, [], true);
+    expect(result.ok).toBe(true);
+    expect(row(result.output, 'lists')).toEqual([1, 0, 0]);
+  });
+
+  it('does not claim to check lists without a running service', async () => {
+    const result = await run(service());
+    expect(row(result.output, 'lists')).toEqual([null, null, null]);
+  });
+});
 
 const PROBE_RULES = ['http-addresses', 'http-unknown-address', 'http-wrong-method', 'http-bad-body', 'mcp-tools', 'mcp-refusal'];
 
@@ -566,6 +624,20 @@ describe('rule compose-secrets', () => {
 });
 
 describe('rule rights', () => {
+  it('reads both name and id in scope entries and rejects role-like verbs', async () => {
+    const result = await run(service({
+      'src/capabilities.ts': `buildCapabilitiesPayload({ scopes: [
+        { id: 'xyz:role:viewer' }, { id: 'xyz:driver' },
+        { name: 'xyz:jobs:read', id: 'xyz:role:driver' },
+        { id: 'xyz:jobs:admin' }, { id: 'xyz:admin' }
+      ] });`,
+    }));
+    expect(row(result.output, 'rights')).toEqual([3, 3, 0]);
+    for (const right of ['xyz:role:viewer', 'xyz:driver', 'xyz:role:driver']) {
+      expect(result.output).toContain(`FAIL rights src/capabilities.ts:`);
+      expect(result.output).toContain(right);
+    }
+  });
   it('keeps <service>:admin and <service>:<thing>:<verb> with allowed verbs', async () => {
     const dir = service({
       'src/caps.ts': `
