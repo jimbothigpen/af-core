@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.6 — 2026-12-28
 
 ### Added
+
+- **Non-breaking** (docs): document microsecond/millisecond precision in `docs/adoption/database.md` rule 4 and add `docs/adoption/upgrade-0.4.5-to-0.4.6.md`. (`core-967`)
 
 - **Non-breaking** (`@agent-fabric/verify`, `af-template`): `af-verify --only walk --api --local` walks a service over its API alone, and the browser walk checks that every `/api/` address it called is described and accepts an API key. The template's `/api/keys`, `/api/audit` and `/api/auth/local-users` now accept a key with `template:admin` (another key gets 403). (`core-982`)
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` goes in a real browser through everything a finished service must be able to do, against a built service (`--local`) or a running one (`--url`, `--cookie-file`, `--write`). See `docs/adoption/walk.md`. (`core-973`)
