@@ -1,7 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { Redis } from 'ioredis';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createGuardedCache } from '../../src/cache/index.js';
 
@@ -382,7 +382,7 @@ describe.skipIf(!hasRedisServer())('createGuardedCache with real redis-server', 
     await new Promise((r) => setTimeout(r, 150));
     await cache.set('after', { v: 3 }, 30);
     expect(await cache.get('after')).toEqual({ v: 3 });
-    expect(await cache.countInWindow('after', 5000)).toEqual({
+    expect(await cache.countInWindow('counter-after', 5000)).toEqual({
       count: 1,
       ttlMs: expect.any(Number),
     });
@@ -407,11 +407,14 @@ describe.skipIf(!hasRedisServer())('createGuardedCache with real redis-server', 
     expect(await cache.countInWindow('c', 5000)).toBeNull();
     expect((await cache.probe()).ok).toBe(false);
 
-    // Restart redis-server on the same port
+    // Restart redis-server on the same port and wait for ioredis retryStrategy to reconnect
     proc = await startRedisServer(port);
-    await new Promise((r) => setTimeout(r, 150));
-
-    expect((await cache.probe()).ok).toBe(true);
+    await vi.waitFor(
+      async () => {
+        expect((await cache.probe()).ok).toBe(true);
+      },
+      { timeout: 3000, interval: 100 },
+    );
     await cache.set('k', { v: 2 }, 10);
     expect(await cache.get('k')).toEqual({ v: 2 });
 

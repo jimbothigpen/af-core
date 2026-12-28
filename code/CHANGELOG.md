@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `createGuardedCache` in `@agent-fabric/core/cache` provides fail-open `get`, `set`, `del`, `countInWindow`, `probe`, and `close` with per-operation deadlines (default 250 ms), independent cache and counter circuit breakers (default 5 s), and `probe` bypass for readiness recovery. (`core-995`)
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): `installDrain` in `@agent-fabric/core/ops` marks HTTP keep-alive responses `Connection: close` from `SIGTERM` on, closes connections that become idle afterwards, and ignores repeat calls; `af-template` installs it in `src/instrumentation.ts`. (`core-993`)
 
 ### Fixed
