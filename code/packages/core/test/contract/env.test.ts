@@ -164,16 +164,55 @@ describe('one name per setting', () => {
     expect(found.version).not.toBe('1.2.3');
     expect(found.commit).not.toBe('abc');
   });
+  it('returns an empty value as it is and nothing for an inherited key', () => {
+    expect(getEnvOrFile('PUBLIC_URL', { PUBLIC_URL: '' })).toBe('');
+    expect(getEnvOrFile('constructor', Object.create(null) as NodeJS.ProcessEnv)).toBeUndefined();
+  });
+
+  it('takes the session age from the caller first and refuses zero', () => {
+    const create = (value: string, maxAgeSeconds?: number) =>
+      createSessionManager({ service: 'rsch', secret: 'k7Qv2mXr9LpZt4Nw8HbY3cJf6GsD1aEu', env: { AUTH_SESSION_MAX_AGE_SECONDS: value }, maxAgeSeconds })
+        .create({ sub: 'user-1' }).setCookie;
+    expect(create('60')).toContain('Max-Age=60');
+    expect(create('60', 30)).toContain('Max-Age=30');
+    expect(() => create('0')).toThrow('AUTH_SESSION_MAX_AGE_SECONDS');
+  });
+
+  it('keeps the order of the version, build and commit names', () => {
+    const env = { SERVICE_VERSION: '2.0.0', BUILD_VERSION: '1.2.3', BUILD_ID: '9', BUILD_TAG: 't7', GIT_COMMIT: 'def' };
+    expect(resolveVersion({ env, packageJsonPath: join(dir, 'none.json') })).toEqual({ version: '2.0.0', build: '9', commit: 'def' });
+  });
 });
 
 describe('database settings', () => {
-  async function poolOptions(env: NodeJS.ProcessEnv) {
-    const client = await createDbClient({ env });
+  async function poolOptions(env: NodeJS.ProcessEnv, options: Parameters<typeof createDbClient>[0] = {}) {
+    const client = await createDbClient({ ...options, env });
     if (client.backend !== 'postgres') throw new Error('expected postgres');
     const found = client.pool.options;
     await client.close();
     return found;
   }
+
+  const parts = { DB_HOST: 'pg.example.test', DB_NAME: 'app' };
+
+  it.each([
+    ['DATABASE_URL', { DATABASE_URL: 'postgres://u:p@db.example.test/app' }, {}],
+    ['databaseUrl', {}, { databaseUrl: 'postgres://u:p@db.example.test/app' }],
+  ])('lets %s win over the parts', async (_label, extra, options) => {
+    const found = await poolOptions({ ...parts, ...extra }, options);
+    expect(found.connectionString).toContain('db.example.test');
+    expect(found.host).toBeUndefined();
+  });
+
+  it('treats an empty databaseUrl option as unset, and SQLite ignores the parts', async () => {
+    expect((await poolOptions(parts, { databaseUrl: '' })).host).toBe('pg.example.test');
+    expect(resolveBackend({ ...parts, DB_BACKEND: 'sqlite' })).toBe('sqlite');
+    expect(resolveBackend(parts, { backend: 'sqlite' })).toBe('sqlite');
+  });
+
+  it('refuses an unknown DB_SSL', async () => {
+    await expect(poolOptions({ DATABASE_URL: 'postgres://u:p@db.example.test/app', DB_SSL: 'prefer' })).rejects.toThrow('Invalid DB_SSL');
+  });
 
   it('builds the address from the DB_ parts', async () => {
     const env = { DB_HOST: 'pg.example.test', DB_PORT: '6543', DB_NAME: 'app', DB_USER: 'svc', DB_PASSWORD: 'pw', DB_POOL_MAX: '3' };
