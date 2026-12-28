@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
+import * as coreDb from '@agent-fabric/core/db';
 import { parseArgs } from '../src/args.js';
 import { checkDatabase, inspectSqlite, dbCheck, type DbTable } from '../src/db.js';
 
@@ -116,4 +117,18 @@ it('fails closed on malformed exceptions and redacts connection failures', async
   writeFileSync(join(dir, 'af-verify.json'), JSON.stringify({ db: { exceptions: [{ table: 'widgets', reason: 'legacy' }] } }));
   const malformed = await dbCheck(dir, { dbFile: join(dir, 'absent') })({ cwd: dir, timeoutMs: 1000, verbose: false });
   expect(malformed.ok).toBe(false);
+});
+
+it('knows every table that a migration of core creates', async () => {
+  const lists = Object.entries(coreDb).filter(([name, value]) => name.endsWith('Migrations') && Array.isArray(value));
+  expect(lists.map(([name]) => name)).toEqual(expect.arrayContaining(['coreMigrations', 'mcpServersMigrations', 'agentDecisionsMigrations']));
+  // Some lists build on tables of coreMigrations, so that one goes first.
+  const migrations = [...new Set([...coreDb.coreMigrations, ...lists.flatMap(([, value]) => value as coreDb.Migration[])])];
+  const dir = fixture();
+  const file = join(dir, 'core.db');
+  const db = await coreDb.createDbClient({ backend: 'sqlite', sqlitePath: file, env: {} });
+  await coreDb.runAdvisoryMigrations(db, { migrations });
+  await db.close();
+  const { findings } = checkDatabase('sqlite', inspectSqlite(file));
+  expect(findings.filter((finding) => finding.rule === 8)).toEqual([]);
 });

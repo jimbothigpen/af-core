@@ -180,14 +180,31 @@ function redactProviderConfig(
   return out;
 }
 
+function originOf(value: unknown): string | null {
+  if (typeof value !== 'string' || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  return `${url.protocol}//${url.host}`;
+}
+
+/** Whether `incoming` sends requests to another origin than `existing` did. */
+function changesAddress(
+  incoming: Record<string, unknown>,
+  existing: Record<string, unknown>,
+): boolean {
+  return Object.keys({ ...existing, ...incoming }).some((key) => originOf(incoming[key]) !== originOf(existing[key]));
+}
+
 function resolveRedactedConfigValues(
   incoming: Record<string, unknown>,
   existing: Record<string, unknown>,
   secretKeys: ReadonlySet<string>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...incoming };
+  const moved = changesAddress(incoming, existing);
   for (const [key, value] of Object.entries(incoming)) {
     if (isSecretConfigKey(key, secretKeys) && value === REDACTED) {
+      // A stored key goes only to the origin it was entered for.
+      if (moved) throw new PublicError(400, 'validation_error', `Enter "${key}" again for a new address`);
       if (typeof existing[key] !== 'string' || existing[key] === '') {
         throw new PublicError(
           400,

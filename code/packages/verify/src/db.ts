@@ -80,6 +80,7 @@ const CORE_TABLES = new Set([
   'local_users',
   'mcp_client_servers',
   'mcp_client_server_choices',
+  'af_agent_decisions',
   'af_events',
   'af_event_marks',
   'af_event_webhooks',

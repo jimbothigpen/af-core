@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --strict-db` knows core's table `af_agent_decisions`; a test runs every migration list of core, so that a new table cannot be missed again. (`core-970`)
+- **Non-breaking** (`@agent-fabric/models`): `PATCH /api/providers/{id}` keeps a saved key (`********`) only while the address stays at the same origin; for a new address it answers 400 and asks for the key again, as `/api/mcp-servers` does. (`core-962`)
 - **Non-breaking** (docs): document microsecond/millisecond precision in `docs/adoption/database.md` rule 4 and add `docs/adoption/upgrade-0.4.5-to-0.4.6.md`. (`core-967`)
 
 - **Non-breaking** (`@agent-fabric/verify`, `af-template`): `af-verify --only walk --api --local` walks a service over its API alone, and the browser walk checks that every `/api/` address it called is described and accepts an API key. The template's `/api/keys`, `/api/audit` and `/api/auth/local-users` now accept a key with `template:admin` (another key gets 403). (`core-982`)

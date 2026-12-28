@@ -393,6 +393,22 @@ describe('providerRoutes', () => {
           }>('models.providers');
           expect(doc?.providers[0]?.config.apiKey).toBe(SECRET_API_KEY);
 
+          // 4b. A stored key goes only to the origin it was entered for
+          for (const baseURL of ['https://other.example.test/v1', undefined]) {
+            const moved = await inst.router(
+              jsonReq(`/api/providers/${created.id}`, 'PATCH', { config: { apiKey: REDACTED, baseURL } }),
+            );
+            expect(moved.status).toBe(400);
+            expect(await moved.json()).toMatchObject({ error: 'validation_error', message: 'Enter "apiKey" again for a new address' });
+          }
+          expect(
+            (
+              await inst.router(
+                jsonReq(`/api/providers/${created.id}`, 'PATCH', { config: { apiKey: REDACTED, baseURL: `${fakeBaseUrl}/` } }),
+              )
+            ).status,
+          ).toBe(200);
+
           // 5. PATCH with a new key updates it and still never leaks it
           const patchNewKeyRes = await inst.router(
             jsonReq(`/api/providers/${created.id}`, 'PATCH', {
