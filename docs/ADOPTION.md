@@ -4,6 +4,10 @@ This is the starting point for adopting `@agent-fabric/core`, `@agent-fabric/mod
 
 Each guide in [docs/adoption/](./adoption) follows the same structure: the old per-service pattern it replaces, the shared core replacement with a compiling TypeScript sample, settings and options with their defaults, what changes for users, and how to roll back if needed.
 
+## Service standard
+
+Follow the [service standard](./adoption/service-standard.md) for the twelve numbered rules shared by all services. Exceptions require a very good reason and operator approval; raise the place and reason with the PM before deviating.
+
 ## Order of work
 
 Adopt the shared modules in this order so each layer builds on the previous one:

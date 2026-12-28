@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Non-breaking**: Add `docs/adoption/service-standard.md` with stable rules 1–12 and link it from `docs/ADOPTION.md`; check the numbered rules and link in `code/packages/core/test/docs/adoption.test.ts`. Renamed names (old -> new): none. (`core-951`)
+
 ## 0.4.3 — 2026-12-27
 
 ### `@agent-fabric/core`
