@@ -136,6 +136,10 @@ const coreCodes = {
   unknown_key: { status: 401, meaning: 'OIDC sign-in failed' },
   unsupported_alg: { status: 401, meaning: 'OIDC sign-in failed' },
   userinfo_failed: { status: 401, meaning: 'OIDC sign-in failed' },
+  no_model_for_role: { status: 409, meaning: 'No model is configured for the requested role' },
+  proposal_expired: { status: 410, meaning: 'The assistant proposal has expired' },
+  proposal_already_decided: { status: 409, meaning: 'The assistant proposal has already been applied or rejected' },
+  proposal_conflict: { status: 409, meaning: 'A target setting changed since the proposal was created' },
 } satisfies Record<string, ErrorCodeDefinition>;
 
 export type ErrorCode = CommonErrorCode | keyof typeof coreCodes;

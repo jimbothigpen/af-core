@@ -12,6 +12,7 @@ export {
 } from './client.js';
 
 export {
+  agentDecisionsMigrations,
   apiKeysMigrations,
   auditMigrations,
   coreMigrations,
@@ -38,6 +39,7 @@ export { MigrationValueError, type MigrationMisfit } from './normalize.js';
 export { mcpServersMigrations } from './mcpServers.js';
 
 export {
+  afAgentDecisions as afAgentDecisionsPg,
   afEventMarks as afEventMarksPg,
   afEvents as afEventsPg,
   apiKeysExtended as apiKeysExtendedPg,
@@ -47,6 +49,7 @@ export {
   type CorePgTables,
 } from './schema.pg.js';
 export {
+  afAgentDecisions as afAgentDecisionsSqlite,
   afEventMarks as afEventMarksSqlite,
   afEvents as afEventsSqlite,
   apiKeysExtended as apiKeysExtendedSqlite,

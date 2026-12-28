@@ -205,6 +205,30 @@ export const afEventCursors = sqliteTable(
   (table) => [primaryKey({ columns: [table.tenantId, table.name] })],
 );
 
+export const afAgentDecisions = sqliteTable(
+  'af_agent_decisions',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull().default('default'),
+    agent: text('agent').notNull(),
+    version: integer('version').notNull(),
+    subject: text('subject').notNull(),
+    input: text('input').notNull(),
+    proposal: text('proposal', { mode: 'json' }).$type<unknown>(),
+    status: text('status').notNull().default('pending'),
+    decidedBy: text('decided_by'),
+    decidedAt: integer('decided_at', { mode: 'timestamp_ms' }),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(nowMs),
+  },
+  (table) => [
+    index('af_agent_decisions_tenant_id_created_at_idx').on(table.tenantId, table.createdAt),
+    index('af_agent_decisions_agent_created_at_idx').on(table.agent, table.createdAt),
+    index('af_agent_decisions_expires_at_idx').on(table.expiresAt),
+  ],
+);
+
 export const coreSqliteTables = {
   appConfig,
   users,
@@ -219,6 +243,7 @@ export const coreSqliteTables = {
   afEventMarks,
   afEventWebhooks,
   afEventCursors,
+  afAgentDecisions,
 } as const;
 
 export type CoreSqliteTables = typeof coreSqliteTables;
