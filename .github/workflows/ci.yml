@@ -108,6 +108,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: code/package-lock.json
+
+      - name: Build local packages
+        working-directory: code
+        run: npm ci && npm run build
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -116,5 +127,35 @@ jobs:
           ctx="$RUNNER_TEMP/template-docker"
           rm -rf "$ctx"
           cp -a code/template "$ctx"
+          mkdir -p "$ctx/.local-pkgs"
+          npm --prefix code pack --workspace=@agent-fabric/core --workspace=@agent-fabric/models --workspace=@agent-fabric/verify --pack-destination "$ctx/.local-pkgs"
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const ctx = process.argv[1];
+            const pkgPath = path.join(ctx, "package.json");
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            const files = fs.readdirSync(path.join(ctx, ".local-pkgs"));
+            const map = {
+              "@agent-fabric/core": files.find((f) => f.startsWith("agent-fabric-core-")),
+              "@agent-fabric/models": files.find((f) => f.startsWith("agent-fabric-models-")),
+              "@agent-fabric/verify": files.find((f) => f.startsWith("agent-fabric-verify-")),
+            };
+            pkg.overrides = pkg.overrides || {};
+            for (const [name, tgz] of Object.entries(map)) {
+              if (!tgz) throw new Error("Missing tarball for " + name);
+              const ref = "file:./.local-pkgs/" + tgz;
+              if (pkg.dependencies?.[name]) pkg.dependencies[name] = ref;
+              if (pkg.devDependencies?.[name]) pkg.devDependencies[name] = ref;
+              pkg.overrides[name] = ref;
+            }
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+            const dfPath = path.join(ctx, "Dockerfile");
+            const df = fs.readFileSync(dfPath, "utf8").replace(
+              "COPY package.json package-lock.json ./",
+              "COPY .local-pkgs ./.local-pkgs\nCOPY package.json package-lock.json ./"
+            );
+            fs.writeFileSync(dfPath, df);
+          ' "$ctx"
           (cd "$ctx" && npm install --package-lock-only --ignore-scripts)
           docker build -t af-template:ci "$ctx"
