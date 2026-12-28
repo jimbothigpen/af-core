@@ -73,4 +73,42 @@ describe('audit trail', () => {
     ]));
     expect(items.find((item) => item.action === 'mcp.tool.call')?.resourceId).toBe('template_echo');
   });
+
+  it('serves API keys, the audit log and local users to an admin key, and refuses another key', async () => {
+    const keys = await import('../src/app/api/keys/route');
+    const { DELETE: revoke } = await import('../src/app/api/keys/[id]/route');
+    const { GET: audit } = await import('../src/app/api/audit/route');
+    const { GET: users } = await import('../src/app/api/auth/local-users/route');
+    const { getApiKeyStore } = await import('../src/lib/auth');
+    const store = await getApiKeyStore();
+    const bearer = async (scopes: string[]) => ({
+      authorization: `Bearer ${(await store.create({ name: 'routes', scopes })).key}`,
+    });
+    const get = (path: string, headers: Record<string, string>) => new Request(`${BASE}${path}`, { headers });
+    // A key request carries no Origin and no cookie.
+    const create = (headers: Record<string, string>) => new Request(`${BASE}/api/keys`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ name: 'made-by-key', scopes: ['template:mcp:run'] }),
+    });
+
+    const admin = await bearer(['template:admin']);
+    expect((await keys.GET(get('/api/keys', admin))).status).toBe(200);
+    const created = await keys.POST(create(admin));
+    expect(created.status).toBe(201);
+    const { id } = await created.json() as { id: string };
+    expect((await revoke(new Request(`${BASE}/api/keys/${id}`, { method: 'DELETE', headers: admin }))).status).toBe(200);
+    expect((await audit(get('/api/audit', admin))).status).toBe(200);
+    expect((await users(get('/api/auth/local-users', admin))).status).toBe(200);
+
+    const other = await bearer(['template:mcp:run']);
+    expect((await keys.GET(get('/api/keys', other))).status).toBe(403);
+    expect((await keys.POST(create(other))).status).toBe(403);
+    expect((await audit(get('/api/audit', other))).status).toBe(403);
+    expect((await users(get('/api/auth/local-users', other))).status).toBe(403);
+
+    const wrong = { authorization: 'Bearer not-a-key' };
+    expect((await keys.GET(get('/api/keys', wrong))).status).toBe(401);
+    expect((await audit(get('/api/audit', wrong))).status).toBe(401);
+  });
 });
