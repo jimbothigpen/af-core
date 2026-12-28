@@ -27,6 +27,8 @@ export const CONTRACT_RULES = [
   'audit-actions',
   'redis-names',
   'logging',
+  'server-actions',
+  'api-coverage',
   'http-addresses',
   'http-unknown-address',
   'http-wrong-method',
@@ -45,6 +47,7 @@ const SOURCE_RULES: readonly ContractRule[] = [
   'audit-actions',
   'redis-names',
   'logging',
+  'server-actions',
 ];
 
 /** The parts of `@agent-fabric/core/contract` the check uses. */
@@ -1166,7 +1169,42 @@ function loggingChecks(sources: readonly Source[], lookup: Lookup): ContractItem
   return items;
 }
 
-/** Source-level contract checks (rules 1-3, 5-8, 10). */
+function serverActionChecks(sources: readonly Source[]): ContractItem[] {
+  const t = getTs();
+  const items: ContractItem[] = [];
+  for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
+    let reported = false;
+    const checkBlock = (statements: ts.NodeArray<ts.Statement> | undefined): void => {
+      if (!statements) return;
+      for (const stmt of statements) {
+        if (!t.isExpressionStatement(stmt) || !t.isStringLiteral(stmt.expression)) break;
+        if (stmt.expression.text === 'use server') {
+          items.push({
+            rule: 'server-actions',
+            subject: file,
+            file,
+            line: lineOf(stmt),
+            message: '"use server" is not an API; expose an /api/ route instead',
+          });
+          reported = true;
+          break;
+        }
+      }
+    };
+    checkBlock(ast.statements);
+    if (!reported) {
+      walkNodes(ast, (node) => {
+        if (reported) return;
+        if (t.isBlock(node)) checkBlock(node.statements);
+      });
+    }
+  }
+  if (items.length === 0) items.push({ rule: 'server-actions', subject: 'source' });
+  return items;
+}
+
+/** Source-level contract checks (rules 1-3, 5-8, 10, 13). */
 export function contractSourceOutcome(dir: string, contract: CoreContract): ContractOutcome {
   const sources = parseSources(dir);
   const lookup = constants(sources);
@@ -1195,6 +1233,7 @@ export function contractSourceOutcome(dir: string, contract: CoreContract): Cont
     ...auditActionChecks(sources, lookup, contract, notes),
     ...redisNameChecks(sources, lookup, serviceShort, notes),
     ...loggingChecks(sources, lookup),
+    ...serverActionChecks(sources),
   ];
   return { items, notes };
 }
