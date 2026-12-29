@@ -120,12 +120,22 @@ test('check refuses a missing tag', (t) => {
   assert.equal(result.status, 1, result.output);
 });
 
-test('check skips the version match for an already published package', (t) => {
+test('check refuses a tag that differs from an already published package', (t) => {
   const result = fixture(t, { alpha: { version: '1.2.0' }, beta: { version: '0.1.0' } })
     .run('check', { state: { '@example/beta@0.1.0': 'published' } });
-  assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /Skipping @example\/beta@0\.1\.0/);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /does not match @example\/beta@0\.1\.0/);
 });
+
+for (const command of ['check', 'publish']) {
+  test(`${command} fails when every package is already published`, (t) => {
+    const state = { '@example/alpha@1.2.0': 'published', '@example/beta@1.2.0': 'published' };
+    const result = fixture(t, two).run(command, { state });
+    assert.equal(result.status, 1, result.output);
+    assert.match(result.output, /nothing to publish/);
+    assert.deepEqual(result.published, []);
+  });
+}
 
 test('check ignores private packages', (t) => {
   const result = fixture(t, { alpha: { version: '1.2.0' }, internal: { version: '9.0.0', private: true } }).run('check');
