@@ -103,6 +103,26 @@ describe('af-verify CLI', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('runs ui, contract, and repo checks by default unless skipped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      const { code, stdout } = await capture(() => main([dir]));
+      expect(code).toBe(1);
+      expect(stdout).toContain('ui (');
+      expect(stdout).toContain('contract (');
+      expect(stdout).toContain('repo (');
+
+      const skipped = await capture(() => main(['--skip', 'ui,contract,repo', dir]));
+      expect(skipped.code).toBe(0);
+      expect(skipped.stdout).not.toContain('ui (');
+      expect(skipped.stdout).not.toContain('contract (');
+      expect(skipped.stdout).not.toContain('repo (');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('runs the adapters check with --checks adapters and fails on a private copy', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
     mkdirSync(join(dir, 'src/lib/auth'), { recursive: true });
