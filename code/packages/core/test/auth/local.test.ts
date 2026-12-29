@@ -801,36 +801,34 @@ describe('stored hash form', () => {
     expect(setPassword).not.toHaveBeenCalled();
   });
 
-  it('takes as long to refuse another form, or no hash, as a wrong password', async () => {
+  // Compares the scrypt work, which is what takes the time, so runner load cannot fail it.
+  it('does the same scrypt work to refuse another form, or no hash, as a wrong password', async () => {
     const params = LOWER_N;
     const good = await hashPassword('pw', params);
-    const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
-    const elapsed = async (run: () => Promise<unknown>) => {
-      const started = process.hrtime.bigint();
+    const work = async (run: () => Promise<unknown>) => {
+      kdf.calls.length = 0;
       await run();
-      return Number(process.hrtime.bigint() - started);
+      return [...kdf.calls];
     };
     const signIn = (hash: string) => {
       const { store } = storeWith(hash);
       return () => authenticateLocalUser(store, { username: 'alice', password: 'wrong' }, { dummyParams: params });
     };
+    // The first refusal also builds the cached dummy hash.
     await signIn('warm-up')();
-    const wrong = signIn(good);
     // A loaded runner: every second derivation is held up.
     let derivations = 0;
     kdf.delayMs = () => (derivations++ % 2 === 1 ? 500 : 0);
-    for (const hash of [...OTHER_FORMS.map((form) => form.hash), 'plaintext', '']) {
-      for (const run of [signIn(hash), () => verifyPassword('wrong', hash, { dummyParams: params })]) {
-        // Alternate the two so that a change in machine load falls on both.
-        const samples = { wrong: [] as number[], other: [] as number[] };
-        for (let i = 0; i < 5; i += 1) {
-          samples.wrong.push(await elapsed(wrong));
-          samples.other.push(await elapsed(run));
+    try {
+      const wrong = await work(signIn(good));
+      expect(wrong).toEqual([`N=${params.N} r=${params.r} p=${params.p} keylen=${params.keylen}`]);
+      for (const hash of [...OTHER_FORMS.map((form) => form.hash), 'plaintext', '']) {
+        for (const run of [signIn(hash), () => verifyPassword('wrong', hash, { dummyParams: params })]) {
+          expect(await work(run)).toEqual(wrong);
         }
-        const ratio = median(samples.other) / median(samples.wrong);
-        expect(ratio).toBeGreaterThan(0.5);
-        expect(ratio).toBeLessThan(2);
       }
+    } finally {
+      kdf.delayMs = null;
     }
   }, 60_000);
 
