@@ -20,14 +20,14 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 ### Options
 
 - `--url <base-url>` — Run live HTTP/MCP contract checks against a running service (`/api/health`, `/api/ready`, `/api/mcp`).
-- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `http`, `mcp-events`).
+- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
-- `--checks <names>` — Enable opt-in checks (`adapters`, `ui`).
+- `--checks <names>` — Enable opt-in checks (`adapters`, `shell`, `alignment`, `db`, `walk`).
 - `--alignment` — Check `@agent-fabric/core/contract` capability alignment (uses `af-verify.json` `alignment` answers).
 - `--report <file>` — Write the alignment report JSON to `<file>` (used with `--alignment`).
-- `--strict-adapters` — Fail the `adapters` check on R01-R25 copy, own `scrypt` and own session store findings instead of warning.
+- `--strict-adapters` — Fail the `adapters` check on R01-R25 copy, own `scrypt` and own session store findings instead of warning (default).
 - `--mode <mode>` — Service layout mode for adapter copy detection (`auto`, `next`, `single-package`, `non-next`; default `auto`).
-- `--strict-ui-tokens` — Fail the `ui` check on raw Tailwind color or arbitrary-size classes instead of warning.
+- `--strict-ui-tokens` — Fail the `ui` check on raw Tailwind color or arbitrary-size classes instead of warning (default).
 - `--scrub-dir <dir>` — Additional directory to scan with the public-repo scrub check (repeatable).
 - `--timeout <seconds>` — Per-check timeout in seconds (default `600`).
 - `-v, --verbose` — Print check output on success.
@@ -39,8 +39,10 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - **`scrub`** — Scans tracked source, docs, and config (including `.pem`, `.key`, `.txt`, `.conf`, `.ini`, `.sql`, `.cfg`, `.properties`, and extensionless files, skipping files with a zero byte in the first 8 kB as binary) for internal domains, private LAN/CGNAT IPs, banned usernames, private paths, credentials (including generated `<name>_live_` and `whsec_` keys, PEM private key headers, and `user:password@` URLs with a real password and host), and non-public email addresses; fails when a folder is missing or unreadable.
 - **`tool-prefix`** — Looks for `createMcpHandler({ … })` calls without `toolPrefix` and prints a note naming each one. It never fails the gate.
 - **`supplied`** — For a service that depends on `@agent-fabric/core`. Fails on the service's own font load (`next/font`, `@font-face`, `@fontsource`, Google Fonts, `fontClassName`), on a `version` given to `ServiceShell` or `createHealthHandler`, on a `'use client'` file that renders `ServiceShell`, and on `@agent-fabric/verify` or `@agent-fabric/models` installed or declared at another version than `@agent-fabric/core`. A repair on the same core keeps the same versions. Test files are not read.
-- **`ui`** (opt-in) — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason }`).
-- **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports and stay within the adapter line budget using a TypeScript AST/scanner masker. It also reports, in any source file, own `scrypt` hashing (`node:crypto` or a scrypt package) and own session stores (a `SessionStore` implementation, or a `…SessionStore` class or factory that revokes or destroys): warnings by default, errors with `--strict-adapters`.
+- **`ui`** — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Strict by default (`--strict-ui`, `--strict-ui-tokens`, `--strict-adapters`); allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason, approvedBy }`).
+- **`contract`** — Verifies settings names, error answers, `"use server"` prohibition, and (with `--url`) HTTP/MCP contract against `@agent-fabric/core` (`--strict-contract`, enabled by default). Exceptions go in `af-verify.json` under `contract.exceptions`.
+- **`repo`** — Verifies repository files against the `af-template` service standard (`--strict-repo`, enabled by default). Exceptions go in `af-verify.json` under `repo.exceptions`.
+- **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports and stay within the adapter line budget using a TypeScript AST/scanner masker. It also reports, in any source file, own `scrypt` hashing (`node:crypto` or a scrypt package) and own session stores (a `SessionStore` implementation, or a `…SessionStore` class or factory that revokes or destroys): errors by default (`--strict-adapters`).
 - **`alignment`** (opt-in, `--alignment`) — Verifies every `@agent-fabric/core/contract` `catalogue` entry has an answer (`noPlace`, `exceptions`, `sameRules`) in `af-verify.json` under `alignment`. When a service imports `createOidcHandlers`, it also checks that `/api/auth/oidc/login`, `/api/auth/oidc/callback`, and `/api/auth/oidc/logout` are answered (as route files, a catch-all reaching `createOidcHandlers`, or in the source of `walk.start`) unless an approved `oidc-sso` exception in `alignment.exceptions` covers the file(s) using `createOidcHandlers`.
 - **`http`** — Verifies `/api/health`, `/api/ready`, `/api/mcp` (`405` on `GET`, `401` + `WWW-Authenticate: Bearer` on unauthenticated `POST`), and optional authenticated MCP calls via `AF_VERIFY_MCP_TOKEN`.
 - **`mcp-events`** — Verifies `/api/capabilities`, `server/discover`, legacy `initialize`, `thing.happened` event names, descriptions, `payloadSchema`, and `capabilities` vs `events/list` agreement when `--url` is supplied (passes when a service has no events). The key in `AF_VERIFY_MCP_TOKEN` needs the scopes of all events.

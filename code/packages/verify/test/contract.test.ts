@@ -569,14 +569,14 @@ describe('command line', () => {
     expect(errors).toEqual([]);
     expect(options).toMatchObject({ strictContract: true, report: true, reportCompare: ['a.txt', 'b.txt', 'c.txt'] });
     expect(parseArgs(['--report-compare']).errors).toEqual(['--report-compare requires a value']);
-    expect(parseArgs(['.']).options.strictContract).toBe(false);
+    expect(parseArgs(['.']).options.strictContract).toBe(true);
   });
 
-  it('runs the contract check only when asked', async () => {
+  it('runs the contract check by default unless skipped', async () => {
     const dir = service({ 'src/a.ts': 'process.env.CUSTOM_LOG_LEVEL;' });
     expect((await capture(['--only', 'scrub', '--strict-contract', dir])).stdout).not.toContain('contract');
-    expect((await capture(['--skip', 'tool-prefix', dir])).stdout).not.toContain('✓ contract');
-    const strict = await capture(['--strict-contract', '--skip', 'scrub,tool-prefix', dir]);
+    expect((await capture(['--skip', 'tool-prefix,contract,ui,repo', dir])).stdout).not.toContain('contract (');
+    const strict = await capture(['--skip', 'scrub,tool-prefix,ui,repo', dir]);
     expect(strict.code).toBe(1);
     expect(strict.stdout).toContain('FAIL env-read src/a.ts:1');
   });

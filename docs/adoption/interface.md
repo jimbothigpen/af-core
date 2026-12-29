@@ -770,9 +770,9 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 ### Settings and defaults
 
 `af-verify` (`parseArgs` / `uiCheck`):
-- Default checks (`ALL_CHECK_NAMES`): `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied` (own font load, own version source, unequal `@agent-fabric/*` versions), `http` (when `--url` is given), `mcp-events` (when `--url` is given).
-- Opt-in checks (`OPT_IN_CHECK_NAMES`): `adapters`, `ui`, `shell` (enabled via `--checks <name>` or `--only <name>`). See sections 8-9 for `--strict-ui`, `--report-unused`, and `shell`.
-- `--strict-ui-tokens` (`uiCheck` option `strictUiTokens`): defaults to `false` (raw Tailwind color classes and arbitrary-size classes emit warnings; `true` turns them into errors).
+- Default checks: `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied` (own font load, own version source, unequal `@agent-fabric/*` versions), `ui` (`--strict-ui`, `--strict-ui-tokens`), `contract` (`--strict-contract`), `repo` (`--strict-repo`), `http` (when `--url` is given), `mcp-events` (when `--url` is given).
+- Opt-in checks (`OPT_IN_CHECK_NAMES`): `adapters`, `shell`, `alignment`, `db`, `walk` (enabled via `--checks <name>` or `--only <name>`).
+- `--strict-ui`, `--strict-ui-tokens`, `--strict-adapters`, `--strict-repo`, and `--strict-contract` all default to `true`; list explicit exceptions in `af-verify.json` or pass `--skip <name>`.
 - `--timeout`: defaults to `600` seconds per check.
 - `uiCheck` always fails if `src/app/layout.tsx` (or `app/layout.tsx`) does not render `<SuiteShell`, or if `src/app` / `src/components` imports `Sidebar` directly, passes `AppShell` free slots (`sidebarHeader`, `sidebarFooter`, `topbar`, `header`), or defines a custom `AppChrome` / `Sidebar`.
 
@@ -789,7 +789,7 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 
 ### How to go back
 
-- Omit `--checks ui` (or pass `--skip ui` if enabled) or omit `--strict-ui-tokens` to downgrade token findings back to warnings while finishing a migration.
+- Pass `--skip ui` while finishing a migration, or list approved exceptions in `af-verify.json` under `ui.exceptions`.
 
 ---
 
@@ -880,7 +880,7 @@ const sections = standardSettingsSections({
 
 ### How to go back
 
-- Keep your own layout and `SuiteShell` (sections 1-2) and do not enable `--strict-ui` or `--checks shell`.
+- Keep your own layout and `SuiteShell` (sections 1-2) only with `--skip ui` or approved `ui.exceptions` in `af-verify.json`, and do not enable `--checks shell`.
 
 ---
 
@@ -1002,4 +1002,4 @@ Names of the operating system (`PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, 
 
 ### How to go back
 
-- Omit `--strict-contract` and `--alignment`; both are opt-in. Render the field with a plain `Input` if you do not want the address to change.
+- Pass `--skip contract` if you are migrating incrementally (or list approved exceptions in `af-verify.json` under `contract.exceptions`); `--alignment` remains opt-in. Render the field with a plain `Input` if you do not want the address to change.
