@@ -5,7 +5,8 @@
  * - `POST /api/assistant/proposals/{id}/apply`
  * - `POST /api/assistant/proposals/{id}/reject`
  *
- * Admin-only (session cookie or API key). Proposals belong to the caller,
+ * For admins and, with `service` set, holders of a right covering
+ * `<service>:config:write` (session cookie or API key). Proposals belong to the caller,
  * expire after 15 minutes, are refused if any target setting changed meanwhile,
  * and apply changes through `applySettingsChanges` (same path as `PATCH /api/settings`)
  * with an audit row. Decisions are recorded in `af_agent_decisions`.
@@ -21,6 +22,7 @@ import { isPlainObject } from '../auth/util.js';
 import type { ConfigManager } from '../config/manager.js';
 import type { SettingType, SettingsSchema } from '../config/schema.js';
 import { applySettingsChanges } from '../config/settingsRoutes.js';
+import { mayConfigureService } from '../contract/rights.js';
 import type { DbClient } from '../db/client.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
@@ -67,6 +69,11 @@ export interface AssistantRoutesOptions {
   modelRole?: string;
   env?: NodeJS.ProcessEnv;
   additionalInstructions?: string;
+  /**
+   * Short lower-case service name. When given, a right covering
+   * `<service>:config:write` is enough, as is the admin right.
+   */
+  service?: string;
   basePath?: string;
   csrf?: CsrfConfig | false;
   maxBodyBytes?: number;
@@ -136,12 +143,9 @@ async function authorizeAdmin(
     return apiError(401, 'unauthorized', 'Authentication required', { headers: NO_STORE_HEADERS });
   }
   const actor = result === true ? createActor({ subject: 'admin', roles: ['admin'] }) : result || null;
-  const admin =
-    actor !== null &&
-    (actor.roles?.includes('admin') === true ||
-      actor.scopes?.includes('*') === true ||
-      actor.grants?.includes('*') === true);
-  return admin ? actor : apiError(403, 'forbidden', 'Admin right required', { headers: NO_STORE_HEADERS });
+  return actor !== null && mayConfigureService(actor, options.service)
+    ? actor
+    : apiError(403, 'forbidden', 'Admin right required', { headers: NO_STORE_HEADERS });
 }
 
 function toEpochMs(value: Date | number | null | undefined): number | null {
