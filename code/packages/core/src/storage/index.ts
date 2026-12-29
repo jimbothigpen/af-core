@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -26,6 +28,30 @@ export interface BlobStorageProvider {
   getObject(key: string): Promise<Buffer | null>;
   deleteObject(key: string): Promise<void>;
   healthCheck(): Promise<BlobStorageHealth>;
+  /**
+   * Stores an object from a stream without buffering it whole. Consumes the
+   * stream, and destroys it on failure. Optional so that existing custom
+   * providers stay valid; both built-in providers implement it.
+   */
+  putObjectStream?(
+    key: string,
+    stream: Readable,
+    contentType?: string,
+    options?: PutObjectStreamOptions,
+  ): Promise<string>;
+  /**
+   * Opens an object for reading, or resolves `null` when it is missing. The
+   * caller must consume or destroy the returned stream.
+   */
+  getObjectStream?(key: string): Promise<Readable | null>;
+}
+
+export interface PutObjectStreamOptions {
+  /**
+   * Exact byte length of the stream. S3 needs it unless the stream is a
+   * whole-file `fs.ReadStream`; local storage ignores it.
+   */
+  contentLength?: number;
 }
 
 export interface S3StorageConfig {
@@ -161,6 +187,50 @@ export class LocalStorageProvider implements BlobStorageProvider {
     }
   }
 
+  async putObjectStream(key: string, stream: Readable): Promise<string> {
+    let tmpPath: string | undefined;
+    try {
+      const target = this.resolvePath(key);
+      const dir = path.dirname(target);
+      fs.mkdirSync(dir, { recursive: true });
+      tmpPath = path.join(dir, `.tmp-${crypto.randomUUID()}`);
+      await pipeline(stream, fs.createWriteStream(tmpPath, { flags: 'wx' }));
+      fs.renameSync(tmpPath, target);
+    } catch (err) {
+      stream.destroy();
+      if (tmpPath) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // Ignore cleanup failure if temp file was not created or already removed
+        }
+      }
+      throw err;
+    }
+    return key;
+  }
+
+  async getObjectStream(key: string): Promise<Readable | null> {
+    const target = this.resolvePath(key);
+    let fd: number;
+    try {
+      // Open now so that a missing file resolves to null instead of a later stream error
+      fd = fs.openSync(target, 'r');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    }
+    if (fs.fstatSync(fd).isDirectory()) {
+      fs.closeSync(fd);
+      throw Object.assign(new Error(`EISDIR: storage key is a directory: ${key}`), {
+        code: 'EISDIR',
+      });
+    }
+    return fs.createReadStream(target, { fd });
+  }
+
   async deleteObject(key: string): Promise<void> {
     const target = this.resolvePath(key);
     try {
@@ -247,6 +317,50 @@ export class S3StorageProvider implements BlobStorageProvider {
     } catch (err: unknown) {
       const errorObj = err as { name?: string } | null;
       if (errorObj?.name === 'NoSuchKey') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async putObjectStream(
+    key: string,
+    stream: Readable,
+    contentType = 'application/octet-stream',
+    options: PutObjectStreamOptions = {},
+  ): Promise<string> {
+    try {
+      // The SDK reads the length from `path` on file streams; otherwise it fails obscurely
+      if (options.contentLength === undefined && !('path' in stream)) {
+        throw new Error('S3 putObjectStream needs options.contentLength for a non-file stream');
+      }
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: key,
+          Body: stream,
+          ContentType: contentType,
+          ContentLength: options.contentLength,
+        }),
+      );
+    } catch (err) {
+      stream.destroy();
+      throw err;
+    }
+    return key;
+  }
+
+  async getObjectStream(key: string): Promise<Readable | null> {
+    try {
+      const res = (await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: key,
+        }),
+      )) as { Body?: Readable } | undefined;
+      return res?.Body ?? null;
+    } catch (err: unknown) {
+      if ((err as { name?: string } | null)?.name === 'NoSuchKey') {
         return null;
       }
       throw err;

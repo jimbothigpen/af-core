@@ -99,6 +99,15 @@ export function generateContractDoc(contract) {
       .join('; ');
     out.push(`| ${code(item.id)} | ${item.area} | ${cell(item.title)} | ${item.required ? 'yes' : 'no'} | ${cell(item.appliesWhen)} | ${exportsText} | ${item.replaces.map(code).join(', ')} | ${(item.includedIn ?? []).map(code).join(', ')} |`);
   }
+  out.push(
+    '',
+    "### Boundaries of `blob-storage` and `secret-store`",
+    "",
+    "- `blob-storage`: the built-in providers stream large objects with `putObjectStream(key, stream, contentType?, options?)` and `getObjectStream(key)`. Local writes go to a temp file and are renamed into place. S3 uses one `PutObject` (at most 5 GiB, `options.contentLength` needed for non-file streams; no multipart).",
+    "- Staging by a Python worker and symlink switching belong in the service. A key is not a linkable path (S3 has no symlinks), the provider exposes no path, rename or link operation, a Python process cannot call the TypeScript methods, and streaming an already staged file through them copies it. Stage a versioned directory and rename a temporary symlink over the live one, or upload the finished file under a new key and record that key in the service database.",
+    "- Credential metadata (`kind`, `name`, `creator`, `listing`) belongs in a service table, not in `SecretStore`. `SecretStore` is key to value across local, SQL and OpenBao backends, `list(prefix)` returns keys only, and the meaning, filtering and access rules of those fields are the service's. The row holds the secret key or `bao:` reference, never the value.",
+  );
+
   return `${out.join('\n')}\n`;
 }
 
