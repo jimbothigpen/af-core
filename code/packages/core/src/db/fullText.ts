@@ -4,6 +4,8 @@ import { fullTextMetaForm } from './normalize.js';
 import type { TransactionClient } from './transaction.js';
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const TOKENIZER_PATTERN = /^[a-zA-Z0-9_]+( [a-zA-Z0-9_]+)*$/;
+const DEFAULT_TOKENIZER = 'unicode61';
 const META_TABLE = '_af_fulltext_meta';
 
 export class FullTextError extends Error {
@@ -22,6 +24,13 @@ export interface FullTextMigrationsOptions {
   columns: readonly string[];
   /** PostgreSQL text search configuration / language (default `'english'`). */
   language?: string;
+  /**
+   * SQLite FTS5 tokenizer, e.g. `'porter unicode61'` (words of letters, digits
+   * and `_`, separated by single spaces). An existing FTS5 table with another
+   * tokenizer is recreated and rebuilt. When omitted, an existing table is left
+   * as it is and a new one uses FTS5's default. Ignored on PostgreSQL.
+   */
+  tokenizer?: string;
 }
 
 export interface FullTextWhereClause {
@@ -46,6 +55,12 @@ export interface SearchFullTextOptions {
   columns?: readonly string[];
   /** Optional override for PostgreSQL language (defaults to metadata from `fullTextMigrations`). */
   language?: string;
+  /**
+   * `'all'` (default) requires every term; `'any'` requires at least one. With
+   * `'any'`, PostgreSQL reads the query as plain words, without the quoting and
+   * `-` operators that `'all'` accepts.
+   */
+  matchMode?: 'any' | 'all';
 }
 
 export interface FullTextExcerptPart {
@@ -137,12 +152,26 @@ function validateLimit(limit: number): number {
   return limit;
 }
 
+function validateTokenizer(tokenizer: string): string {
+  if (!TOKENIZER_PATTERN.test(tokenizer)) {
+    throw new FullTextError(`Invalid tokenizer: ${tokenizer}`);
+  }
+  return tokenizer;
+}
+
+function validateMatchMode(matchMode: string): 'any' | 'all' {
+  if (matchMode !== 'any' && matchMode !== 'all') {
+    throw new FullTextError(`Invalid matchMode: ${matchMode}`);
+  }
+  return matchMode;
+}
+
 /**
  * Quotes every whitespace-separated token for SQLite FTS5 so arbitrary user
  * input (quotes, brackets, operators like `AND`/`OR`/`NOT`, `*`) cannot
  * cause an FTS5 syntax error.
  */
-function quoteFts5Query(query: string): string | null {
+function quoteFts5Query(query: string, matchMode: 'any' | 'all'): string | null {
   const tokens = query
     .trim()
     .split(/\s+/)
@@ -150,7 +179,7 @@ function quoteFts5Query(query: string): string | null {
   if (tokens.length === 0) {
     return null;
   }
-  return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(' ');
+  return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(matchMode === 'any' ? ' OR ' : ' ');
 }
 
 function buildConcatExpr(columns: readonly string[], tablePrefix?: string): string {
@@ -192,11 +221,91 @@ async function runPgFullTextSetup(
   }
 }
 
+function sqliteFtsTableSql(
+  table: string,
+  columns: readonly string[],
+  tokenizer: string | undefined,
+): string {
+  const colList = columns.map((c) => `"${c}"`).join(', ');
+  const tokenize = tokenizer === undefined ? '' : `, tokenize='${tokenizer}'`;
+  return `CREATE VIRTUAL TABLE IF NOT EXISTS "${table}_fts" USING fts5(${colList}, content='${table}', content_rowid='rowid'${tokenize})`;
+}
+
+/** The initial rebuild and the triggers that keep the FTS5 table in step. */
+function sqliteFtsSyncSql(table: string, columns: readonly string[]): string[] {
+  const ftsTable = `${table}_fts`;
+  const colList = columns.map((c) => `"${c}"`).join(', ');
+  const newCols = columns.map((c) => `new."${c}"`).join(', ');
+  const oldCols = columns.map((c) => `old."${c}"`).join(', ');
+  return [
+    `INSERT INTO "${ftsTable}"("${ftsTable}") VALUES('rebuild')`,
+    `CREATE TRIGGER IF NOT EXISTS "${table}_fts_ai" AFTER INSERT ON "${table}" BEGIN
+          INSERT INTO "${ftsTable}"(rowid, ${colList}) VALUES (new.rowid, ${newCols});
+        END`,
+    `CREATE TRIGGER IF NOT EXISTS "${table}_fts_ad" AFTER DELETE ON "${table}" BEGIN
+          INSERT INTO "${ftsTable}"("${ftsTable}", rowid, ${colList}) VALUES('delete', old.rowid, ${oldCols});
+        END`,
+    `CREATE TRIGGER IF NOT EXISTS "${table}_fts_au" AFTER UPDATE OF ${colList} ON "${table}" BEGIN
+          INSERT INTO "${ftsTable}"("${ftsTable}", rowid, ${colList}) VALUES('delete', old.rowid, ${oldCols});
+          INSERT INTO "${ftsTable}"(rowid, ${colList}) VALUES (new.rowid, ${newCols});
+        END`,
+  ];
+}
+
+/** Tokenizer of an existing FTS5 table, or `null` when there is no such table. */
+function readSqliteTokenizer(sqlite: SqliteDbClient['sqlite'], ftsTable: string): string | null {
+  const row = sqlite
+    .prepare<[string], { sql: string }>(
+      `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`,
+    )
+    .get(ftsTable);
+  if (!row) return null;
+  const match = /\btokenize\s*=\s*(?:'([^']*)'|"([^"]*)")/i.exec(row.sql);
+  return match?.[1] ?? match?.[2] ?? DEFAULT_TOKENIZER;
+}
+
+/**
+ * The migration id names the tokenizer, so a changed option is a new migration.
+ * Applying it forgets this table's other tokenizer ids, so that changing back to
+ * an earlier tokenizer runs again.
+ */
+function tokenizerMigration(
+  table: string,
+  columns: readonly string[],
+  tokenizer: string,
+): Migration {
+  const prefix = `fulltext_${table}_tokenizer:`;
+  const id = `${prefix}${tokenizer}`;
+  return {
+    id,
+    pg: [],
+    sqlite: [],
+    run(tx) {
+      if (tx.backend !== 'sqlite') return;
+      const { sqlite } = tx;
+      sqlite
+        .prepare('DELETE FROM ran_migrations WHERE substr(id, 1, ?) = ? AND id <> ?')
+        .run(prefix.length, prefix, id);
+      const current = readSqliteTokenizer(sqlite, `${table}_fts`);
+      if (current?.toLowerCase() === tokenizer.toLowerCase()) return;
+      for (const suffix of ['ai', 'ad', 'au']) {
+        sqlite.exec(`DROP TRIGGER IF EXISTS "${table}_fts_${suffix}"`);
+      }
+      sqlite.exec(`DROP TABLE IF EXISTS "${table}_fts"`);
+      sqlite.exec(sqliteFtsTableSql(table, columns, tokenizer));
+      for (const statement of sqliteFtsSyncSql(table, columns)) {
+        sqlite.exec(statement);
+      }
+    },
+  };
+}
+
 /**
  * Returns migrations for core's `runAdvisoryMigrations` that set up full-text
  * indexing on `table` across PostgreSQL (generated `tsvector` column + GIN
  * index, plus optional `pg_trgm` GIN index when installed) and SQLite (FTS5
  * external-content table kept in sync by triggers, plus initial rebuild).
+ * With `tokenizer`, one more migration brings an existing FTS5 table to it.
  */
 export function fullTextMigrations(options: FullTextMigrationsOptions): Migration[] {
   const table = validateIdentifier(options.table, 'table');
@@ -204,10 +313,9 @@ export function fullTextMigrations(options: FullTextMigrationsOptions): Migratio
   const columns = validateColumns(options.columns);
   const language = validateIdentifier(options.language ?? 'english', 'language');
 
-  const ftsTable = `${table}_fts`;
-  const colList = columns.map((c) => `"${c}"`).join(', ');
-  const newCols = columns.map((c) => `new."${c}"`).join(', ');
-  const oldCols = columns.map((c) => `old."${c}"`).join(', ');
+  const tokenizer =
+    options.tokenizer === undefined ? undefined : validateTokenizer(options.tokenizer);
+
   const concatExpr = buildConcatExpr(columns);
 
   return [
@@ -230,18 +338,8 @@ export function fullTextMigrations(options: FullTextMigrationsOptions): Migratio
           columns_json text NOT NULL,
           language text NOT NULL
         )`,
-        `CREATE VIRTUAL TABLE IF NOT EXISTS "${ftsTable}" USING fts5(${colList}, content='${table}', content_rowid='rowid')`,
-        `INSERT INTO "${ftsTable}"("${ftsTable}") VALUES('rebuild')`,
-        `CREATE TRIGGER IF NOT EXISTS "${table}_fts_ai" AFTER INSERT ON "${table}" BEGIN
-          INSERT INTO "${ftsTable}"(rowid, ${colList}) VALUES (new.rowid, ${newCols});
-        END`,
-        `CREATE TRIGGER IF NOT EXISTS "${table}_fts_ad" AFTER DELETE ON "${table}" BEGIN
-          INSERT INTO "${ftsTable}"("${ftsTable}", rowid, ${colList}) VALUES('delete', old.rowid, ${oldCols});
-        END`,
-        `CREATE TRIGGER IF NOT EXISTS "${table}_fts_au" AFTER UPDATE OF ${colList} ON "${table}" BEGIN
-          INSERT INTO "${ftsTable}"("${ftsTable}", rowid, ${colList}) VALUES('delete', old.rowid, ${oldCols});
-          INSERT INTO "${ftsTable}"(rowid, ${colList}) VALUES (new.rowid, ${newCols});
-        END`,
+        sqliteFtsTableSql(table, columns, tokenizer),
+        ...sqliteFtsSyncSql(table, columns),
       ],
       run(tx) {
         if (tx.backend === 'sqlite') {
@@ -265,6 +363,7 @@ export function fullTextMigrations(options: FullTextMigrationsOptions): Migratio
       },
     },
     fullTextMetaForm(META_TABLE),
+    ...(tokenizer === undefined ? [] : [tokenizerMigration(table, columns, tokenizer)]),
   ];
 }
 
@@ -331,11 +430,12 @@ function searchSqliteFullText(
   table: string,
   idColumn: string,
   query: string,
+  matchMode: 'any' | 'all',
   whereSql: string,
   whereParams: unknown[],
   limit: number,
 ): FullTextSearchHit[] {
-  const ftsQuery = quoteFts5Query(query);
+  const ftsQuery = quoteFts5Query(query, matchMode);
   if (!ftsQuery) {
     return [];
   }
@@ -374,6 +474,7 @@ async function searchPgFullText(
   columns: readonly string[],
   language: string,
   query: string,
+  matchMode: 'any' | 'all',
   whereSql: string,
   whereParams: unknown[],
   limit: number,
@@ -391,7 +492,11 @@ async function searchPgFullText(
   const qIdx = whereParams.length + 1;
   const limitIdx = whereParams.length + 2;
   const concatExpr = buildConcatExpr(columns, table);
-  const tsQueryExpr = `websearch_to_tsquery('${language}'::regconfig, $${qIdx})`;
+  // plainto_tsquery joins the lexemes of plain text with ' & '.
+  const tsQueryExpr =
+    matchMode === 'any'
+      ? `replace(plainto_tsquery('${language}'::regconfig, $${qIdx})::text, ' & ', ' | ')::tsquery`
+      : `websearch_to_tsquery('${language}'::regconfig, $${qIdx})`;
   const matchExpr = hasPgTrgm
     ? `("${table}"."search_tsv" @@ ${tsQueryExpr} OR $${qIdx} <% (${concatExpr}))`
     : `"${table}"."search_tsv" @@ ${tsQueryExpr}`;
@@ -437,6 +542,7 @@ export async function searchFullText(
 ): Promise<FullTextSearchHit[]> {
   const table = validateIdentifier(options.table, 'table');
   const limit = validateLimit(options.limit);
+  const matchMode = validateMatchMode(options.matchMode ?? 'all');
 
   if (options.query === null || options.query === undefined || options.query.trim() === '') {
     return [];
@@ -461,6 +567,7 @@ export async function searchFullText(
       table,
       meta.idColumn,
       options.query,
+      matchMode,
       whereSql,
       whereParams,
       limit,
@@ -494,6 +601,7 @@ export async function searchFullText(
     columns,
     language,
     options.query,
+    matchMode,
     whereSql,
     whereParams,
     limit,
