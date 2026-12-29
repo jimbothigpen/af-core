@@ -802,7 +802,7 @@ import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
 import { ServiceDocument } from '@agent-fabric/core/next/document';
 import '@agent-fabric/core/styles.css';
 
-export const metadata = serviceMetadata('af-example', { title: 'Example', description: 'Example service' });
+export const metadata = serviceMetadata('af-example', { description: 'Example service' });
 export const viewport = serviceViewport();
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -811,7 +811,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 ```
 
 - `ServiceDocument` (`@agent-fabric/core/next/document`, server-safe) renders `<html lang="en">`, `<body className="font-sans">`, and a `ThemeProvider` (system theme, user choice persisted). Pass `fontClassName` (for example `montserrat.variable`) for the suite font.
-- `serviceMetadata(slug, { title?, description? })` returns the Next.js `Metadata` (title defaults to `slug`, `/icon.svg` and `/icons/icon-192.png` icons, `/manifest.json`). `serviceViewport()` returns the suite `themeColor`.
+- `serviceMetadata(slug, { description? })` returns the Next.js `Metadata` (`title: { default: slug, template: '%s - <slug>' }`, `/icon.svg` and `/icons/icon-192.png` icons, `/manifest.json`). Sub-pages use `pageMetadata(pageName)` (e.g. `pageMetadata('Settings')`, `pageMetadata('Sign In')`) so Next.js renders `<Page> - <service>` while the start page renders `<service>`. `serviceViewport()` returns the suite `themeColor`.
 
 Page chrome (client component):
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Behavior change** (`@agent-fabric/core`, `@agent-fabric/verify`, `af-template`): `serviceMetadata(slug, { description? })` now sets `title: { default: slug, template: '%s - <slug>' }` without custom `title` overrides, adds `pageMetadata(pageName, { description? })` and `formatPageTitle(slug, pageName?)` for canonical `<service>` / `<Page> - <service>` page titles, updates `af-template` sub-pages to use `pageMetadata`, and makes `af-verify` fail on custom `metadata.title` or `<title>` tags. (`86a01edc`)
+
 ### Fixed
 
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)
