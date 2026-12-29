@@ -232,6 +232,13 @@ return `Unknown skill "<name>"`; registered handlers audit the missing scopes
 without exposing them to the caller.
 
 Directory-backed manifests compute exact `size` / `sha256` from raw bytes.
+For per-caller or database-backed catalogs, pass `source: { load, readFile, onRead? }`
+(`LazySkillSource`) to `createSkillProvider`: `load(context)` resolves caller-scoped
+skill entries (with optional `frontmatter`, `size`, and `sha256` metadata so
+`skills/list` and `skills/get` avoid loading bodies up front), `readFile(skillName, path, context)`
+reads `SKILL.md` or support files lazily on `resources/read`, and `onRead`
+receives `SkillReadEvent` (`skillName`, `path`, `uri`, `mimeType`, `size`, `context`)
+after authorized reads.
 Resource reads return UTF-8 `text` for text MIME types and base64 `blob` for
 non-text types. `skills/list` omits unreadable skills with skill-named warnings
 rather than failing the entire list. Filesystem read errors sent to clients do

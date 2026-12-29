@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createSkillProvider` (`@agent-fabric/core/mcp`) now accepts `source` (`LazySkillSource`: `load(context)`, `readFile(skillName, filePath, context)`, `onRead?`) and `onRead?` (`SkillReadEvent`) for per-caller lazy skill resolution, `size`/`sha256` catalog metadata without eager body loads, and read hooks.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed

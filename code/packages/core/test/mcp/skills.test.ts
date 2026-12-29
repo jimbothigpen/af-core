@@ -1524,7 +1524,7 @@ describe('SEP-2640 skill provider (lazy per-caller source)', () => {
     expect(index.map((s: { name: string }) => s.name)).toEqual(['public-skill']);
 
     const resources = await listResources(handler);
-    expect(resources.map((r) => r.uri)).toEqual(['skill://public-skill/SKILL.md']);
+    expect(resources.map((r) => r.uri)).toEqual(['skill://index.json', 'skill://public-skill/SKILL.md']);
 
     const getRes = await rpc(handler, {
       jsonrpc: '2.0',
