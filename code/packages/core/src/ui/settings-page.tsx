@@ -262,7 +262,7 @@ export function SettingsPage({
                     {activeSection.lockedReason ?? 'This section is read-only.'}
                   </div>
                 ) : null}
-                <fieldset disabled={activeSection.canEdit === false} className="m-0 min-w-0 border-0 p-0">
+                <fieldset disabled={activeSection.canEdit === false} className="m-0 w-full min-w-0 border-0 p-0">
                   {activeSection.render({
                     canEdit: activeSection.canEdit ?? true,
                     lockedReason: activeSection.lockedReason,
