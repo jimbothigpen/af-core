@@ -119,6 +119,8 @@ export {
 
 export {
   KeyedWriteLockTimeoutError,
+  acquireAdvisoryLock,
+  withAdvisoryLock,
   withKeyedWriteLock,
   withTransaction,
   withWriteLock,
