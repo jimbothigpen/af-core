@@ -48,12 +48,16 @@ describe('adapters: custom OIDC code (R26)', () => {
 
 describe('ui: custom login views', () => {
   const form = 'export function F() { return <form><input type="password" /></form>; }';
+  const dynamicForm =
+    "export function F({ show }: { show: boolean }) { return <form><input type={show ? 'text' : 'password'} /></form>; }";
   const wrapper = `'use client';
 import { LoginScreen } from '@agent-fabric/core/ui';
 export const V = () => <LoginScreen service="x" onLocalLogin={() => { void fetch('/api/auth/login'); }} />;`;
 
   it.each([
     ['src/app/login/page.tsx', form],
+    ['src/app/auth/page.tsx', form],
+    ['src/app/auth/page.tsx', dynamicForm],
     ['src/components/signin-form.tsx', form],
     ['src/components/login-view.tsx', wrapper],
   ])('flags %s', (file, body) => {
