@@ -371,6 +371,7 @@ export type {
   ApiKeyRouteItem,
   ApiKeyRouteResponsePayload,
   ApiKeyRoutesOptions,
+  ApiKeyScopeRule,
 } from './apiKeyRoutes.js';
 
 export { createDbPreferencesStore } from './preferencesStore.js';
