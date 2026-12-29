@@ -948,3 +948,89 @@ describe('rights and audit contract used through core', () => {
     expect(report.errors).toEqual([]);
   });
 });
+
+describe('AST/behavioural detectors for SSE, FILES, ROUTES, and webhooks', () => {
+  const ownFiles = (replaces: string, files: Record<string, string>, extra: Partial<CatalogueEntry> = {}): string[] =>
+    checkAlignment(service(files), [entry('x', { replaces: [replaces], ...extra })]).entries[0]!.own.map((item) => item.file);
+
+  it('detects manual SSE parsing via getReader + TextDecoder + data: without literal [DONE]', () => {
+    const files = {
+      'src/sse-client.ts': `
+        export async function readEvents(res: Response) {
+          const reader = res.body!.getReader();
+          const decoder = new TextDecoder();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            for (const line of decoder.decode(value).split('\\n')) {
+              if (line.startsWith('data:')) handle(line.slice(5));
+            }
+          }
+        }`,
+      'src/concat-done.ts': `export const isDone = (s: string) => s === '[' + 'DONE' + ']';`,
+    };
+    expect(ownFiles('manual SSE [DONE] checks', files)).toEqual(['src/concat-done.ts', 'src/sse-client.ts']);
+  });
+
+  it('does not trigger FILES for test fixtures or non-OpenAPI json', () => {
+    expect(ownFiles('shadcn/ui duplicates', {
+      'test/fixtures/components/ui/button.tsx': `export function Button() { return <button />; }`,
+      'tests/__mocks__/components/ui/tabs.tsx': `export const Tabs = () => <div />;`,
+      'src/components/ui/button.tsx': `export function Button() { return <button />; }`,
+    })).toEqual(['src/components/ui/button.tsx']);
+
+    expect(ownFiles('hand-written openapi.json', {
+      'test/fixtures/openapi.json': JSON.stringify({ openapi: '3.1.0', paths: { '/x': {} } }),
+      'src/not-openapi/openapi.json': JSON.stringify({ note: 'unrelated config' }),
+      'public/openapi.json': JSON.stringify({ openapi: '3.1.0', info: { title: 'x', version: '1' }, paths: {} }),
+    })).toEqual(['public/openapi.json']);
+  });
+
+  it('detects non-App-Router route handlers and renamed segments unless they delegate to core', () => {
+    const healthEntry = {
+      area: 'ops',
+      exports: { '@agent-fabric/core/ops': ['createHealthHandler'] },
+    };
+    expect(ownFiles('custom /health and /ready route handlers', {
+      'src/pages/api/health.ts': `export default function handler(req: any, res: any) { res.status(200).json({ ok: true }); }`,
+      'src/server.ts': `app.get('/ready', (req, res) => res.json({ ok: true }));`,
+      'src/app/api/v1/health/route.ts': `export const GET = () => Response.json({ ok: true });`,
+      'src/delegated.ts': `
+        import { createHealthHandler } from '@agent-fabric/core/ops';
+        app.get('/health', createHealthHandler());`,
+    }, healthEntry)).toEqual([
+      'src/app/api/v1/health/route.ts',
+      'src/pages/api/health.ts',
+      'src/server.ts',
+    ]);
+
+    expect(ownFiles('custom /settings pages', {
+      'src/pages/settings.tsx': `export default function Settings() { return <main />; }`,
+    })).toEqual(['src/pages/settings.tsx']);
+  });
+
+  it('detects createHmac + fetch webhooks without literal "webhook" and ignores comments for SSE encoders', () => {
+    expect(ownFiles('custom webhook fetch + HMAC signing', {
+      'src/deliver.ts': `
+        import { createHmac } from 'node:crypto';
+        export async function deliver(url: string, body: string, secret: string) {
+          const sig = createHmac('sha256', secret).update(body).digest('hex');
+          return fetch(url, { method: 'POST', headers: { 'x-sig': sig }, body });
+        }`,
+      'src/sign-only.ts': `
+        import { createHmac } from 'node:crypto';
+        // webhook signature helper only, no fetch
+        export const sign = (s: string, b: string) => createHmac('sha256', s).update(b).digest('hex');`,
+    })).toEqual(['src/deliver.ts']);
+
+    expect(ownFiles('custom ReadableStream SSE encoders', {
+      'src/comment-only.ts': `// text/event-stream mentioned in comment\nexport const s = new ReadableStream({});`,
+      'src/sse-stream.ts': `
+        export function stream() {
+          return new Response(new ReadableStream({ start(c) { c.enqueue('data: ok\\n\\n'); } }), {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }`,
+    })).toEqual(['src/sse-stream.ts']);
+  });
+});
