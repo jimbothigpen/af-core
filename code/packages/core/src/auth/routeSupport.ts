@@ -73,3 +73,17 @@ export function withNoStoreAndCookies(response: Response, cookies: string[] = []
     headers,
   });
 }
+
+/** The method exports of a Next.js App Router catch-all `route.ts`. */
+export type CatchAllRoute = Record<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', (request: Request) => Promise<Response>>;
+
+/**
+ * Mounts one request router, such as `createLocalUsersRouter`, as every method
+ * of a catch-all route. The router answers 404 and 405 itself. Only the request
+ * is passed on: Next.js also passes a route context, which must not reach an
+ * optional second parameter of `handle`.
+ */
+export function createCatchAllRoute(handle: (request: Request) => Promise<Response>): CatchAllRoute {
+  const method = (request: Request): Promise<Response> => handle(request);
+  return { GET: method, POST: method, PUT: method, PATCH: method, DELETE: method };
+}

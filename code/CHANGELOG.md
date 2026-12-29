@@ -41,6 +41,15 @@
 
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): export `@agent-fabric/core/styles` alongside `./styles.css` with all shared accent, status, typography, and radius CSS variables in `styles.css`, and enforce `invalid-globals-css` and `ring-offset-*` `raw-tailwind-color` checks in `af-verify` `ui`. (`ff82e0e8`)
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createCatchAllRoute` mounts one request router, such as `createLocalUsersRouter`, as `GET`, `POST`, `PUT`, `PATCH` and `DELETE` of a Next.js catch-all route.
+- **Non-breaking** (`@agent-fabric/verify`): the `adapters` check warns when a service hashes with `scrypt` itself or defines its own session store, whatever the file is named; `--strict-adapters` fails on them. Exempt a file that uses `scrypt` for another purpose under `adapters.exceptions` in `af-verify.json`.
+
+### Changed
+
+- **Non-breaking** (`af-template`): the four `/api/auth/local-users` route files are now one, `src/app/api/auth/local-users/[[...path]]/route.ts`. URLs and answers for the documented methods are unchanged; methods the router does not take on `/:id`, `/password` and `/:id/reset-password` still answer `405`. A service that copies the change deletes its four old route files.
+
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/core`): collapse secondary Local Users columns on narrow viewports in `LocalUsersPanel` (`4aab2bc7`).

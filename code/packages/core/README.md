@@ -320,6 +320,13 @@ const oidc = createOidcHandlers({
 
 `DELETE <basePath>/:id?permanent=true` permanently removes an already revoked key with the same tenant/ownership, `canManageAll`, and CSRF checks as revoke. Active keys return 409; missing optional `store.delete` returns 404. Success returns `{ id, deleted: true }` and emits `api_key.delete`. `createDbApiKeyStore` implements `delete(id)` with an atomic revoked-only, tenant-scoped delete; custom stores may omit it.
 
+`createCatchAllRoute` mounts a request router in one Next.js route file:
+
+```ts
+// app/api/auth/local-users/[[...path]]/route.ts
+export const { GET, POST, PUT, PATCH, DELETE } = createCatchAllRoute(createLocalUsersRouter(options));
+```
+
 Passwords are read only as `scrypt$N$r$p$salt$hash`, with the N, r and p of the stored hash; any other form is refused like a wrong password. `authenticateLocalUser` renews a hash below today's parameters at sign-in; pass `rehashOnLogin: false` to disable that.
 Local usernames match case-insensitively; collisions raise
 `LocalUserConflictError`.

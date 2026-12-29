@@ -404,3 +404,4 @@ export type {
 
 export { resolvePublicUrl } from './publicUrl.js';
 export type { PublicUrlRequestInput, ResolvePublicUrlOptions } from './publicUrl.js';
+export { createCatchAllRoute, type CatchAllRoute } from './routeSupport.js';

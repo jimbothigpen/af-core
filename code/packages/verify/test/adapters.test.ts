@@ -378,3 +378,67 @@ describe('R01-R25 copy detection, exceptions, and service modes', () => {
     expect(exitSingle).toBe(1);
   });
 });
+describe('own password hashing and custom session stores', () => {
+  function findings(rel: string, body: string, strictAdapters = false) {
+    const dir = scratch();
+    write(dir, rel, body);
+    return findAdapterViolations(dir, { strictAdapters });
+  }
+
+  it.each([
+    ['named import', "import { scrypt } from 'node:crypto';\nexport const hash = scrypt;\n"],
+    ['renamed sync import', "import { scryptSync as kdf } from 'crypto';\nexport const hash = () => kdf('a', 'b', 64);\n"],
+    ['namespace access', "import * as crypto from 'node:crypto';\nexport const hash = () => crypto.scryptSync('a', 'b', 64);\n"],
+    ['default access', "import crypto from 'node:crypto';\nexport const hash = () => crypto.scryptSync('a', 'b', 64);\n"],
+    ['require', "const { scrypt } = require('node:crypto');\nmodule.exports = { scrypt };\n"],
+    ['scrypt package', "import { scrypt } from '@noble/hashes/scrypt';\nexport const hash = scrypt;\n"],
+  ])('flags own scrypt use (%s)', (_name, body) => {
+    const found = findings('src/lib/users.ts', body);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ file: 'src/lib/users.ts', topic: 'R05', severity: 'warning' });
+    expect(found[0]?.reason).toContain('hashPassword');
+  });
+
+  it.each([
+    ['implements SessionStore', 'export class PgStore implements SessionStore {}\n'],
+    ['named class', 'export class RedisSessionStore { async revoke(id: string) {} }\n'],
+    ['typed object', 'export const store: SessionStore = { async get() { return null; } };\n'],
+    ['satisfies', 'export const store = { async get() { return null; } } satisfies SessionStore;\n'],
+    ['typed factory', 'export function open(): SessionStore { return { async get() { return null; } }; }\n'],
+    ['named factory', 'export const createSessionStore = () => ({ async revoke() {} });\n'],
+  ])('flags a custom session store (%s)', (_name, body) => {
+    const found = findings('src/lib/store.ts', body);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ file: 'src/lib/store.ts', topic: 'R02', severity: 'warning' });
+    expect(found[0]?.reason).toContain('createSqlSessionStore');
+  });
+
+  it('fails the check under strict adapters, even for a marked adapter', () => {
+    const body = adapterBody("import { scryptSync } from 'node:crypto';\nexport const k = scryptSync;");
+    const found = findings('src/lib/secretsKey.ts', body, true);
+    expect(found).toHaveLength(1);
+    expect(found[0]?.severity).toBe('error');
+  });
+
+  it('accepts core-backed code and unrelated names', () => {
+    const clean = [
+      "import { createSqlSessionStore, hashPassword, type SessionStore } from '@agent-fabric/core/auth';\nexport function createSessionStore(db: never): SessionStore { return createSqlSessionStore(db); }\nexport const h = hashPassword;\n",
+      "import { createHash } from 'node:crypto';\n// scrypt is handled by core\nexport const note = 'scrypt';\nexport const h = createHash;\n",
+      "import type { ScryptOptions } from 'node:crypto';\nexport type O = ScryptOptions;\n",
+      'export const useSessionStore = () => ({ open: true });\n',
+      'export function read(store: SessionStore) { return store; }\n',
+    ];
+    for (const body of clean) expect(findings('src/lib/thing.ts', body, true)).toEqual([]);
+  });
+
+  it('honours an af-verify.json exception', () => {
+    const dir = scratch();
+    write(dir, 'src/lib/kdf.ts', "import { scryptSync } from 'node:crypto';\nexport const k = scryptSync;\n");
+    write(dir, 'af-verify.json', JSON.stringify({ adapters: { exceptions: [{ file: 'src/lib/kdf.ts', reason: 'encryption key, not a password' }] } }));
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toEqual([]);
+  });
+
+  it('keeps the template free of its own hashing and session stores', () => {
+    expect(findAdapterViolations(join(__dirname, '../../../template'), { strictAdapters: true })).toEqual([]);
+  });
+});
