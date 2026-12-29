@@ -70,6 +70,14 @@ describe('createOidcHandlers logout', () => {
     expect((await json.json()) as { redirectTo: string }).toMatchObject({ redirectTo: url.toString() });
   });
 
+  it('answers a fetch with JSON, since it cannot follow a redirect to the provider', async () => {
+    const { handlers } = setup({ providerLogout: true }, { end_session_endpoint: 'https://idp.example.test/logout' });
+    const res = await handlers.logout(post({ 'sec-fetch-mode': 'cors' }));
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { redirectTo: string }).redirectTo).toContain('https://idp.example.test/logout');
+    expect((await handlers.logout(post({ 'sec-fetch-mode': 'navigate' }))).status).toBe(303);
+  });
+
   it('still signs out locally when the provider has no end-session endpoint or is down', async () => {
     for (const down of [false, true]) {
       const { handlers } = setup({ providerLogout: true, paths: { afterLogout: '/login' } }, {}, down);
