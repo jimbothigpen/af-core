@@ -1224,6 +1224,20 @@ export function reportUnusedCoreParts(dir: string): string {
 }
 
 /** Scans a service directory for Suite Chrome contract violations and token drift. */
+const SIGN_IN_PATH = /(?:log-?in|sign-?in)/i;
+const PASSWORD_INPUT = /<(?:input|Input)\b[^<]*?\btype\s*=\s*\{?\s*["']password["']/;
+const CORE_LOGIN_SCREEN = /import\s*\{[^}]*\bLoginScreen\b[^}]*\}\s*from\s*["']@agent-fabric\/core\/ui["']/;
+const CORE_SIGN_IN_ROUTE = /["'`]\/api\/auth\/(?:login\b|oidc\/login\b)/;
+
+/** The reason a file is a private sign-in view that core's `LoginPage` replaces, else `undefined`. */
+function findCustomLoginView(rel: string, cleaned: string): string | undefined {
+  if (SIGN_IN_PATH.test(rel) && PASSWORD_INPUT.test(cleaned)) return 'own sign-in form';
+  if (CORE_LOGIN_SCREEN.test(cleaned) && CORE_SIGN_IN_ROUTE.test(cleaned)) {
+    return 'own wiring of LoginScreen to the sign-in routes';
+  }
+  return undefined;
+}
+
 export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiFinding[] {
   const findings: UiFinding[] = [];
   const strictUi = Boolean(options.strictUi);
@@ -1301,6 +1315,20 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         severity: 'error',
         message: 'do not import Sidebar directly; use SuiteShell from @agent-fabric/core/ui',
       });
+    }
+
+    const customLogin = findCustomLoginView(rel, cleaned);
+    if (customLogin) {
+      if (exceptions.has(rel)) {
+        usedExceptions.add(rel);
+      } else {
+        findings.push({
+          file: rel,
+          kind: 'custom-login-view',
+          severity: strictUi ? 'error' : 'warning',
+          message: `${customLogin}; render <LoginPage> from @agent-fabric/core/ui`,
+        });
+      }
     }
 
     for (const { line, slot } of findAppShellSlotFindings(cleaned)) {

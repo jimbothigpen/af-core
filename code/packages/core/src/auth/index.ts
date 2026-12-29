@@ -337,6 +337,9 @@ export type {
   OidcOnUserResult,
 } from './oidcHandlers.js';
 
+export { createOidcRoutes } from './oidcRoutes.js';
+export type { OidcRoutesOptions } from './oidcRoutes.js';
+
 export {
   createLocalLoginHandler,
   createLoginCapabilitiesHandler,

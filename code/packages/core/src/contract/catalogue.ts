@@ -529,6 +529,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'OidcError',
         'createOidcClient',
         'createOidcHandlers',
+        'createOidcRoutes',
         'extractGroups',
         'identityFromClaims',
         'resolveOidcAccess',
@@ -1426,9 +1427,9 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'ui-auth',
     area: 'ui',
-    title: 'Browser auth gate and login screen',
+    title: 'Browser auth gate and sign-in page',
     exports: {
-      '@agent-fabric/core/ui': ['AuthGate', 'LoginScreen', 'useSession'],
+      '@agent-fabric/core/ui': ['AuthGate', 'LoginPage', 'LoginScreen', 'loginErrorMessage', 'useSession'],
     },
     appliesWhen: 'The service renders a web UI with user authentication.',
     replaces: ['custom login forms', 'custom /api/auth/session React hooks'],

@@ -239,6 +239,32 @@ export const COPY_RULES: readonly CopyRule[] = [
   },
 ];
 
+/** Packages that implement an OIDC client, replaced by `@agent-fabric/core/auth`. */
+const OIDC_PACKAGES = /^(?:openid-client|next-auth|oidc-client-ts|passport-openidconnect)(?:\/|$)/;
+
+/** The reason a source file holds its own OIDC client code (R26), else `undefined`. */
+function findCustomOidc(source: string, filePath: string): string | undefined {
+  if (!/openid-configuration|openid-client|next-auth|oidc-client-ts|passport-openidconnect/.test(source)) {
+    return undefined;
+  }
+  const ts = getTs();
+  let reason: string | undefined;
+  const walk = (node: tsNamespace.Node): void => {
+    if (reason) return;
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
+      const parent = node.parent;
+      if (node.text.includes('/.well-known/openid-configuration')) {
+        reason = 'does its own OIDC discovery';
+      } else if (parent && (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && OIDC_PACKAGES.test(node.text)) {
+        reason = `imports ${node.text}`;
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true));
+  return reason;
+}
+
 /** Masked form of a source file: comments, regexes, template text, and JSX text neutralized. */
 interface MaskedSource {
   /**
@@ -743,6 +769,24 @@ export function findAdapterViolations(dir: string, options: AdapterCheckOptions 
   const copySeverity: AdapterSeverity = options.strictAdapters ? 'error' : 'warning';
   for (const rel of collectCandidateFiles(dir, resolvedMode)) {
     if (reportedFiles.has(rel) || exceptions.has(rel)) continue;
+    let source: string;
+    try {
+      source = readFileSync(join(dir, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    const customOidc = findCustomOidc(source, rel);
+    if (customOidc) {
+      reportedFiles.add(rel);
+      findings.push({
+        file: rel,
+        topic: 'R26',
+        coreReplacement: '@agent-fabric/core/auth (createOidcClient, createOidcHandlers, createOidcRoutes)',
+        severity: copySeverity,
+        reason: `[R26] ${customOidc}; use @agent-fabric/core/auth (createOidcClient, createOidcHandlers, createOidcRoutes) or add an exception with a reason in af-verify.json`,
+      });
+      continue;
+    }
     const matchingRules = COPY_RULES.filter((rule) =>
       rule.filePatterns.some((pattern) => matchesFilePattern(rel, pattern)),
     );

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `LoginPage` and `loginErrorMessage` in `@agent-fabric/core/ui` are the canonical sign-in page over `/api/auth/login` and `/api/auth/oidc/login`; `createOidcRoutes` in `@agent-fabric/core/auth` mounts the OIDC routes (`403 oidc_disabled`, error-page redirect on setup failure). (3cc30878)
+- **Non-breaking** (`@agent-fabric/core`): `createOidcHandlers` accepts `providerLogout` to also end the provider session (RP-initiated logout). (3cc30878)
+- **Non-breaking** (`@agent-fabric/verify`): the `adapters` check reports own OIDC discovery or OIDC client libraries (`R26`; error with `--strict-adapters`); the `ui` check reports own sign-in views (`custom-login-view`; warning, error with `--strict-ui`). (3cc30878)
+
+### Changed
+
+- **Behavior change** (`@agent-fabric/core`): `createOidcHandlers().logout` answers `403` to a cross-origin POST. When the app is served from an origin that differs from `publicUrl` and the request host, fix `publicUrl`. (3cc30878)
+- **Behavior change** (`@agent-fabric/core`): with `paths.error` set, `createOidcHandlers().login` redirects to it with `error=provider_unavailable` instead of answering `502` JSON. (3cc30878)
+- **Non-breaking** (`af-template`): the sign-in page renders core's `LoginPage` (`login-view.tsx` is removed) and the OIDC login/callback routes are one-line adapters over `createOidcRoutes`. To adopt, copy both and drop your own sign-in view. (3cc30878)
+
 ### Fixed
 
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)

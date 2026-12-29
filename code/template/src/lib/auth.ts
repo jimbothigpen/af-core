@@ -27,6 +27,7 @@ import {
   createSqlSessionStore,
   createDbApiKeyStore,
   createOidcHandlers,
+  createOidcRoutes,
   type Actor,
   type AsyncSessionManager,
   type DbApiKeyStore,
@@ -109,11 +110,9 @@ export async function getApiKeyStore(tenantId?: string): Promise<DbApiKeyStore> 
 
 export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.env) {
   const publicUrl = resolveEffectivePublicUrl(env);
-  const redirectUri = publicUrl
-    ? `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback`
-    : '/api/auth/oidc/callback';
+  if (!publicUrl) throw new Error('PUBLIC_URL is required for OIDC redirects');
   return createOidcHandlers({
-    client: { env, redirectUri },
+    client: { env, redirectUri: `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback` },
     sessions: await getStoredSessionManager(env),
     publicUrl,
     secure: resolveCookieSecure(env),
@@ -128,6 +127,21 @@ export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.e
     },
   });
 }
+
+/** OIDC routes mounted under `/api/auth/oidc/*`. */
+export const templateOidcRoutes = createOidcRoutes(() => getTemplateOidcHandlers(), {
+  enabled: () => isTemplateOidcEnabled(),
+  errorUrl: () => {
+    const publicUrl = resolveEffectivePublicUrl();
+    return publicUrl ? `${publicUrl.replace(/\/+$/, '')}/login` : undefined;
+  },
+  onError: (error, context) => {
+    log.warn('oidc route error', {
+      step: context.step,
+      errorClass: error instanceof Error ? error.name : typeof error,
+    });
+  },
+});
 
 let storePromise: Promise<LocalUserStore | null> | undefined;
 
