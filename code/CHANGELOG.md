@@ -34,6 +34,8 @@
 - **Behavior change** (`@agent-fabric/core`): `createRedisSessionStore` `create` rejects, and removes the session, when its Redis transaction is aborted or a command in it fails. Before, it could issue a session that `revokeSubject` did not find. (eeb48c1f)
 - **Behavior change** (`@agent-fabric/core`): the `logout` handler of `createOidcHandlers` answers `403 csrf_rejected`, without revoking the session or clearing cookies, to a cross-site POST and to a POST with cookies but no `Origin`, `Sec-Fetch-Site` or `Referer`. Upgrade: a script or other non-browser client that signs out with a session cookie sends `Origin: <public URL>`; a front end on another origin is listed in the new `csrf.allowedOrigins` option.
 
+- **Behavior change** (`@agent-fabric/core`): `ThemeProvider` (and so `ServiceDocument`) asks `GET /api/auth/session` before it reads or saves the theme in the user's preferences, so a signed-out page such as `/login` no longer logs a `401` from `/api/user/preferences`. A service without `/api/auth/session` keeps the theme in the browser only.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed

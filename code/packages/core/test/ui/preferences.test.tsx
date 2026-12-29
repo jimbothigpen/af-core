@@ -16,12 +16,15 @@ const mounted: { root: Root; container: HTMLDivElement }[] = [];
 /** The server: one stored object, spoken to like the preferences route. */
 let stored: Record<string, unknown>;
 let writes: unknown[];
+let session: unknown;
 
 beforeEach(() => {
   stored = {};
   writes = [];
+  session = { authenticated: true, user: { sub: 'u1' } };
   window.localStorage.clear();
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json(session);
     if (url !== '/api/user/preferences') return new Response('{}', { status: 404 });
     if (init?.method === 'PATCH') {
       const patch = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -114,5 +117,23 @@ describe('PreferencesPanel', () => {
       preferences: true,
     });
     expect(sections.find((s) => s.id === 'preferences')?.title).toBe('Preferences');
+  });
+
+  it('asks the preferences nothing before sign-in, neither to load nor to save', async () => {
+    session = { authenticated: false, user: null };
+    const page = await mount(switcher);
+    await press(page.querySelector('button')!);
+    expect(mode(page)).toBe('dark');
+    const asked = vi.mocked(fetch).mock.calls.map(([url]) => url);
+    expect(asked).toContain('/api/auth/session');
+    expect(asked).not.toContain('/api/user/preferences');
+  });
+
+  it('saves after a sign-in that did not reload the page', async () => {
+    session = { authenticated: false, user: null };
+    const page = await mount(switcher);
+    session = { authenticated: true, user: { sub: 'u1' } };
+    await press(page.querySelector('button')!);
+    expect(writes).toEqual([{ theme: 'dark' }]);
   });
 });
