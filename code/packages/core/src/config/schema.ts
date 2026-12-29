@@ -25,6 +25,11 @@ export interface SettingFieldDefinition {
   description?: string;
   /** A change takes effect only after a restart of the service. */
   restart?: boolean;
+  /**
+   * Only an admin may change it (role `admin`, `*` or `<service>:admin`), not a
+   * holder of the settings right alone. For sign-in settings: who may sign in, who is admin.
+   */
+  adminOnly?: boolean;
 }
 
 export type SettingsDefinition = Record<string, SettingFieldDefinition>;
@@ -86,6 +91,10 @@ export function defineSettings<T extends SettingsDefinition>(definition: T): Set
       (!Array.isArray(field.secretPaths) || field.secretPaths.some((p) => typeof p !== 'string' || p.trim() === ''))
     ) {
       throw new Error(`Invalid secretPaths for setting "${key}"`);
+    }
+    // A mistyped value must not leave the key open.
+    if (field.adminOnly !== undefined && typeof field.adminOnly !== 'boolean') {
+      throw new Error(`Invalid adminOnly for setting "${key}"`);
     }
     if (field.type === 'choice') {
       if (
