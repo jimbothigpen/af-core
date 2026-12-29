@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `withAdvisoryLock` and `acquireAdvisoryLock` in `@agent-fabric/core/db` serialize critical sections with a transaction-scoped lock (`pg_advisory_xact_lock` on PostgreSQL, the client's transaction queue on SQLite), so services need no `pg_advisory_lock` SQL.
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): add canonical `resolvePublicUrl` in `@agent-fabric/core/auth` (preferring `PUBLIC_URL`, honouring `X-Forwarded-Host`/`Host`/`X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy, and failing closed on untrusted or malformed headers/config); wire `createOidcHandlers` and `af-template` config/auth to use it.
 - **Non-breaking** (`@agent-fabric/core`): `authenticateActor` (API key or session to one `Actor`) and `checkCsrf` (403 `Response` or `null`) in `core/auth`, and `createAuditRecorder` (audit writes that never fail the request) in `core/db`. The template uses all three.
 - **Non-breaking** (`@agent-fabric/core`): `LoginPage` and `loginErrorMessage` in `@agent-fabric/core/ui` are the canonical sign-in page over `/api/auth/login` and `/api/auth/oidc/login`; `createOidcRoutes` in `@agent-fabric/core/auth` mounts the OIDC routes (`403 oidc_disabled`, error-page redirect on setup failure). (3cc30878)

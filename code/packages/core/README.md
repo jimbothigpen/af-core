@@ -38,6 +38,16 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 Use `withTransaction` for PostgreSQL/SQLite transactions and nested savepoints, and `withWriteLock` for standalone SQLite writes; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
 
+To serialize a critical section, such as a check followed by a write, use `withAdvisoryLock(clientOrTx, key, fn)`, or `acquireAdvisoryLock(tx, key)` inside `withTransaction`, instead of `pg_advisory_lock` SQL:
+
+```ts
+await withAdvisoryLock(client, `task-dag:${tenantId}:${projectId}`, async (tx) => {
+  // check for a cycle, then write, all through tx
+});
+```
+
+The lock lasts until the outermost transaction ends. On PostgreSQL it is `pg_advisory_xact_lock(hashtext(key))`; on SQLite, transactions on one client already run one at a time. Keys must be non-empty and share their PostgreSQL lock space with `withKeyedWriteLock` and `withMigrationLock`, so prefix them per use: taking a key in a new transaction while the same call chain holds it through either of those deadlocks on PostgreSQL. Waiting has no timeout, callers sharing one transaction do not exclude each other, and the default `read committed` isolation is the one to use.
+
 Isolation levels apply only on PostgreSQL. Pool-client error guards destroy broken connections. SQLite core stores share a write lock across built package entry points; raw writes bypassing it can join another request's transaction. After a transaction ends, use the root client rather than `tx` or `tx.db`; passing an ended `tx` to `withTransaction` or `withWriteLock` throws `'The transaction has already ended'`.
 
 Use `encodeCursor` / `decodeCursor` for pagination cursors; invalid cursors throw `InvalidCursorError`.

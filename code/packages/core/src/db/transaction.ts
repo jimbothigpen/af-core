@@ -282,6 +282,58 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
   });
 }
 
+function assertLockKey(key: string): void {
+  if (typeof key !== 'string' || key === '') {
+    throw new TypeError('Advisory lock key must be a non-empty string');
+  }
+}
+
+/**
+ * Takes a lock on `key` that lasts until the outermost transaction of `tx` ends.
+ * On PostgreSQL it is `pg_advisory_xact_lock(hashtext(key))`, which excludes
+ * other processes and replicas of the same database. On SQLite it does nothing:
+ * `withTransaction` already runs one transaction at a time per client.
+ *
+ * `tx` must be the handle of an open `withTransaction`; other handles, such as
+ * the one `withKeyedWriteLock` passes, would drop the lock at once and are
+ * rejected.
+ */
+export async function acquireAdvisoryLock(tx: TransactionClient, key: string): Promise<void> {
+  assertLockKey(key);
+  if (!txStates.get(tx)?.active) {
+    throw new Error('acquireAdvisoryLock needs the handle of an open transaction from withTransaction');
+  }
+  if (tx.backend === 'postgres') {
+    await tx.client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+  }
+}
+
+/**
+ * Runs `fn` in a transaction that holds the advisory lock on `key` (see
+ * `acquireAdvisoryLock`). A `DbClient` gets a new transaction through
+ * `withTransaction`; a transaction handle is used as it is, and the lock stays
+ * held after `fn` returns until that transaction ends.
+ *
+ * Waiting has no timeout and holds a pool connection. Callers that share one
+ * transaction share its lock and do not exclude each other. Keep the default
+ * `read committed` isolation: a stricter level can take its snapshot before the
+ * wait and so miss what the previous holder committed.
+ */
+export async function withAdvisoryLock<TClient extends DbClient | TransactionClient, TResult>(
+  client: TClient,
+  key: string,
+  fn: (tx: TransactionClientFor<TClient>) => Promise<TResult> | TResult,
+): Promise<TResult> {
+  assertLockKey(key);
+  const run = async (tx: TransactionClientFor<TClient>) => {
+    await acquireAdvisoryLock(tx as TransactionClient, key);
+    return fn(tx);
+  };
+  return isTransactionClient(client)
+    ? run(client as DbClient | TransactionClient as TransactionClientFor<TClient>)
+    : withTransaction(client, run);
+}
+
 export interface KeyedWriteLockOptions {
   /** How long to wait for the lock on PostgreSQL. `0` or `Infinity` waits without limit. Default `30000`. */
   timeoutMs?: number;
