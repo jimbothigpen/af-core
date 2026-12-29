@@ -437,7 +437,7 @@ export async function run(client: ReturnType<typeof createMcpClient>) {
 
 ### `mcpContract` and `lintTools` (`core-923`)
 
-`mcpContract` (generated in [CONTRACT.md](../CONTRACT.md#mcp-tool-rules-mcpcontract)) fixes the rules for tools of all services: `name` (`<short service name>_<object or verb>`, at most 40 characters), `description` (at most 200), `annotations`, `input` (refuses unknown fields), `fields` (`limit`, `cursor`, `query`, `idempotencyKey`, `include`), `list` (`items` and `nextCursor`), `scopes` and `errors`. `lintTools(tools, service, options?)` returns findings `{ tool, rule, message }`; `ignore` skips rules and `errorCodes` takes your `defineErrorCodes` result. `createMcpHandler` warns in development.
+`mcpContract` (generated in [CONTRACT.md](../CONTRACT.md#mcp-tool-rules-mcpcontract)) fixes the rules for tools of all services: `name` (`<short service name>_<object or verb>`, at most 40 characters), `description` (at most 200), `annotations`, `input` (refuses unknown fields), `fields` (`limit`, `cursor`, `query`, `idempotencyKey`, `include`), `list` (`items` and `nextCursor`), `scopes` and `errors`. `lintTools(tools, service, options?)` returns findings `{ tool, rule, message }`; `ignore` skips rules and `errorCodes` takes your `defineErrorCodes` result. Individual tools (`LintableMcpTool`, `McpToolDefinition`, and `LazyMcpCatalogTool`) can also set `lint: { ignore: ['annotations'] }` (or any `McpRule[]`) to suppress specific contract lint checks only for that tool while keeping all rules active for other tools. `createMcpHandler` warns in development.
 
 ```ts
 import { lintTools } from '@agent-fabric/core/contract';

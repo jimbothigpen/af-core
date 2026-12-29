@@ -121,7 +121,7 @@ export function createExampleA2aPostHandler(store: ApiKeyStore) {
 | `skills` | Required | Array of `A2aSkillDefinition`; duplicate `id`s throw at startup |
 | `authorize` | Required | Returns `A2aAuthContext`, `{ allow, context/status }`, or `null` (`401` + `WWW-Authenticate: Bearer`) |
 | `audit` | `undefined` | Called per A2A call with `action` (`a2a.message.send`, `a2a.message.stream`, etc.), `tenantId`, `ok`, `durationMs` |
-| `tasks` | `undefined` | Optional `getTask`, `listTasks`, `cancelTask` hooks; otherwise returns `-32004` (`UnsupportedOperationError`) |
+| `tasks` | `undefined` | Optional `getTask`, `listTasks`, `cancelTask`, `subscribeToTask` hooks; otherwise returns `-32004` (`UnsupportedOperationError`). Services implement `tasks.subscribeToTask(params, context)` for A2A v1.0.0 `SubscribeToTask` SSE streams (throwing `A2aError` with `TASK_NOT_FOUND` or `UNSUPPORTED_OPERATION` when missing or terminal) |
 | `defaultSkillId` | `undefined` | Used when `params.metadata.skillId` is omitted and multiple skills exist |
 | `streaming` | `true` | Enables `SendStreamingMessage` (`text/event-stream` SSE) |
 | `maxBodyBytes` | `1_048_576` (`DEFAULT_MAX_JSON_BYTES`) | Bounded body limit via `readBodyWithLimit`; overflow answers `413` |

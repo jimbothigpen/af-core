@@ -87,6 +87,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'usersMigrations',
         'pendingMigrations',
         'runAdvisoryMigrations',
+        'withMigrationLock',
         'MigrationError',
       ],
     },
