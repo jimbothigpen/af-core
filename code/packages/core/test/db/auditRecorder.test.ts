@@ -20,7 +20,7 @@ describe('createAuditRecorder', () => {
       expect(items).toHaveLength(1);
       expect(items[0]).toMatchObject({ actor: 'alice', action: 'session.logout' });
     } finally {
-      await temp.close();
+      await temp.cleanup();
     }
   });
 

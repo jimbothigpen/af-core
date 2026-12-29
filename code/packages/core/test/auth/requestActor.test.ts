@@ -11,7 +11,7 @@ const SESSION_ACTOR: Actor = { subject: 'alice', tenantId: 'default', roles: ['a
 
 function keyed(grants: string[]) {
   const generated = generateApiKey('af-demo');
-  const store = createInMemoryApiKeyStore([{ id: 'k1', keyHash: generated.keyHash, grants, tenantId: 't1' }]);
+  const store = createInMemoryApiKeyStore([{ id: 'k1', keyHash: generated.hash, keyPrefix: generated.prefix, grants, tenantId: 't1' }]);
   const request = new Request('https://demo.test/api/x', { headers: { authorization: `Bearer ${generated.key}` } });
   return { store, request };
 }
