@@ -16,9 +16,8 @@ vi.mock('next/headers', () => ({
   })),
 }));
 
-vi.mock('next/font/google', () => ({
-  Montserrat: () => ({ variable: '--font-montserrat' }),
-}));
+// Next resolves `@agent-fabric/core/next` to this build in a server component such as the layout.
+vi.mock('@agent-fabric/core/next', () => import('@agent-fabric/core/next/server'));
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/',
@@ -42,6 +41,7 @@ vi.mock('@/lib/server', () => ({
   },
 }));
 
+import packageJson from '../package.json';
 import RootLayout, { metadata, viewport } from '../src/app/layout';
 import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
 
@@ -144,6 +144,21 @@ describe('shell version visibility', () => {
     });
     expect(healthCalls).toHaveLength(0);
     expect(container.textContent).toContain('Alice Admin');
-    expect(container.textContent).toContain('v0.2.1');
+    expect(container.textContent).toContain(`v${packageJson.version}`);
+  });
+
+  it('shows in the footer the version /api/health reports, which the service does not set', async () => {
+    vi.stubEnv('SERVICE_VERSION', '7.7.7');
+    mockGetCurrentPublicUser.mockResolvedValue({ id: 'user-1', displayName: 'Alice Admin', role: 'admin' });
+    const { GET } = await import('../src/app/api/health/route');
+    const health = (await (await GET()).json()) as { version: string };
+
+    const container = mount(await RootLayout({ children: createElement('main', null, 'body') }));
+    await flushMicrotasks();
+
+    expect(health.version).toBe('7.7.7');
+    expect(container.textContent).toContain('v7.7.7');
+    expect(container.textContent).not.toContain('v0.2.1');
+    vi.unstubAllEnvs();
   });
 });

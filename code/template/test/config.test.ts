@@ -178,3 +178,11 @@ describe('OIDC routes without PUBLIC_URL in production', () => {
     expect(await callbackRes.json()).toMatchObject({ error: 'service_unavailable' });
   });
 });
+describe('the version the service shows', () => {
+  it('is the one /api/health reports, not one the service reads itself', async () => {
+    vi.stubEnv('SERVICE_VERSION', '7.7.7');
+    vi.resetModules();
+    const { config } = await import('../src/lib/server');
+    expect(config.version).toBe('7.7.7');
+  });
+});

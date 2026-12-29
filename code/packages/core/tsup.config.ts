@@ -32,6 +32,16 @@ const externalizeCoreUiPlugin = {
   },
 };
 
+const externalizeClientShellPlugin = {
+  name: 'externalize-client-shell',
+  setup(build: { onResolve: (opts: { filter: RegExp }, cb: () => { path: string; external: boolean }) => void }) {
+    build.onResolve({ filter: /^\.\/index\.js$/ }, () => ({
+      path: '@agent-fabric/core/next/shell-client',
+      external: true,
+    }));
+  },
+};
+
 export default defineConfig([
   {
     ...shared,
@@ -87,10 +97,20 @@ export default defineConfig([
     ...shared,
     // Keep `@agent-fabric/core/ui` external in `next/index` too so `ServiceShell`
     // shares the same `ThemeProvider` context as `ServiceDocument`.
+    // `next/shell-client` is the same client shell under a name the server build
+    // below can import: `next/index` itself resolves to that build on the server.
     entry: {
       'next/index': 'src/next/index.tsx',
+      'next/shell-client': 'src/next/index.tsx',
     },
     esbuildPlugins: [externalizeCoreUiPlugin],
+  },
+  {
+    ...shared,
+    entry: {
+      'next/server': 'src/next/server.tsx',
+    },
+    esbuildPlugins: [externalizeClientShellPlugin],
   },
   {
     ...shared,

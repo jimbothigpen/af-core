@@ -13,10 +13,6 @@ vi.mock('next/headers', () => ({
   })),
 }));
 
-vi.mock('next/font/google', () => ({
-  Montserrat: () => ({ variable: '--font-montserrat' }),
-}));
-
 vi.mock('next/navigation', () => ({
   usePathname: () => '/',
 }));

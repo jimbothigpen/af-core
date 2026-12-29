@@ -1388,6 +1388,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'userLabel',
       ],
       '@agent-fabric/core/next': ['ServiceShell'],
+      '@agent-fabric/core/next/server': ['ServiceShell'],
+      '@agent-fabric/core/next/shell-client': ['ServiceShell'],
       '@agent-fabric/core/next/document': ['ServiceDocument'],
     },
     appliesWhen: 'The service renders a web UI.',

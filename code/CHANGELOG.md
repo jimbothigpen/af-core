@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): core supplies the suite font. `styles.css` declares Montserrat from files in `dist/fonts`, and the Tailwind `font-sans` stack no longer reads `--font-montserrat`. Upgrade: remove the `next/font` `Montserrat` load and `fontClassName` from the root layout, and keep `@import '@agent-fabric/core/styles.css'` in `globals.css`.
+- **Behavior change** (`@agent-fabric/core`): rendered from a server component, `ServiceShell` shows the version `/api/health` reports (`resolveVersion()`, through the new `react-server` export of `@agent-fabric/core/next`) in place of `service.version`. Upgrade: remove `version` from `ServiceShell` and `createHealthHandler`, and render `ServiceShell` from a server component.
+- **Breaking** (`@agent-fabric/verify`): the default gate has a new check, `supplied`. It fails on a service's own font load, on a `version` given to `ServiceShell` or `createHealthHandler`, on a client component that renders `ServiceShell`, and on `@agent-fabric/verify` or `@agent-fabric/models` at another version than `@agent-fabric/core`. A repair on the same core keeps the same versions.
+
 ### Fixed
 
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)

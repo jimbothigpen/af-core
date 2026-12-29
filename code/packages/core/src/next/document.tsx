@@ -8,7 +8,7 @@ import { ThemeProvider } from '../ui/index.js';
 
 export interface ServiceDocumentProps {
   children: ReactNode;
-  /** CSS class name (e.g. `montserrat.variable`) applied to `<html>` for the suite font. */
+  /** @deprecated `styles.css` supplies the suite font; `af-verify` fails a service that passes this. */
   fontClassName?: string;
   /** Address of the user's preferences, where the theme switch saves; `false` keeps the theme in the browser only. */
   preferencesPath?: string | false;
