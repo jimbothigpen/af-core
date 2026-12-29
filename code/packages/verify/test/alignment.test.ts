@@ -828,3 +828,33 @@ describe('sign-on routes', () => {
     expect(state(report, 'oidc')).toBe('excepted');
   });
 });
+
+describe('hand-drawn service SVGs', () => {
+  const suiteIcons = catalogue.find((item) => item.id === 'suite-icons')!;
+  const own = (code: string) =>
+    checkAlignment(service({ 'src/component.tsx': code }), [suiteIcons]).entries[0]!.own;
+
+  it('does not flag data-drawn SVG charts', () => {
+    const code = `
+      export function LineChart({ width, height, linePath, pts }: { width: number; height: number; linePath: string; pts: string }) {
+        return (
+          <div>
+            <svg viewBox={\`0 0 \${width} \${height}\`}><path d={linePath} /></svg>
+            <svg viewBox="0 0 600 300"><path d="M0 100 L600 50" /></svg>
+            <svg viewBox="0 0 24 24" width="100%" height={240}><polyline points={pts} /></svg>
+            <svg viewBox="0 0 24 24"><path d={linePath} /></svg>
+          </div>
+        );
+      }`;
+    expect(own(code)).toEqual([]);
+  });
+
+  it('still flags hand-drawn icon SVGs', () => {
+    const dir = service({
+      'src/viewbox-icon.tsx': `export const IconA = () => <svg viewBox="0 0 24 24" className="w-5 h-5"><path d="M12 2L2 7l10 5 10-5-10-5z" /></svg>;`,
+      'src/sized-icon.tsx': `export const IconB = () => <svg width={20} height={20} fill="none"><path d="M4 6h16M4 12h16" /></svg>;`,
+    });
+    const findings = checkAlignment(dir, [suiteIcons]).entries[0]!.own;
+    expect(findings.map((item) => item.file).sort()).toEqual(['src/sized-icon.tsx', 'src/viewbox-icon.tsx']);
+  });
+});
