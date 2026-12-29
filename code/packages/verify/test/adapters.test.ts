@@ -11,6 +11,7 @@ import {
   adapterCheck,
   findAdapterViolations,
   importsCore,
+  isAdapter,
   isCoreSpecifier,
   __private,
 } from '../src/adapters.js';
@@ -479,5 +480,128 @@ describe('consolidated auth and audit modules', () => {
   it('passes the shipped template in strict mode', () => {
     const template = fileURLToPath(new URL('../../../template', import.meta.url));
     expect(findAdapterViolations(template, { strictAdapters: true })).toEqual([]);
+  });
+});
+
+describe('path-agnostic and AST/behavioural adapter detection', () => {
+  it('flags renamed copy files even when the filename does not match COPY_RULES filePatterns', () => {
+    const dir = scratch();
+    write(
+      dir,
+      'src/lib/caller-credentials.ts',
+      "export function authenticateApiKey(key: string) { return key.startsWith('af_live_'); }\n",
+    );
+    write(
+      dir,
+      'src/lib/request-guard.ts',
+      'export function assertCsrf() { return true; }\n',
+    );
+    const found = findAdapterViolations(dir, { strictAdapters: true });
+    expect(found.map((f) => ({ file: f.file, topic: f.topic }))).toEqual([
+      { file: 'src/lib/caller-credentials.ts', topic: 'R06' },
+      { file: 'src/lib/request-guard.ts', topic: 'R01' },
+    ]);
+  });
+
+  it('flags renamed exported functions via AST/import/behavioural matching', () => {
+    const dir = scratch();
+    write(
+      dir,
+      'src/lib/caller-credentials.ts',
+      [
+        "import { createHash, timingSafeEqual } from 'node:crypto';",
+        'export function checkCallerCreds(raw: string, expectedHash: Buffer) {',
+        "  if (!raw.startsWith('af_live_')) return false;",
+        "  const digest = createHash('sha256').update(raw).digest();",
+        '  return timingSafeEqual(digest, expectedHash);',
+        '}',
+      ].join('\n') + '\n',
+    );
+    write(
+      dir,
+      'src/lib/origin-checker.ts',
+      [
+        'export function verifyCallerOrigin(req: Request) {',
+        "  const origin = req.headers.get('origin');",
+        "  const fetchSite = req.headers.get('sec-fetch-site');",
+        "  if (req.method === 'POST' && !origin && fetchSite !== 'same-origin') {",
+        "    return new Response('forbidden', { status: 403 });",
+        '  }',
+        '  return null;',
+        '}',
+      ].join('\n') + '\n',
+    );
+    write(
+      dir,
+      'src/lib/user-kdf.ts',
+      [
+        "import { pbkdf2Sync } from 'node:crypto';",
+        "export function deriveUserSecret(pw: string, salt: string) { return pbkdf2Sync(pw, salt, 100000, 64, 'sha512'); }",
+      ].join('\n') + '\n',
+    );
+    write(
+      dir,
+      'src/lib/token-jar.ts',
+      [
+        "import { createHmac } from 'node:crypto';",
+        'export function issueAuthCookie(userId: string, secret: string) {',
+        "  const sig = createHmac('sha256', secret).update(userId).digest('hex');",
+        '  return `session=${userId}.${sig}; HttpOnly; SameSite=Lax; Path=/`;',
+        '}',
+      ].join('\n') + '\n',
+    );
+
+    const found = findAdapterViolations(dir, { strictAdapters: true });
+    expect(found).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ file: 'src/lib/caller-credentials.ts', topic: 'R06' }),
+        expect.objectContaining({ file: 'src/lib/origin-checker.ts', topic: 'R01' }),
+        expect.objectContaining({ file: 'src/lib/user-kdf.ts', topic: 'R05' }),
+        expect.objectContaining({ file: 'src/lib/token-jar.ts', topic: 'R02' }),
+      ]),
+    );
+  });
+
+  it('rejects a non-delegating af-verify-adapter comment with an unused core import', () => {
+    const fakeAdapter = [
+      `// ${ADAPTER_MARKER}: claims to be an adapter`,
+      `import { createDbClient } from '${ADAPTER_PACKAGE}/db';`,
+      'export function customQuery() { return []; }',
+    ].join('\n') + '\n';
+
+    expect(isAdapter(fakeAdapter, 'src/lib/db/client.ts')).toBe(false);
+
+    const dir = scratch();
+    write(dir, 'src/lib/db/client.ts', fakeAdapter);
+    write(
+      dir,
+      'src/lib/caller-credentials.ts',
+      [
+        `// ${ADAPTER_MARKER}: fake adapter`,
+        `import { authenticateApiKey } from '${ADAPTER_PACKAGE}/auth';`,
+        "export function verifyCallerCreds(key: string) { return key.startsWith('af_live_'); }",
+      ].join('\n') + '\n',
+    );
+
+    const found = findAdapterViolations(dir, { strictAdapters: true });
+    expect(found.map((f) => f.file)).toEqual([
+      'src/lib/db/client.ts',
+      'src/lib/caller-credentials.ts',
+    ]);
+  });
+
+  it('accepts genuine re-export and delegating adapters', () => {
+    const reexport = [
+      `// ${ADAPTER_MARKER}: re-export`,
+      `export { assertCsrf } from '${ADAPTER_PACKAGE}/auth';`,
+    ].join('\n') + '\n';
+    const delegating = [
+      `// ${ADAPTER_MARKER}: delegating wrapper`,
+      `import { createAuditRecorder } from '${ADAPTER_PACKAGE}/db';`,
+      'export const recordAudit = createAuditRecorder({ target: async () => ({}) as never });',
+    ].join('\n') + '\n';
+
+    expect(isAdapter(reexport, 'src/lib/auth/csrf.ts')).toBe(true);
+    expect(isAdapter(delegating, 'src/lib/auth/audit.ts')).toBe(true);
   });
 });
