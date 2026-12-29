@@ -858,3 +858,53 @@ describe('hand-drawn service SVGs', () => {
     expect(findings.map((item) => item.file).sort()).toEqual(['src/sized-icon.tsx', 'src/viewbox-icon.tsx']);
   });
 });
+
+describe('OpenAI-compatible server and client', () => {
+  const aiClient = (text: string, files: Record<string, string>): string[] =>
+    checkAlignment(service(files), [entry('x', { replaces: [text] })]).entries[0]!.own.map((item) => item.file);
+
+  it('does not take a service\'s own /v1/models route or declaration as discovery', () => {
+    expect(aiClient('custom /v1/models discovery', {
+      'src/lib/openapi.ts': `export const spec = { paths: { '/api/v1/models': { get: { summary: 'List models' } } } };`,
+      'src/lib/routes.ts': `export const routes = [{ method: 'GET', path: '/api/v1/models', summary: 'List models' }];`,
+      'src/server.ts': `app.get('/v1/models', (req, res) => res.json({ data: [] }));\nrouter.get('/v1/models', async function list() {});`,
+    })).toEqual([]);
+  });
+
+  it('takes a call of /v1/models as discovery', () => {
+    expect(aiClient('custom /v1/models discovery', {
+      'src/fetch.ts': 'export const list = (baseUrl: string) => fetch(`${baseUrl}/v1/models`);',
+      'src/url.ts': `export const url = (base: string) => new URL('/api/v1/models', base);`,
+      'src/request.ts': `send({ method: 'GET', path: '/v1/models' });`,
+      'src/get.ts': `client.get('/v1/models', { headers });`,
+      'src/node.ts': `https.get('https://api.example.com/v1/models', (res) => read(res));`,
+      'src/options.ts': `export const options = { endpoint: '/v1/models' };`,
+    })).toEqual(['src/fetch.ts', 'src/get.ts', 'src/node.ts', 'src/options.ts', 'src/request.ts', 'src/url.ts']);
+  });
+
+  it('does not take a served [DONE] as a check', () => {
+    expect(aiClient('manual SSE [DONE] checks', {
+      'src/app/api/v1/chat/completions/route.ts': `
+        export function POST() {
+          return new Response(new ReadableStream({ start(c) {
+            c.enqueue(encoder.encode('data: [DONE]\\n\\n'));
+            send('[DONE]');
+            stream.writeSSE({ data: '[DONE]' });
+            res.write(\`data: [DONE]\`);
+          } }));
+        }`,
+      'src/constant.ts': `export const DONE = 'data: [DONE]';\nres.write(DONE);`,
+    })).toEqual([]);
+  });
+
+  it('takes a comparison with [DONE] as a check', () => {
+    expect(aiClient('manual SSE [DONE] checks', {
+      'src/equal.ts': `export const end = (line: string) => line === '[DONE]';`,
+      'src/trim.ts': `export const end = (data: string) => data.trim() !== 'data: [DONE]';`,
+      'src/switch.ts': `switch (data) { case '[DONE]': break; }`,
+      'src/includes.ts': `export const end = (chunk: string) => chunk.includes('[DONE]');`,
+      'src/starts.ts': `export const end = (chunk: string) => chunk.startsWith('data: [DONE]');`,
+      'src/named.ts': `const DONE = '[DONE]';\nexport const end = (data: string) => data === DONE;`,
+    })).toEqual(['src/equal.ts', 'src/includes.ts', 'src/named.ts', 'src/starts.ts', 'src/switch.ts', 'src/trim.ts']);
+  });
+});
