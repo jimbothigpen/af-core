@@ -400,25 +400,32 @@ function collectCssFiles(rootDir: string): string[] {
   return collectFilesWithExtensions(rootDir, CSS_SOURCE_DIRS, CSS_EXTENSIONS);
 }
 
-function findDirectSidebarImports(cleaned: string): number[] {
+function findDirectSidebarImports(sf: ts.SourceFile): number[] {
+  const tsCompiler = getTs();
   const lines: number[] = [];
 
-  const defaultImportRe = /(?:^|[;\n])\s*import\s+Sidebar\s*(?:,|\bfrom\b)/g;
-  for (const match of cleaned.matchAll(defaultImportRe)) {
-    lines.push(lineNumberAt(cleaned, match.index ?? 0));
-  }
+  for (const stmt of sf.statements) {
+    if (
+      !tsCompiler.isImportDeclaration(stmt) ||
+      !tsCompiler.isStringLiteral(stmt.moduleSpecifier)
+    ) {
+      continue;
+    }
+    const mod = stmt.moduleSpecifier.text;
+    if (mod !== '@agent-fabric/core' && !mod.startsWith('@agent-fabric/core/')) continue;
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly) continue;
 
-  const namedImportRe = /(?:^|[;\n])\s*import\s+(?!type\b)(?:\*\s+as\s+\w+\s*,)?\s*\{([^}]+)\}\s*from\s*['"][^'"]+['"]/g;
-  for (const match of cleaned.matchAll(namedImportRe)) {
-    const clause = match[1] ?? '';
-    const specifiers = clause.split(',').map((part) => part.trim()).filter(Boolean);
-    for (const spec of specifiers) {
-      if (/^type\s+/.test(spec)) continue;
-      const parts = spec.split(/\s+as\s+/);
-      const imported = parts[0]?.trim();
-      const local = parts[1]?.trim();
-      if (imported === 'Sidebar' || local === 'Sidebar') {
-        lines.push(lineNumberAt(cleaned, match.index ?? 0));
+    if (clause.name?.text === 'Sidebar') {
+      lines.push(lineOfNode(sf, clause.name));
+    }
+    if (clause.namedBindings && tsCompiler.isNamedImports(clause.namedBindings)) {
+      for (const spec of clause.namedBindings.elements) {
+        if (spec.isTypeOnly) continue;
+        const imported = (spec.propertyName ?? spec.name).text;
+        if (imported === 'Sidebar') {
+          lines.push(lineOfNode(sf, spec));
+        }
       }
     }
   }
@@ -481,26 +488,49 @@ function findAppShellSlotFindings(cleaned: string): Array<{ line: number; slot: 
   return results;
 }
 
-function findCustomChromeDefinitions(cleaned: string): Array<{ line: number; name: string }> {
+function jsxTagIdentifier(tag: ts.JsxTagNameExpression): string | undefined {
+  const tsCompiler = getTs();
+  return tsCompiler.isIdentifier(tag) ? tag.text : undefined;
+}
+
+function enclosingComponentName(node: ts.Node, fallback: string): string {
+  const tsCompiler = getTs();
+  let cur: ts.Node | undefined = node.parent;
+  while (cur) {
+    if (tsCompiler.isFunctionDeclaration(cur) && cur.name) return cur.name.text;
+    if (tsCompiler.isVariableDeclaration(cur) && tsCompiler.isIdentifier(cur.name)) {
+      return cur.name.text;
+    }
+    if (tsCompiler.isClassDeclaration(cur) && cur.name) return cur.name.text;
+    if (tsCompiler.isMethodDeclaration(cur) && tsCompiler.isIdentifier(cur.name)) {
+      return cur.name.text;
+    }
+    cur = cur.parent;
+  }
+  return fallback;
+}
+
+function findCustomChromeDefinitions(sf: ts.SourceFile): Array<{ line: number; name: string }> {
+  const tsCompiler = getTs();
   const results: Array<{ line: number; name: string }> = [];
-  const fnOrClassRe =
-    /(?:^|[;\n])\s*(?:export\s+(?:default\s+)?)?(?:function\*?\s+|class\s+)(AppChrome|Sidebar)\b/g;
-  for (const match of cleaned.matchAll(fnOrClassRe)) {
-    results.push({
-      line: lineNumberAt(cleaned, match.index ?? 0),
-      name: match[1]!,
-    });
-  }
 
-  const varRe =
-    /(?:^|[;\n])\s*(?:export\s+)?(?:const|let|var)\s+(AppChrome|Sidebar)\s*(?::[^=\n]+)?=/g;
-  for (const match of cleaned.matchAll(varRe)) {
-    results.push({
-      line: lineNumberAt(cleaned, match.index ?? 0),
-      name: match[1]!,
-    });
-  }
+  const visit = (node: ts.Node): void => {
+    const tag = tsCompiler.isJsxElement(node)
+      ? jsxTagIdentifier(node.openingElement.tagName)
+      : tsCompiler.isJsxSelfClosingElement(node)
+        ? jsxTagIdentifier(node.tagName)
+        : undefined;
+    if (tag === 'aside' || tag === 'nav') {
+      results.push({
+        line: lineOfNode(sf, node),
+        name: enclosingComponentName(node, `<${tag}>`),
+      });
+      return;
+    }
+    tsCompiler.forEachChild(node, visit);
+  };
 
+  tsCompiler.forEachChild(sf, visit);
   return results;
 }
 
@@ -1218,8 +1248,68 @@ function checkTailwindConfig(dir: string): UiFinding[] {
   ];
 }
 
-function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
-  if (basename(rel).toLowerCase() !== 'globals.css') return [];
+function collectRootLayoutCssImports(dir: string, layoutRel: string): Set<string> {
+  const tsCompiler = getTs();
+  const imported = new Set<string>();
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, layoutRel), 'utf8');
+  } catch {
+    return imported;
+  }
+  const sf = parseSourceFile(layoutRel, raw);
+  const layoutDir = dirname(join(dir, layoutRel));
+
+  const addSpec = (spec: string): void => {
+    if (!spec.toLowerCase().endsWith('.css')) return;
+    if (spec.startsWith('./') || spec.startsWith('../')) {
+      const relCss = relative(dir, resolve(layoutDir, spec)).replace(/\\/g, '/');
+      if (relCss && !relCss.startsWith('..')) imported.add(relCss);
+      return;
+    }
+    if (spec.startsWith('@/') || spec.startsWith('~/')) {
+      const sub = spec.slice(2);
+      if (existsSync(join(dir, 'src', sub))) {
+        imported.add(`src/${sub}`.replace(/\\/g, '/'));
+      } else if (existsSync(join(dir, sub))) {
+        imported.add(sub.replace(/\\/g, '/'));
+      }
+    }
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (
+      tsCompiler.isImportDeclaration(node) &&
+      !node.importClause?.isTypeOnly &&
+      tsCompiler.isStringLiteral(node.moduleSpecifier)
+    ) {
+      addSpec(node.moduleSpecifier.text);
+    } else if (
+      tsCompiler.isCallExpression(node) &&
+      tsCompiler.isIdentifier(node.expression) &&
+      node.expression.text === 'require' &&
+      node.arguments.length === 1 &&
+      tsCompiler.isStringLiteral(node.arguments[0]!)
+    ) {
+      addSpec(node.arguments[0]!.text);
+    }
+    tsCompiler.forEachChild(node, visit);
+  };
+
+  tsCompiler.forEachChild(sf, visit);
+  return imported;
+}
+
+function checkStrictGlobalsCss(
+  rel: string,
+  cleaned: string,
+  layoutCssFiles: ReadonlySet<string>,
+): UiFinding[] {
+  const normalizedRel = rel.replace(/\\/g, '/');
+  if (basename(rel).toLowerCase() !== 'globals.css' && !layoutCssFiles.has(normalizedRel)) {
+    return [];
+  }
+  const fileLabel = basename(rel);
   const findings: UiFinding[] = [];
   const lines = cleaned.split(/\r?\n/);
   const allowedCoreImport =
@@ -1240,7 +1330,7 @@ function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
       kind: 'invalid-globals-css',
       severity: 'error',
       message:
-        'globals.css may only import @agent-fabric/core/styles.css and @tailwind directives',
+        `${fileLabel} may only import @agent-fabric/core/styles.css and @tailwind directives`,
     });
   });
   if (!hasCoreImport) {
@@ -1249,7 +1339,7 @@ function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
       line: 1,
       kind: 'invalid-globals-css',
       severity: 'error',
-      message: 'globals.css must import @agent-fabric/core/styles.css',
+      message: `${fileLabel} must import @agent-fabric/core/styles.css`,
     });
   }
   return findings;
@@ -1405,18 +1495,98 @@ export function reportUnusedCoreParts(dir: string): string {
   return lines.join('\n');
 }
 
-/** Scans a service directory for Suite Chrome contract violations and token drift. */
-const SIGN_IN_PATH = /(?:log-?in|sign-?in)/i;
-const PASSWORD_INPUT = /<(?:input|Input)\b[^<]*?\btype\s*=\s*\{?\s*["']password["']/;
-const CORE_LOGIN_SCREEN = /import\s*\{[^}]*\bLoginScreen\b[^}]*\}\s*from\s*["']@agent-fabric\/core\/ui["']/;
-const CORE_SIGN_IN_ROUTE = /["'`]\/api\/auth\/(?:login\b|oidc\/login\b)/;
+const PASSWORD_CHANGE_PATH = /(?:change|reset|update|set|new)-?password/i;
+const CORE_SIGN_IN_ROUTE = /\/api\/auth\/(?:login\b|oidc\/login\b)/;
+
+function exprContainsStringValue(node: ts.Node, target: string): boolean {
+  const tsCompiler = getTs();
+  if (tsCompiler.isStringLiteralLike(node)) return node.text === target;
+  let found = false;
+  tsCompiler.forEachChild(node, (child) => {
+    if (!found && exprContainsStringValue(child, target)) found = true;
+  });
+  return found;
+}
+
+function isPasswordInputElement(node: ts.JsxOpeningLikeElement): boolean {
+  const tsCompiler = getTs();
+  for (const attr of node.attributes.properties) {
+    if (!tsCompiler.isJsxAttribute(attr) || !tsCompiler.isIdentifier(attr.name) || !attr.initializer) {
+      continue;
+    }
+    if (attr.name.text === 'type' && exprContainsStringValue(attr.initializer, 'password')) {
+      return true;
+    }
+    if (
+      attr.name.text === 'autoComplete' &&
+      exprContainsStringValue(attr.initializer, 'current-password')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function subtreeHasPasswordInput(node: ts.Node): boolean {
+  const tsCompiler = getTs();
+  let found = false;
+  const visit = (cur: ts.Node): void => {
+    if (found) return;
+    if (tsCompiler.isJsxElement(cur) && isPasswordInputElement(cur.openingElement)) {
+      found = true;
+      return;
+    }
+    if (tsCompiler.isJsxSelfClosingElement(cur) && isPasswordInputElement(cur)) {
+      found = true;
+      return;
+    }
+    tsCompiler.forEachChild(cur, visit);
+  };
+  tsCompiler.forEachChild(node, visit);
+  return found;
+}
 
 /** The reason a file is a private sign-in view that core's `LoginPage` replaces, else `undefined`. */
-function findCustomLoginView(rel: string, cleaned: string): string | undefined {
-  if (SIGN_IN_PATH.test(rel) && PASSWORD_INPUT.test(cleaned)) return 'own sign-in form';
-  if (CORE_LOGIN_SCREEN.test(cleaned) && CORE_SIGN_IN_ROUTE.test(cleaned)) {
-    return 'own wiring of LoginScreen to the sign-in routes';
+function findCustomLoginView(rel: string, sf: ts.SourceFile): string | undefined {
+  const tsCompiler = getTs();
+  if (!PASSWORD_CHANGE_PATH.test(rel)) {
+    let hasLoginForm = false;
+    const visitForm = (node: ts.Node): void => {
+      if (hasLoginForm) return;
+      if (
+        tsCompiler.isJsxElement(node) &&
+        jsxTagIdentifier(node.openingElement.tagName) === 'form' &&
+        subtreeHasPasswordInput(node)
+      ) {
+        hasLoginForm = true;
+        return;
+      }
+      tsCompiler.forEachChild(node, visitForm);
+    };
+    tsCompiler.forEachChild(sf, visitForm);
+    if (hasLoginForm) return 'own sign-in form';
   }
+
+  const importsLoginScreen = collectCoreImports(sf).some(
+    (imp) => !imp.isTypeOnly && imp.module === '@agent-fabric/core/ui' && imp.imported === 'LoginScreen',
+  );
+  if (importsLoginScreen) {
+    let wiresSignInRoute = false;
+    const visitRoute = (node: ts.Node): void => {
+      if (wiresSignInRoute) return;
+      if (
+        (tsCompiler.isStringLiteralLike(node) && CORE_SIGN_IN_ROUTE.test(node.text)) ||
+        (tsCompiler.isTemplateExpression(node) && CORE_SIGN_IN_ROUTE.test(node.getText(sf)))
+      ) {
+        wiresSignInRoute = true;
+        return;
+      }
+      tsCompiler.forEachChild(node, visitRoute);
+    };
+    tsCompiler.forEachChild(sf, visitRoute);
+    if (wiresSignInRoute) return 'own wiring of LoginScreen to the sign-in routes';
+  }
+
   return undefined;
 }
 
@@ -1479,6 +1649,8 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     findings.push(...checkCorePackageVersions(dir, options.publishedVersions));
   }
 
+  const layoutCssFiles = layoutRel ? collectRootLayoutCssImports(dir, layoutRel) : new Set<string>();
+
   const uiFiles = collectUiFiles(dir);
   for (const rel of uiFiles) {
     let raw: string;
@@ -1488,8 +1660,9 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       continue;
     }
     const cleaned = stripCommentsKeepLines(raw);
+    const sf = parseSourceFile(rel, raw);
 
-    for (const line of findDirectSidebarImports(cleaned)) {
+    for (const line of findDirectSidebarImports(sf)) {
       findings.push({
         file: rel,
         line,
@@ -1499,7 +1672,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
-    const customLogin = findCustomLoginView(rel, cleaned);
+    const customLogin = findCustomLoginView(rel, sf);
     if (customLogin) {
       if (exceptions.has(rel)) {
         usedExceptions.add(rel);
@@ -1523,7 +1696,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
-    for (const { line, name } of findCustomChromeDefinitions(cleaned)) {
+    for (const { line, name } of findCustomChromeDefinitions(sf)) {
       findings.push({
         file: rel,
         line,
@@ -1570,7 +1743,14 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     }
   }
 
-  for (const rel of collectCssFiles(dir)) {
+  const cssFiles = Array.from(
+    new Set([
+      ...collectCssFiles(dir),
+      ...[...layoutCssFiles].filter((f) => existsSync(join(dir, f))),
+    ]),
+  ).sort();
+
+  for (const rel of cssFiles) {
     let raw: string;
     try {
       raw = readFileSync(join(dir, rel), 'utf8');
@@ -1580,7 +1760,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     const cleaned = stripCssCommentsKeepLines(raw);
     const cssFindings: UiFinding[] = [];
 
-    cssFindings.push(...checkStrictGlobalsCss(rel, cleaned));
+    cssFindings.push(...checkStrictGlobalsCss(rel, cleaned, layoutCssFiles));
 
     for (const match of cleaned.matchAll(CSS_GLOBAL_SELECTOR_RE)) {
       cssFindings.push({
