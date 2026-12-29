@@ -403,20 +403,32 @@ describe('template local auth, session revocation, and local-users router', () =
 
   it('CORE-028: no trusted address means no common ceiling across distinct usernames', async () => {
     vi.stubEnv('TRUST_PROXY', '0');
-    const { POST: postLogin } = await import('../src/app/api/auth/login/route');
+    vi.resetModules();
+    vi.doMock('@/lib/auth', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../src/lib/auth')>();
+      return {
+        ...actual,
+        authenticateLocalUser: vi.fn().mockResolvedValue(null),
+      };
+    });
+    try {
+      const { POST: postLogin } = await import('../src/app/api/auth/login/route');
 
-    for (let i = 1; i <= 25; i += 1) {
-      const res = await postLogin(
-        new Request('http://localhost:3000/api/auth/login', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ username: `spray-user-${i}`, password: 'wrong-password' }),
-        }),
-      );
-      expect(res.status).toBe(401);
+      for (let i = 1; i <= 25; i += 1) {
+        const res = await postLogin(
+          new Request('http://localhost:3000/api/auth/login', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username: `spray-user-${i}`, password: 'wrong-password' }),
+          }),
+        );
+        expect(res.status).toBe(401);
+      }
+    } finally {
+      vi.doUnmock('@/lib/auth');
+      vi.resetModules();
     }
-
-  }, 120_000); // 25 password hashes: over the 20s default on a loaded host
+  });
 
   it('CORE-029: /api/ready returns 503 and instrumentation fails fast in production without AUTH_SESSION_SECRET', async () => {
     const { GET: getReady } = await import('../src/app/api/ready/route');

@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`tests`): replace wall-clock elapsed-time assertions in `packages/core/test/ai/text.test.ts` with deterministic `Tiktoken.prototype.encode` piece-length checks, and stub `authenticateLocalUser` in `template/test/auth-routes.test.ts` (`CORE-028`) to avoid 25 real `scrypt` hashes on loaded hosts.
 - **Non-breaking** (`@agent-fabric/core`): the alignment check counts `rights-and-audit-contract` as used when a service imports `authenticateActor` or `createAuditRecorder`, so `af-template` passes it again. (57dad204)
 - **Non-breaking** (`@agent-fabric/core`): `ActivityList` subscribes to named `activity` SSE frames by default and accepts `eventTypes` to subscribe to custom named SSE events (such as `task.claimed`).
 - **Non-breaking** (`tests`): tests no longer time out on a loaded host. The template runs at most 4 vitest workers; `testTimeout` and `hookTimeout` are `60_000` in the template and every package. (7e45f166)
