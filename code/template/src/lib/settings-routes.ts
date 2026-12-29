@@ -4,7 +4,7 @@ import { createSettingsRoutes } from '@agent-fabric/core/config';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { createMcpServerRegistry, createMcpServerRoutes } from '@agent-fabric/core/mcp';
 import { adminCsrf, authorizeActor, getSettingsManager, lazy, logRouteError, unavailable } from './admin';
-import { getDb, migrate } from './server';
+import { config, getDb, migrate } from './server';
 import { settingsSchema } from './settings';
 
 const getRoutes = lazy(async (env) => {
@@ -14,11 +14,13 @@ const getRoutes = lazy(async (env) => {
   const audit = createDbAuditStore(db);
   const csrf = adminCsrf(env);
   const authorize = (request: Request) => authorizeActor(request, env);
+  const service = config.service.replace(/^af-/, '');
   return {
     manager,
     settings: createSettingsRoutes({
       schema: settingsSchema,
       manager,
+      service,
       authorize,
       audit,
       env,
@@ -27,6 +29,7 @@ const getRoutes = lazy(async (env) => {
     }),
     mcpServers: createMcpServerRoutes({
       store: createMcpServerRegistry(db, { env }),
+      service,
       authorize,
       audit,
       csrf,

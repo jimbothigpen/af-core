@@ -361,6 +361,7 @@ export async function handleLocalUsersRequest(
   const router = createLocalUsersRouter({
     store,
     sessionManager,
+    service: config.service.replace(/^af-/, ''),
     authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     auditStore: createDbAuditStore(await getDb()),
     env,
@@ -393,6 +394,7 @@ export async function handleApiKeysRequest(
 
   const handler = createApiKeyRoutes({
     store: (tenantId) => createDbApiKeyStore(db, { service: config.service, tenantId }),
+    service: config.service.replace(/^af-/, ''),
     authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     userId: () => null,
     canManageAll: (actor) => actor.roles?.includes('admin') ?? false,
@@ -495,6 +497,7 @@ export async function handleAuditRequest(
 
   const handler = createAuditRoutes({
     client: db,
+    service: config.service.replace(/^af-/, ''),
     authenticate: (req) => keyActor ?? authenticateRequest(req, env),
     onError: (error, context) => {
       log.warn('audit route error', {

@@ -50,12 +50,13 @@ const getModelStore = lazy(async (env) => {
   const authorize = (request: Request) => authorizeActor(request, env);
   const audit = createDbAuditStore(db);
   const csrf = adminCsrf(env);
+  const service = config.service.replace(/^af-/, '');
   return {
     manager,
     registry,
     roles,
-    providerRoutes: createProviderRoutes({ registry, authorize, audit, csrf, onError: logRouteError('providers') }),
-    modelRoleRoutes: createModelRoleRoutes({ roles, registry, authorize, audit, csrf, env }),
+    providerRoutes: createProviderRoutes({ registry, service, authorize, audit, csrf, onError: logRouteError('providers') }),
+    modelRoleRoutes: createModelRoleRoutes({ roles, registry, service, authorize, audit, csrf, env }),
   };
 });
 

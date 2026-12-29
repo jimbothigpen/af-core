@@ -101,6 +101,12 @@ describe('audit trail', () => {
     expect((await audit(get('/api/audit', admin))).status).toBe(200);
     expect((await users(get('/api/auth/local-users', admin))).status).toBe(200);
 
+    const configWrite = await bearer(['template:config:write']);
+    expect((await keys.GET(get('/api/keys', configWrite))).status).toBe(403);
+    expect((await keys.POST(create(configWrite))).status).toBe(403);
+    expect((await audit(get('/api/audit', configWrite))).status).toBe(403);
+    expect((await users(get('/api/auth/local-users', configWrite))).status).toBe(403);
+
     const other = await bearer(['template:mcp:run']);
     expect((await keys.GET(get('/api/keys', other))).status).toBe(403);
     expect((await keys.POST(create(other))).status).toBe(403);
