@@ -503,17 +503,21 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     if (backend === 'sqlite') {
       client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
     } else {
+      const trgmSchema = await getPgTrgmSchema(pgUrl!);
       pgSchema = await createPgTestSchema(pgUrl!, 'fulltext_mode');
       client = await createDbClient({
         assertHa: false,
         backend: 'postgres',
-        databaseUrl: pgSchema.databaseUrl,
+        databaseUrl: withSearchPath(
+          pgSchema.databaseUrl,
+          trgmSchema ? [pgSchema.schemaName, trgmSchema] : [pgSchema.schemaName],
+        ),
       });
     }
     await execSql(client, DOCS_DDL);
     await insertDoc(client, 'fox', 'A quick fox.');
     await insertDoc(client, 'zebra', 'One zebra at the crossing.');
-    await insertDoc(client, 'both', 'The fox saw a zebra.');
+    await insertDoc(client, 'both', 'The quick zebra.');
     await runAdvisoryMigrations(client, { migrations: docsIndex() });
   });
 
@@ -524,13 +528,13 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
   });
 
   it.skipIf(Boolean(skip))("requires every term by default and with 'all'", async () => {
-    expect(await searchIds(client, 'fox zebra')).toEqual(['both']);
-    expect(await searchIds(client, 'fox zebra', 'all')).toEqual(['both']);
+    expect(await searchIds(client, 'quick zebra')).toEqual(['both']);
+    expect(await searchIds(client, 'quick zebra', 'all')).toEqual(['both']);
   });
 
   it.skipIf(Boolean(skip))("matches any term with 'any'", async () => {
-    expect(await searchIds(client, 'fox zebra', 'any')).toEqual(['both', 'fox', 'zebra']);
-    expect(await searchIds(client, 'fox giraffe', 'any')).toEqual(['both', 'fox']);
+    expect(await searchIds(client, 'quick zebra', 'any')).toEqual(['both', 'fox', 'zebra']);
+    expect(await searchIds(client, 'quick giraffe', 'any')).toEqual(['both', 'fox']);
   });
 
   it.skipIf(Boolean(skip))("accepts odd input with 'any'", async () => {
