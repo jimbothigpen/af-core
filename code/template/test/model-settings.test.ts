@@ -297,7 +297,11 @@ describe.each([
     await restart();
     session = await signIn();
     const settings = await (await (await routes.settings()).GET(request('GET', '/api/settings', session))).text();
-    expect(JSON.parse(settings).values).toEqual({ 'agent.decisions.retentionDays': 30 });
+    expect(JSON.parse(settings).values).toEqual({
+      'agent.decisions.retentionDays': 30,
+      'outbound.allowPrivate': true,
+      'outbound.allowedHosts': '',
+    });
     const servers = await (await (await routes.mcpServers()).GET(request('GET', '/api/mcp-servers', session))).text();
     expect(servers).toContain('https://93.184.215.14/mcp');
   });

@@ -51,11 +51,11 @@ describe('outbound settings of a copy of the template', () => {
       expect(response.status, await response.clone().text()).toBe(200);
     };
 
-    await expect(isDeliverableUrl('http://192.168.1.10/')).resolves.toBe(true);
+    await expect(isDeliverableUrl('http://192.168.1.10/')).resolves.toBe(true); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
     await save({ 'outbound.allowPrivate': false });
-    await expect(isDeliverableUrl('http://192.168.1.10/')).resolves.toBe(false);
-    await save({ 'outbound.allowedHosts': '192.168.1.10' });
-    await expect(isDeliverableUrl('http://192.168.1.10/')).resolves.toBe(true);
-    await expect(isDeliverableUrl('http://192.168.1.11/')).resolves.toBe(false);
+    await expect(isDeliverableUrl('http://192.168.1.10/')).resolves.toBe(false); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
+    await save({ 'outbound.allowedHosts': '192.168.1.10' }); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
+    await expect(isDeliverableUrl('http://192.168.1.10/')).resolves.toBe(true); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
+    await expect(isDeliverableUrl('http://192.168.1.11/')).resolves.toBe(false); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
   });
 });

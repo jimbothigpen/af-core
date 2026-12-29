@@ -10,7 +10,7 @@ const schema = defineSettings({ ...outboundSettingsDefinition });
 function setup(env: NodeJS.ProcessEnv = {}) {
   const manager = new ConfigManager({ schema, env });
   const route = createSettingsRoutes({
-    schema, manager, env, service: 'wiki',
+    schema, manager, env, service: 'wiki', audit: () => undefined,
     authorize: () => createActor({ subject: 'k', authMethod: 'api_key', scopes: ['wiki:admin'], roles: ['admin'] }),
   });
   const call = async (method: string, body?: unknown) => {
@@ -35,9 +35,9 @@ describe('outbound settings', () => {
 
   it('can be saved through the settings API', async () => {
     const { manager, call } = setup();
-    const reply = await call('PATCH', { 'outbound.allowPrivate': false, 'outbound.allowedHosts': 'db.lan' });
+    const reply = await call('PATCH', { 'outbound.allowPrivate': false, 'outbound.allowedHosts': 'db.example.test' });
     expect(reply.status, JSON.stringify(reply.body)).toBe(200);
-    expect(configManagerOutboundSettings(manager)).toEqual({ allowPrivate: false, allowedHosts: 'db.lan' });
+    expect(configManagerOutboundSettings(manager)).toEqual({ allowPrivate: false, allowedHosts: 'db.example.test' });
   });
 
   it.each([
@@ -52,6 +52,6 @@ describe('outbound settings', () => {
   });
 
   it('show the legacy host list', () => {
-    expect(setup({ SCRAPER_ALLOWED_INTERNAL_HOSTS: 'db.lan' }).manager.get('outbound.allowedHosts')).toBe('db.lan');
+    expect(setup({ SCRAPER_ALLOWED_INTERNAL_HOSTS: 'db.example.test' }).manager.get('outbound.allowedHosts')).toBe('db.example.test');
   });
 });
