@@ -52,6 +52,7 @@ describe('OIDC logout CSRF protection', () => {
   it.each<[string, Record<string, string>]>([
     ['a cross-site Origin', { origin: 'https://evil.example.test' }],
     ['Origin: null', { origin: 'null' }],
+    ['Origin: null from another site', { origin: 'null', 'sec-fetch-site': 'cross-site' }],
     ['a cross-site Sec-Fetch-Site without Origin', { 'sec-fetch-site': 'cross-site' }],
     ['a same-site Sec-Fetch-Site without Origin', { 'sec-fetch-site': 'same-site' }],
     ['a cross-site Referer without Origin', { referer: 'https://evil.example.test/page' }],
@@ -77,6 +78,8 @@ describe('OIDC logout CSRF protection', () => {
     ['the public Origin', { origin: APP }],
     ['Sec-Fetch-Site: same-origin', { 'sec-fetch-site': 'same-origin' }],
     ['a same-origin Referer', { referer: `${APP}/settings` }],
+    // A form post from a page with `Referrer-Policy: no-referrer`, the default of `applySecurityHeaders`.
+    ['Origin: null and Sec-Fetch-Site: same-origin', { origin: 'null', 'sec-fetch-site': 'same-origin' }],
   ])('revokes the session for a cookie POST with %s', async (_name, headers) => {
     const { cookie, logout, session } = await setup();
     const res = await logout({ cookie, ...headers });
