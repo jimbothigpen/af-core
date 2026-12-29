@@ -476,6 +476,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'DEFAULT_SCRYPT_PARAMS',
         'DEFAULT_SELF_PASSWORD_RPM',
         'LocalUserConflictError',
+        'LocalUserLastAdminError',
         'LocalUserNotFoundError',
         'LocalUserReadOnlyError',
         'authenticateLocalUser',

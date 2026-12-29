@@ -51,6 +51,7 @@ export type {
 export {
   DEFAULT_SCRYPT_PARAMS,
   LocalUserConflictError,
+  LocalUserLastAdminError,
   LocalUserNotFoundError,
   LocalUserReadOnlyError,
   PASSWORD_HASH_PREFIX,

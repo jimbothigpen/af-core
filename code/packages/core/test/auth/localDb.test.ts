@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_SCRYPT_PARAMS,
   LocalUserConflictError,
+  LocalUserLastAdminError,
   LocalUserReadOnlyError,
   authenticateLocalUser,
   bootstrapFirstRunAdmin,
@@ -19,6 +20,7 @@ import {
   type FirstRunStore,
 } from '../../src/auth/index.js';
 import { runAdvisoryMigrations, sqliteSchema, withTransaction, type SqliteDbClient } from '../../src/db/index.js';
+import { createPgTestSchema, getTestDatabaseUrl, logPgSkip } from '../pg/helpers.js';
 
 const FAST = { ...DEFAULT_SCRYPT_PARAMS, N: 1024 };
 
@@ -481,5 +483,51 @@ describe('createCompositeLocalUserStore & resolveLocalUserStore', () => {
     // Virtual env break-glass accounts safely no-op without throwing.
     await expect(revokeLocalUserSession(composite, 'env:root-admin')).resolves.toBeUndefined();
     await expect(composite.bumpSessionVersion?.('env:root-admin')).resolves.toBeUndefined();
+  });
+});
+
+async function expectOneAdminKept(store: ReturnType<typeof createDbLocalUserStore>): Promise<void> {
+  const [a, b] = [
+    await store.createUser({ username: 'admin-a', passwordHash: 'scrypt$unused', role: 'admin' }),
+    await store.createUser({ username: 'admin-b', passwordHash: 'scrypt$unused', role: 'admin' }),
+  ];
+  const results = await Promise.allSettled([
+    store.updateUserKeepingAdmin!(a.id, { isActive: false }),
+    store.updateUserKeepingAdmin!(b.id, { role: 'user' }),
+  ]);
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+    reason: expect.any(LocalUserLastAdminError),
+  });
+  const left = (await store.listUsers!()).filter((u) => u.isActive && u.role === 'admin');
+  expect(left).toHaveLength(1);
+
+  // An admin outside the store makes the change safe, and revokes sessions as updateUser does.
+  const disabled = await store.updateUserKeepingAdmin!(left[0]!.id, { isActive: false }, undefined, {
+    otherActiveAdmin: true,
+  });
+  expect(disabled).toMatchObject({ isActive: false, sessionVersion: 2 });
+  await expect(store.updateUserKeepingAdmin!('missing', { isActive: false })).resolves.toBeNull();
+}
+
+describe('updateUserKeepingAdmin', () => {
+  it('keeps one active admin under concurrent changes (SQLite)', async () => {
+    await expectOneAdminKept(createDbLocalUserStore(await createMemorySqliteClient()));
+  });
+
+  const databaseUrl = getTestDatabaseUrl();
+  if (!databaseUrl) logPgSkip('updateUserKeepingAdmin');
+  it.skipIf(!databaseUrl)('keeps one active admin under concurrent changes (PostgreSQL)', async () => {
+    const schema = await createPgTestSchema(databaseUrl!, 'last_admin');
+    const client = await schema.createClient();
+    try {
+      await runAdvisoryMigrations(client);
+      for (let round = 0; round < 10; round += 1) {
+        await expectOneAdminKept(createDbLocalUserStore(client, { tenantId: `tenant-${round}` }));
+      }
+    } finally {
+      await client.close();
+      await schema.drop();
+    }
   });
 });
