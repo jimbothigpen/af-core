@@ -30,6 +30,23 @@ export function getEnvOrFile(name: string, env: NodeJS.ProcessEnv = process.env)
   return inline.replace(TRAILING_NEWLINES, '');
 }
 
+/**
+ * The environment value of a setting: `env`, then each of `envAliases`. An empty boolean
+ * counts as unset when there is an alias to fall back to.
+ */
+export function getSettingEnvValue(
+  field: { type: string; env?: string; envAliases?: readonly string[] },
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const names = [...(field.env ? [field.env] : []), ...(field.envAliases ?? [])];
+  for (const name of names) {
+    const value = getEnvOrFile(name, env);
+    if (value === undefined || (field.envAliases && field.type === 'boolean' && value.trim() === '')) continue;
+    return value;
+  }
+  return undefined;
+}
+
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
 

@@ -325,3 +325,9 @@ describe('envExample', () => {
     for (const name of Object.keys(coreEnv)) expect(markdown).toContain(`| \`${name}\` |`);
   });
 });
+
+describe('outbound defaults in the env contract', () => {
+  it('allows private addresses when OUTBOUND_ALLOW_PRIVATE is unset', () => {
+    expect(coreEnv.OUTBOUND_ALLOW_PRIVATE).toMatchObject({ default: true });
+  });
+});

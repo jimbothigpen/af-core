@@ -4,9 +4,10 @@
  * by browser code, so keep server-only modules out.
  */
 
-import { defineSettings } from '@agent-fabric/core/config/schema';
+import { defineSettings, outboundSettingsDefinition } from '@agent-fabric/core/config/schema';
 
 export const settingsSchema = defineSettings({
+  ...outboundSettingsDefinition,
   'agent.decisions.retentionDays': {
     type: 'int',
     label: 'Decisions retention days',

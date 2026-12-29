@@ -8,7 +8,6 @@
 import { randomUUID } from 'node:crypto';
 import { normalizeTenantId, type Actor } from '../auth/actor.js';
 import { decryptSecret, encryptSecret } from '../config/crypto.js';
-import { getEnvBool } from '../config/env.js';
 import type { DbClient } from '../db/client.js';
 import { PublicError } from '../ops/errors.js';
 import { assertPublicUrl, resolveTargets, SafeFetchError } from '../net/safeFetch.js';
@@ -59,9 +58,9 @@ export interface ResolvedMcpServer {
 }
 
 export interface McpServerRegistryOptions {
-  /** Gives `APP_ENCRYPTION_KEY` and `OUTBOUND_ALLOW_PRIVATE`; defaults to `process.env`. */
+  /** Gives `APP_ENCRYPTION_KEY` and the `OUTBOUND_*` variables; defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
-  /** Overrides `OUTBOUND_ALLOW_PRIVATE`. */
+  /** Overrides the saved outbound setting and `OUTBOUND_ALLOW_PRIVATE`. */
   egress?: 'public' | 'private';
   /** Told when a stored server cannot be used (for example an unreadable auth value). */
   onError?: (error: unknown, context: { serverId: string }) => void;
@@ -159,9 +158,8 @@ function toRecord(row: Row): McpServerRecord {
 /** The store and resolver over core's tables. Needs `mcpServersMigrations`. */
 export function createMcpServerRegistry(db: DbClient, options: McpServerRegistryOptions = {}): McpServerRegistry {
   const env = options.env ?? process.env;
-  const egress =
-    options.egress ??
-    (getEnvBool('OUTBOUND_ALLOW_PRIVATE', getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', false, env), env) ? 'private' : 'public');
+  // Unset, each call follows the saved outbound settings, then `env`.
+  const egress = options.egress;
   const pg = db.backend === 'postgres';
   const bool = (value: boolean): unknown => (pg ? value : Number(value));
   const now = (): unknown => (pg ? new Date() : Date.now());
@@ -203,6 +201,7 @@ export function createMcpServerRegistry(db: DbClient, options: McpServerRegistry
       url: target.url,
       timeoutMs: target.timeoutMs,
       egress,
+      env,
       maxPages: 10,
       maxTools: 500,
       ...(target.authHeaderValue ? { headers: { [target.authHeaderName || 'Authorization']: target.authHeaderValue } } : {}),
@@ -289,7 +288,7 @@ export function createMcpServerRegistry(db: DbClient, options: McpServerRegistry
       try {
         const port = new URL(raw).port;
         const url = assertPublicUrl(raw, { allowedPorts: port ? [80, 443, port] : [80, 443] });
-        await resolveTargets(url, { egress });
+        await resolveTargets(url, { egress, env });
       } catch (error) {
         if (error instanceof SafeFetchError) {
           // A name that does not resolve now is checked again at every call.

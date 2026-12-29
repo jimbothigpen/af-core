@@ -385,9 +385,12 @@ per-response `formAction` CSP sources. The template forwards `PUBLIC_URL`.
 ## Networking
 
 `safeFetch` accepts `egress: 'public' | 'private' | 'any'` and always refuses
-cloud metadata and link-local addresses. `OUTBOUND_ALLOW_PRIVATE=true` maps
-to `'private'`; `SCRAPER_ALLOW_INTERNAL_URLS=true` is a deprecated warn-once
-alias. `allowedPorts` is an exact allow-list, defaulting to `[80, 443]`.
+cloud metadata and link-local addresses. With `egress` unset, private and
+loopback addresses are allowed (`'private'`) unless the saved setting
+`outbound.allowPrivate`, else `OUTBOUND_ALLOW_PRIVATE=false`, blocks them
+(`'public'`); `SCRAPER_ALLOW_INTERNAL_URLS` is a deprecated warn-once alias.
+`setOutboundSettingsProvider` (from `@agent-fabric/core/config`) supplies the
+saved settings. `allowedPorts` is an exact allow-list, defaulting to `[80, 443]`.
 `allowedHosts` and `OUTBOUND_ALLOWED_HOSTS` (with `SCRAPER_ALLOWED_INTERNAL_HOSTS`
 fallback) accept `host`, `host:port`, and `*.domain` (matching one or more
 subdomain labels, never the bare domain); listed hosts may resolve to private

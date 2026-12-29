@@ -130,6 +130,8 @@ export interface McpClientOptions {
   fetch?: typeof fetch;
   /** SSRF egress policy forwarded to `safeFetch`. */
   egress?: SafeFetchOptions['egress'];
+  /** Gives the `OUTBOUND_*` variables; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
   /**
    * Gives the addresses of a name in place of DNS, for every address check of every request and
    * redirect. The `egress` rules apply to what it returns.
@@ -287,7 +289,7 @@ function bodyTooLarge(limit: number, status: number, bytesRead: number): McpBody
 }
 
 type CheckedFetchOptions = Pick<SafeFetchOptions,
-  'method' | 'body' | 'egress' | 'resolve' | 'allowedPorts' | 'allowedHosts' | 'onResponseChunk' | 'signal'>
+  'method' | 'body' | 'egress' | 'env' | 'resolve' | 'allowedPorts' | 'allowedHosts' | 'onResponseChunk' | 'signal'>
   & { headers: Record<string, string>; timeoutMs: number; maxRedirects: number };
 
 /**
@@ -310,13 +312,13 @@ async function checkedFetch(send: typeof fetch, rawUrl: string, options: Checked
     work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
   try {
-    const { allowedPorts, allowedHosts, egress, resolve } = options;
+    const { allowedPorts, allowedHosts, egress, env, resolve } = options;
     let url = assertPublicUrl(rawUrl, { allowedPorts });
     let method = (options.method ?? 'GET').toUpperCase();
     let body = options.body;
     let headers = options.headers;
     for (let hop = 0; hop <= options.maxRedirects; hop += 1) {
-      await bounded(resolveTargets(url, { egress, allowedHosts, resolve }));
+      await bounded(resolveTargets(url, { egress, env, allowedHosts, resolve }));
       signal.throwIfAborted();
       const response = await bounded(send(url.href, {
         method, headers, body: body as BodyInit | undefined, redirect: 'manual', signal,
@@ -694,6 +696,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
       timeoutMs,
       maxRedirects,
       egress: options.egress,
+      env: options.env,
       resolve: options.resolve,
       allowedPorts,
       allowedHosts: options.allowedHosts,

@@ -254,8 +254,8 @@ describe('createGuardedFetch', () => {
     await expect(createGuardedFetch()('http://example.test', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('defaults to public egress regardless of ambient private settings', async () => {
-    await expect(createGuardedFetch()('http://127.0.0.1/')).rejects.toMatchObject({ code: 'blocked_address' });
+  it('refuses private addresses when the given env blocks them', async () => {
+    await expect(createGuardedFetch({ env: { OUTBOUND_ALLOW_PRIVATE: 'false' } })('http://127.0.0.1/')).rejects.toMatchObject({ code: 'blocked_address' });
   });
 
   it('rejects invalid HTTP status codes with invalid_response and closes the connection', async () => {
@@ -382,13 +382,13 @@ describe('createGuardedFetch', () => {
     const allowedByOption = createGuardedFetch({ allowedPorts: [port], allowedHosts: ['127.0.0.1'] });
     expect(await (await allowedByOption(url)).text()).toBe('ok');
 
-    const refusedByOption = createGuardedFetch({ allowedPorts: [port], allowedHosts: ['other.example.test'] });
+    const refusedByOption = createGuardedFetch({ allowedPorts: [port], allowedHosts: ['other.example.test'], env: { OUTBOUND_ALLOW_PRIVATE: 'false' } });
     await expect(refusedByOption(url)).rejects.toMatchObject({ code: 'blocked_address' });
 
-    const allowedByEnv = createGuardedFetch({ allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` } });
+    const allowedByEnv = createGuardedFetch({ allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'false', OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` } });
     expect(await (await allowedByEnv(url)).text()).toBe('ok');
 
-    const refusedByEnv = createGuardedFetch({ allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: 'other.example.test' } });
+    const refusedByEnv = createGuardedFetch({ allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'false', OUTBOUND_ALLOWED_HOSTS: 'other.example.test' } });
     await expect(refusedByEnv(url)).rejects.toMatchObject({ code: 'blocked_address' });
   });
 
@@ -399,7 +399,7 @@ describe('createGuardedFetch', () => {
     const prevPrivate = process.env.OUTBOUND_ALLOW_PRIVATE;
     try {
       delete process.env.OUTBOUND_ALLOWED_HOSTS;
-      delete process.env.OUTBOUND_ALLOW_PRIVATE;
+      process.env.OUTBOUND_ALLOW_PRIVATE = 'false';
       await expect(createGuardedFetch({ allowedPorts: [port] })(url)).rejects.toMatchObject({ code: 'blocked_address' });
 
       process.env.OUTBOUND_ALLOWED_HOSTS = '127.0.0.1';

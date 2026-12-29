@@ -5,6 +5,8 @@
  * so Next.js never analyses DB code for the Edge runtime.
  */
 
+import { configManagerOutboundSettings, setOutboundSettingsProvider } from '@agent-fabric/core/config';
+import { getSettingsManager } from './admin';
 import { config, log, migrate } from './server';
 
 export type MigrationState = 'pending' | 'done' | 'failed';
@@ -60,6 +62,12 @@ export function migrationState(): MigrationState {
 
 /** Runs migrations once per process; records (but does not throw) failures and retries every 30 s until done. */
 export function runBoot(): Promise<void> {
+  // Outgoing calls follow the saved `outbound.*` settings, including those saved by another process.
+  setOutboundSettingsProvider(async () => {
+    const manager = await getSettingsManager(process.env);
+    await manager.load();
+    return configManagerOutboundSettings(manager);
+  });
   bootPromise ??= attemptBoot();
   return bootPromise;
 }

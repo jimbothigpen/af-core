@@ -1,6 +1,6 @@
 import { isPlainObject } from '../auth/util.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
-import { getEnvBool, getEnvOrFile } from './env.js';
+import { getEnvBool, getEnvOrFile, getSettingEnvValue } from './env.js';
 import {
   ENCRYPTED_PREFIX,
   ENCRYPTED_V2_PREFIX,
@@ -758,9 +758,9 @@ export class ConfigManager {
 
   private getSchemaFallbackString(key: string): string | undefined {
     if (!this.schema) return undefined;
-    const envName = this.schema.getEnvName(key);
-    const envVal = envName ? getEnvOrFile(envName, this.env) : undefined;
-    if (envName && envVal !== undefined) {
+    const field = this.schema.get(key);
+    const envVal = field ? getSettingEnvValue(field, this.env) : undefined;
+    if (envVal !== undefined) {
       return envVal;
     }
     const def = this.schema.getDefault(key);
