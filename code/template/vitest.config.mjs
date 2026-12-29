@@ -15,6 +15,7 @@ export default defineConfig({
     // Many tests are CPU-bound (scrypt, TypeScript parsing, `next start`). One worker per core
     // on a busy host times them out; VITEST_MAX_WORKERS still overrides the cap.
     maxWorkers: Math.min(4, availableParallelism()),
+    hookTimeout: 60_000,
     testTimeout: 60_000,
   },
 });
