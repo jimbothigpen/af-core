@@ -23,7 +23,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities (`OPENAI_TIMEOUT_MS` must be a positive whole number of milliseconds `>= 1`, defaulting to `60000`, and invalid values such as `30s` are rejected by `assertCoreEnv()` and `resolveProviderConfig()`).
 - `@agent-fabric/core/agent` — single-agent execution loop (`run()` / `stream()`) with tool and MCP integration, plus Web Standard SSE helpers (`formatSseEvent`, `encodeSseEvent`, `createSseResponse`, `toSseResponse`, `parseSse`).
 - `@agent-fabric/core/ui` — `'use client'` React Suite Chrome (`SuiteShell`, `useSuiteSession`, `ThemeProvider`, `LoginScreen`, `LocalUsersPanel`, `AuthenticationSection`, `SettingsPage`, `Dialog`, `SecretOnceDialog`, `ConfirmDialog`, `Button`, `Input`, `Select`, `Textarea`, `Switch`, `Tabs`, `RequestState`, `Card`, `DataTable`, `EmptyState`, `FormField`, `PageHeader`, `PageLayout`, `Section`, `Toolbar`, `AssistantChat`, `SplitWorkspace`, `GenerativeWidgetView`).
-- `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`) and base theme styles.
+- `@agent-fabric/core/tailwind` and `@agent-fabric/core/styles.css` — design tokens (`afPreset`), base theme styles, and the Montserrat font files.
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
 - `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), `sendWebhook` / `isDeliverableUrl`, URL validation (`assertPublicUrl`), and response size caps.
 - `@agent-fabric/core/cache` — Redis/Sentinel config, fail-open `createCache`, `createGuardedCache` (per-operation deadline, independent cache/counter circuit breakers, `countInWindow`, `probe`, outage-safe `invalidate` / `subscribe` via `keysFor`), and pub-sub helpers.
@@ -385,9 +385,12 @@ per-response `formAction` CSP sources. The template forwards `PUBLIC_URL`.
 ## Networking
 
 `safeFetch` accepts `egress: 'public' | 'private' | 'any'` and always refuses
-cloud metadata and link-local addresses. `OUTBOUND_ALLOW_PRIVATE=true` maps
-to `'private'`; `SCRAPER_ALLOW_INTERNAL_URLS=true` is a deprecated warn-once
-alias. `allowedPorts` is an exact allow-list, defaulting to `[80, 443]`.
+cloud metadata and link-local addresses. With `egress` unset, private and
+loopback addresses are allowed (`'private'`) unless the saved setting
+`outbound.allowPrivate`, else `OUTBOUND_ALLOW_PRIVATE=false`, blocks them
+(`'public'`); `SCRAPER_ALLOW_INTERNAL_URLS` is a deprecated warn-once alias.
+`setOutboundSettingsProvider` (from `@agent-fabric/core/config`) supplies the
+saved settings. `allowedPorts` is an exact allow-list, defaulting to `[80, 443]`.
 `allowedHosts` and `OUTBOUND_ALLOWED_HOSTS` (with `SCRAPER_ALLOWED_INTERNAL_HOSTS`
 fallback) accept `host`, `host:port`, and `*.domain` (matching one or more
 subdomain labels, never the bare domain); listed hosts may resolve to private

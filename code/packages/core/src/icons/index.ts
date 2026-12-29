@@ -30,8 +30,6 @@ export type { NavIconName } from './navIcons.js';
 import { iconPalette } from '../tailwind/tokens.js';
 
 export interface ServiceMetadataOptions {
-  /** Document title. Defaults to `slug`. */
-  title?: string;
   /** Document description. */
   description?: string;
 }
@@ -42,8 +40,13 @@ export interface ServiceMetadataIconDescriptor {
   sizes?: string;
 }
 
+export interface ServiceTitleTemplate {
+  default: string;
+  template: string;
+}
+
 export interface ServiceMetadata {
-  title: string;
+  title: ServiceTitleTemplate;
   description?: string;
   icons: {
     icon: ServiceMetadataIconDescriptor[];
@@ -51,19 +54,47 @@ export interface ServiceMetadata {
   manifest: string;
 }
 
+export interface PageMetadataOptions {
+  /** Document description. */
+  description?: string;
+}
+
+export interface PageMetadata {
+  title: string;
+  description?: string;
+}
+
 export interface ServiceViewport {
   themeColor: string;
 }
 
 /**
+ * Formats a canonical page `<title>` for an Agent Fabric service:
+ * `<service>` on the start page and `<Page> - <service>` on sub-pages.
+ */
+export function formatPageTitle(slug: string, pageName?: string): string {
+  const service = slug.trim();
+  const page = pageName?.trim();
+  return page ? `${page} - ${service}` : service;
+}
+
+/**
  * Next.js-compatible `Metadata` object for an Agent Fabric service.
+ *
+ * Sets `title` to `{ default: slug, template: '%s - <slug>' }` so the start
+ * page renders `<service>` and sub-pages using {@link pageMetadata} render
+ * `<Page> - <service>` with no custom taglines.
  */
 export function serviceMetadata(
   slug: string,
   options: ServiceMetadataOptions = {},
 ): ServiceMetadata {
+  const service = slug.trim();
   return {
-    title: options.title ?? slug,
+    title: {
+      default: service,
+      template: `%s - ${service}`,
+    },
     ...(options.description !== undefined ? { description: options.description } : {}),
     icons: {
       icon: [
@@ -72,6 +103,27 @@ export function serviceMetadata(
       ],
     },
     manifest: '/manifest.json',
+  };
+}
+
+/**
+ * Next.js-compatible `Metadata` object for a service sub-page.
+ *
+ * Pass only the page name (e.g. `'Settings'`, `'Sign In'`, `'Error'`).
+ * Combined with the root layout's {@link serviceMetadata} template, this
+ * renders `<Page> - <service>`.
+ */
+export function pageMetadata(
+  pageName: string,
+  options: PageMetadataOptions = {},
+): PageMetadata {
+  const trimmed = pageName.trim();
+  if (!trimmed) {
+    throw new Error('pageMetadata requires a non-empty pageName');
+  }
+  return {
+    title: trimmed,
+    ...(options.description !== undefined ? { description: options.description } : {}),
   };
 }
 

@@ -3,7 +3,8 @@
  * (docs/ARCHITECTURE.md §3).
  *
  * Runs the standard gate against a service directory:
- *   tsc --noEmit · eslint · tests · build · public-repo scrub · MCP tool prefix · HTTP/MCP contract
+ *   tsc --noEmit · eslint · tests · build · public-repo scrub · MCP tool prefix ·
+ *   what core supplies (font, shown version, package versions) · HTTP/MCP contract
  *
  * Opt-in: adapters, ui, shell, contract (`--strict-contract`),
  * alignment (`--alignment`) and repo (`--strict-repo`).
@@ -20,6 +21,7 @@ import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } 
 import { httpCheck } from './http.js';
 import { mcpEventsCheck } from './mcpEvents.js';
 import { scrubCheck } from './scrub.js';
+import { suppliedCheck } from './supplied.js';
 import { toolPrefixCheck } from './toolPrefix.js';
 import { adapterCheck } from './adapters.js';
 import { alignmentCheck, compareAlignmentReportFiles } from './alignment.js';
@@ -70,6 +72,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
 
   checks.push({ name: 'scrub', check: scrubCheck([dir, ...options.scrubDirs]) });
   checks.push({ name: 'tool-prefix', check: toolPrefixCheck(dir) });
+  checks.push({ name: 'supplied', check: suppliedCheck(dir) });
   // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
     checks.push({

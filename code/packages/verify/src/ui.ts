@@ -176,7 +176,7 @@ function extractCssDeclarations(cleaned: string): Array<{ prop: string; value: s
 }
 
 /** Replaces comments with spaces while keeping line breaks intact for accurate line numbers. */
-function stripCommentsKeepLines(source: string): string {
+export function stripCommentsKeepLines(source: string): string {
   let out = '';
   let i = 0;
   const n = source.length;
@@ -228,7 +228,7 @@ function stripCommentsKeepLines(source: string): string {
 }
 
 /** Strips CSS `/* ... * /` comments while keeping line breaks and string literals intact. */
-function stripCssCommentsKeepLines(source: string): string {
+export function stripCssCommentsKeepLines(source: string): string {
   let out = '';
   let i = 0;
   const n = source.length;
@@ -815,6 +815,173 @@ function checkStrictRootLayout(dir: string, layoutRel: string): UiFinding[] {
   return findings;
 }
 
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  const tsCompiler = getTs();
+  let cur = expr;
+  while (
+    tsCompiler.isParenthesizedExpression(cur) ||
+    tsCompiler.isAsExpression(cur) ||
+    tsCompiler.isSatisfiesExpression(cur) ||
+    tsCompiler.isTypeAssertionExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function findObjectProperty(
+  obj: ts.ObjectLiteralExpression,
+  propName: string,
+): ts.ObjectLiteralElementLike | undefined {
+  const tsCompiler = getTs();
+  return obj.properties.find((prop) => {
+    if (
+      !tsCompiler.isPropertyAssignment(prop) &&
+      !tsCompiler.isShorthandPropertyAssignment(prop)
+    ) {
+      return false;
+    }
+    const name = tsCompiler.isIdentifier(prop.name)
+      ? prop.name.text
+      : tsCompiler.isStringLiteral(prop.name)
+        ? prop.name.text
+        : undefined;
+    return name === propName;
+  });
+}
+
+function checkCustomPageTitles(rel: string, raw: string): UiFinding[] {
+  const tsCompiler = getTs();
+  const sf = parseSourceFile(rel, raw);
+  const imports = collectCoreImports(sf);
+  const serviceMetaLocals = new Set(
+    imports
+      .filter((i) => !i.isTypeOnly && i.module === '@agent-fabric/core/icons' && i.imported === 'serviceMetadata')
+      .map((i) => i.localName),
+  );
+  const findings: UiFinding[] = [];
+
+  const checkReturnedObjectTitles = (node: ts.Node): void => {
+    if (tsCompiler.isReturnStatement(node) && node.expression) {
+      const expr = unwrapExpression(node.expression);
+      if (tsCompiler.isObjectLiteralExpression(expr)) {
+        const titleProp = findObjectProperty(expr, 'title');
+        if (titleProp) {
+          findings.push({
+            file: rel,
+            line: lineOfNode(sf, titleProp),
+            kind: 'custom-page-title',
+            severity: 'error',
+            message: 'generateMetadata defines custom "title"; use serviceMetadata or pageMetadata from @agent-fabric/core/icons',
+          });
+        }
+      }
+    }
+    tsCompiler.forEachChild(node, checkReturnedObjectTitles);
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (tsCompiler.isJsxOpeningElement(node) || tsCompiler.isJsxSelfClosingElement(node)) {
+      const tag = tsCompiler.isIdentifier(node.tagName) ? node.tagName.text : undefined;
+      if (tag === 'title') {
+        findings.push({
+          file: rel,
+          line: lineOfNode(sf, node),
+          kind: 'custom-page-title',
+          severity: 'error',
+          message: 'custom <title> tag is forbidden; use serviceMetadata or pageMetadata from @agent-fabric/core/icons',
+        });
+      }
+    }
+
+    if (
+      tsCompiler.isCallExpression(node) &&
+      tsCompiler.isIdentifier(node.expression) &&
+      serviceMetaLocals.has(node.expression.text) &&
+      node.arguments.length >= 2
+    ) {
+      const optionsArg = unwrapExpression(node.arguments[1]!);
+      if (tsCompiler.isObjectLiteralExpression(optionsArg)) {
+        const titleProp = findObjectProperty(optionsArg, 'title');
+        if (titleProp) {
+          findings.push({
+            file: rel,
+            line: lineOfNode(sf, titleProp),
+            kind: 'custom-page-title',
+            severity: 'error',
+            message:
+              'serviceMetadata() does not allow custom "title"; let core set "<service>" and use pageMetadata(pageName) on sub-pages',
+          });
+        }
+      }
+    }
+
+    if (
+      tsCompiler.isVariableDeclaration(node) &&
+      tsCompiler.isIdentifier(node.name) &&
+      node.name.text === 'metadata' &&
+      node.initializer
+    ) {
+      const init = unwrapExpression(node.initializer);
+      if (tsCompiler.isObjectLiteralExpression(init)) {
+        const titleProp = findObjectProperty(init, 'title');
+        if (titleProp) {
+          findings.push({
+            file: rel,
+            line: lineOfNode(sf, titleProp),
+            kind: 'custom-page-title',
+            severity: 'error',
+            message:
+              'metadata defines custom "title"; use serviceMetadata or pageMetadata from @agent-fabric/core/icons',
+          });
+        }
+      }
+    }
+
+    if (
+      tsCompiler.isFunctionDeclaration(node) &&
+      node.name?.text === 'generateMetadata' &&
+      node.body
+    ) {
+      checkReturnedObjectTitles(node.body);
+    }
+
+    if (
+      tsCompiler.isVariableDeclaration(node) &&
+      tsCompiler.isIdentifier(node.name) &&
+      node.name.text === 'generateMetadata' &&
+      node.initializer
+    ) {
+      const init = unwrapExpression(node.initializer);
+      if (tsCompiler.isArrowFunction(init) || tsCompiler.isFunctionExpression(init)) {
+        if (tsCompiler.isBlock(init.body)) {
+          checkReturnedObjectTitles(init.body);
+        } else {
+          const expr = unwrapExpression(init.body);
+          if (tsCompiler.isObjectLiteralExpression(expr)) {
+            const titleProp = findObjectProperty(expr, 'title');
+            if (titleProp) {
+              findings.push({
+                file: rel,
+                line: lineOfNode(sf, titleProp),
+                kind: 'custom-page-title',
+                severity: 'error',
+                message:
+                  'generateMetadata defines custom "title"; use serviceMetadata or pageMetadata from @agent-fabric/core/icons',
+              });
+            }
+          }
+        }
+      }
+    }
+
+    tsCompiler.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return findings;
+}
+
 function isReturnedRootJsx(node: ts.JsxOpeningElement | ts.JsxSelfClosingElement): boolean {
   const tsCompiler = getTs();
   let cur: ts.Node = tsCompiler.isJsxOpeningElement(node) ? node.parent : node;
@@ -1322,6 +1489,8 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
         message: `custom chrome component "${name}" is forbidden; use SuiteShell from @agent-fabric/core/ui`,
       });
     }
+
+    findings.push(...checkCustomPageTitles(rel, raw));
 
     const suppressableFindings: UiFinding[] = [];
     if (strictUi) {

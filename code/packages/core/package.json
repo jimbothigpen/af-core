@@ -68,9 +68,23 @@
       "default": "./dist/ui/index.js"
     },
     "./next": {
+      "react-server": {
+        "types": "./dist/next/server.d.ts",
+        "default": "./dist/next/server.js"
+      },
       "types": "./dist/next/index.d.ts",
       "import": "./dist/next/index.js",
       "default": "./dist/next/index.js"
+    },
+    "./next/server": {
+      "types": "./dist/next/server.d.ts",
+      "import": "./dist/next/server.js",
+      "default": "./dist/next/server.js"
+    },
+    "./next/shell-client": {
+      "types": "./dist/next/shell-client.d.ts",
+      "import": "./dist/next/shell-client.js",
+      "default": "./dist/next/shell-client.js"
     },
     "./next/document": {
       "types": "./dist/next/document.d.ts",
@@ -171,6 +185,7 @@
     }
   },
   "devDependencies": {
+    "@fontsource-variable/montserrat": "^6.0.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.20.7",

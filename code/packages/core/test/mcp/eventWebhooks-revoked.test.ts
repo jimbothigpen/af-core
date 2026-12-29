@@ -26,6 +26,13 @@ import {
   type SqlWebhookSubscriptionStore,
 } from '../../src/mcp/index.js';
 import { createSqlSecretStore } from '../../src/secrets/index.js';
+import {
+  apiKeyAuthToMcp,
+  authenticateApiKey,
+  createAfKeysClient,
+  createAfKeysWebhookAllowedCheck,
+} from '../../src/auth/index.js';
+import { fakeAfKeys } from '../../src/testing/afKeys.js';
 
 const ENDPOINT = 'http://localhost/api/mcp';
 
@@ -644,5 +651,100 @@ describe('MCP Events webhooks revocation and keyId enforcement', () => {
     await waitFor(() => receivedKinds.includes('terminated'));
     expect(receivedKinds).toEqual(['terminated']);
     await waitFor(async () => (await store.get(sub.id)) === undefined);
+  });
+
+  it('rechecks af_live_* subscriber by keyId via af-keys and deletes subscription on revocation', async () => {
+    const store = await createSharedStore();
+    const fake = fakeAfKeys();
+    const afKeys = createAfKeysClient({
+      url: fake.url,
+      introspectToken: fake.introspectToken,
+      service: 'af-task',
+      ttlMs: 0,
+      staleIfErrorMs: 0,
+      fetch: fake.fetch,
+    });
+    const token = fake.issueKey({
+      keyId: 'af-key-webhook-1',
+      subject: 'agent-webhook-1',
+      tenantId: 'tenant-af',
+      grants: ['events:read'],
+      scopes: ['events:read'],
+    });
+    const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
+    const delivered: Array<{ orderId: string }> = [];
+    const auditEvents: McpToolAuditEvent[] = [];
+    const tracker = makeSecretTracker();
+
+    const receiver = await startLocalReceiver(async (req) => {
+      const verified = await verifyWebhookRequest(req, tracker.secrets);
+      if (verified.kind === 'verification' || verified.kind === 'rejected') {
+        return verified.response;
+      }
+      if (verified.kind === 'event') {
+        delivered.push(verified.event.data as { orderId: string });
+      }
+      return new Response(null, { status: 204 });
+    });
+    cleanups.push(() => receiver.close());
+
+    const handler = createMcpHandler({
+      name: 'webhooks-af-keys-revoked',
+      version: '1.0.0',
+      authenticate: async (request) => {
+        const result = await authenticateApiKey(request, {
+          service: 'af-task',
+          afKeys,
+        });
+        return apiKeyAuthToMcp(result);
+      },
+      tools: [],
+      events: [makeOrderEvent(eventStore)],
+      onAudit: (ev) => {
+        auditEvents.push(ev);
+      },
+      eventOptions: {
+        checkIntervalMs: 25,
+        webhooks: {
+          store,
+          trustedOrigins: [receiver.origin],
+          isStillAllowed: createAfKeysWebhookAllowedCheck(afKeys, {
+            requiredScopes: ['events:read'],
+          }),
+        },
+      },
+    });
+
+    const conn = await connectV2(handler, token);
+    cleanups.push(() => conn.close());
+
+    const secret = generateWebhookSecret();
+    tracker.addPending(secret);
+    const sub = await conn.client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'order.created',
+          arguments: {},
+          delivery: { mode: 'webhook', url: receiver.url, secret },
+        },
+      } as never,
+      z.object({ id: z.string() }).passthrough(),
+    );
+    tracker.bindSubscription(sub.id, secret);
+
+    const saved = (await store.get(sub.id)) as SqlWebhookSubscriptionRecord | undefined;
+    expect(saved?.keyId).toBe('af-key-webhook-1');
+
+    eventStore.push({ id: 'ev-af-1', tenantId: 'tenant-af', orderId: 'ord-af-1' });
+    await waitFor(() => delivered.length === 1);
+    expect(delivered[0]).toEqual({ orderId: 'ord-af-1', tenantId: 'tenant-af' });
+
+    fake.revokeKeyById('af-key-webhook-1');
+    eventStore.push({ id: 'ev-af-2', tenantId: 'tenant-af', orderId: 'ord-af-2' });
+
+    await waitFor(async () => (await store.get(sub.id)) === undefined);
+    await waitFor(() => auditEvents.some((e) => !e.ok && e.tool === 'order.created'));
+    expect(delivered).toHaveLength(1);
   });
 });

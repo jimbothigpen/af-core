@@ -1,8 +1,11 @@
+import type { Metadata } from 'next';
+import { pageMetadata } from '@agent-fabric/core/icons';
 import { LoginView } from '@/components/login-view';
 import { isLocalLoginEnabled, isTemplateOidcEnabled } from '@/lib/auth';
 import { config } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
+export const metadata: Metadata = pageMetadata('Sign In');
 
 const OIDC_ERROR_MESSAGES: Record<string, string> = {
   access_denied: 'Sign-in was cancelled or denied by the identity provider.',

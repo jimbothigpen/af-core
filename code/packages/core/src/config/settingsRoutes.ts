@@ -21,7 +21,7 @@ import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
 import { mayConfigureService, serviceRightCovers } from '../contract/rights.js';
-import { getEnvOrFile } from './env.js';
+import { getSettingEnvValue } from './env.js';
 import { ConfigLockedError, REDACTED, redactDocumentLeaves, type ConfigManager } from './manager.js';
 import { UnknownSettingError, type SettingType, type SettingsSchema } from './schema.js';
 
@@ -145,8 +145,8 @@ async function authorizeAdmin(
 
 function sourceOf(options: Pick<SettingsWriteOptions, 'manager' | 'schema' | 'env'>, key: string): SettingSource {
   if (options.manager.getRaw(key) !== undefined) return 'saved';
-  const name = options.schema.getEnvName(key);
-  return name && getEnvOrFile(name, options.env ?? process.env) !== undefined ? 'environment' : 'default';
+  const field = options.schema.get(key);
+  return field && getSettingEnvValue(field, options.env ?? process.env) !== undefined ? 'environment' : 'default';
 }
 
 const isSecretKey = (options: Pick<SettingsWriteOptions, 'schema' | 'manager'>, key: string): boolean =>

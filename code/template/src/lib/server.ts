@@ -9,9 +9,8 @@ import { assertSecrets } from '@agent-fabric/core/config';
 import { apiKeysMigrations, coreMigrations, createDbClient, mcpServersMigrations, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
 import { createLogger } from '@agent-fabric/core/ops';
 import { loadServiceConfig } from './config';
-import pkg from '../../package.json';
 
-export const config = loadServiceConfig('af-template', pkg.version);
+export const config = loadServiceConfig();
 export const log = createLogger(config.service, { fields: { version: config.version } });
 
 let dbPromise: Promise<DbClient> | undefined;

@@ -174,10 +174,10 @@ const entries = {
   S3_FORCE_PATH_STYLE: bool('Path-style S3 addresses', { default: true }),
 
   // Outgoing requests
-  OUTBOUND_ALLOW_PRIVATE: bool('Allow requests to private addresses', { default: false }),
-  OUTBOUND_ALLOWED_HOSTS: str('Internal hosts that may be requested'),
-  SCRAPER_ALLOW_INTERNAL_URLS: bool('Used when OUTBOUND_ALLOW_PRIVATE is unset', { default: false }),
-  SCRAPER_ALLOWED_INTERNAL_HOSTS: str('Used when OUTBOUND_ALLOWED_HOSTS is unset'),
+  OUTBOUND_ALLOW_PRIVATE: bool('Allow outgoing calls to private addresses', { default: true }),
+  OUTBOUND_ALLOWED_HOSTS: str('Internal hosts that may be requested when private addresses are blocked'),
+  SCRAPER_ALLOW_INTERNAL_URLS: bool('Deprecated; used when OUTBOUND_ALLOW_PRIVATE is unset'),
+  SCRAPER_ALLOWED_INTERNAL_HOSTS: str('Deprecated; used when OUTBOUND_ALLOWED_HOSTS is unset'),
 
   // Traces
   OTEL_ENABLED: bool('Send traces (default: on when an endpoint is set)'),

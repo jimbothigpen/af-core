@@ -229,17 +229,17 @@ export async function callRemoteTool(
 | `session` | `'auto'` | `'auto'` negotiates and keeps the server's session; `'stateless'` sends each request alone |
 | `maxRedirects` | `5` | Redirects followed per request; `0` refuses a redirect |
 | `fetch` | `undefined` | Sends the requests after `safeFetch`'s checks (see below) |
-| `egress` | `'public'` (`safeFetch` default) | `'public'`, `'private'`, or `'any'` forwarded to `safeFetch` |
+| `egress` | `undefined` (`safeFetch` default) | `'public'`, `'private'`, or `'any'` forwarded to `safeFetch`; unset follows the outbound settings (private allowed) |
 | `retries` (`DEFAULT_MCP_CLIENT_RETRIES`) | `0` | Retries on transient transport / `429` / `503` (and `502`/`504`/timeout on non-`tools/call`) |
 | `maxPages` | `100` | Maximum pagination pages of any list call (positive safe integer) |
 | `maxTools` | `1000` | Maximum total entries collected by any list call: tools, resources or templates (positive safe integer) |
 | `headers` | `undefined` | Extra headers merged into every request |
 | `allowedPorts` | `[80, 443]` + `url` port | Forwarded to `safeFetch`. Setting it replaces the default, including the port of `url`: normally leave it out |
-| `allowedHosts` | `undefined` (`OUTBOUND_ALLOWED_HOSTS`) | Hosts that may be private; forwarded to `safeFetch`. Setting it, even to `[]`, replaces the environment value |
+| `allowedHosts` | `undefined` (`outbound.allowedHosts`, else `OUTBOUND_ALLOWED_HOSTS`) | Hosts that may be private; forwarded to `safeFetch`. Setting it, even to `[]`, replaces the saved and environment values |
 
 ### What changes for users
 
-- Outbound MCP requests run through `safeFetch`, blocking loopback, private, and metadata IPs unless `egress` or `allowedHosts` permits them.
+- Outbound MCP requests run through `safeFetch`, which allows loopback and private addresses by default and always blocks metadata addresses. See [blocking private addresses](outgoing-models.md) (`OUTBOUND_ALLOW_PRIVATE=false`).
 - `listTools` automatically paginates through `nextCursor` (detecting duplicate cursors) up to `maxPages` and `maxTools`.
 - Tool failures (`isError: true`) throw `McpToolError` with `toolName`, `content`, and `structuredContent`, and malformed server replies throw `McpProtocolError`.
 - With `session: 'auto'`, expired sessions (`404`) or server protocol downgrades automatically trigger one re-negotiation and retry.
@@ -494,7 +494,7 @@ export async function mcpServers(db: DbClient, authorize: McpServerRoutesOptions
 ### Settings and defaults
 
 - `APP_ENCRYPTION_KEY` encrypts the auth values.
-- Private addresses are refused unless `OUTBOUND_ALLOW_PRIVATE=true` (or the host is in `OUTBOUND_ALLOWED_HOSTS`).
+- Private addresses are allowed unless `outbound.allowPrivate` is off or `OUTBOUND_ALLOW_PRIVATE=false`; then only hosts in `outbound.allowedHosts` or `OUTBOUND_ALLOWED_HOSTS` are reached. The registry's `egress` option overrides both.
 - A call times out after 30 seconds unless the server says otherwise (1 to 120 seconds).
 
 ### What changes for users

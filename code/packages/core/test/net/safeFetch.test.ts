@@ -118,7 +118,7 @@ describe('resolveTarget (X10)', () => {
   it('rejects a hostname that resolves to a private address', async () => {
     await expect(
       resolveTarget(new URL('https://rebind.example.test/'), {
-        env: {},
+        env: { OUTBOUND_ALLOW_PRIVATE: 'false' },
         resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
       }),
     ).rejects.toThrow(/private or reserved/);
@@ -127,7 +127,7 @@ describe('resolveTarget (X10)', () => {
   it('rejects when ANY resolved record is private', async () => {
     await expect(
       resolveTarget(new URL('https://multi.example.test/'), {
-        env: {},
+        env: { OUTBOUND_ALLOW_PRIVATE: 'false' },
         resolve: async () => [
           { address: '93.184.216.34', family: 4 },
           { address: '127.0.0.1', family: 4 },
@@ -177,7 +177,7 @@ describe('resolveTarget (X10)', () => {
 describe('allowedHosts and OUTBOUND_ALLOWED_HOSTS (core-332)', () => {
   it('matches *.domain for one or more labels, never for the domain itself', async () => {
     const opts = {
-      env: {},
+      env: { OUTBOUND_ALLOW_PRIVATE: 'false' },
       allowedHosts: ['*.example.test'],
       resolve: async () => [{ address: '10.0.0.5', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
     };
@@ -189,7 +189,7 @@ describe('allowedHosts and OUTBOUND_ALLOWED_HOSTS (core-332)', () => {
 
   it('matches host:port only on the specified port', async () => {
     const opts = {
-      env: {},
+      env: { OUTBOUND_ALLOW_PRIVATE: 'false' },
       allowedHosts: ['svc.example.test:8080', 'tls.example.test:443'],
       resolve: async () => [{ address: '192.168.1.10', family: 4 }], // af-verify-scrub-ignore: deliberate SSRF security fixture
     };
@@ -201,7 +201,7 @@ describe('allowedHosts and OUTBOUND_ALLOWED_HOSTS (core-332)', () => {
   });
 
   it('reads OUTBOUND_ALLOWED_HOSTS with host, host:port, and *.domain', async () => {
-    const env = { OUTBOUND_ALLOWED_HOSTS: 'exact.test, ported.test:8443, *.wild.test' };
+    const env = { OUTBOUND_ALLOW_PRIVATE: 'false', OUTBOUND_ALLOWED_HOSTS: 'exact.test, ported.test:8443, *.wild.test' };
     const resolve = async () => [{ address: '172.16.0.5', family: 4 }]; // af-verify-scrub-ignore: deliberate SSRF security fixture
     await expect(resolveTarget(new URL('http://exact.test/'), { env, resolve })).resolves.toMatchObject({ address: '172.16.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
     await expect(resolveTarget(new URL('https://ported.test:8443/'), { env, resolve })).resolves.toMatchObject({ address: '172.16.0.5' }); // af-verify-scrub-ignore: deliberate SSRF security fixture
@@ -243,7 +243,7 @@ describe('allowedHosts and OUTBOUND_ALLOWED_HOSTS (core-332)', () => {
     ]) {
       await expect(
         resolveTarget(new URL('https://dual.example.test/'), {
-          env: {},
+          env: { OUTBOUND_ALLOW_PRIVATE: 'false' },
           resolve: async () => [{ address, family: 6 }],
         }),
       ).rejects.toMatchObject({ code: 'blocked_address' });
@@ -384,7 +384,7 @@ describe('safeFetch (X10)', () => {
   });
 
   it('rejects private literals without an allow-list', async () => {
-    await expect(safeFetch('http://127.0.0.1/', { env: {} })).rejects.toThrow(/private or reserved/);
+    await expect(safeFetch('http://127.0.0.1/', { env: { OUTBOUND_ALLOW_PRIVATE: 'false' } })).rejects.toThrow(/private or reserved/);
   });
 
   it('rejects the metadata service by IPv4-mapped IPv6', async () => {

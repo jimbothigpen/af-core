@@ -768,7 +768,7 @@ For programmatic gallery generation inside `af-core`, `packages/verify/src/galle
 ### Settings and defaults
 
 `af-verify` (`parseArgs` / `uiCheck`):
-- Default checks (`ALL_CHECK_NAMES`): `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http` (when `--url` is given), `mcp-events` (when `--url` is given).
+- Default checks (`ALL_CHECK_NAMES`): `tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied` (own font load, own version source, unequal `@agent-fabric/*` versions), `http` (when `--url` is given), `mcp-events` (when `--url` is given).
 - Opt-in checks (`OPT_IN_CHECK_NAMES`): `adapters`, `ui`, `shell` (enabled via `--checks <name>` or `--only <name>`). See sections 8-9 for `--strict-ui`, `--report-unused`, and `shell`.
 - `--strict-ui-tokens` (`uiCheck` option `strictUiTokens`): defaults to `false` (raw Tailwind color classes and arbitrary-size classes emit warnings; `true` turns them into errors).
 - `--timeout`: defaults to `600` seconds per check.
@@ -802,7 +802,7 @@ import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
 import { ServiceDocument } from '@agent-fabric/core/next/document';
 import '@agent-fabric/core/styles.css';
 
-export const metadata = serviceMetadata('af-example', { title: 'Example', description: 'Example service' });
+export const metadata = serviceMetadata('af-example', { description: 'Example service' });
 export const viewport = serviceViewport();
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -810,10 +810,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
-- `ServiceDocument` (`@agent-fabric/core/next/document`, server-safe) renders `<html lang="en">`, `<body className="font-sans">`, and a `ThemeProvider` (system theme, user choice persisted). Pass `fontClassName` (for example `montserrat.variable`) for the suite font.
-- `serviceMetadata(slug, { title?, description? })` returns the Next.js `Metadata` (title defaults to `slug`, `/icon.svg` and `/icons/icon-192.png` icons, `/manifest.json`). `serviceViewport()` returns the suite `themeColor`.
+- `ServiceDocument` (`@agent-fabric/core/next/document`, server-safe) renders `<html lang="en">`, `<body className="font-sans">`, and a `ThemeProvider` (system theme, user choice persisted). The suite font, Montserrat, comes with `@agent-fabric/core/styles.css`; load no font in the service.
+- `serviceMetadata(slug, { description? })` returns the Next.js `Metadata` (`title: { default: slug, template: '%s - <slug>' }`, `/icon.svg` and `/icons/icon-192.png` icons, `/manifest.json`). Sub-pages use `pageMetadata(pageName)` (e.g. `pageMetadata('Settings')`, `pageMetadata('Sign In')`) so Next.js renders `<Page> - <service>` while the start page renders `<service>`. `serviceViewport()` returns the suite `themeColor`.
 
-Page chrome (client component):
+Page chrome (render it from a server component; it runs in the browser):
 
 ```tsx
 import { ServiceShell } from '@agent-fabric/core/next';
@@ -821,7 +821,7 @@ import { ServiceShell } from '@agent-fabric/core/next';
 export function TicketsPage({ session }: { session: { authenticated: boolean; user: { name: string } } }) {
   return (
 <ServiceShell
-  service={{ slug: 'af-example', name: 'Example', version: '1.2.3', build: '2026-12-27', commit: 'abc1234' }}
+  service={{ slug: 'af-example', name: 'Example', build: '2026-12-27', commit: 'abc1234' }}
   nav={[
     { id: 'home', label: 'Home', href: '/', icon: 'home' },
     { id: 'tickets', label: 'Tickets', href: '/tickets', icon: 'list' },
@@ -839,6 +839,7 @@ export function TicketsPage({ session }: { session: { authenticated: boolean; us
 - `nav` items are `{ id, label, href, icon }`; `icon` is required and must be a canonical name from `navIcons` (`NavIconName`, from `@agent-fabric/core/icons`).
 - `Assistant` is always placed last; `Settings` is added by the shell, so leave it out of `nav`.
 - The canonical content frame is fixed; `wide?: boolean` only switches to the full-width frame for tables and boards. `title`, `description`, and `actions` render the canonical `PageHeader`.
+- Render the shell from a server component and pass no `version`: core shows the version `/api/health` reports. A client component gets no version, and `af-verify` fails it.
 - `build` and `commit` appear only in the brand tooltip and never as `unknown`; if missing they are left out.
 - Sidebar collapse is stored in the browser (`af-suite-sidebar-collapsed`). The user label falls back through `userLabel` (name, user name, email, shortened id, then `Signed in`). `logoutUrl` defaults to `/api/auth/logout`.
 - `ServiceShell` imports `ThemeProvider` from `@agent-fabric/core/ui` (external in the build), so it shares one theme context with `ServiceDocument`.

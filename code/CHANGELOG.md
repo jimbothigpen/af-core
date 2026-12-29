@@ -2,8 +2,22 @@
 
 ## Unreleased
 
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): core supplies the suite font. `styles.css` declares Montserrat from files in `dist/fonts`, and the Tailwind `font-sans` stack no longer reads `--font-montserrat`. Upgrade: remove the `next/font` `Montserrat` load and `fontClassName` from the root layout, and keep `@import '@agent-fabric/core/styles.css'` in `globals.css`.
+- **Behavior change** (`@agent-fabric/core`): rendered from a server component, `ServiceShell` shows the version `/api/health` reports (`resolveVersion()`, through the new `react-server` export of `@agent-fabric/core/next`) in place of `service.version`. Upgrade: remove `version` from `ServiceShell` and `createHealthHandler`, and render `ServiceShell` from a server component.
+- **Breaking** (`@agent-fabric/verify`): the default gate has a new check, `supplied`. It fails on a service's own font load, on a `version` given to `ServiceShell` or `createHealthHandler`, on a client component that renders `ServiceShell`, and on `@agent-fabric/verify` or `@agent-fabric/models` at another version than `@agent-fabric/core`. A repair on the same core keeps the same versions.
+- **Behavior change** (`@agent-fabric/core`, `@agent-fabric/verify`, `af-template`): `serviceMetadata(slug, { description? })` now sets `title: { default: slug, template: '%s - <slug>' }` without custom `title` overrides, adds `pageMetadata(pageName, { description? })` and `formatPageTitle(slug, pageName?)` for canonical `<service>` / `<Page> - <service>` page titles, updates `af-template` sub-pages to use `pageMetadata`, and makes `af-verify` fail on custom `metadata.title` or `<title>` tags. (`86a01edc`)
+- **Behavior change** (`@agent-fabric/core`): outgoing calls to private and loopback addresses are now allowed when `OUTBOUND_ALLOW_PRIVATE` is unset, in `safeFetch`, `createGuardedFetch`, `sendWebhook`, `isDeliverableUrl` and the MCP client and registry. Metadata and link-local addresses stay refused. **To keep the old blocking**, set `OUTBOUND_ALLOW_PRIVATE=false` (list exceptions in `OUTBOUND_ALLOWED_HOSTS`), or pass `egress: 'public'` for user-supplied URLs. `SCRAPER_ALLOW_INTERNAL_URLS` and `SCRAPER_ALLOWED_INTERNAL_HOSTS` still work while the `OUTBOUND_` names are unset.
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): runtime settings `outbound.allowPrivate` and `outbound.allowedHosts` (`outboundSettingsDefinition`, `setOutboundSettingsProvider`, `configManagerOutboundSettings`), applied without a restart; settings fields accept `envAliases`. The template shows them in Settings and `/api/settings`. An existing service adds the definition to its settings schema and registers the provider at start, as `template/src/lib/settings.ts` and `boot.ts` do. `createMcpClient` accepts `env`.
+- **Non-breaking** (`@agent-fabric/core`): add `introspectByKeyId` on `AfKeysTriStateClient` and `createAfKeysWebhookAllowedCheck` for SEP-3415 webhook `isStillAllowed` rechecks of `af_live_*` subscribers. (`3a8566e2`)
+
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): collapse secondary Local Users columns on narrow viewports in `LocalUsersPanel` (`4aab2bc7`).
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)
 
 ## 0.4.16 — 2026-12-29

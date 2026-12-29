@@ -20,7 +20,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 ### Options
 
 - `--url <base-url>` — Run live HTTP/MCP contract checks against a running service (`/api/health`, `/api/ready`, `/api/mcp`).
-- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `http`, `mcp-events`).
+- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `http`, `mcp-events`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
 - `--checks <names>` — Enable opt-in checks (`adapters`, `ui`).
 - `--alignment` — Check `@agent-fabric/core/contract` capability alignment (uses `af-verify.json` `alignment` answers).
@@ -38,6 +38,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - **`tsc` / `eslint` / `test` / `build`** — Runs standard TypeScript, ESLint, unit test, and build scripts when present.
 - **`scrub`** — Scans tracked source, docs, and config (including `.pem`, `.key`, `.txt`, `.conf`, `.ini`, `.sql`, `.cfg`, `.properties`, and extensionless files, skipping files with a zero byte in the first 8 kB as binary) for internal domains, private LAN/CGNAT IPs, banned usernames, private paths, credentials (including generated `<name>_live_` and `whsec_` keys, PEM private key headers, and `user:password@` URLs with a real password and host), and non-public email addresses; fails when a folder is missing or unreadable.
 - **`tool-prefix`** — Looks for `createMcpHandler({ … })` calls without `toolPrefix` and prints a note naming each one. It never fails the gate.
+- **`supplied`** — For a service that depends on `@agent-fabric/core`. Fails on the service's own font load (`next/font`, `@font-face`, `@fontsource`, Google Fonts, `fontClassName`), on a `version` given to `ServiceShell` or `createHealthHandler`, on a `'use client'` file that renders `ServiceShell`, and on `@agent-fabric/verify` or `@agent-fabric/models` installed or declared at another version than `@agent-fabric/core`. A repair on the same core keeps the same versions. Test files are not read.
 - **`ui`** (opt-in) — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason }`).
 - **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports and stay within the adapter line budget using a TypeScript AST/scanner masker.
 - **`alignment`** (opt-in, `--alignment`) — Verifies every `@agent-fabric/core/contract` `catalogue` entry has an answer (`noPlace`, `exceptions`, `sameRules`) in `af-verify.json` under `alignment`. When a service imports `createOidcHandlers`, it also checks that `/api/auth/oidc/login`, `/api/auth/oidc/callback`, and `/api/auth/oidc/logout` are answered (as route files, a catch-all reaching `createOidcHandlers`, or in the source of `walk.start`) unless an approved `oidc-sso` exception in `alignment.exceptions` covers the file(s) using `createOidcHandlers`.

@@ -22,6 +22,8 @@ export interface SettingFieldDefinition {
   options?: readonly string[];
   default?: unknown;
   env?: string;
+  /** Older variable names, read in order when `env` is unset. */
+  envAliases?: readonly string[];
   description?: string;
   /** A change takes effect only after a restart of the service. */
   restart?: boolean;
@@ -150,3 +152,26 @@ export function defineSettings<T extends SettingsDefinition>(definition: T): Set
     },
   };
 }
+
+/**
+ * Runtime settings of outgoing calls. Spread into a service's `defineSettings` to show them
+ * on the Settings page and `/api/settings`; `configManagerOutboundSettings` applies them.
+ */
+export const outboundSettingsDefinition = {
+  'outbound.allowPrivate': {
+    type: 'boolean',
+    label: 'Allow outgoing calls to private addresses',
+    default: true,
+    env: 'OUTBOUND_ALLOW_PRIVATE',
+    envAliases: ['SCRAPER_ALLOW_INTERNAL_URLS'],
+    description: 'Turn off to refuse private and loopback addresses, except the allowed hosts.',
+  },
+  'outbound.allowedHosts': {
+    type: 'string',
+    label: 'Allowed internal hosts',
+    default: '',
+    env: 'OUTBOUND_ALLOWED_HOSTS',
+    envAliases: ['SCRAPER_ALLOWED_INTERNAL_HOSTS'],
+    description: 'Comma-separated hosts that may be called when private addresses are blocked.',
+  },
+} as const satisfies SettingsDefinition;

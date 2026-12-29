@@ -10,7 +10,9 @@ import {
   DEFAULT_NAV_ICON,
   NAV_ICON_NAMES,
   createNavIconSvg,
+  formatPageTitle,
   navIcons,
+  pageMetadata,
   serviceMetadata,
   serviceViewport,
   type NavIconName,
@@ -72,9 +74,12 @@ describe('@agent-fabric/core/ui icon system', () => {
     expect(icons.map((icon) => icon.sizes)).toContain('512x512');
   });
 
-  it('produces Next.js-compatible serviceMetadata with icon and manifest', () => {
+  it('produces Next.js-compatible serviceMetadata with canonical title template, icon, and manifest', () => {
     const meta = serviceMetadata('af-agnt');
-    expect(meta.title).toBe('af-agnt');
+    expect(meta.title).toEqual({
+      default: 'af-agnt',
+      template: '%s - af-agnt',
+    });
     expect(meta.manifest).toBe('/manifest.json');
     expect(meta.icons.icon).toEqual(
       expect.arrayContaining([
@@ -84,12 +89,29 @@ describe('@agent-fabric/core/ui icon system', () => {
     );
 
     const custom = serviceMetadata('af-agnt', {
-      title: 'Agent Runtime',
       description: 'Managed agent runtime',
     });
-    expect(custom.title).toBe('Agent Runtime');
+    expect(custom.title).toEqual({
+      default: 'af-agnt',
+      template: '%s - af-agnt',
+    });
     expect(custom.description).toBe('Managed agent runtime');
     expect(custom.manifest).toBe('/manifest.json');
+  });
+
+  it('produces Next.js-compatible pageMetadata and canonical titles for sub-pages', () => {
+    expect(pageMetadata('Settings')).toEqual({ title: 'Settings' });
+    expect(pageMetadata('Sign In', { description: 'Sign in to service' })).toEqual({
+      title: 'Sign In',
+      description: 'Sign in to service',
+    });
+    expect(pageMetadata('Error')).toEqual({ title: 'Error' });
+    expect(() => pageMetadata('   ')).toThrow();
+
+    expect(formatPageTitle('af-agnt')).toBe('af-agnt');
+    expect(formatPageTitle('af-agnt', 'Settings')).toBe('Settings - af-agnt');
+    expect(formatPageTitle('af-agnt', 'Sign In')).toBe('Sign In - af-agnt');
+    expect(formatPageTitle('af-agnt', 'Error')).toBe('Error - af-agnt');
   });
 
   it('produces Next.js-compatible serviceViewport with suite theme colour', () => {

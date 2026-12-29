@@ -1,3 +1,10 @@
+export {
+  configManagerOutboundSettings,
+  setOutboundSettingsProvider,
+  type OutboundSettings,
+  type OutboundSettingsProvider,
+} from './outbound.js';
+
 export { createDbConfigStore, type DbConfigStoreOptions } from './dbStore.js';
 
 export {
@@ -52,6 +59,7 @@ export {
 export {
   UnknownSettingError,
   defineSettings,
+  outboundSettingsDefinition,
   type SettingFieldDefinition,
   type SettingType,
   type SettingsDefinition,
