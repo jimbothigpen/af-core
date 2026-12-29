@@ -279,15 +279,22 @@ function createSseResponse(
   produce: (send: (result: unknown) => void) => Promise<void>,
 ): Response {
   const encoder = new TextEncoder();
+  let closed = false;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let ok = true;
       let errorMessage: string | undefined;
       let errorCode: number | undefined;
+      const safeEnqueue = (chunk: string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(chunk));
+        } catch {
+          closed = true;
+        }
+      };
       const send = (result: unknown) => {
-        controller.enqueue(
-          encoder.encode(`data: ${JSON.stringify({ jsonrpc: '2.0', id: opts.requestId, result })}\n\n`),
-        );
+        safeEnqueue(`data: ${JSON.stringify({ jsonrpc: '2.0', id: opts.requestId, result })}\n\n`);
       };
       try {
         await produce(send);
@@ -295,17 +302,23 @@ function createSseResponse(
         ok = false;
         errorCode = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
         errorMessage = err instanceof Error ? err.message : 'Internal error';
-        controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({
-              jsonrpc: '2.0',
-              id: opts.requestId,
-              error: { code: errorCode, message: errorMessage },
-            })}\n\n`,
-          ),
+        const clientMessage = err instanceof A2aError ? err.message : 'Internal error';
+        safeEnqueue(
+          `data: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: opts.requestId,
+            error: { code: errorCode, message: clientMessage },
+          })}\n\n`,
         );
       } finally {
-        controller.close();
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed by client cancel.
+          }
+        }
         await opts.emitAudit({
           action: opts.action,
           method: opts.method,
@@ -319,6 +332,9 @@ function createSseResponse(
           ...(errorMessage ? { error: errorMessage } : {}),
         });
       }
+    },
+    cancel() {
+      closed = true;
     },
   });
 

@@ -509,4 +509,82 @@ describe('@agent-fabric/core/a2a', () => {
       },
     });
   });
+
+  it('masks internal error messages in SSE stream and still emits audit when client cancels', async () => {
+    const audits: A2aAuditEvent[] = [];
+    const handler = createA2aHandler({
+      skills: createExampleSkills(),
+      authorize: async () => ({ subject: 'user-1' }),
+      audit: (event) => {
+        audits.push(event);
+      },
+      tasks: {
+        subscribeToTask: async function* () {
+          yield { kind: 'status', state: 'TASK_STATE_WORKING', message: 'working' };
+          throw new Error('sensitive db connection string');
+        },
+      },
+    });
+
+    const res = await handler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'sub-err',
+          method: 'SubscribeToTask',
+          params: { id: 'task-123' },
+        }),
+      }),
+    );
+
+    const text = await res.text();
+    expect(text).not.toContain('sensitive db connection string');
+    expect(text).toContain('"message":"Internal error"');
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ ok: false, errorCode: A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR });
+
+    // Cancel mid-stream: should not throw or skip audit
+    const auditsCancel: A2aAuditEvent[] = [];
+    let releaseSecond!: () => void;
+    const secondReady = new Promise<void>((r) => {
+      releaseSecond = r;
+    });
+    const cancelHandler = createA2aHandler({
+      skills: createExampleSkills(),
+      authorize: async () => ({ subject: 'user-1' }),
+      audit: (event) => {
+        auditsCancel.push(event);
+      },
+      tasks: {
+        subscribeToTask: async function* () {
+          yield { kind: 'status', state: 'TASK_STATE_WORKING', message: 'working' };
+          await secondReady;
+          yield { kind: 'status', state: 'TASK_STATE_COMPLETED', final: true };
+        },
+      },
+    });
+
+    const cancelRes = await cancelHandler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'sub-cancel',
+          method: 'SubscribeToTask',
+          params: { id: 'task-123' },
+        }),
+      }),
+    );
+
+    const reader = cancelRes.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    releaseSecond();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(auditsCancel).toHaveLength(1);
+    expect(auditsCancel[0]).toMatchObject({ ok: true, action: 'a2a.task.subscribe' });
+  });
 });
