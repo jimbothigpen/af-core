@@ -163,6 +163,17 @@ describe('rule 9: addresses', () => {
     put(dir, 'src/app/api/user/preferences/route.ts', 'export {};\n');
     expect(checkRepo(dir).findings).toEqual([]);
   });
+
+  it('accepts /api/a2a only without further segments, and rejects /api/stream', () => {
+    const dir = service();
+    put(dir, 'src/app/api/a2a/route.ts', 'export {};\n');
+    put(dir, 'src/app/api/a2a/other/route.ts', 'export {};\n');
+    put(dir, 'src/app/api/stream/route.ts', 'export {};\n');
+    expect(found(checkRepo(dir)).sort()).toEqual([
+      '9 src/app/api/a2a/other/route.ts',
+      '9 src/app/api/stream/route.ts',
+    ]);
+  });
 });
 
 describe('rule 11: CI', () => {
