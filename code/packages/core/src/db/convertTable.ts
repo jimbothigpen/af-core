@@ -6,7 +6,8 @@ import {
   type CheckedValue,
   type MisfitCollector,
 } from './convertCheck.js';
-import { MigrationValueError, userSessionsForm } from './normalize.js';
+import type { Migration } from './migrate.js';
+import { MigrationValueError, userSessionsForm, usersIdentityKey } from './normalize.js';
 
 export type CoreTableName =
   | 'app_config'
@@ -75,6 +76,8 @@ interface CoreTableSpec {
   columns: ReadonlySet<string>;
   columnTypesPg: Record<string, string>;
   indexNames: string[];
+  /** One of `indexNames`, made by a migration once the rows are copied. */
+  indexAfterCopy?: { name: string; migration: Migration };
   pg: string[];
   sqlite: string[];
 }
@@ -151,7 +154,8 @@ const CORE_TABLE_SPECS: Record<CoreTableName, CoreTableSpec> = {
       created_at: 'timestamptz',
       updated_at: 'timestamptz',
     },
-    indexNames: ['users_tenant_id_email_key'],
+    indexNames: ['users_tenant_id_email_key', 'users_issuer_oidc_subject_key'],
+    indexAfterCopy: { name: 'users_issuer_oidc_subject_key', migration: usersIdentityKey },
     pg: [
       `CREATE TABLE IF NOT EXISTS users (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1045,7 +1049,7 @@ async function convertTablePg(
       [qTable, spec.indexNames],
     );
     const verifiedSet = new Set(verifiedIdxRows.map((r) => r.index_name));
-    const missing = spec.indexNames.filter((name) => !verifiedSet.has(name));
+    const missing = spec.indexNames.filter((name) => name !== spec.indexAfterCopy?.name && !verifiedSet.has(name));
     if (missing.length > 0) {
       throw new Error(
         `Missing core indexes on "${table}" after conversion: ${missing.join(', ')}`,
@@ -1155,6 +1159,8 @@ async function convertTablePg(
       [table, backupName, JSON.stringify({ fks: savedFks })],
     );
   }
+
+  await spec.indexAfterCopy?.migration.run!(tx, { backend: 'postgres', env: process.env });
 
   // Fills `user_id` from core's users and adds its foreign key where they are there.
   if (table === 'user_sessions') await userSessionsForm.run!(tx, { backend: 'postgres', env: process.env });
@@ -1322,7 +1328,7 @@ function convertTableSqlite(
           )
           .all(table);
         const createdSet = new Set(createdIdxRows.map((r) => r.name));
-        const missing = spec.indexNames.filter((name) => !createdSet.has(name));
+        const missing = spec.indexNames.filter((name) => name !== spec.indexAfterCopy?.name && !createdSet.has(name));
         if (missing.length > 0) {
           throw new Error(
             `Missing core indexes on "${table}" after conversion: ${missing.join(', ')}`,
@@ -1369,6 +1375,8 @@ function convertTableSqlite(
       if (useLegacyAlter) {
         assertSqliteFkCheckPasses(sqlite, [...referencingTableNames, table], `after converting "${table}"`);
       }
+
+      spec.indexAfterCopy?.migration.run!(tx, { backend: 'sqlite', env: process.env });
 
       if (table === 'user_sessions') userSessionsForm.run!(tx, { backend: 'sqlite', env: process.env });
 
