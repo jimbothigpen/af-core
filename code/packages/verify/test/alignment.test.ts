@@ -665,8 +665,6 @@ describe('everyService model settings entries', () => {
     'model-catalogue',
     'model-provider-routes',
     'model-role-routes',
-    'model-specialists',
-    'models-rerank',
     'ui-settings-page',
   ] as const;
 
@@ -680,7 +678,7 @@ describe('everyService model settings entries', () => {
   const requiredExceptions = () =>
     catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved }));
 
-  it('marks the ten model-settings entries with everyService: true in the catalogue', () => {
+  it('marks the eight model-settings entries with everyService: true in the catalogue', () => {
     for (const id of EVERY_SERVICE_IDS) {
       const found = catalogue.find((item) => item.id === id);
       expect(found, `missing catalogue entry ${id}`).toBeDefined();
@@ -759,6 +757,26 @@ describe('everyService model settings entries', () => {
     });
     const report = checkAlignment(dir, catalogue);
     expect(report.errors).toEqual([]);
+  });
+
+  it('accepts alignment.noPlace with a reason for model-specialists and models-rerank on a Node service without those features', () => {
+    const dir = service({
+      ...config({
+        noPlace: {
+          ...otherNonEvery(),
+          'model-specialists': 'service has no OCR or speech',
+          'models-rerank': 'service has no TS reranking',
+        },
+        exceptions: [
+          ...requiredExceptions(),
+          ...EVERY_SERVICE_IDS.map((id) => ({ id, ...approved })),
+        ],
+      }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'model-specialists')).toBe('no-place');
+    expect(state(report, 'models-rerank')).toBe('no-place');
   });
 });
 

@@ -1822,7 +1822,6 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses @agent-fabric/models for document reranking or SystemOne classification.',
     replaces: ['custom rerank HTTP clients', 'custom fast-classifier LLM wrappers'],
     required: false,
-    everyService: true,
   }),
   entry({
     id: 'model-specialists',
@@ -1847,7 +1846,6 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service performs OCR, speech-to-text, or text-to-speech.',
     replaces: ['custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers'],
     required: false,
-    everyService: true,
   }),
   entry({
     id: 'pii-guard',

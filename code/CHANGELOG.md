@@ -28,6 +28,7 @@
 - **Non-breaking** (`@agent-fabric/core`): the alignment check counts `rights-and-audit-contract` as used when a service imports `authenticateActor` or `createAuditRecorder`, so `af-template` passes it again. (57dad204)
 - **Non-breaking** (`@agent-fabric/core`): `ActivityList` subscribes to named `activity` SSE frames by default and accepts `eventTypes` to subscribe to custom named SSE events (such as `task.claimed`).
 - **Non-breaking** (`tests`): tests no longer time out on a loaded host. The template runs at most 4 vitest workers; `testTimeout` and `hookTimeout` are `60_000` in the template and every package. (7e45f166)
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): remove `everyService: true` from `model-specialists` and `models-rerank` in the contract catalogue so Node services without OCR/speech or TypeScript reranking can answer them with `alignment.noPlace` and a reason. (3285a643)
 
 ## 0.4.17 — 2026-12-29
 
