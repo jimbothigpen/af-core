@@ -355,6 +355,60 @@ function surroundingFunction(node: ts.Node): string {
   return found;
 }
 
+const jsxAttr = (attributes: ts.JsxAttributes, name: string): ts.JsxAttribute | undefined => {
+  const t = getTs();
+  return attributes.properties.find(
+    (property): property is ts.JsxAttribute => t.isJsxAttribute(property) && property.name.getText() === name,
+  );
+};
+
+const jsxLiteralString = (attr: ts.JsxAttribute | undefined): string | undefined => {
+  if (!attr?.initializer) return undefined;
+  const t = getTs();
+  return t.isJsxExpression(attr.initializer)
+    ? literalText(attr.initializer.expression)
+    : literalText(attr.initializer);
+};
+
+const jsxLiteralNumber = (attr: ts.JsxAttribute | undefined): number | undefined => {
+  if (!attr?.initializer) return undefined;
+  const t = getTs();
+  if (t.isJsxExpression(attr.initializer) && attr.initializer.expression && t.isNumericLiteral(attr.initializer.expression)) {
+    return Number(attr.initializer.expression.text);
+  }
+  const text = jsxLiteralString(attr)?.trim();
+  return text !== undefined && /^\d+(?:\.\d+)?(?:px)?$/.test(text) ? parseFloat(text) : undefined;
+};
+
+const MAX_ICON_SVG_SIZE = 128;
+const isIconSize = (value: number | undefined): boolean =>
+  value !== undefined && value > 0 && value <= MAX_ICON_SVG_SIZE;
+
+/** True for hand-drawn icon `<svg>` elements (icon-sized literal `viewBox` or `width`/`height` with literal `<path d="...">`), ignoring dynamic/chart SVGs. */
+function isHandDrawnIconSvg(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isJsxOpeningElement(node) || node.tagName.getText() !== 'svg' || !t.isJsxElement(node.parent)) return false;
+  const widthAttr = jsxAttr(node.attributes, 'width');
+  const heightAttr = jsxAttr(node.attributes, 'height');
+  const viewBoxAttr = jsxAttr(node.attributes, 'viewBox');
+  if (widthAttr && !isIconSize(jsxLiteralNumber(widthAttr))) return false;
+  if (heightAttr && !isIconSize(jsxLiteralNumber(heightAttr))) return false;
+  if (viewBoxAttr) {
+    const vb = jsxLiteralString(viewBoxAttr)?.trim().split(/[\s,]+/).map(Number);
+    if (!vb || vb.length !== 4 || vb.some(Number.isNaN) || !isIconSize(vb[2]) || !isIconSize(vb[3])) return false;
+  } else if (!widthAttr || !heightAttr) {
+    return false;
+  }
+  let hasLiteralPath = false;
+  walkNodes(node.parent, (child) => {
+    if (hasLiteralPath) return;
+    if ((t.isJsxOpeningElement(child) || t.isJsxSelfClosingElement(child)) && child.tagName.getText() === 'path') {
+      if (jsxLiteralString(jsxAttr(child.attributes, 'd'))) hasLiteralPath = true;
+    }
+  });
+  return hasLiteralPath;
+}
+
 const callsFetch = calls(/^(?:(?:globalThis|window|self)\.)?fetch$/);
 const jsonRpcMessages = nodes((node) =>
   getTs().isPropertyAssignment(node) && (node as ts.PropertyAssignment).name.getText().replace(/["']/g, '') === 'jsonrpc');
@@ -575,7 +629,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     const key = (node as ts.CallExpression).arguments?.[0]?.getText() ?? '';
     return /theme/i.test(`${key} ${surroundingFunction(node)}`);
   }),
-  'hand-drawn service SVGs': jsx(/^svg$/),
+  'hand-drawn service SVGs': nodes(isHandDrawnIconSvg),
   'custom tailwind.config colors and font tokens': nodes((node) => {
     const t = getTs();
     return /(?:^|\/)tailwind\.config\./.test(node.getSourceFile().fileName) && t.isPropertyAssignment(node) &&
