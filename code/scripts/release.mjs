@@ -74,6 +74,12 @@ function unpublishedPackages(root, repo) {
   });
 }
 
+function packagesToPublish(root, repo) {
+  const packages = unpublishedPackages(root, repo);
+  if (!packages.length) throw new Error('nothing to publish: every package is already on npm');
+  return packages;
+}
+
 function checkCommitOnMain(root, sha) {
   if (!sha) throw new Error('GITHUB_SHA is not set');
   const result = spawnSync('git', ['merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main'], {
@@ -95,12 +101,13 @@ function checkTagVersions(tag, packages) {
 
 export function check(root, env) {
   checkCommitOnMain(root, env.GITHUB_SHA);
-  checkTagVersions(env.RELEASE_TAG, unpublishedPackages(root, env.GITHUB_REPOSITORY));
+  checkTagVersions(env.RELEASE_TAG, discoverPackages(root, env.GITHUB_REPOSITORY));
+  packagesToPublish(root, env.GITHUB_REPOSITORY);
   console.log(`Release checks passed for ${env.RELEASE_TAG}`);
 }
 
 export function publish(root, env) {
-  for (const pkg of unpublishedPackages(root, env.GITHUB_REPOSITORY)) {
+  for (const pkg of packagesToPublish(root, env.GITHUB_REPOSITORY)) {
     const tag = pkg.version.includes('-') ? 'next' : 'latest';
     console.log(`Publishing ${pkg.name}@${pkg.version} (tag=${tag})`);
     execFileSync('npm', ['publish', '--access', 'public', '--tag', tag], {
