@@ -9,12 +9,14 @@
 
 import { createHmac, randomBytes } from 'node:crypto';
 import { getEnvOrFile } from '../config/env.js';
+import type { DbClient } from '../db/client.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { notifyRouteError, withNoStoreAndCookies, type RouteErrorContext } from './routeSupport.js';
 import { CsrfError, assertCsrf, buildLoginAllowedOrigins, type CsrfConfig } from './csrf.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
+import { upsertOidcUser, type OidcUserRecord, type OidcUserUpsertInput } from './oidcUsers.js';
 import { resolvePublicUrl } from './publicUrl.js';
 import { safeReturnPath } from './returnPath.js';
 import {
@@ -104,6 +106,17 @@ export interface OidcHandlersOptions {
     identity: ExchangeAndVerifyResult,
     request: Request,
   ) => Promise<OidcOnUserResult> | OidcOnUserResult;
+  /**
+   * Record each accepted sign-in in the `users` table with `upsertOidcUser`,
+   * after `onUser` and before the session is made. A disabled user is refused
+   * with `403 access_denied`. The session data does not change.
+   */
+  db?: DbClient;
+  /** Replaces the `db` upsert; a result with `isActive: false` refuses the sign-in. */
+  upsertUser?: (
+    input: OidcUserUpsertInput,
+    request: Request,
+  ) => Promise<Pick<OidcUserRecord, 'isActive'> | void> | Pick<OidcUserRecord, 'isActive'> | void;
   /** Cookie name for the short-lived OIDC transaction cookie; defaults to `<sessions.cookieName>_oidc_tx`. */
   txCookieName?: string;
   /** Lifetime of the short-lived OIDC transaction cookie in seconds; defaults to 600 (10 min). */
@@ -280,7 +293,9 @@ function assertLogoutCsrf(request: Request, config: CsrfConfig): void {
 export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
   const env = options.env ?? process.env;
   const client = isOidcClient(options.client) ? options.client : createOidcClient(options.client);
-  const { sessions, paths, tokenAuthMethod, onUser, onError } = options;
+  const { sessions, paths, tokenAuthMethod, onUser, onError, db } = options;
+  const upsertUser =
+    options.upsertUser ?? (db ? (input: OidcUserUpsertInput) => upsertOidcUser(db, input) : undefined);
   const txCookieName = options.txCookieName?.trim() || `${sessions.cookieName}${DEFAULT_OIDC_TX_COOKIE_SUFFIX}`;
   const txTtlSeconds = options.txTtlSeconds ?? DEFAULT_OIDC_TX_TTL_SECONDS;
   const txKey = resolveTxKey(options.txSecret, env);
@@ -446,6 +461,24 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
           sessionData = userResult ?? defaultSessionData(resolvedIdentity);
         } else {
           sessionData = defaultSessionData(resolvedIdentity);
+        }
+
+        if (upsertUser) {
+          const user = await upsertUser(
+            {
+              issuer: resolvedIdentity.claims.iss!,
+              subject: resolvedIdentity.subject,
+              email: resolvedIdentity.email,
+              displayName: resolvedIdentity.name ?? resolvedIdentity.preferredUsername,
+              groups: resolvedIdentity.groups,
+              tenantId: resolvedIdentity.tenantId,
+              role: access.role,
+            },
+            request,
+          );
+          if (user && !user.isActive) {
+            return callbackError('access_denied', 'User sign-in rejected', 403);
+          }
         }
 
         const { setCookie } = await sessions.create(withSessionName(sessionData, resolvedIdentity));

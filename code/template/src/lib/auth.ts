@@ -115,6 +115,7 @@ export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.e
   return createOidcHandlers({
     client: { env, redirectUri: `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback` },
     sessions: await getStoredSessionManager(env),
+    db: await getDb(),
     publicUrl,
     secure: resolveCookieSecure(env),
     env,
