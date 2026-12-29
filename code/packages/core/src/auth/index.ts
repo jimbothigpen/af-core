@@ -398,3 +398,6 @@ export type {
   AuditRoutesOptions,
   AuditRoutesResponsePayload,
 } from './auditRoutes.js';
+
+export { resolvePublicUrl } from './publicUrl.js';
+export type { PublicUrlRequestInput, ResolvePublicUrlOptions } from './publicUrl.js';

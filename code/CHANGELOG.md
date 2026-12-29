@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): add canonical `resolvePublicUrl` in `@agent-fabric/core/auth` (preferring `PUBLIC_URL`, honouring `X-Forwarded-Host`/`Host`/`X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy, and failing closed on untrusted or malformed headers/config); wire `createOidcHandlers` and `af-template` config/auth to use it.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed

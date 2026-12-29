@@ -13,6 +13,7 @@ import { jsonResponse } from '../ops/response.js';
 import { notifyRouteError, withNoStoreAndCookies, type RouteErrorContext } from './routeSupport.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
+import { resolvePublicUrl } from './publicUrl.js';
 import { safeReturnPath } from './returnPath.js';
 import {
   clearSessionCookie,
@@ -104,6 +105,8 @@ export interface OidcHandlersOptions {
   onError?: (error: unknown, context: OidcErrorContext) => void;
   /** Public base URL used to determine the `Secure` cookie attribute. */
   publicUrl?: string;
+  /** Trusted proxy configuration for resolving `publicUrl` when `PUBLIC_URL` is unset. */
+  trustProxy?: number | boolean | string;
   /** Explicit `Secure` flag override for the transaction cookie. */
   secure?: boolean;
   /** Cookie path for the transaction cookie; defaults to `'/'`. */
@@ -243,7 +246,12 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
   const txCookieName = options.txCookieName?.trim() || `${sessions.cookieName}${DEFAULT_OIDC_TX_COOKIE_SUFFIX}`;
   const txTtlSeconds = options.txTtlSeconds ?? DEFAULT_OIDC_TX_TTL_SECONDS;
   const txKey = resolveTxKey(options.txSecret, env);
-  const secure = options.secure ?? isSecureCookie(options.publicUrl);
+  const resolvedPublicUrl = resolvePublicUrl({
+    publicUrl: options.publicUrl,
+    env,
+    trustProxy: options.trustProxy,
+  });
+  const secure = options.secure ?? isSecureCookie(resolvedPublicUrl);
   const cookiePath = options.cookiePath && options.cookiePath !== '/' ? options.cookiePath : '/';
   const clock = options.now ?? (() => new Date());
   const defaultAfterLogin = safeReturnPath(paths?.afterLogin ?? '/');
