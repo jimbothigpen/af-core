@@ -910,3 +910,23 @@ describe('OpenAI-compatible server and client', () => {
     })).toEqual(['src/equal.ts', 'src/includes.ts', 'src/named.ts', 'src/starts.ts', 'src/switch.ts', 'src/trim.ts']);
   });
 });
+
+describe('rights and audit contract used through core', () => {
+  const rights = catalogue.find((item) => item.id === 'rights-and-audit-contract')!;
+
+  it.each([
+    ['@agent-fabric/core/auth', 'authenticateActor'],
+    ['@agent-fabric/core/db', 'createAuditRecorder'],
+  ])('counts %s %s, which applies the contract inside core', (module, name) => {
+    const dir = service({ 'src/x.ts': `import { ${name} } from '${module}';\n${name}();` });
+    const report = checkAlignment(dir, [rights]);
+    expect(report.errors).toEqual([]);
+    expect(state(report, rights.id)).toBe('used');
+  });
+
+  it('is answered in af-template', () => {
+    const report = checkAlignment(fileURLToPath(new URL('../../../template', import.meta.url)), catalogue);
+    expect(state(report, rights.id)).toBe('used');
+    expect(report.errors).toEqual([]);
+  });
+});
