@@ -281,3 +281,145 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
     }
   });
 }
+
+export interface KeyedWriteLockOptions {
+  /** How long to wait for the lock on PostgreSQL. `0` or `Infinity` waits without limit. Default `30000`. */
+  timeoutMs?: number;
+}
+
+/** `withKeyedWriteLock` did not get the lock within `timeoutMs`; the callback did not run. */
+export class KeyedWriteLockTimeoutError extends Error {
+  constructor(
+    readonly key: string,
+    readonly timeoutMs: number,
+  ) {
+    super(`Timed out after ${timeoutMs}ms waiting for the write lock on key "${key}"`);
+    this.name = 'KeyedWriteLockTimeoutError';
+  }
+}
+
+const DEFAULT_KEYED_LOCK_TIMEOUT_MS = 30_000;
+const MAX_LOCK_POLL_MS = 250;
+const MAX_TIMER_MS = 2_147_483_647;
+
+interface KeyedLockState {
+  tx: PgTransactionClient;
+  held: boolean;
+}
+
+const keyedLockStateKey = Symbol.for('@agent-fabric/core/keyed-lock-state.v1');
+const keyedLockGlobal = globalThis as typeof globalThis & {
+  [keyedLockStateKey]?: AsyncLocalStorage<Map<Pool, Map<string, KeyedLockState>>>;
+};
+const keyedLocks = keyedLockGlobal[keyedLockStateKey] ??= new AsyncLocalStorage();
+
+/** Takes a pool connection, or returns `undefined` when none is free before `deadline`. */
+async function connectBefore(pool: Pool, deadline: number) {
+  const pending = connectWithErrorGuard(pool);
+  if (deadline === Infinity) return pending;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.min(Math.max(deadline - Date.now(), 0), MAX_TIMER_MS));
+  });
+  try {
+    const acquired = await Promise.race([pending, expired]);
+    if (!acquired) void pending.then((late) => late.release(), () => {});
+    return acquired;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Polls for the session lock and returns the connection that holds it. A waiter
+ * gives its connection back between attempts, so waiters do not fill the pool.
+ */
+async function acquireKeyedLock(pool: Pool, key: string, timeoutMs: number) {
+  const deadline = timeoutMs === 0 ? Infinity : Date.now() + timeoutMs;
+  let delayMs = 10;
+  for (;;) {
+    const acquired = await connectBefore(pool, deadline);
+    if (!acquired) throw new KeyedWriteLockTimeoutError(key, timeoutMs);
+    try {
+      const { rows } = await acquired.client.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+        [key],
+      );
+      if (rows[0]?.locked) return acquired;
+    } catch (error) {
+      acquired.release(error instanceof Error ? error : true);
+      throw error;
+    }
+    acquired.release();
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) throw new KeyedWriteLockTimeoutError(key, timeoutMs);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remainingMs)));
+    delayMs = Math.min(delayMs * 2, MAX_LOCK_POLL_MS);
+  }
+}
+
+/**
+ * Runs `fn` while holding a write lock for one record, such as a wiki page. On
+ * PostgreSQL it is a session advisory lock on `hashtext(key)`, so it excludes
+ * other processes and replicas of the same database. Nested calls with the same
+ * pool and key in one async call chain reuse the lock and its connection; await
+ * all work before returning. Waiters poll, so they are not served in order.
+ *
+ * `tx` is the connection that holds the lock, with no open transaction: for an
+ * atomic write call `withTransaction(client, ...)` inside `fn`, which takes a
+ * second pool connection, and do not pass `tx` to it.
+ *
+ * SQLite uses the process-local write mutex: all keys share it and `timeoutMs`
+ * does not apply.
+ */
+export async function withKeyedWriteLock<TResult>(
+  client: DbClient,
+  key: string,
+  fn: (tx: TransactionClient) => Promise<TResult> | TResult,
+  options: KeyedWriteLockOptions = {},
+): Promise<TResult> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_KEYED_LOCK_TIMEOUT_MS;
+  if (!(timeoutMs >= 0)) {
+    throw new RangeError(`timeoutMs must be 0 or greater, got ${timeoutMs}`);
+  }
+  if (client.backend === 'sqlite') {
+    return withWriteLock(client, () => fn({ backend: 'sqlite', db: client.db, sqlite: client.sqlite }));
+  }
+  const held = keyedLocks.getStore()?.get(client.pool)?.get(key);
+  if (held?.held) return fn(held.tx);
+
+  const acquired = await acquireKeyedLock(client.pool, key, timeoutMs);
+  const connection = acquired.client;
+  let releaseError: Error | boolean | undefined;
+  try {
+    const state: KeyedLockState = {
+      tx: {
+        backend: 'postgres',
+        db: drizzlePg(connection, { schema: (client.db._?.fullSchema as typeof pgSchema | undefined) ?? pgSchema }),
+        pool: client.pool,
+        client: connection,
+      },
+      held: true,
+    };
+    const pools = new Map(keyedLocks.getStore());
+    pools.set(client.pool, new Map(pools.get(client.pool)).set(key, state));
+    try {
+      return await keyedLocks.run(pools, async () => fn(state.tx));
+    } finally {
+      state.held = false;
+    }
+  } catch (error) {
+    releaseError = error instanceof Error ? error : true;
+    throw error;
+  } finally {
+    try {
+      await connection.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+    } catch (unlockError) {
+      // Destroying the connection ends the session and so frees the lock. The
+      // callback's work is done, so its result still stands.
+      releaseError ??= unlockError instanceof Error ? unlockError : true;
+    } finally {
+      acquired.release(releaseError);
+    }
+  }
+}

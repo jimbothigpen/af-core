@@ -116,9 +116,12 @@ export {
 } from './audit.js';
 
 export {
+  KeyedWriteLockTimeoutError,
+  withKeyedWriteLock,
   withTransaction,
   withWriteLock,
   type IsolationLevel,
+  type KeyedWriteLockOptions,
   type PgTransactionClient,
   type SqliteTransactionClient,
   type TransactionClient,
