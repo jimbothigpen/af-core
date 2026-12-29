@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Behavior change** (`@agent-fabric/core`, `@agent-fabric/core/testing`): `createAfKeysClient` / `AfKeysTriStateClient` now authenticate introspection with per-service credentials (`introspectToken` or `serviceTokens[service]`) and no longer send a self-declared `service` in `POST /api/keys/introspect` request bodies; `fakeAfKeys` adds `issueIntrospectToken(service)` / `serviceTokens`, enforces caller-service scoping on both token and `keyId` lookups, and rejects self-declared `body.service`.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed

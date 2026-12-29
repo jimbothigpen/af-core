@@ -20,7 +20,7 @@ describe('service-scoped introspection', () => {
   it.each(['serviceGrants', 'service_grants', 'grants'])('selects only %s for the requested service', async (field) => {
     const { keys, bodies } = client({ active: true, grants: ['admin'], scopes: ['admin'], [field]: { 'af-wiki': ['read'], 'af-mmry': ['admin'] } }, 'af-wiki');
     expect(await keys.introspect('af_live_test')).toMatchObject({ active: true, grants: ['read'], scopes: ['read'] });
-    expect(bodies).toEqual([{ token: 'af_live_test', service: 'af-wiki' }]);
+    expect(bodies).toEqual([{ token: 'af_live_test' }]);
   });
 
   it('does not fall back to global permissions when the service is absent', async () => {
@@ -40,13 +40,13 @@ describe('service-scoped introspection', () => {
     expect(await keys.introspect('af_live_test')).toMatchObject({ active: false, grants: ['read'] });
   });
 
-  it('authentication forwards the service and isolates cached responses', async () => {
+  it('authentication forwards the service for caching/grant selection without self-declaring it in the body', async () => {
     const { keys, bodies } = client({ active: true, serviceGrants: { wiki: ['read'], mmry: ['write'] } });
     for (const service of ['wiki', 'mmry', 'wiki']) {
       const result = await authenticateApiKey(new Request('https://example.test', { headers: { authorization: 'Bearer af_live_test' } }), { service, afKeys: keys });
       expect(result).toMatchObject({ ok: true, grants: service === 'wiki' ? ['read'] : ['write'] });
     }
-    expect(bodies).toEqual([{ token: 'af_live_test', service: 'wiki' }, { token: 'af_live_test', service: 'mmry' }]);
+    expect(bodies).toEqual([{ token: 'af_live_test' }, { token: 'af_live_test' }]);
   });
 
   it('drops wildcard (*) service grants by default and logs a warning', async () => {

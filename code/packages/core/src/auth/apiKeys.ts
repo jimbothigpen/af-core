@@ -7,8 +7,9 @@
  *   short prefix are persisted; the plaintext key is shown once at creation.
  *   Per-key `rateLimitRpm` is enforced with a `429` + `Retry-After` response.
  * - Central keys: `af_live_*`, verified by HTTP introspection against
- *   `af-keys` (`AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`) with a short TTL
- *   cache. Local grants combine with central grants per `grantMode`: the
+ *   `af-keys` (`AF_KEYS_URL` + per-service `AF_KEYS_INTROSPECT_TOKEN` or
+ *   `serviceTokens`) with a short TTL cache. Local grants combine with central
+ *   grants per `grantMode`: the
  *   default `intersect` mode makes central authority a hard ceiling (a local
  *   row can never widen a centrally attenuated key), while `additive` trusts
  *   the local store to extend central grants. Central revocation and
@@ -439,8 +440,17 @@ export interface AfKeysTriStateClient extends AfKeysClient {
 export interface AfKeysClientOptions {
   /** Base URL of the af-keys service. */
   url: string;
-  /** Introspection token sent as a bearer credential. */
-  introspectToken: string;
+  /**
+   * Per-service introspection credential sent as a bearer token.
+   * Required unless `serviceTokens` is provided.
+   */
+  introspectToken?: string;
+  /**
+   * Per-service introspection credentials keyed by service slug. When set,
+   * requests for a given `service` authenticate with `serviceTokens[service]`
+   * and never self-declare `service` in the JSON body.
+   */
+  serviceTokens?: Readonly<Record<string, string>>;
   service?: string;
   /**
    * Fresh cache TTL for active answers in milliseconds (default 30s). Values
@@ -872,10 +882,31 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     return entry ? staleCacheAnswer(entry, nowMs) : undefined;
   };
 
+  const resolveIntrospectToken = (service: string | undefined): string | undefined => {
+    if (service !== undefined && options.serviceTokens) {
+      if (!Object.hasOwn(options.serviceTokens, service)) return undefined;
+      const token = options.serviceTokens[service]?.trim();
+      return token && token.length > 0 ? token : undefined;
+    }
+    const token = options.introspectToken?.trim();
+    return token && token.length > 0 ? token : undefined;
+  };
+
   const attempt = async (
     payload: { token: string } | { keyId: string },
     service: string | undefined,
   ): Promise<AttemptOutcome> => {
+    const bearer = resolveIntrospectToken(service);
+    if (!bearer) {
+      return {
+        kind: 'unavailable',
+        retryable: false,
+        unavailable: {
+          reason: 'introspect_auth_failed',
+          retryAfter: DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS,
+        },
+      };
+    }
     let response: Response;
     try {
       response = await fetchImpl(`${endpoint}/api/keys/introspect`, {
@@ -883,9 +914,9 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
         headers: {
           'content-type': 'application/json',
           accept: 'application/json',
-          authorization: `Bearer ${options.introspectToken}`,
+          authorization: `Bearer ${bearer}`,
         },
-        body: JSON.stringify({ ...payload, service }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
@@ -1032,8 +1063,11 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
       if (outcome.unavailable.reason === 'introspect_auth_failed'
         && doneMs - lastAuthWarningAt >= INTROSPECT_AUTH_WARNING_INTERVAL_MS) {
         lastAuthWarningAt = doneMs;
+        const statusNote = outcome.unavailable.upstreamStatus !== undefined
+          ? `HTTP ${outcome.unavailable.upstreamStatus}`
+          : 'missing credential';
         warn(
-          `[af-keys] introspection endpoint rejected this service's credential (HTTP ${outcome.unavailable.upstreamStatus}); `
+          `[af-keys] introspection endpoint rejected this service's credential (${statusNote}); `
             + 'every af_live_* request is answered 503 until AF_KEYS_INTROSPECT_TOKEN is fixed',
         );
       }
@@ -1126,6 +1160,9 @@ function envClientConfigKey(config: AfKeysClientOptions): string {
     .flatMap((key): Array<[string, unknown]> => {
       const value = config[key as keyof AfKeysClientOptions];
       if (value === undefined) return [];
+      if (key === 'serviceTokens' && typeof value === 'object' && value !== null) {
+        return [[key, Object.entries(value as Record<string, string>).sort(([a], [b]) => a.localeCompare(b))]];
+      }
       if (typeof value === 'function' || (typeof value === 'object' && value !== null && !Array.isArray(value))) {
         let id = envClientFnIds.get(value);
         if (id === undefined) {
@@ -1140,8 +1177,9 @@ function envClientConfigKey(config: AfKeysClientOptions): string {
 }
 
 /**
- * Reads `AF_KEYS_URL` + `AF_KEYS_INTROSPECT_TOKEN`, returning `null` when unset.
- * Returns one shared client instance per configuration.
+ * Reads `AF_KEYS_URL` + per-service `AF_KEYS_INTROSPECT_TOKEN` (or
+ * `overrides.introspectToken` / `overrides.serviceTokens`), returning `null`
+ * when unset. Returns one shared client instance per configuration.
  */
 export function getEnvAfKeysClient(
   env: NodeJS.ProcessEnv = process.env,
@@ -1149,8 +1187,12 @@ export function getEnvAfKeysClient(
 ): AfKeysTriStateClient | null {
   const url = getEnvOrFile('AF_KEYS_URL', env)?.trim();
   const introspectToken = getEnvOrFile('AF_KEYS_INTROSPECT_TOKEN', env)?.trim();
-  if (!url || !introspectToken) return null;
-  const config: AfKeysClientOptions = { url, introspectToken, ...overrides };
+  if (!url || (!introspectToken && !overrides.introspectToken && !overrides.serviceTokens)) return null;
+  const config: AfKeysClientOptions = {
+    url,
+    ...(introspectToken ? { introspectToken } : {}),
+    ...overrides,
+  };
   const key = envClientConfigKey(config);
   const existing = envAfKeysClients.get(key);
   if (existing) return existing;

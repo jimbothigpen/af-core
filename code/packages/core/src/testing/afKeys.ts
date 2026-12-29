@@ -4,17 +4,20 @@ import type { AfKeysIntrospection } from '../auth/apiKeys.js';
 export interface FakeAfKeysOptions {
   url?: string;
   introspectToken?: string;
+  serviceTokens?: Readonly<Record<string, string>>;
   now?: () => Date;
 }
 
 export interface FakeAfKeysKeyInput extends Partial<AfKeysIntrospection> {
-  /** Optional service restriction enforced on `keyId` introspection. */
+  /** Optional service restriction enforced via the caller's per-service credential. */
   service?: string;
 }
 
 export interface FakeAfKeys {
   url: string;
   introspectToken: string;
+  serviceTokens: Record<string, string>;
+  issueIntrospectToken(service: string): string;
   fetch: typeof fetch;
   issueKey(input: FakeAfKeysKeyInput): string;
   revokeKey(key: string): void;
@@ -26,6 +29,16 @@ type StoredFakeKey = AfKeysIntrospection & { keyId: string; service?: string };
 export function fakeAfKeys(options: FakeAfKeysOptions = {}): FakeAfKeys {
   const url = (options.url ?? 'https://keys.example.test').replace(/\/+$/, '');
   const introspectToken = options.introspectToken ?? randomBytes(32).toString('base64url');
+  const serviceTokens: Record<string, string> = {};
+  const tokenToService = new Map<string, string>();
+  if (options.serviceTokens) {
+    for (const [service, token] of Object.entries(options.serviceTokens)) {
+      if (token) {
+        serviceTokens[service] = token;
+        tokenToService.set(token, service);
+      }
+    }
+  }
   const now = options.now ?? (() => new Date());
   const keys = new Map<string, StoredFakeKey>();
   const keysById = new Map<string, { token: string; record: StoredFakeKey }>();
@@ -41,7 +54,11 @@ export function fakeAfKeys(options: FakeAfKeysOptions = {}): FakeAfKeys {
     }
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
     const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
-    if (bearer !== introspectToken) return json({ error: 'unauthorized' }, 401);
+    if (!bearer) return json({ error: 'unauthorized' }, 401);
+    const callerService = tokenToService.get(bearer);
+    if (callerService === undefined && bearer !== introspectToken) {
+      return json({ error: 'unauthorized' }, 401);
+    }
     let body: unknown;
     try {
       body = await request.json();
@@ -52,16 +69,19 @@ export function fakeAfKeys(options: FakeAfKeysOptions = {}): FakeAfKeys {
       return json({ error: 'invalid_request' }, 400);
     }
     const payload = body as { token?: unknown; keyId?: unknown; service?: unknown };
+    if (payload.service !== undefined) {
+      return json({ error: 'invalid_request' }, 400);
+    }
     let key: StoredFakeKey | undefined;
     if (typeof payload.token === 'string' && payload.token.length > 0) {
-      key = keys.get(payload.token);
+      const candidate = keys.get(payload.token);
+      if (candidate && (candidate.service === undefined || callerService === undefined || candidate.service === callerService)) {
+        key = candidate;
+      }
     } else if (typeof payload.keyId === 'string' && payload.keyId.length > 0) {
       const entry = keysById.get(payload.keyId);
-      if (entry) {
-        const requestedService = typeof payload.service === 'string' ? payload.service : undefined;
-        if (entry.record.service === undefined || requestedService === undefined || entry.record.service === requestedService) {
-          key = entry.record;
-        }
+      if (entry && (entry.record.service === undefined || callerService === undefined || entry.record.service === callerService)) {
+        key = entry.record;
       }
     } else {
       return json({ error: 'invalid_request' }, 400);
@@ -85,6 +105,15 @@ export function fakeAfKeys(options: FakeAfKeysOptions = {}): FakeAfKeys {
   return {
     url,
     introspectToken,
+    serviceTokens,
+    issueIntrospectToken(service) {
+      const existing = serviceTokens[service];
+      if (existing) return existing;
+      const token = `af_introspect_${service}_${randomBytes(24).toString('base64url')}`;
+      serviceTokens[service] = token;
+      tokenToService.set(token, service);
+      return token;
+    },
     fetch: fetchImpl,
     issueKey(input) {
       const key = `af_live_${randomBytes(32).toString('base64url')}`;
