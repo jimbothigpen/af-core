@@ -123,7 +123,7 @@ The sample omits `enabled` so core reads `MCP_ENABLED`, including its `_FILE` fo
 | `errorMapper` | `publicError(error, { logger })` | Maps uncaught request/tool errors to safe HTTP responses |
 | `logger` | `createLogger('af-core-mcp')` | Used for audit hook failures and default error mapping |
 | `skills` | `undefined` | Optional `SEP-2640` `SkillProvider` |
-| `maxOutputChars` (`DEFAULT_MAX_OUTPUT_CHARS`) | `24_000` | Tool output/error/description character budget (minimum `MIN_OUTPUT_BUDGET_CHARS` = `200`) |
+| `maxOutputChars` (`DEFAULT_MAX_OUTPUT_CHARS`) | `MCP_MAX_OUTPUT_CHARS`, else `24_000` | Tool output/error/description character budget (minimum `MIN_OUTPUT_BUDGET_CHARS` = `200`) |
 | `onAudit` | `undefined` | Called with `McpToolAuditEvent` per tool invocation or denial; errors are logged and swallowed |
 | `protectedResourceMetadata` | Env-based (`AF_OAUTH_AUTHORIZATION_SERVER`, `PUBLIC_URL`) | Set to `false` to always emit plain `Bearer` on `401`; otherwise formats RFC 9728 `resource_metadata` when configured |
 

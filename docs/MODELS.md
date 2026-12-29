@@ -76,8 +76,8 @@ Core adapter entry points (`@agent-fabric/models`):
   - `RerankOptions.budgetMs?: number` bounds the total call. When spent, the reranker returns the input documents in original order with `reranked: false`, `skipped: false`, `failOpen: true`, and `reason: 'busy'`, and aborts the in-flight model signal.
   - `RerankResult.reranked?: boolean` is `true` when the model reordered the documents and `false` when skipped, failed open, or out of budget.
   - Fail-open on model errors, timeouts, and budget expiry: returns original order with `reranked: false` and `reason` (`'too_few_candidates' | 'no_model' | 'busy' | 'failed' | 'truncated' | (string & {})`). Caller `AbortSignal` cancellation still rejects.
-- `@agent-fabric/models` (`RerankerClient`, `RerankerClientOptions`, `RerankRequest`, `RerankCallOptions`):
-  - Calls `POST /rerank` with the same defaults (`MAX_RERANK_DOCS`, `MAX_RERANK_DOC_CHARS`, `RERANK_SKIP_THRESHOLD`, `RERANK_TIMEOUT_MS`) and fail-open contract (`failOpen: true` with original order on HTTP, network, timeout, abort, or parse errors). An answer without a single valid score counts as failed; documents without a score come last, in input order.
+- `@agent-fabric/models` (`RerankerClient`, `RerankerClientOptions`, `RerankerTargetsOptions`, `RerankRequest`, `RerankCallOptions`):
+  - Calls `POST /rerank` with the same defaults (`MAX_RERANK_DOCS`, `MAX_RERANK_DOC_CHARS`, `RERANK_SKIP_THRESHOLD`, `RERANK_TIMEOUT_MS`) and fail-open contract (`failOpen: true` with original order on HTTP, network, timeout, abort, or parse errors). An answer without a single valid score counts as failed; documents without a score come last, in input order. Supports `targets` with opt-in `raceFreeTargets`, `maxQueue`, `queueMs`, and prompt caller `AbortSignal` cancellation.
 
 ---
 

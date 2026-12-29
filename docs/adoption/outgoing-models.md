@@ -365,6 +365,9 @@ The fields are typed as the server documents them and are not checked at runtime
 - `maxConcurrent`: open requests per target; further calls wait in line. No limit when unset.
 - `budgetMs`: time one request to one target may take, counted from its start (the shorter of this and `timeoutMs` applies).
 - `totalMs`: time the whole call may take, the wait for a free target included. When it is over, the given order comes back with `reason: 'busy'`.
+- `raceFreeTargets`: when `true` with `targets`, race every currently free target together and return the first successful response (default `false`).
+- `maxQueue`: maximum waiting calls per client; overflow fails open with `reason: 'busy'`. Unset means unlimited.
+- `queueMs`: maximum time in ms spent waiting for a free target, per wait; timeout fails open with `reason: 'busy'`. Unset means unlimited.
 
 ```ts
 import { RerankerClient } from '@agent-fabric/models';
