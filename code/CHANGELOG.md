@@ -29,6 +29,8 @@
 - **Non-breaking** (`@agent-fabric/core`): `ActivityList` subscribes to named `activity` SSE frames by default and accepts `eventTypes` to subscribe to custom named SSE events (such as `task.claimed`).
 - **Non-breaking** (`tests`): tests no longer time out on a loaded host. The template runs at most 4 vitest workers; `testTimeout` and `hookTimeout` are `60_000` in the template and every package. (7e45f166)
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): remove `everyService: true` from `model-specialists` and `models-rerank` in the contract catalogue so Node services without OCR/speech or TypeScript reranking can answer them with `alignment.noPlace` and a reason. (3285a643)
+- **Behavior change** (`@agent-fabric/core`): local sign-in no longer succeeds when the user store fails while re-checking for a concurrent password change or deactivation during a password rehash; `authenticateLocalUser` rejects and `createLocalLoginHandler` answers 503. A failed hash write alone still signs in. (eeb48c1f)
+- **Behavior change** (`@agent-fabric/core`): `createRedisSessionStore` `create` rejects, and removes the session, when its Redis transaction is aborted or a command in it fails. Before, it could issue a session that `revokeSubject` did not find. (eeb48c1f)
 
 ## 0.4.17 — 2026-12-29
 

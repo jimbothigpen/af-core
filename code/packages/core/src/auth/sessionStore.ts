@@ -333,7 +333,16 @@ export function createRedisSessionStore(
       const uKey = subKey(tenantId, input.sub);
       const currentPttl = await redis.pttl(uKey);
       const setTtlMs = currentPttl > ttlMs ? currentPttl : ttlMs;
-      await redis.multi().set(sKey, JSON.stringify(payload), 'PX', ttlMs).sadd(uKey, input.idHash).pexpire(uKey, setTtlMs).exec();
+      const results = await redis.multi().set(sKey, JSON.stringify(payload), 'PX', ttlMs).sadd(uKey, input.idHash).pexpire(uKey, setTtlMs).exec();
+      // `exec` resolves even when a queued command failed. A session missing from the
+      // subject index would survive `revokeSubject`, so it must not be issued.
+      const failure = results === null
+        ? new Error('Redis session transaction was aborted')
+        : results.find(([error]) => error)?.[0];
+      if (failure) {
+        await redis.del(sKey).catch(() => undefined);
+        throw failure;
+      }
       return toRecordFromRedis(payload);
     },
 
