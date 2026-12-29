@@ -511,9 +511,14 @@ function declaresRoute(node: ts.Node): boolean {
     return parent.name.getText() === 'path' && keys.includes('method') &&
       keys.some((key) => /^(?:summary|description|operationId|tags|responses)$/.test(key));
   }
+  if (!t.isCallExpression(parent) || !(literalText(node)?.startsWith('/') ?? false)) return false;
+  // OpenAPI helper: `route('get', '/api/v1/models', ...)`.
+  if (callee(parent) === 'route' && parent.arguments[1] === node &&
+    /^(?:get|post|put|patch|delete|head|options)$/i.test(literalText(parent.arguments[0]) ?? '')) {
+    return true;
+  }
   // `app.get('/v1/models', (req, res) => …)`. `http.get` with a callback takes a whole URL, not a path.
-  return t.isCallExpression(parent) && parent.arguments[0] === node && (literalText(node)?.startsWith('/') ?? false) &&
-    /\.(?:get|all)$/.test(callee(parent) ?? '') &&
+  return parent.arguments[0] === node && /\.(?:get|all)$/.test(callee(parent) ?? '') &&
     parent.arguments.slice(1).some((argument) => t.isArrowFunction(argument) || t.isFunctionExpression(argument));
 }
 
