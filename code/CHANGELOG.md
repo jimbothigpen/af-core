@@ -13,9 +13,11 @@
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`): runtime settings `outbound.allowPrivate` and `outbound.allowedHosts` (`outboundSettingsDefinition`, `setOutboundSettingsProvider`, `configManagerOutboundSettings`), applied without a restart; settings fields accept `envAliases`. The template shows them in Settings and `/api/settings`. An existing service adds the definition to its settings schema and registers the provider at start, as `template/src/lib/settings.ts` and `boot.ts` do. `createMcpClient` accepts `env`.
+- **Non-breaking** (`@agent-fabric/core`): add `introspectByKeyId` on `AfKeysTriStateClient` and `createAfKeysWebhookAllowedCheck` for SEP-3415 webhook `isStillAllowed` rechecks of `af_live_*` subscribers. (`3a8566e2`)
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): collapse secondary Local Users columns on narrow viewports in `LocalUsersPanel` (`4aab2bc7`).
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)
 
 ## 0.4.16 — 2026-12-29
