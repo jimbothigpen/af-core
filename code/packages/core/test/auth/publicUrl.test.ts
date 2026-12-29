@@ -78,8 +78,8 @@ describe('resolvePublicUrl', () => {
     expect(
       resolvePublicUrl({
         request: req,
-        env: { TRUST_PROXY: '10.0.0.0/8' },
-        socketAddress: '10.1.2.3',
+        env: { TRUST_PROXY: '192.0.2.0/24' },
+        socketAddress: '192.0.2.10',
       }),
     ).toBe('https://trusted.example.test');
 
@@ -87,7 +87,7 @@ describe('resolvePublicUrl', () => {
     expect(
       resolvePublicUrl({
         request: req,
-        env: { TRUST_PROXY: '10.0.0.0/8' },
+        env: { TRUST_PROXY: '192.0.2.0/24' },
         socketAddress: '198.51.100.42',
       }),
     ).toBeUndefined();
@@ -96,7 +96,7 @@ describe('resolvePublicUrl', () => {
     expect(
       resolvePublicUrl({
         request: req,
-        env: { TRUST_PROXY: '10.0.0.0/8' },
+        env: { TRUST_PROXY: '192.0.2.0/24' },
       }),
     ).toBeUndefined();
   });
