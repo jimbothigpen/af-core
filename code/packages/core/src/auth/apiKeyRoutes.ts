@@ -4,7 +4,7 @@
  *
  * Enforces tenant isolation (`normalizeTenantId(actor.tenantId)`), ownership
  * (`canManageAll` vs own keys), scope-grant restrictions (nobody can grant a
- * scope they do not hold), CSRF validation on mutations, `Cache-Control: no-store`,
+ * scope they do not hold, unless a service-supplied `scopeRules` entry says so), CSRF validation on mutations, `Cache-Control: no-store`,
  * and never exposes `keyHash` (nor plaintext `key` outside `POST` create).
  */
 
@@ -69,6 +69,17 @@ export type ApiKeyAuditSink =
   | AuditStore
   | ((input: AuditEntryInput) => Promise<unknown> | unknown);
 
+/** Decides who may grant a family of dynamic scopes, for example `scope:<key>`. */
+export interface ApiKeyScopeRule {
+  /**
+   * Which scopes the rule covers. A `RegExp` must match the whole scope (the
+   * `g`, `m` and `y` flags are ignored); a function must return `true`.
+   */
+  match: RegExp | ((scope: string) => boolean);
+  /** Whether `actor` may grant `scope`; anything but `true` refuses. */
+  canGrant: (scope: string, actor: Actor) => boolean | Promise<boolean>;
+}
+
 export interface ApiKeyRoutesOptions {
   /** API key store (or per-tenant store factory). */
   store: DbApiKeyStore | ((tenantId: string) => DbApiKeyStore);
@@ -76,6 +87,18 @@ export interface ApiKeyRoutesOptions {
   authenticate: (request: Request) => Promise<Actor | null> | Actor | null;
   /** Optional allowlist of scopes that may be granted via these routes. */
   allowedScopes?: readonly string[];
+  /**
+   * Rules for dynamic scopes. For a scope that a rule matches, `canGrant` alone
+   * decides: `allowedScopes`, the caller's own scopes (including `*`) and
+   * `canManageAll` are not consulted. Every matching rule must allow it. Rules
+   * never apply to `*`.
+   */
+  scopeRules?: readonly ApiKeyScopeRule[];
+  /**
+   * Scopes for a create request without `scopes`; defaults to none. Entries the
+   * caller may not grant are left out of the key.
+   */
+  defaultScopes?: readonly string[] | ((actor: Actor) => readonly string[] | Promise<readonly string[]>);
   /** Whether the caller can list and revoke all keys of their tenant; defaults to `false`. */
   canManageAll?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
   /** Optional audit store or callback for `api_key.create`, `api_key.revoke` and `api_key.delete` events. */
@@ -240,16 +263,41 @@ function validateScopesInput(raw: unknown): string[] {
   return out;
 }
 
-function assertScopesPermitted(
+function ruleMatches({ match }: ApiKeyScopeRule, scope: string): boolean {
+  if (typeof match === 'function') return match(scope) === true;
+  const whole = new RegExp(`^(?:${match.source})$`, match.flags.replace(/[gmy]/g, ''));
+  return whole.test(scope);
+}
+
+function matchingScopeRules(scope: string, options: ApiKeyRoutesOptions): ApiKeyScopeRule[] {
+  if (scope === '*') return [];
+  return (options.scopeRules ?? []).filter((rule) => ruleMatches(rule, scope));
+}
+
+async function assertScopesPermitted(
   requestedScopes: string[],
   actor: Actor,
   manageAll: boolean,
-  allowedScopes: readonly string[] | undefined,
-  service?: string,
-): void {
+  options: ApiKeyRoutesOptions,
+): Promise<void> {
+  const { allowedScopes, service } = options;
+  const staticScopes: string[] = [];
+  for (const scope of requestedScopes) {
+    const rules = matchingScopeRules(scope, options);
+    if (rules.length === 0) {
+      staticScopes.push(scope);
+      continue;
+    }
+    for (const rule of rules) {
+      if ((await rule.canGrant(scope, actor)) !== true) {
+        throw new ForbiddenError(`Cannot grant scope "${scope}"`);
+      }
+    }
+  }
+
   if (allowedScopes !== undefined) {
     const allowedSet = new Set(allowedScopes);
-    for (const scope of requestedScopes) {
+    for (const scope of staticScopes) {
       if (!allowedSet.has(scope)) {
         throw new ForbiddenError(`Scope "${scope}" is not allowed`);
       }
@@ -261,7 +309,7 @@ function assertScopesPermitted(
     const actorScopes = [...(actor.scopes ?? []), ...(actor.grants ?? [])];
     const actorScopeSet = new Set(actorScopes);
     if (actorScopeSet.has('*')) return;
-    for (const scope of requestedScopes) {
+    for (const scope of staticScopes) {
       const covered =
         actorScopeSet.has(scope) ||
         (Boolean(service) && actorScopes.some((held) => serviceRightCovers(service!, held, scope)));
@@ -274,9 +322,38 @@ function assertScopesPermitted(
 
   // Session-authenticated actors without explicit `scopes`/`grants` may only
   // grant scopes when `canManageAll` permits them.
-  if (!manageAll && requestedScopes.length > 0) {
+  if (!manageAll && staticScopes.length > 0) {
     throw new ForbiddenError('Cannot grant a scope you do not hold');
   }
+}
+
+/** The configured default scopes, reduced to those the caller may grant. */
+async function resolveDefaultScopes(
+  actor: Actor,
+  manageAll: boolean,
+  options: ApiKeyRoutesOptions,
+): Promise<string[]> {
+  const configured =
+    typeof options.defaultScopes === 'function'
+      ? await options.defaultScopes(actor)
+      : options.defaultScopes;
+  let scopes: string[];
+  try {
+    scopes = validateScopesInput(configured);
+  } catch (error) {
+    // A server misconfiguration, not a bad request.
+    throw new Error('Invalid defaultScopes', { cause: error });
+  }
+  const granted: string[] = [];
+  for (const scope of scopes) {
+    try {
+      await assertScopesPermitted([scope], actor, manageAll, options);
+      granted.push(scope);
+    } catch (error) {
+      if (!(error instanceof ForbiddenError)) throw error;
+    }
+  }
+  return granted;
 }
 
 const ALLOWED_CREATE_FIELDS = new Set([
@@ -419,13 +496,18 @@ export async function handleCreateApiKey(
     if (name.length === 0 || name.length > MAX_NAME_LENGTH || CONTROL_CHARS_RE.test(rawBody.name)) {
       throw new ValidationError(`name must be 1..${MAX_NAME_LENGTH} characters without control characters`);
     }
-    const scopes = validateScopesInput(rawBody.scopes);
+    const requestedScopes = validateScopesInput(rawBody.scopes);
     const nowDate = options.now ? options.now() : new Date();
     const expiresAt = parseOptionalExpires(rawBody.expiresInDays, rawBody.expiresAt, nowDate.getTime());
     const rateLimitRpm = parseOptionalRateLimitRpm(rawBody.rateLimitRpm);
 
     const manageAll = await resolveCanManageAll(options, actor);
-    assertScopesPermitted(scopes, actor, manageAll, options.allowedScopes, options.service);
+    let scopes = requestedScopes;
+    if (rawBody.scopes === undefined) {
+      scopes = await resolveDefaultScopes(actor, manageAll, options);
+    } else {
+      await assertScopesPermitted(scopes, actor, manageAll, options);
+    }
 
     const store = resolveStore(options, tenantId);
     if (!storeMatchesTenant(store, tenantId)) {

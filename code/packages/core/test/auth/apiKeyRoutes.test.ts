@@ -5,6 +5,7 @@ import {
   createDbApiKeyStore,
   createInMemoryAuditStore,
   type Actor,
+  type ApiKeyRoutesOptions,
 } from '../../src/auth/index.js';
 import {
   apiKeysMigrations,
@@ -56,6 +57,9 @@ describe('apiKeyRoutes', () => {
     tenantId?: string;
     allowedScopes?: readonly string[];
     canManageAll?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
+    scopeRules?: ApiKeyRoutesOptions['scopeRules'];
+    defaultScopes?: ApiKeyRoutesOptions['defaultScopes'];
+    onError?: ApiKeyRoutesOptions['onError'];
   } = {}) {
     let currentActor: Actor | null = options.actor ?? null;
     const storeTenant = options.tenantId ?? 'acme';
@@ -67,6 +71,9 @@ describe('apiKeyRoutes', () => {
       authenticate: () => currentActor,
       allowedScopes: options.allowedScopes,
       canManageAll: options.canManageAll,
+      scopeRules: options.scopeRules,
+      defaultScopes: options.defaultScopes,
+      onError: options.onError,
       audit,
     });
 
@@ -601,5 +608,134 @@ describe('apiKeyRoutes', () => {
         )
       ).status,
     ).toBe(403);
+  });
+
+  const oidcActor = (scopes: string[]) =>
+    createActor({ subject: user1Id, tenantId: 'acme', authMethod: 'oidc', scopes });
+  const sessionActor = () => createActor({ subject: user1Id, tenantId: 'acme', authMethod: 'session' });
+
+  async function post(router: (request: Request) => Promise<Response>, scopes?: unknown) {
+    const res = await router(
+      jsonReq('/api/keys', 'POST', { name: 'k', ...(scopes !== undefined ? { scopes } : {}) }, {
+        authorization: 'Bearer test',
+      }),
+    );
+    return { status: res.status, body: (await res.json()) as { scopes?: string[]; message?: string } };
+  }
+
+  // The caller may grant `scope:<key>` only for keys they own.
+  const ownsAlpha: NonNullable<ApiKeyRoutesOptions['scopeRules']> = [
+    { match: /scope:[a-z]+/, canGrant: (scope, actor) => actor.subject === user1Id && scope === 'scope:alpha' },
+  ];
+
+  it('lets a scope rule grant a dynamic scope the caller does not hold, outside `allowedScopes`', async () => {
+    const { router, store } = setup({
+      actor: oidcActor(['read:items']),
+      allowedScopes: ['read:items'],
+      scopeRules: ownsAlpha,
+    });
+
+    const res = await post(router, ['scope:alpha', 'read:items']);
+    expect(res.status).toBe(201);
+    expect(res.body.scopes).toEqual(['scope:alpha', 'read:items']);
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  it('refuses a matching scope unless `canGrant` answers `true`, even for `*` holders and managers', async () => {
+    for (const actor of [oidcActor(['scope:beta']), oidcActor(['*']), sessionActor()]) {
+      const { router, store } = setup({ actor, canManageAll: true, scopeRules: ownsAlpha });
+      expect((await post(router, ['scope:beta'])).status).toBe(403);
+      expect(await store.list()).toHaveLength(0);
+    }
+
+    const truthy = setup({
+      actor: oidcActor([]),
+      scopeRules: [{ match: /scope:.+/, canGrant: () => 'yes' as unknown as boolean }],
+    });
+    expect((await post(truthy.router, ['scope:alpha'])).status).toBe(403);
+  });
+
+  it('matches a RegExp rule against the whole scope only, and never applies a rule to `*`', async () => {
+    const { router } = setup({
+      actor: oidcActor([]),
+      scopeRules: [{ match: /scope:[a-z]+|item:[0-9]+/g, canGrant: async () => true }],
+    });
+    expect((await post(router, ['scope:alpha', 'item:1'])).status).toBe(201);
+    expect((await post(router, ['scope:alpha', 'item:1'])).status).toBe(201);
+    for (const scope of ['xscope:alpha', 'scope:alpha:admin', 'item:1x', 'other']) {
+      expect((await post(router, [scope])).status).toBe(403);
+    }
+
+    const wide = setup({ actor: oidcActor([]), scopeRules: [{ match: () => true, canGrant: () => true }] });
+    expect((await post(wide.router, ['*'])).status).toBe(403);
+  });
+
+  it('requires every matching rule to allow a scope', async () => {
+    const { router } = setup({
+      actor: oidcActor([]),
+      scopeRules: [
+        { match: /scope:.+/, canGrant: () => true },
+        { match: (scope) => scope.endsWith(':secret'), canGrant: () => false },
+      ],
+    });
+    expect((await post(router, ['scope:alpha'])).status).toBe(201);
+    expect((await post(router, ['scope:secret'])).status).toBe(403);
+  });
+
+  it('creates no key when `canGrant` throws', async () => {
+    const errors: unknown[] = [];
+    const { router, store } = setup({
+      actor: oidcActor(['*']),
+      scopeRules: [{ match: /scope:.+/, canGrant: async () => Promise.reject(new Error('rights down')) }],
+      onError: (error) => errors.push(error),
+    });
+    expect((await post(router, ['scope:alpha'])).status).toBe(503);
+    expect(errors).toHaveLength(1);
+    expect(await store.list()).toHaveLength(0);
+  });
+
+  it('applies `defaultScopes` only when `scopes` is omitted', async () => {
+    const { router, audit } = setup({ actor: oidcActor(['read:items']), defaultScopes: ['read:items'] });
+    expect((await post(router)).body.scopes).toEqual(['read:items']);
+    expect(JSON.parse(String(audit.rows[0]?.detail))).toMatchObject({ scopes: ['read:items'] });
+    expect((await post(router, [])).body.scopes).toEqual([]);
+    expect((await post(router, null)).status).toBe(400);
+  });
+
+  it('drops default scopes the caller may not grant', async () => {
+    const { router } = setup({
+      actor: oidcActor(['read:items', 'write:items']),
+      allowedScopes: ['read:items', 'admin:all'],
+      scopeRules: ownsAlpha,
+      defaultScopes: async (actor) => [
+        'read:items', // held and allowed
+        'write:items', // held, not allowed
+        'admin:all', // allowed, not held
+        'scope:alpha', // rule allows
+        'scope:beta', // rule refuses
+        '*',
+        ...(actor.subject ? [] : ['never']),
+      ],
+    });
+    const res = await post(router);
+    expect(res.status).toBe(201);
+    expect(res.body.scopes).toEqual(['read:items', 'scope:alpha']);
+
+    const session = setup({ actor: sessionActor(), defaultScopes: ['read:items'] });
+    const sessionRes = await post(session.router);
+    expect(sessionRes.status).toBe(201);
+    expect(sessionRes.body.scopes).toEqual([]);
+  });
+
+  it('reports invalid `defaultScopes` as a server error and creates no key', async () => {
+    const errors: unknown[] = [];
+    const { router, store } = setup({
+      actor: oidcActor(['*']),
+      defaultScopes: [''],
+      onError: (error) => errors.push(error),
+    });
+    expect((await post(router)).status).toBe(503);
+    expect(errors).toHaveLength(1);
+    expect(await store.list()).toHaveLength(0);
   });
 });

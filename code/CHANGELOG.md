@@ -4,7 +4,8 @@
 
 ### Added
 
-- **Non-breaking** (`@agent-fabric/core`): add unique index `users_identity_key` on `users(issuer, oidc_subject)` across SQLite and PostgreSQL via `0024_users_identity_key` and `convertTable`, preserving duplicate rows by appending `#duplicate-user:<id>` to `issuer`. (`a63942fc`)
+- **Non-breaking** (`@agent-fabric/core`): add unique index `users_issuer_oidc_subject_key` on `users(issuer, oidc_subject)` across SQLite and PostgreSQL via `0024_users_identity_key` and `convertTable`; existing duplicate identity rows are preserved with `#duplicate-user:<id>` appended to `issuer`. (`a63942fc`)
+- **Non-breaking** (`@agent-fabric/core`): `createApiKeyRoutes` accepts `scopeRules` (`ApiKeyScopeRule`, for dynamic scopes such as `scope:<key>`) and `defaultScopes` on key creation, failing closed by default. (`a512ce75`)
 
 ### Fixed
 
