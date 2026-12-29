@@ -1034,3 +1034,103 @@ describe('AST/behavioural detectors for SSE, FILES, ROUTES, and webhooks', () =>
     })).toEqual(['src/sse-stream.ts']);
   });
 });
+
+describe('AST call-context detectors for SQL, headers/secrets, and endpoints', () => {
+  const ownFiles = (replaces: string, files: Record<string, string>): string[] =>
+    checkAlignment(service(files), [entry('x', { replaces: [replaces] })]).entries[0]!.own.map((item) => item.file);
+
+  it('does not trigger BEGIN/COMMIT/ROLLBACK on non-SQL strings, but triggers on SQL execution calls', () => {
+    expect(ownFiles('BEGIN / COMMIT / ROLLBACK', {
+      'src/state.ts': `
+        export type TxAction = 'BEGIN' | 'COMMIT' | 'ROLLBACK';
+        export function apply(action: TxAction) {
+          if (action === 'COMMIT') return 'committed';
+          if (action === 'ROLLBACK') return 'rolled back';
+          return 'started';
+        }`,
+      'src/sql-direct.ts': `export async function tx(client: any) { await client.query('COMMIT'); }`,
+      'src/sql-const.ts': `const CMD = 'ROLLBACK';\nexport async function tx(db: any) { await db.execute(CMD); }`,
+      'src/sql-tag.ts': `export async function tx(db: any, sql: any) { await db.execute(sql\`BEGIN IMMEDIATE\`); }`,
+    })).toEqual(['src/sql-const.ts', 'src/sql-direct.ts', 'src/sql-tag.ts']);
+  });
+
+  it('detects pg_advisory_lock and renamed _migrations tables in SQL call context only', () => {
+    expect(ownFiles('pg_advisory_lock', {
+      'src/docs.ts': `export const help = 'Uses pg_advisory_lock internally';`,
+      'src/lock.ts': `export const lock = (client: any, k: string) => client.query('SELECT pg_advisory_lock(hashtext($1))', [k]);`,
+    })).toEqual(['src/lock.ts']);
+
+    expect(ownFiles('custom _migrations tables', {
+      'src/docs.ts': `export const note = 'CREATE TABLE schema_migrations (id text)';`,
+      'src/renamed.ts': `export const init = (sqlite: any) => sqlite.exec('CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY)');`,
+      'src/custom.ts': `export const init = (pool: any) => pool.query('CREATE TABLE db_migration_history (id text)');`,
+    })).toEqual(['src/custom.ts', 'src/renamed.ts']);
+  });
+
+  it('detects drizzle-kit migrate in package.json scripts and split-arg exec calls', () => {
+    expect(ownFiles('drizzle-kit migrate', {
+      'package.json': JSON.stringify({ name: 'af-xyz', scripts: { migrate: 'drizzle-kit migrate' } }),
+      'src/docs.ts': `export const cmd = 'run drizzle-kit migrate manually';`,
+      'src/split.ts': `import { spawn } from 'node:child_process';\nspawn('npx', ['drizzle-kit', 'migrate']);`,
+    })).toEqual(['package.json', 'src/split.ts']);
+  });
+
+  it('does not trigger header detectors on CORS/docs/redaction lists, and catches constant indirection', () => {
+    expect(ownFiles('x-tenant-id header parsing', {
+      'src/cors.ts': `export const corsConfig = { allowedHeaders: ['content-type', 'x-tenant-id', 'authorization'] };`,
+      'src/openapi.ts': `export const param = { name: 'x-tenant-id', in: 'header' };`,
+      'src/read.ts': `export const getTenant = (req: Request) => req.headers.get('x-tenant-id');`,
+      'src/const.ts': `const HDR = 'x-tenant-id';\nexport const getTenant = (headers: Headers) => headers.get(HDR);`,
+    })).toEqual(['src/const.ts', 'src/read.ts']);
+
+    expect(ownFiles('x-forwarded-for parsing', {
+      'src/redact.ts': `export const REDACT = ['x-forwarded-for', 'cookie'];`,
+      'src/req.ts': `export const ip = (req: any) => req.headers['x-forwarded-for'];`,
+    })).toEqual(['src/req.ts']);
+
+    expect(ownFiles('custom OpenBao HTTP clients', {
+      'src/redact.ts': `export const SENSITIVE_HEADERS = ['authorization', 'x-vault-token'];`,
+      'src/fetch.ts': `const HDR = 'x-vault-token';\nexport const read = (u: string, t: string) => fetch(u, { headers: { [HDR]: t } });`,
+    })).toEqual(['src/fetch.ts']);
+
+    expect(ownFiles('custom CSP and HSTS header maps', {
+      'src/docs.ts': `export const headersList = ['content-security-policy', 'strict-transport-security'];`,
+      'src/set.ts': `export const apply = (res: any) => res.setHeader('Content-Security-Policy', "default-src 'self'");`,
+      'src/map.ts': `export const secHeaders = { 'Strict-Transport-Security': 'max-age=31536000' };`,
+    })).toEqual(['src/map.ts', 'src/set.ts']);
+
+    expect(ownFiles('placeholder secret checks', {
+      'src/docs.ts': `export const msg = 'change-me before deploying';`,
+      'src/check.ts': `const DEF = 'change-me';\nexport const bad = (s: string) => s === DEF;`,
+    })).toEqual(['src/check.ts']);
+  });
+
+  it('does not trigger endpoint/service detectors on declaresRoute or non-HTTP strings, and catches HTTP calls', () => {
+    expect(ownFiles('direct fetch to af-keys /introspect', {
+      'src/server.ts': `app.post('/introspect', (req: any, res: any) => res.json({ active: true }));`,
+      'src/openapi.ts': `export const spec = { paths: { '/api/keys/introspect': { post: { summary: 'Introspect' } } } };`,
+      'src/client.ts': `export const check = (base: string) => fetch(\`\${base}/api/keys/introspect\`, { method: 'POST' });`,
+    })).toEqual(['src/client.ts']);
+
+    expect(ownFiles('custom OTLP fetch exporters', {
+      'src/route.ts': `route('post', '/v1/traces', 'otel', { summary: 'Receive traces' });`,
+      'src/docs.ts': `export const info = 'OTLP endpoint is /v1/traces';`,
+      'src/send.ts': `export const send = (url: string, body: string) => axios.post(\`\${url}/v1/traces\`, body);`,
+    })).toEqual(['src/send.ts']);
+
+    expect(ownFiles('custom /rerank fetch wrappers', {
+      'src/routes.ts': `export const routes = [{ method: 'POST', path: '/rerank', summary: 'Rerank' }];`,
+      'src/call.ts': `const ep = '/rerank';\nexport const run = (b: string) => fetch(\`\${b}\${ep}\`, { method: 'POST' });`,
+    })).toEqual(['src/call.ts']);
+
+    expect(ownFiles('custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers', {
+      'src/server.ts': `app.post('/v1/audio/transcriptions', (req: any, res: any) => res.json({}));`,
+      'src/call.ts': `export const tts = (b: string) => fetch(\`\${b}/audio/speech\`, { method: 'POST' });`,
+    })).toEqual(['src/call.ts']);
+
+    expect(ownFiles('presidio clients', {
+      'src/docs.ts': `export const label = 'presidio analyzer';`,
+      'src/client.ts': `export const analyze = (body: string) => fetch('http://presidio-analyzer:5002/analyze', { method: 'POST', body });`,
+    })).toEqual(['src/client.ts']);
+  });
+});
