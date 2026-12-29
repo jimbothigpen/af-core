@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   ADAPTER_MARKER,
@@ -295,12 +296,12 @@ describe('R01-R25 copy detection, exceptions, and service modes', () => {
   it('finds a copy as a warning by default and as an error with --strict-adapters', async () => {
     const dir = scratch();
     write(dir, 'package.json', JSON.stringify({ name: 'svc', version: '1.0.0', dependencies: { next: '16.0.0' } }));
-    write(dir, 'src/lib/auth/csrf.ts', 'export function assertCsrf() { return true; }\n');
+    write(dir, 'src/lib/security/csrf.ts', 'export function assertCsrf() { return true; }\n');
 
     const findings = findAdapterViolations(dir);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({
-      file: 'src/lib/auth/csrf.ts',
+      file: 'src/lib/security/csrf.ts',
       topic: 'R01',
       severity: 'warning',
     });
@@ -309,12 +310,12 @@ describe('R01-R25 copy detection, exceptions, and service modes', () => {
     const warnResult = await adapterCheck(dir)(RUN_OPTIONS);
     expect(warnResult.ok).toBe(true);
     expect(warnResult.output).toContain('[warning]');
-    expect(warnResult.output).toContain('src/lib/auth/csrf.ts');
+    expect(warnResult.output).toContain('src/lib/security/csrf.ts');
 
     const strictResult = await adapterCheck(dir, { strictAdapters: true })(RUN_OPTIONS);
     expect(strictResult.ok).toBe(false);
     expect(strictResult.output).toContain('[error]');
-    expect(strictResult.output).toContain('src/lib/auth/csrf.ts');
+    expect(strictResult.output).toContain('src/lib/security/csrf.ts');
 
     expect(parseArgs(['--strict-adapters']).options.strictAdapters).toBe(true);
     const exitStrict = await main(['--checks', 'adapters', '--strict-adapters', dir]);
@@ -376,5 +377,42 @@ describe('R01-R25 copy detection, exceptions, and service modes', () => {
 
     const exitSingle = await main(['--only', 'adapters', '--mode', 'single-package', '--strict-adapters', dir]);
     expect(exitSingle).toBe(1);
+  });
+});
+describe('consolidated auth and audit modules', () => {
+  it.each([
+    'src/lib/auth/apiKeyRoutes.ts',
+    'src/lib/auth/csrf.ts',
+    'src/lib/auth/mode.ts',
+    'src/lib/auth/actor.ts',
+    'src/lib/auth/audit.ts',
+    'src/lib/auth/auditRoutes.ts',
+    'src/lib/db/audit.ts',
+  ])('requires %s to be an adapter', (file) => {
+    const dir = scratch();
+    write(dir, file, COPY_BODY);
+    expect(findAdapterViolations(dir)).toMatchObject([{ file }]);
+    write(dir, file, adapterBody());
+    expect(findAdapterViolations(dir)).toEqual([]);
+  });
+
+  it.each([
+    ['src/server/apiKeyRoutes.ts', 'createApiKeyRoutes', 'R06'],
+    ['src/server/apiKeys.ts', 'createDbApiKeyStore', 'R06'],
+    ['src/server/csrf.ts', 'checkLoginCsrfAndMediaType', 'R01'],
+    ['src/server/auth/mode.ts', 'resolveAuthMode', 'R04'],
+    ['src/server/auth/actor.ts', 'createActor', 'R04'],
+    ['src/server/audit.ts', 'recordAudit', 'R21'],
+    ['src/server/audit.ts', 'listAudit', 'R21'],
+    ['src/server/auditRoutes.ts', 'createAuditRoutes', 'R21'],
+  ])('finds a copy in %s exporting %s', (file, name, topic) => {
+    const dir = scratch();
+    write(dir, file, `export function ${name}() {}\n`);
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toMatchObject([{ file, topic }]);
+  });
+
+  it('passes the shipped template in strict mode', () => {
+    const template = fileURLToPath(new URL('../../../template', import.meta.url));
+    expect(findAdapterViolations(template, { strictAdapters: true })).toEqual([]);
   });
 });
