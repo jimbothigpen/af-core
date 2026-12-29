@@ -69,7 +69,7 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
 export const REDACTED = '[REDACTED]';
 
 export interface LoggerOptions {
-  /** Minimum level emitted; records below it are dropped. Defaults to `info`. */
+  /** Minimum level emitted; records below it are dropped. Defaults to `LOG_LEVEL`, else `info`. */
   level?: LogLevel | string;
   /** Extra fields merged into every record (e.g. request id, version). */
   fields?: Record<string, unknown>;
@@ -275,7 +275,7 @@ export function redactSensitiveFields<T>(input: T, seen: WeakSet<object> = new W
  * // {"ts":"…","level":"info","service":"af-rsch","msg":"request","method":"GET","authorization":"[REDACTED]"}
  */
 export function createLogger(service: string, options: LoggerOptions = {}): Logger {
-  const level = normalizeLevel(options.level, 'info');
+  const level = normalizeLevel(options.level ?? process.env.LOG_LEVEL, 'info');
   const sink = options.sink ?? ((line: string) => process.stdout.write(`${line}\n`));
   const now = options.now ?? (() => new Date());
 
