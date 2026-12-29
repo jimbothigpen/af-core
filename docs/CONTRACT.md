@@ -143,7 +143,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `logout` | `/api/auth/logout` |  | POST | public | 204, 405, 503 |  |
 | `oidcLogin` | `/api/auth/oidc/login` | `oidc` | GET | public | 302, 405, 502 |  |
 | `oidcCallback` | `/api/auth/oidc/callback` | `oidc` | GET | public | 302, 400, 401, 403, 405, 502, 503 |  |
-| `oidcLogout` | `/api/auth/oidc/logout` | `oidc` | POST | public | 204, 303, 405, 503 |  |
+| `oidcLogout` | `/api/auth/oidc/logout` | `oidc` | POST | public | 204, 303, 403, 405, 503 |  |
 | `localUsers` | `/api/auth/local-users` | `localLogin` | GET | admin | 200, 400, 401, 403, 405, 429, 501 | `items`, `nextCursor` |
 | `localUsers` | `/api/auth/local-users` | `localLogin` | POST | admin | 201, 400, 401, 403, 405, 409, 413, 429 | `user` |
 | `localUser` | `/api/auth/local-users/{id}` | `localLogin` | PATCH | admin | 200, 400, 401, 403, 404, 405, 413, 429, 501 | `user` |

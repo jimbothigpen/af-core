@@ -97,7 +97,7 @@ export const httpContract = Object.freeze({
   oidcLogout: {
     path: '/api/auth/oidc/logout',
     when: 'oidc',
-    methods: { POST: method('public', [204, 303, 405, 503]) },
+    methods: { POST: method('public', [204, 303, 403, 405, 503]) },
   },
   localUsers: {
     path: '/api/auth/local-users',

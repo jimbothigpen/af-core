@@ -8,9 +8,11 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
+import { getEnvOrFile } from '../config/env.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { notifyRouteError, withNoStoreAndCookies, type RouteErrorContext } from './routeSupport.js';
+import { CsrfError, assertCsrf, buildLoginAllowedOrigins, type CsrfConfig } from './csrf.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
 import { safeReturnPath } from './returnPath.js';
@@ -102,8 +104,14 @@ export interface OidcHandlersOptions {
   env?: NodeJS.ProcessEnv;
   /** Error hook called for every caught error across `login`, `callback`, and `logout`. */
   onError?: (error: unknown, context: OidcErrorContext) => void;
-  /** Public base URL used to determine the `Secure` cookie attribute. */
+  /** Public base URL used for the `Secure` cookie attribute and the `logout` origin check. */
   publicUrl?: string;
+  /**
+   * Origin check on `logout`. By default the app's own origins (`publicUrl` or
+   * `PUBLIC_URL`, the request URL and its host headers) are allowed; `false`
+   * disables the check.
+   */
+  csrf?: CsrfConfig | false;
   /** Explicit `Secure` flag override for the transaction cookie. */
   secure?: boolean;
   /** Cookie path for the transaction cookie; defaults to `'/'`. */
@@ -230,6 +238,24 @@ function resolveTxKey(txSecret: string | undefined, env: NodeJS.ProcessEnv): Buf
     '[oidcHandlers] txSecret and AUTH_SESSION_SECRET are unset; using an ephemeral random transaction cookie key',
   );
   return randomBytes(32);
+}
+
+/**
+ * `assertCsrf` for sign-out, which also checks `Referer` when `Origin` is absent
+ * and refuses a request with cookies that carries no provenance header at all.
+ */
+function assertLogoutCsrf(request: Request, config: CsrfConfig): void {
+  const allowedOrigins = buildLoginAllowedOrigins(request, config.publicUrl, config.allowedOrigins);
+  // No cookie name: a cross-site POST carries no SameSite=Lax cookie, yet its response could still clear it.
+  assertCsrf(request, { ...config, sessionCookieName: undefined, allowedOrigins });
+  if (request.headers.has('origin') || request.headers.has('sec-fetch-site')) return;
+  const referer = request.headers.get('referer');
+  if (referer === null) {
+    if (!request.headers.has('cookie')) return;
+  } else if (URL.canParse(referer) && allowedOrigins.includes(new URL(referer).origin)) {
+    return;
+  }
+  throw new CsrfError('csrf_rejected', 'Cross-site request rejected');
 }
 
 /**
@@ -395,6 +421,17 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
     async logout(request: Request): Promise<Response> {
       if (request.method !== 'POST') {
         return methodNotAllowed('POST');
+      }
+      if (options.csrf !== false) {
+        try {
+          const publicUrl = options.csrf?.publicUrl ?? options.publicUrl ?? getEnvOrFile('PUBLIC_URL', env);
+          assertLogoutCsrf(request, { ...options.csrf, publicUrl });
+        } catch (err) {
+          if (!(err instanceof CsrfError)) throw err;
+          const res = jsonResponse({ error: err.code, message: err.message }, err.status);
+          res.headers.set('cache-control', 'no-store');
+          return res;
+        }
       }
       const clearedTx = clearTxCookie();
       let clearedSession: string;

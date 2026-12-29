@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Behavior change** (`@agent-fabric/core`): the `logout` handler of `createOidcHandlers` answers `403 csrf_rejected`, without revoking the session or clearing cookies, to a cross-site POST and to a POST with cookies but no `Origin`, `Sec-Fetch-Site` or `Referer`. Upgrade: a script or other non-browser client that signs out with a session cookie sends `Origin: <public URL>`; a front end on another origin is listed in the new `csrf.allowedOrigins` option.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed

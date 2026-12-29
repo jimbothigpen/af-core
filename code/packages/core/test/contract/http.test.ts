@@ -215,6 +215,7 @@ describe('httpContract', () => {
     await expectContract(await oidc.callback(req('/api/auth/oidc/callback')), 'oidcCallback', 'GET');
     await expectContract(await oidc.login(req('/api/auth/oidc/login', 'POST')), 'oidcLogin', 'GET');
     await expectContract(await oidc.logout(req('/api/auth/oidc/logout', 'POST')), 'oidcLogout', 'POST');
+    await expectContract(await oidc.logout(req('/api/auth/oidc/logout', 'POST', undefined, { origin: 'https://evil.example' })), 'oidcLogout', 'POST');
   });
 
   const admin = createActor({ subject: '00000000-0000-4000-8000-000000000001', authMethod: 'oidc', roles: ['admin'] });
