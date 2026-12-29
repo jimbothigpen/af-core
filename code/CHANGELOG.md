@@ -6,12 +6,27 @@
 
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): add canonical `resolvePublicUrl` in `@agent-fabric/core/auth` (preferring `PUBLIC_URL`, honouring `X-Forwarded-Host`/`Host`/`X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy, and failing closed on untrusted or malformed headers/config); wire `createOidcHandlers` and `af-template` config/auth to use it.
 - **Non-breaking** (`@agent-fabric/core`): `authenticateActor` (API key or session to one `Actor`) and `checkCsrf` (403 `Response` or `null`) in `core/auth`, and `createAuditRecorder` (audit writes that never fail the request) in `core/db`. The template uses all three.
+- **Non-breaking** (`@agent-fabric/core`): `LoginPage` and `loginErrorMessage` in `@agent-fabric/core/ui` are the canonical sign-in page over `/api/auth/login` and `/api/auth/oidc/login`; `createOidcRoutes` in `@agent-fabric/core/auth` mounts the OIDC routes (`403 oidc_disabled`, error-page redirect on setup failure). (3cc30878)
+- **Non-breaking** (`@agent-fabric/core`): `createOidcHandlers` accepts `providerLogout` to also end the provider session (RP-initiated logout); `SuiteShell` follows the `redirectTo` it answers to a `fetch`. (3cc30878)
+- **Non-breaking** (`@agent-fabric/verify`): the `adapters` check reports own OIDC discovery or OIDC client libraries (`R26`; error with `--strict-adapters`); the `ui` check reports own sign-in views (`custom-login-view`; warning, error with `--strict-ui`). (3cc30878)
+- **Non-breaking** (`@agent-fabric/core`): `createCatchAllRoute` mounts one request router, such as `createLocalUsersRouter`, as `GET`, `POST`, `PUT`, `PATCH` and `DELETE` of a Next.js catch-all route.
+- **Non-breaking** (`@agent-fabric/verify`): the `adapters` check warns when a service hashes with `scrypt` itself or defines its own session store, whatever the file is named; `--strict-adapters` fails on them. Exempt a file that uses `scrypt` for another purpose under `adapters.exceptions` in `af-verify.json`.
 
 ### Changed
 
 - **Behavior change** (`@agent-fabric/core`, `@agent-fabric/core/testing`): `createAfKeysClient` / `AfKeysTriStateClient` now authenticate introspection with per-service credentials (`introspectToken` or `serviceTokens[service]`) and no longer send a self-declared `service` in `POST /api/keys/introspect` request bodies; `fakeAfKeys` adds `issueIntrospectToken(service)` / `serviceTokens`, enforces caller-service scoping on both token and `keyId` lookups, and rejects self-declared `body.service`.
 - **Non-breaking** (`@agent-fabric/core`): `createSkillProvider` (`@agent-fabric/core/mcp`) now accepts `source` (`LazySkillSource`: `load(context)`, `readFile(skillName, filePath, context)`, `onRead?`) and `onRead?` (`SkillReadEvent`) for per-caller lazy skill resolution, `size`/`sha256` catalog metadata without eager body loads, and read hooks.
 - **Breaking** (`@agent-fabric/verify`): the opt-in `adapters` check now requires `src/lib/auth/{apiKeyRoutes,csrf,mode,actor,audit,auditRoutes}.ts` and `src/lib/db/audit.ts` to be thin `af-verify-adapter` files, and reports more private copies of API key routes, CSRF guards, auth mode, actor and audit code (warnings, errors with `--strict-adapters`). Upgrade: replace each reported file with core imports or a ≤50-line adapter, or add an `adapters.exceptions` entry with a reason in `af-verify.json`.
+- **Behavior change** (`@agent-fabric/core`): `createOidcHandlers().logout` answers `403` to a cross-origin POST. When the app is served from an origin that differs from `publicUrl` and the request host, fix `publicUrl`. (3cc30878)
+- **Behavior change** (`@agent-fabric/core`): with `paths.error` set, `createOidcHandlers().login` redirects to it with `error=provider_unavailable` instead of answering `502` JSON. (3cc30878)
+- **Non-breaking** (`af-template`): the sign-in page renders core's `LoginPage` (`login-view.tsx` is removed) and the OIDC login/callback routes are one-line adapters over `createOidcRoutes`. To adopt, copy both and drop your own sign-in view. (3cc30878)
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): export `@agent-fabric/core/styles` alongside `./styles.css` with all shared accent, status, typography, and radius CSS variables in `styles.css`, and enforce `invalid-globals-css` and `ring-offset-*` `raw-tailwind-color` checks in `af-verify` `ui`. (`ff82e0e8`)
+- **Non-breaking** (`af-template`): the four `/api/auth/local-users` route files are now one, `src/app/api/auth/local-users/[[...path]]/route.ts`. URLs and answers for the documented methods are unchanged; methods the router does not take on `/:id`, `/password` and `/:id/reset-password` still answer `405`. A service that copies the change deletes its four old route files.
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): `ActivityList` subscribes to named `activity` SSE frames by default and accepts `eventTypes` to subscribe to custom named SSE events (such as `task.claimed`).
+- **Non-breaking** (`tests`): tests no longer time out on a loaded host. The template runs at most 4 vitest workers; `testTimeout` and `hookTimeout` are `60_000` in the template and every package. (7e45f166)
 
 ## 0.4.17 — 2026-12-29
 
@@ -28,36 +43,9 @@
 - **Non-breaking** (`@agent-fabric/core`): runtime settings `outbound.allowPrivate` and `outbound.allowedHosts` (`outboundSettingsDefinition`, `setOutboundSettingsProvider`, `configManagerOutboundSettings`), applied without a restart; settings fields accept `envAliases`. The template shows them in Settings and `/api/settings`. An existing service adds the definition to its settings schema and registers the provider at start, as `template/src/lib/settings.ts` and `boot.ts` do. `createMcpClient` accepts `env`.
 - **Non-breaking** (`@agent-fabric/core`): add `introspectByKeyId` on `AfKeysTriStateClient` and `createAfKeysWebhookAllowedCheck` for SEP-3415 webhook `isStillAllowed` rechecks of `af_live_*` subscribers. (`3a8566e2`)
 
-### Added
-
-- **Non-breaking** (`@agent-fabric/core`): `LoginPage` and `loginErrorMessage` in `@agent-fabric/core/ui` are the canonical sign-in page over `/api/auth/login` and `/api/auth/oidc/login`; `createOidcRoutes` in `@agent-fabric/core/auth` mounts the OIDC routes (`403 oidc_disabled`, error-page redirect on setup failure). (3cc30878)
-- **Non-breaking** (`@agent-fabric/core`): `createOidcHandlers` accepts `providerLogout` to also end the provider session (RP-initiated logout); `SuiteShell` follows the `redirectTo` it answers to a `fetch`. (3cc30878)
-- **Non-breaking** (`@agent-fabric/verify`): the `adapters` check reports own OIDC discovery or OIDC client libraries (`R26`; error with `--strict-adapters`); the `ui` check reports own sign-in views (`custom-login-view`; warning, error with `--strict-ui`). (3cc30878)
-
-### Changed
-
-- **Behavior change** (`@agent-fabric/core`): `createOidcHandlers().logout` answers `403` to a cross-origin POST. When the app is served from an origin that differs from `publicUrl` and the request host, fix `publicUrl`. (3cc30878)
-- **Behavior change** (`@agent-fabric/core`): with `paths.error` set, `createOidcHandlers().login` redirects to it with `error=provider_unavailable` instead of answering `502` JSON. (3cc30878)
-- **Non-breaking** (`af-template`): the sign-in page renders core's `LoginPage` (`login-view.tsx` is removed) and the OIDC login/callback routes are one-line adapters over `createOidcRoutes`. To adopt, copy both and drop your own sign-in view. (3cc30878)
-
-### Changed
-
-- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): export `@agent-fabric/core/styles` alongside `./styles.css` with all shared accent, status, typography, and radius CSS variables in `styles.css`, and enforce `invalid-globals-css` and `ring-offset-*` `raw-tailwind-color` checks in `af-verify` `ui`. (`ff82e0e8`)
-
-### Added
-
-- **Non-breaking** (`@agent-fabric/core`): `createCatchAllRoute` mounts one request router, such as `createLocalUsersRouter`, as `GET`, `POST`, `PUT`, `PATCH` and `DELETE` of a Next.js catch-all route.
-- **Non-breaking** (`@agent-fabric/verify`): the `adapters` check warns when a service hashes with `scrypt` itself or defines its own session store, whatever the file is named; `--strict-adapters` fails on them. Exempt a file that uses `scrypt` for another purpose under `adapters.exceptions` in `af-verify.json`.
-
-### Changed
-
-- **Non-breaking** (`af-template`): the four `/api/auth/local-users` route files are now one, `src/app/api/auth/local-users/[[...path]]/route.ts`. URLs and answers for the documented methods are unchanged; methods the router does not take on `/:id`, `/password` and `/:id/reset-password` still answer `405`. A service that copies the change deletes its four old route files.
-
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/core`): collapse secondary Local Users columns on narrow viewports in `LocalUsersPanel` (`4aab2bc7`).
-- **Non-breaking** (`@agent-fabric/core`): `ActivityList` subscribes to named `activity` SSE frames by default and accepts `eventTypes` to subscribe to custom named SSE events (such as `task.claimed`).
-- **Non-breaking** (`tests`): tests no longer time out on a loaded host. The template runs at most 4 vitest workers; `testTimeout` and `hookTimeout` are `60_000` in the template and every package. (7e45f166)
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)
 
 ## 0.4.16 — 2026-12-29
