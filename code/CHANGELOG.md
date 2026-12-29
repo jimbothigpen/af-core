@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.11 — 2026-12-29
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): settings can be marked `adminOnly`: changing or removing them needs the admin role, `*` or `<service>:admin`; the settings right alone gets 403 and nothing in the request is saved. (`core-1010`)
+
 ## 0.4.10 — 2026-12-29
 
 ### Added

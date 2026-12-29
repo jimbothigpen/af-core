@@ -24,6 +24,8 @@ Adopt the shared modules in this order so each layer builds on the previous one:
      What a service changes from `0.4.8` to `0.4.9`.
    - **Upgrading from 0.4.9 to 0.4.10** — [docs/adoption/upgrade-0.4.9-to-0.4.10.md](./adoption/upgrade-0.4.9-to-0.4.10.md)
      What a service changes from `0.4.9` to `0.4.10`.
+   - **Upgrading from 0.4.10 to 0.4.11** — [docs/adoption/upgrade-0.4.10-to-0.4.11.md](./adoption/upgrade-0.4.10-to-0.4.11.md)
+     What a service changes from `0.4.10` to `0.4.11`.
 1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
    Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
    - **Database Schema Conventions** — [docs/adoption/database.md](./adoption/database.md)
