@@ -422,25 +422,49 @@ export function LocalUsersPanel({
       key: 'username',
       header: 'Username',
       sortable: true,
+      className: 'min-w-0',
       render: (user) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-medium text-af-dark-primary dark:text-af-light-primary">{user.username}</span>
-          {isSelf(user) ? (
-            <StatusPill status="info" dot={false}>
-              You
-            </StatusPill>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="break-words font-medium text-af-dark-primary dark:text-af-light-primary">
+              {user.username}
+            </span>
+            {isSelf(user) ? (
+              <StatusPill status="info" dot={false}>
+                You
+              </StatusPill>
+            ) : null}
+            {user.readOnly ? (
+              <StatusPill status="info" dot={false}>
+                Env (read-only)
+              </StatusPill>
+            ) : null}
+          </div>
+          {user.displayName || user.email ? (
+            <div className="mt-1 space-y-0.5 text-xs text-af-dark-300 dark:text-af-light-300 md:hidden">
+              {user.displayName ? (
+                <div className="break-words text-af-dark-primary dark:text-af-light-primary">
+                  {user.displayName}
+                </div>
+              ) : null}
+              {user.email ? <div className="break-all">{user.email}</div> : null}
+            </div>
           ) : null}
-          {user.readOnly ? (
-            <StatusPill status="info" dot={false}>
-              Env (read-only)
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 sm:hidden">
+            <StatusPill status={user.role === 'admin' ? 'info' : 'success'} dot={false}>
+              {user.role}
             </StatusPill>
-          ) : null}
+            <StatusPill status={user.isActive ? 'success' : 'warning'}>
+              {user.isActive ? 'Active' : 'Disabled'}
+            </StatusPill>
+          </div>
         </div>
       ),
     },
     {
       key: 'displayName',
       header: 'Name / Email',
+      className: 'hidden md:table-cell',
       render: (user) => (
         <div className="text-xs text-af-dark-300 dark:text-af-light-300">
           {user.displayName ? <div className="text-sm text-af-dark-primary dark:text-af-light-primary">{user.displayName}</div> : null}
@@ -452,6 +476,7 @@ export function LocalUsersPanel({
       key: 'role',
       header: 'Role',
       sortable: true,
+      className: 'hidden sm:table-cell',
       render: (user) => (
         <StatusPill status={user.role === 'admin' ? 'info' : 'success'} dot={false}>
           {user.role}
@@ -462,6 +487,7 @@ export function LocalUsersPanel({
       key: 'isActive',
       header: 'Status',
       sortable: true,
+      className: 'hidden sm:table-cell',
       render: (user) => (
         <StatusPill status={user.isActive ? 'success' : 'warning'}>
           {user.isActive ? 'Active' : 'Disabled'}
@@ -471,6 +497,7 @@ export function LocalUsersPanel({
     {
       key: 'actions',
       header: 'Actions',
+      className: 'whitespace-normal',
       render: (user) => {
         const readOnly = Boolean(user.readOnly);
         const self = isSelf(user);

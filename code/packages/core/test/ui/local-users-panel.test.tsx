@@ -9,6 +9,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   AuthenticationSection,
   LocalUsersPanel,
+  SettingsPage,
+  standardSettingsSections,
   type LocalUserListItem,
 } from '../../src/ui/index.js';
 
@@ -157,6 +159,52 @@ describe('LocalUsersPanel', () => {
     for (const label of ['Edit', 'Disable', 'Reset password']) {
       expect(findButton(rows[2]!, label).disabled).toBe(true);
     }
+  });
+
+  it('collapses secondary table columns on narrow viewports so Actions is not clipped inside SettingsPage', () => {
+    const sections = standardSettingsSections({
+      authentication: {
+        oidcEnabled: false,
+        localEnabled: true,
+        isAdmin: true,
+        currentUserId: 'u-admin',
+        canChangeOwnPassword: true,
+        users: SAMPLE_USERS,
+      },
+    });
+    const container = mount(<SettingsPage sections={sections} />);
+
+    const fieldset = container.querySelector('fieldset');
+    expect(fieldset?.className).toContain('min-w-0');
+    expect(fieldset?.className).toContain('w-full');
+
+    const tableWrapper = container.querySelector('[data-component="data-table"]');
+    expect(tableWrapper?.className).toContain('overflow-x-auto');
+
+    const headers = Array.from(container.querySelectorAll('thead th'));
+    expect(headers.map((th) => th.textContent?.replace(/[↑↓↕]/g, '').trim())).toEqual([
+      'Username',
+      'Name / Email',
+      'Role',
+      'Status',
+      'Actions',
+    ]);
+
+    // Secondary columns hide below sm/md breakpoints so 390px mobile fits Username + Actions without clipping
+    expect(headers[0]?.className).not.toContain('hidden');
+    expect(headers[1]?.className).toMatch(/\bhidden\b/);
+    expect(headers[1]?.className).toMatch(/\bmd:table-cell\b/);
+    expect(headers[2]?.className).toMatch(/\bhidden\b/);
+    expect(headers[2]?.className).toMatch(/\bsm:table-cell\b/);
+    expect(headers[3]?.className).toMatch(/\bhidden\b/);
+    expect(headers[3]?.className).toMatch(/\bsm:table-cell\b/);
+    expect(headers[4]?.className).not.toContain('hidden');
+
+    // Narrow-screen summary details are still rendered inside the Username cell
+    const firstRowCells = Array.from(container.querySelectorAll('tbody tr')[0]!.querySelectorAll('td'));
+    expect(firstRowCells[0]?.textContent).toContain('Site Admin');
+    expect(firstRowCells[0]?.textContent).toContain('admin@example.com');
+    expect(firstRowCells[0]?.textContent).toContain('Active');
   });
 
   it('creates a user, disables with ConfirmDialog, resets password, and changes own password', async () => {
