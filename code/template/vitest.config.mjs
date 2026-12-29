@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
@@ -11,6 +12,9 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
-    testTimeout: 20_000,
+    // Many tests are CPU-bound (scrypt, TypeScript parsing, `next start`). One worker per core
+    // on a busy host times them out; VITEST_MAX_WORKERS still overrides the cap.
+    maxWorkers: Math.min(4, availableParallelism()),
+    testTimeout: 60_000,
   },
 });
