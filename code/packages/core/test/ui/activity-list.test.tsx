@@ -65,6 +65,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function dispatchRawSse(
+  source: EventTarget & { onmessage: ((event: MessageEvent) => void) | null },
+  rawSse: string,
+): void {
+  for (const block of rawSse.split('\n\n')) {
+    if (!block.trim()) continue;
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice('event:'.length).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice('data:'.length).trimStart());
+    }
+    const ev = new MessageEvent(eventName, { data: dataLines.join('\n') });
+    if (eventName === 'message') {
+      source.onmessage?.(ev);
+    }
+    source.dispatchEvent(ev);
+  }
+}
+
 describe('ActivityList', () => {
   it('groups entries by local day across midnight and sorts newest first without a table', async () => {
     const beforeMidnight = new Date(2026, 11, 27, 23, 55, 0);
@@ -420,20 +440,7 @@ describe('ActivityList', () => {
     const source = instances[0]!;
 
     act(() => {
-      for (const block of rawSse.split('\n\n')) {
-        if (!block.trim()) continue;
-        let eventName = 'message';
-        const dataLines: string[] = [];
-        for (const line of block.split('\n')) {
-          if (line.startsWith('event:')) eventName = line.slice('event:'.length).trim();
-          else if (line.startsWith('data:')) dataLines.push(line.slice('data:'.length).trimStart());
-        }
-        const ev = new MessageEvent(eventName, { data: dataLines.join('\n') });
-        if (eventName === 'message') {
-          source.onmessage?.(ev);
-        }
-        source.dispatchEvent(ev);
-      }
+      dispatchRawSse(source, rawSse);
     });
 
     const ids = Array.from(container.querySelectorAll('[data-entry-id]')).map((el) =>
@@ -447,7 +454,7 @@ describe('ActivityList', () => {
       url: string;
       onmessage: ((event: MessageEvent) => void) | null = null;
       close = vi.fn();
-      removeEventListener = vi.fn(EventTarget.prototype.removeEventListener);
+      override removeEventListener = vi.fn(EventTarget.prototype.removeEventListener);
       constructor(url: string) {
         super();
         this.url = url;
@@ -516,20 +523,7 @@ describe('ActivityList', () => {
     const source = instances[0]!;
 
     act(() => {
-      for (const block of rawSse.split('\n\n')) {
-        if (!block.trim()) continue;
-        let eventName = 'message';
-        const dataLines: string[] = [];
-        for (const line of block.split('\n')) {
-          if (line.startsWith('event:')) eventName = line.slice('event:'.length).trim();
-          else if (line.startsWith('data:')) dataLines.push(line.slice('data:'.length).trimStart());
-        }
-        const ev = new MessageEvent(eventName, { data: dataLines.join('\n') });
-        if (eventName === 'message') {
-          source.onmessage?.(ev);
-        }
-        source.dispatchEvent(ev);
-      }
+      dispatchRawSse(source, rawSse);
     });
 
     const ids = Array.from(container.querySelectorAll('[data-entry-id]')).map((el) =>
