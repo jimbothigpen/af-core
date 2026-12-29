@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Behavior change** (`@agent-fabric/core`): `ThemeProvider` (and so `ServiceDocument`) asks `GET /api/auth/session` before it reads or saves the theme in the user's preferences, so a signed-out page such as `/login` no longer logs a `401` from `/api/user/preferences`. A service without `/api/auth/session` keeps the theme in the browser only.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed

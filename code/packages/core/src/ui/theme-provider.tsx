@@ -55,6 +55,24 @@ function storeMode(mode: ThemeMode): void {
   }
 }
 
+/**
+ * Asked before the preferences: signed out they answer 401, which the browser
+ * logs as an error, while the session address answers 200.
+ */
+async function hasSession(): Promise<boolean> {
+  try {
+    const response = await fetch('/api/auth/session', {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json' },
+    });
+    if (!response.ok) return false;
+    const body = (await response.json()) as { authenticated?: unknown; user?: unknown } | null;
+    return body?.authenticated === true || (body?.authenticated !== false && Boolean(body?.user));
+  } catch {
+    return false;
+  }
+}
+
 function applyTheme(resolved: ResolvedTheme, darkMode: 'class' | 'data-attribute'): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -73,7 +91,8 @@ export interface ThemeProviderProps {
   /**
    * Address of the user's preferences (`/api/user/preferences`). The switch
    * saves there, and the stored theme wins over the one of this browser, which
-   * only serves the first paint. Without a session nothing changes.
+   * only serves the first paint. Without a session, as `/api/auth/session`
+   * reports it, they are neither read nor saved.
    */
   preferencesPath?: string;
 }
@@ -112,15 +131,15 @@ export function ThemeProvider({
     let live = true;
     chosen.current = false;
     setModeState(persist ? readStoredMode(defaultMode) : defaultMode);
-    api?.get().then(
-      ({ theme }) => {
-        if (!live || chosen.current || !theme) return;
-        setModeState(theme);
-        if (persist) storeMode(theme);
-      },
-      // Signed out or unreachable: the browser value stays.
-      () => undefined,
-    );
+    const load = async (): Promise<void> => {
+      if (!api || !(await hasSession()) || !live) return;
+      const { theme } = await api.get();
+      if (!live || chosen.current || !theme) return;
+      setModeState(theme);
+      if (persist) storeMode(theme);
+    };
+    // Unreachable: the browser value stays.
+    load().catch(() => undefined);
     return () => {
       live = false;
     };
@@ -152,7 +171,14 @@ export function ThemeProvider({
     (next: ThemeMode) => {
       adoptMode(next);
       // One after the other, so the last choice is the one that stays.
-      if (api) writes.current = writes.current.then(() => api.update({ theme: next })).catch(() => undefined);
+      // Asked again each time: a sign-in need not reload the page.
+      if (api) {
+        writes.current = writes.current
+          .then(async () => {
+            if (await hasSession()) await api.update({ theme: next });
+          })
+          .catch(() => undefined);
+      }
     },
     [adoptMode, api],
   );
