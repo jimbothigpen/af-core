@@ -5,11 +5,13 @@
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): add canonical `resolvePublicUrl` in `@agent-fabric/core/auth` (preferring `PUBLIC_URL`, honouring `X-Forwarded-Host`/`Host`/`X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy, and failing closed on untrusted or malformed headers/config); wire `createOidcHandlers` and `af-template` config/auth to use it.
+- **Non-breaking** (`@agent-fabric/core`): `authenticateActor` (API key or session to one `Actor`) and `checkCsrf` (403 `Response` or `null`) in `core/auth`, and `createAuditRecorder` (audit writes that never fail the request) in `core/db`. The template uses all three.
 
 ### Changed
 
 - **Behavior change** (`@agent-fabric/core`, `@agent-fabric/core/testing`): `createAfKeysClient` / `AfKeysTriStateClient` now authenticate introspection with per-service credentials (`introspectToken` or `serviceTokens[service]`) and no longer send a self-declared `service` in `POST /api/keys/introspect` request bodies; `fakeAfKeys` adds `issueIntrospectToken(service)` / `serviceTokens`, enforces caller-service scoping on both token and `keyId` lookups, and rejects self-declared `body.service`.
 - **Non-breaking** (`@agent-fabric/core`): `createSkillProvider` (`@agent-fabric/core/mcp`) now accepts `source` (`LazySkillSource`: `load(context)`, `readFile(skillName, filePath, context)`, `onRead?`) and `onRead?` (`SkillReadEvent`) for per-caller lazy skill resolution, `size`/`sha256` catalog metadata without eager body loads, and read hooks.
+- **Breaking** (`@agent-fabric/verify`): the opt-in `adapters` check now requires `src/lib/auth/{apiKeyRoutes,csrf,mode,actor,audit,auditRoutes}.ts` and `src/lib/db/audit.ts` to be thin `af-verify-adapter` files, and reports more private copies of API key routes, CSRF guards, auth mode, actor and audit code (warnings, errors with `--strict-adapters`). Upgrade: replace each reported file with core imports or a ≤50-line adapter, or add an `adapters.exceptions` entry with a reason in `af-verify.json`.
 
 ## 0.4.17 — 2026-12-29
 

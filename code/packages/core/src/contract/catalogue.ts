@@ -223,7 +223,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'auditAppendOnly',
         'buildAuditLogRow',
         'createAuditWriter',
-        'createDbAuditStore',
+        'createAuditRecorder', 'createDbAuditStore',
         'createInMemoryAuditStore',
         'createMutationAuditor',
         'listAudit',
@@ -597,7 +597,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'auth',
     title: 'Actor identity and suite role mapping',
     exports: {
-      '@agent-fabric/core/auth': ['createActor', 'isBearerAuthenticated', 'mapRoles', 'parseBearer'],
+      '@agent-fabric/core/auth': ['authenticateActor', 'createActor', 'isBearerAuthenticated', 'mapRoles', 'parseBearer'],
     },
     appliesWhen: 'The service maps authenticated claims or keys to suite roles and actors.',
     replaces: ['Authorization: Bearer parsing', 'ad-hoc group-to-role mapping'],
@@ -608,7 +608,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'auth',
     title: 'CSRF origin and double-submit protection',
     exports: {
-      '@agent-fabric/core/auth': ['CsrfError', 'assertCsrf'],
+      '@agent-fabric/core/auth': ['CsrfError', 'assertCsrf', 'checkCsrf'],
     },
     appliesWhen: 'The service accepts state-changing browser requests authenticated by cookies.',
     replaces: ['custom Origin/Referer checks', 'csurf'],
