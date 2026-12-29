@@ -37,6 +37,7 @@ export {
   type McpLintFinding,
   type McpLintOptions,
   type McpRule,
+  type McpToolLintOptions,
 } from './mcp.js';
 export {
   defineErrorCodes,

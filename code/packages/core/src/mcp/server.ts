@@ -32,6 +32,7 @@ import {
   lintTools,
   type McpLintFinding,
   type McpLintOptions,
+  type McpToolLintOptions,
 } from '../contract/mcp.js';
 import { serviceRightCovers } from '../contract/rights.js';
 import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js';
@@ -110,6 +111,8 @@ export interface McpToolDefinition<Schema extends z.ZodObject<z.ZodRawShape> = z
   annotations: Pick<ToolAnnotations, 'readOnlyHint' | 'destructiveHint'> & ToolAnnotations;
   /** Scopes the caller must hold; empty/omitted means no scope requirement. */
   scopes?: readonly string[];
+  /** Per-tool lint overrides. */
+  lint?: McpToolLintOptions;
   /** Returned value is serialized as compact JSON and budgeted. */
   handler: (args: z.output<Schema>, context: McpToolContext) => unknown | Promise<unknown>;
 }
@@ -128,6 +131,8 @@ export interface LazyMcpCatalogTool {
   inputSchema: Record<string, unknown>;
   annotations?: ToolAnnotations;
   scopes?: readonly string[];
+  /** Per-tool lint overrides. */
+  lint?: McpToolLintOptions;
   validate?: (args: unknown) => { success: true; data: Record<string, unknown> } | { success: false; error: string };
 }
 
@@ -1209,7 +1214,7 @@ function lintAtBuild(
   const logger = (options.logger ?? getDefaultMcpLogger()) as Partial<Logger>;
   const seen = new Set<string>();
   const report = ({ tool, rule, message }: McpLintFinding): void => {
-    if (lint.ignore?.includes(rule)) return;
+    if (lint.ignore?.includes(rule) || tools.get(tool)?.lint?.ignore?.includes(rule)) return;
     const text = `MCP tool ${tool} breaks the contract (${rule}): ${message}`;
     if (seen.has(text)) return;
     seen.add(text);

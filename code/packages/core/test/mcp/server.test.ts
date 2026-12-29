@@ -1052,4 +1052,73 @@ describe('MCP handler option validation (core-728 / F55)', () => {
       expect(() => build({ allowedOrigins: 'any' })).not.toThrow();
     });
   });
+
+  describe('per-tool lint.ignore', () => {
+    it('suppresses ignored rules for one tool while still warning on other tools and respects runtime rules', async () => {
+      const warn = vi.fn();
+      const handler = createMcpHandler({
+        name: 'af-msgs',
+        version: '1.0.0',
+        authenticate: () => ({ subject: 'u', scopes: ['msgs:thread:read'] }),
+        lint: true,
+        logger: { error: () => {}, warn } as never,
+        tools: [
+          {
+            name: 'msgs_poll_inbox',
+            description: 'Polls inbox and marks messages read.',
+            inputSchema: z.object({}).strict(),
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+            scopes: ['msgs:thread:read'],
+            lint: { ignore: ['annotations'] },
+            handler: () => ({ ok: true }),
+          },
+          {
+            name: 'msgs_bad_read',
+            description: 'Another read tool with readOnlyHint false.',
+            inputSchema: z.object({}).strict(),
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+            scopes: ['msgs:thread:read'],
+            handler: () => ({ ok: true }),
+          },
+          {
+            name: 'msgs_list_custom',
+            description: 'Returns a custom list shape.',
+            inputSchema: z.object({ cursor: z.string().optional() }).strict(),
+            annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+            scopes: ['msgs:thread:read'],
+            lint: { ignore: ['list'] },
+            handler: () => ({ rows: [] }),
+          },
+          {
+            name: 'msgs_custom_error',
+            description: 'Throws a custom error code.',
+            inputSchema: z.object({}).strict(),
+            annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+            scopes: ['msgs:thread:read'],
+            lint: { ignore: ['errors'] },
+            handler: () => {
+              throw new PublicError(409, 'custom_unlisted_code', 'Custom refusal');
+            },
+          },
+        ],
+      });
+
+      const call = (name: string) =>
+        handler(
+          new Request(ENDPOINT, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
+          }),
+        );
+
+      await call('msgs_list_custom');
+      await call('msgs_custom_error');
+
+      const warnings = warn.mock.calls.map(([msg]) => String(msg));
+      expect(warnings).toEqual([
+        'MCP tool msgs_bad_read breaks the contract (annotations): readOnlyHint is false but the tool needs only a read scope',
+      ]);
+    });
+  });
 });
