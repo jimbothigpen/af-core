@@ -143,7 +143,8 @@ describe.each([
     if (backend === 'postgres') await admin(`DROP DATABASE ${database} WITH (FORCE)`);
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
-  });
+    // DROP DATABASE waits for a checkpoint, which after the core suites can take most of a minute.
+  }, 120_000);
 
   it.skipIf(skip)('starts with no model set, and says so to the assistant', async () => {
     const session = await signIn();
