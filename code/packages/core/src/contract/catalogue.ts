@@ -441,6 +441,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/auth': [
         'clearSessionCookie',
+        'createCatchAllRoute',
         'createLoginCapabilitiesHandler',
         'createLogoutHandler',
         'createRedisSessionStore',

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createCatchAllRoute` mounts one request router, such as `createLocalUsersRouter`, as `GET`, `POST`, `PUT`, `PATCH` and `DELETE` of a Next.js catch-all route.
+- **Non-breaking** (`@agent-fabric/verify`): the `adapters` check warns when a service hashes with `scrypt` itself or defines its own session store, whatever the file is named; `--strict-adapters` fails on them. Exempt a file that uses `scrypt` for another purpose under `adapters.exceptions` in `af-verify.json`.
+
+### Changed
+
+- **Non-breaking** (`af-template`): the four `/api/auth/local-users` route files are now one, `src/app/api/auth/local-users/[[...path]]/route.ts`. URLs and answers for the documented methods are unchanged; methods the router does not take on `/:id`, `/password` and `/:id/reset-password` still answer `405`. A service that copies the change deletes its four old route files.
+
 ### Fixed
 
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)

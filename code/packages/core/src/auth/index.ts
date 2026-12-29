@@ -396,3 +396,5 @@ export type {
   AuditRoutesOptions,
   AuditRoutesResponsePayload,
 } from './auditRoutes.js';
+
+export { createCatchAllRoute, type CatchAllRoute } from './routeSupport.js';
