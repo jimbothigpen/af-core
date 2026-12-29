@@ -175,9 +175,9 @@ expect(await isDeliverableUrl(target.url, target)).toBe(true);
 expect((await sendWebhook({ ...target, body: '{}', secret: 'secret' })).status).toBe(200);
 });
 
-it('rejects invalid URLs, credentials, private egress by default, and metadata in every mode', async () => {
+it('rejects invalid URLs, credentials, blocked private addresses, and metadata in every mode', async () => {
 for (const url of ['not a URL', 'file:///etc/passwd', 'https://user:pass@example.test', 'http://127.0.0.1/']) {
-expect(await isDeliverableUrl(url)).toBe(false);
+expect(await isDeliverableUrl(url, { env: { OUTBOUND_ALLOW_PRIVATE: 'false' } })).toBe(false);
 }
 for (const egress of ['public', 'private', 'any'] as const) {
 expect(await isDeliverableUrl('http://169.254.169.254/', { egress })).toBe(false);
@@ -192,11 +192,11 @@ const port = target.allowedPorts[0]!;
 expect(await isDeliverableUrl(target.url, { allowedPorts: [port], allowedHosts: ['127.0.0.1'] })).toBe(true);
 expect((await sendWebhook({ url: target.url, allowedPorts: [port], allowedHosts: ['127.0.0.1'], body: '{}', secret: 'secret' })).status).toBe(200);
 
-expect(await isDeliverableUrl(target.url, { allowedPorts: [port], allowedHosts: ['other.example.test'] })).toBe(false);
-await expect(sendWebhook({ url: target.url, allowedPorts: [port], allowedHosts: ['other.example.test'], body: '{}', secret: 'secret' })).rejects.toMatchObject({ code: 'blocked_address' });
+expect(await isDeliverableUrl(target.url, { allowedPorts: [port], allowedHosts: ['other.example.test'], env: { OUTBOUND_ALLOW_PRIVATE: 'false' } })).toBe(false);
+await expect(sendWebhook({ url: target.url, allowedPorts: [port], allowedHosts: ['other.example.test'], env: { OUTBOUND_ALLOW_PRIVATE: 'false' }, body: '{}', secret: 'secret' })).rejects.toMatchObject({ code: 'blocked_address' });
 
-expect(await isDeliverableUrl(target.url, { allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` } })).toBe(true);
-expect((await sendWebhook({ url: target.url, allowedPorts: [port], env: { OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` }, body: '{}', secret: 'secret' })).status).toBe(200);
+expect(await isDeliverableUrl(target.url, { allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'false', OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` } })).toBe(true);
+expect((await sendWebhook({ url: target.url, allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'false', OUTBOUND_ALLOWED_HOSTS: `127.0.0.1:${port}` }, body: '{}', secret: 'secret' })).status).toBe(200);
 
 expect(await isDeliverableUrl(target.url, { allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'true' } })).toBe(true);
 expect((await sendWebhook({ url: target.url, allowedPorts: [port], env: { OUTBOUND_ALLOW_PRIVATE: 'true' }, body: '{}', secret: 'secret' })).status).toBe(200);
@@ -208,7 +208,7 @@ const prevAllowed = process.env.OUTBOUND_ALLOWED_HOSTS;
 const prevPrivate = process.env.OUTBOUND_ALLOW_PRIVATE;
 try {
   delete process.env.OUTBOUND_ALLOWED_HOSTS;
-  delete process.env.OUTBOUND_ALLOW_PRIVATE;
+  process.env.OUTBOUND_ALLOW_PRIVATE = 'false';
   expect(await isDeliverableUrl(target.url, { allowedPorts: [port] })).toBe(false);
   await expect(sendWebhook({ url: target.url, allowedPorts: [port], body: '{}', secret: 'secret' })).rejects.toMatchObject({ code: 'blocked_address' });
 
@@ -242,7 +242,7 @@ it('throws SafeFetchError with code dns_failed when name lookup fails', async ()
 it('returns false when name lookup resolves to a private address', async () => {
   const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '10.0.0.1', family: 4 }] as never); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
   try {
-    expect(await isDeliverableUrl('https://hooks.example.test/webhook')).toBe(false);
+    expect(await isDeliverableUrl('https://hooks.example.test/webhook', { env: { OUTBOUND_ALLOW_PRIVATE: 'false' } })).toBe(false);
   } finally {
     lookup.mockRestore();
   }

@@ -1016,7 +1016,7 @@ export async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<L
     AUTH_SESSION_SECRET: randomBytes(32).toString('hex'),
     APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
     DATA_DIR: dataDir,
-    // The fake server is on this machine, which the outbound guard refuses by default.
+    // The fake server is on this machine; list it for a service that blocks private addresses.
     OUTBOUND_ALLOWED_HOSTS: fakeHost,
     LOCAL_ADMIN_USERNAME: operator.username,
     LOCAL_ADMIN_PASSWORD_HASH: await hashPassword(operator.password),

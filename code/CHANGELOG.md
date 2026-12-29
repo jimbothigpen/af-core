@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- **Behavior change** (`@agent-fabric/core`): outgoing calls to private and loopback addresses are now allowed when `OUTBOUND_ALLOW_PRIVATE` is unset, in `safeFetch`, `createGuardedFetch`, `sendWebhook`, `isDeliverableUrl` and the MCP client and registry. Metadata and link-local addresses stay refused. **To keep the old blocking**, set `OUTBOUND_ALLOW_PRIVATE=false` (list exceptions in `OUTBOUND_ALLOWED_HOSTS`), or pass `egress: 'public'` for user-supplied URLs. `SCRAPER_ALLOW_INTERNAL_URLS` and `SCRAPER_ALLOWED_INTERNAL_HOSTS` still work while the `OUTBOUND_` names are unset.
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): runtime settings `outbound.allowPrivate` and `outbound.allowedHosts` (`outboundSettingsDefinition`, `setOutboundSettingsProvider`, `configManagerOutboundSettings`), applied without a restart; settings fields accept `envAliases`. The template shows them in Settings and `/api/settings`. An existing service adds the definition to its settings schema and registers the provider at start, as `template/src/lib/settings.ts` and `boot.ts` do. `createMcpClient` accepts `env`.
+
 ### Fixed
 
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)

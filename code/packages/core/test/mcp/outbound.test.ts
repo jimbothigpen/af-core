@@ -36,8 +36,8 @@ describe('MCP outbound addresses', () => {
   it('reaches a private server by default', async () => {
     const registry = createMcpServerRegistry(db, { env: {} });
     await expect(registry.assertAddress(url)).resolves.toBeUndefined();
-    await expect(registry.connect(stored()).listTools()).resolves.toEqual([]);
-    await expect(createMcpClient({ url, allowedPorts: [port()] }).listTools()).resolves.toEqual([]);
+    await expect(registry.connect(stored()).listTools()).resolves.toMatchObject({ tools: [] });
+    await expect(createMcpClient({ url, allowedPorts: [port()] }).listTools()).resolves.toMatchObject({ tools: [] });
   });
 
   it('blocks by environment unless the host is listed', async () => {
@@ -45,7 +45,7 @@ describe('MCP outbound addresses', () => {
     await expect(blocked.assertAddress(url)).rejects.toMatchObject({ code: 'blocked_address' });
     await expect(blocked.connect(stored()).listTools()).rejects.toMatchObject({ code: 'blocked_address' });
     const listed = createMcpServerRegistry(db, { env: { OUTBOUND_ALLOW_PRIVATE: 'false', OUTBOUND_ALLOWED_HOSTS: '127.0.0.1' } });
-    await expect(listed.connect(stored()).listTools()).resolves.toEqual([]);
+    await expect(listed.connect(stored()).listTools()).resolves.toMatchObject({ tools: [] });
   });
 
   it('honours runtime changes in a registry and client made before them', async () => {
@@ -54,7 +54,7 @@ describe('MCP outbound addresses', () => {
     const registry = createMcpServerRegistry(db, { env: {} });
     const client = registry.connect(stored());
     const direct = createMcpClient({ url, allowedPorts: [port()] });
-    await expect(client.listTools()).resolves.toEqual([]);
+    await expect(client.listTools()).resolves.toMatchObject({ tools: [] });
 
     saved = { allowPrivate: false };
     await expect(registry.assertAddress(url)).rejects.toMatchObject({ code: 'blocked_address' });
@@ -63,6 +63,6 @@ describe('MCP outbound addresses', () => {
 
     saved = { allowPrivate: false, allowedHosts: '127.0.0.1' };
     await expect(registry.assertAddress(url)).resolves.toBeUndefined();
-    await expect(client.listTools()).resolves.toEqual([]);
+    await expect(client.listTools()).resolves.toMatchObject({ tools: [] });
   });
 });

@@ -13,8 +13,11 @@
  * - re-validates every redirect hop, refuses `https → http` downgrades;
  * - caps the response body (default 512 KiB) and the total time (default 15 s).
  *
- * `OUTBOUND_ALLOW_PRIVATE=true` permits LAN destinations. The deprecated
- * `SCRAPER_ALLOW_INTERNAL_URLS` alias warns once. Metadata and link-local
+ * Private and loopback destinations are allowed unless blocked: by the saved
+ * setting `outbound.allowPrivate`, else by `OUTBOUND_ALLOW_PRIVATE=false`. A
+ * caller's `egress` wins over both. When blocked, `outbound.allowedHosts` or
+ * `OUTBOUND_ALLOWED_HOSTS` lists the hosts that may still be called. The
+ * deprecated `SCRAPER_` aliases warn once. Metadata and link-local
  * destinations remain forbidden in every egress mode and host allow-list.
  */
 
@@ -25,6 +28,7 @@ import { isIP } from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
+import { getSavedOutboundSettings } from '../config/outbound.js';
 
 export const DEFAULT_MAX_REDIRECTS = 5;
 export const DEFAULT_MAX_BYTES = 512 * 1024;
@@ -228,10 +232,29 @@ function addressBlocked(
   return false;
 }
 
-function allowedHosts(env: NodeJS.ProcessEnv): string[] {
+const warnedAliases = new Set<string>();
+
+/** The value of a deprecated alias, with one warning when it is in use. */
+function legacyValue(name: string, replacement: string, env: NodeJS.ProcessEnv): string | undefined {
+  const value = getEnvOrFile(name, env);
+  if (value && !warnedAliases.has(name)) {
+    warnedAliases.add(name);
+    console.warn(`${name} is deprecated; use ${replacement}`);
+  }
+  return value;
+}
+
+function allowPrivateByEnv(env: NodeJS.ProcessEnv): boolean {
+  if (getEnvOrFile('OUTBOUND_ALLOW_PRIVATE', env)?.trim()) return getEnvBool('OUTBOUND_ALLOW_PRIVATE', true, env);
+  legacyValue('SCRAPER_ALLOW_INTERNAL_URLS', 'OUTBOUND_ALLOW_PRIVATE', env);
+  return getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', true, env);
+}
+
+function allowedHosts(env: NodeJS.ProcessEnv, saved: string | undefined): string[] {
   const raw =
+    saved ??
     getEnvOrFile('OUTBOUND_ALLOWED_HOSTS', env) ??
-    getEnvOrFile('SCRAPER_ALLOWED_INTERNAL_HOSTS', env) ??
+    legacyValue('SCRAPER_ALLOWED_INTERNAL_HOSTS', 'OUTBOUND_ALLOWED_HOSTS', env) ??
     '';
   return raw
     .split(',')
@@ -421,19 +444,12 @@ async function defaultResolve(hostname: string): Promise<{ address: string; fami
   return records.map((record) => ({ address: record.address, family: record.family }));
 }
 
-let warnedLegacyAlias = false;
-
 export async function resolveTargets(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget[]> {
   const env = options.env ?? process.env;
-  const legacy = getEnvBool('SCRAPER_ALLOW_INTERNAL_URLS', false, env);
-  if (legacy && !warnedLegacyAlias) {
-    warnedLegacyAlias = true;
-    console.warn('SCRAPER_ALLOW_INTERNAL_URLS is deprecated; use OUTBOUND_ALLOW_PRIVATE=true');
-  }
-  const egress = options.egress ?? (options.allowPrivate !== undefined
-    ? (options.allowPrivate ? 'private' : 'public')
-    : (getEnvBool('OUTBOUND_ALLOW_PRIVATE', legacy, env) ? 'private' : 'public'));
-  const allowEntries = options.allowedHosts ?? allowedHosts(env);
+  const saved = await getSavedOutboundSettings();
+  const egress = options.egress ??
+    ((options.allowPrivate ?? saved.allowPrivate ?? allowPrivateByEnv(env)) ? 'private' : 'public');
+  const allowEntries = options.allowedHosts ?? allowedHosts(env, saved.allowedHosts);
   const host = url.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
   const port = url.port || (url.protocol === 'https:' ? '443' : '80');
   const trustedHost = isHostAllowed(host, port, allowEntries);

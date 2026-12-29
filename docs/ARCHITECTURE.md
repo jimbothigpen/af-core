@@ -166,7 +166,7 @@
 - `createSecretStore` selects `openbao` (`OpenBaoSecretStore`), `sql` (`SqlSecretStore`), or `memory` (`LocalSecretStore`, explicit opt-in only) via `options.backend` or `SECRETS_BACKEND` (`auto` by default). Includes `bao:` ref helpers (`isBaoRef`, `parseBaoRef`, `BAO_REF_PREFIX`) and `SecretStoreError`.
 
 ### 2.10 `@agent-fabric/core/net`
-- `safeFetch` / `assertPublicUrl` / `assertRedirectAllowed` / `resolveTarget` block private/loopback/metadata IP ranges and DNS rebinding (`OUTBOUND_ALLOW_PRIVATE` overrides for trusted internal targets). `createGuardedFetch` wraps outbound `fetch` with SSRF checks; `isDeliverableUrl` and `sendWebhook` handle outbound webhook delivery.
+- `safeFetch` / `assertPublicUrl` / `assertRedirectAllowed` / `resolveTarget` block metadata and reserved IP ranges and DNS rebinding; private and loopback addresses are allowed unless blocked (`OUTBOUND_ALLOW_PRIVATE=false` or the `outbound.allowPrivate` setting, with `OUTBOUND_ALLOWED_HOSTS` / `outbound.allowedHosts` as the allow-list). `createGuardedFetch` wraps outbound `fetch` with SSRF checks; `isDeliverableUrl` and `sendWebhook` handle outbound webhook delivery.
 
 ### 2.11 `@agent-fabric/core/cache`
 - `createCache` (Redis-backed JSON cache with `af:` prefix), Redis client/config (`REDIS_URL`, `REDIS_SENTINELS`, `REDIS_ENABLE_CLIENT_KEY_PREFIX`), distributed locks (`lock.ts`), and `createRateLimiter` (Redis-backed or in-memory fallback).

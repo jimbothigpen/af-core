@@ -3,20 +3,21 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SCRYPT_PARAMS, hashPassword } from '@agent-fabric/core/auth';
 
 const BASE = 'http://localhost';
 let dir: string;
 
-beforeAll(() => {
+beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'af-outbound-'));
   for (const name of ['OUTBOUND_ALLOW_PRIVATE', 'OUTBOUND_ALLOWED_HOSTS', 'SCRAPER_ALLOW_INTERNAL_URLS', 'SCRAPER_ALLOWED_INTERNAL_HOSTS', 'DATABASE_URL']) {
     vi.stubEnv(name, undefined);
   }
   vi.stubEnv('DATA_DIR', dir);
   vi.stubEnv('LOCAL_ADMIN_USERNAME', 'breakglass-admin');
-  vi.stubEnv('LOCAL_ADMIN_PASSWORD', 'admin-password-123');
+  vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', await hashPassword('admin-password-123', { ...DEFAULT_SCRYPT_PARAMS, N: 1024 }));
   vi.stubEnv('APP_ENCRYPTION_KEY', 'k'.repeat(48));
-  vi.stubEnv('SESSION_SECRET', 's'.repeat(48));
+  vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
 });
 
 afterAll(async () => {
@@ -38,6 +39,7 @@ describe('outbound settings of a copy of the template', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'breakglass-admin', password: 'admin-password-123' }),
     }));
+    expect(signedIn.status, await signedIn.clone().text()).toBe(200);
     const cookie = signedIn.headers.get('set-cookie')!.split(';')[0]!;
     const settings = await import('../src/app/api/settings/route');
     const save = async (body: unknown) => {
