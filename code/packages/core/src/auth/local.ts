@@ -332,6 +332,15 @@ export class LocalUserReadOnlyError extends Error {
   }
 }
 
+/** A change would leave the tenant without an active administrator. */
+export class LocalUserLastAdminError extends Error {
+  readonly code = 'last_active_admin';
+  constructor(message = 'Cannot disable or demote the last active administrator') {
+    super(message);
+    this.name = 'LocalUserLastAdminError';
+  }
+}
+
 export interface SetPasswordOptions {
   tenantId?: string;
   expectedPasswordHash?: string;
@@ -378,6 +387,18 @@ export interface LocalUserStore {
     id: string,
     patch: LocalUserUpdateInput,
     tenantId?: string,
+  ): Promise<LocalUserRecord | null> | LocalUserRecord | null;
+  /**
+   * `updateUser` that throws {@link LocalUserLastAdminError}, changing nothing,
+   * when the patch would disable or demote the only active admin of the tenant.
+   * The check and the write must be atomic. `otherActiveAdmin` says that an
+   * admin outside this store is active, so the change is safe.
+   */
+  updateUserKeepingAdmin?(
+    id: string,
+    patch: LocalUserUpdateInput,
+    tenantId?: string,
+    options?: { otherActiveAdmin?: boolean },
   ): Promise<LocalUserRecord | null> | LocalUserRecord | null;
   setPassword?(
     id: string,
@@ -852,6 +873,21 @@ export function createCompositeLocalUserStore(options: CompositeLocalUserStoreOp
       }
       return dbStore.updateUser(id, patch, tenantId);
     },
+
+    ...(dbStore.updateUserKeepingAdmin
+      ? {
+          async updateUserKeepingAdmin(id: string, patch: LocalUserUpdateInput, tenantId?: string) {
+            await assertMutableId(id, tenantId);
+            const envStore = activeEnvStore();
+            let otherActiveAdmin = false;
+            for (const envUser of (await envStore?.listUsers?.(tenantId)) ?? []) {
+              // As in `listUsers`, a DB row with the same username hides the env admin.
+              if (!(await dbStore.findByUsername(envUser.username, tenantId))) otherActiveAdmin = true;
+            }
+            return dbStore.updateUserKeepingAdmin!(id, patch, tenantId, { otherActiveAdmin });
+          },
+        }
+      : {}),
 
     setPassword,
 

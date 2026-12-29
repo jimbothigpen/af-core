@@ -16,6 +16,7 @@ import { withWriteLock } from '../db/transaction.js';
 import { normalizeTenantId } from './actor.js';
 import {
   LocalUserConflictError,
+  LocalUserLastAdminError,
   SET_PASSWORD_CAS_MARKER,
   createCompositeLocalUserStore,
   createEnvLocalAdminStore,
@@ -157,6 +158,28 @@ export function createDbLocalUserStore(
       updatedAt: now,
     };
   };
+
+  const buildUpdates = (existing: { role: string }, patch: LocalUserUpdateInput) => {
+    const now = new Date();
+    const updates: Partial<typeof table.$inferInsert> = {
+      updatedAt: now,
+    };
+    if (patch.role !== undefined) updates.role = normalizeRole(patch.role);
+    if (patch.email !== undefined) updates.email = patch.email;
+    if (patch.displayName !== undefined) updates.displayName = patch.displayName;
+    if (patch.isActive !== undefined) updates.isActive = patch.isActive;
+
+    const roleChanged = patch.role !== undefined && normalizeRole(patch.role) !== normalizeRole(existing.role);
+    const disabled = patch.isActive === false;
+    if (roleChanged || disabled) {
+      updates.sessionVersion = sql<number>`${table.sessionVersion} + 1` as unknown as number;
+      updates.passwordChangedAt = now;
+    }
+    return updates;
+  };
+
+  const removesAdmin = (patch: LocalUserUpdateInput): boolean =>
+    patch.isActive === false || (patch.role !== undefined && normalizeRole(patch.role) !== 'admin');
 
   const compareAndSetPassword = async (
     id: string,
@@ -337,21 +360,7 @@ export function createDbLocalUserStore(
         const existing = existingRows[0];
         if (!existing) return null;
 
-        const now = new Date();
-        const updates: Partial<typeof table.$inferInsert> = {
-          updatedAt: now,
-        };
-        if (patch.role !== undefined) updates.role = normalizeRole(patch.role);
-        if (patch.email !== undefined) updates.email = patch.email;
-        if (patch.displayName !== undefined) updates.displayName = patch.displayName;
-        if (patch.isActive !== undefined) updates.isActive = patch.isActive;
-
-        const roleChanged = patch.role !== undefined && normalizeRole(patch.role) !== normalizeRole(existing.role);
-        const disabled = patch.isActive === false;
-        if (roleChanged || disabled) {
-          updates.sessionVersion = sql<number>`${table.sessionVersion} + 1` as unknown as number;
-          updates.passwordChangedAt = now;
-        }
+        const updates = buildUpdates(existing, patch);
 
         const rows = await db
           .update(table)
@@ -360,6 +369,60 @@ export function createDbLocalUserStore(
           .returning();
         return rows[0] ? toRecord(rows[0]) : null;
       });
+    },
+
+    async updateUserKeepingAdmin(id, patch, tenantId, options) {
+      if (!id) return null;
+      const tenant = scopeTenant(tenantId);
+      const assertAdminRemains = (activeAdmins: { id: string }[], targetId: string): void => {
+        if (
+          removesAdmin(patch) &&
+          !options?.otherActiveAdmin &&
+          activeAdmins.length === 1 &&
+          activeAdmins[0]!.id === targetId
+        ) {
+          throw new LocalUserLastAdminError();
+        }
+      };
+
+      if (client.backend === 'postgres') {
+        const lockKey = `af-core:local-last-admin:${tenant}`;
+        return await client.db.transaction(async (tx) => {
+          // Held to commit, so the count below sees every earlier guarded change.
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+          const users = pgSchema.localUsers;
+          const target = and(eq(users.tenantId, tenant), idIs(id));
+          const [existing] = await tx.select().from(users).where(target).limit(1);
+          if (!existing) return null;
+          const admins = await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(and(eq(users.tenantId, tenant), eq(users.role, 'admin'), eq(users.isActive, true)))
+            .limit(2);
+          assertAdminRemains(admins, existing.id);
+          const rows = await tx.update(users).set(buildUpdates(existing, patch)).where(target).returning();
+          return rows[0] ? toRecord(rows[0]) : null;
+        });
+      }
+      return withWriteLock(client, () => client.db.transaction(
+        (tx) => {
+          const users = sqliteSchema.localUsers;
+          const target = and(eq(users.tenantId, tenant), eq(users.id, id));
+          const [existing] = tx.select().from(users).where(target).limit(1).all();
+          if (!existing) return null;
+          const admins = tx
+            .select({ id: users.id })
+            .from(users)
+            .where(and(eq(users.tenantId, tenant), eq(users.role, 'admin'), eq(users.isActive, true)))
+            .limit(2)
+            .all();
+          assertAdminRemains(admins, existing.id);
+          const updates = buildUpdates(existing, patch) as Partial<typeof users.$inferInsert>;
+          const rows = tx.update(users).set(updates).where(target).returning().all();
+          return rows[0] ? toRecord(rows[0]) : null;
+        },
+        { behavior: 'immediate' },
+      ));
     },
 
     setPassword,

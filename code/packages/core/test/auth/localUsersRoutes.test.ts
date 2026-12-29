@@ -916,4 +916,124 @@ describe('localUsersRoutes', () => {
       ).toBe(403);
     }
   });
+
+  describe('last active admin', () => {
+    const ENV_ADMIN: NodeJS.ProcessEnv = {
+      LOCAL_ADMIN_USERNAME: 'breakglass',
+      LOCAL_ADMIN_PASSWORD_HASH: 'scrypt$unused',
+    };
+    const changes = [{ isActive: false }, { role: 'user' }] as const;
+
+    const externalAdmin = (authMethod: 'api_key' | 'oidc') =>
+      createActor({ subject: `${authMethod}-admin`, authMethod, roles: ['admin'] });
+
+    async function seed(names: string[], env: NodeJS.ProcessEnv = {}) {
+      const ctx = await setupRouter({ actor: externalAdmin('api_key'), env });
+      const passwordHash = await hashPassword('admin-password-1', FAST);
+      const admins = [];
+      for (const username of names) {
+        admins.push(await ctx.dbStore.createUser({ username, passwordHash, role: 'admin' }));
+      }
+      const activeAdmins = async () =>
+        (await ctx.dbStore.listUsers!()).filter((u) => u.isActive && u.role === 'admin');
+      return { ...ctx, admins, activeAdmins };
+    }
+
+    const patch = (router: (req: Request) => Promise<Response>, id: string, body: unknown) =>
+      router(jsonReq(`/api/auth/local-users/${id}`, 'PATCH', body));
+
+    /** A custom store offering only the older mutation methods. */
+    const customStore = (store: LocalUserStore, mutation: 'updateUser' | 'setActive'): LocalUserStore => ({
+      findByUsername: store.findByUsername.bind(store),
+      findById: store.findById!.bind(store),
+      listUsers: store.listUsers!.bind(store),
+      createUser: store.createUser.bind(store),
+      ...(mutation === 'updateUser'
+        ? { updateUser: store.updateUser!.bind(store) }
+        : { setActive: store.setActive!.bind(store) }),
+    });
+
+    for (const authMethod of ['api_key', 'oidc'] as const) {
+      it(`returns 409 and changes nothing when an ${authMethod} admin disables or demotes it`, async () => {
+        const { router, dbStore, auditStore, setActor, admins } = await seed(['admin-1']);
+        setActor(externalAdmin(authMethod));
+        const before = await dbStore.findById!(admins[0]!.id);
+
+        for (const body of changes) {
+          const res = await patch(router, admins[0]!.id, body);
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({ error: 'last_active_admin' });
+        }
+
+        expect(await dbStore.findById!(admins[0]!.id)).toEqual(before);
+        expect(auditStore.rows).toHaveLength(0);
+      });
+    }
+
+    it('does not count inactive admins or regular users', async () => {
+      const { router, dbStore, admins } = await seed(['admin-1']);
+      const passwordHash = admins[0]!.passwordHash;
+      await dbStore.createUser({ username: 'off', passwordHash, role: 'admin', isActive: false });
+      await dbStore.createUser({ username: 'bob', passwordHash, role: 'user' });
+      expect((await patch(router, admins[0]!.id, { isActive: false })).status).toBe(409);
+    });
+
+    it('still allows changes that keep it an active admin', async () => {
+      const { router, admins } = await seed(['admin-1']);
+      const res = await patch(router, admins[0]!.id, { role: 'admin', isActive: true, displayName: 'One' });
+      expect(res.status).toBe(200);
+    });
+
+    for (const body of changes) {
+      it(`keeps one active admin under concurrent ${JSON.stringify(body)} requests`, async () => {
+        const { router, admins, activeAdmins } = await seed(['admin-1', 'admin-2']);
+        const results = await Promise.all(admins.map((admin) => patch(router, admin.id, body)));
+        expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect(await activeAdmins()).toHaveLength(1);
+      });
+    }
+
+    for (const mutation of ['updateUser', 'setActive'] as const) {
+      it(`guards a custom store that offers only ${mutation}, also under concurrency`, async () => {
+        const { store, admins, activeAdmins } = await seed(['admin-1', 'admin-2']);
+        const router = createLocalUsersRouter({
+          store: customStore(store, mutation),
+          authenticate: () => externalAdmin('api_key'),
+          scryptParams: FAST,
+        });
+        const results = await Promise.all(admins.map((admin) => patch(router, admin.id, { isActive: false })));
+        expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect(await activeAdmins()).toHaveLength(1);
+      });
+    }
+
+    for (const body of changes) {
+      it(`allows ${JSON.stringify(body)} when another active DB admin exists`, async () => {
+        const { router, admins } = await seed(['admin-1', 'admin-2']);
+        expect((await patch(router, admins[0]!.id, body)).status).toBe(200);
+      });
+
+      it(`allows ${JSON.stringify(body)} when an active env admin exists`, async () => {
+        const { router, admins } = await seed(['admin-1'], ENV_ADMIN);
+        expect((await patch(router, admins[0]!.id, body)).status).toBe(200);
+      });
+    }
+
+    it('does not count a switched-off env admin, or the env admin in another tenant', async () => {
+      const off = await seed(['admin-1'], { ...ENV_ADMIN, LOCAL_ADMIN_ENABLED: 'false' });
+      expect((await patch(off.router, off.admins[0]!.id, { isActive: false })).status).toBe(409);
+
+      const other = await seed([], ENV_ADMIN);
+      const admin = await other.dbStore.createUser({
+        username: 'admin-a',
+        passwordHash: 'scrypt$unused',
+        role: 'admin',
+        tenantId: 'tenant-a',
+      });
+      other.setActor(
+        createActor({ subject: 'key', authMethod: 'api_key', roles: ['admin'], tenantId: 'tenant-a' }),
+      );
+      expect((await patch(other.router, admin.id, { isActive: false })).status).toBe(409);
+    });
+  });
 });

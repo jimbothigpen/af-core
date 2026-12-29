@@ -73,6 +73,7 @@ const coreCodes = {
   read_only_user: { status: 403, meaning: 'The account cannot be changed' },
   cannot_disable_self: { status: 400, meaning: 'Administrators cannot disable themselves' },
   cannot_demote_self: { status: 400, meaning: 'Administrators cannot demote themselves' },
+  last_active_admin: { status: 409, meaning: 'The change would leave no active administrator' },
   not_supported: { status: 501, meaning: 'The user store cannot do this' },
   unsupported: { status: 501, meaning: 'The user store cannot do this' },
   missing_token: { status: 401, meaning: 'No bearer credential was sent' },

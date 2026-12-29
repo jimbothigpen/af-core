@@ -21,6 +21,7 @@ import { CsrfError, assertCsrf, type CsrfConfig } from './csrf.js';
 import {
   DEFAULT_SCRYPT_PARAMS,
   LocalUserConflictError,
+  LocalUserLastAdminError,
   LocalUserNotFoundError,
   LocalUserReadOnlyError,
   checkLocalSessionRevocation,
@@ -249,7 +250,7 @@ function mapErrorResponse(error: unknown): Response {
   if (error instanceof ValidationError) {
     return jsonResponse({ error: error.code, message: error.message }, 400);
   }
-  if (error instanceof LocalUserConflictError) {
+  if (error instanceof LocalUserConflictError || error instanceof LocalUserLastAdminError) {
     return jsonResponse({ error: error.code, message: error.message }, 409);
   }
   if (error instanceof LocalUserNotFoundError) {
@@ -525,6 +526,16 @@ export async function handleCreateLocalUser(
   }
 }
 
+/** Tail of the queued guarded changes of each store without `updateUserKeepingAdmin`. */
+const adminChangeQueues = new WeakMap<LocalUserStore, Promise<unknown>>();
+
+/** Runs `fn` after every earlier guarded change to `store` in this process. */
+function serializeAdminChange<T>(store: LocalUserStore, fn: () => Promise<T>): Promise<T> {
+  const result = (adminChangeQueues.get(store) ?? Promise.resolve()).then(fn);
+  adminChangeQueues.set(store, result.catch(() => {}));
+  return result;
+}
+
 /** `PATCH /api/auth/local-users/:id` — updates role, metadata, or active flag (admin only). */
 export async function handleUpdateLocalUser(
   request: Request,
@@ -588,17 +599,38 @@ export async function handleUpdateLocalUser(
 
     const hasNonActiveFields =
       patch.role !== undefined || patch.email !== undefined || patch.displayName !== undefined;
+    const { store } = options;
+    if (!store.updateUser) {
+      if (hasNonActiveFields) return jsonResponse({ error: 'unsupported' }, 501);
+      if (!store.setActive) {
+        return jsonResponse({ error: 'not_supported', message: 'Store does not support updateUser' }, 501);
+      }
+    }
 
-    let updated: LocalUserRecord | null = null;
-    if (options.store.updateUser) {
-      updated = await options.store.updateUser(existing.id, patch, guard.tenantId);
-    } else if (hasNonActiveFields) {
-      return jsonResponse({ error: 'unsupported' }, 501);
-    } else if (patch.isActive !== undefined && options.store.setActive) {
-      await options.store.setActive(existing.id, patch.isActive, guard.tenantId);
-      updated = (await options.store.findById?.(existing.id, guard.tenantId)) ?? null;
+    const write = async (): Promise<LocalUserRecord | null> => {
+      if (store.updateUser) return store.updateUser(existing.id, patch, guard.tenantId);
+      await store.setActive!(existing.id, patch.isActive!, guard.tenantId);
+      return (await store.findById?.(existing.id, guard.tenantId)) ?? null;
+    };
+
+    // Applies whoever asks: API-key and OIDC admins are not covered by the self checks above.
+    const removesAdmin = patch.isActive === false || (patch.role !== undefined && patch.role !== 'admin');
+
+    let updated: LocalUserRecord | null;
+    if (!removesAdmin) {
+      updated = await write();
+    } else if (store.updateUserKeepingAdmin) {
+      updated = await store.updateUserKeepingAdmin(existing.id, patch, guard.tenantId);
+    } else if (!store.listUsers) {
+      return jsonResponse({ error: 'not_supported', message: 'Store does not support listing users' }, 501);
     } else {
-      return jsonResponse({ error: 'not_supported', message: 'Store does not support updateUser' }, 501);
+      updated = await serializeAdminChange(store, async () => {
+        const admins = (await store.listUsers!(guard.tenantId)).filter(
+          (user) => user.role === 'admin' && user.isActive,
+        );
+        if (admins.length === 1 && admins[0]!.id === existing.id) throw new LocalUserLastAdminError();
+        return write();
+      });
     }
 
     if (!updated) throw new LocalUserNotFoundError();
