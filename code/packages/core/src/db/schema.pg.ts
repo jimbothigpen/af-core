@@ -34,7 +34,11 @@ export const users = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('users_tenant_id_email_key').on(table.tenantId, table.email)],
+  (table) => [
+    uniqueIndex('users_tenant_id_email_key').on(table.tenantId, table.email),
+    // NULLs are distinct on both backends: rows without a full identity are not compared.
+    uniqueIndex('users_issuer_oidc_subject_key').on(table.issuer, table.oidcSubject),
+  ],
 );
 
 /** Same table: core has one form of it. */

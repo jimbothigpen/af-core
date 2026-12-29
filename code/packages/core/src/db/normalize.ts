@@ -390,6 +390,50 @@ export const usersForm = tableMigration({
 });
 
 /**
+ * Of the rows that share an identity, one keeps it: an enabled one first, then
+ * the latest sign-in, then the oldest row. The others keep every value and
+ * reference; their `issuer` gets `#duplicate-user:<id>` appended, which no real
+ * issuer can contain (an issuer URL has no fragment).
+ */
+const SET_ASIDE_DUPLICATE_IDENTITIES = `
+  UPDATE users SET issuer = issuer || '#duplicate-user:' || CAST(id AS text)
+  WHERE id IN (
+    SELECT id FROM (
+      SELECT id, row_number() OVER (
+        PARTITION BY issuer, oidc_subject
+        ORDER BY is_active DESC, last_login_at DESC NULLS LAST, created_at, id
+      ) AS position
+      FROM users WHERE issuer IS NOT NULL AND oidc_subject IS NOT NULL
+    ) AS ranked
+    WHERE position > 1
+  )`;
+
+const IDENTITY_KEY = 'CREATE UNIQUE INDEX IF NOT EXISTS users_issuer_oidc_subject_key ON users (issuer, oidc_subject)';
+
+/** One `users` row for each `(issuer, oidc_subject)`. */
+export const usersIdentityKey: Migration = {
+  id: '0024_users_identity_key',
+  targetTable: 'users',
+  pg: [],
+  sqlite: [],
+  run(tx) {
+    if (tx.backend === 'sqlite') {
+      if (!sqliteColumns(tx.sqlite, 'users').has('oidc_subject')) return undefined;
+      tx.sqlite.exec(SET_ASIDE_DUPLICATE_IDENTITIES);
+      tx.sqlite.exec(IDENTITY_KEY);
+      return undefined;
+    }
+    return (async () => {
+      if (!(await pgColumns(tx, 'users')).has('oidc_subject')) return;
+      // No sign-in may add a duplicate between the update and the index.
+      await tx.client.query('LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
+      await tx.client.query(SET_ASIDE_DUPLICATE_IDENTITIES);
+      await tx.client.query(IDENTITY_KEY);
+    })();
+  },
+};
+
+/**
  * A `user_id` that the change would lose: it is not in `subject` and names no user.
  * Without `subject` every value is copied there first, so nothing can be lost.
  */
