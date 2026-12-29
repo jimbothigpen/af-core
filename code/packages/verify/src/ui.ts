@@ -91,6 +91,78 @@ const RAW_TAILWIND_COLOR_RE =
 const ARBITRARY_SIZE_RE =
   /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:w|min-w|max-w|h|min-h|max-h|size|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|gap-x|gap-y|space-x|space-y|text|rounded|top|right|bottom|left|inset)-\[(?!#|rgb|hsl|oklch|oklab)[^\]]+\](?![A-Za-z0-9_-])/g;
 
+function scanTailwindTokensInText(
+  file: string,
+  line: number,
+  text: string,
+  severity: UiFindingSeverity,
+  out: UiFinding[],
+): void {
+  for (const match of text.matchAll(RAW_TAILWIND_COLOR_RE)) {
+    out.push({
+      file,
+      line,
+      kind: 'raw-tailwind-color',
+      severity,
+      message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
+    });
+  }
+  for (const match of text.matchAll(ARBITRARY_SIZE_RE)) {
+    out.push({
+      file,
+      line,
+      kind: 'arbitrary-size-class',
+      severity,
+      message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
+    });
+  }
+}
+
+function findTailwindTokenFindings(
+  file: string,
+  sf: ts.SourceFile,
+  severity: UiFindingSeverity,
+): UiFinding[] {
+  const tsCompiler = getTs();
+  const out: UiFinding[] = [];
+  const visit = (node: ts.Node, inClassContext: boolean): void => {
+    if (tsCompiler.isJsxAttribute(node)) {
+      const attrName = node.name.getText(sf);
+      if ((attrName === 'className' || attrName === 'class') && node.initializer) {
+        visit(node.initializer, true);
+      }
+      return;
+    }
+    if (
+      tsCompiler.isCallExpression(node) &&
+      tsCompiler.isIdentifier(node.expression) &&
+      (node.expression.text === 'cn' || node.expression.text === 'cx')
+    ) {
+      for (const arg of node.arguments) {
+        visit(arg, true);
+      }
+      return;
+    }
+    if (inClassContext) {
+      if (tsCompiler.isStringLiteralLike(node)) {
+        scanTailwindTokensInText(file, lineOfNode(sf, node), node.text, severity, out);
+        return;
+      }
+      if (tsCompiler.isTemplateExpression(node)) {
+        scanTailwindTokensInText(file, lineOfNode(sf, node.head), node.head.text, severity, out);
+        for (const span of node.templateSpans) {
+          visit(span.expression, true);
+          scanTailwindTokensInText(file, lineOfNode(sf, span.literal), span.literal.text, severity, out);
+        }
+        return;
+      }
+    }
+    tsCompiler.forEachChild(node, (child) => visit(child, inClassContext));
+  };
+  visit(sf, false);
+  return out;
+}
+
 const CSS_GLOBAL_SELECTOR_RE =
   /(?:^|[},{;])\s*(?::root\b|html(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|body(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|\*(?:::[a-z-]+)?)\s*(?:,|\{)/g;
 
@@ -1713,28 +1785,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       suppressableFindings.push(...checkStrictUiFile(rel, raw));
     }
 
-    const lines = cleaned.split(/\r?\n/);
-    lines.forEach((lineText, idx) => {
-      const lineNo = idx + 1;
-      for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
-        suppressableFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'raw-tailwind-color',
-          severity: tokenSeverity,
-          message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
-        });
-      }
-      for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
-        suppressableFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'arbitrary-size-class',
-          severity: tokenSeverity,
-          message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
-        });
-      }
-    });
+    suppressableFindings.push(...findTailwindTokenFindings(rel, sf, tokenSeverity));
 
     if (exceptions.has(rel)) {
       if (suppressableFindings.length > 0) usedExceptions.add(rel);
@@ -1826,25 +1877,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
 
     const lines = cleaned.split(/\r?\n/);
     lines.forEach((lineText, idx) => {
-      const lineNo = idx + 1;
-      for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
-        cssFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'raw-tailwind-color',
-          severity: tokenSeverity,
-          message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
-        });
-      }
-      for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
-        cssFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'arbitrary-size-class',
-          severity: tokenSeverity,
-          message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
-        });
-      }
+      scanTailwindTokensInText(rel, idx + 1, lineText, tokenSeverity, cssFindings);
     });
 
     if (exceptions.has(rel)) {
