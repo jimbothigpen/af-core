@@ -1,5 +1,5 @@
-import { getEncoding } from 'js-tiktoken';
-import { describe, expect, it } from 'vitest';
+import { getEncoding, Tiktoken } from 'js-tiktoken';
+import { describe, expect, it, vi } from 'vitest';
 
 import { getTokenCount, splitText } from '../../src/ai/index.js';
 
@@ -85,22 +85,22 @@ describe('getTokenCount and splitText', () => {
     }
   });
 
-  it('counts and splits 200,000 repeated characters in under 2 seconds', () => {
+  it('counts and splits 200,000 repeated characters in bounded encoder pieces', () => {
     const repeated = 'a'.repeat(200_000);
+    const encodeSpy = vi.spyOn(Tiktoken.prototype, 'encode');
+    try {
+      const count = getTokenCount(repeated);
+      const chunks = splitText(repeated, 512, 0);
 
-    const countStart = performance.now();
-    const count = getTokenCount(repeated);
-    const countElapsedMs = performance.now() - countStart;
-
-    const splitStart = performance.now();
-    const chunks = splitText(repeated, 512, 0);
-    const splitElapsedMs = performance.now() - splitStart;
-
-    expect(count).toBeGreaterThan(0);
-    expect(chunks.length).toBeGreaterThan(1);
-    expect(chunks.join('')).toBe(repeated);
-    expect(countElapsedMs).toBeLessThan(4000);
-    expect(splitElapsedMs).toBeLessThan(4000);
+      expect(count).toBeGreaterThan(0);
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.join('')).toBe(repeated);
+      expect(encodeSpy.mock.calls.length).toBeGreaterThan(1);
+      const maxPieceLength = Math.max(...encodeSpy.mock.calls.map(([piece]) => piece.length));
+      expect(maxPieceLength).toBeLessThanOrEqual(64);
+    } finally {
+      encodeSpy.mockRestore();
+    }
   });
 
   it('counts prose around a long URL exactly and keeps words whole when it splits', () => {
@@ -118,10 +118,19 @@ describe('getTokenCount and splitText', () => {
     }
   });
 
-  it('stays fast for many long words and for long runs of white space', () => {
-    const start = performance.now();
-    getTokenCount(`${'a'.repeat(490)} `.repeat(400));
-    getTokenCount(' '.repeat(200_000));
-    expect(performance.now() - start).toBeLessThan(4000);
+  it('chunks many long words and long runs of white space into bounded encoder pieces', () => {
+    const encodeSpy = vi.spyOn(Tiktoken.prototype, 'encode');
+    try {
+      const longWordsCount = getTokenCount(`${'a'.repeat(490)} `.repeat(400));
+      const whitespaceCount = getTokenCount(' '.repeat(200_000));
+
+      expect(longWordsCount).toBeGreaterThan(0);
+      expect(whitespaceCount).toBeGreaterThan(0);
+      expect(encodeSpy.mock.calls.length).toBeGreaterThan(1);
+      const maxPieceLength = Math.max(...encodeSpy.mock.calls.map(([piece]) => piece.length));
+      expect(maxPieceLength).toBeLessThanOrEqual(64);
+    } finally {
+      encodeSpy.mockRestore();
+    }
   });
 });
