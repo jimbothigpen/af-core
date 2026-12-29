@@ -79,8 +79,10 @@ describe('outbound runtime settings', () => {
     await expect(reach(LAN, { env, allowedHosts: ['192.168.1.10'] })).resolves.toBeDefined(); // af-verify-scrub-ignore: synthetic RFC1918 test fixture
   });
 
-  it('refuses the call when the saved settings cannot be read', async () => {
+  it('refuses the call when the saved settings cannot be read without leaking internal text', async () => {
     setOutboundSettingsProvider(async () => { throw new Error('database down'); });
-    await expect(reach(LAN, { env: {} })).rejects.toThrow('database down');
+    const err = await reach(LAN, { env: {} }).catch((e) => e);
+    expect(err).toMatchObject({ name: 'SafeFetchError', code: 'settings_unavailable' });
+    expect(err.message).not.toContain('database down');
   });
 });

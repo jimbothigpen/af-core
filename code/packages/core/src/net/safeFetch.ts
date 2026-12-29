@@ -28,7 +28,7 @@ import { isIP } from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
-import { getSavedOutboundSettings } from '../config/outbound.js';
+import { getSavedOutboundSettings, type OutboundSettings } from '../config/outbound.js';
 
 export const DEFAULT_MAX_REDIRECTS = 5;
 export const DEFAULT_MAX_BYTES = 512 * 1024;
@@ -446,7 +446,12 @@ async function defaultResolve(hostname: string): Promise<{ address: string; fami
 
 export async function resolveTargets(url: URL, options: SafeFetchOptions = {}): Promise<ResolvedTarget[]> {
   const env = options.env ?? process.env;
-  const saved = await getSavedOutboundSettings();
+  let saved: OutboundSettings;
+  try {
+    saved = await getSavedOutboundSettings();
+  } catch {
+    throw new SafeFetchError('settings_unavailable', 'Could not load outbound network settings');
+  }
   const egress = options.egress ??
     ((options.allowPrivate ?? saved.allowPrivate ?? allowPrivateByEnv(env)) ? 'private' : 'public');
   const allowEntries = options.allowedHosts ?? allowedHosts(env, saved.allowedHosts);
