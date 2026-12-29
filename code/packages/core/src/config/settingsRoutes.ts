@@ -2,8 +2,9 @@
  * Web-Standard HTTP handlers for a service's own settings
  * (`@agent-fabric/core/config`): `GET` and `PATCH /api/settings`.
  *
- * Reading and writing need the admin right, whether the caller comes with a
- * session or an API key. Secrets leave the server only as `********`. A `PATCH`
+ * Reading and writing need the admin right or, with `service` set, a right
+ * covering `<service>:config:write`, whether the caller comes with a session or
+ * an API key. Secrets leave the server only as `********`. A `PATCH`
  * is checked as a whole before anything is written; if the store then fails,
  * the values already written are put back.
  */
@@ -18,6 +19,7 @@ import { apiError } from '../ops/errors.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
+import { mayConfigureService } from '../contract/rights.js';
 import { getEnvOrFile } from './env.js';
 import { ConfigLockedError, REDACTED, redactDocumentLeaves, type ConfigManager } from './manager.js';
 import { UnknownSettingError, type SettingType, type SettingsSchema } from './schema.js';
@@ -67,12 +69,17 @@ export interface SettingsRoutesOptions {
   /** The service's own settings; every key must also be known to `manager`. */
   schema: SettingsSchema;
   manager: ConfigManager;
-  /** Authenticates the caller (session or API key); only admins get through. */
+  /** Authenticates the caller (session or API key); see `service` for who gets through. */
   authorize: SettingsAuthorize;
   /** Receives one `settings.update` entry per write, without values. */
   audit: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
   /** The environment `manager` was built with; defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Short lower-case service name. When given, a right covering
+   * `<service>:config:write` is enough, as is the admin right.
+   */
+  service?: string;
   /** Defaults to `'/api/settings'`. */
   basePath?: string;
   /** CSRF config for `PATCH`; pass `false` to disable. Defaults to `{}`. */
@@ -129,10 +136,9 @@ async function authorizeAdmin(
     return apiError(401, 'unauthorized', 'Authentication required', { headers: NO_STORE_HEADERS });
   }
   const actor = result === true ? createActor({ subject: 'admin', roles: ['admin'] }) : result || null;
-  const admin =
-    actor !== null &&
-    (actor.roles?.includes('admin') === true || actor.scopes?.includes('*') === true || actor.grants?.includes('*') === true);
-  return admin ? actor : apiError(403, 'forbidden', 'Admin right required', { headers: NO_STORE_HEADERS });
+  return actor !== null && mayConfigureService(actor, options.service)
+    ? actor
+    : apiError(403, 'forbidden', 'Admin right required', { headers: NO_STORE_HEADERS });
 }
 
 function sourceOf(options: Pick<SettingsWriteOptions, 'manager' | 'schema' | 'env'>, key: string): SettingSource {

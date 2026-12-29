@@ -24,3 +24,17 @@ export function serviceRightCovers(service: string, held: string, asked: string)
     rightsContract.serviceWildcards.some((wildcard) => held === `${service}:${wildcard}`)
   );
 }
+
+/**
+ * Whether the actor may read and change the settings: the role `admin`, `*`, or,
+ * when `service` is given, a right that covers `<service>:config:write`.
+ */
+export function mayConfigureService(
+  actor: { roles?: readonly string[]; scopes?: readonly string[]; grants?: readonly string[] },
+  service?: string,
+): boolean {
+  if (actor.roles?.includes('admin') === true) return true;
+  return [...(actor.scopes ?? []), ...(actor.grants ?? [])].some(
+    (held) => held === '*' || (service !== undefined && serviceRightCovers(service, held, `${service}:config:write`)),
+  );
+}
