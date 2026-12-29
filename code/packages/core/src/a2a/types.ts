@@ -254,7 +254,14 @@ export interface A2aSkillDefinition extends A2aAgentSkill {
 }
 
 export interface A2aAuditEvent {
-  action: 'a2a.message.send' | 'a2a.message.stream' | 'a2a.task.get' | 'a2a.task.list' | 'a2a.task.cancel' | 'a2a.call';
+  action:
+    | 'a2a.message.send'
+    | 'a2a.message.stream'
+    | 'a2a.task.get'
+    | 'a2a.task.list'
+    | 'a2a.task.cancel'
+    | 'a2a.task.subscribe'
+    | 'a2a.call';
   method: string;
   skillId?: string;
   subject?: string;
@@ -272,6 +279,10 @@ export interface A2aTaskOperations {
   getTask?: (params: { id: string; historyLength?: number; tenant?: string }, context: A2aSkillContext) => A2aTask | Promise<A2aTask>;
   listTasks?: (params: Record<string, unknown>, context: A2aSkillContext) => { tasks: A2aTask[]; nextPageToken?: string } | Promise<{ tasks: A2aTask[]; nextPageToken?: string }>;
   cancelTask?: (params: { id: string; tenant?: string }, context: A2aSkillContext) => A2aTask | Promise<A2aTask>;
+  subscribeToTask?: (
+    params: { id: string; tenant?: string },
+    context: A2aSkillContext,
+  ) => AsyncIterable<A2aStreamChunk> | Promise<AsyncIterable<A2aStreamChunk>>;
 }
 
 export interface A2aHandlerOptions {
