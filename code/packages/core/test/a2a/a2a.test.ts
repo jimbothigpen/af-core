@@ -3,6 +3,7 @@ import {
   A2A_INTERFACE_VERSION,
   A2A_JSONRPC_ERROR_CODES,
   A2A_PROTOCOL_VERSION,
+  A2aError,
   createA2aHandler,
   createAgentCardHandler,
   validateAgentCard,
@@ -304,5 +305,208 @@ describe('@agent-fabric/core/a2a', () => {
       }),
     );
     expect(largeRes.status).toBe(413);
+  });
+
+  it('streams SSE events for SubscribeToTask', async () => {
+    const auditEvents: A2aAuditEvent[] = [];
+    const handler = createA2aHandler({
+      skills: createExampleSkills(),
+      authorize: async () => ({ subject: 'user-1', tenantId: 'tenant-acme' }),
+      audit: (event) => {
+        auditEvents.push(event);
+      },
+      tasks: {
+        subscribeToTask: async ({ id }, context) => {
+          expect(id).toBe('task-123');
+          expect(context.tenantId).toBe('tenant-acme');
+          return (async function* () {
+            yield { kind: 'status', state: 'TASK_STATE_WORKING', message: `Resumed ${id}` };
+            yield { kind: 'artifact', parts: [{ text: 'delta-1' }], append: false, lastChunk: true };
+            yield { kind: 'status', state: 'TASK_STATE_COMPLETED', final: true };
+          })();
+        },
+      },
+    });
+
+    const res = await handler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'sub-1',
+          method: 'SubscribeToTask',
+          params: { id: 'task-123' },
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+
+    const raw = await res.text();
+    const events = raw
+      .split('\n\n')
+      .map((chunk) => chunk.trim())
+      .filter((chunk) => chunk.startsWith('data:'))
+      .map((chunk) => JSON.parse(chunk.slice(5).trim()));
+
+    expect(events).toHaveLength(3);
+    expect(events[0].id).toBe('sub-1');
+    expect(events[0].result.statusUpdate.taskId).toBe('task-123');
+    expect(events[0].result.statusUpdate.status.state).toBe('TASK_STATE_WORKING');
+    expect(events[1].result.artifactUpdate.taskId).toBe('task-123');
+    expect(events[1].result.artifactUpdate.artifact.parts).toEqual([{ text: 'delta-1' }]);
+    expect(events[2].result.statusUpdate.final).toBe(true);
+    expect(events[2].result.statusUpdate.status.state).toBe('TASK_STATE_COMPLETED');
+
+    expect(auditEvents).toHaveLength(1);
+    expect(auditEvents[0]).toMatchObject({
+      action: 'a2a.task.subscribe',
+      method: 'SubscribeToTask',
+      subject: 'user-1',
+      tenantId: 'tenant-acme',
+      ok: true,
+    });
+  });
+
+  it('returns TASK_NOT_FOUND when SubscribeToTask cannot find the task', async () => {
+    const handler = createA2aHandler({
+      skills: createExampleSkills(),
+      authorize: async () => ({ subject: 'user-1' }),
+      tasks: {
+        subscribeToTask: async () => {
+          throw new A2aError(A2A_JSONRPC_ERROR_CODES.TASK_NOT_FOUND, 'Task not found');
+        },
+      },
+    });
+
+    const res = await handler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'sub-missing',
+          method: 'SubscribeToTask',
+          params: { id: 'missing-task' },
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({
+      jsonrpc: '2.0',
+      id: 'sub-missing',
+      error: {
+        code: A2A_JSONRPC_ERROR_CODES.TASK_NOT_FOUND,
+        message: 'Task not found',
+      },
+    });
+  });
+
+  it('returns UNSUPPORTED_OPERATION when SubscribeToTask rejects a terminal task', async () => {
+    const handler = createA2aHandler({
+      skills: createExampleSkills(),
+      authorize: async () => ({ subject: 'user-1' }),
+      tasks: {
+        subscribeToTask: async () => {
+          throw new A2aError(A2A_JSONRPC_ERROR_CODES.UNSUPPORTED_OPERATION, 'Task is in a terminal state');
+        },
+      },
+    });
+
+    const res = await handler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'sub-terminal',
+          method: 'SubscribeToTask',
+          params: { id: 'done-task' },
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({
+      jsonrpc: '2.0',
+      id: 'sub-terminal',
+      error: {
+        code: A2A_JSONRPC_ERROR_CODES.UNSUPPORTED_OPERATION,
+        message: 'Task is in a terminal state',
+      },
+    });
+  });
+
+  it('returns UNSUPPORTED_OPERATION for SubscribeToTask when streaming is disabled', async () => {
+    const handler = createA2aHandler({
+      skills: createExampleSkills(),
+      authorize: async () => ({ subject: 'user-1' }),
+      streaming: false,
+      tasks: {
+        subscribeToTask: async function* () {
+          yield { kind: 'status', state: 'TASK_STATE_WORKING' };
+        },
+      },
+    });
+
+    const res = await handler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'sub-disabled',
+          method: 'SubscribeToTask',
+          params: { id: 'task-123' },
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({
+      jsonrpc: '2.0',
+      id: 'sub-disabled',
+      error: {
+        code: A2A_JSONRPC_ERROR_CODES.UNSUPPORTED_OPERATION,
+        message: 'Streaming is not supported by this agent',
+      },
+    });
+  });
+
+  it('returns METHOD_NOT_FOUND for SubscribeToTask when subscribeToTask is omitted', async () => {
+    const handler = createA2aHandler({
+      skills: createExampleSkills(),
+      authorize: async () => ({ subject: 'user-1' }),
+    });
+
+    const res = await handler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'sub-omitted',
+          method: 'SubscribeToTask',
+          params: { id: 'task-123' },
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({
+      jsonrpc: '2.0',
+      id: 'sub-omitted',
+      error: {
+        code: A2A_JSONRPC_ERROR_CODES.METHOD_NOT_FOUND,
+        message: 'Method not found: SubscribeToTask',
+      },
+    });
   });
 });
