@@ -17,6 +17,7 @@ import {
   type SettingFieldDefinition,
   type SettingsSchema,
 } from '@agent-fabric/core/config';
+import { mayConfigureService } from '@agent-fabric/core/contract';
 import {
   PublicError,
   apiError,
@@ -97,8 +98,13 @@ export interface ProviderListResponsePayload {
 export interface ProviderRoutesOptions {
   /** ModelRegistry backed by a persistent store (e.g. `createConfigManagerProviderStore`). */
   registry: ModelRegistry;
-  /** Authenticates and authorizes the caller; reading and writing require the admin right. */
+  /** Authenticates and authorizes the caller; reading and writing require the admin right (see `service`). */
   authorize: ProviderAuthorize;
+  /**
+   * Short lower-case service name. When given, the caller needs the admin right
+   * or a right covering `<service>:config:write`, and no other right counts.
+   */
+  service?: string;
   /** Optional audit sink for `provider.*` and `provider_model.*` write events. */
   audit?: ProviderRoutesAuditSink;
   /** Base path prefix for `createProviderRoutes`; defaults to `'/api/providers'`. */
@@ -492,7 +498,7 @@ async function authorizeRequest(
       ? createActor({ subject: 'admin', roles: ['admin'] })
       : result;
 
-  if (!isAdminActor(actor)) {
+  if (!(options.service === undefined ? isAdminActor(actor) : mayConfigureService(actor, options.service))) {
     return apiError(403, 'forbidden', 'Admin right required');
   }
 
