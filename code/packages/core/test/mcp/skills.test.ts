@@ -18,6 +18,8 @@ import {
   type SkillCatalogEntry,
   type SkillWireEntry,
   type SkillDefinition,
+  type LazySkillSource,
+  type SkillReadEvent,
 } from '../../src/mcp/skills.js';
 
 const ENDPOINT = 'http://localhost/api/mcp';
@@ -1249,5 +1251,295 @@ describe('SEP-2640 capability advertisement, skills/list, skills/get, and scope 
     } finally {
       warnSpy.mockRestore();
     }
+  });
+});
+
+describe('SEP-2640 skill provider (lazy per-caller source)', () => {
+  it('resolves skills per caller via load(context) without eager loading at construction', async () => {
+    const loadCalls: Array<{ subject?: string; tenantId?: string; scopes?: readonly string[] }> = [];
+    const readFile = vi.fn(async () => undefined);
+
+    const alphaBody = '---\nname: alpha\ndescription: Alpha skill\n---\n# Alpha\n\nAlpha body.';
+    const betaBody = '---\nname: beta\ndescription: Beta skill\n---\n# Beta\n\nBeta body.';
+
+    const source: LazySkillSource = {
+      load: async (context) => {
+        loadCalls.push({
+          subject: context?.auth?.subject,
+          tenantId: context?.tenantId,
+          scopes: context?.scopes,
+        });
+        if (context?.tenantId === 'tenant-a') {
+          return [
+            {
+              name: 'alpha',
+              description: 'Alpha skill',
+              frontmatter: 'name: alpha\ndescription: Alpha skill',
+              size: Buffer.byteLength(alphaBody, 'utf8'),
+              sha256: sha256(alphaBody),
+            },
+          ];
+        }
+        return [
+          {
+            name: 'beta',
+            description: 'Beta skill',
+            frontmatter: 'name: beta\ndescription: Beta skill',
+            size: Buffer.byteLength(betaBody, 'utf8'),
+            sha256: sha256(betaBody),
+          },
+        ];
+      },
+      readFile,
+    };
+
+    const provider = await createSkillProvider({ source });
+    expect(loadCalls).toEqual([]);
+    expect(provider.skills).toEqual([]);
+
+    const handler = createMcpHandler({
+      name: 'af-lazy-test',
+      version: '1.0.0',
+      authenticate: (req) => {
+        const auth = req.headers.get('authorization');
+        if (auth === 'Bearer alice-token') {
+          return { subject: 'alice', tenantId: 'tenant-a', scopes: ['skills:read'], authMethod: 'api_key' };
+        }
+        return { subject: 'bob', tenantId: 'tenant-b', scopes: ['skills:read'], authMethod: 'api_key' };
+      },
+      tools: [],
+      skills: provider,
+    });
+
+    const aliceIndex = firstContent(await readResource(handler, SKILL_INDEX_URI));
+    // Default token is 'token' -> bob / tenant-b
+    expect(JSON.parse(aliceIndex.text).map((s: { name: string }) => s.name)).toEqual(['beta']);
+
+    const aliceList = await rpc(
+      handler,
+      { jsonrpc: '2.0', id: 10, method: 'skills/list', params: {} },
+      'alice-token',
+    );
+    const aliceSkills = (aliceList.result as { skills: SkillWireEntry[] }).skills;
+    expect(aliceSkills.map((s) => s.uri)).toEqual(['skill://alpha/SKILL.md']);
+
+    expect(loadCalls).toEqual([
+      { subject: 'bob', tenantId: 'tenant-b', scopes: ['skills:read'] },
+      { subject: 'alice', tenantId: 'tenant-a', scopes: ['skills:read'] },
+    ]);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('serves skills/list and skills/get with size and sha256 metadata without calling readFile', async () => {
+    const entryBody = '---\nname: cataloged\ndescription: Cataloged skill\n---\n# Cataloged';
+    const scriptContent = '#!/bin/sh\necho ok\n';
+    const readFile = vi.fn(async () => undefined);
+
+    const provider = await createSkillProvider({
+      source: {
+        load: () => [
+          {
+            name: 'cataloged',
+            description: 'Cataloged skill',
+            frontmatter: 'name: cataloged\ndescription: Cataloged skill',
+            files: [
+              {
+                path: 'SKILL.md',
+                size: Buffer.byteLength(entryBody, 'utf8'),
+                sha256: sha256(entryBody),
+              },
+              {
+                path: 'scripts/run.sh',
+                mimeType: 'text/x-shellscript',
+                size: Buffer.byteLength(scriptContent, 'utf8'),
+                sha256: sha256(scriptContent),
+              },
+            ],
+          },
+        ],
+        readFile,
+      },
+    });
+
+    const handler = handlerWithSkills(provider);
+    const listRes = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'skills/list', params: {} });
+    const skills = (listRes.result as { skills: SkillWireEntry[] }).skills;
+    expect(skills).toHaveLength(1);
+    expect(skills[0]).toEqual({
+      uri: 'skill://cataloged/SKILL.md',
+      frontmatter: { name: 'cataloged', description: 'Cataloged skill' },
+      resources: [
+        {
+          uri: 'skill://cataloged/SKILL.md',
+          digest: `sha256:${sha256(entryBody)}`,
+          size: Buffer.byteLength(entryBody, 'utf8'),
+        },
+        {
+          uri: 'skill://cataloged/scripts/run.sh',
+          digest: `sha256:${sha256(scriptContent)}`,
+          size: Buffer.byteLength(scriptContent, 'utf8'),
+        },
+      ],
+    });
+
+    const getRes = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'skills/get',
+      params: { uri: 'skill://cataloged/SKILL.md' },
+    });
+    expect((getRes.result as { skill: SkillWireEntry }).skill).toEqual(skills[0]);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('reads files lazily via readFile and invokes onRead with caller context', async () => {
+    const entryBody = '---\nname: lazy-ops\ndescription: Lazy ops\n---\n# Lazy Ops';
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const readEvents: SkillReadEvent[] = [];
+    const readFile = vi.fn(async (_skillName: string, filePath: string) => {
+      if (filePath === 'SKILL.md') return entryBody;
+      if (filePath === 'references/diagram.png') {
+        return { content: pngBytes, mimeType: 'image/png' };
+      }
+      return undefined;
+    });
+
+    const provider = await createSkillProvider({
+      source: {
+        load: () => [
+          {
+            name: 'lazy-ops',
+            description: 'Lazy ops',
+            frontmatter: 'name: lazy-ops\ndescription: Lazy ops',
+            size: Buffer.byteLength(entryBody, 'utf8'),
+            sha256: sha256(entryBody),
+            files: [
+              {
+                path: 'references/diagram.png',
+                mimeType: 'image/png',
+                size: pngBytes.byteLength,
+                sha256: createHash('sha256').update(pngBytes).digest('hex'),
+              },
+            ],
+          },
+        ],
+        readFile,
+        onRead: (event) => {
+          readEvents.push(event);
+        },
+      },
+    });
+
+    const handler = createMcpHandler({
+      name: 'af-lazy-read',
+      version: '1.0.0',
+      authenticate: () => ({ subject: 'user-42', tenantId: 't-42', scopes: ['ops:read'], authMethod: 'api_key' }),
+      tools: [],
+      skills: provider,
+    });
+
+    const entryRead = await readResource(handler, 'skill://lazy-ops/SKILL.md');
+    expect(firstContent(entryRead).text).toBe(entryBody);
+
+    const pngRead = await readResource(handler, 'skill://lazy-ops/references/diagram.png');
+    const pngContent = (pngRead.result as { contents: { uri: string; mimeType?: string; blob?: string }[] }).contents[0]!;
+    expect(pngContent.mimeType).toBe('image/png');
+    expect(pngContent.blob).toBe(pngBytes.toString('base64'));
+
+    const missingRead = await readResource(handler, 'skill://lazy-ops/references/missing.md');
+    expect(missingRead.error).toBeDefined();
+
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(readFile).toHaveBeenNthCalledWith(
+      1,
+      'lazy-ops',
+      'SKILL.md',
+      expect.objectContaining({
+        tenantId: 't-42',
+        scopes: ['ops:read'],
+        auth: expect.objectContaining({ subject: 'user-42', tenantId: 't-42' }),
+      }),
+    );
+    expect(readEvents).toEqual([
+      expect.objectContaining({
+        skillName: 'lazy-ops',
+        path: 'SKILL.md',
+        uri: 'skill://lazy-ops/SKILL.md',
+        mimeType: 'text/markdown',
+        size: Buffer.byteLength(entryBody, 'utf8'),
+        context: expect.objectContaining({ tenantId: 't-42' }),
+      }),
+      expect.objectContaining({
+        skillName: 'lazy-ops',
+        path: 'references/diagram.png',
+        uri: 'skill://lazy-ops/references/diagram.png',
+        mimeType: 'image/png',
+        size: pngBytes.byteLength,
+        context: expect.objectContaining({ tenantId: 't-42' }),
+      }),
+    ]);
+  });
+
+  it('enforces scopes on lazy skills and never calls readFile or onRead on denial', async () => {
+    const auditEvents: Array<{ tool: string; ok: boolean; error?: string }> = [];
+    const readFile = vi.fn(async () => 'secret body');
+    const onRead = vi.fn();
+
+    const provider = await createSkillProvider({
+      source: {
+        load: () => [
+          {
+            name: 'public-skill',
+            description: 'Public',
+            frontmatter: 'name: public-skill\ndescription: Public',
+            size: 10,
+            sha256: 'a'.repeat(64),
+          },
+          {
+            name: 'restricted-skill',
+            description: 'Restricted',
+            frontmatter: 'name: restricted-skill\ndescription: Restricted',
+            scopes: ['secret:read'],
+            size: 10,
+            sha256: 'b'.repeat(64),
+          },
+        ],
+        readFile,
+        onRead,
+      },
+    });
+
+    const handler = createMcpHandler({
+      name: 'af-lazy-auth',
+      version: '1.0.0',
+      authenticate: () => ({ subject: 'caller-1', tenantId: 't-1', scopes: ['other:read'], authMethod: 'api_key' }),
+      tools: [],
+      skills: provider,
+      onAudit: (event) => {
+        auditEvents.push({ tool: event.tool, ok: event.ok, error: event.error });
+      },
+    });
+
+    const index = JSON.parse(firstContent(await readResource(handler, SKILL_INDEX_URI)).text);
+    expect(index.map((s: { name: string }) => s.name)).toEqual(['public-skill']);
+
+    const resources = await listResources(handler);
+    expect(resources.map((r) => r.uri)).toEqual(['skill://public-skill/SKILL.md']);
+
+    const getRes = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'skills/get',
+      params: { uri: 'skill://restricted-skill/SKILL.md' },
+    });
+    expect(getRes.error?.message).toContain('Unknown skill "restricted-skill"');
+
+    const readRes = await readResource(handler, 'skill://restricted-skill/SKILL.md');
+    expect(readRes.error?.message).toContain('Unknown skill "restricted-skill"');
+
+    expect(readFile).not.toHaveBeenCalled();
+    expect(onRead).not.toHaveBeenCalled();
+    expect(auditEvents).toHaveLength(2);
+    expect(auditEvents.every((e) => !e.ok && e.error?.includes('secret:read'))).toBe(true);
   });
 });
