@@ -866,6 +866,7 @@ describe('OpenAI-compatible server and client', () => {
   it('does not take a service\'s own /v1/models route or declaration as discovery', () => {
     expect(aiClient('custom /v1/models discovery', {
       'src/lib/openapi.ts': `export const spec = { paths: { '/api/v1/models': { get: { summary: 'List models' } } } };`,
+      'src/lib/openapi-route.ts': `route('get', '/api/v1/models', 'openai', { summary: 'List models' });`,
       'src/lib/routes.ts': `export const routes = [{ method: 'GET', path: '/api/v1/models', summary: 'List models' }];`,
       'src/server.ts': `app.get('/v1/models', (req, res) => res.json({ data: [] }));\nrouter.get('/v1/models', async function list() {});`,
     })).toEqual([]);
@@ -874,12 +875,13 @@ describe('OpenAI-compatible server and client', () => {
   it('takes a call of /v1/models as discovery', () => {
     expect(aiClient('custom /v1/models discovery', {
       'src/fetch.ts': 'export const list = (baseUrl: string) => fetch(`${baseUrl}/v1/models`);',
+      'src/fetch-literal.ts': `export const listAll = () => fetch('https://api.example.com/v1/models');`,
       'src/url.ts': `export const url = (base: string) => new URL('/api/v1/models', base);`,
       'src/request.ts': `send({ method: 'GET', path: '/v1/models' });`,
       'src/get.ts': `client.get('/v1/models', { headers });`,
       'src/node.ts': `https.get('https://api.example.com/v1/models', (res) => read(res));`,
       'src/options.ts': `export const options = { endpoint: '/v1/models' };`,
-    })).toEqual(['src/fetch.ts', 'src/get.ts', 'src/node.ts', 'src/options.ts', 'src/request.ts', 'src/url.ts']);
+    })).toEqual(['src/fetch-literal.ts', 'src/fetch.ts', 'src/get.ts', 'src/node.ts', 'src/options.ts', 'src/request.ts', 'src/url.ts']);
   });
 
   it('does not take a served [DONE] as a check', () => {
