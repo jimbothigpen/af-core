@@ -27,6 +27,10 @@
 - **Behavior change** (`@agent-fabric/core`): with `paths.error` set, `createOidcHandlers().login` redirects to it with `error=provider_unavailable` instead of answering `502` JSON. (3cc30878)
 - **Non-breaking** (`af-template`): the sign-in page renders core's `LoginPage` (`login-view.tsx` is removed) and the OIDC login/callback routes are one-line adapters over `createOidcRoutes`. To adopt, copy both and drop your own sign-in view. (3cc30878)
 
+### Changed
+
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): export `@agent-fabric/core/styles` alongside `./styles.css` with all shared accent, status, typography, and radius CSS variables in `styles.css`, and enforce `invalid-globals-css` and `ring-offset-*` `raw-tailwind-color` checks in `af-verify` `ui`. (`ff82e0e8`)
+
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/core`): collapse secondary Local Users columns on narrow viewports in `LocalUsersPanel` (`4aab2bc7`).
