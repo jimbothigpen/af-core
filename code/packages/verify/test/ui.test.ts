@@ -925,4 +925,89 @@ describe('af-verify --strict-ui and --report-unused', () => {
     const warnings = findings.filter((f) => f.severity === 'warning' && f.file === 'package.json');
     expect(warnings).toHaveLength(3);
   });
+
+  it('rejects custom metadata.title, generateMetadata title, serviceMetadata title option, and <title> tags', () => {
+    const customPageMeta = scratch();
+    writeStrictValidService(customPageMeta);
+    write(
+      customPageMeta,
+      'src/app/settings/page.tsx',
+      `import { PageLayout, PageHeader } from '@agent-fabric/core/ui';
+       export const metadata = { title: 'Custom Settings - Tagline' };
+       export default function Settings() {
+         return <PageLayout><PageHeader title="Settings" /></PageLayout>;
+       }\n`,
+    );
+    const pageMetaFindings = findUiViolations(customPageMeta);
+    expect(
+      pageMetaFindings.some(
+        (f) => f.severity === 'error' && f.file === 'src/app/settings/page.tsx' && f.message.includes('title'),
+      ),
+    ).toBe(true);
+
+    const customGenMeta = scratch();
+    writeStrictValidService(customGenMeta);
+    write(
+      customGenMeta,
+      'src/app/users/page.tsx',
+      `export async function generateMetadata() { return { title: 'Users -- Tagline' }; }
+       export default function Users() { return <div />; }\n`,
+    );
+    const genMetaFindings = findUiViolations(customGenMeta);
+    expect(
+      genMetaFindings.some(
+        (f) => f.severity === 'error' && f.file === 'src/app/users/page.tsx' && f.message.includes('title'),
+      ),
+    ).toBe(true);
+
+    const customServiceMetaOpt = scratch();
+    writeStrictValidService(customServiceMetaOpt);
+    write(
+      customServiceMetaOpt,
+      'src/app/layout.tsx',
+      `import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
+       import { ServiceShell } from '@agent-fabric/core/next';
+       import { ServiceDocument } from '@agent-fabric/core/next/document';
+       export const metadata = serviceMetadata('af-test', { title: 'af-test -- Custom Tagline' });
+       export const viewport = serviceViewport();
+       export default function RootLayout({ children }: { children: React.ReactNode }) {
+         return <ServiceDocument><ServiceShell service={{ slug: 'af-test', name: 'af-test' }} nav={[]} session={null}>{children}</ServiceShell></ServiceDocument>;
+       }\n`,
+    );
+    const optFindings = findUiViolations(customServiceMetaOpt);
+    expect(
+      optFindings.some(
+        (f) => f.severity === 'error' && f.file === 'src/app/layout.tsx' && f.message.includes('title'),
+      ),
+    ).toBe(true);
+
+    const rawTitleTag = scratch();
+    writeStrictValidService(rawTitleTag);
+    write(
+      rawTitleTag,
+      'src/components/head-title.tsx',
+      `export function HeadTitle() { return <title>Custom Title</title>; }\n`,
+    );
+    const tagFindings = findUiViolations(rawTitleTag);
+    expect(
+      tagFindings.some(
+        (f) => f.severity === 'error' && f.file === 'src/components/head-title.tsx' && f.message.includes('<title>'),
+      ),
+    ).toBe(true);
+
+    const validSubPage = scratch();
+    writeStrictValidService(validSubPage);
+    write(
+      validSubPage,
+      'src/app/settings/page.tsx',
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { PageLayout, PageHeader } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Settings');
+       export default function Settings() {
+         return <PageLayout><PageHeader title="Settings" /></PageLayout>;
+       }\n`,
+    );
+    const validFindings = findUiViolations(validSubPage, { strictUi: true });
+    expect(validFindings.filter((f) => f.severity === 'error')).toHaveLength(0);
+  });
 });

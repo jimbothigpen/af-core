@@ -1,3 +1,5 @@
+import type { Metadata } from 'next';
+import { pageMetadata } from '@agent-fabric/core/icons';
 import { STANDARD_MODEL_ROLES } from '@agent-fabric/core/ai';
 import { notFound } from 'next/navigation';
 import { EmptyState, PageHeader, RequestState, Section } from '@agent-fabric/core/ui';
@@ -6,6 +8,7 @@ import { ModelSettingsGallery } from '@/components/model-settings-gallery';
 import { readTemplateEnv } from '@/lib/config';
 
 export const dynamic = 'force-dynamic';
+export const metadata: Metadata = pageMetadata('States');
 
 export default function StatesReferencePage() {
   const enabled = readTemplateEnv().AF_TEMPLATE_STATES_PAGE;

@@ -1,4 +1,6 @@
+import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
+import { pageMetadata } from '@agent-fabric/core/icons';
 import { AuthGate, type ApiKeyScopeOption } from '@agent-fabric/core/ui';
 import { SettingsPanel } from '@/components/settings-panel';
 import {
@@ -18,6 +20,7 @@ const API_KEY_SCOPE_OPTIONS: ApiKeyScopeOption[] = TEMPLATE_SCOPES.map((scope) =
 );
 
 export const dynamic = 'force-dynamic';
+export const metadata: Metadata = pageMetadata('Settings');
 
 export default async function SettingsPage() {
   const localEnabled = isLocalLoginEnabled();
