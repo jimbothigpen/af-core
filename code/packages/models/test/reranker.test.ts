@@ -661,6 +661,113 @@ describe('RerankerClient targets, queue and time limits', () => {
     await Promise.all(pending);
   });
 
+  it('races all free targets, ignores failures and aborts losers', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      targets: [1, 2, 3].map((n) => ({ baseUrl: `http://race-${n}.test` })),
+      raceFreeTargets: true,
+      maxConcurrent: 1,
+      fetch,
+    });
+    const pending = client.rerank(request('a'));
+    await sleep(5);
+    expect(calls).toHaveLength(3);
+    calls[0]!.reply(new Response('down', { status: 503 }));
+    await sleep(5);
+    expect(calls[2]!.signal.aborted).toBe(false);
+    calls[1]!.reply();
+    expect((await pending).reranked).toBe(true);
+    expect(calls[2]!.signal.aborted).toBe(true);
+  });
+
+  it('bounds only waiting calls and restores the queue budget after cancellation', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      baseUrl: 'http://bounded.test', maxConcurrent: 1, maxQueue: 1, fetch,
+    });
+    const first = client.rerank(request('a'));
+    const controller = new AbortController();
+    const queued = client.rerank(request('b'), { signal: controller.signal });
+    const overflow = client.rerank(request('c'));
+    expect(await overflow).toMatchObject({ failOpen: true, reason: 'busy' });
+    controller.abort();
+    expect((await queued).reason).toBe('aborted');
+    const next = client.rerank(request('d'));
+    calls[0]!.reply();
+    await sleep(5);
+    expect(calls.map((c) => c.body.query)).toEqual(['a', 'd']);
+    calls[1]!.reply();
+    await Promise.all([first, next]);
+  });
+
+  it('expires the queue wait budget without aborting an active request', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      baseUrl: 'http://queue-time.test', maxConcurrent: 1, queueMs: 20, fetch,
+    });
+    const first = client.rerank(request('a'));
+    expect((await client.rerank(request('b'))).reason).toBe('busy');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.signal.aborted).toBe(false);
+    calls[0]!.reply();
+    expect((await first).reranked).toBe(true);
+  });
+
+  it('cancels every in-flight race even when fetch ignores caller abort', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({
+      targets: [1, 2].map((n) => ({ baseUrl: `http://cancel-race-${n}.test` })),
+      raceFreeTargets: true, maxConcurrent: 1, maxQueue: 0, fetch,
+    });
+    const controller = new AbortController();
+    const pending = client.rerank(request('a'), { signal: controller.signal });
+    await sleep(5);
+    expect(calls).toHaveLength(2);
+    controller.abort();
+    expect((await pending).reason).toBe('aborted');
+    expect(calls.every((c) => c.signal.aborted)).toBe(true);
+    const next = client.rerank(request('b'));
+    await sleep(5);
+    expect(calls).toHaveLength(4);
+    calls[2]!.reply();
+    expect((await next).reranked).toBe(true);
+  });
+
+  it('races only free targets and queues only when every target is busy', async () => {
+    const { calls, fetch } = manualFetch();
+    const targets = [1, 2].map((n) => ({ baseUrl: `http://subset-${n}.test` }));
+    const blocker = new RerankerClient({ baseUrl: targets[0]!.baseUrl, maxConcurrent: 1, fetch });
+    const held = blocker.rerank(request('held'));
+    const client = new RerankerClient({
+      targets, raceFreeTargets: true, maxConcurrent: 1, maxQueue: 1, fetch,
+    });
+    const active = client.rerank(request('active'));
+    const waiting = client.rerank(request('waiting'));
+    await sleep(5);
+    expect(calls.map((c) => [c.body.query, c.url])).toEqual([
+      ['held', 'http://subset-1.test/rerank'],
+      ['active', 'http://subset-2.test/rerank'],
+    ]);
+    expect((await client.rerank(request('overflow'))).reason).toBe('busy');
+    calls[1]!.reply();
+    await sleep(5);
+    expect(calls[2]!.body.query).toBe('waiting');
+    expect(calls[2]!.url).toBe('http://subset-2.test/rerank');
+    calls[0]!.reply();
+    calls[2]!.reply();
+    await Promise.all([held, active, waiting]);
+  });
+
+  it('cancels an unmanaged request even when its transport ignores abort', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({ baseUrl: 'http://plain-abort.test', fetch });
+    const controller = new AbortController();
+    const pending = client.rerank(request('a'), { signal: controller.signal });
+    controller.abort();
+    expect(await pending).toMatchObject({ failOpen: true, reason: 'aborted' });
+    expect(calls[0]!.signal.aborted).toBe(true);
+  });
+
   it('rejects invalid targets and limits', () => {
     const baseUrl = 'http://bad.example.test';
     expect(() => new RerankerClient({ targets: [] })).toThrow(/targets/);

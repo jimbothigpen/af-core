@@ -333,6 +333,7 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
 | `createDbClient` | `pool.statementTimeoutMs` / `DB_STATEMENT_TIMEOUT_MS` | `0` | `0` = off |
 | `createDbClient` | `pool.ssl` / `DB_SSL`, `DB_SSL_CA_FILE` | — | `DB_SSL`: `'disable' \| 'require' \| 'verify-full'`; `require` + `DB_SSL_CA_FILE` verifies CA without hostname check; combining `DB_SSL`/`pool.ssl` with address SSL params throws |
 | `createDbClient` | `onPoolError`, `useReadReplica`, `assertHa` | `console.warn`, `true`, `true` | `assertHa: false` bypasses HA check (tests/tools only) |
+| `createDbClient` | `pgSchema`, `sqliteSchema` | core schema only | Service Drizzle schemas merged with core's on `db`, `readDb`, and `withTransaction`; reusing a core schema key throws |
 | `assertHaTopology` | `HA_MODE`, `REPLICAS`, `haMode`, `replicas` | `false`, `1` | Throws `HaTopologyError` if `haMode \|\| replicas > 1` with SQLite or memory cache |
 | `withTransaction` | `isolation` | driver default | `'read uncommitted' \| 'read committed' \| 'repeatable read' \| 'serializable'`; nested calls use `SAVEPOINT`; SQLite uses `BEGIN IMMEDIATE` under write lock; ended `tx` throws `'The transaction has already ended'` |
 | `withWriteLock` | `client`, `fn` | — | Serializes standalone SQLite writes outside transactions; runs immediately on PostgreSQL or inside an active transaction/lock; ended `tx` throws `'The transaction has already ended'` |

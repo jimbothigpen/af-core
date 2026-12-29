@@ -35,7 +35,7 @@ import {
 } from '../contract/mcp.js';
 import { serviceRightCovers } from '../contract/rights.js';
 import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js';
-import { getEnvBool, getEnvOrFile } from '../config/env.js';
+import { getEnvBool, getEnvInt, getEnvOrFile } from '../config/env.js';
 import { readBodyWithLimit } from '../ops/bodyLimit.js';
 import { apiError, errorCodes, publicError, type CommonErrorCode, type ErrorLogger } from '../ops/errors.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
@@ -209,7 +209,7 @@ export interface LazyMcpGatewayOptions {
   logger?: ErrorLogger;
   /** Optional `SEP-2640` skill provider. */
   skills?: SkillProvider;
-  /** Tool output budget in characters. Defaults to 24 000. */
+  /** Tool output budget in characters. Defaults to `MCP_MAX_OUTPUT_CHARS`, else 24 000. */
   maxOutputChars?: number;
   /**
    * Text of a refused tool call: `'message'` (default) is the message alone,
@@ -291,7 +291,7 @@ export interface McpHandlerOptions {
   logger?: ErrorLogger;
   /** Optional `SEP-2640` skill provider. */
   skills?: SkillProvider;
-  /** Tool output budget in characters. Defaults to 24 000. */
+  /** Tool output budget in characters. Defaults to `MCP_MAX_OUTPUT_CHARS`, else 24 000. */
   maxOutputChars?: number;
   /**
    * Text of a refused tool call: `'message'` (default) is the message alone,
@@ -736,6 +736,14 @@ function assertAllowedOriginsOption(allowedOrigins: unknown): void {
   }
 }
 
+function envMaxOutputChars(): number {
+  const value = getEnvInt('MCP_MAX_OUTPUT_CHARS', DEFAULT_MAX_OUTPUT_CHARS);
+  if (value < MIN_OUTPUT_BUDGET_CHARS) {
+    throw new TypeError(`MCP_MAX_OUTPUT_CHARS must be an integer >= ${MIN_OUTPUT_BUDGET_CHARS}`);
+  }
+  return value;
+}
+
 function validateGatewayOptions(options: LazyMcpGatewayOptions): void {
   assertNonNegativeIntegerOption('listTtlMs', options.listTtlMs);
   assertNonNegativeIntegerOption('maxSubscriptions', options.maxSubscriptions);
@@ -797,7 +805,7 @@ const liveRequests = new AsyncLocalStorage<readonly Request[]>();
  */
 function makeGatewayHandler(options: LazyMcpGatewayOptions, callLint?: CallLint): McpHandler {
   validateGatewayOptions(options);
-  const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
+  const maxOutputChars = options.maxOutputChars ?? envMaxOutputChars();
   const scopeMatcher = resolveScopeMatcher(options.scopeMatcher);
   const refused = (code: CommonErrorCode, message: string): CallToolResult =>
     options.errorForm === 'contract'

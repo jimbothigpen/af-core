@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   REDACTED,
   createLogger,
@@ -16,6 +16,27 @@ function capture() {
 const fixedNow = () => new Date('2026-01-02T03:04:05.000Z');
 
 describe('createLogger', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('takes the level from LOG_LEVEL when the option is unset', () => {
+    vi.stubEnv('LOG_LEVEL', 'error');
+    expect(createLogger('af-rsch').level).toBe('error');
+    vi.stubEnv('LOG_LEVEL', 'DEBUG');
+    expect(createLogger('af-rsch').level).toBe('debug');
+  });
+
+  it('lets the level option override LOG_LEVEL', () => {
+    vi.stubEnv('LOG_LEVEL', 'error');
+    expect(createLogger('af-rsch', { level: 'debug' }).level).toBe('debug');
+  });
+
+  it('falls back to info for an empty or unknown LOG_LEVEL', () => {
+    for (const value of ['', 'loud']) {
+      vi.stubEnv('LOG_LEVEL', value);
+      expect(createLogger('af-rsch').level).toBe('info');
+    }
+  });
+
   it('emits a single-line JSON record with the stable keys', () => {
     const { lines, sink } = capture();
     const log = createLogger('af-rsch', { sink, now: fixedNow });

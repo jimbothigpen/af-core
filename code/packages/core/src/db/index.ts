@@ -7,7 +7,9 @@ export {
   type CreateDbClientOptions,
   type DbBackend,
   type DbClient,
+  type NoServiceSchema,
   type PgDbClient,
+  type ServiceSchema,
   type SqliteDbClient,
 } from './client.js';
 

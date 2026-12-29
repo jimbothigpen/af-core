@@ -14,6 +14,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `UI_ENABLED` | bool | `true` | no | Serve the web interface |
 | `DOCKER` | string |  | no | Any value makes the default Ollama address point at the container host |
 | `SERVICE_VERSION` | string |  | no | Version reported by the service; wins over BUILD_VERSION |
+| `LOG_LEVEL` | string | `info` | no | Lowest level that is logged: debug, info, warn or error |
 | `BUILD_VERSION` | string |  | no | Version of the build (default: from package.json) |
 | `BUILD_ID` | string |  | no | Build identifier; wins over BUILD_TAG |
 | `BUILD_TAG` | string |  | no | Tag of the build |
@@ -25,6 +26,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `DATABASE_URL` | string |  | yes | PostgreSQL address; wins over the old DATABASE_* address parts |
 | `DATABASE_READ_URL` | string |  | yes | PostgreSQL address of a read replica |
 | `DB_HOST` | string |  | no | PostgreSQL host, when DATABASE_URL is not set |
+| `PGHOST` | string |  | no | PostgreSQL host the pg driver uses when the connection settings name none (declared only; core does not read it) |
 | `DB_PORT` | int |  | no | PostgreSQL port, when DATABASE_URL is not set |
 | `DB_NAME` | string |  | no | PostgreSQL database, when DATABASE_URL is not set |
 | `DB_USER` | string |  | no | PostgreSQL user, when DATABASE_URL is not set |
@@ -67,6 +69,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `AF_OAUTH_AUTHORIZATION_SERVER` | string |  | no | Authorization server named in the protected-resource metadata |
 | `MCP_ENABLED` | bool | `true` | no | Serve the MCP address |
 | `MCP_RATE_LIMIT_RPM` | int | `120` | no | MCP requests per caller and minute; 0 sets no limit (declared only; core does not read it) |
+| `MCP_MAX_OUTPUT_CHARS` | int | `24000` | no | Character budget of MCP tool output, at least 200 |
 | `AF_MCP_KEY` | string |  | yes | API key of the af-mcp-events command |
 | `AF_MCP_TOKEN` | string |  | yes | Token of the af-mcp-events command, when AF_MCP_KEY is unset |
 | `APP_ENCRYPTION_KEY` | string |  | yes | Key that encrypts stored secrets |

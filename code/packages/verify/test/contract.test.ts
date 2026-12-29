@@ -81,12 +81,12 @@ describe('rule env-read', () => {
           getEnvBool('HELPER_FLAG');
           defineSettings({ url: { type: 'string', env: 'SETTING_URL' } });
           schema.parse(process.env);
-          return [env.LOG_LEVEL, process.env.DATABASE_HOST, process.env[KEY], process.env[name], SOME_FLAG];
+          return [env.CUSTOM_LOG_LEVEL, process.env.DATABASE_HOST, process.env[KEY], process.env[name], SOME_FLAG];
         }`,
     });
     const result = await run(dir);
     expect(result.ok).toBe(false);
-    for (const name of ['SOME_FLAG', 'HELPER_FLAG', 'SETTING_URL', 'LOG_LEVEL', 'MY_KEY_NAME']) {
+    for (const name of ['SOME_FLAG', 'HELPER_FLAG', 'SETTING_URL', 'CUSTOM_LOG_LEVEL', 'MY_KEY_NAME']) {
       expect(result.output).toContain(`${name} is neither in coreEnv`);
     }
     expect(result.output).toContain('DATABASE_HOST is an old name; use DB_HOST');
@@ -176,14 +176,14 @@ describe('rule env-docs', () => {
 
   it('finds unknown and old names in .env.example and compose, and only old names in README', async () => {
     const dir = service({
-      '.env.example': '# NEXTAUTH_URL=\nLOG_LEVEL=info\n',
-      'README.md': 'Set `HTTP_PROXY`, `ANTHROPIC_AUTH_TOKEN`, `DOCKER_HOST` or `LOG_LEVEL`. Formerly DATABASE_HOST.\n',
+      '.env.example': '# NEXTAUTH_URL=\nCUSTOM_LOG_LEVEL=info\n',
+      'README.md': 'Set `HTTP_PROXY`, `ANTHROPIC_AUTH_TOKEN`, `DOCKER_HOST` or `CUSTOM_LOG_LEVEL`. Formerly DATABASE_HOST.\n',
       'deploy/compose.prod.yaml': 'x-env: &env\n  SHARED_NAME: 1\nservices:\n  app:\n    image: af-xyz:latest\n    environment:\n      <<: *env\n      APP_SECRET: "${OTHER_SECRET}"\n',
     });
     const output = (await run(dir)).output!;
     expect(output).toContain('FAIL env-docs .env.example:1: NEXTAUTH_URL is an old name; use PUBLIC_URL');
-    expect(output).toContain('FAIL env-docs .env.example:2: LOG_LEVEL is neither');
-    for (const name of ['HTTP_PROXY', 'ANTHROPIC_AUTH_TOKEN', 'DOCKER_HOST', 'LOG_LEVEL']) {
+    expect(output).toContain('FAIL env-docs .env.example:2: CUSTOM_LOG_LEVEL is neither');
+    for (const name of ['HTTP_PROXY', 'ANTHROPIC_AUTH_TOKEN', 'DOCKER_HOST', 'CUSTOM_LOG_LEVEL']) {
       expect(output).not.toContain(`README.md:1: ${name}`);
     }
     expect(output).toContain('FAIL env-docs README.md:1: DATABASE_HOST is an old name');
@@ -221,10 +221,10 @@ describe('rule error-response', () => {
 });
 
 describe('exceptions', () => {
-  const source = { 'src/a.ts': 'process.env.LOG_LEVEL;', 'src/b.ts': 'process.env.LOG_LEVEL;' };
+  const source = { 'src/a.ts': 'process.env.CUSTOM_LOG_LEVEL;', 'src/b.ts': 'process.env.CUSTOM_LOG_LEVEL;' };
 
   it('excepts by file, by rule and by rule with its name', async () => {
-    for (const entry of [{ rule: 'env-read' }, { rule: 'env-read:LOG_LEVEL' }]) {
+    for (const entry of [{ rule: 'env-read' }, { rule: 'env-read:CUSTOM_LOG_LEVEL' }]) {
       const result = await run(service({ ...source, 'af-verify.json': exceptions({ ...entry, ...approved }) }));
       expect(result.ok).toBe(true);
       expect(row(result.output, 'env-read')).toEqual([0, 0, 2]);
@@ -573,7 +573,7 @@ describe('command line', () => {
   });
 
   it('runs the contract check only when asked', async () => {
-    const dir = service({ 'src/a.ts': 'process.env.LOG_LEVEL;' });
+    const dir = service({ 'src/a.ts': 'process.env.CUSTOM_LOG_LEVEL;' });
     expect((await capture(['--only', 'scrub', '--strict-contract', dir])).stdout).not.toContain('contract');
     expect((await capture(['--skip', 'tool-prefix', dir])).stdout).not.toContain('✓ contract');
     const strict = await capture(['--strict-contract', '--skip', 'scrub,tool-prefix', dir]);
@@ -583,7 +583,7 @@ describe('command line', () => {
 
   it('prints the table and compares saved outputs of several services', async () => {
     const files: string[] = [];
-    for (const [name, source] of [['af-one', 'process.env.LOG_LEVEL;'], ['af-two', 'process.env.PUBLIC_URL;']] as const) {
+    for (const [name, source] of [['af-one', 'process.env.CUSTOM_LOG_LEVEL;'], ['af-two', 'process.env.PUBLIC_URL;']] as const) {
       const dir = service({ 'package.json': JSON.stringify({ name }), 'src/a.ts': source });
       const { stdout } = await capture(['--report', '--skip', 'scrub,tool-prefix', dir]);
       expect(stdout).toContain(`contract report: ${name}`);

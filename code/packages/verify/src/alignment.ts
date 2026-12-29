@@ -355,6 +355,60 @@ function surroundingFunction(node: ts.Node): string {
   return found;
 }
 
+const jsxAttr = (attributes: ts.JsxAttributes, name: string): ts.JsxAttribute | undefined => {
+  const t = getTs();
+  return attributes.properties.find(
+    (property): property is ts.JsxAttribute => t.isJsxAttribute(property) && property.name.getText() === name,
+  );
+};
+
+const jsxLiteralString = (attr: ts.JsxAttribute | undefined): string | undefined => {
+  if (!attr?.initializer) return undefined;
+  const t = getTs();
+  return t.isJsxExpression(attr.initializer)
+    ? literalText(attr.initializer.expression)
+    : literalText(attr.initializer);
+};
+
+const jsxLiteralNumber = (attr: ts.JsxAttribute | undefined): number | undefined => {
+  if (!attr?.initializer) return undefined;
+  const t = getTs();
+  if (t.isJsxExpression(attr.initializer) && attr.initializer.expression && t.isNumericLiteral(attr.initializer.expression)) {
+    return Number(attr.initializer.expression.text);
+  }
+  const text = jsxLiteralString(attr)?.trim();
+  return text !== undefined && /^\d+(?:\.\d+)?(?:px)?$/.test(text) ? parseFloat(text) : undefined;
+};
+
+const MAX_ICON_SVG_SIZE = 128;
+const isIconSize = (value: number | undefined): boolean =>
+  value !== undefined && value > 0 && value <= MAX_ICON_SVG_SIZE;
+
+/** True for hand-drawn icon `<svg>` elements (icon-sized literal `viewBox` or `width`/`height` with literal `<path d="...">`), ignoring dynamic/chart SVGs. */
+function isHandDrawnIconSvg(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isJsxOpeningElement(node) || node.tagName.getText() !== 'svg' || !t.isJsxElement(node.parent)) return false;
+  const widthAttr = jsxAttr(node.attributes, 'width');
+  const heightAttr = jsxAttr(node.attributes, 'height');
+  const viewBoxAttr = jsxAttr(node.attributes, 'viewBox');
+  if (widthAttr && !isIconSize(jsxLiteralNumber(widthAttr))) return false;
+  if (heightAttr && !isIconSize(jsxLiteralNumber(heightAttr))) return false;
+  if (viewBoxAttr) {
+    const vb = jsxLiteralString(viewBoxAttr)?.trim().split(/[\s,]+/).map(Number);
+    if (!vb || vb.length !== 4 || vb.some(Number.isNaN) || !isIconSize(vb[2]) || !isIconSize(vb[3])) return false;
+  } else if (!widthAttr || !heightAttr) {
+    return false;
+  }
+  let hasLiteralPath = false;
+  walkNodes(node.parent, (child) => {
+    if (hasLiteralPath) return;
+    if ((t.isJsxOpeningElement(child) || t.isJsxSelfClosingElement(child)) && child.tagName.getText() === 'path') {
+      if (jsxLiteralString(jsxAttr(child.attributes, 'd'))) hasLiteralPath = true;
+    }
+  });
+  return hasLiteralPath;
+}
+
 const callsFetch = calls(/^(?:(?:globalThis|window|self)\.)?fetch$/);
 const jsonRpcMessages = nodes((node) =>
   getTs().isPropertyAssignment(node) && (node as ts.PropertyAssignment).name.getText().replace(/["']/g, '') === 'jsonrpc');
@@ -439,6 +493,47 @@ function ownChallengeHeaders({ source }: Scan): number[] {
     return value === undefined || !fromCore(value);
   })({ source, imports: [] });
 }
+
+// ── OpenAI-compatible APIs ─────────────────────────────────────────────────
+
+const MODELS_PATH_RE = /\/v1\/models\b/;
+const DONE_RE = /^(?:data: )?\[DONE\]$/;
+
+/** The path names a route that the service serves itself: an OpenAPI declaration or a handler registration. */
+function declaresRoute(node: ts.Node): boolean {
+  const t = getTs();
+  const parent = node.parent;
+  if (t.isPropertyAssignment(parent)) {
+    // A key of OpenAPI `paths`.
+    if (parent.name === node) return true;
+    // A route list entry. Only the documentation tells it from the options of a request.
+    const keys = parent.parent.properties.map((property) => property.name?.getText() ?? '');
+    return parent.name.getText() === 'path' && keys.includes('method') &&
+      keys.some((key) => /^(?:summary|description|operationId|tags|responses)$/.test(key));
+  }
+  // `app.get('/v1/models', (req, res) => …)`. `http.get` with a callback takes a whole URL, not a path.
+  return t.isCallExpression(parent) && parent.arguments[0] === node && (literalText(node)?.startsWith('/') ?? false) &&
+    /\.(?:get|all)$/.test(callee(parent) ?? '') &&
+    parent.arguments.slice(1).some((argument) => t.isArrowFunction(argument) || t.isFunctionExpression(argument));
+}
+
+/** The values that `node` reads a text against. */
+function comparedWith(node: ts.Node): readonly ts.Expression[] {
+  const t = getTs();
+  if (t.isCaseClause(node)) return [node.expression];
+  if (t.isBinaryExpression(node)) {
+    const { kind } = node.operatorToken;
+    const equality = kind >= t.SyntaxKind.EqualsEqualsToken && kind <= t.SyntaxKind.ExclamationEqualsEqualsToken;
+    return equality ? [node.left, node.right] : [];
+  }
+  return t.isCallExpression(node) && /\.(?:includes|startsWith|endsWith|indexOf|split)$/.test(callee(node) ?? '')
+    ? node.arguments.slice(0, 1)
+    : [];
+}
+
+/** Reading `[DONE]` from a stream; a server that writes it compares nothing. */
+const readsDone = nodes((node) => comparedWith(node).some((value) =>
+  DONE_RE.test(literalText(getTs().isIdentifier(value) ? constValue(value as ts.Identifier) : value) ?? '')));
 
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
@@ -548,8 +643,8 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom OTLP fetch exporters': strings(/\/v1\/traces\b/),
   'custom OpenBao HTTP clients': strings(/^x-vault-token$/i),
   'new OpenAI()': calls(/^OpenAI$/),
-  'custom /v1/models discovery': strings(/\/v1\/models\b/),
-  'manual SSE [DONE] checks': strings(/^(?:data: )?\[DONE\]$/),
+  'custom /v1/models discovery': nodes((node) => MODELS_PATH_RE.test(stringText(node) ?? '') && !declaresRoute(node)),
+  'manual SSE [DONE] checks': readsDone,
   'custom /rerank fetch wrappers': strings(/\/rerank\b/),
   'custom cosine similarity functions': nodes((node) => {
     const t = getTs();
@@ -575,7 +670,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     const key = (node as ts.CallExpression).arguments?.[0]?.getText() ?? '';
     return /theme/i.test(`${key} ${surroundingFunction(node)}`);
   }),
-  'hand-drawn service SVGs': jsx(/^svg$/),
+  'hand-drawn service SVGs': nodes(isHandDrawnIconSvg),
   'custom tailwind.config colors and font tokens': nodes((node) => {
     const t = getTs();
     return /(?:^|\/)tailwind\.config\./.test(node.getSourceFile().fileName) && t.isPropertyAssignment(node) &&

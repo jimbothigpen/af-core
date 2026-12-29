@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.12 — 2026-12-29
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): add `LOG_LEVEL`, `PGHOST` (declared-only) and `MCP_MAX_OUTPUT_CHARS` (integer, default `24000`, minimum `200`) to `coreEnv`; `createLogger` defaults `level` to `process.env.LOG_LEVEL` (else `'info'`) and `createMcpHandler` / `createLazyMcpGatewayHandler` default `maxOutputChars` to `MCP_MAX_OUTPUT_CHARS`. (`3192da20`)
+- **Non-breaking** (`@agent-fabric/core`): `createDbClient` accepts optional `pgSchema` and `sqliteSchema` service Drizzle schemas, merging them with core's schema on `db`, `readDb`, and `withTransaction` (typed on `DbClient<TPgSchema, TSqliteSchema>`) and throwing if a service schema reuses a core schema key. (`498f2aab`)
+- **Non-breaking** (`@agent-fabric/models`): `RerankerClient` adds opt-in `raceFreeTargets` (race all currently free targets, first success wins), `maxQueue` (bounded waiting calls, failing open with `reason: 'busy'`), `queueMs` (per-wait timeout), and prompt caller `AbortSignal` cancellation. (`56d07e8b`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` narrows the `hand-drawn service SVGs` detector to icon-sized `<svg>` elements (literal `viewBox` or `width`/`height` up to `128`) containing a literal `<path d="...">`, ignoring data-drawn SVG charts. (`4ade5dfb`)
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` `ai-client` flags only client use of `/v1/models` and SSE `[DONE]`, exempting a service's own OpenAI-compatible route declarations and handlers. (`f0119f8d`)
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk --api` dynamically selects a writable, non-locked, non-`adminOnly`, non-secret integer setting from `GET /api/settings` and restores its previous value instead of hardcoding `agent.decisions.retentionDays`. (`cb1d3d38`)
+
 ## 0.4.11 — 2026-12-29
 
 ### Added

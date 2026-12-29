@@ -603,7 +603,7 @@ describe('names of the operating system', () => {
 
   it('does not take other names for them', () => {
     expect(found('process.env.HOME_DIR;')).toBe(1);
-    expect(found('process.env.PATH; process.env.LOG_LEVEL;')).toBe(1);
+    expect(found('process.env.PATH; process.env.CUSTOM_LOG_LEVEL;')).toBe(1);
   });
 });
 
@@ -826,5 +826,85 @@ describe('sign-on routes', () => {
     const report = run({ ...lib, ...config({ exceptions: [answer] }) });
     expect(report.errors).toEqual([]);
     expect(state(report, 'oidc')).toBe('excepted');
+  });
+});
+
+describe('hand-drawn service SVGs', () => {
+  const suiteIcons = catalogue.find((item) => item.id === 'suite-icons')!;
+  const own = (code: string) =>
+    checkAlignment(service({ 'src/component.tsx': code }), [suiteIcons]).entries[0]!.own;
+
+  it('does not flag data-drawn SVG charts', () => {
+    const code = `
+      export function LineChart({ width, height, linePath, pts }: { width: number; height: number; linePath: string; pts: string }) {
+        return (
+          <div>
+            <svg viewBox={\`0 0 \${width} \${height}\`}><path d={linePath} /></svg>
+            <svg viewBox="0 0 600 300"><path d="M0 100 L600 50" /></svg>
+            <svg viewBox="0 0 24 24" width="100%" height={240}><polyline points={pts} /></svg>
+            <svg viewBox="0 0 24 24"><path d={linePath} /></svg>
+          </div>
+        );
+      }`;
+    expect(own(code)).toEqual([]);
+  });
+
+  it('still flags hand-drawn icon SVGs', () => {
+    const dir = service({
+      'src/viewbox-icon.tsx': `export const IconA = () => <svg viewBox="0 0 24 24" className="w-5 h-5"><path d="M12 2L2 7l10 5 10-5-10-5z" /></svg>;`,
+      'src/sized-icon.tsx': `export const IconB = () => <svg width={20} height={20} fill="none"><path d="M4 6h16M4 12h16" /></svg>;`,
+    });
+    const findings = checkAlignment(dir, [suiteIcons]).entries[0]!.own;
+    expect(findings.map((item) => item.file).sort()).toEqual(['src/sized-icon.tsx', 'src/viewbox-icon.tsx']);
+  });
+});
+
+describe('OpenAI-compatible server and client', () => {
+  const aiClient = (text: string, files: Record<string, string>): string[] =>
+    checkAlignment(service(files), [entry('x', { replaces: [text] })]).entries[0]!.own.map((item) => item.file);
+
+  it('does not take a service\'s own /v1/models route or declaration as discovery', () => {
+    expect(aiClient('custom /v1/models discovery', {
+      'src/lib/openapi.ts': `export const spec = { paths: { '/api/v1/models': { get: { summary: 'List models' } } } };`,
+      'src/lib/routes.ts': `export const routes = [{ method: 'GET', path: '/api/v1/models', summary: 'List models' }];`,
+      'src/server.ts': `app.get('/v1/models', (req, res) => res.json({ data: [] }));\nrouter.get('/v1/models', async function list() {});`,
+    })).toEqual([]);
+  });
+
+  it('takes a call of /v1/models as discovery', () => {
+    expect(aiClient('custom /v1/models discovery', {
+      'src/fetch.ts': 'export const list = (baseUrl: string) => fetch(`${baseUrl}/v1/models`);',
+      'src/url.ts': `export const url = (base: string) => new URL('/api/v1/models', base);`,
+      'src/request.ts': `send({ method: 'GET', path: '/v1/models' });`,
+      'src/get.ts': `client.get('/v1/models', { headers });`,
+      'src/node.ts': `https.get('https://api.example.com/v1/models', (res) => read(res));`,
+      'src/options.ts': `export const options = { endpoint: '/v1/models' };`,
+    })).toEqual(['src/fetch.ts', 'src/get.ts', 'src/node.ts', 'src/options.ts', 'src/request.ts', 'src/url.ts']);
+  });
+
+  it('does not take a served [DONE] as a check', () => {
+    expect(aiClient('manual SSE [DONE] checks', {
+      'src/app/api/v1/chat/completions/route.ts': `
+        export function POST() {
+          return new Response(new ReadableStream({ start(c) {
+            c.enqueue(encoder.encode('data: [DONE]\\n\\n'));
+            send('[DONE]');
+            stream.writeSSE({ data: '[DONE]' });
+            res.write(\`data: [DONE]\`);
+          } }));
+        }`,
+      'src/constant.ts': `export const DONE = 'data: [DONE]';\nres.write(DONE);`,
+    })).toEqual([]);
+  });
+
+  it('takes a comparison with [DONE] as a check', () => {
+    expect(aiClient('manual SSE [DONE] checks', {
+      'src/equal.ts': `export const end = (line: string) => line === '[DONE]';`,
+      'src/trim.ts': `export const end = (data: string) => data.trim() !== 'data: [DONE]';`,
+      'src/switch.ts': `switch (data) { case '[DONE]': break; }`,
+      'src/includes.ts': `export const end = (chunk: string) => chunk.includes('[DONE]');`,
+      'src/starts.ts': `export const end = (chunk: string) => chunk.startsWith('data: [DONE]');`,
+      'src/named.ts': `const DONE = '[DONE]';\nexport const end = (data: string) => data === DONE;`,
+    })).toEqual(['src/equal.ts', 'src/includes.ts', 'src/named.ts', 'src/starts.ts', 'src/switch.ts', 'src/trim.ts']);
   });
 });
