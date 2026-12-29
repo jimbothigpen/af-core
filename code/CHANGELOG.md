@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`tests`): template and core tests no longer time out on a loaded host. The template runs at most 4 vitest workers; `testTimeout` `20_000` -> `60_000` in both, and core's `hookTimeout` likewise. (7e45f166)
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)
 
 ## 0.4.16 — 2026-12-29
