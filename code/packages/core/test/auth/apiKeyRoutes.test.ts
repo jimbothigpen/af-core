@@ -697,7 +697,7 @@ describe('apiKeyRoutes', () => {
   it('applies `defaultScopes` only when `scopes` is omitted', async () => {
     const { router, audit } = setup({ actor: oidcActor(['read:items']), defaultScopes: ['read:items'] });
     expect((await post(router)).body.scopes).toEqual(['read:items']);
-    expect(audit.rows[0]).toMatchObject({ detail: { scopes: ['read:items'] } });
+    expect(JSON.parse(String(audit.rows[0]?.detail))).toMatchObject({ scopes: ['read:items'] });
     expect((await post(router, [])).body.scopes).toEqual([]);
     expect((await post(router, null)).status).toBe(400);
   });
