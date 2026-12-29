@@ -703,4 +703,63 @@ describe('ApiKeysPanel', () => {
       expect.objectContaining({ method: 'DELETE' }),
     );
   });
+
+  it('shows Created and Last used between Status and Expires, with Never for an unused key', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([SAMPLE_KEYS[0]!, SAMPLE_KEYS[1]!]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} />);
+    await flushAsync();
+
+    const headers = Array.from(container.querySelectorAll('thead th')).map((th) =>
+      th.textContent?.replace(/[↑↓↕]/g, ''),
+    );
+    const status = headers.indexOf('Status');
+    expect(headers.slice(status, status + 4)).toEqual(['Status', 'Created', 'Last used', 'Expires']);
+
+    const cells = Array.from(container.querySelectorAll('tbody tr')).map((tr) =>
+      Array.from(tr.querySelectorAll('td')).map((td) => td.textContent),
+    );
+    const date = (value: string): string => new Date(value).toLocaleDateString();
+    expect(cells[0]![status + 1]).toBe(date(SAMPLE_KEYS[0]!.createdAt));
+    expect(cells[0]![status + 2]).toBe(date(SAMPLE_KEYS[0]!.lastUsedAt!));
+    expect(cells[1]![status + 1]).toBe(date(SAMPLE_KEYS[1]!.createdAt));
+    expect(cells[1]![status + 2]).toBe('Never');
+  });
+
+  it('sorts by Last used with the keys never used next to each other', async () => {
+    const used = SAMPLE_KEYS[0]!;
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([
+        { ...used, id: 'a', name: 'never-a', lastUsedAt: null },
+        { ...used, id: 'b', name: 'used-late', lastUsedAt: '2026-12-20T12:00:00.000Z' },
+        { ...used, id: 'c', name: 'never-c', lastUsedAt: null },
+        { ...used, id: 'd', name: 'used-early', lastUsedAt: '2026-02-03T12:00:00.000Z' },
+      ]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} />);
+    await flushAsync();
+
+    const names = (): (string | null | undefined)[] =>
+      Array.from(container.querySelectorAll('tbody tr td:first-child div div')).map((el) => el.textContent);
+    const sortButton = (): HTMLButtonElement => {
+      const btn = Array.from(container.querySelectorAll<HTMLButtonElement>('thead button')).find((el) =>
+        el.textContent?.startsWith('Last used'),
+      );
+      if (!btn) throw new Error('Last used is not sortable');
+      return btn;
+    };
+
+    act(() => sortButton().click());
+    expect(names()).toEqual(['used-early', 'used-late', 'never-a', 'never-c']);
+
+    act(() => sortButton().click());
+    expect(names()).toEqual(['never-a', 'never-c', 'used-late', 'used-early']);
+  });
 });
