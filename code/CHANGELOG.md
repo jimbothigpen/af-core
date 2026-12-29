@@ -17,6 +17,8 @@
 
 ### Changed
 
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
+
 - **Behavior change** (`@agent-fabric/core`, `@agent-fabric/core/testing`): `createAfKeysClient` / `AfKeysTriStateClient` now authenticate introspection with per-service credentials (`introspectToken` or `serviceTokens[service]`) and no longer send a self-declared `service` in `POST /api/keys/introspect` request bodies; `fakeAfKeys` adds `issueIntrospectToken(service)` / `serviceTokens`, enforces caller-service scoping on both token and `keyId` lookups, and rejects self-declared `body.service`.
 - **Non-breaking** (`@agent-fabric/core`): `createSkillProvider` (`@agent-fabric/core/mcp`) now accepts `source` (`LazySkillSource`: `load(context)`, `readFile(skillName, filePath, context)`, `onRead?`) and `onRead?` (`SkillReadEvent`) for per-caller lazy skill resolution, `size`/`sha256` catalog metadata without eager body loads, and read hooks.
 - **Breaking** (`@agent-fabric/verify`): the opt-in `adapters` check now requires `src/lib/auth/{apiKeyRoutes,csrf,mode,actor,audit,auditRoutes}.ts` and `src/lib/db/audit.ts` to be thin `af-verify-adapter` files, and reports more private copies of API key routes, CSRF guards, auth mode, actor and audit code (warnings, errors with `--strict-adapters`). Upgrade: replace each reported file with core imports or a ≤50-line adapter, or add an `adapters.exceptions` entry with a reason in `af-verify.json`.
@@ -42,6 +44,8 @@
 ## 0.4.17 — 2026-12-29
 
 ### Changed
+
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
 
 - **Breaking** (`@agent-fabric/core`): core supplies the suite font. `styles.css` declares Montserrat from files in `dist/fonts`, and the Tailwind `font-sans` stack no longer reads `--font-montserrat`. Upgrade: remove the `next/font` `Montserrat` load and `fontClassName` from the root layout, and keep `@import '@agent-fabric/core/styles.css'` in `globals.css`.
 - **Behavior change** (`@agent-fabric/core`): rendered from a server component, `ServiceShell` shows the version `/api/health` reports (`resolveVersion()`, through the new `react-server` export of `@agent-fabric/core/next`) in place of `service.version`. Upgrade: remove `version` from `ServiceShell` and `createHealthHandler`, and render `ServiceShell` from a server component.
@@ -139,6 +143,8 @@
 
 ### Changed
 
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
+
 - **Breaking** (`@agent-fabric/core`): `lintTools` now checks tool `scopes` against `rightsContract` instead of `mcpContract.scopeLevels` (removed): `<short>:<level>` (`mcpContract.scopeLevels`) -> `<short>:<thing>:<verb>` with a verb from `rightVerbs` (`read`, `write`, `delete`, `run`, `approve`) or `<short>:admin`. Rule `annotations` now reads the verb from the last segment: `write`, `delete`, `run` and `approve` are not read-only, while only `read` is. (`core-1001`)
 
 ### Fixed
@@ -156,6 +162,8 @@
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): `installDrain` in `@agent-fabric/core/ops` marks HTTP keep-alive responses `Connection: close` from `SIGTERM` on, closes connections that become idle afterwards, and ignores repeat calls; `af-template` installs it in `src/instrumentation.ts`. (`core-993`)
 
 ### Changed
+
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
 
 - **Breaking** (`@agent-fabric/core`): `assertSecrets` and `validateSecret` refuse a secret that merely contains a placeholder fragment (`change-me`, `changeme`, `change_me`, `replace-me`, `replace_me`, `replaceme`, `placeholder`, in any case), so a service that used a value like `my-change-me-secret-123` may now be refused at start; the message names the setting, never the value. (`core-994`)
 - **Breaking** (`@agent-fabric/core`): a failed migration step now names itself: `runAdvisoryMigrations` throws `MigrationError` (`migrationId`, `code`, `cause`; message `Migration <id> failed: <original message>`) and logs the id, code, table and constraint. Services that throw their own error in a step and recognise it with `instanceof` (such as `af-rsch` optional steps) now receive `MigrationError` and must read `error.cause`. (`core-998`)
@@ -176,6 +184,8 @@
 - **Non-breaking** (`@agent-fabric/core`): `safeFetch` and `createGuardedFetch` accept `allowLoopback` (defaulting to the existing behavior per `egress` mode) so services can permit private addresses while still refusing loopback, and `createGuardedFetch` accepts the `resolve` hook. (`core-981`)
 
 ### Changed
+
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
 
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/models`, `@agent-fabric/verify`, `af-template`): Settings > Models now uses one full-width `Model` selection per role (with `"Other model ..."` for unlisted models), an ordered list of chosen models with up/down/remove controls and `"Add a fallback"`, and renames `"Fail open"` to `"Go on without this model if it fails"` with a one-line explanation. Settings > General and `defineSettings` support an optional `label` (humanized from the key when omitted, with the key shown small below the field); template, default provider, and `UIConfigField` settings include labels, and `af-verify --only walk` is updated for the new Models form. (`core-984`)
 - **Breaking** (`@agent-fabric/core`): `convertTable` checks every value before its first change and throws `MigrationValueError` with table, column, the primary key of the first ten rows, the number of all of them, and type and length of each value, never the value. Values that converted before now stop it: an upper-case UUID on PostgreSQL, a text time that is not ISO 8601, a `NULL` or empty id on SQLite, and text in a whole-number column on SQLite. A converter function now runs twice for every row. (`core-985`)
