@@ -1,6 +1,5 @@
-import { CsrfError, assertCsrf } from '@agent-fabric/core/auth';
+import { checkCsrf } from '@agent-fabric/core/auth';
 import { readCoreEnv } from '@agent-fabric/core/contract';
-import { apiError } from '@agent-fabric/core/ops';
 import { authenticateRequest, createLogoutHandler, handleLogoutRequest, sessionCookieName } from '@/lib/auth';
 import { recordAudit } from '@/lib/audit';
 import { config } from '@/lib/server';
@@ -13,18 +12,12 @@ const methodNotAllowedHandler = createLogoutHandler({
 });
 
 export async function POST(request: Request): Promise<Response> {
-  try {
-    assertCsrf(request, {
-      publicUrl: readCoreEnv('PUBLIC_URL') ?? config.publicUrl,
-      sessionCookieName: sessionCookieName(config.service),
-      prefersBearer: false,
-    });
-  } catch (error) {
-    if (error instanceof CsrfError) {
-      return apiError(403, error.code, error.message);
-    }
-    throw error;
-  }
+  const refused = checkCsrf(request, {
+    publicUrl: readCoreEnv('PUBLIC_URL') ?? config.publicUrl,
+    sessionCookieName: sessionCookieName(config.service),
+    prefersBearer: false,
+  });
+  if (refused) return refused;
   // Read who is signed in before the session is revoked.
   const actor = await authenticateRequest(request).catch(() => null);
   const response = await handleLogoutRequest(request);

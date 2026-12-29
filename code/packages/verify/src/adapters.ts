@@ -41,6 +41,13 @@ export const ADAPTER_FILES: readonly string[] = [
   'src/lib/auth/oidc.ts',
   'src/lib/auth/session.ts',
   'src/lib/auth/apiKeys.ts',
+  'src/lib/auth/apiKeyRoutes.ts',
+  'src/lib/auth/csrf.ts',
+  'src/lib/auth/mode.ts',
+  'src/lib/auth/actor.ts',
+  'src/lib/auth/audit.ts',
+  'src/lib/auth/auditRoutes.ts',
+  'src/lib/db/audit.ts',
   'src/lib/db/client.ts',
   'src/lib/config/secrets.ts',
   'src/lib/utils/urlSecurity.ts',
@@ -90,8 +97,8 @@ export const COPY_RULES: readonly CopyRule[] = [
   {
     topic: 'R01',
     filePatterns: ['**/csrf.{ts,tsx,js,jsx,mjs,cjs}', '**/*csrf*.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['assertCsrf', 'checkCsrf', 'verifyCsrf', 'validateCsrf', 'csrfCheck', 'withCsrf'],
-    coreReplacement: '@agent-fabric/core/auth (assertCsrf)',
+    exportedNames: ['assertCsrf', 'checkCsrf', 'verifyCsrf', 'validateCsrf', 'csrfCheck', 'withCsrf', 'checkLoginCsrfAndMediaType', 'guardLoginRequest'],
+    coreReplacement: '@agent-fabric/core/auth (assertCsrf, checkCsrf, checkLoginCsrfAndMediaType)',
   },
   {
     topic: 'R02',
@@ -107,9 +114,9 @@ export const COPY_RULES: readonly CopyRule[] = [
   },
   {
     topic: 'R04',
-    filePatterns: ['**/roles.{ts,tsx,js,jsx,mjs,cjs}', '**/rbac.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/claims.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/groups.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['mapRoles', 'parseRoleMapping', 'extractGroups', 'identityFromClaims', 'resolveUserRole', 'isGroupAllowed'],
-    coreReplacement: '@agent-fabric/core/auth (mapRoles, parseRoleMapping, extractGroups, identityFromClaims)',
+    filePatterns: ['**/roles.{ts,tsx,js,jsx,mjs,cjs}', '**/rbac.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/claims.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/groups.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/mode.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/actor.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['mapRoles', 'parseRoleMapping', 'extractGroups', 'identityFromClaims', 'resolveUserRole', 'isGroupAllowed', 'resolveAuthMode', 'requireAuthConfigured', 'isOpenDevMode', 'createActor', 'normalizeTenantId', 'authenticateActor'],
+    coreReplacement: '@agent-fabric/core/auth (mapRoles, parseRoleMapping, extractGroups, identityFromClaims, resolveAuthMode, createActor, authenticateActor)',
   },
   {
     topic: 'R05',
@@ -119,9 +126,9 @@ export const COPY_RULES: readonly CopyRule[] = [
   },
   {
     topic: 'R06',
-    filePatterns: ['**/apiKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/api-keys.{ts,tsx,js,jsx,mjs,cjs}', '**/afKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/af-keys.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['verifyApiKey', 'authenticateApiKey', 'hashApiKey', 'generateApiKey', 'introspectApiKey', 'createAfKeysClient', 'getEnvAfKeysClient'],
-    coreReplacement: '@agent-fabric/core/auth (createAfKeysClient, getEnvAfKeysClient, authenticateApiKey)',
+    filePatterns: ['**/apiKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/api-keys.{ts,tsx,js,jsx,mjs,cjs}', '**/afKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/af-keys.{ts,tsx,js,jsx,mjs,cjs}', '**/apiKeyRoutes.{ts,tsx,js,jsx,mjs,cjs}', '**/api-key-routes.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['verifyApiKey', 'authenticateApiKey', 'hashApiKey', 'generateApiKey', 'introspectApiKey', 'createAfKeysClient', 'getEnvAfKeysClient', 'createDbApiKeyStore', 'createApiKeyRoutes', 'createApiKeyHandlers', 'handleListApiKeys', 'handleCreateApiKey', 'handleRevokeApiKey', 'handleDeleteApiKey'],
+    coreReplacement: '@agent-fabric/core/auth (createAfKeysClient, getEnvAfKeysClient, authenticateApiKey, createDbApiKeyStore, createApiKeyRoutes)',
   },
   {
     topic: 'R07',
@@ -209,9 +216,9 @@ export const COPY_RULES: readonly CopyRule[] = [
   },
   {
     topic: 'R21',
-    filePatterns: ['**/logger.{ts,tsx,js,jsx,mjs,cjs}', '**/redact.{ts,tsx,js,jsx,mjs,cjs}', '**/audit.{ts,tsx,js,jsx,mjs,cjs}', '**/auditLog.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['createLogger', 'redactText', 'redactSensitiveText', 'redactSensitiveFields', 'writeAuditLog', 'createAuditWriter', 'createDbAuditStore'],
-    coreReplacement: '@agent-fabric/core/ops (createLogger, redactText) and @agent-fabric/core/db (writeAuditLog, createAuditWriter)',
+    filePatterns: ['**/logger.{ts,tsx,js,jsx,mjs,cjs}', '**/redact.{ts,tsx,js,jsx,mjs,cjs}', '**/audit.{ts,tsx,js,jsx,mjs,cjs}', '**/auditLog.{ts,tsx,js,jsx,mjs,cjs}', '**/auditRoutes.{ts,tsx,js,jsx,mjs,cjs}', '**/audit-routes.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createLogger', 'redactText', 'redactSensitiveText', 'redactSensitiveFields', 'writeAuditLog', 'createAuditWriter', 'createDbAuditStore', 'recordAudit', 'writeAudit', 'writeMutationAudit', 'createMutationAuditor', 'listAudit', 'createAuditRoutes', 'handleListAudit'],
+    coreReplacement: '@agent-fabric/core/ops (createLogger, redactText) and @agent-fabric/core/db (createAuditRecorder, writeAudit, listAudit) and @agent-fabric/core/auth (createAuditRoutes)',
   },
   {
     topic: 'R22',

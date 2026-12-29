@@ -8,6 +8,7 @@
  */
 
 import { getEnvOrFile } from '../config/env.js';
+import { apiError } from '../ops/errors.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { getCookie } from './util.js';
 
@@ -132,6 +133,17 @@ function buildAllowedOrigins(request: Request, config: CsrfConfig): Set<string> 
     }
   }
   return origins;
+}
+
+/** {@link assertCsrf} for route handlers: the 403 `Response`, or `null` when allowed. */
+export function checkCsrf(request: Request, config: CsrfConfig = {}): Response | null {
+  try {
+    assertCsrf(request, config);
+    return null;
+  } catch (error) {
+    if (error instanceof CsrfError) return apiError(error.status, error.code, error.message);
+    throw error;
+  }
 }
 
 /**

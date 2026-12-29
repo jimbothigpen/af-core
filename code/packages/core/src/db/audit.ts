@@ -327,6 +327,32 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
   };
 }
 
+export interface AuditRecorderOptions {
+  /** Opens the database (run migrations here); called for every entry. */
+  target: () => DbAuditTarget | Promise<DbAuditTarget>;
+  /** Called when a write fails. Defaults to a console warning naming the action. */
+  onError?: (error: unknown, entry: AuditEntryInput) => void;
+}
+
+/**
+ * Returns a writer for events outside a mutation transaction (sign-in,
+ * sign-out, tool calls). A failed write goes to `onError` and never rejects.
+ */
+export function createAuditRecorder(options: AuditRecorderOptions): (entry: AuditEntryInput) => Promise<void> {
+  return async (entry) => {
+    try {
+      await writeAuditLog(entry, { store: createDbAuditStore(await options.target()) });
+    } catch (error) {
+      try {
+        if (options.onError) options.onError(error, entry);
+        else console.warn(`[audit] write failed action=${entry.action}`);
+      } catch {
+        // A failing onError hook must not fail the request.
+      }
+    }
+  };
+}
+
 /**
  * Persists a single redacted `audit_logs` row for a database mutation.
  * Accepts either an {@link AuditStore} or a {@link DbClient} / Drizzle handle.

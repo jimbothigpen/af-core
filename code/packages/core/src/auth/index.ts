@@ -292,6 +292,7 @@ export {
   guardLoginRequest,
   hasSessionCookie,
   isBearerAuthenticated,
+  checkCsrf,
 } from './csrf.js';
 export type { CsrfConfig, LoginCsrfGuardOptions } from './csrf.js';
 
@@ -301,6 +302,9 @@ export {
   normalizeTenantId,
   type Actor,
 } from './actor.js';
+
+export { authenticateActor } from './requestActor.js';
+export type { AuthenticateActorOptions } from './requestActor.js';
 
 export { getCookie, parseBearer, parseCookies } from './util.js';
 

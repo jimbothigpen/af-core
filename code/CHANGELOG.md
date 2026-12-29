@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `authenticateActor` (API key or session to one `Actor`) and `checkCsrf` (403 `Response` or `null`) in `core/auth`, and `createAuditRecorder` (audit writes that never fail the request) in `core/db`. The template uses all three.
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): the opt-in `adapters` check now requires `src/lib/auth/{apiKeyRoutes,csrf,mode,actor,audit,auditRoutes}.ts` and `src/lib/db/audit.ts` to be thin `af-verify-adapter` files, and reports more private copies of API key routes, CSRF guards, auth mode, actor and audit code (warnings, errors with `--strict-adapters`). Upgrade: replace each reported file with core imports or a ≤50-line adapter, or add an `adapters.exceptions` entry with a reason in `af-verify.json`.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed
