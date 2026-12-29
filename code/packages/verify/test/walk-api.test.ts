@@ -8,7 +8,22 @@ import { API_WALK_STEPS, runWalkApi, startFakeApiWalkServer } from '../src/walk-
 const templateDir = fileURLToPath(new URL('../../../template', import.meta.url));
 const hasTemplateBuild = existsSync(join(templateDir, '.next'));
 
-async function startCompliantStubService(): Promise<{ url: string; close: () => Promise<void> }> {
+async function startCompliantStubService(options?: {
+  settingsState?: {
+    fields: Array<{
+      key: string;
+      type: string;
+      locked?: boolean;
+      adminOnly?: boolean;
+      secret?: boolean;
+      min?: number;
+      max?: number;
+    }>;
+    values: Record<string, unknown>;
+    sources?: Record<string, 'environment' | 'saved' | 'default'>;
+  };
+  onSettingsPatch?: (body: Record<string, unknown>) => { status?: number; body?: unknown } | void;
+}): Promise<{ url: string; close: () => Promise<void> }> {
   const openApiPaths: Record<string, Record<string, unknown>> = {
     '/api/health': { get: {} },
     '/api/ready': { get: {} },
@@ -76,6 +91,22 @@ async function startCompliantStubService(): Promise<{ url: string; close: () => 
       return;
     }
 
+    if (pathname === '/api/settings' && method === 'GET' && options?.settingsState) {
+      res.end(JSON.stringify(options.settingsState));
+      return;
+    }
+    if (pathname === '/api/settings' && method === 'PATCH' && options?.onSettingsPatch) {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const outcome = options.onSettingsPatch!(body);
+        if (outcome?.status) res.statusCode = outcome.status;
+        res.end(JSON.stringify(outcome?.body ?? { ok: true }));
+      });
+      return;
+    }
     if (pathname === '/api/keys' && method === 'POST') {
       res.statusCode = 201;
       res.end(JSON.stringify({ id: 'key-1', key: 'stub-api-key' }));
@@ -158,6 +189,92 @@ describe('walk-api steps', () => {
       expect(result.ok, result.output).toBe(true);
       expect(result.steps.every((s) => s.status === 'passed')).toBe(true);
       expect(result.observedApiRequests.length).toBeGreaterThan(10);
+    } finally {
+      await stub.close();
+    }
+  });
+
+  it('picks a writable non-locked, non-adminOnly integer setting within bounds, patches it, and restores it', async () => {
+    const settingsState = {
+      fields: [
+        { key: 'site.title', type: 'string', locked: false, adminOnly: false },
+        { key: 'worker.threads', type: 'int', locked: true, adminOnly: false, min: 1, max: 16 },
+        { key: 'security.maxAttempts', type: 'int', locked: false, adminOnly: true, min: 1, max: 20 },
+        { key: 'jobs.fixedCap', type: 'int', locked: false, adminOnly: false, min: 5, max: 5 },
+        { key: 'jobs.maxConcurrent', type: 'int', locked: false, adminOnly: false, min: 1, max: 10 },
+      ],
+      values: {
+        'site.title': 'Demo',
+        'worker.threads': 4,
+        'security.maxAttempts': 5,
+        'jobs.fixedCap': 5,
+        'jobs.maxConcurrent': 10,
+      },
+      sources: {
+        'site.title': 'saved' as const,
+        'worker.threads': 'environment' as const,
+        'security.maxAttempts': 'saved' as const,
+        'jobs.fixedCap': 'saved' as const,
+        'jobs.maxConcurrent': 'saved' as const,
+      },
+    };
+    const patchedSettings: Array<Record<string, unknown>> = [];
+    const stub = await startCompliantStubService({
+      settingsState,
+      onSettingsPatch: (body) => {
+        patchedSettings.push(body);
+        for (const [key, value] of Object.entries(body)) {
+          const field = settingsState.fields.find((f) => f.key === key);
+          if (!field || field.locked || field.adminOnly || field.type !== 'int') {
+            return { status: 400, body: { error: 'invalid_setting', key } };
+          }
+          if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+            return { status: 400, body: { error: 'invalid_type', key } };
+          }
+          if ((field.min !== undefined && value < field.min) || (field.max !== undefined && value > field.max)) {
+            return { status: 400, body: { error: 'out_of_bounds', key, value } };
+          }
+          settingsState.values[key as keyof typeof settingsState.values] = value;
+        }
+        return { status: 200, body: { ok: true } };
+      },
+    });
+    try {
+      const result = await runWalkApi({ baseUrl: stub.url });
+      expect(result.ok, result.output).toBe(true);
+      expect(patchedSettings).toHaveLength(2);
+      expect(patchedSettings[0]).toEqual({ 'jobs.maxConcurrent': 9 });
+      expect(patchedSettings[1]).toEqual({ 'jobs.maxConcurrent': 10 });
+      expect(settingsState.values['jobs.maxConcurrent']).toBe(10);
+    } finally {
+      await stub.close();
+    }
+  });
+
+  it('skips PATCH /api/settings cleanly when no writable integer setting exists', async () => {
+    const patchedSettings: Array<Record<string, unknown>> = [];
+    const stub = await startCompliantStubService({
+      settingsState: {
+        fields: [
+          { key: 'site.title', type: 'string', locked: false, adminOnly: false },
+          { key: 'worker.threads', type: 'int', locked: true, adminOnly: false },
+          { key: 'security.maxAttempts', type: 'int', locked: false, adminOnly: true },
+        ],
+        values: {
+          'site.title': 'Demo',
+          'worker.threads': 4,
+          'security.maxAttempts': 5,
+        },
+      },
+      onSettingsPatch: (body) => {
+        patchedSettings.push(body);
+        return { status: 400, body: { error: 'should_not_patch' } };
+      },
+    });
+    try {
+      const result = await runWalkApi({ baseUrl: stub.url });
+      expect(result.ok, result.output).toBe(true);
+      expect(patchedSettings).toHaveLength(0);
     } finally {
       await stub.close();
     }
