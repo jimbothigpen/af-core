@@ -406,7 +406,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'contract',
     title: 'Rights and audit action contract tables',
     exports: {
-      '@agent-fabric/core/contract': ['auditContract', 'auditVerbs', 'isAuditExcluded', 'rightVerbs', 'rightsContract'],
+      '@agent-fabric/core/contract': ['auditContract', 'auditVerbs', 'isAuditExcluded', 'mayConfigureService', 'rightVerbs', 'rightsContract'],
     },
     appliesWhen: 'The service defines rights or writes audit actions.',
     replaces: ['custom right verbs', 'hand-coded audit exclusion lists'],

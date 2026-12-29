@@ -173,6 +173,7 @@ describe('providerRoutes', () => {
           roles: ['admin'],
           authMethod: 'oidc',
         }),
+        service?: string,
       ) {
         let currentActor: Actor | null = initialActor;
         const store = createDbConfigStore(client);
@@ -199,6 +200,7 @@ describe('providerRoutes', () => {
           registry,
           authorize: () => currentActor,
           audit,
+          service,
         });
 
         return {
@@ -256,6 +258,59 @@ describe('providerRoutes', () => {
           );
           const okRes = await inst.router(jsonReq('/api/providers', 'GET'));
           expect(okRes.status).toBe(200);
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      const apiKeyActor = (...scopes: string[]) => createActor({ subject: 'key-1', authMethod: 'api_key', scopes });
+
+      it('lets the settings right of the service read and change providers', async () => {
+        for (const scope of ['svc:config:write', 'svc:admin']) {
+          const inst = await setupInstance(createInMemoryPubSub(), apiKeyActor(scope), 'svc');
+          try {
+            const created = await inst.router(
+              jsonReq('/api/providers', 'POST', {
+                type: 'openai',
+                name: scope,
+                config: { apiKey: SECRET_API_KEY, baseURL: fakeBaseUrl },
+              }),
+            );
+            expect(created.status).toBe(201);
+            const listed = await inst.router(jsonReq('/api/providers', 'GET'));
+            expect(listed.status).toBe(200);
+            const text = (await created.text()) + (await listed.text());
+            expect(text).toContain(REDACTED);
+            expect(text).not.toContain(SECRET_API_KEY);
+          } finally {
+            inst.dispose();
+          }
+        }
+      });
+
+      it('takes only the rights of its own service when service is set', async () => {
+        const inst = await setupInstance(createInMemoryPubSub(), null, 'svc');
+        try {
+          for (const scope of ['other:admin', 'other:config:write', 'core:admin', 'admin']) {
+            inst.setActor(apiKeyActor(scope));
+            expect((await inst.router(jsonReq('/api/providers', 'GET'))).status).toBe(403);
+            expect((await inst.router(jsonReq('/api/providers', 'POST', {}))).status).toBe(403);
+            expect((await inst.router(jsonReq('/api/providers/p1', 'PATCH', {}))).status).toBe(403);
+            expect((await inst.router(jsonReq('/api/providers/p1', 'DELETE'))).status).toBe(403);
+            expect((await inst.router(jsonReq('/api/providers/p1/models', 'POST', {}))).status).toBe(403);
+            expect((await inst.router(jsonReq('/api/providers/p1/models', 'DELETE', {}))).status).toBe(403);
+          }
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('gives the settings right nothing without service', async () => {
+        const inst = await setupInstance(createInMemoryPubSub(), apiKeyActor('svc:config:write'));
+        try {
+          expect((await inst.router(jsonReq('/api/providers', 'GET'))).status).toBe(403);
+          inst.setActor(apiKeyActor('other:admin'));
+          expect((await inst.router(jsonReq('/api/providers', 'GET'))).status).toBe(200);
         } finally {
           inst.dispose();
         }

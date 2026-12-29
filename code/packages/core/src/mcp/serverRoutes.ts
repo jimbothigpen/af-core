@@ -3,8 +3,9 @@
  * (`@agent-fabric/core/mcp`): `GET`, `POST /api/mcp-servers`, `PATCH`,
  * `DELETE /api/mcp-servers/{id}` and `POST /api/mcp-servers/test`.
  *
- * Admins manage the shared servers, everyone their own. The auth value goes in
- * and never comes out. Every write makes one audit entry.
+ * Admins and, with `service` set, holders of a right covering
+ * `<service>:config:write` manage the shared servers, everyone their own. The
+ * auth value goes in and never comes out. Every write makes one audit entry.
  */
 
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import { writeAuditLog, type AuditEntryInput, type AuditStore } from '../auth/au
 import { assertCsrf, type CsrfConfig } from '../auth/csrf.js';
 import { isPlainObject } from '../auth/util.js';
 import { paginateList } from '../contract/http.js';
+import { mayConfigureService } from '../contract/rights.js';
 import { SafeFetchError } from '../net/safeFetch.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
@@ -73,6 +75,11 @@ export interface McpServerRoutesOptions {
   authorize: (request: Request, action: McpServerRouteAction) => Promise<McpServerUser | Response | null> | McpServerUser | Response | null;
   /** Receives one entry per write, without auth values or addresses' paths. */
   audit: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
+  /**
+   * Short lower-case service name. When given, a right covering
+   * `<service>:config:write` manages the shared servers, as the admin right does.
+   */
+  service?: string;
   /** Defaults to `'/api/mcp-servers'`. */
   basePath?: string;
   usedBy?: string[];
@@ -209,6 +216,12 @@ function report(options: McpServerRoutesOptions, error: unknown, step: McpServer
   }
 }
 
+/** The settings right counts as the admin right for the server access rules. */
+function withSettingsRight(user: McpServerUser, service: string | undefined): McpServerUser {
+  if (isMcpServerAdmin(user) || !mayConfigureService(user, service)) return user;
+  return { ...user, roles: [...(user.roles ?? []), 'admin'] };
+}
+
 /** Authorizes, checks CSRF for everything but the list, and maps every failure. */
 async function handle(
   request: Request,
@@ -221,7 +234,7 @@ async function handle(
     if (user instanceof Response) return user;
     if (!user) return refuse(401, 'unauthorized', 'Authentication required');
     if (step !== 'list' && options.csrf !== false) assertCsrf(request, options.csrf ?? {});
-    return await run({ user, tenantId: normalizeTenantId(user.tenantId) });
+    return await run({ user: withSettingsRight(user, options.service), tenantId: normalizeTenantId(user.tenantId) });
   } catch (error) {
     if (error instanceof Refusal) return error.response;
     report(options, error, step);

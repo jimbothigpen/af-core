@@ -26,6 +26,8 @@ const users: Record<string, McpServerUser> = {
   alice: { ...createActor({ subject: 'alice', authMethod: 'api_key', roles: ['user'] }), groups: ['research'] },
   bob: { ...createActor({ subject: 'bob', authMethod: 'api_key', roles: ['user'] }), groups: ['sales'] },
   other: createActor({ subject: 'root', tenantId: 't2', roles: ['admin'] }),
+  configurer: createActor({ subject: 'ops', authMethod: 'api_key', scopes: ['svc:config:write'], roles: ['user'] }),
+  foreign: createActor({ subject: 'else', authMethod: 'api_key', scopes: ['other:admin'], grants: ['other:config:write'], roles: ['user'] }),
 };
 
 const authorize: McpServerRoutesOptions['authorize'] = (request) => {
@@ -117,6 +119,37 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     async function raw(sql: string): Promise<any[]> {
       return client.backend === 'postgres' ? (await client.pool.query(sql)).rows : client.sqlite.prepare(sql).all();
     }
+
+    it('lets the settings right of the service read and change shared servers', async () => {
+      const { send, add } = setup('private', { service: 'svc' });
+      const made = await add('configurer', { scope: 'global_optional', enabled: false, authHeaderValue: SECRET, allowedGroups: ['research'] });
+      expect(made).toMatchObject({ canEdit: true, url: fakeUrl, hasAuthHeader: true });
+
+      const listed = await send('configurer', 'GET');
+      expect(listed.body.items).toEqual([expect.objectContaining({ id: made.id, canEdit: true, allowedGroups: ['research'] })]);
+      const changed = await send('configurer', 'PATCH', `/${made.id}`, { name: 'Renamed' });
+      expect(changed.status).toBe(200);
+      const tested = await send('configurer', 'POST', '/test', { id: made.id });
+      expect(tested.body.ok).toBe(true);
+      expect(JSON.stringify([made, listed.body, changed.body, tested.body])).not.toContain('upstream-secret-value');
+      expect((await send('configurer', 'DELETE', `/${made.id}`)).status).toBe(200);
+    });
+
+    it('refuses the admin right of another service when service is set', async () => {
+      const { send, add } = setup('private', { service: 'svc' });
+      const shared = await add('admin', { scope: 'global_optional', authHeaderValue: SECRET });
+
+      expect((await send('foreign', 'POST', '', { name: 'F', url: fakeUrl, scope: 'global_optional' })).status).toBe(403);
+      expect((await send('foreign', 'PATCH', `/${shared.id}`, { name: 'F' })).status).toBe(403);
+      expect((await send('foreign', 'POST', '/test', { id: shared.id })).status).toBe(403);
+      expect((await send('foreign', 'DELETE', `/${shared.id}`)).status).toBe(403);
+      expect((await send('foreign', 'GET')).body.items[0]).toMatchObject({ canEdit: false, url: '', hasAuthHeader: false });
+    });
+
+    it('gives the settings right nothing without service', async () => {
+      const { send } = setup();
+      expect((await send('configurer', 'POST', '', { name: 'F', url: fakeUrl, scope: 'global_optional' })).status).toBe(403);
+    });
 
     it('keeps the auth value encrypted and never gives it out or audits it', async () => {
       const { send, add } = setup();

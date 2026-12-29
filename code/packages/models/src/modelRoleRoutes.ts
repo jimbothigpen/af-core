@@ -13,6 +13,7 @@ import {
   type RoleSlotTarget,
 } from '@agent-fabric/core/ai';
 import { assertCsrf, createActor, writeAuditLog, type Actor, type CsrfConfig } from '@agent-fabric/core/auth';
+import { mayConfigureService } from '@agent-fabric/core/contract';
 import { apiError, isPublicError, readJsonWithLimit, type OpenApiRoute } from '@agent-fabric/core/ops';
 import { scrubPii } from './piiGuard.js';
 import type { ProviderRoutesAuditSink } from './providerRoutes.js';
@@ -35,6 +36,11 @@ export interface ModelRoleRoutesOptions {
    * refused. The same forms as for `createProviderRoutes`.
    */
   authorize: (request: Request) => Actor | Response | boolean | null | Promise<Actor | Response | boolean | null>;
+  /**
+   * Short lower-case service name. When given, the caller needs the admin right
+   * or a right covering `<service>:config:write`, and no other right counts.
+   */
+  service?: string;
   /** Receives one `model_roles.updated` entry per save. */
   audit?: ProviderRoutesAuditSink;
   /** Defaults to `/api/model-roles`. */
@@ -409,6 +415,8 @@ function hasAdminRight(actor: Actor, service: string): boolean {
 /**
  * Request handler for the model role addresses. Every address needs the admin
  * right: the `admin` role, or an API key with `<service>:admin` or `core:admin`.
+ * With the option `service`, the role `admin`, `*` or a right covering
+ * `<service>:config:write` is needed instead.
  */
 export function createModelRoleRoutes(options: ModelRoleRoutesOptions): (request: Request) => Promise<Response> {
   const { roles } = options;
@@ -470,7 +478,10 @@ export function createModelRoleRoutes(options: ModelRoleRoutesOptions): (request
         return apiError(401, 'unauthorized', 'Authentication required');
       }
       const actor = result === true ? createActor({ subject: 'admin', roles: ['admin'] }) : result;
-      if (!actor || !hasAdminRight(actor, roles.service)) {
+      const allowedActor =
+        actor &&
+        (options.service === undefined ? hasAdminRight(actor, roles.service) : mayConfigureService(actor, options.service));
+      if (!actor || !allowedActor) {
         return apiError(403, 'forbidden', 'The admin right is required');
       }
       if (request.method !== 'GET' && options.csrf !== false) assertCsrf(request, options.csrf ?? {});
