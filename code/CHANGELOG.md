@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.16 — 2026-12-29
+
+### Fixed
+
+- **Behavior change** (`@agent-fabric/core`): `createLocalUsersRouter` answers 409 `last_active_admin` to any update that would disable or demote the tenant's last active admin, including from API-key and OIDC admins and under concurrent requests; an active env break-glass admin counts. Custom stores can implement `updateUserKeepingAdmin` to make the check atomic across processes; without it the check is serialized per process, and a store with no `listUsers` gets 501 for these updates.
+
 ## 0.4.15 — 2026-12-29
 
 - 0.4.14 was tagged but never published.
