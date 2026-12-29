@@ -243,8 +243,11 @@ function resolveTxKey(txSecret: string | undefined, env: NodeJS.ProcessEnv): Buf
 /**
  * `assertCsrf` for sign-out, which also checks `Referer` when `Origin` is absent
  * and refuses a request with cookies that carries no provenance header at all.
+ * `Origin: null` passes with `Sec-Fetch-Site: same-origin`: browsers send that
+ * pair for a form post from a page with `Referrer-Policy: no-referrer`.
  */
 function assertLogoutCsrf(request: Request, config: CsrfConfig): void {
+  if (request.headers.get('origin') === 'null' && request.headers.get('sec-fetch-site') === 'same-origin') return;
   const allowedOrigins = buildLoginAllowedOrigins(request, config.publicUrl, config.allowedOrigins);
   // No cookie name: a cross-site POST carries no SameSite=Lax cookie, yet its response could still clear it.
   assertCsrf(request, { ...config, sessionCookieName: undefined, allowedOrigins });
