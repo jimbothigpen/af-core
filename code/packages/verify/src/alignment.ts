@@ -519,7 +519,10 @@ function declaresRoute(node: ts.Node): boolean {
     return true;
   }
   // `app.get('/v1/models', (req, res) => …)`. `http.get` with a callback takes a whole URL, not a path.
-  return parent.arguments[0] === node && /\.(?:get|all)$/.test(callee(parent) ?? '') &&
+  const target = callee(parent) ?? '';
+  const receiver = target.split('.')[0] ?? '';
+  return parent.arguments[0] === node && !CLIENT_HTTP_CALLEE.test(receiver) &&
+    /\.(?:get|post|put|patch|delete|head|options|all|use)$/.test(target) &&
     parent.arguments.slice(1).some((argument) => t.isArrowFunction(argument) || t.isFunctionExpression(argument));
 }
 
@@ -593,19 +596,170 @@ const readsDone: Detector = (scan) => {
   return literalMatches.length > 0 ? literalMatches : sseStreamParser(scan);
 };
 
+/** Resolve constant string expressions, or fall back to template/concatenation text with `?` for unknown holes. */
+function resolveExprText(node: ts.Node | undefined, seen = new Set<ts.Identifier>()): string | undefined {
+  if (!node) return undefined;
+  const resolved = evalString(node, seen);
+  if (resolved !== undefined) return resolved;
+  const t = getTs();
+  if (t.isParenthesizedExpression(node) || t.isAsExpression(node) || t.isSatisfiesExpression(node) ||
+    t.isNonNullExpression(node)) {
+    return resolveExprText(node.expression, seen);
+  }
+  if (t.isIdentifier(node)) {
+    if (seen.has(node)) return undefined;
+    seen.add(node);
+    const init = constValue(node);
+    return init ? resolveExprText(init, seen) : undefined;
+  }
+  if (t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.PlusToken) {
+    const left = resolveExprText(node.left, seen);
+    const right = resolveExprText(node.right, seen);
+    return left !== undefined || right !== undefined ? `${left ?? '?'}${right ?? '?'}` : undefined;
+  }
+  if (t.isTemplateExpression(node)) {
+    return [node.head.text, ...node.templateSpans.map((span) =>
+      `${resolveExprText(span.expression, seen) ?? '?'}${span.literal.text}`)].join('');
+  }
+  return stringText(node);
+}
+
+/** SQL text passed to a database query/execute/exec/prepare call or `sql` tagged template. */
+function sqlCallText(node: ts.Node): string | undefined {
+  const t = getTs();
+  if (t.isTaggedTemplateExpression(node)) {
+    const tag = t.isIdentifier(node.tag) ? node.tag.text : t.isPropertyAccessExpression(node.tag) ? node.tag.name.text : '';
+    if (/^(?:sql|tx|db|raw)$/i.test(tag)) return resolveExprText(node.template);
+    return undefined;
+  }
+  if (!t.isCallExpression(node)) return undefined;
+  const target = callee(node) ?? '';
+  if (!/(?:^|\.)(?:query|execute|exec|prepare|run|raw)$/.test(target)) return undefined;
+  return resolveExprText(node.arguments[0]);
+}
+
+const sqlCalls = (pattern: RegExp): Detector => nodes((node) => pattern.test(sqlCallText(node) ?? ''));
+
+/** Command text from shell/spawn/exec calls, including split argument arrays. */
+function execCommandText(node: ts.Node): string | undefined {
+  const t = getTs();
+  if (t.isTaggedTemplateExpression(node)) {
+    const tag = t.isIdentifier(node.tag) ? node.tag.text : '';
+    return /^(?:\$|execa|zx)$/.test(tag) ? resolveExprText(node.template) : undefined;
+  }
+  if (!t.isCallExpression(node)) return undefined;
+  const target = callee(node) ?? '';
+  if (!/(?:^|\.)(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|execa|execaSync|\$)$/.test(target)) return undefined;
+  const parts: string[] = [];
+  for (const arg of node.arguments) {
+    if (t.isArrayLiteralExpression(arg)) {
+      for (const el of arg.elements) {
+        const text = resolveExprText(el);
+        if (text !== undefined) parts.push(text);
+      }
+    } else {
+      const text = resolveExprText(arg);
+      if (text !== undefined) parts.push(text);
+    }
+  }
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+/** Header name read or written in `headers.get`/`req.headers`/header-setter/header-map AST context. */
+function headerContextName(node: ts.Node): string | undefined {
+  const t = getTs();
+  if (t.isCallExpression(node)) {
+    const target = callee(node) ?? '';
+    const isHeaderMethod = t.isPropertyAccessExpression(node.expression) &&
+      /^(?:get|has|set|append)$/i.test(node.expression.name.text) &&
+      /(?:^|\.)(?:headers?|h)$/i.test(node.expression.expression.getText());
+    if (isHeaderMethod ||
+      /\.(?:setHeader|getHeader|hasHeader|header)$/i.test(target) ||
+      /(?:^|\.)(?:get|read|has)Header$/i.test(target)) {
+      return resolveExprText(node.arguments[0]);
+    }
+    return undefined;
+  }
+  if (t.isElementAccessExpression(node) && /(?:^|\.)headers?$/i.test(node.expression.getText())) {
+    return resolveExprText(node.argumentExpression);
+  }
+  if (t.isPropertyAssignment(node) && t.isObjectLiteralExpression(node.parent)) {
+    const obj = node.parent;
+    const isHeaderMap = (t.isPropertyAssignment(obj.parent) && /^headers$/i.test(obj.parent.name.getText())) ||
+      (t.isNewExpression(obj.parent) && callee(obj.parent) === 'Headers') ||
+      /headers?/i.test(holderName(obj));
+    if (!isHeaderMap) return undefined;
+    if (t.isComputedPropertyName(node.name)) return resolveExprText(node.name.expression);
+    return literalText(node.name) ?? (t.isIdentifier(node.name) ? node.name.text : undefined);
+  }
+  if (t.isArrayLiteralExpression(node) && node.elements.length === 2 && t.isArrayLiteralExpression(node.parent)) {
+    const outer = node.parent;
+    const isHeaderEntries = (t.isPropertyAssignment(outer.parent) && /^headers$/i.test(outer.parent.name.getText())) ||
+      (t.isNewExpression(outer.parent) && callee(outer.parent) === 'Headers');
+    return isHeaderEntries ? resolveExprText(node.elements[0]) : undefined;
+  }
+  return undefined;
+}
+
+const headerContext = (pattern: RegExp): Detector => nodes((node) => pattern.test(headerContextName(node) ?? ''));
+
+const placeholderChecks = (pattern: RegExp): Detector =>
+  nodes((node) => {
+    const t = getTs();
+    if (comparedWith(node).some((value) => pattern.test(resolveExprText(value) ?? ''))) return true;
+    if (t.isCallExpression(node) && /\.(?:includes|has)$/.test(callee(node) ?? '') &&
+      t.isPropertyAccessExpression(node.expression) && t.isArrayLiteralExpression(node.expression.expression)) {
+      return node.expression.expression.elements.some((el) => pattern.test(resolveExprText(el) ?? ''));
+    }
+    return false;
+  });
+
+/** URL or endpoint text at a `fetch`/HTTP-client call site (excluding `declaresRoute` and route registrations). */
+function httpCallUrlText(node: ts.Node): string | undefined {
+  const t = getTs();
+  if (t.isNewExpression(node)) {
+    const target = callee(node) ?? '';
+    return target === 'URL' || target === 'Request' ? resolveExprText(node.arguments?.[0]) : undefined;
+  }
+  if (!t.isCallExpression(node)) return undefined;
+  const target = callee(node) ?? '';
+  const receiver = target.split('.')[0] ?? '';
+  const isFetchOrKnownClient = /^(?:(?:globalThis|window|self)\.)?fetch$/.test(target) ||
+    /^(?:axios|got|ky|superagent|undici|request)(?:\.(?:get|post|put|patch|delete|head|options|request))?$/i.test(target) ||
+    /^https?\.(?:get|request)$/i.test(target);
+  const isMethodHttpCall = !isFetchOrKnownClient && !CLIENT_HTTP_CALLEE.test(receiver) &&
+    /\.(?:get|post|put|patch|delete|request|fetch)$/i.test(target) &&
+    !node.arguments.slice(1).some((arg) => t.isArrowFunction(arg) || t.isFunctionExpression(arg));
+  if (!isFetchOrKnownClient && !isMethodHttpCall) return undefined;
+  const first = node.arguments[0];
+  if (!first || declaresRoute(first)) return undefined;
+  if (t.isObjectLiteralExpression(first)) {
+    for (const prop of first.properties) {
+      if (t.isPropertyAssignment(prop) && /^(?:url|path|endpoint|baseURL)$/i.test(prop.name.getText())) {
+        const text = resolveExprText(prop.initializer);
+        if (text !== undefined) return text;
+      }
+    }
+    return undefined;
+  }
+  return resolveExprText(first);
+}
+
+const httpCalls = (pattern: RegExp): Detector => nodes((node) => pattern.test(httpCallUrlText(node) ?? ''));
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
-  'drizzle-kit migrate': strings(/drizzle-kit\s+migrate/),
-  pg_advisory_lock: strings(/pg_(?:try_)?advisory_/),
-  'custom _migrations tables': strings(/CREATE TABLE[^(]*_migrations\b/i),
+  'drizzle-kit migrate': nodes((node) => /\bdrizzle-kit\s+migrate\b/.test(execCommandText(node) ?? '')),
+  pg_advisory_lock: sqlCalls(/pg_(?:try_)?advisory_/),
+  'custom _migrations tables': sqlCalls(/\bCREATE\s+TABLE\b[^(]*migrat/i),
   Pool: packages(['pg'], 'Pool'),
-  'BEGIN / COMMIT / ROLLBACK': strings(/^\s*(?:BEGIN(?:\s+(?:IMMEDIATE|EXCLUSIVE|TRANSACTION))?|COMMIT|ROLLBACK)\s*;?\s*$/),
-  'client.query("BEGIN")': strings(/^\s*BEGIN\s*;?\s*$/),
+  'BEGIN / COMMIT / ROLLBACK': sqlCalls(/^\s*(?:BEGIN(?:\s+(?:IMMEDIATE|EXCLUSIVE|TRANSACTION))?|COMMIT|ROLLBACK)\s*;?\s*$/i),
+  'client.query("BEGIN")': sqlCalls(/^\s*BEGIN(?:\s+(?:IMMEDIATE|EXCLUSIVE|TRANSACTION))?\s*;?\s*$/i),
 'async-mutex around sqlite': (scan) =>
 scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:client|index))?$/.test(item.module))
 ? packages(['async-mutex'])(scan) : [],
   'SET LOCAL app.tenant_id': strings(/SET\s+(?:LOCAL\s+)?app\.tenant_id|set_config\(\s*'app\.tenant_id'/i),
-  'x-tenant-id header parsing': strings(/^x-tenant-id$/i),
+  'x-tenant-id header parsing': headerContext(/^x-tenant-id$/i),
   'OFFSET/LIMIT pagination': strings(/\b(?:LIMIT\b[\s\S]*\bOFFSET|OFFSET\b[\s\S]*\bLIMIT)\s+[$?\d:]/i),
   'process.env parsing': nodes((node) => {
     const t = getTs();
@@ -628,13 +782,13 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
       !isSystemEnvName(name);
   }),
   'AUTH_MODE env checks': nodes((node) => envName(node) === 'AUTH_MODE'),
-  'x-forwarded-for parsing': strings(/^x-forwarded-for$/i),
+  'x-forwarded-for parsing': headerContext(/^x-forwarded-for$/i),
   'custom secret length checks': nodes((node) => {
     const t = getTs();
     return t.isBinaryExpression(node) && /(?:secret|password|encryption_?key)\w*\??\.length$/i.test(node.left.getText()) &&
       t.isNumericLiteral(node.right) && Number(node.right.text) >= 8;
   }),
-  'placeholder secret checks': strings(/^change[-_]?me\b/i),
+  'placeholder secret checks': placeholderChecks(/^change[-_]?me\b/i),
   'timingSafeEqual wrappers': packages(['node:crypto', 'crypto'], 'timingSafeEqual'),
   'node:crypto createCipheriv/createDecipheriv': ({ imports }) =>
     imports.filter((item) => /^(?:node:)?crypto$/.test(item.module) && /^create(?:C|Dec)ipheriv$/.test(item.name ?? ''))
@@ -656,7 +810,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     return /\.(?:startsWith|split|replace)$/.test(callee(node) ?? '') &&
       /^Bearer\s*$/i.test(literalText((node as ts.CallExpression).arguments[0]) ?? '');
   }),
-  'direct fetch to af-keys /introspect': strings(/\/introspect\b/),
+  'direct fetch to af-keys /introspect': httpCalls(/\/introspect\b/),
   'rate-limiter-flexible (memory)': packages(['rate-limiter-flexible'], 'RateLimiterMemory'),
   'rate-limiter-flexible (Redis)': packages(['rate-limiter-flexible'], 'RateLimiterRedis'),
   'Map<string, number[]> rate limiters': nodes((node) =>
@@ -679,7 +833,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     const first = /^console\.(?:log|info|warn|error)$/.test(callee(node) ?? '') ? (node as ts.CallExpression).arguments[0] : undefined;
     return first !== undefined && callee(first) === 'JSON.stringify';
   }),
-  'custom CSP and HSTS header maps': strings(/^(?:content-security-policy|strict-transport-security)$/i),
+  'custom CSP and HSTS header maps': headerContext(/^(?:content-security-policy|strict-transport-security)$/i),
   'request.json()': calls(/^(?:req|request)\.json$/),
   'unbounded body reads': calls(/^(?:req|request)\.(?:text|arrayBuffer)$/),
   'custom AF_UI_ENABLED middleware checks': nodes((node) => envName(node) === 'AF_UI_ENABLED'),
@@ -702,12 +856,12 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom Redis INCR/EXPIRE': calls(/^redis\.incr$/i),
   'ioredis duplicate().subscribe()': calls(/\.duplicate$/),
   '@aws-sdk/client-s3 direct wiring': packages(['@aws-sdk/client-s3']),
-  'custom OTLP fetch exporters': strings(/\/v1\/traces\b/),
-  'custom OpenBao HTTP clients': strings(/^x-vault-token$/i),
+  'custom OTLP fetch exporters': httpCalls(/\/v1\/traces\b/),
+  'custom OpenBao HTTP clients': headerContext(/^x-vault-token$/i),
   'new OpenAI()': calls(/^OpenAI$/),
   'custom /v1/models discovery': nodes((node) => MODELS_PATH_RE.test(stringText(node) ?? '') && !declaresRoute(node)),
   'manual SSE [DONE] checks': readsDone,
-  'custom /rerank fetch wrappers': strings(/\/rerank\b/),
+  'custom /rerank fetch wrappers': httpCalls(/\/rerank\b/),
   'custom cosine similarity functions': nodes((node) => {
     const t = getTs();
     return (t.isFunctionDeclaration(node) || t.isVariableDeclaration(node)) && /^cosine(?:Similarity|Distance)?$/i.test(node.name?.getText() ?? '');
@@ -727,7 +881,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     });
     return hasSseAst ? streamLines : [];
   },
-  'custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers': strings(/\/audio\/(?:transcriptions|speech)\b/),
+  'custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers': httpCalls(/\/audio\/(?:transcriptions|speech)\b/),
   '@tanstack/react-table wrappers': packages(['@tanstack/react-table']),
   'custom HTML tables': jsx(/^table$/),
   'custom modal/dialog components': jsx(/^\w+$/, { name: 'role', value: 'dialog' }),
@@ -750,7 +904,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
       /^(?:colors|fontFamily)$/.test(node.name.getText());
   }),
   'ai (Vercel AI SDK)': packages(['ai']),
-  'presidio clients': strings(/presidio/i),
+  'presidio clients': httpCalls(/presidio/i),
 };
 
 interface RouteSpec {
@@ -994,6 +1148,24 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
   }
   if (text === 'shadcn/ui duplicates') {
     return own.flatMap((scan) => shadcnDuplicateLines(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
+  }
+  if (text === 'drizzle-kit migrate') {
+    const pkgFindings = context.files
+      .filter((path) => /(?:^|\/)package\.json$/.test(path) && !TEST_PATH_RE.test(path) && !SCRIPT_PATH_RE.test(path))
+      .flatMap((path) => {
+        const raw = readFileSync(join(context.dir, path), 'utf8');
+        try {
+          const parsed = JSON.parse(raw) as { scripts?: Record<string, unknown> };
+          const scripts = isObject(parsed?.scripts) ? Object.values(parsed.scripts) : [];
+          if (!scripts.some((cmd) => typeof cmd === 'string' && /\bdrizzle-kit\s+migrate\b/.test(cmd))) return [];
+          const lineIdx = raw.split('\n').findIndex((line) => /\bdrizzle-kit\s+migrate\b/.test(line));
+          return [at(path, lineIdx >= 0 ? lineIdx + 1 : 1)];
+        } catch {
+          return [];
+        }
+      });
+    const codeFindings = own.flatMap((scan) => DETECTORS[text]!(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
+    return [...pkgFindings, ...codeFindings];
   }
   const detector = DETECTORS[text] ?? (PACKAGE_NAME_RE.test(text) ? packages([text]) : undefined);
   if (!detector) return undefined;
