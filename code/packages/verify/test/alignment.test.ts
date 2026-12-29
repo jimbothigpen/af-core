@@ -760,6 +760,29 @@ describe('everyService model settings entries', () => {
     const report = checkAlignment(dir, catalogue);
     expect(report.errors).toEqual([]);
   });
+
+  it('accepts alignment.noPlace with a reason for model-specialists and models-rerank on a Node service without those features', () => {
+    const remainingEveryIds = EVERY_SERVICE_IDS.filter(
+      (id) => id !== 'model-specialists' && id !== 'models-rerank',
+    );
+    const dir = service({
+      ...config({
+        noPlace: {
+          ...otherNonEvery(),
+          'model-specialists': 'service has no OCR or speech',
+          'models-rerank': 'service has no TS reranking',
+        },
+        exceptions: [
+          ...requiredExceptions(),
+          ...remainingEveryIds.map((id) => ({ id, ...approved })),
+        ],
+      }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'model-specialists')).toBe('no-place');
+    expect(state(report, 'models-rerank')).toBe('no-place');
+  });
 });
 
 describe('sign-on routes', () => {
