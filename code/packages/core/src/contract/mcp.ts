@@ -41,6 +41,12 @@ export const mcpContract = Object.freeze({
   truncatedFields: Object.freeze(['truncated', 'note', 'preview'] as const),
 });
 
+/** Per-tool lint overrides. */
+export interface McpToolLintOptions {
+  /** Rules that are not checked for this tool. */
+  ignore?: readonly McpRule[];
+}
+
 /** The parts of a tool the rules look at; an `McpToolDefinition` or a gateway catalog entry fits. */
 export interface LintableMcpTool {
   name: string;
@@ -51,6 +57,7 @@ export interface LintableMcpTool {
   outputSchema?: unknown;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean };
   scopes?: readonly string[];
+  lint?: McpToolLintOptions;
 }
 
 export interface McpLintOptions {
@@ -125,12 +132,13 @@ export function lintTools(
   const short = shortName(service);
   const maxNameChars = options.maxNameChars ?? mcpContract.maxNameChars;
   const maxDescriptionChars = options.maxDescriptionChars ?? mcpContract.maxDescriptionChars;
-  const ignored = new Set(options.ignore);
+  const globalIgnored = new Set(options.ignore);
   const findings: McpLintFinding[] = [];
 
   for (const tool of tools) {
+    const ignored = new Set(tool.lint?.ignore);
     const add = (rule: McpRule, message: string): void => {
-      if (!ignored.has(rule)) findings.push({ tool: tool.name, rule, message });
+      if (!globalIgnored.has(rule) && !ignored.has(rule)) findings.push({ tool: tool.name, rule, message });
     };
 
     const rest = tool.name.startsWith(`${short}_`) ? tool.name.slice(short.length + 1) : '';
