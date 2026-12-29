@@ -795,4 +795,125 @@ describe('localUsersRoutes', () => {
     expect(resetRes.status).toBe(404);
     expect(await resetRes.json()).toEqual({ error: 'not_found' });
   });
+
+  it('with `service`, accepts `<svc>:admin`, `<svc>:*`, and `*` via Bearer without CSRF, rejects `<svc>:config:write` and `other:admin` with 403, and keeps self-password local-only', async () => {
+    const sqlite = new BetterSqlite(':memory:');
+    sqlite.pragma('foreign_keys = ON');
+    const client: SqliteDbClient = {
+      backend: 'sqlite',
+      db: drizzle(sqlite, { schema: sqliteSchema }),
+      sqlite,
+      path: ':memory:',
+      close() {
+        sqlite.close();
+      },
+    };
+    openClients.push(client);
+    await runAdvisoryMigrations(client);
+
+    const dbStore = createDbLocalUserStore(client);
+    const store: LocalUserStore = createCompositeLocalUserStore({ dbStore });
+    const auditStore = createInMemoryAuditStore();
+
+    const makeRouter = (service?: string) =>
+      createLocalUsersRouter({
+        store,
+        service,
+        authenticate: (req) => {
+          const token = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+          if (!token) return null;
+          const [field, scope] = token.split('|');
+          return createActor({
+            subject: `key-${token}`,
+            authMethod: 'api_key',
+            roles: ['user'],
+            ...(field === 'grants' ? { grants: [scope!] } : { scopes: [scope!] }),
+          });
+        },
+        auditStore,
+        scryptParams: FAST,
+      });
+
+    const router = makeRouter('svc');
+    const bearer = (scope: string, field: 'scopes' | 'grants' = 'scopes') => ({
+      authorization: `Bearer ${field}|${scope}`,
+    });
+
+    // <svc>:admin, <svc>:*, and * (in scopes or grants) can list and mutate without Origin/Sec-Fetch-Site.
+    for (const [field, scope] of [
+      ['scopes', 'svc:admin'],
+      ['grants', 'svc:admin'],
+      ['scopes', 'svc:*'],
+      ['scopes', '*'],
+    ] as const) {
+      expect((await router(jsonReq('/api/auth/local-users', 'GET', undefined, bearer(scope, field)))).status).toBe(200);
+    }
+
+    const createRes = await router(
+      jsonReq(
+        '/api/auth/local-users',
+        'POST',
+        { username: 'alice', password: 'initial-password-1', role: 'user' },
+        bearer('svc:admin'),
+      ),
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { user: { id: string } };
+
+    const updateRes = await router(
+      jsonReq(
+        `/api/auth/local-users/${created.user.id}`,
+        'PATCH',
+        { displayName: 'Alice' },
+        bearer('svc:admin'),
+      ),
+    );
+    expect(updateRes.status).toBe(200);
+
+    const resetRes = await router(
+      jsonReq(
+        `/api/auth/local-users/${created.user.id}/reset-password`,
+        'POST',
+        { newPassword: 'reset-password-1' },
+        bearer('svc:admin'),
+      ),
+    );
+    expect(resetRes.status).toBe(200);
+
+    // Own-account password change still requires a local user.
+    const selfRes = await router(
+      jsonReq(
+        '/api/auth/local-users/password',
+        'POST',
+        { currentPassword: 'reset-password-1', newPassword: 'another-password-1' },
+        bearer('svc:admin'),
+      ),
+    );
+    expect(selfRes.status).toBe(403);
+
+    // <svc>:config:write, other:admin, other:*, and plain admin get 403.
+    for (const denied of ['svc:config:write', 'other:admin', 'other:*', 'admin']) {
+      expect((await router(jsonReq('/api/auth/local-users', 'GET', undefined, bearer(denied)))).status).toBe(403);
+      expect(
+        (
+          await router(
+            jsonReq(
+              '/api/auth/local-users',
+              'POST',
+              { username: 'bob', password: 'initial-password-1' },
+              bearer(denied),
+            ),
+          )
+        ).status,
+      ).toBe(403);
+    }
+
+    // Without `service`, nothing changes: svc:admin and * are still 403.
+    const noServiceRouter = makeRouter(undefined);
+    for (const scope of ['svc:admin', '*']) {
+      expect(
+        (await noServiceRouter(jsonReq('/api/auth/local-users', 'GET', undefined, bearer(scope)))).status,
+      ).toBe(403);
+    }
+  });
 });
