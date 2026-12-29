@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/verify`): replace literal-string `alignment.ts` detectors for DB/SQL (`drizzle-kit migrate`, `pg_advisory_*`, custom migration tables, `BEGIN`/`COMMIT`/`ROLLBACK`), headers/secrets (`x-tenant-id`, `x-forwarded-for`, `change-me`, CSP/HSTS, `x-vault-token`), and endpoints/services (`/introspect`, `/v1/traces`, `/rerank`, `/audio/*`, `presidio`) with AST call-context checks (`db.query`/`execute` + `package.json` scripts, `headers.get`/`req.headers`/header maps + comparisons, and `fetch`/HTTP-client call sites + `!declaresRoute`).
 - **Non-breaking** (`@agent-fabric/verify`): replace filename-only and literal-string `alignment.ts` detectors for `ROUTES`, `FILES`, SSE `readsDone`/`ReadableStream`, and webhooks with AST/behavioural checks (Pages Router/Express/Hono route handler + core delegation check, `TEST_PATH_RE` exclusion + OpenAPI JSON schema / UI primitive AST detection, `getReader()`+`TextDecoder`+`data:` SSE parsing, and `createHmac`+`fetch` detection).
 - **Non-breaking** (`@agent-fabric/core`): the alignment check counts `rights-and-audit-contract` as used when a service imports `authenticateActor` or `createAuditRecorder`, so `af-template` passes it again. (57dad204)
 - **Non-breaking** (`@agent-fabric/core`): `ActivityList` subscribes to named `activity` SSE frames by default and accepts `eventTypes` to subscribe to custom named SSE events (such as `task.claimed`).
