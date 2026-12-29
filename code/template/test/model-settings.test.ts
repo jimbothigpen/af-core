@@ -93,6 +93,7 @@ const routes = {
   roleTest: () => import('../src/app/api/model-roles/test/route'),
   settings: () => import('../src/app/api/settings/route'),
   mcpServers: () => import('../src/app/api/mcp-servers/route'),
+  agents: () => import('../src/app/api/agents/[[...key]]/route'),
   chat: () => import('../src/app/api/assistant/[...path]/route'),
 };
 
@@ -176,12 +177,43 @@ describe.each([
       [routes.providers, '/api/providers'],
       [routes.roles, '/api/model-roles'],
       [routes.settings, '/api/settings'],
+      [routes.agents, '/api/agents'],
     ] as const) {
       const handlers = await route();
       expect((await handlers.GET(request('GET', path, {}))).status).toBe(401);
       expect((await handlers.GET(request('GET', path, plain))).status).toBe(403);
       expect((await handlers.GET(request('GET', path, keyAdmin))).status).toBe(200);
     }
+
+    const mcpHandler = await routes.mcpServers();
+    expect((await mcpHandler.POST(request('POST', '/api/mcp-servers', {}, { name: 'A', url: 'https://93.184.215.14/mcp', scope: 'global_optional' }))).status).toBe(401);
+    expect((await mcpHandler.POST(request('POST', '/api/mcp-servers', plain, { name: 'A', url: 'https://93.184.215.14/mcp', scope: 'global_optional' }))).status).toBe(403);
+
+    const { getApiKeyStore } = await import('../src/lib/auth');
+    const configKey = await (await getApiKeyStore()).create({ name: 'config-write', scopes: ['template:config:write'] });
+    const configWrite = { authorization: `Bearer ${configKey.key}` };
+    for (const [route, path] of [
+      [routes.providers, '/api/providers'],
+      [routes.roles, '/api/model-roles'],
+      [routes.settings, '/api/settings'],
+      [routes.agents, '/api/agents'],
+    ] as const) {
+      const handlers = await route();
+      expect((await handlers.GET(request('GET', path, configWrite))).status).toBe(200);
+    }
+    expect((await mcpHandler.POST(request('POST', '/api/mcp-servers', configWrite, { name: 'Cfg', url: 'https://93.184.215.14/mcp', scope: 'global_optional' }))).status).toBe(201);
+    expect((await mcpHandler.POST(request('POST', '/api/mcp-servers', keyAdmin, { name: 'Adm', url: 'https://93.184.215.15/mcp', scope: 'global_optional' }))).status).toBe(201);
+
+    const chatHandler = await routes.chat();
+    expect((await chatHandler.POST(request('POST', '/api/assistant/chat', plain, { input: 'hello' }))).status).toBe(403);
+    const configChat = await chatHandler.POST(request('POST', '/api/assistant/chat', configWrite, { input: 'hello' }));
+    expect(configChat.status).not.toBe(401);
+    expect(configChat.status).not.toBe(403);
+    expect(await configChat.json()).toMatchObject({ error: 'no_model_for_role' });
+    const adminChat = await chatHandler.POST(request('POST', '/api/assistant/chat', keyAdmin, { input: 'hello' }));
+    expect(adminChat.status).not.toBe(401);
+    expect(adminChat.status).not.toBe(403);
+    expect(await adminChat.json()).toMatchObject({ error: 'no_model_for_role' });
   });
 
   it.skipIf(skip)('adds a provider, chooses a model, tests it, and keeps both over a restart', async () => {
