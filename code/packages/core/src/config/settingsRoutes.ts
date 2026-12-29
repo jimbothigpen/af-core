@@ -4,7 +4,8 @@
  *
  * Reading and writing need the admin right or, with `service` set, a right
  * covering `<service>:config:write`, whether the caller comes with a session or
- * an API key. Secrets leave the server only as `********`. A `PATCH`
+ * an API key. A key marked `adminOnly` can be changed only with the admin role,
+ * `*` or `<service>:admin`. Secrets leave the server only as `********`. A `PATCH`
  * is checked as a whole before anything is written; if the store then fails,
  * the values already written are put back.
  */
@@ -19,7 +20,7 @@ import { apiError } from '../ops/errors.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
-import { mayConfigureService } from '../contract/rights.js';
+import { mayConfigureService, serviceRightCovers } from '../contract/rights.js';
 import { getEnvOrFile } from './env.js';
 import { ConfigLockedError, REDACTED, redactDocumentLeaves, type ConfigManager } from './manager.js';
 import { UnknownSettingError, type SettingType, type SettingsSchema } from './schema.js';
@@ -77,7 +78,8 @@ export interface SettingsRoutesOptions {
   env?: NodeJS.ProcessEnv;
   /**
    * Short lower-case service name. When given, a right covering
-   * `<service>:config:write` is enough, as is the admin right.
+   * `<service>:config:write` is enough, as is the admin right; `adminOnly`
+   * keys still need the admin right, for which `<service>:admin` counts.
    */
   service?: string;
   /** Defaults to `'/api/settings'`. */
@@ -92,7 +94,7 @@ export interface SettingsRoutesOptions {
 
 export type SettingsWriteOptions = Pick<
   SettingsRoutesOptions,
-  'schema' | 'manager' | 'audit' | 'env' | 'now' | 'onError'
+  'schema' | 'manager' | 'audit' | 'env' | 'now' | 'onError' | 'service'
 >;
 
 export interface SettingsHandlers {
@@ -223,13 +225,28 @@ function fitsType(value: unknown, type: SettingType, choices: readonly string[] 
   }
 }
 
+/** Whether the actor may change `adminOnly` keys. */
+function mayChangeAdminOnly(actor: Actor, service: string | undefined): boolean {
+  if (actor.roles?.includes('admin') === true) return true;
+  return [...(actor.scopes ?? []), ...(actor.grants ?? [])].some(
+    (held) => held === '*' || (service !== undefined && serviceRightCovers(service, held, `${service}:admin`)),
+  );
+}
+
 /** Checks the whole body; returns the changes, or the refusal. */
-function parseChanges(options: SettingsWriteOptions, body: Record<string, unknown>): Change[] | Response {
+function parseChanges(
+  options: SettingsWriteOptions,
+  actor: Actor,
+  body: Record<string, unknown>,
+): Change[] | Response {
   const changes: Change[] = [];
   for (const [key, value] of Object.entries(body)) {
     if (!options.schema.has(key)) throw new UnknownSettingError(key);
     // The mask sent back keeps the secret.
     if (value === REDACTED && isSecretKey(options, key)) continue;
+    if (options.schema.get(key)!.adminOnly && !mayChangeAdminOnly(actor, options.service)) {
+      return apiError(403, 'forbidden', `Admin right required to change setting "${key}"`, { headers: NO_STORE_HEADERS });
+    }
     if (options.manager.isLocked) throw new ConfigLockedError();
     if (sourceOf(options, key) === 'environment') {
       return apiError(409, 'config_locked', `Setting "${key}" is set by the environment`, { headers: NO_STORE_HEADERS });
@@ -340,7 +357,7 @@ export async function applySettingsChanges(
       const blocked = await beforeWrite();
       if (blocked) return blocked;
     }
-    const changes = parseChanges(options, body);
+    const changes = parseChanges(options, actor, body);
     if (changes instanceof Response) return changes;
     try {
       await writeAll(options, changes);

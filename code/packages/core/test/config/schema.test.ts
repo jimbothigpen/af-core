@@ -35,6 +35,13 @@ describe('defineSettings', () => {
     expect(() => schema.assertKnownKey('bogus')).toThrow(UnknownSettingError);
   });
 
+  it('keeps `adminOnly` and refuses one that is not a boolean', () => {
+    const schema = defineSettings({ admins: { type: 'string', adminOnly: true }, title: { type: 'string' } });
+    expect(schema.get('admins')?.adminOnly).toBe(true);
+    expect(schema.get('title')?.adminOnly).toBeUndefined();
+    expect(() => defineSettings({ bad: { type: 'string', adminOnly: 'yes' as never } })).toThrow(/adminOnly/);
+  });
+
   it('rejects invalid setting definitions at definition time', () => {
     expect(() => defineSettings({ '': { type: 'string' } })).toThrow();
     expect(() => defineSettings({ bad: { type: 'invalid' as never } })).toThrow();

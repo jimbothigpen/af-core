@@ -2,9 +2,9 @@
 
 What a service changes. Full list: `code/CHANGELOG.md`. Bump `@agent-fabric/core`, `@agent-fabric/models` and `@agent-fabric/verify` together.
 
-## Important: do not pass `service` to settings routes yet when your schema holds sign-in settings
+## Mark sign-in settings `adminOnly: true` when passing `service` (available since `0.4.11`)
 
-- **Hold off on `service` for settings routes until `adminOnly` lands (`core-1010`).** Services must **not** pass `service` to `createSettingsRoutes` (or `createAgentDefinitionRoutes` / `createAssistantRoutes`) while their settings schema includes sign-in settings (who may sign in, who is admin) and `@agent-fabric/core` does not yet enforce `adminOnly` (`core-1010`). Passing `service` before then would allow an API key with only `<service>:config:write` to modify sign-in settings.
+- **Set `adminOnly: true` on sign-in settings in your schema (`core-1010`).** When passing `service` to `createSettingsRoutes` (so `<service>:config:write` keys are accepted), mark any sign-in settings in your `defineSettings` schema (who may sign in, who is admin) with `adminOnly: true` (available since `@agent-fabric/core` `0.4.11`). Changing or removing an `adminOnly` key requires the `admin` role, `*`, or `<service>:admin`; a caller with only `<service>:config:write` gets `403` and nothing in the request is saved.
 
 ## Non-breaking
 
