@@ -288,6 +288,51 @@ describe('af-verify uiCheck', () => {
     expect(findings.some((f) => f.file === 'src/app/globals.css')).toBe(false);
     expect(findings.some((f) => f.file === 'src/styles/extra.css' && f.kind === 'css-own-color')).toBe(true);
   });
+
+  it('enforces invalid-globals-css in default ui check and catches ring-offset raw Tailwind colors', async () => {
+    const badCustom = scratch();
+    write(badCustom, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      badCustom,
+      'src/app/globals.css',
+      `@import '@agent-fabric/core/styles.css';\n.custom { padding: 4px; }\n`,
+    );
+
+    const customResult = await uiCheck(badCustom)(RUN_OPTIONS);
+    expect(customResult.ok).toBe(false);
+    expect(customResult.output).toContain('invalid-globals-css');
+
+    const missingImport = scratch();
+    write(missingImport, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      missingImport,
+      'src/app/globals.css',
+      `@tailwind base;\n@tailwind components;\n@tailwind utilities;\n`,
+    );
+
+    const missingResult = await uiCheck(missingImport)(RUN_OPTIONS);
+    expect(missingResult.ok).toBe(false);
+    expect(missingResult.output).toContain('invalid-globals-css');
+
+    const validAlias = scratch();
+    write(validAlias, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      validAlias,
+      'src/app/globals.css',
+      `@import '@agent-fabric/core/styles';\n@tailwind base;\n@tailwind components;\n@tailwind utilities;\n`,
+    );
+    expect(findUiViolations(validAlias)).toEqual([]);
+
+    const ringOffset = scratch();
+    write(ringOffset, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      ringOffset,
+      'src/app/page.tsx',
+      `export default function Page() { return <button className="ring-offset-white dark:ring-offset-slate-900">x</button>; }\n`,
+    );
+    const ringFindings = findUiViolations(ringOffset, { strictUiTokens: true });
+    expect(ringFindings.filter((f) => f.kind === 'raw-tailwind-color' && f.severity === 'error')).toHaveLength(2);
+  });
 });
 
 describe('Suite Chrome gallery', () => {
