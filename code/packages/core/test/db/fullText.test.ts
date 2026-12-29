@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createDbClient,
   fullTextMigrations,
@@ -392,6 +392,159 @@ describe.each<{ backend: DbBackend; skip?: boolean }>([
     expect(hit.parts.map((p) => p.text).join('')).toBe(hit.excerpt);
     expect(hit.parts.some((p) => p.match && p.text.toLowerCase() === 'invoice')).toBe(true);
     expect(hit.parts.some((p) => !p.match && p.text.includes('<img onerror=alert(1)>'))).toBe(true);
+  });
+});
+
+async function insertDoc(client: DbClient, id: string, body: string): Promise<void> {
+  const values = client.backend === 'sqlite' ? '?, ?, ?, ?' : '$1, $2, $3, $4';
+  await execSql(client, `INSERT INTO docs (id, tenant_id, title, body) VALUES (${values})`, [
+    id,
+    't1',
+    'note',
+    body,
+  ]);
+}
+
+async function searchIds(
+  client: DbClient,
+  query: string,
+  matchMode?: 'any' | 'all',
+): Promise<string[]> {
+  const hits = await searchFullText(client, {
+    table: 'docs',
+    query,
+    limit: 10,
+    ...(matchMode ? { matchMode } : {}),
+  });
+  return hits.map((hit) => String(hit.id)).sort();
+}
+
+const docsIndex = (tokenizer?: string) =>
+  fullTextMigrations({
+    table: 'docs',
+    idColumn: 'id',
+    columns: ['title', 'body'],
+    ...(tokenizer === undefined ? {} : { tokenizer }),
+  });
+
+const DOCS_DDL = `CREATE TABLE docs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL
+)`;
+
+describe('fullText tokenizer option (sqlite)', () => {
+  let client: DbClient;
+
+  beforeEach(async () => {
+    client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
+    await execSql(client, DOCS_DDL);
+    await insertDoc(client, 'runner', 'The worker runs nightly.');
+  });
+
+  afterEach(async () => {
+    await client.close();
+  });
+
+  const migrate = (tokenizer?: string) =>
+    runAdvisoryMigrations(client, { migrations: docsIndex(tokenizer) });
+
+  it('stems words with porter unicode61', async () => {
+    await migrate('porter unicode61');
+    expect(await searchIds(client, 'running')).toEqual(['runner']);
+  });
+
+  it('does not stem by default', async () => {
+    await migrate();
+    expect(await searchIds(client, 'running')).toEqual([]);
+    expect(await searchIds(client, 'runs')).toEqual(['runner']);
+  });
+
+  it('rebuilds an existing index and its triggers when the tokenizer changes', async () => {
+    await migrate();
+    expect(await searchIds(client, 'running')).toEqual([]);
+
+    await migrate('porter unicode61');
+    expect(await searchIds(client, 'running')).toEqual(['runner']);
+    await insertDoc(client, 'later', 'It was running late.');
+    expect(await searchIds(client, 'runs')).toEqual(['later', 'runner']);
+    expect((await migrate('porter unicode61')).applied).toEqual([]);
+
+    await migrate('unicode61');
+    expect(await searchIds(client, 'running')).toEqual(['later']);
+
+    await migrate('porter unicode61');
+    expect(await searchIds(client, 'running')).toEqual(['later', 'runner']);
+  });
+
+  it('keeps the existing tokenizer when the option is omitted', async () => {
+    await migrate('porter unicode61');
+    await migrate();
+    expect(await searchIds(client, 'running')).toEqual(['runner']);
+  });
+
+  it('rejects a tokenizer that could break out of the SQL string', () => {
+    for (const tokenizer of ["porter'); DROP TABLE docs; --", '', 'porter"', 'porter;']) {
+      expect(() => docsIndex(tokenizer)).toThrow(/tokenizer/i);
+    }
+  });
+});
+
+describe.each<{ backend: DbBackend; skip?: boolean }>([
+  { backend: 'sqlite' },
+  { backend: 'postgres', skip: !pgUrl },
+])('fullText matchMode ($backend)', ({ backend, skip }) => {
+  let client: DbClient;
+  let pgSchema: PgTestSchema | undefined;
+
+  beforeAll(async () => {
+    if (skip) return;
+    if (backend === 'sqlite') {
+      client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:' });
+    } else {
+      const trgmSchema = await getPgTrgmSchema(pgUrl!);
+      pgSchema = await createPgTestSchema(pgUrl!, 'fulltext_mode');
+      client = await createDbClient({
+        assertHa: false,
+        backend: 'postgres',
+        databaseUrl: withSearchPath(
+          pgSchema.databaseUrl,
+          trgmSchema ? [pgSchema.schemaName, trgmSchema] : [pgSchema.schemaName],
+        ),
+      });
+    }
+    await execSql(client, DOCS_DDL);
+    await insertDoc(client, 'fox', 'A quick fox.');
+    await insertDoc(client, 'zebra', 'One zebra at the crossing.');
+    await insertDoc(client, 'both', 'The quick zebra.');
+    await runAdvisoryMigrations(client, { migrations: docsIndex() });
+  });
+
+  afterAll(async () => {
+    if (skip) return;
+    if (client) await client.close();
+    if (pgSchema) await pgSchema.drop();
+  });
+
+  it.skipIf(Boolean(skip))("requires every term by default and with 'all'", async () => {
+    expect(await searchIds(client, 'quick zebra')).toEqual(['both']);
+    expect(await searchIds(client, 'quick zebra', 'all')).toEqual(['both']);
+  });
+
+  it.skipIf(Boolean(skip))("matches any term with 'any'", async () => {
+    expect(await searchIds(client, 'quick zebra', 'any')).toEqual(['both', 'fox', 'zebra']);
+    expect(await searchIds(client, 'quick giraffe', 'any')).toEqual(['both', 'fox']);
+  });
+
+  it.skipIf(Boolean(skip))("accepts odd input with 'any'", async () => {
+    for (const query of ['"', 'fox OR', '( fox & | ! :*', '***', 'the']) {
+      await expect(searchIds(client, query, 'any')).resolves.toBeInstanceOf(Array);
+    }
+  });
+
+  it.skipIf(Boolean(skip))('rejects an unknown matchMode', async () => {
+    await expect(searchIds(client, 'fox', 'some' as 'any')).rejects.toThrow(/matchMode/);
   });
 });
 
