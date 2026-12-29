@@ -578,6 +578,8 @@ Services wrote custom `/login` forms, manually parsed `return_to` query paramete
 
 ### Core replacement
 
+On `/login`, render `<LoginPage service localEnabled oidcEnabled errorCode>` when the service uses the core routes (`/api/auth/login`, `/api/auth/oidc/login`); it needs no view of its own. Use `LoginScreen` directly only for other sign-in routes.
+
 Wrap protected pages in `<AuthGate>` (reading session/capabilities via `useSession()`), and render `<LoginScreen>` on `/login`. `LoginScreen` sanitizes `returnTo` with `safeReturnPath` and collapses the local admin form behind a disclosure when OIDC is enabled. Use `userLabel()` to format user display names consistently.
 
 ```tsx
@@ -687,7 +689,7 @@ Follow the reference structure in `code/template/`:
 - `src/components/TemplateShell.tsx`: client wrapper passing `usePathname()` as `currentPath` and `settingsHref="/settings"` to `<SuiteShell>`.
 - `src/app/layout.tsx`: server layout reading `getCurrentPublicUser(cookieStore)` → `toSuiteUser(...)`, wrapping `<TemplateShell>` inside `<ThemeProvider>`. `NAV` contains only service routes (no `settings` entry).
 - `src/components/settings-panel.tsx` and `src/app/settings/page.tsx`: `<AuthGate>` wrapping `<SettingsPanel>` (`SettingsPage` with `AuthenticationSection`, `ApiKeysPanel`, admin-only `AuditPanel`); `src/app/assistant/page.tsx` with `AssistantPage`, served by `src/lib/assistant.ts`.
-- `src/components/login-view.tsx` and `src/app/login/page.tsx`: `<LoginScreen>` wired to `/api/auth/login` and `/api/auth/oidc/login`, mapping OIDC error query codes.
+- `src/app/login/page.tsx`: `<LoginPage>` from `@agent-fabric/core/ui`; `src/app/api/auth/oidc/{login,callback}/route.ts`: one-line adapters over `createOidcRoutes`.
 - `src/app/assistant/page.tsx`: `<AuthGate>` wrapping `<SplitWorkspace>` + `<AssistantChat>` + `<GenerativeWidgetView>`.
 
 ```tsx

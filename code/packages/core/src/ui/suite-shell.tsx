@@ -72,6 +72,14 @@ export interface SuiteSessionState {
   refresh(): Promise<void>;
 }
 
+/** The provider sign-out address in a `200 { redirectTo }` logout answer. */
+async function readRedirectTo(res: Response): Promise<string | undefined> {
+  if (res.status !== 200) return undefined;
+  const body = (await res.json().catch(() => null)) as { redirectTo?: unknown } | null;
+  const url = body?.redirectTo;
+  return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : undefined;
+}
+
 function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
@@ -465,8 +473,14 @@ export function SuiteShell({
         if (res.ok) {
           signedOut = true;
           setMobileMenuOpen(false);
+          const providerUrl = await readRedirectTo(res);
           if (onLogoutComplete) {
             await onLogoutComplete();
+          }
+          if (providerUrl) {
+            window.location.assign(providerUrl);
+          } else if (onLogoutComplete) {
+            return;
           } else if (typeof window !== 'undefined') {
             try {
               window.location.reload();

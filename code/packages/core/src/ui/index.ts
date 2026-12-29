@@ -91,6 +91,9 @@ export type { AuthCapabilities, AuthGateProps, AuthSessionUser, SessionContextVa
 export { LoginScreen } from './login-screen.js';
 export type { LoginScreenProps } from './login-screen.js';
 
+export { LoginPage, loginErrorMessage } from './login-page.js';
+export type { LoginPageProps } from './login-page.js';
+
 export { AuthenticationSection, LocalUsersPanel } from './local-users-panel.js';
 export type {
   AuthenticationSectionProps,
