@@ -3,6 +3,7 @@ import { createActor, deriveKeyRole, type AuditEntryInput } from '../../src/auth
 import {
   ConfigManager,
   REDACTED,
+  applySettingsChanges,
   buildSettingsOpenApiRoutes,
   createDbConfigStore,
   createSettingsRoutes,
@@ -23,6 +24,13 @@ const schema = defineSettings({
   search: { type: 'document', secretPaths: ['apiKey'] },
   region: { type: 'string', env: 'WIKI_REGION', default: 'eu' },
   port: { type: 'int', default: 80, restart: true },
+});
+
+/** The same settings plus two that decide who may sign in. */
+const guarded = defineSettings({
+  ...schema.definition,
+  admins: { type: 'string', adminOnly: true },
+  clientSecret: { type: 'string', secret: true, adminOnly: true },
 });
 
 const URL_ = 'http://wiki.test/api/settings';
@@ -83,9 +91,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     function setup(env: NodeJS.ProcessEnv = {}, extra: Partial<SettingsRoutesOptions> = {}, redis?: RedisInvalidationHook) {
       const fullEnv = { APP_ENCRYPTION_KEY: 'k'.repeat(48), ...env };
       const store = createDbConfigStore(client);
-      const manager = new ConfigManager({ store, schema, env: fullEnv, redis });
+      const used = extra.schema ?? schema;
+      const manager = new ConfigManager({ store, schema: used, env: fullEnv, redis });
       const route = createSettingsRoutes({
-        schema,
+        schema: used,
         manager,
         authorize,
         env: fullEnv,
@@ -260,6 +269,68 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect((await route(get(bearer('*')))).status).toBe(200);
       expect((await route(patch({ title: 'x' }, bearer('*')))).status).toBe(200);
       expect((await setup().route(patch({ title: 'y' }))).status).toBe(200);
+    });
+
+    const guardedSetup = (extra: Partial<SettingsRoutesOptions> = {}) =>
+      setup({}, { schema: guarded, service: 'wiki', authorize: scoped(), ...extra });
+
+    it('refuses an admin-only key to a settings right, to set or remove, and writes nothing of the request', async () => {
+      const { route } = guardedSetup();
+      const writer = bearer('wiki:config:write');
+      expect((await route(patch({ title: 'Docs' }, writer))).status).toBe(200);
+      expect((await guardedSetup().route(patch({ admins: 'root', clientSecret: 's1' }, bearer('wiki:admin')))).status).toBe(200);
+      audit = [];
+      const bodies = [
+        { admins: 'me' }, { admins: null }, { clientSecret: 'mine' }, { clientSecret: null },
+        { title: 'Mixed', admins: 'me' }, { admins: 'me', title: 'Mixed' },
+      ];
+      for (const body of bodies) {
+        const response = await route(patch(body, writer));
+        expect(response.status).toBe(403);
+        expect((await response.json()).error).toBe('forbidden');
+      }
+      const fresh = guardedSetup();
+      await fresh.manager.load();
+      expect([fresh.manager.get('title'), fresh.manager.get('admins'), fresh.manager.get('clientSecret')]).toEqual(['Docs', 'root', 's1']);
+      expect(audit).toEqual([]);
+    });
+
+    it('lets a settings right read admin-only keys and send the secret mask back', async () => {
+      await guardedSetup().route(patch({ clientSecret: 's1' }, bearer('*')));
+      const { route, manager } = guardedSetup();
+      const writer = bearer('wiki:config:write');
+      expect((await (await route(get(writer))).json()).values.clientSecret).toBe(REDACTED);
+      expect((await route(patch({ title: 'Docs', clientSecret: REDACTED }, writer))).status).toBe(200);
+      expect(manager.get('clientSecret')).toBe('s1');
+    });
+
+    it.each(['wiki:admin', 'wiki:*', '*'])('lets a key holding %s set and remove an admin-only key', async (scope) => {
+      for (const field of ['scopes', 'grants'] as const) {
+        const { route, manager } = guardedSetup({ authorize: scoped(field) });
+        expect((await route(patch({ admins: field }, bearer(scope)))).status).toBe(200);
+        expect(manager.get('admins')).toBe(field);
+        expect((await route(patch({ admins: null }, bearer(scope)))).status).toBe(200);
+        expect(manager.get('admins')).toBeUndefined();
+      }
+    });
+
+    it('lets the admin role change an admin-only key, with or without `service`', async () => {
+      for (const service of ['wiki', undefined]) {
+        const { route } = guardedSetup({ service, authorize: () => true });
+        expect((await route(patch({ admins: 'root' }))).status).toBe(200);
+      }
+    });
+
+    it('guards admin-only keys in applySettingsChanges, where `<service>:admin` needs `service`', async () => {
+      const { manager } = guardedSetup();
+      const options = { schema: guarded, manager, audit: () => undefined, env: {} };
+      const actor = (scope: string) => createActor({ subject: scope, roles: ['user'], scopes: [scope] });
+      const apply = async (scope: string, service?: string) =>
+        (await applySettingsChanges({ ...options, service }, actor(scope), { admins: scope })).status;
+      expect(await apply('wiki:config:write', 'wiki')).toBe(403);
+      expect(await apply('wiki:admin')).toBe(403);
+      expect(await stored()).toEqual([]);
+      expect(await apply('wiki:admin', 'wiki')).toBe(200);
     });
 
     it('is only for admins and refuses bad requests', async () => {
