@@ -338,6 +338,8 @@ export interface AfKeysIntrospection {
   groups?: string[];
   /** Tenant scope returned by `af-keys`; defaults to `'default'`. */
   tenantId?: string;
+  /** Central key identifier returned by `af-keys`, when present. */
+  keyId?: string;
   expiresAt?: string;
 }
 
@@ -350,6 +352,7 @@ interface AfKeysAnswerFields {
   role?: string;
   groups?: string[];
   tenantId?: string;
+  keyId?: string;
   expiresAt?: string;
 }
 
@@ -424,11 +427,13 @@ export interface AfKeysIntrospectOptions {
  */
 export interface AfKeysClient {
   introspect(key: string, options?: AfKeysIntrospectOptions): Promise<AfKeysIntrospection>;
+  introspectByKeyId?(keyId: string, options?: AfKeysIntrospectOptions): Promise<AfKeysIntrospection>;
 }
 
 /** The client returned by {@link createAfKeysClient}: results always carry `status`. */
 export interface AfKeysTriStateClient extends AfKeysClient {
   introspect(key: string, options?: AfKeysIntrospectOptions): Promise<AfKeysIntrospectionResult>;
+  introspectByKeyId(keyId: string, options?: AfKeysIntrospectOptions): Promise<AfKeysIntrospectionResult>;
 }
 
 export interface AfKeysClientOptions {
@@ -683,6 +688,8 @@ function normalizeIntrospection(
     const selected = data.grants ?? data.scopes;
     grants = Array.isArray(selected) ? selected.filter((item): item is string => typeof item === 'string') : [];
   }
+  const rawKeyId = typeof data.key_id === 'string' ? data.key_id : typeof data.keyId === 'string' ? data.keyId : undefined;
+  const keyId = rawKeyId && rawKeyId.trim().length > 0 ? rawKeyId.trim() : undefined;
   const fields = {
     grants,
     scopes: scoped ? grants : Array.isArray(data.scopes) ? data.scopes.filter((item): item is string => typeof item === 'string') : undefined,
@@ -692,6 +699,7 @@ function normalizeIntrospection(
     tenantId: normalizeTenantId(
       typeof data.tenant_id === 'string' ? data.tenant_id : typeof data.tenantId === 'string' ? data.tenantId : undefined,
     ),
+    ...(keyId !== undefined ? { keyId } : {}),
     // Expose only a valid ISO-8601 expiry; invalid values are never surfaced.
     expiresAt: expiry.keyExpiryMs !== undefined && typeof data.expires_at === 'string' ? data.expires_at : undefined,
   };
@@ -864,7 +872,10 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     return entry ? staleCacheAnswer(entry, nowMs) : undefined;
   };
 
-  const attempt = async (key: string, service: string | undefined): Promise<AttemptOutcome> => {
+  const attempt = async (
+    payload: { token: string } | { keyId: string },
+    service: string | undefined,
+  ): Promise<AttemptOutcome> => {
     let response: Response;
     try {
       response = await fetchImpl(`${endpoint}/api/keys/introspect`, {
@@ -874,7 +885,7 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
           accept: 'application/json',
           authorization: `Bearer ${options.introspectToken}`,
         },
-        body: JSON.stringify({ token: key, service }),
+        body: JSON.stringify({ ...payload, service }),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
@@ -943,12 +954,15 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     };
   };
 
-  const resolve = async (key: string, service: string | undefined): Promise<AttemptOutcome> => {
-    let outcome = await attempt(key, service);
+  const resolve = async (
+    payload: { token: string } | { keyId: string },
+    service: string | undefined,
+  ): Promise<AttemptOutcome> => {
+    let outcome = await attempt(payload, service);
     for (let retry = 0; retry < maxRetries && outcome.kind === 'unavailable' && outcome.retryable; retry += 1) {
       const span = Math.max(0, jitterMax - jitterMin);
       await sleep(Math.round(jitterMin + random() * span));
-      outcome = await attempt(key, service);
+      outcome = await attempt(payload, service);
     }
     return outcome;
   };
@@ -966,73 +980,92 @@ export function createAfKeysClient(options: AfKeysClientOptions): AfKeysTriState
     return result;
   };
 
+  const runIntrospection = async (
+    payload: { token: string } | { keyId: string },
+    cacheKey: string,
+    throttleKey: string,
+    service: string | undefined,
+    callOptions: AfKeysIntrospectOptions,
+  ): Promise<AfKeysIntrospectionResult> => {
+    // A finite per-call `now` pins this call's time; otherwise read the clock
+    // again after every await so expiry is never judged with a stale reading.
+    const fixedNow = typeof callOptions.now === 'number' && Number.isFinite(callOptions.now) ? callOptions.now : undefined;
+    const readNow = (): number => {
+      if (fixedNow !== undefined) return fixedNow;
+      const value = clock();
+      return Number.isFinite(value) ? value : Date.now();
+    };
+    const nowMs = readNow();
+    const force = callOptions.force === true;
+    sweepExpired(nowMs);
+    if (!force) {
+      const cached = cache.get(cacheKey);
+      const hit = cached ? freshCacheHit(cached, nowMs) : undefined;
+      if (cached && hit) {
+        cache.delete(cacheKey);
+        // Defensive: entries are capped at the key expiry, so a hit should
+        // never be denied here; if it is, drop the entry.
+        if (hit.status === cached.value.status) cache.set(cacheKey, cached);
+        return hit;
+      }
+      // Share one upstream call between concurrent misses (not for forced
+      // calls), but judge the shared answer with this caller's own time.
+      const pending = inflight.get(cacheKey);
+      if (pending) {
+        const shared = await pending;
+        return settleShared(shared, cacheKey, Math.max(nowMs, readNow()));
+      }
+    }
+    const admission = throttle.check(throttleKey, introspectionRpm, nowMs);
+    if (!admission.allowed) {
+      return (!force && staleActive(cacheKey, nowMs))
+        || unavailableResult({ reason: 'throttled', retryAfter: admission.info?.retryAfter ?? 1 }, true);
+    }
+    const run = (async (): Promise<SharedOutcome> => {
+      const outcome = await resolve(payload, service);
+      const doneMs = Math.max(nowMs, readNow());
+      if (outcome.kind === 'answer') {
+        const value = enforceExpiry(outcome.value, outcome.expiry, doneMs);
+        remember(cacheKey, value, outcome.expiry, nowMs, doneMs);
+        return { result: value, expiry: outcome.expiry };
+      }
+      if (outcome.unavailable.reason === 'introspect_auth_failed'
+        && doneMs - lastAuthWarningAt >= INTROSPECT_AUTH_WARNING_INTERVAL_MS) {
+        lastAuthWarningAt = doneMs;
+        warn(
+          `[af-keys] introspection endpoint rejected this service's credential (HTTP ${outcome.unavailable.upstreamStatus}); `
+            + 'every af_live_* request is answered 503 until AF_KEYS_INTROSPECT_TOKEN is fixed',
+        );
+      }
+      // Fail closed: no definitive answer never authorizes, except a bounded
+      // stale copy of a definitive active answer for non-forced calls.
+      const stale = force ? undefined : staleActive(cacheKey, doneMs);
+      return { result: stale || unavailableResult(outcome.unavailable), unavailable: outcome.unavailable };
+    })();
+    if (force) return (await run).result;
+    inflight.set(cacheKey, run);
+    try {
+      return (await run).result;
+    } finally {
+      if (inflight.get(cacheKey) === run) inflight.delete(cacheKey);
+    }
+  };
+
   return {
     async introspect(key: string, callOptions: AfKeysIntrospectOptions = {}): Promise<AfKeysIntrospectionResult> {
       const service = callOptions.service ?? options.service;
       const tokenHash = hashApiKey(key);
       const cacheKey = JSON.stringify([tokenHash, service]);
-      // A finite per-call `now` pins this call's time; otherwise read the clock
-      // again after every await so expiry is never judged with a stale reading.
-      const fixedNow = typeof callOptions.now === 'number' && Number.isFinite(callOptions.now) ? callOptions.now : undefined;
-      const readNow = (): number => {
-        if (fixedNow !== undefined) return fixedNow;
-        const value = clock();
-        return Number.isFinite(value) ? value : Date.now();
-      };
-      const nowMs = readNow();
-      const force = callOptions.force === true;
-      sweepExpired(nowMs);
-      if (!force) {
-        const cached = cache.get(cacheKey);
-        const hit = cached ? freshCacheHit(cached, nowMs) : undefined;
-        if (cached && hit) {
-          cache.delete(cacheKey);
-          // Defensive: entries are capped at the key expiry, so a hit should
-          // never be denied here; if it is, drop the entry.
-          if (hit.status === cached.value.status) cache.set(cacheKey, cached);
-          return hit;
-        }
-        // Share one upstream call between concurrent misses (not for forced
-        // calls), but judge the shared answer with this caller's own time.
-        const pending = inflight.get(cacheKey);
-        if (pending) {
-          const shared = await pending;
-          return settleShared(shared, cacheKey, Math.max(nowMs, readNow()));
-        }
+      return runIntrospection({ token: key }, cacheKey, tokenHash, service, callOptions);
+    },
+    async introspectByKeyId(keyId: string, callOptions: AfKeysIntrospectOptions = {}): Promise<AfKeysIntrospectionResult> {
+      const trimmed = typeof keyId === 'string' ? keyId.trim() : '';
+      if (trimmed.length === 0) {
+        return { status: 'inactive', active: false, grants: [] };
       }
-      const admission = throttle.check(tokenHash, introspectionRpm, nowMs);
-      if (!admission.allowed) {
-        return (!force && staleActive(cacheKey, nowMs))
-          || unavailableResult({ reason: 'throttled', retryAfter: admission.info?.retryAfter ?? 1 }, true);
-      }
-      const run = (async (): Promise<SharedOutcome> => {
-        const outcome = await resolve(key, service);
-        const doneMs = Math.max(nowMs, readNow());
-        if (outcome.kind === 'answer') {
-          const value = enforceExpiry(outcome.value, outcome.expiry, doneMs);
-          remember(cacheKey, value, outcome.expiry, nowMs, doneMs);
-          return { result: value, expiry: outcome.expiry };
-        }
-        if (outcome.unavailable.reason === 'introspect_auth_failed'
-          && doneMs - lastAuthWarningAt >= INTROSPECT_AUTH_WARNING_INTERVAL_MS) {
-          lastAuthWarningAt = doneMs;
-          warn(
-            `[af-keys] introspection endpoint rejected this service's credential (HTTP ${outcome.unavailable.upstreamStatus}); `
-              + 'every af_live_* request is answered 503 until AF_KEYS_INTROSPECT_TOKEN is fixed',
-          );
-        }
-        // Fail closed: no definitive answer never authorizes, except a bounded
-        // stale copy of a definitive active answer for non-forced calls.
-        const stale = force ? undefined : staleActive(cacheKey, doneMs);
-        return { result: stale || unavailableResult(outcome.unavailable), unavailable: outcome.unavailable };
-      })();
-      if (force) return (await run).result;
-      inflight.set(cacheKey, run);
-      try {
-        return (await run).result;
-      } finally {
-        if (inflight.get(cacheKey) === run) inflight.delete(cacheKey);
-      }
+      const service = callOptions.service ?? options.service;
+      const cacheKey = JSON.stringify(['keyId', trimmed, service]);
+      return runIntrospection({ keyId: trimmed }, cacheKey, `keyId:${trimmed}`, service, callOptions);
     },
   };
 }
@@ -1413,7 +1446,7 @@ export async function authenticateApiKey(
     const result: ApiKeyAuthResult = {
       ok: true,
       authMethod: 'af_keys',
-      keyId: localRecord?.id,
+      keyId: central.keyId ?? localRecord?.id,
       subject: central.subject ?? localRecord?.subject ?? undefined,
       tenantId: normalizeTenantId(central.tenantId ?? localRecord?.tenantId),
       grants,
@@ -1533,6 +1566,53 @@ export function apiKeyAuthToMcp(
   const reject: ApiKeyMcpRejection['reject'] = { status: result.status, code: result.code, message: result.message };
   if (result.retryAfter !== undefined) reject.retryAfter = result.retryAfter;
   return { reject };
+}
+
+/** Options for {@link createAfKeysWebhookAllowedCheck}. */
+export interface AfKeysWebhookAllowedCheckOptions {
+  /** Target service name passed to `introspectByKeyId` (defaults to the client's configured `service`). */
+  service?: string;
+  /** Optional required scopes; every scope must be granted by the key. */
+  requiredScopes?: readonly string[] | ((event: string) => readonly string[]);
+}
+
+/**
+ * Builds an `eventOptions.webhooks.isStillAllowed` callback that rechecks
+ * `af_live_*` subscriptions by `keyId` against `af-keys`.
+ *
+ * Fails closed (`false`) when `keyId` is missing, the key is inactive/revoked/
+ * kill-switched, or the tenant/scopes no longer match. Throws when `af-keys`
+ * is `unavailable` so webhook delivery aborts and retries later without
+ * deleting the subscription.
+ */
+export function createAfKeysWebhookAllowedCheck(
+  afKeys: AfKeysTriStateClient,
+  options: AfKeysWebhookAllowedCheckOptions = {},
+): (ctx: { tenantId: string; subject: string; keyId?: string; event: string }) => Promise<boolean> {
+  return async (ctx) => {
+    const keyId = typeof ctx.keyId === 'string' ? ctx.keyId.trim() : '';
+    if (keyId.length === 0) return false;
+    const result = await afKeys.introspectByKeyId(keyId, { service: options.service });
+    if (result.status === 'unavailable') {
+      throw new Error(`af-keys key recheck unavailable (${result.unavailable?.reason ?? 'unavailable'})`);
+    }
+    if (result.status !== 'active' || result.active !== true) {
+      return false;
+    }
+    if (normalizeTenantId(result.tenantId) !== normalizeTenantId(ctx.tenantId)) {
+      return false;
+    }
+    if (options.requiredScopes !== undefined) {
+      const needed = typeof options.requiredScopes === 'function'
+        ? options.requiredScopes(ctx.event)
+        : options.requiredScopes;
+      const granted = result.scopes ?? result.grants ?? [];
+      for (const scope of needed) {
+        if (!defaultScopeMatcher(granted, scope)) return false;
+      }
+    }
+    return true;
+  };
 }
 
 /** Minimal in-memory store for tests and single-tenant standalone installs. */

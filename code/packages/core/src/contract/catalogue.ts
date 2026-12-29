@@ -581,6 +581,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'DEFAULT_INTROSPECTION_TTL_MS',
         'DEFAULT_INTROSPECTION_UNAVAILABLE_RETRY_AFTER_SECONDS',
         'createAfKeysClient',
+        'createAfKeysWebhookAllowedCheck',
         'getEnvAfKeysClient',
       ],
     },
