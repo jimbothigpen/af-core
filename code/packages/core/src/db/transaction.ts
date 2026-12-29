@@ -3,7 +3,7 @@ import { drizzle as drizzlePg, type NodePgDatabase } from 'drizzle-orm/node-post
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
 import type { Pool, PoolClient } from 'pg';
-import type { DbClient, SqliteDbClient } from './client.js';
+import type { DbClient, NoServiceSchema, ServiceSchema, SqliteDbClient } from './client.js';
 import { connectWithErrorGuard } from './poolClient.js';
 import * as pgSchema from './schema.pg.js';
 import type * as sqliteSchema from './schema.sqlite.js';
@@ -25,16 +25,16 @@ export interface WithTransactionOptions {
   isolation?: IsolationLevel;
 }
 
-export interface PgTransactionClient {
+export interface PgTransactionClient<TSchema extends ServiceSchema = NoServiceSchema> {
   readonly backend: 'postgres';
-  readonly db: NodePgDatabase<typeof pgSchema>;
+  readonly db: NodePgDatabase<typeof pgSchema & TSchema>;
   readonly pool: Pool;
   readonly client: PoolClient;
 }
 
-export interface SqliteTransactionClient {
+export interface SqliteTransactionClient<TSchema extends ServiceSchema = NoServiceSchema> {
   readonly backend: 'sqlite';
-  readonly db: BetterSQLite3Database<typeof sqliteSchema>;
+  readonly db: BetterSQLite3Database<typeof sqliteSchema & TSchema>;
   readonly sqlite: BetterSqliteDatabase;
 }
 
@@ -43,9 +43,9 @@ export type TransactionClient = PgTransactionClient | SqliteTransactionClient;
 export type TransactionClientFor<TClient extends DbClient | TransactionClient> = TClient extends {
   backend: 'postgres';
 }
-  ? PgTransactionClient
+  ? PgTransactionClient<TClient extends { readonly db: NodePgDatabase<infer S> } ? S : NoServiceSchema>
   : TClient extends { backend: 'sqlite' }
-    ? SqliteTransactionClient
+    ? SqliteTransactionClient<TClient extends { readonly db: BetterSQLite3Database<infer S> } ? S : NoServiceSchema>
     : TransactionClient;
 
 interface ActiveTxState {
@@ -227,7 +227,8 @@ export async function withTransaction<TClient extends DbClient | TransactionClie
       await poolClient.query(beginSql);
       const txClient: PgTransactionClient = {
         backend: 'postgres',
-        db: drizzlePg(poolClient, { schema: pgSchema }),
+        // The root handle carries the merged core and service schema.
+        db: drizzlePg(poolClient, { schema: (rootClient.db._?.fullSchema as typeof pgSchema | undefined) ?? pgSchema }),
         pool: rootClient.pool,
         client: poolClient,
       };

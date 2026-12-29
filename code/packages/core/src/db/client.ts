@@ -37,27 +37,46 @@ export interface PgPoolOptions {
   ssl?: boolean | DbSslMode | ConnectionOptions;
 }
 
-export interface PgDbClient {
+/** A service's own Drizzle tables and relations, keyed by export name. */
+export type ServiceSchema = Record<string, unknown>;
+
+/** The default: a client with core's schema only. */
+export type NoServiceSchema = Record<never, never>;
+
+export interface PgDbClient<TSchema extends ServiceSchema = NoServiceSchema> {
   readonly backend: 'postgres';
-  readonly db: NodePgDatabase<typeof pgSchema>;
+  readonly db: NodePgDatabase<typeof pgSchema & TSchema>;
   readonly pool: Pool;
   /** Read-replica handle when `DATABASE_READ_URL` is set, else `null`. */
-  readonly readDb: NodePgDatabase<typeof pgSchema> | null;
+  readonly readDb: NodePgDatabase<typeof pgSchema & TSchema> | null;
   readonly readPool: Pool | null;
   close(): Promise<void>;
 }
 
-export interface SqliteDbClient {
+export interface SqliteDbClient<TSchema extends ServiceSchema = NoServiceSchema> {
   readonly backend: 'sqlite';
-  readonly db: BetterSQLite3Database<typeof sqliteSchema>;
+  readonly db: BetterSQLite3Database<typeof sqliteSchema & TSchema>;
   readonly sqlite: BetterSqliteDatabase;
   readonly path: string;
   close(): void;
 }
 
-export type DbClient = PgDbClient | SqliteDbClient;
+export type DbClient<
+  TPgSchema extends ServiceSchema = NoServiceSchema,
+  TSqliteSchema extends ServiceSchema = NoServiceSchema,
+> = PgDbClient<TPgSchema> | SqliteDbClient<TSqliteSchema>;
 
-export interface CreateDbClientOptions {
+export interface CreateDbClientOptions<
+  TPgSchema extends ServiceSchema = NoServiceSchema,
+  TSqliteSchema extends ServiceSchema = NoServiceSchema,
+> {
+  /**
+   * The service's PostgreSQL Drizzle schema, merged with core's on `db`,
+   * `readDb` and transactions. A key that core uses for something else is refused.
+   */
+  pgSchema?: TPgSchema;
+  /** As `pgSchema`, for the SQLite backend. */
+  sqliteSchema?: TSqliteSchema;
   env?: NodeJS.ProcessEnv;
   /** Explicit backend override; wins over the environment. */
   backend?: DbBackend | 'pg' | 'postgresql';
@@ -85,6 +104,20 @@ export interface CreateDbClientOptions {
    * Defaults to `true`; set `false` only for tests or migration tooling.
    */
   assertHa?: boolean;
+}
+
+function mergeSchema<TCore extends ServiceSchema, TService extends ServiceSchema>(
+  core: TCore,
+  service: TService | undefined,
+  option: 'pgSchema' | 'sqliteSchema',
+): TCore & TService {
+  const clashes = Object.entries(service ?? {})
+    .filter(([key, value]) => Object.hasOwn(core, key) && core[key] !== value)
+    .map(([key]) => key);
+  if (clashes.length > 0) {
+    throw new Error(`${option} reuses core schema keys: ${clashes.join(', ')}`);
+  }
+  return { ...core, ...service } as TCore & TService;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -329,7 +362,11 @@ function resolvePoolSettings(
   };
 }
 
-async function createPgClient(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): Promise<PgDbClient> {
+async function createPgClient<TSchema extends ServiceSchema>(
+  options: CreateDbClientOptions<TSchema, ServiceSchema>,
+  env: NodeJS.ProcessEnv,
+): Promise<PgDbClient<TSchema>> {
+  const schema = mergeSchema(pgSchema, options.pgSchema, 'pgSchema');
   const address = resolvePgAddress(options, env);
   const readConnectionString =
     options.useReadReplica === false ? undefined : nonEmpty(options.readUrl ?? getEnvOrFile('DATABASE_READ_URL', env));
@@ -347,14 +384,14 @@ async function createPgClient(options: CreateDbClientOptions, env: NodeJS.Proces
 
   const pool = new pg.Pool({ ...address, ...poolSettings });
   pool.on('error', (error: Error) => handlePoolError(error, 'primary'));
-  const db = drizzle(pool, { schema: pgSchema });
+  const db = drizzle(pool, { schema });
 
   let readPool: Pool | null = null;
-  let readDb: NodePgDatabase<typeof pgSchema> | null = null;
+  let readDb: NodePgDatabase<typeof schema> | null = null;
   if (readConnectionString !== undefined && readConnectionString !== address.connectionString) {
     readPool = new pg.Pool({ connectionString: readConnectionString, ...poolSettings });
     readPool.on('error', (error: Error) => handlePoolError(error, 'read'));
-    readDb = drizzle(readPool, { schema: pgSchema });
+    readDb = drizzle(readPool, { schema });
   }
 
   return {
@@ -399,7 +436,11 @@ async function ensureWalMode(sqlite: BetterSqliteDatabase): Promise<void> {
   }
 }
 
-async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): Promise<SqliteDbClient> {
+async function createSqliteClient<TSchema extends ServiceSchema>(
+  options: CreateDbClientOptions<ServiceSchema, TSchema>,
+  env: NodeJS.ProcessEnv,
+): Promise<SqliteDbClient<TSchema>> {
+  const schema = mergeSchema(sqliteSchema, options.sqliteSchema, 'sqliteSchema');
   const path = resolveSqlitePath(env, options);
   if (path !== ':memory:') {
     mkdirSync(dirname(path), { recursive: true });
@@ -420,7 +461,7 @@ async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.Pr
 
   return {
     backend: 'sqlite',
-    db: drizzle(sqlite, { schema: sqliteSchema }),
+    db: drizzle(sqlite, { schema }),
     sqlite,
     path,
     close() {
@@ -433,7 +474,10 @@ async function createSqliteClient(options: CreateDbClientOptions, env: NodeJS.Pr
  * Creates the appropriate client for the current environment. SQLite is never
  * imported or opened when PostgreSQL is configured.
  */
-export async function createDbClient(options: CreateDbClientOptions = {}): Promise<DbClient> {
+export async function createDbClient<
+  TPgSchema extends ServiceSchema = NoServiceSchema,
+  TSqliteSchema extends ServiceSchema = NoServiceSchema,
+>(options: CreateDbClientOptions<TPgSchema, TSqliteSchema> = {}): Promise<DbClient<TPgSchema, TSqliteSchema>> {
   const env = options.env ?? process.env;
   const backend = resolveBackend(env, options);
   if (options.assertHa !== false) {
