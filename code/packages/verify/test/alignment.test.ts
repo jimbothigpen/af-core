@@ -665,8 +665,6 @@ describe('everyService model settings entries', () => {
     'model-catalogue',
     'model-provider-routes',
     'model-role-routes',
-    'model-specialists',
-    'models-rerank',
     'ui-settings-page',
   ] as const;
 
@@ -680,7 +678,7 @@ describe('everyService model settings entries', () => {
   const requiredExceptions = () =>
     catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved }));
 
-  it('marks the ten model-settings entries with everyService: true in the catalogue', () => {
+  it('marks the eight model-settings entries with everyService: true in the catalogue', () => {
     for (const id of EVERY_SERVICE_IDS) {
       const found = catalogue.find((item) => item.id === id);
       expect(found, `missing catalogue entry ${id}`).toBeDefined();
@@ -762,9 +760,6 @@ describe('everyService model settings entries', () => {
   });
 
   it('accepts alignment.noPlace with a reason for model-specialists and models-rerank on a Node service without those features', () => {
-    const remainingEveryIds = EVERY_SERVICE_IDS.filter(
-      (id) => id !== 'model-specialists' && id !== 'models-rerank',
-    );
     const dir = service({
       ...config({
         noPlace: {
@@ -774,7 +769,7 @@ describe('everyService model settings entries', () => {
         },
         exceptions: [
           ...requiredExceptions(),
-          ...remainingEveryIds.map((id) => ({ id, ...approved })),
+          ...EVERY_SERVICE_IDS.map((id) => ({ id, ...approved })),
         ],
       }),
     });

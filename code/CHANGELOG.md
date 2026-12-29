@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): remove `everyService: true` from `model-specialists` and `models-rerank` in the contract catalogue so Node services without OCR/speech or TypeScript reranking can answer them with `alignment.noPlace` and a reason.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed
