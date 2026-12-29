@@ -65,7 +65,7 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `OIDC_ALLOWED_GROUPS` | string |  | no | Groups that may sign in (default: all) |
 | `OIDC_FIRST_USER_ADMIN` | bool | `false` | no | Make the first user an administrator |
 | `AF_KEYS_URL` | string |  | no | Address of af-keys for key introspection |
-| `AF_KEYS_INTROSPECT_TOKEN` | string |  | yes | Token for key introspection at af-keys |
+| `AF_KEYS_INTROSPECT_TOKEN` | string |  | yes | Per-service credential for key introspection at af-keys |
 | `AF_OAUTH_AUTHORIZATION_SERVER` | string |  | no | Authorization server named in the protected-resource metadata |
 | `MCP_ENABLED` | bool | `true` | no | Serve the MCP address |
 | `MCP_RATE_LIMIT_RPM` | int | `120` | no | MCP requests per caller and minute; 0 sets no limit (declared only; core does not read it) |
