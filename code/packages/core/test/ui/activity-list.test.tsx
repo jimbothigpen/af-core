@@ -10,6 +10,7 @@ import {
   type ActivityEntry,
   type ActivityPage,
 } from '../../src/ui/index.js';
+import { createSseResponse } from '../../src/agent/sse.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
@@ -368,6 +369,179 @@ describe('ActivityList', () => {
     act(() => root.unmount());
     container.remove();
     expect(instances[0]!.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('receives default named "activity" and unnamed SSE frames emitted by createSseResponse', async () => {
+    class SseEventSource extends EventTarget {
+      url: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      close = vi.fn();
+      constructor(url: string) {
+        super();
+        this.url = url;
+        instances.push(this);
+      }
+    }
+
+    const instances: SseEventSource[] = [];
+    vi.stubGlobal('EventSource', SseEventSource);
+
+    const namedEntry: ActivityEntry = {
+      id: 'sse-activity-1',
+      time: new Date(2026, 11, 28, 10, 10).toISOString(),
+      actor: 'alice',
+      title: 'Named activity event',
+      kind: 'create',
+    };
+    const unnamedEntry: ActivityEntry = {
+      id: 'sse-message-1',
+      time: new Date(2026, 11, 28, 10, 5).toISOString(),
+      actor: 'bob',
+      title: 'Unnamed message event',
+      kind: 'edit',
+    };
+
+    async function* frames() {
+      yield { event: 'activity', data: JSON.stringify(namedEntry) };
+      yield { data: JSON.stringify(unnamedEntry) };
+    }
+
+    const rawSse = await createSseResponse(frames(), { heartbeatMs: 0 }).text();
+
+    const load = vi.fn(async (): Promise<ActivityPage> => ({
+      entries: [],
+      nextCursor: null,
+    }));
+
+    const container = mount(<ActivityList load={load} eventSourceUrl="/events/activity" />);
+    await flushAsync();
+
+    expect(instances).toHaveLength(1);
+    const source = instances[0]!;
+
+    act(() => {
+      for (const block of rawSse.split('\n\n')) {
+        if (!block.trim()) continue;
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) eventName = line.slice('event:'.length).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice('data:'.length).trimStart());
+        }
+        const ev = new MessageEvent(eventName, { data: dataLines.join('\n') });
+        if (eventName === 'message') {
+          source.onmessage?.(ev);
+        }
+        source.dispatchEvent(ev);
+      }
+    });
+
+    const ids = Array.from(container.querySelectorAll('[data-entry-id]')).map((el) =>
+      el.getAttribute('data-entry-id'),
+    );
+    expect(ids).toEqual(['sse-activity-1', 'sse-message-1']);
+  });
+
+  it('receives custom named SSE frames (e.g. task.claimed) from createSseResponse via eventTypes', async () => {
+    class SseEventSource extends EventTarget {
+      url: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      close = vi.fn();
+      removeEventListener = vi.fn(EventTarget.prototype.removeEventListener);
+      constructor(url: string) {
+        super();
+        this.url = url;
+        instances.push(this);
+      }
+    }
+
+    const instances: SseEventSource[] = [];
+    vi.stubGlobal('EventSource', SseEventSource);
+
+    async function* frames() {
+      yield {
+        event: 'task.claimed',
+        data: JSON.stringify({
+          taskId: 't-42',
+          agent: 'wrk-1',
+          at: new Date(2026, 11, 28, 11, 0).toISOString(),
+          title: 'Claimed task t-42',
+        }),
+      };
+      yield {
+        event: 'task.ignored',
+        data: JSON.stringify({
+          taskId: 't-99',
+          agent: 'wrk-2',
+          at: new Date(2026, 11, 28, 11, 1).toISOString(),
+          title: 'Should not be subscribed',
+        }),
+      };
+    }
+
+    const rawSse = await createSseResponse(frames(), { heartbeatMs: 0 }).text();
+
+    const load = vi.fn(async (): Promise<ActivityPage> => ({
+      entries: [],
+      nextCursor: null,
+    }));
+
+    const parseEvent = (event: MessageEvent): ActivityEntry | null => {
+      const payload = JSON.parse(String(event.data)) as {
+        taskId: string;
+        agent: string;
+        at: string;
+        title: string;
+      };
+      return {
+        id: `${event.type}:${payload.taskId}`,
+        time: payload.at,
+        actor: payload.agent,
+        title: payload.title,
+        kind: event.type,
+      };
+    };
+
+    const container = mount(
+      <ActivityList
+        load={load}
+        eventSourceUrl="/events/tasks"
+        eventTypes={['task.claimed']}
+        parseEvent={parseEvent}
+      />,
+    );
+    await flushAsync();
+
+    expect(instances).toHaveLength(1);
+    const source = instances[0]!;
+
+    act(() => {
+      for (const block of rawSse.split('\n\n')) {
+        if (!block.trim()) continue;
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) eventName = line.slice('event:'.length).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice('data:'.length).trimStart());
+        }
+        const ev = new MessageEvent(eventName, { data: dataLines.join('\n') });
+        if (eventName === 'message') {
+          source.onmessage?.(ev);
+        }
+        source.dispatchEvent(ev);
+      }
+    });
+
+    const ids = Array.from(container.querySelectorAll('[data-entry-id]')).map((el) =>
+      el.getAttribute('data-entry-id'),
+    );
+    expect(ids).toEqual(['task.claimed:t-42']);
+
+    const { root } = mounted.pop()!;
+    act(() => root.unmount());
+    container.remove();
+    expect(source.removeEventListener).toHaveBeenCalledWith('task.claimed', expect.any(Function));
+    expect(source.close).toHaveBeenCalledTimes(1);
   });
 
   it('renders cleanly at 390 px width without horizontal overflow or table markup', async () => {
