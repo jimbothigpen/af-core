@@ -63,6 +63,7 @@ const entries = {
   UI_ENABLED: bool('Serve the web interface', { default: true }),
   DOCKER: str('Any value makes the default Ollama address point at the container host'),
   SERVICE_VERSION: str('Version reported by the service; wins over BUILD_VERSION'),
+  LOG_LEVEL: str('Lowest level that is logged: debug, info, warn or error', { default: 'info' }),
   BUILD_VERSION: str('Version of the build (default: from package.json)'),
   BUILD_ID: str('Build identifier; wins over BUILD_TAG'),
   BUILD_TAG: str('Tag of the build'),
@@ -76,6 +77,7 @@ const entries = {
   DATABASE_URL: secret('PostgreSQL address; wins over the old DATABASE_* address parts'),
   DATABASE_READ_URL: secret('PostgreSQL address of a read replica'),
   DB_HOST: str('PostgreSQL host, when DATABASE_URL is not set'),
+  PGHOST: str('PostgreSQL host the pg driver uses when the connection settings name none', { declaredOnly: true }),
   DB_PORT: int('PostgreSQL port, when DATABASE_URL is not set'),
   DB_NAME: str('PostgreSQL database, when DATABASE_URL is not set'),
   DB_USER: str('PostgreSQL user, when DATABASE_URL is not set'),
@@ -124,6 +126,7 @@ const entries = {
   AF_OAUTH_AUTHORIZATION_SERVER: str('Authorization server named in the protected-resource metadata'),
   MCP_ENABLED: bool('Serve the MCP address', { default: true }),
   MCP_RATE_LIMIT_RPM: int('MCP requests per caller and minute; 0 sets no limit', { default: 120, declaredOnly: true }),
+  MCP_MAX_OUTPUT_CHARS: int('Character budget of MCP tool output, at least 200', { default: 24_000 }),
   AF_MCP_KEY: secret('API key of the af-mcp-events command'),
   AF_MCP_TOKEN: secret('Token of the af-mcp-events command, when AF_MCP_KEY is unset'),
 

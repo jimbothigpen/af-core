@@ -603,7 +603,7 @@ describe('names of the operating system', () => {
 
   it('does not take other names for them', () => {
     expect(found('process.env.HOME_DIR;')).toBe(1);
-    expect(found('process.env.PATH; process.env.LOG_LEVEL;')).toBe(1);
+    expect(found('process.env.PATH; process.env.CUSTOM_LOG_LEVEL;')).toBe(1);
   });
 });
 
