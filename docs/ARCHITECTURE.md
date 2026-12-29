@@ -148,7 +148,7 @@
 - **Design Tokens (`@agent-fabric/core/tailwind`):**
   - Light: `light.primary` (`#fcfcf9`), `light.secondary` (`#f3f3ee`), `light.200` (`#e4e4dc`), `light.300` (`#d3d3c8`).
   - Dark: `dark.primary` (`#0a0a0a`), `dark.secondary` (`#111111`), `dark.200` (`#232323`), `dark.300` (`#333333`).
-  - Accent: `sky-500` / `sky-600`; status: `emerald-500`, `amber-500`, `red-500`, `violet-500`; typography: `Montserrat` (loaded via `next/font` as `--font-montserrat`, with a plain `Montserrat` fallback) + `ui-monospace`.
+  - Accent: `sky-500` / `sky-600`; status: `emerald-500`, `amber-500`, `red-500`, `violet-500`; typography: `Montserrat` (shipped by core: `styles.css` declares it from files in `dist/fonts`, so `font-src 'self'` allows it) + `ui-monospace`.
 - **LoginScreen contract:** `service`, `localEnabled`, `oidcEnabled`, `onLocalLogin`, and `onOidcLogin` control one shared login screen. Omitted `localEnabled` preserves callback-based availability; explicit `false` hides local login even when a callback exists. Enabled methods require their corresponding handler. SSO is primary (`Sign in with SSO`); combined mode places `Local admin sign in` behind a collapsed disclosure that opens on errors. Local-only mode shows the form directly (`Sign in`). All controls disable while `busy`. Descriptions are shared for combined, SSO-only, local-only, and unconfigured modes; consumers should not duplicate this copy.
 - **Base stylesheet (`@agent-fabric/core/styles.css`):** Theme-aware `--af-*` surface/text tokens (`[data-theme]` / `.dark` / `prefers-color-scheme`), smooth scrolling, and thin token-matched scrollbars. Import it once from the app's `globals.css` before the Tailwind layers.
 - **Suite Shell & Session (`SuiteShell` + `useSuiteSession`):**

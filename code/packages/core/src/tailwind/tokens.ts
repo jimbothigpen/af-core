@@ -41,7 +41,7 @@ export type StatusKind = Exclude<keyof typeof statusColors, 'danger'>;
 
 /** Typography stacks. */
 export const fontFamily = {
-  sans: ['var(--font-montserrat)', 'Montserrat', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+  sans: ['Montserrat', 'ui-sans-serif', 'system-ui', 'sans-serif'],
   mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
 } as const;
 

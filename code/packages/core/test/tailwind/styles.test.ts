@@ -72,7 +72,7 @@ describe('@agent-fabric/core/styles.css Montserrat', () => {
       expect(url.startsWith('./fonts/')).toBe(true);
       expect(readFileSync(join(packageRoot, 'dist', url)).subarray(0, 4).toString()).toBe('wOF2');
     }
-    expect(css).toContain('U+0000-00FF');
+    expect(css).toContain('U+20-7E');
     expect(css).not.toMatch(/https?:\/\//);
     expect(readFileSync(join(packageRoot, 'dist/fonts/LICENSE'), 'utf8')).toContain('SIL OPEN FONT LICENSE');
   });

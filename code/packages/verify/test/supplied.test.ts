@@ -70,6 +70,14 @@ describe('supplied: version', () => {
     expect(findings[0]).toContain('version');
   });
 
+  it('fails when a client component renders ServiceShell, which core cannot give the version', () => {
+    const findings = found(service({
+      'src/components/frame.tsx': "'use client';\n<ServiceShell service={{ slug: 'a' }} nav={NAV} />;\n",
+    }));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toContain('server component');
+  });
+
   it('passes without one, also when a version is nearby', () => {
     expect(found(service({
       'src/app/x.tsx': [

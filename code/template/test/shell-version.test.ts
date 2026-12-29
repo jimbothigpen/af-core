@@ -16,6 +16,9 @@ vi.mock('next/headers', () => ({
   })),
 }));
 
+// Next resolves `@agent-fabric/core/next` to this build in a server component such as the layout.
+vi.mock('@agent-fabric/core/next', () => import('@agent-fabric/core/next/server'));
+
 vi.mock('next/navigation', () => ({
   usePathname: () => '/',
 }));

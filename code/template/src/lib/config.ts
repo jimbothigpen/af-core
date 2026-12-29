@@ -8,8 +8,7 @@
 import { getEnvBool, getEnvInt, getEnvOrFile } from '@agent-fabric/core/config';
 import { defineServiceEnv, type EnvTable } from '@agent-fabric/core/contract';
 import { resolveBackend } from '@agent-fabric/core/db';
-import { createLogger } from '@agent-fabric/core/ops';
-import pkg from '../../package.json';
+import { createLogger, resolveVersion } from '@agent-fabric/core/ops';
 
 export const templateEnvTable = {
   AF_TEMPLATE_STATES_PAGE: {
@@ -72,7 +71,7 @@ export interface ServiceConfig {
 }
 
 /** Reads the normalized env contract for a service (defaults to `af-template`). */
-export function loadServiceConfig(service = 'af-template', version = pkg.version): ServiceConfig {
+export function loadServiceConfig(service = 'af-template', version = resolveVersion().version): ServiceConfig {
   const isProduction = getEnvOrFile('NODE_ENV') === 'production';
   const configuredPublicUrl = getEnvOrFile('PUBLIC_URL')?.trim() || undefined;
   if (isProduction && !configuredPublicUrl) {

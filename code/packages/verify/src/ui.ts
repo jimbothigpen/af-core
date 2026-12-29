@@ -176,7 +176,7 @@ function extractCssDeclarations(cleaned: string): Array<{ prop: string; value: s
 }
 
 /** Replaces comments with spaces while keeping line breaks intact for accurate line numbers. */
-function stripCommentsKeepLines(source: string): string {
+export function stripCommentsKeepLines(source: string): string {
   let out = '';
   let i = 0;
   const n = source.length;
@@ -228,7 +228,7 @@ function stripCommentsKeepLines(source: string): string {
 }
 
 /** Strips CSS `/* ... * /` comments while keeping line breaks and string literals intact. */
-function stripCssCommentsKeepLines(source: string): string {
+export function stripCssCommentsKeepLines(source: string): string {
   let out = '';
   let i = 0;
   const n = source.length;

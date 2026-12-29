@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const DIRECTIVE = "'use client';";
-const targets = ['../dist/ui/index.js', '../dist/next/index.js'];
+const targets = ['../dist/ui/index.js', '../dist/next/index.js', '../dist/next/shell-client.js'];
 
 for (const rel of targets) {
   const target = fileURLToPath(new URL(rel, import.meta.url));

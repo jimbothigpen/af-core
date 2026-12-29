@@ -37,6 +37,10 @@ export interface ServiceShellService {
   /** Display name shown in the brand block. Defaults to `slug`. */
   name?: string;
   /** Semantic version shown next to the service name (`v{version}`). */
+  /**
+   * @deprecated Leave it out. In a server component core resolves the version, as `/api/health` does,
+   * and replaces this; `af-verify` fails a service that passes it.
+   */
   version?: string;
   /** Optional build identifier shown in the brand tooltip (never `unknown`). */
   build?: string;

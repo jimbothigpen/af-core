@@ -9,9 +9,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { useTheme } from '../../src/ui/index.js';
 import { ServiceDocument } from '../../src/next/document.js';
-import { ServiceShell } from '../../src/next/index.js';
-
-vi.mock('next/navigation.js', () => ({ usePathname: () => '/' }));
 
 const packageRoot = resolve(import.meta.dirname, '../..');
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
@@ -108,21 +105,5 @@ describe('@agent-fabric/core/next/document ServiceDocument', () => {
 
     expect(container.querySelector('[data-testid="mode"]')?.textContent).toBe('dark');
     expect(window.localStorage.getItem('af-theme')).toBe('dark');
-  });
-
-  it('gives ServiceShell the version resolveVersion() reports, over one a service passes', () => {
-    vi.stubEnv('SERVICE_VERSION', '9.8.7');
-    for (const service of [{ slug: 'af-x' }, { slug: 'af-x', version: '1.1.1' }]) {
-      const html = renderToStaticMarkup(
-        <ServiceDocument preferencesPath={false}>
-          <ServiceShell service={service} nav={[]} session={null}>
-            <p>body</p>
-          </ServiceShell>
-        </ServiceDocument>,
-      );
-      expect(html).toContain('v9.8.7');
-      expect(html).not.toContain('v1.1.1');
-    }
-    vi.unstubAllEnvs();
   });
 });
