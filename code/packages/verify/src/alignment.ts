@@ -238,6 +238,7 @@ interface Scan {
 type Detector = (scan: Scan) => number[];
 /** What the service as a whole holds; `ownRoute` needs the entry. */
 interface Context {
+  dir: string;
   scans: readonly Scan[];
   files: readonly string[];
   entry: CatalogueEntry;
@@ -536,9 +537,61 @@ function comparedWith(node: ts.Node): readonly ts.Expression[] {
     : [];
 }
 
-/** Reading `[DONE]` from a stream; a server that writes it compares nothing. */
-const readsDone = nodes((node) => comparedWith(node).some((value) =>
-  DONE_RE.test(literalText(getTs().isIdentifier(value) ? constValue(value as ts.Identifier) : value) ?? '')));
+/** Resolve constant string expressions, including `+` concatenation and `const` identifiers. */
+function evalString(node: ts.Node | undefined, seen = new Set<ts.Identifier>()): string | undefined {
+  if (!node) return undefined;
+  const direct = literalText(node);
+  if (direct !== undefined) return direct;
+  const t = getTs();
+  if (t.isParenthesizedExpression(node) || t.isAsExpression(node) || t.isSatisfiesExpression(node) ||
+    t.isNonNullExpression(node)) {
+    return evalString(node.expression, seen);
+  }
+  if (t.isIdentifier(node)) {
+    if (seen.has(node)) return undefined;
+    seen.add(node);
+    return evalString(constValue(node), seen);
+  }
+  if (t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.PlusToken) {
+    const left = evalString(node.left, seen);
+    const right = evalString(node.right, seen);
+    return left !== undefined && right !== undefined ? `${left}${right}` : undefined;
+  }
+  if (t.isTemplateExpression(node)) {
+    let text = node.head.text;
+    for (const span of node.templateSpans) {
+      const part = evalString(span.expression, seen);
+      if (part === undefined) return undefined;
+      text += `${part}${span.literal.text}`;
+    }
+    return text;
+  }
+  return undefined;
+}
+
+/** Manual SSE client stream parser: `getReader()` + `TextDecoder` + `data:` line/prefix check. */
+function sseStreamParser(scan: Scan): number[] {
+  const t = getTs();
+  const readerLines: number[] = [];
+  let hasDecoder = false;
+  let hasDataCheck = false;
+  walkNodes(scan.source.ast, (node) => {
+    const name = callee(node);
+    if (name && /(?:^|\.)getReader$/.test(name)) readerLines.push(lineOf(node));
+    if (name === 'TextDecoder' || name === 'TextDecoderStream') hasDecoder = true;
+    const text = evalString(node) ?? stringText(node);
+    if (text !== undefined && /^data:\s*$/i.test(text)) hasDataCheck = true;
+    if (t.isRegularExpressionLiteral(node) && /\^data:/i.test(node.text)) hasDataCheck = true;
+  });
+  return readerLines.length > 0 && hasDecoder && hasDataCheck ? readerLines : [];
+}
+
+/** Reading `[DONE]` from a stream (or manually parsing SSE with `getReader` + `TextDecoder` + `data:`). */
+const readsDone: Detector = (scan) => {
+  const literalMatches = nodes((node) => comparedWith(node).some((value) =>
+    DONE_RE.test(evalString(value) ?? '')))(scan);
+  return literalMatches.length > 0 ? literalMatches : sseStreamParser(scan);
+};
 
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
@@ -637,8 +690,12 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     const target = (node as ts.CallExpression).arguments[0];
     return target !== undefined && !(stringText(target) ?? '').startsWith('/');
   }),
-  'custom webhook fetch + HMAC signing': ({ source, imports }) =>
-    /webhook/i.test(source.text) ? imports.filter((item) => item.name === 'createHmac').map((item) => item.line) : [],
+  'custom webhook fetch + HMAC signing': (scan) => {
+    if (callsFetch(scan).length === 0) return [];
+    const importLines = scan.imports.filter((item) => item.name === 'createHmac').map((item) => item.line);
+    const callLines = nodes((node) => /(?:^|\.)createHmac$/.test(callee(node) ?? ''))(scan);
+    return [...new Set([...importLines, ...callLines])].sort((a, b) => a - b);
+  },
   'new Redis(process.env.REDIS_URL)': calls(/^(?:Redis|IORedis)$/),
   'redis.get / redis.setex wrappers': calls(/^redis\.(?:get|setex)$/i),
   'SET key val NX PX Lua unlock scripts': strings(/redis\.call\(\s*['"]del['"]/i),
@@ -657,8 +714,19 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   }),
   'js-tiktoken direct wiring': packages(['js-tiktoken']),
   'langchain text splitters': packages(['@langchain/textsplitters', 'langchain/text_splitter']),
-  'custom ReadableStream SSE encoders': ({ source }) =>
-    source.text.includes('text/event-stream') ? nodes((node) => callee(node) === 'ReadableStream')({ source, imports: [] }) : [],
+  'custom ReadableStream SSE encoders': (scan) => {
+    const streamLines = nodes((node) => callee(node) === 'ReadableStream')(scan);
+    if (streamLines.length === 0) return [];
+    let hasSseAst = false;
+    walkNodes(scan.source.ast, (node) => {
+      if (hasSseAst) return;
+      const text = evalString(node) ?? stringText(node);
+      if (text !== undefined && (/text\/event-stream/i.test(text) || /(?:^|\n)(?:data|event):[^\n]*\n\n/.test(text))) {
+        hasSseAst = true;
+      }
+    });
+    return hasSseAst ? streamLines : [];
+  },
   'custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers': strings(/\/audio\/(?:transcriptions|speech)\b/),
   '@tanstack/react-table wrappers': packages(['@tanstack/react-table']),
   'custom HTML tables': jsx(/^table$/),
@@ -685,21 +753,106 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'presidio clients': strings(/presidio/i),
 };
 
+interface RouteSpec {
+  kind: 'api' | 'page';
+  pattern: RegExp;
+}
+
 /** Own route handlers and pages: the file, with what it imports locally, takes nothing of the entry. */
-const ROUTES: Readonly<Record<string, RegExp>> = {
-  'custom /api/auth/login and /api/local-users routes': /\/api\/(?:auth\/(?:login|local-users)|local-users)(?:\/.*)?\/route\.[jt]s$/,
-  'custom /api/audit GET handlers': /\/api\/audit\/route\.[jt]s$/,
-  'custom /api/capabilities handlers': /\/api\/capabilities\/route\.[jt]s$/,
-  'custom /health and /ready route handlers': /\/(?:health|ready)\/route\.[jt]s$/,
-  'custom /.well-known/oauth-protected-resource handlers': /\/\.well-known\/oauth-protected-resource(?:\/.*)?\/route\.[jt]s$/,
-  'custom /settings pages': /\/settings\/page\.[jt]sx$/,
+const ROUTES: Readonly<Record<string, RouteSpec>> = {
+  'custom /api/auth/login and /api/local-users routes': {
+    kind: 'api',
+    pattern: /^\/(?:api\/(?:v\d+\/)?)?(?:auth\/login|(?:auth\/)?local-users)(?:\/|$)/,
+  },
+  'custom /api/audit GET handlers': {
+    kind: 'api',
+    pattern: /^\/(?:api\/(?:v\d+\/)?)?audit(?:\/|$)/,
+  },
+  'custom /api/capabilities handlers': {
+    kind: 'api',
+    pattern: /^\/(?:api\/(?:v\d+\/)?)?capabilities(?:\/|$)/,
+  },
+  'custom /health and /ready route handlers': {
+    kind: 'api',
+    pattern: /^\/(?:api\/(?:v\d+\/)?)?(?:healthz?|readyz?)(?:\/|$)/,
+  },
+  'custom /.well-known/oauth-protected-resource handlers': {
+    kind: 'api',
+    pattern: /^\/\.well-known\/oauth-protected-resource(?:\/|$)/,
+  },
+  'custom /settings pages': {
+    kind: 'page',
+    pattern: /^\/settings(?:\/|$)/,
+  },
 };
 
-/** Files that exist only as an own version. */
-const FILES: Readonly<Record<string, RegExp>> = {
-  'hand-written openapi.json': /(?:^|\/)openapi\.json$/,
-  'shadcn/ui duplicates': /(?:^|\/)components\/ui\/(?:button|input|card|tabs)\.[jt]sx$/i,
-};
+const HTTP_ROUTE_METHODS = /^(?:get|post|put|patch|delete|head|options|all|use)$/i;
+const CLIENT_HTTP_CALLEE = /^(?:axios|http|https|fetch)$/i;
+const UI_PRIMITIVE_NAME_RE = /^(?:Button|Input|Card|Tabs|Badge|Dialog|Select|Label|Textarea|Switch|Checkbox|Table|Tooltip)$/;
+
+/** Route paths (file-based and AST-registered) in `scan` matching `spec`. */
+function matchingRouteLines(scan: Scan, spec: RouteSpec): number[] {
+  const t = getTs();
+  const file = `/${scan.source.file}`;
+  const fileMatch = spec.kind === 'page'
+    ? (/(?:^|\/)app\/(.*\/)?page\.[cm]?[jt]sx?$/.exec(file) ?? /(?:^|\/)pages\/(?!api\/)(.*)\.[cm]?[jt]sx?$/.exec(file))
+    : (/(?:^|\/)app\/(.*\/)?route\.[cm]?[jt]sx?$/.exec(file) ?? /(?:^|\/)pages\/(api\/.*)\.[cm]?[jt]sx?$/.exec(file));
+  if (fileMatch) {
+    const raw = (fileMatch[1] ?? '').replace(/\/$/, '').replace(/\/index$/, '');
+    const normalized = `/${raw.split('/').filter((seg) => seg && !/^\(.*\)$/.test(seg)).join('/')}`;
+    if (spec.pattern.test(normalized)) return [1];
+  }
+  if (spec.kind === 'page') return [];
+  const lines: number[] = [];
+  walkNodes(scan.source.ast, (node) => {
+    if (!t.isCallExpression(node)) return;
+    const target = callee(node);
+    if (!target) return;
+    if (target === 'route' && /^(?:get|post|put|patch|delete|head|options)$/i.test(literalText(node.arguments[0]) ?? '')) {
+      const path = literalText(node.arguments[1]);
+      if (path && spec.pattern.test(path)) lines.push(lineOf(node));
+      return;
+    }
+    const dot = target.lastIndexOf('.');
+    if (dot < 0) return;
+    const receiver = target.slice(0, dot);
+    const method = target.slice(dot + 1);
+    if (CLIENT_HTTP_CALLEE.test(receiver) || !HTTP_ROUTE_METHODS.test(method)) return;
+    const path = literalText(node.arguments[0]);
+    if (!path || !spec.pattern.test(path)) return;
+    if (node.arguments.slice(1).some((arg) =>
+      t.isArrowFunction(arg) || t.isFunctionExpression(arg) || t.isIdentifier(arg) || t.isCallExpression(arg))) {
+      lines.push(lineOf(node));
+    }
+  });
+  return lines;
+}
+
+/** True when `path` in `dir` is a hand-written OpenAPI/Swagger JSON schema. */
+function isOpenApiJson(dir: string, path: string): boolean {
+  if (!/(?:^|\/)(?:openapi|swagger)\.json$/i.test(path)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(join(dir, path), 'utf8')) as unknown;
+    return isObject(parsed) &&
+      (typeof parsed.openapi === 'string' || typeof parsed.swagger === 'string') &&
+      (isObject(parsed.paths) || isObject(parsed.components));
+  } catch {
+    return false;
+  }
+}
+
+/** AST detection for shadcn/ui primitive duplicates (excluding test/script files via `own`). */
+function shadcnDuplicateLines(scan: Scan): number[] {
+  const t = getTs();
+  if (!/\.[jt]sx$/i.test(scan.source.file)) return [];
+  const inUiDir = /(?:^|\/)components\/ui\/[^/]+\.[jt]sx$/i.test(scan.source.file);
+  const usesShadcnDeps = scan.imports.some((item) =>
+    item.module.startsWith('@radix-ui/react-') || item.module === 'class-variance-authority');
+  if (!inUiDir && !usesShadcnDeps) return [];
+  return nodes((node) =>
+    (t.isFunctionDeclaration(node) || t.isVariableDeclaration(node)) &&
+    UI_PRIMITIVE_NAME_RE.test(node.name?.getText() ?? ''))(scan);
+}
 
 const PACKAGE_NAME_RE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][a-z0-9.-]*(?:\/[a-z0-9][a-z0-9.-]*)*$/;
 
@@ -723,14 +876,20 @@ const takes = (entry: CatalogueEntry, item: Imported): boolean =>
   item.name !== undefined && ((entry.exports[item.module]?.includes(item.name) ?? false) ||
     (item.module.startsWith('@agent-fabric/core/') && (entry.includedIn?.includes(item.name) ?? false)));
 
-function reachesEntry(start: Scan, { scans, entry }: Context): boolean {
+function reachesEntry(start: Scan, { scans, files, entry }: Context): boolean {
   const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));
   const known = new Set(byFile.keys());
+  const allFiles = new Set(files);
   const seen = new Set<Scan>([start]);
   for (const scan of seen) {
     if (scan.imports.some((item) => takes(entry, item))) return true;
-    for (const item of scan.imports) {
-      const next = byFile.get(localFile(scan.source.file, item.module, known) ?? '');
+    const root = packageRoot(scan.source.file, allFiles);
+    for (const module of loadedModules(scan)) {
+      const target = root && module.startsWith('@/')
+        ? localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
+          localFile(`${root}package.json`, `./${module.slice(2)}`, known)
+        : localFile(scan.source.file, module, known);
+      const next = target ? byFile.get(target) : undefined;
       if (next) seen.add(next);
     }
   }
@@ -823,11 +982,19 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
 
   const route = ROUTES[text];
   if (route) {
-    return own.filter((scan) => route.test(`/${scan.source.file}`) && !reachesEntry(scan, context))
-      .map((scan) => at(scan.source.file, 1));
+    return own.flatMap((scan) => {
+      const lines = matchingRouteLines(scan, route);
+      return lines.length > 0 && !reachesEntry(scan, context) ? [at(scan.source.file, lines[0]!)] : [];
+    });
   }
-  const file = FILES[text];
-  if (file) return context.files.filter((path) => file.test(path)).map((path) => at(path, 1));
+  if (text === 'hand-written openapi.json') {
+    return context.files
+      .filter((path) => !TEST_PATH_RE.test(path) && !SCRIPT_PATH_RE.test(path) && isOpenApiJson(context.dir, path))
+      .map((path) => at(path, 1));
+  }
+  if (text === 'shadcn/ui duplicates') {
+    return own.flatMap((scan) => shadcnDuplicateLines(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
+  }
   const detector = DETECTORS[text] ?? (PACKAGE_NAME_RE.test(text) ? packages([text]) : undefined);
   if (!detector) return undefined;
   // `safe-fetch` protects a server, so a fetch in the browser is no own version.
@@ -1091,7 +1258,7 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     const own: AlignmentFinding[] = [];
     const notSearched: string[] = [];
     for (const text of entry.replaces) {
-      const found = search(text, { scans, files, entry });
+      const found = search(text, { dir, scans, files, entry });
       if (found) own.push(...found);
       else notSearched.push(text);
     }
