@@ -430,10 +430,11 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'isOpenDevMode',
         'requireAuthConfigured',
         'resolveAuthMode',
+        'resolvePublicUrl',
       ],
     },
-    appliesWhen: 'The service resolves its authentication mode, proxy trust, or client IP.',
-    replaces: ['AUTH_MODE env checks', 'x-forwarded-for parsing'],
+    appliesWhen: 'The service resolves its authentication mode, proxy trust, public URL, or client IP.',
+    replaces: ['AUTH_MODE env checks', 'x-forwarded-for parsing', 'x-forwarded-host/PUBLIC_URL resolution'],
     required: true,
   }),
   entry({

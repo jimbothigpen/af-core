@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { getEnvBool, getEnvOrFile } from '@agent-fabric/core/config';
-import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
+import { errorCodes } from '@agent-fabric/core/contract';
 import { createScopeMatcher } from '@agent-fabric/core/mcp';
 import { apiError } from '@agent-fabric/core/ops';
 import {
@@ -38,6 +38,7 @@ import {
   localLoginThrottleResponse,
   resolveLocalUserBySubject,
   resolveLocalUserStore,
+  resolvePublicUrl,
   revokeLocalUserSession,
   sessionCookieName,
   throttleLocalLogin,
@@ -76,7 +77,7 @@ function resolveCookieSecure(env: NodeJS.ProcessEnv = process.env): boolean | un
 }
 
 function resolveEffectivePublicUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return readCoreEnv('PUBLIC_URL', env)?.trim() || config.publicUrl;
+  return resolvePublicUrl({ env, fallback: config.publicUrl });
 }
 
 export async function getStoredSessionManager(env: NodeJS.ProcessEnv = process.env): Promise<AsyncSessionManager> {
