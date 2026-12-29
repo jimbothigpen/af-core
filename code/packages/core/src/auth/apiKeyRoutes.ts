@@ -9,6 +9,7 @@
  */
 
 import { paginateList } from '../contract/http.js';
+import { serviceRightCovers } from '../contract/rights.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
@@ -91,6 +92,12 @@ export interface ApiKeyRoutesOptions {
   onError?: (error: unknown, context: RouteErrorContext<ApiKeyRouteAction>) => void;
   /** Optional resolver for the `userId` stored on created keys (defaults to `null`; `createdBy` still records `actor.subject`). */
   userId?: (actor: Actor) => string | null;
+  /**
+   * Short lower-case service name. When given, an actor with `<service>:admin`
+   * (or `*`) in `scopes` or `grants` counts as admin (`canManageAll`) and may
+   * grant `<service>:*` scopes.
+   */
+  service?: string;
 }
 
 export interface ApiKeyHandlers {
@@ -160,7 +167,17 @@ function resolveStore(options: ApiKeyRoutesOptions, tenantId: string): DbApiKeyS
   return typeof options.store === 'function' ? options.store(tenantId) : options.store;
 }
 
+function isServiceAdmin(actor: Actor, service?: string): boolean {
+  if (!service) return false;
+  return [...(actor.scopes ?? []), ...(actor.grants ?? [])].some((held) =>
+    serviceRightCovers(service, held, `${service}:admin`),
+  );
+}
+
 async function resolveCanManageAll(options: ApiKeyRoutesOptions, actor: Actor): Promise<boolean> {
+  if (isServiceAdmin(actor, options.service)) {
+    return true;
+  }
   if (typeof options.canManageAll === 'function') {
     return Boolean(await options.canManageAll(actor));
   }
@@ -228,6 +245,7 @@ function assertScopesPermitted(
   actor: Actor,
   manageAll: boolean,
   allowedScopes: readonly string[] | undefined,
+  service?: string,
 ): void {
   if (allowedScopes !== undefined) {
     const allowedSet = new Set(allowedScopes);
@@ -240,10 +258,14 @@ function assertScopesPermitted(
 
   const hasExplicitActorScopes = actor.scopes !== undefined || actor.grants !== undefined;
   if (hasExplicitActorScopes) {
-    const actorScopes = new Set([...(actor.scopes ?? []), ...(actor.grants ?? [])]);
-    if (actorScopes.has('*')) return;
+    const actorScopes = [...(actor.scopes ?? []), ...(actor.grants ?? [])];
+    const actorScopeSet = new Set(actorScopes);
+    if (actorScopeSet.has('*')) return;
     for (const scope of requestedScopes) {
-      if (!actorScopes.has(scope)) {
+      const covered =
+        actorScopeSet.has(scope) ||
+        (Boolean(service) && actorScopes.some((held) => serviceRightCovers(service!, held, scope)));
+      if (!covered) {
         throw new ForbiddenError(`Cannot grant scope "${scope}" you do not hold`);
       }
     }
@@ -403,7 +425,7 @@ export async function handleCreateApiKey(
     const rateLimitRpm = parseOptionalRateLimitRpm(rawBody.rateLimitRpm);
 
     const manageAll = await resolveCanManageAll(options, actor);
-    assertScopesPermitted(scopes, actor, manageAll, options.allowedScopes);
+    assertScopesPermitted(scopes, actor, manageAll, options.allowedScopes, options.service);
 
     const store = resolveStore(options, tenantId);
     if (!storeMatchesTenant(store, tenantId)) {

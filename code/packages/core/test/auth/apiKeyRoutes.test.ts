@@ -501,4 +501,105 @@ describe('apiKeyRoutes', () => {
     // The revoked key remains when the store cannot delete it.
     expect((await fullStore.list())[0]?.id).toBe(created.id);
   });
+
+  it('with `service`, accepts `<svc>:admin`, `<svc>:*`, and `*` via Bearer without CSRF, and rejects `<svc>:config:write` and `other:admin` with 403', async () => {
+    const store = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });
+    const audit = createInMemoryAuditStore();
+
+    // Seed another user's key so we can test listing/revoking/deleting across users.
+    const otherKey = await store.create({
+      name: 'other-user-key',
+      userId: user2Id,
+      scopes: ['svc:read'],
+      createdBy: user2Id,
+    });
+
+    const makeRouter = (service?: string) =>
+      createApiKeyRoutes({
+        store,
+        service,
+        authenticate: (req) => {
+          const token = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+          if (!token) return null;
+          const [field, scope] = token.split('|');
+          return createActor({
+            subject: user1Id,
+            tenantId: 'acme',
+            authMethod: 'api_key',
+            roles: ['user'],
+            ...(field === 'grants' ? { grants: [scope!] } : { scopes: [scope!] }),
+          });
+        },
+        audit,
+      });
+
+    const router = makeRouter('svc');
+    const bearer = (scope: string, field: 'scopes' | 'grants' = 'scopes') => ({
+      authorization: `Bearer ${field}|${scope}`,
+    });
+
+    // <svc>:admin, <svc>:*, and * (in scopes or grants) list all tenant keys and create keys with svc scopes without CSRF headers.
+    for (const [field, scope] of [
+      ['scopes', 'svc:admin'],
+      ['grants', 'svc:admin'],
+      ['scopes', 'svc:*'],
+      ['scopes', '*'],
+    ] as const) {
+      const listRes = await router(jsonReq('/api/keys', 'GET', undefined, bearer(scope, field)));
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as { items: Array<{ id: string }> };
+      expect(listed.items.some((item) => item.id === otherKey.record.id)).toBe(true);
+
+      const createRes = await router(
+        jsonReq('/api/keys', 'POST', { name: `k-${field}-${scope}`, scopes: ['svc:read'] }, bearer(scope, field)),
+      );
+      expect(createRes.status).toBe(201);
+    }
+
+    // <svc>:admin cannot grant another service's right.
+    expect(
+      (
+        await router(
+          jsonReq('/api/keys', 'POST', { name: 'cross-svc', scopes: ['other:read'] }, bearer('svc:admin')),
+        )
+      ).status,
+    ).toBe(403);
+
+    // <svc>:config:write, other:admin, other:*, and plain admin get 403 when granting svc:read and cannot see/revoke otherKey.
+    for (const denied of ['svc:config:write', 'other:admin', 'other:*', 'admin']) {
+      expect(
+        (await router(jsonReq('/api/keys', 'POST', { name: 'denied', scopes: ['svc:read'] }, bearer(denied)))).status,
+      ).toBe(403);
+      const listRes = await router(jsonReq('/api/keys', 'GET', undefined, bearer(denied)));
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as { items: Array<{ id: string }> };
+      expect(listed.items.some((item) => item.id === otherKey.record.id)).toBe(false);
+    }
+
+    // <svc>:admin can revoke and permanently delete another user's key without CSRF headers.
+    expect((await router(jsonReq(`/api/keys/${otherKey.record.id}`, 'DELETE', undefined, bearer('svc:admin')))).status).toBe(200);
+    expect(
+      (await router(jsonReq(`/api/keys/${otherKey.record.id}?permanent=true`, 'DELETE', undefined, bearer('svc:admin')))).status,
+    ).toBe(200);
+
+    // Without `service`, nothing changes: svc:admin cannot list other user's key or grant svc:read.
+    const ownOnlyKey = await store.create({
+      name: 'user2-only',
+      userId: user2Id,
+      scopes: ['svc:read'],
+      createdBy: user2Id,
+    });
+    const noServiceRouter = makeRouter(undefined);
+    const noSvcList = await noServiceRouter(jsonReq('/api/keys', 'GET', undefined, bearer('svc:admin')));
+    expect(((await noSvcList.json()) as { items: Array<{ id: string }> }).items.some((i) => i.id === ownOnlyKey.record.id)).toBe(
+      false,
+    );
+    expect(
+      (
+        await noServiceRouter(
+          jsonReq('/api/keys', 'POST', { name: 'no-svc', scopes: ['svc:read'] }, bearer('svc:admin')),
+        )
+      ).status,
+    ).toBe(403);
+  });
 });

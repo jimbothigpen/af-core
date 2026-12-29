@@ -174,6 +174,55 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         expect(errRes.status).toBe(503);
         expect(steps).toEqual(['audit']);
       });
+
+      it('with `service`, accepts `<svc>:admin`, `<svc>:*`, and `*` via Bearer without CSRF, and rejects `<svc>:config:write` and `other:admin` with 403', async () => {
+        await writeMutationAudit(client, { actor: 'alice', action: 'api_key.create', tenantId: 'acme' });
+
+        const makeRouter = (service?: string) =>
+          createAuditRoutes({
+            client,
+            service,
+            authenticate: (req) => {
+              const token = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+              if (!token) return null;
+              const [field, scope] = token.split('|');
+              return createActor({
+                subject: `key-${token}`,
+                tenantId: 'acme',
+                authMethod: 'api_key',
+                roles: ['user'],
+                ...(field === 'grants' ? { grants: [scope!] } : { scopes: [scope!] }),
+              });
+            },
+          });
+
+        const router = makeRouter('svc');
+        const req = (scope: string, field: 'scopes' | 'grants' = 'scopes') =>
+          new Request('http://localhost/api/audit', {
+            headers: { authorization: `Bearer ${field}|${scope}` },
+          });
+
+        for (const [field, scope] of [
+          ['scopes', 'svc:admin'],
+          ['grants', 'svc:admin'],
+          ['scopes', 'svc:*'],
+          ['scopes', '*'],
+        ] as const) {
+          const res = await router(req(scope, field));
+          expect(res.status).toBe(200);
+          const body = (await res.json()) as { items: Array<{ action: string }> };
+          expect(body.items).toHaveLength(1);
+        }
+
+        for (const denied of ['svc:config:write', 'other:admin', 'other:*', 'admin']) {
+          expect((await router(req(denied))).status).toBe(403);
+        }
+
+        const noServiceRouter = makeRouter(undefined);
+        for (const scope of ['svc:admin', '*']) {
+          expect((await noServiceRouter(req(scope))).status).toBe(403);
+        }
+      });
     },
   );
 }
