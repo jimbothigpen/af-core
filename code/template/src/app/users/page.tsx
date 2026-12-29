@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { DataTable, PageHeader, SearchField, Section, Toolbar, useSearchParam } from '@agent-fabric/core/ui';
+import { AuthGate, DataTable, PageHeader, SearchField, Section, Toolbar, useSearchParam } from '@agent-fabric/core/ui';
 import type { LocalUserListItem } from '@agent-fabric/core/ui';
 
 export default function UsersReferencePage() {
@@ -26,23 +26,25 @@ export default function UsersReferencePage() {
   );
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Users" description="Manage local users and access from the Settings panel." />
-      <Section title="Directory">
-        <Toolbar>
-          <SearchField label="Search users" placeholder="Name or email" resultCount={rows.length} onSearch={() => undefined} />
-        </Toolbar>
-        {error ? <p role="alert">{error}</p> : null}
-        <DataTable
-          rows={rows}
-          getRowKey={(user) => user.id}
-          columns={[
-            { key: 'username', header: 'Username' },
-            { key: 'displayName', header: 'Name' },
-            { key: 'email', header: 'Email' },
-          ]}
-        />
-      </Section>
-    </div>
+    <AuthGate>
+      <div className="space-y-6">
+        <PageHeader title="Users" description="Manage local users and access from the Settings panel." />
+        <Section title="Directory">
+          <Toolbar>
+            <SearchField label="Search users" placeholder="Name or email" resultCount={rows.length} onSearch={() => undefined} />
+          </Toolbar>
+          {error ? <p role="alert">{error}</p> : null}
+          <DataTable
+            rows={rows}
+            getRowKey={(user) => user.id}
+            columns={[
+              { key: 'username', header: 'Username' },
+              { key: 'displayName', header: 'Name' },
+              { key: 'email', header: 'Email' },
+            ]}
+          />
+        </Section>
+      </div>
+    </AuthGate>
   );
 }

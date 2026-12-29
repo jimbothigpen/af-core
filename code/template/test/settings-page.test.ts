@@ -47,6 +47,7 @@ import { SettingsPanel } from '../src/components/settings-panel';
 import SettingsRoutePage from '../src/app/settings/page';
 import AssistantRoutePage from '../src/app/assistant/page';
 import RootLayout from '../src/app/layout';
+import { getCurrentPublicUser } from '@/lib/auth';
 
 const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
 
@@ -258,6 +259,16 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
   });
 
   it('renders exactly one Settings entry in the root layout shell', async () => {
+    vi.mocked(getCurrentPublicUser).mockResolvedValueOnce({
+      id: 'user-1',
+      username: 'alice',
+      displayName: 'Alice User',
+      email: 'alice@example.test',
+      role: 'user',
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
     const element = await RootLayout({ children: createElement('div', null, 'body') });
     const html = renderToStaticMarkup(element);
     const settingsMatches = html.match(/href="\/settings"/g) ?? [];

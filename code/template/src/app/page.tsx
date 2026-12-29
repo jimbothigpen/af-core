@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { PageHeader, StatusPill } from '@agent-fabric/core/ui';
+import { AuthGate, PageHeader, StatusPill } from '@agent-fabric/core/ui';
 import { getCurrentPublicUser } from '@/lib/auth';
 import { config } from '@/lib/server';
 
@@ -9,7 +9,7 @@ export default async function HomePage() {
   const user = await getCurrentPublicUser(await cookies()).catch(() => null);
 
   return (
-    <>
+    <AuthGate>
       <PageHeader title={config.service} />
       <p className="text-sm opacity-80">
         Reference Agent Fabric service. Shared chrome, config, and health/MCP contracts come from
@@ -27,6 +27,6 @@ export default async function HomePage() {
           <dd>{config.isProduction ? 'production' : 'development'}</dd>
         </dl>
       ) : null}
-    </>
+    </AuthGate>
   );
 }
