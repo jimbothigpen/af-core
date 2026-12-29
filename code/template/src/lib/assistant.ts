@@ -11,7 +11,7 @@ import {
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { adminCsrf, authorizeActor, getSettingsManager, lazy, logRouteError, unavailable } from './admin';
 import { loadModels, resolveChatRole } from './models';
-import { getDb, migrate } from './server';
+import { config, getDb, migrate } from './server';
 import { settingsSchema } from './settings';
 
 const getRoutes = lazy(async (env) => {
@@ -22,11 +22,13 @@ const getRoutes = lazy(async (env) => {
   const audit = createDbAuditStore(db);
   const csrf = adminCsrf(env);
   const onError = logRouteError('assistant');
+  const service = config.service.replace(/^af-/, '');
   return {
     manager,
     agents: createAgentDefinitionRoutes({
       agents: [SETTINGS_AGENT_DEFINITION],
       settings: manager,
+      service,
       authorize,
       audit,
       csrf,
@@ -40,6 +42,7 @@ const getRoutes = lazy(async (env) => {
         manager,
         modelRoles: { resolveRole: (role: string) => resolveChatRole(models, role, env) },
         env,
+        service,
         authorize,
         audit,
         csrf,

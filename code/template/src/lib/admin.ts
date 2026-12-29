@@ -43,6 +43,7 @@ export async function authorizeActor(request: Request, env: NodeJS.ProcessEnv): 
     tenantId: result.tenantId,
     authMethod: result.authMethod,
     roles: coversRight(result.scopes, ADMIN_RIGHT) ? ['admin'] : [],
+    scopes: result.scopes,
   });
 }
 
