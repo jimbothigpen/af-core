@@ -112,7 +112,7 @@ export function sections(settingsSchema: SettingsSchema, authentication: Standar
 }
 ```
 
-- `authorize(request)` returns the `Actor` for a session or an API key; only the role `admin` (or the scope `*`) gets through. For API keys, derive the role with `deriveKeyRole`.
+- `authorize(request)` returns the `Actor` for a session or an API key; only the role `admin` (or the scope `*`, or `<service>:config:write` when `service` is passed) gets through. For API keys, derive the role with `deriveKeyRole`.
 - Add `buildSettingsOpenApiRoutes()` to the OpenAPI description.
 - `PATCH` takes `{ key: value }`. `null` removes the saved value; `********` keeps a secret. A key set by its environment variable is locked, unless a value was saved earlier: the saved value then applies, as in `ConfigManager`.
 - A change reaches other replicas through `createConfigInvalidation` and `manager.subscribe()`. Server code must read the value where it uses it, not copy it at startup; a setting that cannot work that way gets `restart: true`.
@@ -570,7 +570,7 @@ Inside a transaction, use `createMutationAuditor`, not `writeAudit`. `writeAudit
 | `listAudit` | `tenantId`, `filter` (`actor`, `authMethod`, `resourceType`, `resourceId`, `action`, `ip`, `from`, `to`), `cursor`, `limit` | `tenantId: 'default'`, `limit: 50`, `maxLimit: 200` | Keyset pagination using `encodeCursor` / `decodeCursor`; `filter.ip` requires `auditMigrations` |
 | `auditAppendOnly` | Migration | opt-in | Installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_logs` |
 | `redactText` | `text` | — | Strips credentials in URLs, labelled/JSON/header secrets, PEM blocks, bearer credentials, prefixed keys, and provider tokens (GitHub, Slack, GitLab, AWS, Google, npm, Hugging Face, Vault, OpenBao, JWT, `whsec_`, `af_live_`, `enc:v1`/`enc:v2`) (`redactSensitiveText` is an alias) |
-| `createAuditRoutes` | `client`, `authenticate`, `canRead`, `basePath`, `maxLimit`, `backend`, `onError` | `canRead`: `'admin'` role, `basePath: '/api/audit'`, `maxLimit: 200` | Returns `{ items, nextCursor }` with `Cache-Control: no-store` |
+| `createAuditRoutes` | `client`, `authenticate`, `canRead`, `basePath`, `maxLimit`, `backend`, `onError`, `service` | `canRead`: `'admin'` role, `basePath: '/api/audit'`, `maxLimit: 200` | Returns `{ items, nextCursor }` with `Cache-Control: no-store`. When `service` is set, `<service>:admin` or `*` in `scopes`/`grants` may read the audit log |
 
 ### What changes for users
 

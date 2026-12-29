@@ -93,7 +93,7 @@ API first: every action and setting has a described address that accepts an API 
 
 - Rule 1 also compares `eslint.config.mjs` with the template's.
 - Rule 4 reads `Dockerfile`: the final stage and the stages it starts from.
-- Rule 9 reads the addresses of Next.js routes. It also finds other names for core's addresses (such as `/api/api-keys` or `/api/healthz`) written in source files; tests are not read. Plural nouns are judged by spelling, and only in Next.js routes.
+- Rule 9 reads the addresses of Next.js routes (accepting `/api/a2a` and `/api/user/preferences` as core-owned routes). It also finds other names for core's addresses (such as `/api/api-keys` or `/api/healthz`) written in source files; tests are not read. Plural nouns are judged by spelling, and only in Next.js routes.
 - A service without `package.json` is in another language: rules 2 and 3, the `.mjs` configuration files and the Node image of rule 4 are not checked (rule 12).
 
 An exception approved by the operator goes into `af-verify.json`, in the form of the alignment exceptions. The id is `rule-<n>`; `files` lists paths or `dir/*` and covers only findings of that rule in those files. A path without a finding is an error.
