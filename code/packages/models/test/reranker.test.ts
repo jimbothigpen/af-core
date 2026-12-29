@@ -733,6 +733,41 @@ describe('RerankerClient targets, queue and time limits', () => {
     expect((await next).reranked).toBe(true);
   });
 
+  it('races only free targets and queues only when every target is busy', async () => {
+    const { calls, fetch } = manualFetch();
+    const targets = [1, 2].map((n) => ({ baseUrl: `http://subset-${n}.test` }));
+    const blocker = new RerankerClient({ baseUrl: targets[0]!.baseUrl, maxConcurrent: 1, fetch });
+    const held = blocker.rerank(request('held'));
+    const client = new RerankerClient({
+      targets, raceFreeTargets: true, maxConcurrent: 1, maxQueue: 1, fetch,
+    });
+    const active = client.rerank(request('active'));
+    const waiting = client.rerank(request('waiting'));
+    await sleep(5);
+    expect(calls.map((c) => [c.body.query, c.url])).toEqual([
+      ['held', 'http://subset-1.test/rerank'],
+      ['active', 'http://subset-2.test/rerank'],
+    ]);
+    expect((await client.rerank(request('overflow'))).reason).toBe('busy');
+    calls[1]!.reply();
+    await sleep(5);
+    expect(calls[2]!.body.query).toBe('waiting');
+    expect(calls[2]!.url).toBe('http://subset-2.test/rerank');
+    calls[0]!.reply();
+    calls[2]!.reply();
+    await Promise.all([held, active, waiting]);
+  });
+
+  it('cancels an unmanaged request even when its transport ignores abort', async () => {
+    const { calls, fetch } = manualFetch();
+    const client = new RerankerClient({ baseUrl: 'http://plain-abort.test', fetch });
+    const controller = new AbortController();
+    const pending = client.rerank(request('a'), { signal: controller.signal });
+    controller.abort();
+    expect(await pending).toMatchObject({ failOpen: true, reason: 'aborted' });
+    expect(calls[0]!.signal.aborted).toBe(true);
+  });
+
   it('rejects invalid targets and limits', () => {
     const baseUrl = 'http://bad.example.test';
     expect(() => new RerankerClient({ targets: [] })).toThrow(/targets/);

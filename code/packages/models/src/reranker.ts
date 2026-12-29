@@ -59,6 +59,12 @@ export interface RerankerClientOptions {
    * is over, the given order comes back with `reason: 'busy'`.
    */
   totalMs?: number;
+  /** Race every currently free target; first successful response wins. Default false. */
+  raceFreeTargets?: boolean;
+  /** Maximum waiting calls per client; overflow fails open with reason `busy`. Unset means unlimited. */
+  maxQueue?: number;
+  /** Maximum time spent waiting for a free target, per wait. Unset means unlimited. */
+  queueMs?: number;
 }
 
 /** One reranker service of `targets`. Unset fields come from the client options. */
@@ -76,8 +82,8 @@ export interface RerankTarget {
 export interface RerankerTargetsOptions
   extends Omit<RerankerClientOptions, 'baseUrl'> {
   /**
-   * Tried in this order, one at a time: a call asks the first free target it
-   * has not tried, and the next one when that fails.
+   * Tried in this order, one at a time by default. With `raceFreeTargets`,
+   * every currently free target is asked together; first success wins.
    */
   targets: readonly RerankTarget[];
   baseUrl?: never;
@@ -262,7 +268,8 @@ const openRequests = new Map<string, number>();
 /** A call in line for one of its targets. */
 interface Waiter {
   slots: { key: string; limit?: number }[];
-  grant: (index: number) => void;
+  grant: (indexes: number[]) => void;
+  race: boolean;
 }
 
 /** Calls waiting for a target, oldest first. */
@@ -272,20 +279,21 @@ const line: Waiter[] = [];
 function serveLine(): void {
   for (let i = 0; i < line.length; ) {
     const waiter = line[i]!;
-    const index = waiter.slots.findIndex(
-      ({ key, limit }) =>
-        limit === undefined || (openRequests.get(key) ?? 0) < limit,
-    );
-    if (index < 0) {
+    const indexes: number[] = [];
+    waiter.slots.forEach(({ key, limit }, index) => {
+      if ((!waiter.race && indexes.length > 0) ||
+          (limit !== undefined && (openRequests.get(key) ?? 0) >= limit)) return;
+      indexes.push(index);
+      if (limit !== undefined) {
+        openRequests.set(key, (openRequests.get(key) ?? 0) + 1);
+      }
+    });
+    if (indexes.length === 0) {
       i++;
       continue;
     }
     line.splice(i, 1);
-    const { key, limit } = waiter.slots[index]!;
-    if (limit !== undefined) {
-      openRequests.set(key, (openRequests.get(key) ?? 0) + 1);
-    }
-    waiter.grant(index);
+    waiter.grant(indexes);
   }
 }
 
@@ -298,29 +306,48 @@ function releaseSlot({ key, limit }: Waiter['slots'][number]): void {
 }
 
 /**
- * Waits for one of `slots` and resolves to its index, or to `null` as soon as
- * `signal` aborts; the call has then left the line.
+ * Waits for free slots and resolves to their indexes, or to `null` on abort,
+ * queue overflow, or queue timeout; the call has then left the line.
  */
 function takeSlot(
   slots: Waiter['slots'],
   signal: AbortSignal,
-): Promise<number | null> {
+  race: boolean,
+  enterQueue: () => (() => void) | undefined,
+  queueMs: number | undefined,
+): Promise<number[] | null> {
   if (signal.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
+    let exitQueue: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', leave);
+      exitQueue?.();
+    };
     const leave = () => {
-      line.splice(line.indexOf(waiter), 1);
+      const index = line.indexOf(waiter);
+      if (index < 0) return;
+      line.splice(index, 1);
+      cleanup();
       resolve(null);
     };
     const waiter: Waiter = {
       slots,
-      grant: (index) => {
-        signal.removeEventListener('abort', leave);
-        resolve(index);
+      race,
+      grant: (indexes) => {
+        cleanup();
+        resolve(indexes);
       },
     };
     signal.addEventListener('abort', leave, { once: true });
     line.push(waiter);
     serveLine();
+    if (line.includes(waiter)) {
+      exitQueue = enterQueue();
+      if (!exitQueue) leave();
+      else if (queueMs !== undefined) timer = setTimeout(leave, queueMs);
+    }
   });
 }
 
@@ -405,6 +432,10 @@ function parseRerankScores(
 export class RerankerClient {
   private readonly targets: readonly ResolvedTarget[];
   private readonly totalMs?: number;
+  private readonly raceFreeTargets: boolean;
+  private readonly maxQueue?: number;
+  private readonly queueMs?: number;
+  private waiting = 0;
   /** True when one of the queue, target or time options is set. */
   private readonly managed: boolean;
   private readonly model?: string;
@@ -428,6 +459,10 @@ export class RerankerClient {
     const maxConcurrent = optionalCount(options.maxConcurrent, 'maxConcurrent');
     const budgetMs = optionalMs(options.budgetMs, 'budgetMs');
     this.totalMs = optionalMs(options.totalMs, 'totalMs');
+    this.raceFreeTargets = options.raceFreeTargets ?? false;
+    this.maxQueue = options.maxQueue === undefined ? undefined :
+      validateNonNegativeInt(options.maxQueue, 0, 'maxQueue');
+    this.queueMs = optionalMs(options.queueMs, 'queueMs');
     this.targets = (
       targets ?? [{ baseUrl: (options as RerankerClientOptions).baseUrl }]
     ).map((target: RerankTarget) => {
@@ -445,6 +480,9 @@ export class RerankerClient {
     });
     this.managed =
       targets !== undefined ||
+      this.raceFreeTargets ||
+      this.maxQueue !== undefined ||
+      this.queueMs !== undefined ||
       this.totalMs !== undefined ||
       this.targets.some(
         (t) => t.maxConcurrent !== undefined || t.budgetMs !== undefined,
@@ -644,18 +682,43 @@ export class RerankerClient {
           key: target.key(requestModel ?? target.model),
           limit: target.maxConcurrent,
         }));
-        const index = await takeSlot(slots, signal);
-        if (index === null) break;
+        const indexes = await takeSlot(slots, signal, this.raceFreeTargets, () => {
+          if (this.maxQueue !== undefined && this.waiting >= this.maxQueue) return undefined;
+          this.waiting++;
+          return () => { this.waiting--; };
+        }, this.queueMs);
+        if (indexes === null) {
+          reason = 'busy';
+          break;
+        }
+        const selected = indexes.map((index) => untried[index]!);
+        for (const index of [...indexes].reverse()) untried.splice(index, 1);
+        const batch = new AbortController();
+        const batchSignal = AbortSignal.any([signal, batch.signal]);
+        let pending: Promise<Attempt>[] = [];
         try {
-          // Calls that started together run out together: a place freed by
-          // one must not be used by the next with no time left.
           if (deadline - Date.now() < MIN_START_MS) total.abort();
           if (signal.aborted) break;
-          const attempt = await send(untried.splice(index, 1)[0]!, signal);
+          pending = selected.map((target, i) =>
+            send(target, batchSignal).finally(() => releaseSlot(slots[indexes[i]!]!)),
+          );
+          const attempt = await new Promise<Attempt>((resolve) => {
+            let remaining = pending.length;
+            for (const work of pending) {
+              void work.then((result) => {
+                remaining--;
+                if (result.scores || remaining === 0) resolve(result);
+              });
+            }
+          });
           if (attempt.scores) return attempt;
           reason = attempt.reason;
         } finally {
-          releaseSlot(slots[index]!);
+          batch.abort();
+          await Promise.all(pending);
+          if (pending.length === 0) {
+            for (const index of indexes) releaseSlot(slots[index]!);
+          }
         }
       }
     } finally {
@@ -682,7 +745,8 @@ export class RerankerClient {
     };
 
     if (externalSignal) {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      if (externalSignal.aborted) onExternalAbort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
 
     const timer = setTimeout(() => {
@@ -744,7 +808,8 @@ export class RerankerClient {
     };
 
     try {
-      if (!this.managed) return await exchange();
+      if (controller.signal.aborted) return cutShort()!;
+      if (!this.managed && !externalSignal) return await exchange();
       // The race also ends parts of the request that ignore the signal.
       try {
         return await untilAborted(exchange(), controller.signal);
