@@ -535,6 +535,11 @@ describe('template local auth, session revocation, and local-users router', () =
         user: { id: 'oidc-template-user', label: 'OIDC User', role: 'user', authMethod: 'oidc' },
       });
       expect(JSON.stringify(hydrated)).not.toContain('provider-secret');
+      const { getDb } = await import('../src/lib/server');
+      const db = await getDb();
+      if (db.backend !== 'sqlite') throw new Error('expected the SQLite test database');
+      expect(db.sqlite.prepare('SELECT email, display_name FROM users WHERE issuer = ? AND oidc_subject = ?')
+        .all(issuer, 'oidc-template-user')).toEqual([{ email: 'oidc@example.test', display_name: 'OIDC User' }]);
       expect((await logout(new Request('http://localhost:3000/api/auth/oidc/logout', { method: 'POST', headers: { cookie: sessionCookie, origin: 'https://evil.example' } }))).status).toBe(403);
       expect((await logout(new Request('http://localhost:3000/api/auth/oidc/logout', { method: 'POST', headers: { cookie: sessionCookie } }))).status).toBe(204);
       expect(await (await session(new Request('http://localhost:3000/api/auth/session', { headers: { cookie: sessionCookie } }))).json()).toEqual({ authenticated: false, user: null });

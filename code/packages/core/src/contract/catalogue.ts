@@ -540,6 +540,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'resolveOidcAccess',
         'resolveOidcConfig',
         'revokeOidcToken',
+        'upsertOidcUser',
         'verifyIdToken',
       ],
     },
