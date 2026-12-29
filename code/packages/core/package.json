@@ -124,6 +124,7 @@
       "import": "./dist/a2a/index.js",
       "default": "./dist/a2a/index.js"
     },
+    "./styles": "./dist/styles.css",
     "./styles.css": "./dist/styles.css"
   },
   "files": [

@@ -14,9 +14,12 @@ const workspaceRoot = resolve(packageRoot, '../..');
 
 function readJsExportSpecifiers(manifestPath: string): string[] {
   const pkg = JSON.parse(readFileSync(manifestPath, 'utf8')) as PackageManifest;
-  return Object.keys(pkg.exports)
-    .filter((subpath) => !subpath.endsWith('.css'))
-    .map((subpath) => (subpath === '.' ? pkg.name : `${pkg.name}/${subpath.slice(2)}`));
+  return Object.entries(pkg.exports)
+    .filter(
+      ([subpath, target]) =>
+        !subpath.endsWith('.css') && !(typeof target === 'string' && target.endsWith('.css')),
+    )
+    .map(([subpath]) => (subpath === '.' ? pkg.name : `${pkg.name}/${subpath.slice(2)}`));
 }
 
 function loadAllExportsInCjsChild(specifiers: string[]): void {

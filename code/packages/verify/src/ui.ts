@@ -86,7 +86,7 @@ const TEST_FILE_RE = /\.(?:test|spec)\.[jt]sx?$/i;
 const FORBIDDEN_APPSHELL_SLOTS = ['sidebarHeader', 'sidebarFooter', 'topbar', 'header'] as const;
 
 const RAW_TAILWIND_COLOR_RE =
-  /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:bg|text|border|ring|divide|from|via|to|fill|stroke|placeholder|decoration|outline|shadow|accent|caret)-(?:(?:white|black)(?:\/\d{1,3})?|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d{1,3})?|\[(?:#|rgb|hsl|oklch|oklab)[^\]]*\])(?![A-Za-z0-9_-])/g;
+  /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:bg|text|border|ring|ring-offset|divide|from|via|to|fill|stroke|placeholder|decoration|outline|shadow|accent|caret)-(?:(?:white|black)(?:\/\d{1,3})?|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d{1,3})?|\[(?:#|rgb|hsl|oklch|oklab)[^\]]*\])(?![A-Za-z0-9_-])/g;
 
 const ARBITRARY_SIZE_RE =
   /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:w|min-w|max-w|h|min-h|max-h|size|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|gap-x|gap-y|space-x|space-y|text|rounded|top|right|bottom|left|inset)-\[(?!#|rgb|hsl|oklch|oklab)[^\]]+\](?![A-Za-z0-9_-])/g;
@@ -1055,12 +1055,18 @@ function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
   if (basename(rel).toLowerCase() !== 'globals.css') return [];
   const findings: UiFinding[] = [];
   const lines = cleaned.split(/\r?\n/);
-  const allowedCoreImport = /^@import\s+(?:url\s*\(\s*)?(['"])@agent-fabric\/core\/styles\.css\1\s*\)?\s*;$/;
+  const allowedCoreImport =
+    /^@import\s+(?:url\s*\(\s*)?(['"])@agent-fabric\/core\/styles(?:\.css)?\1\s*\)?\s*;$/;
   const allowedTailwind = /^@tailwind\s+(?:base|components|utilities)\s*;$/;
+  let hasCoreImport = false;
   lines.forEach((lineText, idx) => {
     const trimmed = lineText.trim();
     if (!trimmed) return;
-    if (allowedCoreImport.test(trimmed) || allowedTailwind.test(trimmed)) return;
+    if (allowedCoreImport.test(trimmed)) {
+      hasCoreImport = true;
+      return;
+    }
+    if (allowedTailwind.test(trimmed)) return;
     findings.push({
       file: rel,
       line: idx + 1,
@@ -1070,6 +1076,15 @@ function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
         'globals.css may only import @agent-fabric/core/styles.css and @tailwind directives',
     });
   });
+  if (!hasCoreImport) {
+    findings.push({
+      file: rel,
+      line: 1,
+      kind: 'invalid-globals-css',
+      severity: 'error',
+      message: 'globals.css must import @agent-fabric/core/styles.css',
+    });
+  }
   return findings;
 }
 
@@ -1368,9 +1383,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     const cleaned = stripCssCommentsKeepLines(raw);
     const cssFindings: UiFinding[] = [];
 
-    if (strictUi) {
-      cssFindings.push(...checkStrictGlobalsCss(rel, cleaned));
-    }
+    cssFindings.push(...checkStrictGlobalsCss(rel, cleaned));
 
     for (const match of cleaned.matchAll(CSS_GLOBAL_SELECTOR_RE)) {
       cssFindings.push({

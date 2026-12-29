@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): export `@agent-fabric/core/styles` alongside `./styles.css` with all shared accent, status, typography, and radius CSS variables in `styles.css`, and enforce `invalid-globals-css` and `ring-offset-*` `raw-tailwind-color` checks in `af-verify` `ui`. (`ff82e0e8`)
+
 ### Fixed
 
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)
