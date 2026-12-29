@@ -5,7 +5,7 @@
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`): `LoginPage` and `loginErrorMessage` in `@agent-fabric/core/ui` are the canonical sign-in page over `/api/auth/login` and `/api/auth/oidc/login`; `createOidcRoutes` in `@agent-fabric/core/auth` mounts the OIDC routes (`403 oidc_disabled`, error-page redirect on setup failure). (3cc30878)
-- **Non-breaking** (`@agent-fabric/core`): `createOidcHandlers` accepts `providerLogout` to also end the provider session (RP-initiated logout). (3cc30878)
+- **Non-breaking** (`@agent-fabric/core`): `createOidcHandlers` accepts `providerLogout` to also end the provider session (RP-initiated logout); `SuiteShell` follows the `redirectTo` it answers to a `fetch`. (3cc30878)
 - **Non-breaking** (`@agent-fabric/verify`): the `adapters` check reports own OIDC discovery or OIDC client libraries (`R26`; error with `--strict-adapters`); the `ui` check reports own sign-in views (`custom-login-view`; warning, error with `--strict-ui`). (3cc30878)
 
 ### Changed

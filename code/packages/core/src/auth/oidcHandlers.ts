@@ -91,8 +91,9 @@ export interface OidcHandlersOptions {
   isFirstUser?: (identity: ExchangeAndVerifyResult, request: Request) => Promise<boolean> | boolean;
   /**
    * Also end the provider session on `logout` (OIDC RP-initiated logout). The
-   * browser is sent to the provider's `end_session_endpoint`; a request with
-   * `Accept: application/json` gets `200 { redirectTo }` instead. Without that
+   * browser is sent to the provider's `end_session_endpoint`; a `fetch` (or a
+   * request with `Accept: application/json`) gets `200 { redirectTo }` instead,
+   * which `SuiteShell` follows. Without that
    * endpoint, or when the provider is down, `logout` behaves as without this flag.
    * `paths.afterLogout` plus `publicUrl` form `post_logout_redirect_uri`.
    */
@@ -466,7 +467,11 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
       }
       const providerUrl = options.providerLogout ? await providerLogoutUrl() : null;
       if (providerUrl) {
-        if (!request.headers.get('accept')?.includes('application/json')) {
+        // A `fetch` cannot follow a redirect to another origin, so only a navigation gets one.
+        const mode = request.headers.get('sec-fetch-mode');
+        const scripted =
+          (mode !== null && mode !== 'navigate') || request.headers.get('accept')?.includes('application/json');
+        if (!scripted) {
           return redirectResponse(providerUrl, [clearedSession, clearedTx], 303);
         }
         return withNoStoreAndCookies(jsonResponse({ redirectTo: providerUrl }, 200), [clearedSession, clearedTx]);
