@@ -106,4 +106,27 @@ describe('@agent-fabric/core/next/document ServiceDocument', () => {
     expect(container.querySelector('[data-testid="mode"]')?.textContent).toBe('dark');
     expect(window.localStorage.getItem('af-theme')).toBe('dark');
   });
+
+  it('mounts Toaster once inside ThemeProvider', () => {
+    const docElement = ServiceDocument({
+      children: <main>hello</main>,
+    }) as React.ReactElement<{
+      children: React.ReactElement<{
+        children: React.ReactElement<{ children: React.ReactNode }>;
+      }>;
+    }>;
+    const bodyElement = docElement.props.children;
+    const themeProviderElement = bodyElement.props.children;
+    const providerChildren = Array.isArray(themeProviderElement.props.children)
+      ? themeProviderElement.props.children
+      : [themeProviderElement.props.children];
+
+    const toasterElements = providerChildren.filter((child): child is React.ReactElement => {
+      if (!child || typeof child !== 'object' || !('type' in child)) return false;
+      const type = (child as React.ReactElement).type;
+      return typeof type === 'function' && (type.name === 'Toaster' || (type as { displayName?: string }).displayName === 'Toaster');
+    });
+
+    expect(toasterElements).toHaveLength(1);
+  });
 });

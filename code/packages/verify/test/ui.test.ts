@@ -877,6 +877,34 @@ describe('af-verify --strict-ui and --report-unused', () => {
     expect(match?.file).toBe('src/app/layout.tsx');
   });
 
+  it('rule (10): rejects <Toaster> in service layouts', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/app/layout.tsx',
+      `import { serviceMetadata, serviceViewport } from '@agent-fabric/core/icons';
+       import { ServiceShell } from '@agent-fabric/core/next';
+       import { ServiceDocument } from '@agent-fabric/core/next/document';
+       import { Toaster } from 'sonner';
+       export const metadata = serviceMetadata('af-test');
+       export const viewport = serviceViewport();
+       export default function RootLayout({ children }: { children: React.ReactNode }) {
+         return (
+           <ServiceDocument>
+             <ServiceShell service={{ slug: 'af-test', name: 'af-test' }} nav={[]} session={null}>{children}</ServiceShell>
+             <Toaster />
+           </ServiceDocument>
+         );
+       }\n`,
+    );
+
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.message.includes('Toaster'));
+    expect(match).toBeDefined();
+    expect(match?.file).toBe('src/app/layout.tsx');
+  });
+
   it('rule (11): rejects max-width or side margins around whole content in a page or layout', () => {
     const bad = scratch();
     writeStrictValidService(bad);
