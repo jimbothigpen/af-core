@@ -56,6 +56,16 @@ const authorize = (request: Request) => {
   return createActor({ subject: 'reader-1', authMethod: 'api_key', scopes: ['svc:read'], roles: [deriveKeyRole(['svc:read'], 'svc')] });
 };
 
+/** Keys as a service would resolve them: the key name carries the one scope (or grant) it holds. */
+const scoped = (field: 'scopes' | 'grants' = 'scopes') => (request: Request) => {
+  const scope = request.headers.get('authorization')?.replace('Bearer ', '');
+  if (!scope) return null;
+  return createActor({ subject: scope, authMethod: 'api_key', roles: ['user'], [field]: [scope] });
+};
+const bearer = (scope: string) => ({ authorization: `Bearer ${scope}`, 'content-type': 'application/json' });
+const ALLOWED = ['svc:config:write', 'svc:admin', 'svc:*', '*'];
+const REFUSED = ['svc:config:read', 'svc:write', 'other:config:write', 'other:admin', 'other:*', 'admin'];
+
 interface RecordedModelRequest {
   messages: Array<{ role: string; content: unknown }>;
 }
@@ -156,7 +166,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
     function setup(
       baseUrl: string,
-      opts: { configured?: boolean; now?: () => Date } = {},
+      opts: { configured?: boolean; now?: () => Date; service?: string; authorize?: AssistantRoutesOptions['authorize'] } = {},
     ) {
       const store = createDbConfigStore(client);
       const manager = new ConfigManager({ store, schema, env: { APP_ENCRYPTION_KEY: 'k'.repeat(48) } });
@@ -174,7 +184,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         schema,
         manager,
         modelRoles,
-        authorize,
+        service: opts.service,
+        authorize: opts.authorize ?? authorize,
         audit: (entry) => void audit.push(entry),
         now: opts.now,
         onError: () => undefined,
@@ -208,6 +219,76 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         }),
       );
       expect(forbidden.status).toBe(403);
+    });
+
+    /** A model that proposes `search.limit = 40` on every chat. */
+    async function proposingServer() {
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Proposed.' }
+          : {
+              tool_calls: [
+                {
+                  id: 'c1',
+                  type: 'function',
+                  function: {
+                    name: 'propose_config_diff',
+                    arguments: JSON.stringify({ summary: 's', diffs: [{ key: 'search.limit', after: '40' }] }),
+                  },
+                },
+              ],
+            },
+      );
+      closers.push(server.close);
+      return server;
+    }
+
+    const post = (path: string, scope: string, body?: unknown) =>
+      new Request(`${BASE_URL}${path}`, {
+        method: 'POST',
+        headers: bearer(scope),
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+
+    async function propose(route: (request: Request) => Promise<Response>, scope: string): Promise<string> {
+      const response = await route(post('/chat', scope, { input: 'Set search.limit to 40' }));
+      expect(response.status).toBe(200);
+      const events = await readSseEvents(response);
+      return (events.find((e) => e.event === 'proposal')!.data as { id: string }).id;
+    }
+
+    it.each(ALLOWED)('with `service`, a key holding %s chats, rejects and applies without a CSRF header', async (scope) => {
+      const server = await proposingServer();
+      const { route, manager } = setup(server.baseUrl, { service: 'svc', authorize: scoped() });
+
+      const first = await propose(route, scope);
+      expect((await route(post(`/proposals/${first}/reject`, scope))).status).toBe(200);
+      const second = await propose(route, scope);
+      expect((await route(post(`/proposals/${second}/apply`, scope))).status).toBe(200);
+      expect(manager.get('search.limit')).toBe('40');
+    });
+
+    it.each(REFUSED)('with `service`, a key holding %s gets 403', async (scope) => {
+      const server = await proposingServer();
+      const { route } = setup(server.baseUrl, { service: 'svc', authorize: scoped() });
+      const id = '00000000-0000-4000-8000-000000000000';
+      for (const request of [
+        post('/chat', scope, { input: 'hi' }),
+        post(`/proposals/${id}/apply`, scope),
+        post(`/proposals/${id}/reject`, scope),
+      ]) {
+        expect((await route(request)).status).toBe(403);
+      }
+      expect(server.requests).toEqual([]);
+    });
+
+    it('without `service`, only the admin role and `*` get through', async () => {
+      const server = await proposingServer();
+      const { route } = setup(server.baseUrl, { authorize: scoped() });
+      for (const scope of ['svc:config:write', 'svc:admin']) {
+        expect((await route(post('/chat', scope, { input: 'hi' }))).status).toBe(403);
+      }
+      await propose(route, '*');
     });
 
     it('returns 409 leading to Models section when no model is configured for the role', async () => {
