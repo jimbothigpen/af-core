@@ -1421,6 +1421,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           applied: [
             '0004_users_shared_columns',
             '0013_users_form',
+            '0024_users_identity_key',
             '0005_api_keys_shared_columns',
             '0015_api_keys_form',
             '0006_audit_logs_shared_columns',

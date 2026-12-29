@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.14 — 2026-12-29
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): add unique index `users_identity_key` on `users(issuer, oidc_subject)` across SQLite and PostgreSQL via `0024_users_identity_key` and `convertTable`, preserving duplicate rows by appending `#duplicate-user:<id>` to `issuer`. (`a63942fc`)
+
+### Fixed
+
+- **Non-breaking** (`af-template`): increase Docker `HEALTHCHECK --start-period` from `20s` to `120s` so long upgrade migrations can complete before health checks begin failing. (PM fix)
+
 ## 0.4.13 — 2026-12-29
 
 ### Added

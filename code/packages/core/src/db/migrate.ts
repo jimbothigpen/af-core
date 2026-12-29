@@ -25,6 +25,7 @@ import {
   MigrationValueError,
   userSessionsForm,
   usersForm,
+  usersIdentityKey,
   type MigrationMisfit,
 } from './normalize.js';
 
@@ -829,7 +830,8 @@ function addMissingSqliteColumns(
 
 /**
  * Opt-in migrations extending core's `users` table with OIDC, session-version,
- * preferences, nullable email, and `(tenant_id, email)` uniqueness.
+ * preferences, nullable email, `(tenant_id, email)` uniqueness, and
+ * `(issuer, oidc_subject)` uniqueness.
  */
 export const usersMigrations: Migration[] = [
   {
@@ -890,6 +892,7 @@ export const usersMigrations: Migration[] = [
     },
   },
   usersForm,
+  usersIdentityKey,
 ];
 
 /**
@@ -964,7 +967,7 @@ export const agentDecisionsMigrations: Migration[] = [migration0011AgentDecision
  */
 export const coreMigrations: Migration[] = [
   ...baseMigrations,
-  ...without(usersMigrations, usersForm),
+  ...without(without(usersMigrations, usersForm), usersIdentityKey),
   ...without(apiKeysMigrations, apiKeysForm),
   ...without(auditMigrations, auditLogsForm),
   appConfigForm,
@@ -981,6 +984,7 @@ export const coreMigrations: Migration[] = [
   eventWebhookDeliveriesForm,
   migration0011AgentDecisions,
   localUsersPreferences,
+  usersIdentityKey,
 ];
 
 export interface MigrationResult {
