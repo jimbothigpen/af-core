@@ -28,6 +28,27 @@ import {
 } from '../../src/auth/local.js';
 import { createDbLocalUserStore } from '../../src/auth/localDb.js';
 import { createSessionManager } from '../../src/auth/session.js';
+
+// Watches every scrypt derivation; `delayMs` stands in for a loaded runner.
+const kdf = vi.hoisted(() => ({ calls: [] as string[], delayMs: null as null | (() => number) }));
+
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  const scrypt = (
+    password: string,
+    salt: Buffer,
+    keylen: number,
+    options: import('node:crypto').ScryptOptions,
+    callback: (error: Error | null, derived: Buffer) => void,
+  ) => {
+    kdf.calls.push(`N=${options.N} r=${options.r} p=${options.p} keylen=${keylen}`);
+    actual.scrypt(password, salt, keylen, options, (error, derived) => {
+      if (kdf.delayMs) setTimeout(() => callback(error, derived), kdf.delayMs());
+      else callback(error, derived);
+    });
+  };
+  return { ...actual, default: { ...actual, scrypt }, scrypt };
+});
 import { runAdvisoryMigrations, sqliteSchema, type SqliteDbClient } from '../../src/db/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'af-core-local-'));
@@ -795,6 +816,9 @@ describe('stored hash form', () => {
     };
     await signIn('warm-up')();
     const wrong = signIn(good);
+    // A loaded runner: every second derivation is held up.
+    let derivations = 0;
+    kdf.delayMs = () => (derivations++ % 2 === 1 ? 500 : 0);
     for (const hash of [...OTHER_FORMS.map((form) => form.hash), 'plaintext', '']) {
       for (const run of [signIn(hash), () => verifyPassword('wrong', hash, { dummyParams: params })]) {
         // Alternate the two so that a change in machine load falls on both.
