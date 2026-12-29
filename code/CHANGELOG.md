@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): `af-verify` now enables `--strict-ui`, `--strict-ui-tokens`, `--strict-adapters`, `--strict-repo`, and `--strict-contract` by default so services only list explicit exceptions in `af-verify.json` (or pass `--skip ui,contract,repo` while migrating).
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed

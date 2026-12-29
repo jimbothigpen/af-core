@@ -271,4 +271,4 @@ export const POST = notFound;
 
 ### How to go back
 
-- Keep your own error bodies and 404 page; nothing enforces the contract unless you run `af-verify --strict-contract`.
+- Keep your own error bodies and 404 page only with `--skip contract` or approved `contract.exceptions` in `af-verify.json`; `af-verify` runs `--strict-contract` by default.

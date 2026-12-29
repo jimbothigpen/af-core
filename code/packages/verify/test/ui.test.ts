@@ -223,8 +223,7 @@ describe('af-verify uiCheck', () => {
 
   it('runs ui check end-to-end via CLI --only ui', async () => {
     const dir = scratch();
-    write(dir, 'package.json', JSON.stringify({ name: 'svc', version: '1.0.0' }));
-    write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
+    writeStrictValidService(dir);
     expect(await main(['--only', 'ui', dir])).toBe(0);
 
     const bad = scratch();
