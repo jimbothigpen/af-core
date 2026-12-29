@@ -83,7 +83,7 @@ describe('af-keys recheck by keyId (Option A)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('introspectByKeyId sends { keyId, service } behind introspectToken with bounded LRU cache', async () => {
+  it('introspectByKeyId sends { keyId } behind introspectToken with bounded LRU cache', async () => {
     let now = 1_000_000;
     const calls: Array<{ keyId?: unknown; service?: unknown; auth: string | null }> = [];
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -119,7 +119,7 @@ describe('af-keys recheck by keyId (Option A)', () => {
     expect(r1.status).toBe('active');
     if (r1.status !== 'active') return;
     expect(r1.keyId).toBe('k-1');
-    expect(calls).toEqual([{ keyId: 'k-1', service: 'af-task', auth: 'Bearer introspect-secret' }]);
+    expect(calls).toEqual([{ keyId: 'k-1', service: undefined, auth: 'Bearer introspect-secret' }]);
 
     // Within TTL: served from cache.
     now += 10_000;
@@ -167,6 +167,8 @@ describe('af-keys recheck by keyId (Option A)', () => {
 
   it('fakeAfKeys supports keyId introspection, service scoping, and revokeKeyById', async () => {
     const fake = fakeAfKeys();
+    const taskToken = fake.issueIntrospectToken('af-task');
+    const wikiToken = fake.issueIntrospectToken('af-wiki');
     const token = fake.issueKey({
       subject: 'agent-2',
       tenantId: 't-1',
@@ -177,7 +179,10 @@ describe('af-keys recheck by keyId (Option A)', () => {
 
     const client = createAfKeysClient({
       url: fake.url,
-      introspectToken: fake.introspectToken,
+      serviceTokens: {
+        'af-task': taskToken,
+        'af-wiki': wikiToken,
+      },
       service: 'af-task',
       fetch: fake.fetch,
     });

@@ -224,6 +224,7 @@ export function createRateLimitedHandler(
 | `createRateLimiter` | `now` | `Date.now` | Clock function in epoch milliseconds |
 | `createRateLimiter` | `log` | `console.warn` | Logger for Redis evaluation errors |
 | `clientIp` | `TRUST_PROXY` (`trustProxy`) | `0` (proxy headers ignored, result `null`) | Behind Traefik set `TRUST_PROXY=1`; without it all callers of a tenant share the key `unknown` |
+| `resolvePublicUrl` | `PUBLIC_URL`, `TRUST_PROXY` (`trustProxy`) | `undefined` (proxy/host headers ignored when `TRUST_PROXY` is `0`/unset) | Explicit `publicUrl` / `PUBLIC_URL` wins; `X-Forwarded-Host`/`Host`/`X-Forwarded-Proto` are honoured only when `TRUST_PROXY` trusts the proxy, and fail closed otherwise |
 | `limiter.check` / `peek` | `limit`, `windowMs` | Required | Values `<= 0` or non-finite disable limiting (`{ allowed: true }`) |
 | `limiter.check` / `peek` | `onStoreError` | Limiter default (`'closed'`) | Per-call override for Redis error handling |
 
@@ -271,4 +272,4 @@ export const POST = notFound;
 
 ### How to go back
 
-- Keep your own error bodies and 404 page; nothing enforces the contract unless you run `af-verify --strict-contract`.
+- Keep your own error bodies and 404 page only with `--skip contract` or approved `contract.exceptions` in `af-verify.json`; `af-verify` runs `--strict-contract` by default.

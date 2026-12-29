@@ -64,7 +64,7 @@ describe('af-verify CLI', () => {
 
   it('exits 2 when the directory has no package.json', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
-    const { code, stderr } = await capture(() => main([dir]));
+    const { code, stderr } = await capture(() => main(['--skip', 'repo', dir]));
     expect(code).toBe(2);
     expect(stderr).toContain('no package.json');
     rmSync(dir, { recursive: true, force: true });
@@ -97,10 +97,30 @@ describe('af-verify CLI', () => {
     mkdirSync(join(dir, 'src/lib/auth'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
     writeFileSync(join(dir, 'src/lib/auth/oidc.ts'), 'export const x = 1;\n');
-    const { code, stdout } = await capture(() => main([dir]));
+    const { code, stdout } = await capture(() => main(['--skip', 'ui,contract,repo', dir]));
     expect(code).toBe(0);
     expect(stdout).not.toContain('adapters');
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('runs ui, contract, and repo checks by default unless skipped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      const { code, stdout } = await capture(() => main([dir]));
+      expect(code).toBe(1);
+      expect(stdout).toContain('ui (');
+      expect(stdout).toContain('contract (');
+      expect(stdout).toContain('repo (');
+
+      const skipped = await capture(() => main(['--skip', 'ui,contract,repo', dir]));
+      expect(skipped.code).toBe(0);
+      expect(skipped.stdout).not.toContain('ui (');
+      expect(skipped.stdout).not.toContain('contract (');
+      expect(skipped.stdout).not.toContain('repo (');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('runs the adapters check with --checks adapters and fails on a private copy', async () => {
@@ -156,7 +176,7 @@ describe('af-verify CLI', () => {
     try {
       writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
       const { code, stderr } = await capture(() =>
-        main(['--skip', 'tsc,eslint,test,build,scrub,tool-prefix,supplied,http', dir]),
+        main(['--skip', 'tsc,eslint,test,build,scrub,tool-prefix,supplied,http,ui,contract,repo', dir]),
       );
       expect(code).toBe(2);
       expect(stderr.length).toBeGreaterThan(0);

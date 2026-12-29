@@ -12,6 +12,16 @@ describe('af-verify args', () => {
     expect(options.help).toBe(false);
   });
 
+  it('enables strict checks by default', () => {
+    const { options, errors } = parseArgs([]);
+    expect(errors).toEqual([]);
+    expect(options.strictUi).toBe(true);
+    expect(options.strictUiTokens).toBe(true);
+    expect(options.strictAdapters).toBe(true);
+    expect(options.strictRepo).toBe(true);
+    expect(options.strictContract).toBe(true);
+  });
+
   it('parses a positional service directory', () => {
     const { options } = parseArgs(['./svc']);
     expect(options.dir).toBe('./svc');

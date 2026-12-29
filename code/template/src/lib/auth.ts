@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { getEnvBool, getEnvOrFile } from '@agent-fabric/core/config';
-import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
+import { errorCodes } from '@agent-fabric/core/contract';
 import { createScopeMatcher } from '@agent-fabric/core/mcp';
 import { apiError } from '@agent-fabric/core/ops';
 import {
@@ -27,6 +27,7 @@ import {
   createSqlSessionStore,
   createDbApiKeyStore,
   createOidcHandlers,
+  createOidcRoutes,
   type Actor,
   type AsyncSessionManager,
   type DbApiKeyStore,
@@ -37,6 +38,7 @@ import {
   localLoginThrottleResponse,
   resolveLocalUserBySubject,
   resolveLocalUserStore,
+  resolvePublicUrl,
   revokeLocalUserSession,
   sessionCookieName,
   throttleLocalLogin,
@@ -75,7 +77,7 @@ function resolveCookieSecure(env: NodeJS.ProcessEnv = process.env): boolean | un
 }
 
 function resolveEffectivePublicUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return readCoreEnv('PUBLIC_URL', env)?.trim() || config.publicUrl;
+  return resolvePublicUrl({ env, fallback: config.publicUrl });
 }
 
 export async function getStoredSessionManager(env: NodeJS.ProcessEnv = process.env): Promise<AsyncSessionManager> {
@@ -109,11 +111,9 @@ export async function getApiKeyStore(tenantId?: string): Promise<DbApiKeyStore> 
 
 export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.env) {
   const publicUrl = resolveEffectivePublicUrl(env);
-  const redirectUri = publicUrl
-    ? `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback`
-    : '/api/auth/oidc/callback';
+  if (!publicUrl) throw new Error('PUBLIC_URL is required for OIDC redirects');
   return createOidcHandlers({
-    client: { env, redirectUri },
+    client: { env, redirectUri: `${publicUrl.replace(/\/+$/, '')}/api/auth/oidc/callback` },
     sessions: await getStoredSessionManager(env),
     publicUrl,
     secure: resolveCookieSecure(env),
@@ -128,6 +128,21 @@ export async function getTemplateOidcHandlers(env: NodeJS.ProcessEnv = process.e
     },
   });
 }
+
+/** OIDC routes mounted under `/api/auth/oidc/*`. */
+export const templateOidcRoutes = createOidcRoutes(() => getTemplateOidcHandlers(), {
+  enabled: () => isTemplateOidcEnabled(),
+  errorUrl: () => {
+    const publicUrl = resolveEffectivePublicUrl();
+    return publicUrl ? `${publicUrl.replace(/\/+$/, '')}/login` : undefined;
+  },
+  onError: (error, context) => {
+    log.warn('oidc route error', {
+      step: context.step,
+      errorClass: error instanceof Error ? error.name : typeof error,
+    });
+  },
+});
 
 let storePromise: Promise<LocalUserStore | null> | undefined;
 

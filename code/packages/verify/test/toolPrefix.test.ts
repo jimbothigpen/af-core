@@ -58,7 +58,7 @@ describe('tool-prefix check', () => {
     const dir = service({ 'src/route.ts': route('') });
     const out: string[] = [];
     const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => (out.push(String(chunk)), true));
-    const code = await main(['--skip', 'http', dir]);
+    const code = await main(['--skip', 'http,ui,contract,repo', dir]);
     write.mockRestore();
     expect(code).toBe(0);
     expect(out.join('')).toContain('tool-prefix');

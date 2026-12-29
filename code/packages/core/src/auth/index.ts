@@ -292,6 +292,7 @@ export {
   guardLoginRequest,
   hasSessionCookie,
   isBearerAuthenticated,
+  checkCsrf,
 } from './csrf.js';
 export type { CsrfConfig, LoginCsrfGuardOptions } from './csrf.js';
 
@@ -301,6 +302,9 @@ export {
   normalizeTenantId,
   type Actor,
 } from './actor.js';
+
+export { authenticateActor } from './requestActor.js';
+export type { AuthenticateActorOptions } from './requestActor.js';
 
 export { getCookie, parseBearer, parseCookies } from './util.js';
 
@@ -338,6 +342,9 @@ export type {
   OidcHandlersOptions,
   OidcOnUserResult,
 } from './oidcHandlers.js';
+
+export { createOidcRoutes } from './oidcRoutes.js';
+export type { OidcRoutesOptions } from './oidcRoutes.js';
 
 export {
   createLocalLoginHandler,
@@ -398,3 +405,7 @@ export type {
   AuditRoutesOptions,
   AuditRoutesResponsePayload,
 } from './auditRoutes.js';
+
+export { resolvePublicUrl } from './publicUrl.js';
+export type { PublicUrlRequestInput, ResolvePublicUrlOptions } from './publicUrl.js';
+export { createCatchAllRoute, type CatchAllRoute } from './routeSupport.js';

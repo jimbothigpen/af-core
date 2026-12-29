@@ -52,12 +52,16 @@ export interface ActivityPage {
 export interface ActivityListProps {
   load: (cursor: string | null) => Promise<ActivityPage>;
   eventSourceUrl?: string;
+  /** Named SSE event types to subscribe to via `addEventListener`. Defaults to `['activity']` (in addition to `onmessage`). */
+  eventTypes?: readonly string[];
   parseEvent?: (event: MessageEvent) => ActivityEntry | null;
   kinds?: readonly string[];
   emptyTitle?: ReactNode;
   emptyDescription?: ReactNode;
   className?: string;
 }
+
+const DEFAULT_EVENT_TYPES: readonly string[] = ['activity'];
 
 interface DayGroup {
   key: string;
@@ -153,6 +157,7 @@ function toErrorMessage(err: unknown): string {
 export function ActivityList({
   load,
   eventSourceUrl,
+  eventTypes,
   parseEvent = defaultParseEvent,
   kinds,
   emptyTitle = 'No activity yet',
@@ -194,19 +199,36 @@ export function ActivityList({
     void fetchInitial();
   }, [fetchInitial]);
 
+  const eventTypesKey = (eventTypes ?? DEFAULT_EVENT_TYPES).join('\0');
+
   useEffect(() => {
     if (!eventSourceUrl || typeof EventSource === 'undefined') return;
     const source = new EventSource(eventSourceUrl);
-    source.onmessage = (event: MessageEvent) => {
-      const item = parseEventRef.current(event);
+    const handleMessage = (event: Event) => {
+      const item = parseEventRef.current(event as MessageEvent);
       if (item) {
         setEntries((prev) => mergeEntries(prev, [item]));
       }
     };
+    source.onmessage = handleMessage;
+    const namedTypes = Array.from(
+      new Set(eventTypesKey ? eventTypesKey.split('\0') : []),
+    ).filter((type) => type.length > 0 && type !== 'message');
+    if (typeof source.addEventListener === 'function') {
+      for (const type of namedTypes) {
+        source.addEventListener(type, handleMessage);
+      }
+    }
     return () => {
+      if (typeof source.removeEventListener === 'function') {
+        for (const type of namedTypes) {
+          source.removeEventListener(type, handleMessage);
+        }
+      }
+      source.onmessage = null;
       source.close();
     };
-  }, [eventSourceUrl]);
+  }, [eventSourceUrl, eventTypesKey]);
 
   const handleLoadMore = async (): Promise<void> => {
     if (!nextCursor || loadingMore) return;

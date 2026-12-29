@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   ADAPTER_MARKER,
@@ -295,12 +296,12 @@ describe('R01-R25 copy detection, exceptions, and service modes', () => {
   it('finds a copy as a warning by default and as an error with --strict-adapters', async () => {
     const dir = scratch();
     write(dir, 'package.json', JSON.stringify({ name: 'svc', version: '1.0.0', dependencies: { next: '16.0.0' } }));
-    write(dir, 'src/lib/auth/csrf.ts', 'export function assertCsrf() { return true; }\n');
+    write(dir, 'src/lib/security/csrf.ts', 'export function assertCsrf() { return true; }\n');
 
     const findings = findAdapterViolations(dir);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({
-      file: 'src/lib/auth/csrf.ts',
+      file: 'src/lib/security/csrf.ts',
       topic: 'R01',
       severity: 'warning',
     });
@@ -309,12 +310,12 @@ describe('R01-R25 copy detection, exceptions, and service modes', () => {
     const warnResult = await adapterCheck(dir)(RUN_OPTIONS);
     expect(warnResult.ok).toBe(true);
     expect(warnResult.output).toContain('[warning]');
-    expect(warnResult.output).toContain('src/lib/auth/csrf.ts');
+    expect(warnResult.output).toContain('src/lib/security/csrf.ts');
 
     const strictResult = await adapterCheck(dir, { strictAdapters: true })(RUN_OPTIONS);
     expect(strictResult.ok).toBe(false);
     expect(strictResult.output).toContain('[error]');
-    expect(strictResult.output).toContain('src/lib/auth/csrf.ts');
+    expect(strictResult.output).toContain('src/lib/security/csrf.ts');
 
     expect(parseArgs(['--strict-adapters']).options.strictAdapters).toBe(true);
     const exitStrict = await main(['--checks', 'adapters', '--strict-adapters', dir]);
@@ -376,5 +377,107 @@ describe('R01-R25 copy detection, exceptions, and service modes', () => {
 
     const exitSingle = await main(['--only', 'adapters', '--mode', 'single-package', '--strict-adapters', dir]);
     expect(exitSingle).toBe(1);
+  });
+});
+describe('own password hashing and custom session stores', () => {
+  function findings(rel: string, body: string, strictAdapters = false) {
+    const dir = scratch();
+    write(dir, rel, body);
+    return findAdapterViolations(dir, { strictAdapters });
+  }
+
+  it.each([
+    ['named import', "import { scrypt } from 'node:crypto';\nexport const hash = scrypt;\n"],
+    ['renamed sync import', "import { scryptSync as kdf } from 'crypto';\nexport const hash = () => kdf('a', 'b', 64);\n"],
+    ['namespace access', "import * as crypto from 'node:crypto';\nexport const hash = () => crypto.scryptSync('a', 'b', 64);\n"],
+    ['default access', "import crypto from 'node:crypto';\nexport const hash = () => crypto.scryptSync('a', 'b', 64);\n"],
+    ['require', "const { scrypt } = require('node:crypto');\nmodule.exports = { scrypt };\n"],
+    ['scrypt package', "import { scrypt } from '@noble/hashes/scrypt';\nexport const hash = scrypt;\n"],
+  ])('flags own scrypt use (%s)', (_name, body) => {
+    const found = findings('src/lib/users.ts', body);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ file: 'src/lib/users.ts', topic: 'R05', severity: 'warning' });
+    expect(found[0]?.reason).toContain('hashPassword');
+  });
+
+  it.each([
+    ['implements SessionStore', 'export class PgStore implements SessionStore {}\n'],
+    ['named class', 'export class RedisSessionStore { async revoke(id: string) {} }\n'],
+    ['typed object', 'export const store: SessionStore = { async get() { return null; } };\n'],
+    ['satisfies', 'export const store = { async get() { return null; } } satisfies SessionStore;\n'],
+    ['typed factory', 'export function open(): SessionStore { return { async get() { return null; } }; }\n'],
+    ['named factory', 'export const createSessionStore = () => ({ async revoke() {} });\n'],
+  ])('flags a custom session store (%s)', (_name, body) => {
+    const found = findings('src/lib/store.ts', body);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ file: 'src/lib/store.ts', topic: 'R02', severity: 'warning' });
+    expect(found[0]?.reason).toContain('createSqlSessionStore');
+  });
+
+  it('fails the check under strict adapters, even for a marked adapter', () => {
+    const body = adapterBody("import { scryptSync } from 'node:crypto';\nexport const k = scryptSync;");
+    const found = findings('src/lib/secretsKey.ts', body, true);
+    expect(found).toHaveLength(1);
+    expect(found[0]?.severity).toBe('error');
+  });
+
+  it('accepts core-backed code and unrelated names', () => {
+    const clean = [
+      "import { createSqlSessionStore, hashPassword, type SessionStore } from '@agent-fabric/core/auth';\nexport function createSessionStore(db: never): SessionStore { return createSqlSessionStore(db); }\nexport const h = hashPassword;\n",
+      "import { createHash } from 'node:crypto';\n// scrypt is handled by core\nexport const note = 'scrypt';\nexport const h = createHash;\n",
+      "import type { ScryptOptions } from 'node:crypto';\nexport type O = ScryptOptions;\n",
+      'export const useSessionStore = () => ({ open: true });\n',
+      'export function read(store: SessionStore) { return store; }\n',
+    ];
+    for (const body of clean) expect(findings('src/lib/thing.ts', body, true)).toEqual([]);
+  });
+
+  it('honours an af-verify.json exception', () => {
+    const dir = scratch();
+    write(dir, 'src/lib/kdf.ts', "import { scryptSync } from 'node:crypto';\nexport const k = scryptSync;\n");
+    write(dir, 'af-verify.json', JSON.stringify({ adapters: { exceptions: [{ file: 'src/lib/kdf.ts', reason: 'encryption key, not a password' }] } }));
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toEqual([]);
+  });
+
+  it('keeps the template free of its own hashing and session stores', () => {
+    expect(findAdapterViolations(join(__dirname, '../../../template'), { strictAdapters: true })).toEqual([]);
+  });
+});
+
+describe('consolidated auth and audit modules', () => {
+  it.each([
+    'src/lib/auth/apiKeyRoutes.ts',
+    'src/lib/auth/csrf.ts',
+    'src/lib/auth/mode.ts',
+    'src/lib/auth/actor.ts',
+    'src/lib/auth/audit.ts',
+    'src/lib/auth/auditRoutes.ts',
+    'src/lib/db/audit.ts',
+  ])('requires %s to be an adapter', (file) => {
+    const dir = scratch();
+    write(dir, file, COPY_BODY);
+    expect(findAdapterViolations(dir)).toMatchObject([{ file }]);
+    write(dir, file, adapterBody());
+    expect(findAdapterViolations(dir)).toEqual([]);
+  });
+
+  it.each([
+    ['src/server/apiKeyRoutes.ts', 'createApiKeyRoutes', 'R06'],
+    ['src/server/apiKeys.ts', 'createDbApiKeyStore', 'R06'],
+    ['src/server/csrf.ts', 'checkLoginCsrfAndMediaType', 'R01'],
+    ['src/server/auth/mode.ts', 'resolveAuthMode', 'R04'],
+    ['src/server/auth/actor.ts', 'createActor', 'R04'],
+    ['src/server/audit.ts', 'recordAudit', 'R21'],
+    ['src/server/audit.ts', 'listAudit', 'R21'],
+    ['src/server/auditRoutes.ts', 'createAuditRoutes', 'R21'],
+  ])('finds a copy in %s exporting %s', (file, name, topic) => {
+    const dir = scratch();
+    write(dir, file, `export function ${name}() {}\n`);
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toMatchObject([{ file, topic }]);
+  });
+
+  it('passes the shipped template in strict mode', () => {
+    const template = fileURLToPath(new URL('../../../template', import.meta.url));
+    expect(findAdapterViolations(template, { strictAdapters: true })).toEqual([]);
   });
 });

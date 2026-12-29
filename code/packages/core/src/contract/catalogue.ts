@@ -223,7 +223,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'auditAppendOnly',
         'buildAuditLogRow',
         'createAuditWriter',
-        'createDbAuditStore',
+        'createAuditRecorder', 'createDbAuditStore',
         'createInMemoryAuditStore',
         'createMutationAuditor',
         'listAudit',
@@ -414,6 +414,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service defines rights or writes audit actions.',
     replaces: ['custom right verbs', 'hand-coded audit exclusion lists'],
     required: true,
+    includedIn: ['authenticateActor', 'createAuditRecorder'],
   }),
 
   // ── auth ──────────────────────────────────────────────────────────────────
@@ -430,10 +431,11 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'isOpenDevMode',
         'requireAuthConfigured',
         'resolveAuthMode',
+        'resolvePublicUrl',
       ],
     },
-    appliesWhen: 'The service resolves its authentication mode, proxy trust, or client IP.',
-    replaces: ['AUTH_MODE env checks', 'x-forwarded-for parsing'],
+    appliesWhen: 'The service resolves its authentication mode, proxy trust, public URL, or client IP.',
+    replaces: ['AUTH_MODE env checks', 'x-forwarded-for parsing', 'x-forwarded-host/PUBLIC_URL resolution'],
     required: true,
   }),
   entry({
@@ -443,6 +445,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/auth': [
         'clearSessionCookie',
+        'createCatchAllRoute',
         'createLoginCapabilitiesHandler',
         'createLogoutHandler',
         'createRedisSessionStore',
@@ -531,6 +534,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'OidcError',
         'createOidcClient',
         'createOidcHandlers',
+        'createOidcRoutes',
         'extractGroups',
         'identityFromClaims',
         'resolveOidcAccess',
@@ -594,7 +598,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'auth',
     title: 'Actor identity and suite role mapping',
     exports: {
-      '@agent-fabric/core/auth': ['createActor', 'isBearerAuthenticated', 'mapRoles', 'parseBearer'],
+      '@agent-fabric/core/auth': ['authenticateActor', 'createActor', 'isBearerAuthenticated', 'mapRoles', 'parseBearer'],
     },
     appliesWhen: 'The service maps authenticated claims or keys to suite roles and actors.',
     replaces: ['Authorization: Bearer parsing', 'ad-hoc group-to-role mapping'],
@@ -605,7 +609,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'auth',
     title: 'CSRF origin and double-submit protection',
     exports: {
-      '@agent-fabric/core/auth': ['CsrfError', 'assertCsrf'],
+      '@agent-fabric/core/auth': ['CsrfError', 'assertCsrf', 'checkCsrf'],
     },
     appliesWhen: 'The service accepts state-changing browser requests authenticated by cookies.',
     replaces: ['custom Origin/Referer checks', 'csurf'],
@@ -1431,9 +1435,9 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'ui-auth',
     area: 'ui',
-    title: 'Browser auth gate and login screen',
+    title: 'Browser auth gate and sign-in page',
     exports: {
-      '@agent-fabric/core/ui': ['AuthGate', 'LoginScreen', 'useSession'],
+      '@agent-fabric/core/ui': ['AuthGate', 'LoginPage', 'LoginScreen', 'loginErrorMessage', 'useSession'],
     },
     appliesWhen: 'The service renders a web UI with user authentication.',
     replaces: ['custom login forms', 'custom /api/auth/session React hooks'],
@@ -1818,7 +1822,6 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses @agent-fabric/models for document reranking or SystemOne classification.',
     replaces: ['custom rerank HTTP clients', 'custom fast-classifier LLM wrappers'],
     required: false,
-    everyService: true,
   }),
   entry({
     id: 'model-specialists',
@@ -1843,7 +1846,6 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service performs OCR, speech-to-text, or text-to-speech.',
     replaces: ['custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers'],
     required: false,
-    everyService: true,
   }),
   entry({
     id: 'pii-guard',

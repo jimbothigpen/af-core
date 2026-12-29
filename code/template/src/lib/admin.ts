@@ -4,46 +4,22 @@
  */
 
 import { ConfigManager, createDbConfigStore } from '@agent-fabric/core/config';
-import {
-  apiKeyAuthHeaders,
-  authenticateApiKey,
-  createActor,
-  getEnvAfKeysClient,
-  sessionCookieName,
-  type Actor,
-} from '@agent-fabric/core/auth';
-import { rightsContract } from '@agent-fabric/core/contract';
-import { createScopeMatcher } from '@agent-fabric/core/mcp';
+import { authenticateActor, getEnvAfKeysClient, sessionCookieName, type Actor } from '@agent-fabric/core/auth';
 import { apiError } from '@agent-fabric/core/ops';
 import { authenticateRequest, getApiKeyStore } from './auth';
 import { config, getDb, log, migrate } from './server';
 import { settingsSchema } from './settings';
-
-const coversRight = createScopeMatcher({ service: 'template' });
-const ADMIN_RIGHT = `template:${rightsContract.adminVerb}`;
 
 /**
  * A signed-in user, or an API key holder. A key counts as admin only when it
  * covers `template:admin`.
  */
 export async function authorizeActor(request: Request, env: NodeJS.ProcessEnv): Promise<Actor | Response | null> {
-  if (!request.headers.has('authorization') && !request.headers.has('x-api-key')) {
-    return authenticateRequest(request, env);
-  }
-  const result = await authenticateApiKey(request, {
+  return authenticateActor(request, {
     service: config.service,
-    store: await getApiKeyStore(),
+    store: () => getApiKeyStore(),
     afKeys: getEnvAfKeysClient(env),
-  });
-  if (!result.ok) {
-    return apiError(result.status, result.code, result.message, { headers: apiKeyAuthHeaders(result) });
-  }
-  return createActor({
-    subject: result.keyId,
-    tenantId: result.tenantId,
-    authMethod: result.authMethod,
-    roles: coversRight(result.scopes, ADMIN_RIGHT) ? ['admin'] : [],
-    scopes: result.scopes,
+    session: (req) => authenticateRequest(req, env),
   });
 }
 

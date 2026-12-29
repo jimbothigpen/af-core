@@ -232,6 +232,13 @@ return `Unknown skill "<name>"`; registered handlers audit the missing scopes
 without exposing them to the caller.
 
 Directory-backed manifests compute exact `size` / `sha256` from raw bytes.
+For per-caller or database-backed catalogs, pass `source: { load, readFile, onRead? }`
+(`LazySkillSource`) to `createSkillProvider`: `load(context)` resolves caller-scoped
+skill entries (with optional `frontmatter`, `size`, and `sha256` metadata so
+`skills/list` and `skills/get` avoid loading bodies up front), `readFile(skillName, path, context)`
+reads `SKILL.md` or support files lazily on `resources/read`, and `onRead`
+receives `SkillReadEvent` (`skillName`, `path`, `uri`, `mimeType`, `size`, `context`)
+after authorized reads.
 Resource reads return UTF-8 `text` for text MIME types and base64 `blob` for
 non-text types. `skills/list` omits unreadable skills with skill-named warnings
 rather than failing the entire list. Filesystem read errors sent to clients do
@@ -291,6 +298,8 @@ Opt-in test helpers (`fakeOidcProvider({ clientSecret?, ... })`, `fakeAfKeys({ n
 
 Use `createOidcHandlers({ client, sessions, paths, tokenAuthMethod, access, isFirstUser, txSecret, env, onError, onUser })` to mount ready-made Web-Standard `login`, `callback`, and `logout` handlers with always-on PKCE (`S256`), `nonce`, `resolveOidcAccess` enforcement, and a short-lived `HttpOnly` `SameSite=Lax` browser-bound state cookie (`tokenAuthMethod` defaults to `'client_secret_basic'` and also supports `'client_secret_post'`). For multi-replica deployments, pass `txSecret` or set `AUTH_SESSION_SECRET` (`env`, required in `NODE_ENV=production`); `onError(error, { step })` observes every caught failure without leaking provider or database messages (`502 provider_unavailable` on `login`, `502 oidc_provider_error` on `callback` provider faults, `503 service_unavailable` on `callback`/`logout`, preserving `PublicError` from `onUser`), and `logout` redirects with `303` when `paths.afterLogout` is set. All redirect targets are sanitized with `safeReturnPath(value)`, which allows only same-site paths, returns the ASCII-encoded form, caps encoded length at `1024` characters, and falls back to `'/'` on `//` or `\\` in the path portion, control characters, or invalid encodings. `createOidcClient` caches one client instance per configuration and caches discovery documents for 1 hour (`DISCOVERY_CACHE_MS`).
 
+`logout` refuses cross-origin POSTs; `providerLogout: true` also ends the provider session. `createOidcRoutes(() => handlers, { enabled, errorUrl, onError })` keeps route files one-line adapters, and `<LoginPage service localEnabled oidcEnabled errorCode>` from `@agent-fabric/core/ui` is the whole sign-in page.
+
 ```ts
 // Provider redirect URI: https://app.example.com/api/auth/oidc/callback
 const sessions = createSessionManager({ service: 'my-svc', store: createSqlSessionStore(db, { tenantId: 'default' }) });
@@ -317,6 +326,13 @@ const oidc = createOidcHandlers({
 `ApiKeysPanel` includes `Created` and sortable `Last used` columns (`Never` when unused), plus a Requests per minute number field (empty uses the service default) and a limit column. A revoked key offers Delete with confirmation when `api.delete` is available. Custom clients omit that optional function when unsupported. The default `apiKeysApi` reads `X-Api-Key-Permanent-Delete` from the list response and hides Delete when the store lacks support.
 
 `DELETE <basePath>/:id?permanent=true` permanently removes an already revoked key with the same tenant/ownership, `canManageAll`, and CSRF checks as revoke. Active keys return 409; missing optional `store.delete` returns 404. Success returns `{ id, deleted: true }` and emits `api_key.delete`. `createDbApiKeyStore` implements `delete(id)` with an atomic revoked-only, tenant-scoped delete; custom stores may omit it.
+
+`createCatchAllRoute` mounts a request router in one Next.js route file:
+
+```ts
+// app/api/auth/local-users/[[...path]]/route.ts
+export const { GET, POST, PUT, PATCH, DELETE } = createCatchAllRoute(createLocalUsersRouter(options));
+```
 
 Passwords are read only as `scrypt$N$r$p$salt$hash`, with the N, r and p of the stored hash; any other form is refused like a wrong password. `authenticateLocalUser` renews a hash below today's parameters at sign-in; pass `rehashOnLogin: false` to disable that.
 Local usernames match case-insensitively; collisions raise

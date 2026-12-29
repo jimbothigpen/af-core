@@ -122,7 +122,7 @@ const entries = {
 
   // API keys and MCP
   AF_KEYS_URL: str('Address of af-keys for key introspection'),
-  AF_KEYS_INTROSPECT_TOKEN: secret('Token for key introspection at af-keys'),
+  AF_KEYS_INTROSPECT_TOKEN: secret('Per-service credential for key introspection at af-keys'),
   AF_OAUTH_AUTHORIZATION_SERVER: str('Authorization server named in the protected-resource metadata'),
   MCP_ENABLED: bool('Serve the MCP address', { default: true }),
   MCP_RATE_LIMIT_RPM: int('MCP requests per caller and minute; 0 sets no limit', { default: 120, declaredOnly: true }),

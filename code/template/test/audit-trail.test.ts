@@ -41,8 +41,8 @@ async function signIn(username: string, pass: string): Promise<string> {
 
 describe('audit trail', () => {
   it('records sign-in, sign-out, user changes and MCP tool calls', async () => {
-    const { POST: createUser } = await import('../src/app/api/auth/local-users/route');
-    const { POST: changePassword } = await import('../src/app/api/auth/local-users/password/route');
+    const { POST: createUser } = await import('../src/app/api/auth/local-users/[[...path]]/route');
+    const { POST: changePassword } = await import('../src/app/api/auth/local-users/[[...path]]/route');
     const { POST: logout } = await import('../src/app/api/auth/logout/route');
     const { POST: mcp } = await import('../src/app/api/mcp/route');
     const { GET: audit } = await import('../src/app/api/audit/route');
@@ -78,7 +78,7 @@ describe('audit trail', () => {
     const keys = await import('../src/app/api/keys/route');
     const { DELETE: revoke } = await import('../src/app/api/keys/[id]/route');
     const { GET: audit } = await import('../src/app/api/audit/route');
-    const { GET: users } = await import('../src/app/api/auth/local-users/route');
+    const { GET: users } = await import('../src/app/api/auth/local-users/[[...path]]/route');
     const { getApiKeyStore } = await import('../src/lib/auth');
     const store = await getApiKeyStore();
     const bearer = async (scopes: string[]) => ({

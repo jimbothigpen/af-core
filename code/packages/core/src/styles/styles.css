@@ -74,6 +74,17 @@
   --af-border-strong: #d3d3c8;
   --af-scrollbar-thumb: #e4e4dc;
   --af-scrollbar-thumb-hover: #d3d3c8;
+  --af-accent: #0ea5e9;
+  --af-accent-hover: #0284c7;
+  --af-accent-filled: #0369a1;
+  --af-status-success: #10b981;
+  --af-status-warning: #f59e0b;
+  --af-status-error: #ef4444;
+  --af-status-danger: #b91c1c;
+  --af-status-info: #8b5cf6;
+  --af-font-sans: var(--font-montserrat), Montserrat, ui-sans-serif, system-ui, sans-serif;
+  --af-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --af-radius: 0.75rem;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -121,6 +132,7 @@ html {
 body {
   background-color: var(--af-surface);
   color: var(--af-text);
+  font-family: var(--af-font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;

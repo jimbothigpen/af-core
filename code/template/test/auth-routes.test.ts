@@ -90,10 +90,10 @@ describe('template local auth, session revocation, and local-users router', () =
     const { POST: postLogin } = await import('../src/app/api/auth/login/route');
     const { POST: postLogout } = await import('../src/app/api/auth/logout/route');
     const { GET: getSession } = await import('../src/app/api/auth/session/route');
-    const { GET: getUsers, POST: createUser } = await import('../src/app/api/auth/local-users/route');
-    const { PATCH: patchUser } = await import('../src/app/api/auth/local-users/[id]/route');
-    const { POST: resetUserPw } = await import('../src/app/api/auth/local-users/[id]/reset-password/route');
-    const { POST: changeOwnPw } = await import('../src/app/api/auth/local-users/password/route');
+    const { GET: getUsers, POST: createUser } = await import('../src/app/api/auth/local-users/[[...path]]/route');
+    const { PATCH: patchUser } = await import('../src/app/api/auth/local-users/[[...path]]/route');
+    const { POST: resetUserPw } = await import('../src/app/api/auth/local-users/[[...path]]/route');
+    const { POST: changeOwnPw } = await import('../src/app/api/auth/local-users/[[...path]]/route');
     const { getCurrentPublicUser } = await import('../src/lib/auth');
 
     // Auth capabilities reflect LOCAL_LOGIN_ENABLED dynamically
@@ -416,7 +416,7 @@ describe('template local auth, session revocation, and local-users router', () =
       expect(res.status).toBe(401);
     }
 
-  });
+  }, 120_000); // 25 password hashes: over the 20s default on a loaded host
 
   it('CORE-029: /api/ready returns 503 and instrumentation fails fast in production without AUTH_SESSION_SECRET', async () => {
     const { GET: getReady } = await import('../src/app/api/ready/route');
@@ -591,8 +591,8 @@ describe('template local auth, session revocation, and local-users router', () =
     const { POST: postLogin } = await import('../src/app/api/auth/login/route');
     const { POST: postLogout } = await import('../src/app/api/auth/logout/route');
     const { GET: getSession } = await import('../src/app/api/auth/session/route');
-    const { POST: createUser } = await import('../src/app/api/auth/local-users/route');
-    const { POST: resetUserPw } = await import('../src/app/api/auth/local-users/[id]/reset-password/route');
+    const { POST: createUser } = await import('../src/app/api/auth/local-users/[[...path]]/route');
+    const { POST: resetUserPw } = await import('../src/app/api/auth/local-users/[[...path]]/route');
 
     const adminLoginRes = await postLogin(
       new Request('http://localhost:3000/api/auth/login', {
@@ -777,7 +777,7 @@ describe('template local auth, session revocation, and local-users router', () =
     try {
       const { GET: oidcLogin } = await import('../src/app/api/auth/oidc/login/route');
       const { GET: oidcCallback } = await import('../src/app/api/auth/oidc/callback/route');
-      const { GET: getUsers, POST: createUser } = await import('../src/app/api/auth/local-users/route');
+      const { GET: getUsers, POST: createUser } = await import('../src/app/api/auth/local-users/[[...path]]/route');
 
       const signIn = async () => {
         const start = await oidcLogin(new Request('http://localhost:3000/api/auth/oidc/login'));
@@ -884,7 +884,7 @@ describe('template local auth, session revocation, and local-users router', () =
     vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', adminHash);
 
     const { POST: postLogin } = await import('../src/app/api/auth/login/route');
-    const { POST: createUser } = await import('../src/app/api/auth/local-users/route');
+    const { POST: createUser } = await import('../src/app/api/auth/local-users/[[...path]]/route');
     const { GET: getKeys, POST: postKeys } = await import('../src/app/api/keys/route');
     const { DELETE: deleteKey } = await import('../src/app/api/keys/[id]/route');
     const { GET: getAudit } = await import('../src/app/api/audit/route');

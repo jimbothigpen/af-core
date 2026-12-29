@@ -5,6 +5,7 @@
  * entrypoint, and one verification gate work across the suite.
  */
 
+import { resolvePublicUrl } from '@agent-fabric/core/auth';
 import { getEnvBool, getEnvInt, getEnvOrFile } from '@agent-fabric/core/config';
 import { defineServiceEnv, type EnvTable } from '@agent-fabric/core/contract';
 import { resolveBackend } from '@agent-fabric/core/db';
@@ -31,10 +32,6 @@ export function readTemplateEnv(env: NodeJS.ProcessEnv = process.env) {
 }
 
 const MISSING_PUBLIC_URL_WARNED_KEY = Symbol.for('af-template.missingPublicUrlWarned');
-
-function trimSlash(value: string): string {
-  return value.replace(/\/+$/, '');
-}
 
 export interface ServiceConfig {
   /** Short service id (e.g. `af-template`); used in cookies, logs, and audit rows. */
@@ -84,7 +81,9 @@ export function loadServiceConfig(service = 'af-template', version = resolveVers
       );
     }
   }
-  const publicUrlRaw = configuredPublicUrl ?? (isProduction ? undefined : `http://localhost:${getEnvInt('PORT', 3000)}`);
+  const publicUrl = resolvePublicUrl({
+    fallback: isProduction ? undefined : `http://localhost:${getEnvInt('PORT', 3000)}`,
+  });
   const databaseUrl = getEnvOrFile('DATABASE_URL');
   const dbBackend = resolveBackend(process.env, { databaseUrl });
 
@@ -93,7 +92,7 @@ export function loadServiceConfig(service = 'af-template', version = resolveVers
     version,
     port: getEnvInt('PORT', 3000),
     hostname: getEnvOrFile('HOSTNAME') ?? '0.0.0.0',
-    publicUrl: publicUrlRaw ? trimSlash(publicUrlRaw) : undefined,
+    publicUrl,
     dataDir: getEnvOrFile('DATA_DIR') ?? '/data',
     isProduction,
     infraConfigLocked: getEnvBool('INFRA_CONFIG_LOCKED', false),

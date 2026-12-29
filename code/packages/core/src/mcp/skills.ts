@@ -109,16 +109,95 @@ export interface SkillRegisterContext {
   onAudit?: (event: McpToolAuditEvent) => void | Promise<void>;
 }
 
+/** File metadata returned by a {@link LazySkillSource}. */
+export interface LazySkillFileMeta {
+  /** POSIX-style relative path, e.g. `SKILL.md`, `scripts/run.sh`, or `references/doc.md`. */
+  path: string;
+  mimeType?: string;
+  /** Byte length of the raw file content (avoids eager body reads for `skills/list` / `skills/get`). */
+  size?: number;
+  /** Bare 64-character lowercase hex SHA-256 digest. */
+  sha256?: string;
+}
+
+/** Skill metadata entry returned by {@link LazySkillSource.load}. */
+export interface LazySkillEntry {
+  name: string;
+  description: string;
+  /** Raw YAML frontmatter (text between `---` fences) for `SEP-2640` `skills/list` and `skills/get`. */
+  frontmatter?: string;
+  /** Scopes the caller must hold to discover or read this skill. */
+  scopes?: readonly string[];
+  /** Alias for `scopes` (`SEP-2640` / frontmatter compatibility). */
+  requiredScopes?: readonly string[];
+  /** Optional metadata for `SKILL.md` and/or supporting files (`scripts/...`, `references/...`). */
+  files?: readonly LazySkillFileMeta[];
+  /** Byte length of `SKILL.md` when not supplied via `files`. */
+  size?: number;
+  /** Bare 64-character lowercase hex SHA-256 digest of `SKILL.md` when not supplied via `files`. */
+  sha256?: string;
+  /** Optional inline `SKILL.md` body if already loaded; otherwise `readFile` is called lazily. */
+  body?: string;
+}
+
+/** Optional structured result from {@link LazySkillSource.readFile}. */
+export interface LazySkillReadResult {
+  content: string | Uint8Array;
+  mimeType?: string;
+}
+
+/** Event passed to `onRead` when a skill entry or supporting file is read via `resources/read`. */
+export interface SkillReadEvent {
+  skillName: string;
+  path: string;
+  uri: string;
+  mimeType: string;
+  size: number;
+  context?: SkillRegisterContext;
+}
+
+/** Per-caller lazy skill source for {@link SkillProviderOptions}. */
+export interface LazySkillSource {
+  /** Resolves skill metadata for the current caller without loading bodies up front. */
+  load(context?: SkillRegisterContext): readonly LazySkillEntry[] | Promise<readonly LazySkillEntry[]>;
+  /** Lazily reads `SKILL.md` or a supporting file (`scripts/...` or `references/...`). */
+  readFile(
+    skillName: string,
+    filePath: string,
+    context?: SkillRegisterContext,
+  ):
+    | string
+    | Uint8Array
+    | LazySkillReadResult
+    | undefined
+    | null
+    | Promise<string | Uint8Array | LazySkillReadResult | undefined | null>;
+  /** Optional hook invoked after a skill entry or supporting file is read. */
+  onRead?: (event: SkillReadEvent) => void | Promise<void>;
+}
+
 export interface SkillProviderOptions {
   /** In-memory skills. */
   skills?: SkillDefinition[];
   /** Directory of `<skill>/SKILL.md` trees. */
   directory?: string;
+  /** Per-caller lazy skill source (`load` / `readFile` / `onRead`). */
+  source?: LazySkillSource;
+  /** Optional hook invoked after a skill entry or supporting file is read. */
+  onRead?: (event: SkillReadEvent) => void | Promise<void>;
 }
 
 type SkillSource =
   | { kind: 'memory'; body: string; files: Map<string, SkillFile> }
-  | { kind: 'fs'; root: string; files: Map<string, string | undefined> };
+  | { kind: 'fs'; root: string; files: Map<string, string | undefined> }
+  | {
+      kind: 'lazy';
+      body?: string;
+      entryMeta?: { size?: number; sha256?: string };
+      files: Map<string, LazySkillFileMeta>;
+      readFile: LazySkillSource['readFile'];
+      onRead?: LazySkillSource['onRead'];
+    };
 
 interface LoadedSkill {
   name: string;
@@ -584,6 +663,59 @@ function buildFsSkill(root: string, definition: SkillDefinition): LoadedSkill {
   };
 }
 
+function buildLazySkill(entry: LazySkillEntry, source: LazySkillSource): LoadedSkill {
+  assertSkillName(entry.name);
+  const frontmatter = entry.frontmatter ?? (entry.body !== undefined ? extractFrontmatter(entry.body) : undefined);
+  let parsedScopes: string[] = [];
+  if (entry.body !== undefined) {
+    parsedScopes = parseSkillMetadata(entry.body, entry.name).scopes ?? [];
+  } else if (frontmatter !== undefined) {
+    parsedScopes = parseSkillMetadata(`---\n${frontmatter}\n---\n`, entry.name).scopes ?? [];
+  }
+  const scopes = [...new Set([...(entry.scopes ?? []), ...(entry.requiredScopes ?? []), ...parsedScopes])];
+
+  let entryMeta: { size?: number; sha256?: string } | undefined =
+    entry.size !== undefined || entry.sha256 !== undefined
+      ? { size: entry.size, sha256: entry.sha256 }
+      : undefined;
+
+  const files = new Map<string, LazySkillFileMeta>();
+  for (const file of entry.files ?? []) {
+    const relative = resolveSkillSegments(file.path).join('/');
+    if (relative === SKILL_ENTRY_FILE) {
+      entryMeta = {
+        size: file.size ?? entryMeta?.size,
+        sha256: file.sha256 ?? entryMeta?.sha256,
+      };
+      continue;
+    }
+    if (!isSupportPath(relative)) {
+      throw new Error(`Skill file ${JSON.stringify(file.path)} must live under scripts/ or references/`);
+    }
+    files.set(relative, {
+      ...file,
+      path: relative,
+      mimeType: file.mimeType ?? mimeTypeForPath(relative),
+    });
+  }
+
+  return {
+    name: entry.name,
+    description: entry.description,
+    uri: skillUri(entry.name),
+    ...(frontmatter !== undefined ? { frontmatter } : {}),
+    scopes,
+    source: {
+      kind: 'lazy',
+      ...(entry.body !== undefined ? { body: entry.body } : {}),
+      ...(entryMeta ? { entryMeta } : {}),
+      files,
+      readFile: source.readFile,
+      onRead: source.onRead,
+    },
+  };
+}
+
 function skillFileList(skill: LoadedSkill): string[] {
   return [...skill.source.files.keys()];
 }
@@ -604,8 +736,33 @@ function sanitizeFsReadError(skillName: string, relative: string, error: unknown
   );
 }
 
-async function readSkillEntryBytes(skill: LoadedSkill): Promise<Buffer> {
+function toBufferAndMime(
+  raw: string | Uint8Array | LazySkillReadResult,
+  relative: string,
+  fallbackMimeType?: string,
+): { bytes: Buffer; mimeType: string } {
+  if (typeof raw === 'string') {
+    const bytes = Buffer.from(raw, 'utf8');
+    return { bytes, mimeType: fallbackMimeType ?? mimeTypeForPath(relative, bytes) };
+  }
+  if (raw instanceof Uint8Array) {
+    const bytes = Buffer.from(raw);
+    return { bytes, mimeType: fallbackMimeType ?? mimeTypeForPath(relative, bytes) };
+  }
+  const bytes = typeof raw.content === 'string' ? Buffer.from(raw.content, 'utf8') : Buffer.from(raw.content);
+  return { bytes, mimeType: raw.mimeType ?? fallbackMimeType ?? mimeTypeForPath(relative, bytes) };
+}
+
+async function readSkillEntryBytes(skill: LoadedSkill, context?: SkillRegisterContext): Promise<Buffer> {
   if (skill.source.kind === 'memory') return Buffer.from(skill.source.body, 'utf8');
+  if (skill.source.kind === 'lazy') {
+    if (skill.source.body !== undefined) return Buffer.from(skill.source.body, 'utf8');
+    const raw = await skill.source.readFile(skill.name, SKILL_ENTRY_FILE, context);
+    if (raw === undefined || raw === null) {
+      throw new Error(`Skill resource ${JSON.stringify(SKILL_ENTRY_FILE)} not found`);
+    }
+    return toBufferAndMime(raw, SKILL_ENTRY_FILE, 'text/markdown').bytes;
+  }
   try {
     return await readFile(path.join(skill.source.root, SKILL_ENTRY_FILE));
   } catch (error) {
@@ -613,7 +770,11 @@ async function readSkillEntryBytes(skill: LoadedSkill): Promise<Buffer> {
   }
 }
 
-async function readSkillFileBytes(skill: LoadedSkill, relative: string): Promise<SkillFileBytes | undefined> {
+async function readSkillFileBytes(
+  skill: LoadedSkill,
+  relative: string,
+  context?: SkillRegisterContext,
+): Promise<SkillFileBytes | undefined> {
   if (skill.source.kind === 'memory') {
     const file = skill.source.files.get(relative);
     if (!file) return undefined;
@@ -623,6 +784,14 @@ async function readSkillFileBytes(skill: LoadedSkill, relative: string): Promise
       bytes,
       mimeType: file.mimeType ?? mimeTypeForPath(relative, bytes),
     };
+  }
+  if (skill.source.kind === 'lazy') {
+    const meta = skill.source.files.get(relative);
+    if (!meta) return undefined;
+    const raw = await skill.source.readFile(skill.name, relative, context);
+    if (raw === undefined || raw === null) return undefined;
+    const { bytes, mimeType } = toBufferAndMime(raw, relative, meta.mimeType);
+    return { path: relative, bytes, mimeType };
   }
   if (!skill.source.files.has(relative)) return undefined;
   const absolute = path.resolve(skill.source.root, relative);
@@ -648,7 +817,7 @@ async function readSkillFileBytes(skill: LoadedSkill, relative: string): Promise
 }
 
 async function resolveSupportMimeType(skill: LoadedSkill, relative: string): Promise<string> {
-  if (skill.source.kind === 'memory') {
+  if (skill.source.kind === 'memory' || skill.source.kind === 'lazy') {
     return skill.source.files.get(relative)?.mimeType ?? mimeTypeForPath(relative);
   }
   const cached = skill.source.files.get(relative);
@@ -737,20 +906,47 @@ function digestBytes(bytes: Buffer): { size: number; sha256: string } {
   };
 }
 
-async function buildCatalogEntry(skill: LoadedSkill): Promise<SkillCatalogEntry> {
+async function buildCatalogEntry(skill: LoadedSkill, context?: SkillRegisterContext): Promise<SkillCatalogEntry> {
   const files: SkillManifestFile[] = [];
-  const bodyBytes = await readSkillEntryBytes(skill);
-  const bodyDigest = digestBytes(bodyBytes);
-  files.push({
-    path: SKILL_ENTRY_FILE,
-    uri: skill.uri,
-    mimeType: 'text/markdown',
-    size: bodyDigest.size,
-    sha256: bodyDigest.sha256,
-  });
+  if (
+    skill.source.kind === 'lazy' &&
+    skill.source.entryMeta?.size !== undefined &&
+    skill.source.entryMeta?.sha256 !== undefined
+  ) {
+    files.push({
+      path: SKILL_ENTRY_FILE,
+      uri: skill.uri,
+      mimeType: 'text/markdown',
+      size: skill.source.entryMeta.size,
+      sha256: skill.source.entryMeta.sha256,
+    });
+  } else {
+    const bodyBytes = await readSkillEntryBytes(skill, context);
+    const bodyDigest = digestBytes(bodyBytes);
+    files.push({
+      path: SKILL_ENTRY_FILE,
+      uri: skill.uri,
+      mimeType: 'text/markdown',
+      size: bodyDigest.size,
+      sha256: bodyDigest.sha256,
+    });
+  }
 
   for (const relative of skillFileList(skill)) {
-    const file = await readSkillFileBytes(skill, relative);
+    if (skill.source.kind === 'lazy') {
+      const meta = skill.source.files.get(relative);
+      if (meta?.size !== undefined && meta?.sha256 !== undefined) {
+        files.push({
+          path: relative,
+          uri: `skill://${skill.name}/${relative}`,
+          mimeType: meta.mimeType ?? mimeTypeForPath(relative),
+          size: meta.size,
+          sha256: meta.sha256,
+        });
+        continue;
+      }
+    }
+    const file = await readSkillFileBytes(skill, relative, context);
     if (!file) continue;
     const digest = digestBytes(file.bytes);
     files.push({
@@ -834,9 +1030,61 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
   });
 
   const entries: SkillIndexEntry[] = loaded.map(toIndexEntry);
-  const byName = new Map(loaded.map((skill) => [skill.name, skill]));
+  const staticByName = new Map(loaded.map((skill) => [skill.name, skill]));
 
-  const authorizedSkills = (
+  const resolveSkillStore = async (
+    context?: SkillRegisterContext,
+  ): Promise<{ list: LoadedSkill[]; byName: Map<string, LoadedSkill> }> => {
+    if (!options.source) return { list: loaded, byName: staticByName };
+    const lazyEntries = await options.source.load(context);
+    const combined = [...loaded];
+    const combinedByName = new Map(staticByName);
+    for (const entry of lazyEntries) {
+      const built = buildLazySkill(entry, options.source);
+      if (combinedByName.has(built.name)) {
+        throw new Error(`Duplicate skill name ${JSON.stringify(built.name)}`);
+      }
+      combined.push(built);
+      combinedByName.set(built.name, built);
+    }
+    return { list: combined, byName: combinedByName };
+  };
+
+  type SkillStoreLoader = () => Promise<{ list: LoadedSkill[]; byName: Map<string, LoadedSkill> }>;
+
+  const emitOnRead = async (
+    skill: LoadedSkill,
+    relative: string,
+    uri: string,
+    mimeType: string,
+    size: number,
+    context?: SkillRegisterContext,
+  ): Promise<void> => {
+    const event: SkillReadEvent = {
+      skillName: skill.name,
+      path: relative,
+      uri,
+      mimeType,
+      size,
+      ...(context ? { context } : {}),
+    };
+    const hooks = [
+      skill.source.kind === 'lazy' ? skill.source.onRead : undefined,
+      options.onRead,
+    ].filter((hook): hook is NonNullable<typeof hook> => hook !== undefined);
+    for (const hook of hooks) {
+      try {
+        await hook(event);
+      } catch (error) {
+        console.warn(
+          'MCP skill onRead hook failed:',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+  };
+
+  const authorizedStaticSkills = (
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
@@ -846,15 +1094,22 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
-  ): string => JSON.stringify(authorizedSkills(scopes, scopeMatcher, auth).map(toIndexEntry));
+    skillList: readonly LoadedSkill[] = loaded,
+  ): string =>
+    JSON.stringify(
+      skillList.filter((skill) => isSkillAuthorized(skill, scopes, scopeMatcher, auth)).map(toIndexEntry),
+    );
 
   const listCatalog = async (
+    loadStore: SkillStoreLoader,
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
+    context?: SkillRegisterContext,
   ): Promise<SkillCatalogEntry[]> => {
-    const skills = authorizedSkills(scopes, scopeMatcher, auth);
-    const results = await Promise.allSettled(skills.map(buildCatalogEntry));
+    const store = await loadStore();
+    const skills = store.list.filter((skill) => isSkillAuthorized(skill, scopes, scopeMatcher, auth));
+    const results = await Promise.allSettled(skills.map((skill) => buildCatalogEntry(skill, context)));
     const entriesOut: SkillCatalogEntry[] = [];
     for (let i = 0; i < results.length; i++) {
       const result = results[i]!;
@@ -871,18 +1126,21 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
   };
 
   const getCatalogEntry = async (
+    loadStore: SkillStoreLoader,
     uriOrName: string,
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
     onAudit?: SkillRegisterContext['onAudit'],
     tenantId?: string,
+    context?: SkillRegisterContext,
   ): Promise<SkillCatalogEntry> => {
     const name = resolveSkillNameParam(uriOrName);
     if (!SKILL_NAME_PATTERN.test(name)) {
       throw skillError(`Invalid skill name ${JSON.stringify(name)}`);
     }
-    const skill = byName.get(name);
+    const store = await loadStore();
+    const skill = store.byName.get(name);
     if (!skill) {
       throw skillError(`Unknown skill ${JSON.stringify(name)}`);
     }
@@ -891,7 +1149,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       await auditSkillScopeRefusal(onAudit, 'skills/get', name, missing, scopes, auth, tenantId);
       throw skillError(`Unknown skill ${JSON.stringify(name)}`);
     }
-    return buildCatalogEntry(skill);
+    return buildCatalogEntry(skill, context);
   };
 
   const warnedIneligible = new Set<string>();
@@ -902,12 +1160,14 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
   };
 
   const listResources = async (
+    loadStore: SkillStoreLoader,
     scopes?: readonly string[],
     scopeMatcher?: McpScopeMatcher,
     auth?: McpAuthContext,
   ): Promise<Resource[]> => {
+    const store = await loadStore();
     const resources: Resource[] = [];
-    for (const skill of authorizedSkills(scopes, scopeMatcher, auth)) {
+    for (const skill of store.list.filter((s) => isSkillAuthorized(s, scopes, scopeMatcher, auth))) {
       resources.push({
         uri: skill.uri,
         name: `${skill.name}/${SKILL_ENTRY_FILE}`,
@@ -926,6 +1186,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
   };
 
   const read = async (
+    loadStore: SkillStoreLoader,
     uri: URL,
     variables?: Record<string, string>,
     scopes?: readonly string[],
@@ -933,14 +1194,16 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     auth?: McpAuthContext,
     onAudit?: SkillRegisterContext['onAudit'],
     tenantId?: string,
+    context?: SkillRegisterContext,
   ): Promise<ReadResourceResult> => {
+    const store = await loadStore();
     if (uri.toString() === SKILL_INDEX_URI) {
-      return textResult(SKILL_INDEX_URI, indexForScopes(scopes, scopeMatcher, auth), 'application/json');
+      return textResult(SKILL_INDEX_URI, indexForScopes(scopes, scopeMatcher, auth, store.list), 'application/json');
     }
     const name = variables?.name ?? uri.host;
     const rawFile = variables?.file ?? uri.pathname.replace(/^\//, '');
     assertSkillName(name);
-    const skill = byName.get(name);
+    const skill = store.byName.get(name);
     if (!skill) throw new Error(`Unknown skill ${JSON.stringify(name)}`);
 
     const missing = missingSkillScopes(skill, scopes, scopeMatcher, auth);
@@ -951,22 +1214,36 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
 
     const relative = resolveSkillSegments(rawFile).join('/');
     if (relative === SKILL_ENTRY_FILE) {
-      return resourceResult(uri.toString(), await readSkillEntryBytes(skill), 'text/markdown');
+      const bytes = await readSkillEntryBytes(skill, context);
+      await emitOnRead(skill, relative, uri.toString(), 'text/markdown', bytes.byteLength, context);
+      return resourceResult(uri.toString(), bytes, 'text/markdown');
     }
     if (!isSupportPath(relative)) {
       throw new Error(`Skill resource ${JSON.stringify(relative)} must live under scripts/ or references/`);
     }
-    const file = await readSkillFileBytes(skill, relative);
+    const file = await readSkillFileBytes(skill, relative, context);
     if (!file) throw new Error(`Skill resource ${JSON.stringify(relative)} not found`);
+    await emitOnRead(skill, relative, uri.toString(), file.mimeType, file.bytes.byteLength, context);
     return resourceResult(uri.toString(), file.bytes, file.mimeType);
   };
 
   return {
     skills: entries,
-    index: (scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) => indexForScopes(scopes, scopeMatcher),
-    list: (scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) => listCatalog(scopes, scopeMatcher),
+    index: (scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) =>
+      JSON.stringify(authorizedStaticSkills(scopes, scopeMatcher).map(toIndexEntry)),
+    list: (scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) =>
+      listCatalog(() => resolveSkillStore({ scopes, scopeMatcher }), scopes, scopeMatcher, undefined, { scopes, scopeMatcher }),
     get: (uriOrName: string, scopes?: readonly string[], scopeMatcher?: McpScopeMatcher) =>
-      getCatalogEntry(uriOrName, scopes, scopeMatcher),
+      getCatalogEntry(
+        () => resolveSkillStore({ scopes, scopeMatcher }),
+        uriOrName,
+        scopes,
+        scopeMatcher,
+        undefined,
+        undefined,
+        undefined,
+        { scopes, scopeMatcher },
+      ),
     register(server: McpServer, context?: SkillRegisterContext): void {
       const resolveScopes = (extra?: ServerContext): readonly string[] | undefined =>
         context?.scopes ?? extra?.http?.authInfo?.scopes;
@@ -974,6 +1251,17 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       const auth = context?.auth;
       const onAudit = context?.onAudit;
       const tenantId = context?.tenantId;
+
+      let cachedStorePromise: Promise<{ list: LoadedSkill[]; byName: Map<string, LoadedSkill> }> | undefined;
+      const loadStore: SkillStoreLoader = () => {
+        if (!cachedStorePromise) {
+          cachedStorePromise = resolveSkillStore(context).catch((error) => {
+            cachedStorePromise = undefined;
+            throw error;
+          });
+        }
+        return cachedStorePromise;
+      };
 
       server.server.registerCapabilities({
         extensions: {
@@ -989,12 +1277,18 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
           description: 'Compact index of available skills ({ name, description, uri }).',
           mimeType: 'application/json',
         },
-        async (_uri, extra) =>
-          textResult(SKILL_INDEX_URI, indexForScopes(resolveScopes(extra), scopeMatcher, auth), 'application/json'),
+        async (_uri, extra) => {
+          const store = await loadStore();
+          return textResult(
+            SKILL_INDEX_URI,
+            indexForScopes(resolveScopes(extra), scopeMatcher, auth, store.list),
+            'application/json',
+          );
+        },
       );
 
       const template = new ResourceTemplate('skill://{name}/{+file}', {
-        list: async (extra) => ({ resources: await listResources(resolveScopes(extra), scopeMatcher, auth) }),
+        list: async (extra) => ({ resources: await listResources(loadStore, resolveScopes(extra), scopeMatcher, auth) }),
       });
 
       server.registerResource(
@@ -1005,7 +1299,17 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
           description: 'Skill body and supporting scripts/references (SEP-2640).',
         },
         async (uri, variables, extra) =>
-          read(uri, variables as Record<string, string>, resolveScopes(extra), scopeMatcher, auth, onAudit, tenantId),
+          read(
+            loadStore,
+            uri,
+            variables as Record<string, string>,
+            resolveScopes(extra),
+            scopeMatcher,
+            auth,
+            onAudit,
+            tenantId,
+            context,
+          ),
       );
 
       // Wire methods return the SEP-2640 Final shape. Skills that cannot be served
@@ -1013,7 +1317,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       // listing (a partial listing is allowed) and rejected by skills/get.
       server.server.setRequestHandler('skills/list', { params: SkillsListParamsSchema }, async (_rpc, extra) => {
         const skills: SkillWireEntry[] = [];
-        for (const entry of await listCatalog(resolveScopes(extra), scopeMatcher, auth)) {
+        for (const entry of await listCatalog(loadStore, resolveScopes(extra), scopeMatcher, auth, context)) {
           try {
             skills.push(toSkillWireEntry(entry));
           } catch (error) {
@@ -1028,7 +1332,16 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
         if (!target) {
           throw skillError('Missing required parameter: uri');
         }
-        const entry = await getCatalogEntry(target, resolveScopes(extra), scopeMatcher, auth, onAudit, tenantId);
+        const entry = await getCatalogEntry(
+          loadStore,
+          target,
+          resolveScopes(extra),
+          scopeMatcher,
+          auth,
+          onAudit,
+          tenantId,
+          context,
+        );
         try {
           return { resultType: 'complete' as const, skill: toSkillWireEntry(entry) };
         } catch (error) {

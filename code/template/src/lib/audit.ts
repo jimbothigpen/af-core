@@ -1,20 +1,18 @@
-/**
- * Audit rows for what core's handlers do not record themselves: sign-in,
- * sign-out and MCP tool calls. A failed write is logged and never fails the request.
- */
+// af-verify-adapter: audit rows for what core's handlers do not record themselves
+// (sign-in, sign-out and MCP tool calls). A failed write never fails the request.
 
-import { writeAuditLog, type AuditEntryInput } from '@agent-fabric/core/auth';
-import { createDbAuditStore } from '@agent-fabric/core/db';
+import { createAuditRecorder } from '@agent-fabric/core/db';
 import { getDb, log, migrate } from './server';
 
-export async function recordAudit(entry: AuditEntryInput): Promise<void> {
-  try {
+export const recordAudit = createAuditRecorder({
+  target: async () => {
     await migrate();
-    await writeAuditLog(entry, { store: createDbAuditStore(await getDb()) });
-  } catch (error) {
+    return getDb();
+  },
+  onError: (error, entry) => {
     log.warn('audit write failed', {
       action: entry.action,
       errorClass: error instanceof Error ? error.name : typeof error,
     });
-  }
-}
+  },
+});

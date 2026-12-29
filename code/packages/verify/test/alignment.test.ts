@@ -665,8 +665,6 @@ describe('everyService model settings entries', () => {
     'model-catalogue',
     'model-provider-routes',
     'model-role-routes',
-    'model-specialists',
-    'models-rerank',
     'ui-settings-page',
   ] as const;
 
@@ -680,7 +678,7 @@ describe('everyService model settings entries', () => {
   const requiredExceptions = () =>
     catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved }));
 
-  it('marks the ten model-settings entries with everyService: true in the catalogue', () => {
+  it('marks the eight model-settings entries with everyService: true in the catalogue', () => {
     for (const id of EVERY_SERVICE_IDS) {
       const found = catalogue.find((item) => item.id === id);
       expect(found, `missing catalogue entry ${id}`).toBeDefined();
@@ -759,6 +757,26 @@ describe('everyService model settings entries', () => {
     });
     const report = checkAlignment(dir, catalogue);
     expect(report.errors).toEqual([]);
+  });
+
+  it('accepts alignment.noPlace with a reason for model-specialists and models-rerank on a Node service without those features', () => {
+    const dir = service({
+      ...config({
+        noPlace: {
+          ...otherNonEvery(),
+          'model-specialists': 'service has no OCR or speech',
+          'models-rerank': 'service has no TS reranking',
+        },
+        exceptions: [
+          ...requiredExceptions(),
+          ...EVERY_SERVICE_IDS.map((id) => ({ id, ...approved })),
+        ],
+      }),
+    });
+    const report = checkAlignment(dir, catalogue);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'model-specialists')).toBe('no-place');
+    expect(state(report, 'models-rerank')).toBe('no-place');
   });
 });
 
@@ -908,5 +926,25 @@ describe('OpenAI-compatible server and client', () => {
       'src/starts.ts': `export const end = (chunk: string) => chunk.startsWith('data: [DONE]');`,
       'src/named.ts': `const DONE = '[DONE]';\nexport const end = (data: string) => data === DONE;`,
     })).toEqual(['src/equal.ts', 'src/includes.ts', 'src/named.ts', 'src/starts.ts', 'src/switch.ts', 'src/trim.ts']);
+  });
+});
+
+describe('rights and audit contract used through core', () => {
+  const rights = catalogue.find((item) => item.id === 'rights-and-audit-contract')!;
+
+  it.each([
+    ['@agent-fabric/core/auth', 'authenticateActor'],
+    ['@agent-fabric/core/db', 'createAuditRecorder'],
+  ])('counts %s %s, which applies the contract inside core', (module, name) => {
+    const dir = service({ 'src/x.ts': `import { ${name} } from '${module}';\n${name}();` });
+    const report = checkAlignment(dir, [rights]);
+    expect(report.errors).toEqual([]);
+    expect(state(report, rights.id)).toBe('used');
+  });
+
+  it('is answered in af-template', () => {
+    const report = checkAlignment(fileURLToPath(new URL('../../../template', import.meta.url)), catalogue);
+    expect(state(report, rights.id)).toBe('used');
+    expect(report.errors).toEqual([]);
   });
 });

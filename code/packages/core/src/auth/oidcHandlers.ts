@@ -8,11 +8,14 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
+import { getEnvOrFile } from '../config/env.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { notifyRouteError, withNoStoreAndCookies, type RouteErrorContext } from './routeSupport.js';
+import { CsrfError, assertCsrf, buildLoginAllowedOrigins, type CsrfConfig } from './csrf.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
+import { resolvePublicUrl } from './publicUrl.js';
 import { safeReturnPath } from './returnPath.js';
 import {
   clearSessionCookie,
@@ -87,6 +90,15 @@ export interface OidcHandlersOptions {
   access?: Omit<OidcAccessSettings, 'isFirstUser'>;
   /** Optional predicate to determine whether this sign-in is the service's first user. */
   isFirstUser?: (identity: ExchangeAndVerifyResult, request: Request) => Promise<boolean> | boolean;
+  /**
+   * Also end the provider session on `logout` (OIDC RP-initiated logout). The
+   * browser is sent to the provider's `end_session_endpoint`; a `fetch` (or a
+   * request with `Accept: application/json`) gets `200 { redirectTo }` instead,
+   * which `SuiteShell` follows. Without that
+   * endpoint, or when the provider is down, `logout` behaves as without this flag.
+   * `paths.afterLogout` plus `publicUrl` form `post_logout_redirect_uri`.
+   */
+  providerLogout?: boolean;
   /** Optional hook to map or gate the verified OIDC identity before creating the session. */
   onUser?: (
     identity: ExchangeAndVerifyResult,
@@ -102,8 +114,16 @@ export interface OidcHandlersOptions {
   env?: NodeJS.ProcessEnv;
   /** Error hook called for every caught error across `login`, `callback`, and `logout`. */
   onError?: (error: unknown, context: OidcErrorContext) => void;
-  /** Public base URL used to determine the `Secure` cookie attribute. */
+  /** Public base URL used for the `Secure` cookie attribute and the `logout` origin check. */
   publicUrl?: string;
+  /** Trusted proxy configuration for resolving `publicUrl` when `PUBLIC_URL` is unset. */
+  trustProxy?: number | boolean | string;
+  /**
+   * Origin check on `logout`. By default the app's own origins (`publicUrl` or
+   * `PUBLIC_URL`, the request URL and its host headers) are allowed; `false`
+   * disables the check.
+   */
+  csrf?: CsrfConfig | false;
   /** Explicit `Secure` flag override for the transaction cookie. */
   secure?: boolean;
   /** Cookie path for the transaction cookie; defaults to `'/'`. */
@@ -233,6 +253,27 @@ function resolveTxKey(txSecret: string | undefined, env: NodeJS.ProcessEnv): Buf
 }
 
 /**
+ * `assertCsrf` for sign-out, which also checks `Referer` when `Origin` is absent
+ * and refuses a request with cookies that carries no provenance header at all.
+ * `Origin: null` passes with `Sec-Fetch-Site: same-origin`: browsers send that
+ * pair for a form post from a page with `Referrer-Policy: no-referrer`.
+ */
+function assertLogoutCsrf(request: Request, config: CsrfConfig): void {
+  if (request.headers.get('origin') === 'null' && request.headers.get('sec-fetch-site') === 'same-origin') return;
+  const allowedOrigins = buildLoginAllowedOrigins(request, config.publicUrl, config.allowedOrigins);
+  // No cookie name: a cross-site POST carries no SameSite=Lax cookie, yet its response could still clear it.
+  assertCsrf(request, { ...config, sessionCookieName: undefined, allowedOrigins });
+  if (request.headers.has('origin') || request.headers.has('sec-fetch-site')) return;
+  const referer = request.headers.get('referer');
+  if (referer === null) {
+    if (!request.headers.has('cookie')) return;
+  } else if (URL.canParse(referer) && allowedOrigins.includes(new URL(referer).origin)) {
+    return;
+  }
+  throw new CsrfError('csrf_rejected', 'Cross-site request rejected');
+}
+
+/**
  * Creates Web-Standard `login`, `callback`, and `logout` handlers for OIDC
  * Authorization Code + PKCE (`S256`) + `nonce` sign-in.
  */
@@ -243,7 +284,12 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
   const txCookieName = options.txCookieName?.trim() || `${sessions.cookieName}${DEFAULT_OIDC_TX_COOKIE_SUFFIX}`;
   const txTtlSeconds = options.txTtlSeconds ?? DEFAULT_OIDC_TX_TTL_SECONDS;
   const txKey = resolveTxKey(options.txSecret, env);
-  const secure = options.secure ?? isSecureCookie(options.publicUrl);
+  const resolvedPublicUrl = resolvePublicUrl({
+    publicUrl: options.publicUrl,
+    env,
+    trustProxy: options.trustProxy,
+  });
+  const secure = options.secure ?? isSecureCookie(resolvedPublicUrl);
   const cookiePath = options.cookiePath && options.cookiePath !== '/' ? options.cookiePath : '/';
   const clock = options.now ?? (() => new Date());
   const defaultAfterLogin = safeReturnPath(paths?.afterLogin ?? '/');
@@ -252,13 +298,33 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
     return serializeTxCookie(txCookieName, '', 0, { secure, path: cookiePath });
   }
 
+  function errorLocation(code: string, base?: string): string {
+    const errorPath = safeReturnPath(paths?.error);
+    const separator = errorPath.includes('?') ? '&' : '?';
+    return `${base?.replace(/\/+$/, '') ?? ''}${errorPath}${separator}error=${encodeURIComponent(code)}`;
+  }
+
+  async function providerLogoutUrl(): Promise<string | null> {
+    try {
+      const base = options.publicUrl?.replace(/\/+$/, '');
+      const target = await client.buildLogoutUrl(
+        base && paths?.afterLogout !== undefined
+          ? { postLogoutRedirectUri: `${base}${safeReturnPath(paths.afterLogout)}` }
+          : {},
+      );
+      if (!target) return null;
+      const url = new URL(target);
+      url.searchParams.set('client_id', client.config.clientId);
+      return url.toString();
+    } catch (err) {
+      notifyRouteError(onError, err, 'logout');
+      return null;
+    }
+  }
+
   function callbackError(code: string, message: string, status: number, retryAfter?: number): Response {
     const cleared = clearTxCookie();
-    if (paths?.error) {
-      const errorPath = safeReturnPath(paths.error);
-      const separator = errorPath.includes('?') ? '&' : '?';
-      return redirectResponse(`${errorPath}${separator}error=${encodeURIComponent(code)}`, [cleared]);
-    }
+    if (paths?.error) return redirectResponse(errorLocation(code), [cleared]);
     const res = jsonResponse({ error: code, message }, status);
     res.headers.set('cache-control', 'no-store');
     if (retryAfter !== undefined) res.headers.set('retry-after', String(retryAfter));
@@ -296,6 +362,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         return redirectResponse(auth.url, [txCookie]);
       } catch (err) {
         notifyRouteError(onError, err, 'login');
+        if (paths?.error) return redirectResponse(errorLocation('provider_unavailable', options.publicUrl));
         const res = jsonResponse({ error: 'provider_unavailable', message: 'OIDC provider unavailable' }, 502);
         res.headers.set('cache-control', 'no-store');
         return res;
@@ -396,6 +463,17 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
       if (request.method !== 'POST') {
         return methodNotAllowed('POST');
       }
+      if (options.csrf !== false) {
+        try {
+          const publicUrl = options.csrf?.publicUrl ?? options.publicUrl ?? getEnvOrFile('PUBLIC_URL', env);
+          assertLogoutCsrf(request, { ...options.csrf, publicUrl });
+        } catch (err) {
+          if (!(err instanceof CsrfError)) throw err;
+          const res = jsonResponse({ error: err.code, message: err.message }, err.status);
+          res.headers.set('cache-control', 'no-store');
+          return res;
+        }
+      }
       const clearedTx = clearTxCookie();
       let clearedSession: string;
       try {
@@ -413,6 +491,17 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
         res.headers.append('set-cookie', fallbackSessionClear);
         res.headers.append('set-cookie', clearedTx);
         return res;
+      }
+      const providerUrl = options.providerLogout ? await providerLogoutUrl() : null;
+      if (providerUrl) {
+        // A `fetch` cannot follow a redirect to another origin, so only a navigation gets one.
+        const mode = request.headers.get('sec-fetch-mode');
+        const scripted =
+          (mode !== null && mode !== 'navigate') || request.headers.get('accept')?.includes('application/json');
+        if (!scripted) {
+          return redirectResponse(providerUrl, [clearedSession, clearedTx], 303);
+        }
+        return withNoStoreAndCookies(jsonResponse({ redirectTo: providerUrl }, 200), [clearedSession, clearedTx]);
       }
       if (paths?.afterLogout !== undefined) {
         return redirectResponse(safeReturnPath(paths.afterLogout), [clearedSession, clearedTx], 303);

@@ -41,6 +41,13 @@ export const ADAPTER_FILES: readonly string[] = [
   'src/lib/auth/oidc.ts',
   'src/lib/auth/session.ts',
   'src/lib/auth/apiKeys.ts',
+  'src/lib/auth/apiKeyRoutes.ts',
+  'src/lib/auth/csrf.ts',
+  'src/lib/auth/mode.ts',
+  'src/lib/auth/actor.ts',
+  'src/lib/auth/audit.ts',
+  'src/lib/auth/auditRoutes.ts',
+  'src/lib/db/audit.ts',
   'src/lib/db/client.ts',
   'src/lib/config/secrets.ts',
   'src/lib/utils/urlSecurity.ts',
@@ -90,8 +97,8 @@ export const COPY_RULES: readonly CopyRule[] = [
   {
     topic: 'R01',
     filePatterns: ['**/csrf.{ts,tsx,js,jsx,mjs,cjs}', '**/*csrf*.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['assertCsrf', 'checkCsrf', 'verifyCsrf', 'validateCsrf', 'csrfCheck', 'withCsrf'],
-    coreReplacement: '@agent-fabric/core/auth (assertCsrf)',
+    exportedNames: ['assertCsrf', 'checkCsrf', 'verifyCsrf', 'validateCsrf', 'csrfCheck', 'withCsrf', 'checkLoginCsrfAndMediaType', 'guardLoginRequest'],
+    coreReplacement: '@agent-fabric/core/auth (assertCsrf, checkCsrf, checkLoginCsrfAndMediaType)',
   },
   {
     topic: 'R02',
@@ -107,9 +114,9 @@ export const COPY_RULES: readonly CopyRule[] = [
   },
   {
     topic: 'R04',
-    filePatterns: ['**/roles.{ts,tsx,js,jsx,mjs,cjs}', '**/rbac.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/claims.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/groups.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['mapRoles', 'parseRoleMapping', 'extractGroups', 'identityFromClaims', 'resolveUserRole', 'isGroupAllowed'],
-    coreReplacement: '@agent-fabric/core/auth (mapRoles, parseRoleMapping, extractGroups, identityFromClaims)',
+    filePatterns: ['**/roles.{ts,tsx,js,jsx,mjs,cjs}', '**/rbac.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/claims.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/groups.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/mode.{ts,tsx,js,jsx,mjs,cjs}', '**/auth/actor.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['mapRoles', 'parseRoleMapping', 'extractGroups', 'identityFromClaims', 'resolveUserRole', 'isGroupAllowed', 'resolveAuthMode', 'requireAuthConfigured', 'isOpenDevMode', 'createActor', 'normalizeTenantId', 'authenticateActor'],
+    coreReplacement: '@agent-fabric/core/auth (mapRoles, parseRoleMapping, extractGroups, identityFromClaims, resolveAuthMode, createActor, authenticateActor)',
   },
   {
     topic: 'R05',
@@ -119,9 +126,9 @@ export const COPY_RULES: readonly CopyRule[] = [
   },
   {
     topic: 'R06',
-    filePatterns: ['**/apiKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/api-keys.{ts,tsx,js,jsx,mjs,cjs}', '**/afKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/af-keys.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['verifyApiKey', 'authenticateApiKey', 'hashApiKey', 'generateApiKey', 'introspectApiKey', 'createAfKeysClient', 'getEnvAfKeysClient'],
-    coreReplacement: '@agent-fabric/core/auth (createAfKeysClient, getEnvAfKeysClient, authenticateApiKey)',
+    filePatterns: ['**/apiKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/api-keys.{ts,tsx,js,jsx,mjs,cjs}', '**/afKeys.{ts,tsx,js,jsx,mjs,cjs}', '**/af-keys.{ts,tsx,js,jsx,mjs,cjs}', '**/apiKeyRoutes.{ts,tsx,js,jsx,mjs,cjs}', '**/api-key-routes.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['verifyApiKey', 'authenticateApiKey', 'hashApiKey', 'generateApiKey', 'introspectApiKey', 'createAfKeysClient', 'getEnvAfKeysClient', 'createDbApiKeyStore', 'createApiKeyRoutes', 'createApiKeyHandlers', 'handleListApiKeys', 'handleCreateApiKey', 'handleRevokeApiKey', 'handleDeleteApiKey'],
+    coreReplacement: '@agent-fabric/core/auth (createAfKeysClient, getEnvAfKeysClient, authenticateApiKey, createDbApiKeyStore, createApiKeyRoutes)',
   },
   {
     topic: 'R07',
@@ -209,9 +216,9 @@ export const COPY_RULES: readonly CopyRule[] = [
   },
   {
     topic: 'R21',
-    filePatterns: ['**/logger.{ts,tsx,js,jsx,mjs,cjs}', '**/redact.{ts,tsx,js,jsx,mjs,cjs}', '**/audit.{ts,tsx,js,jsx,mjs,cjs}', '**/auditLog.{ts,tsx,js,jsx,mjs,cjs}'],
-    exportedNames: ['createLogger', 'redactText', 'redactSensitiveText', 'redactSensitiveFields', 'writeAuditLog', 'createAuditWriter', 'createDbAuditStore'],
-    coreReplacement: '@agent-fabric/core/ops (createLogger, redactText) and @agent-fabric/core/db (writeAuditLog, createAuditWriter)',
+    filePatterns: ['**/logger.{ts,tsx,js,jsx,mjs,cjs}', '**/redact.{ts,tsx,js,jsx,mjs,cjs}', '**/audit.{ts,tsx,js,jsx,mjs,cjs}', '**/auditLog.{ts,tsx,js,jsx,mjs,cjs}', '**/auditRoutes.{ts,tsx,js,jsx,mjs,cjs}', '**/audit-routes.{ts,tsx,js,jsx,mjs,cjs}'],
+    exportedNames: ['createLogger', 'redactText', 'redactSensitiveText', 'redactSensitiveFields', 'writeAuditLog', 'createAuditWriter', 'createDbAuditStore', 'recordAudit', 'writeAudit', 'writeMutationAudit', 'createMutationAuditor', 'listAudit', 'createAuditRoutes', 'handleListAudit'],
+    coreReplacement: '@agent-fabric/core/ops (createLogger, redactText) and @agent-fabric/core/db (createAuditRecorder, writeAudit, listAudit) and @agent-fabric/core/auth (createAuditRoutes)',
   },
   {
     topic: 'R22',
@@ -238,6 +245,32 @@ export const COPY_RULES: readonly CopyRule[] = [
     coreReplacement: '@agent-fabric/core/ui (cx, userLabel) and @agent-fabric/core/config (safeEqual)',
   },
 ];
+
+/** Packages that implement an OIDC client, replaced by `@agent-fabric/core/auth`. */
+const OIDC_PACKAGES = /^(?:openid-client|next-auth|oidc-client-ts|passport-openidconnect)(?:\/|$)/;
+
+/** The reason a source file holds its own OIDC client code (R26), else `undefined`. */
+function findCustomOidc(source: string, filePath: string): string | undefined {
+  if (!/openid-configuration|openid-client|next-auth|oidc-client-ts|passport-openidconnect/.test(source)) {
+    return undefined;
+  }
+  const ts = getTs();
+  let reason: string | undefined;
+  const walk = (node: tsNamespace.Node): void => {
+    if (reason) return;
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
+      const parent = node.parent;
+      if (node.text.includes('/.well-known/openid-configuration')) {
+        reason = 'does its own OIDC discovery';
+      } else if (parent && (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && OIDC_PACKAGES.test(node.text)) {
+        reason = `imports ${node.text}`;
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true));
+  return reason;
+}
 
 /** Masked form of a source file: comments, regexes, template text, and JSX text neutralized. */
 interface MaskedSource {
@@ -647,6 +680,124 @@ export function extractExportedNames(source: string, filePath?: string): Set<str
   return exported;
 }
 
+const SCRYPT_MODULES = new Set(['scrypt', 'scrypt-js', '@noble/hashes/scrypt', '@noble/hashes/scrypt.js']);
+const CRYPTO_MODULES = new Set(['crypto', 'node:crypto']);
+const SCRYPT_NAMES = new Set(['scrypt', 'scryptSync']);
+const CORE_STORE_FACTORIES = /\bcreate(?:Sql|Redis)SessionStore\s*\(/;
+
+/** True when the source derives scrypt hashes itself (`node:crypto` or a scrypt package). */
+function usesOwnScrypt(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+  const cryptoObjects = new Set<string>();
+  let found = false;
+
+  function visit(node: tsNamespace.Node): void {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const from = node.moduleSpecifier.text;
+      const clause = node.importClause;
+      if (clause?.isTypeOnly) return;
+      if (SCRYPT_MODULES.has(from)) found = true;
+      if (!CRYPTO_MODULES.has(from) || !clause) return;
+      if (clause.name) cryptoObjects.add(clause.name.text);
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) cryptoObjects.add(bindings.name.text);
+      else if (bindings) {
+        found ||= bindings.elements.some((el) => !el.isTypeOnly && SCRYPT_NAMES.has((el.propertyName ?? el.name).text));
+      }
+      return;
+    }
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
+      const [arg] = node.initializer.arguments;
+      const callee = node.initializer.expression;
+      if (ts.isIdentifier(callee) && callee.text === 'require' && arg && ts.isStringLiteral(arg)) {
+        if (SCRYPT_MODULES.has(arg.text)) found = true;
+        if (CRYPTO_MODULES.has(arg.text)) {
+          if (ts.isIdentifier(node.name)) cryptoObjects.add(node.name.text);
+          else if (ts.isObjectBindingPattern(node.name)) {
+            found ||= node.name.elements.some((el) => SCRYPT_NAMES.has((el.propertyName ?? el.name).getText(sf)));
+          }
+        }
+      }
+    }
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      cryptoObjects.has(node.expression.text) &&
+      SCRYPT_NAMES.has(node.name.text)
+    ) {
+      found = true;
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return found;
+}
+
+/**
+ * True when the source implements its own session store: a `SessionStore`
+ * implementation, or a class/factory named `…SessionStore` that revokes or
+ * destroys sessions. Wrappers around core's store factories are not copies.
+ */
+function definesSessionStore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+  let found = false;
+  const isStoreType = (type: tsNamespace.TypeNode | undefined): boolean =>
+    type !== undefined && /^(?:Promise<)?SessionStore>?$/.test(type.getText(sf));
+  const revokes = (node: tsNamespace.Node): boolean => /\b(?:revoke|destroy)\w*\s*[(:]/.test(node.getText(sf));
+  const wrapsCore = (node: tsNamespace.Node): boolean => CORE_STORE_FACTORIES.test(node.getText(sf));
+  const factoryName = /^(?:create|make|build)\w*SessionStore$/;
+
+  function visit(node: tsNamespace.Node): void {
+    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      const implementsStore = node.heritageClauses?.some(
+        (clause) =>
+          clause.token === ts.SyntaxKind.ImplementsKeyword &&
+          clause.types.some((type) => type.expression.getText(sf) === 'SessionStore'),
+      );
+      if (implementsStore || (node.name?.text.endsWith('SessionStore') && revokes(node))) found = true;
+    } else if (ts.isFunctionDeclaration(node) && node.body) {
+      const named = node.name !== undefined && factoryName.test(node.name.text) && revokes(node);
+      if ((isStoreType(node.type) || named) && !wrapsCore(node)) found = true;
+    } else if (ts.isVariableDeclaration(node) && node.initializer) {
+      const init = node.initializer;
+      const typed = isStoreType(node.type) || (ts.isSatisfiesExpression(init) && isStoreType(init.type));
+      const named = ts.isIdentifier(node.name) && factoryName.test(node.name.text) && revokes(init);
+      // A call or an alias only passes on a store built elsewhere.
+      const builtHere = !ts.isCallExpression(init) && !ts.isIdentifier(init);
+      if (((typed && builtHere) || named) && !wrapsCore(init)) found = true;
+    } else if ((ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) && node.body) {
+      if (isStoreType(node.type) && !wrapsCore(node)) found = true;
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return found;
+}
+
+/** Own password hashing or session storage, found by content whatever the file is named. */
+function findOwnAuthCode(content: string, rel: string): { topic: string; what: string; coreReplacement: string }[] {
+  // Parsing every file is slow; only these words can lead to a finding.
+  if (!/scrypt|SessionStore/.test(content)) return [];
+  const ts = getTs();
+  const sf = parseSource(ts, content, rel);
+  const own: { topic: string; what: string; coreReplacement: string }[] = [];
+  if (usesOwnScrypt(ts, sf)) {
+    own.push({
+      topic: 'R05',
+      what: 'hashes with scrypt itself',
+      coreReplacement: '@agent-fabric/core/auth (hashPassword, verifyPassword)',
+    });
+  }
+  if (definesSessionStore(ts, sf)) {
+    own.push({
+      topic: 'R02',
+      what: 'defines its own session store',
+      coreReplacement: '@agent-fabric/core/auth (createSqlSessionStore, createRedisSessionStore)',
+    });
+  }
+  return own;
+}
+
 interface AdapterExceptionEntry {
   file?: unknown;
   reason?: unknown;
@@ -743,6 +894,24 @@ export function findAdapterViolations(dir: string, options: AdapterCheckOptions 
   const copySeverity: AdapterSeverity = options.strictAdapters ? 'error' : 'warning';
   for (const rel of collectCandidateFiles(dir, resolvedMode)) {
     if (reportedFiles.has(rel) || exceptions.has(rel)) continue;
+    let source: string;
+    try {
+      source = readFileSync(join(dir, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    const customOidc = findCustomOidc(source, rel);
+    if (customOidc) {
+      reportedFiles.add(rel);
+      findings.push({
+        file: rel,
+        topic: 'R26',
+        coreReplacement: '@agent-fabric/core/auth (createOidcClient, createOidcHandlers, createOidcRoutes)',
+        severity: copySeverity,
+        reason: `[R26] ${customOidc}; use @agent-fabric/core/auth (createOidcClient, createOidcHandlers, createOidcRoutes) or add an exception with a reason in af-verify.json`,
+      });
+      continue;
+    }
     const matchingRules = COPY_RULES.filter((rule) =>
       rule.filePatterns.some((pattern) => matchesFilePattern(rel, pattern)),
     );
@@ -770,6 +939,26 @@ export function findAdapterViolations(dir: string, options: AdapterCheckOptions 
         reason: `[${rule.topic}] exports ${matched.join(', ')} which copies ${rule.coreReplacement}; replace with a ≤${MAX_ADAPTER_LINES}-line ${ADAPTER_MARKER} adapter or add an exception with a reason in af-verify.json`,
       });
       break;
+    }
+  }
+
+  for (const rel of collectCandidateFiles(dir, resolvedMode)) {
+    if (reportedFiles.has(rel) || exceptions.has(rel)) continue;
+    let content: string;
+    try {
+      content = readFileSync(join(dir, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    // The adapter marker does not excuse these: an adapter hands the work to core.
+    for (const { topic, what, coreReplacement } of findOwnAuthCode(content, rel)) {
+      findings.push({
+        file: rel,
+        topic,
+        coreReplacement,
+        severity: copySeverity,
+        reason: `[${topic}] ${what}; use ${coreReplacement} or add an exception with a reason in af-verify.json`,
+      });
     }
   }
 

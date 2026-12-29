@@ -19,7 +19,8 @@ beforeAll(() => {
 }, 30_000);
 
 describe('@agent-fabric/core/styles.css', () => {
-  it('exports ./styles.css from the package manifest', () => {
+  it('exports ./styles and ./styles.css from the package manifest', () => {
+    expect(packageJson.exports['./styles']).toBe('./dist/styles.css');
     expect(packageJson.exports['./styles.css']).toBe('./dist/styles.css');
   });
 
@@ -55,6 +56,22 @@ describe('@agent-fabric/core/styles.css', () => {
     const css = readFileSync(distStyles, 'utf8');
     expect(css).toMatch(/@media\s*\(max-width:\s*767px\)[\s\S]*input[\s\S]*font-size:\s*16px/);
     expect(css).not.toMatch(/\*\s*\{[^}]*transition\s*:/);
+  });
+
+  it('exports shared accent, status, typography, and radius tokens', () => {
+    const css = readFileSync(distStyles, 'utf8');
+    expect(css).toContain('--af-accent: #0ea5e9');
+    expect(css).toContain('--af-accent-hover: #0284c7');
+    expect(css).toContain('--af-accent-filled: #0369a1');
+    expect(css).toContain('--af-status-success: #10b981');
+    expect(css).toContain('--af-status-warning: #f59e0b');
+    expect(css).toContain('--af-status-error: #ef4444');
+    expect(css).toContain('--af-status-danger: #b91c1c');
+    expect(css).toContain('--af-status-info: #8b5cf6');
+    expect(css).toContain('--af-font-sans:');
+    expect(css).toContain('--af-font-mono:');
+    expect(css).toContain('--af-radius: 0.75rem');
+    expect(css).toContain('font-family: var(--af-font-sans)');
   });
 });
 describe('@agent-fabric/core/styles.css Montserrat', () => {
