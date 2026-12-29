@@ -117,6 +117,7 @@ describe('af-keys recheck by keyId (Option A)', () => {
     // First call hits upstream and caches.
     const r1 = await client.introspectByKeyId('k-1');
     expect(r1.status).toBe('active');
+    if (r1.status !== 'active') return;
     expect(r1.keyId).toBe('k-1');
     expect(calls).toEqual([{ keyId: 'k-1', service: 'af-task', auth: 'Bearer introspect-secret' }]);
 
@@ -183,6 +184,7 @@ describe('af-keys recheck by keyId (Option A)', () => {
 
     const introspected = await client.introspect(token);
     expect(introspected.status).toBe('active');
+    if (introspected.status !== 'active') return;
     const keyId = introspected.keyId;
     expect(typeof keyId).toBe('string');
 
