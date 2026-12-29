@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): export `Toaster` and `toast` (backed by `sonner`) from `@agent-fabric/core/ui`, mount `<Toaster />` once inside `ServiceDocument` (`@agent-fabric/core/next/document`), and add a `--strict-ui` rule in `af-verify` rejecting `<Toaster>` in service layouts.
+
 ### Fixed
 
 - **Non-breaking** (`release`): `release.mjs` `check` now matches the tag against every non-private workspace package version, and both `check` and `publish` fail when no unpublished package remains. (bfb10a0b)

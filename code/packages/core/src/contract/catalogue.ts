@@ -1424,6 +1424,18 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     includedIn: ['ServiceDocument', 'ServiceShell'],
   }),
   entry({
+    id: 'ui-toaster',
+    area: 'ui',
+    title: 'Suite toast notification host',
+    exports: {
+      '@agent-fabric/core/ui': ['Toaster', 'toast'],
+    },
+    appliesWhen: 'The service renders a web UI and shows toast notifications.',
+    replaces: ['sonner <Toaster> mounted directly in service layouts', 'custom toast containers'],
+    required: false,
+    includedIn: ['ServiceDocument'],
+  }),
+  entry({
     id: 'ui-auth',
     area: 'ui',
     title: 'Browser auth gate and login screen',

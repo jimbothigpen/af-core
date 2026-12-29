@@ -12,6 +12,8 @@ export { ThemeProvider, useTheme } from './theme-provider.js';
 export type { ResolvedTheme, ThemeContextValue, ThemeMode, ThemeProviderProps } from './theme-provider.js';
 
 export { ThemeToggleButton } from './theme-toggle.js';
+export { Toaster, toast } from './toaster.js';
+export type { ToasterProps } from './toaster.js';
 export { PreferencesPanel } from './preferences-panel.js';
 export type { PreferencesPanelProps } from './preferences-panel.js';
 export { preferencesApi } from './preferencesApi.js';

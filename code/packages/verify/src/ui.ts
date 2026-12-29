@@ -877,6 +877,12 @@ function checkStrictUiFile(rel: string, raw: string): UiFinding[] {
   let settingsPageTagLine: number | undefined;
 
   const isPageOrLayout = /^(?:page|layout)\.[jt]sx?$/i.test(basename(rel));
+  const isLayout = /^layout\.[jt]sx?$/i.test(basename(rel));
+  const toasterLocals = new Set(
+    imports
+      .filter((i) => !i.isTypeOnly && i.module === '@agent-fabric/core/ui' && i.imported === 'Toaster')
+      .map((i) => i.localName),
+  );
 
   const checkWrapperClassAttr = (attr: ts.JsxAttribute): void => {
     if (attr.name.getText(sf) !== 'className' || !attr.initializer) return;
@@ -922,6 +928,16 @@ function checkStrictUiFile(rel: string, raw: string): UiFinding[] {
             kind: 'direct-suite-shell',
             severity: 'error',
             message: 'SuiteShell used directly; use ServiceShell from @agent-fabric/core/next',
+          });
+        }
+        if (isLayout && (tag === 'Toaster' || toasterLocals.has(tag))) {
+          findings.push({
+            file: rel,
+            line: lineOfNode(sf, node),
+            kind: 'duplicate-toaster',
+            severity: 'error',
+            message:
+              'service layout renders <Toaster>; ServiceDocument from @agent-fabric/core/next/document already mounts Toaster',
           });
         }
         if (settingsPageImp && tag === settingsPageImp.localName) {
