@@ -32,6 +32,7 @@
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): remove `everyService: true` from `model-specialists` and `models-rerank` in the contract catalogue so Node services without OCR/speech or TypeScript reranking can answer them with `alignment.noPlace` and a reason. (3285a643)
 - **Behavior change** (`@agent-fabric/core`): local sign-in no longer succeeds when the user store fails while re-checking for a concurrent password change or deactivation during a password rehash; `authenticateLocalUser` rejects and `createLocalLoginHandler` answers 503. A failed hash write alone still signs in. (eeb48c1f)
 - **Behavior change** (`@agent-fabric/core`): `createRedisSessionStore` `create` rejects, and removes the session, when its Redis transaction is aborted or a command in it fails. Before, it could issue a session that `revokeSubject` did not find. (eeb48c1f)
+- **Behavior change** (`@agent-fabric/core`): the `logout` handler of `createOidcHandlers` answers `403 csrf_rejected`, without revoking the session or clearing cookies, to a cross-site POST and to a POST with cookies but no `Origin`, `Sec-Fetch-Site` or `Referer`. Upgrade: a script or other non-browser client that signs out with a session cookie sends `Origin: <public URL>`; a front end on another origin is listed in the new `csrf.allowedOrigins` option.
 
 ## 0.4.17 — 2026-12-29
 

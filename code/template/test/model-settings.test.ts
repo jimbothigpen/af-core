@@ -143,7 +143,7 @@ describe.each([
     if (backend === 'postgres') await admin(`DROP DATABASE ${database} WITH (FORCE)`);
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
-  });
+  }, 60_000); // DROP DATABASE exceeds the 10s default on a loaded host
 
   it.skipIf(skip)('starts with no model set, and says so to the assistant', async () => {
     const session = await signIn();

@@ -12,8 +12,8 @@ import { getEnvOrFile } from '../config/env.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { notifyRouteError, withNoStoreAndCookies, type RouteErrorContext } from './routeSupport.js';
+import { CsrfError, assertCsrf, buildLoginAllowedOrigins, type CsrfConfig } from './csrf.js';
 import { resolveOidcAccess, type OidcAccessSettings } from './access.js';
-import { CsrfError, assertCsrf, buildLoginAllowedOrigins } from './csrf.js';
 import { OidcError, createOidcClient, type ExchangeAndVerifyResult, type OidcClient, type OidcClientOptions, type OidcTokenAuthMethod } from './oidc.js';
 import { resolvePublicUrl } from './publicUrl.js';
 import { safeReturnPath } from './returnPath.js';
@@ -114,10 +114,16 @@ export interface OidcHandlersOptions {
   env?: NodeJS.ProcessEnv;
   /** Error hook called for every caught error across `login`, `callback`, and `logout`. */
   onError?: (error: unknown, context: OidcErrorContext) => void;
-  /** Public base URL used to determine the `Secure` cookie attribute. */
+  /** Public base URL used for the `Secure` cookie attribute and the `logout` origin check. */
   publicUrl?: string;
   /** Trusted proxy configuration for resolving `publicUrl` when `PUBLIC_URL` is unset. */
   trustProxy?: number | boolean | string;
+  /**
+   * Origin check on `logout`. By default the app's own origins (`publicUrl` or
+   * `PUBLIC_URL`, the request URL and its host headers) are allowed; `false`
+   * disables the check.
+   */
+  csrf?: CsrfConfig | false;
   /** Explicit `Secure` flag override for the transaction cookie. */
   secure?: boolean;
   /** Cookie path for the transaction cookie; defaults to `'/'`. */
@@ -247,6 +253,27 @@ function resolveTxKey(txSecret: string | undefined, env: NodeJS.ProcessEnv): Buf
 }
 
 /**
+ * `assertCsrf` for sign-out, which also checks `Referer` when `Origin` is absent
+ * and refuses a request with cookies that carries no provenance header at all.
+ * `Origin: null` passes with `Sec-Fetch-Site: same-origin`: browsers send that
+ * pair for a form post from a page with `Referrer-Policy: no-referrer`.
+ */
+function assertLogoutCsrf(request: Request, config: CsrfConfig): void {
+  if (request.headers.get('origin') === 'null' && request.headers.get('sec-fetch-site') === 'same-origin') return;
+  const allowedOrigins = buildLoginAllowedOrigins(request, config.publicUrl, config.allowedOrigins);
+  // No cookie name: a cross-site POST carries no SameSite=Lax cookie, yet its response could still clear it.
+  assertCsrf(request, { ...config, sessionCookieName: undefined, allowedOrigins });
+  if (request.headers.has('origin') || request.headers.has('sec-fetch-site')) return;
+  const referer = request.headers.get('referer');
+  if (referer === null) {
+    if (!request.headers.has('cookie')) return;
+  } else if (URL.canParse(referer) && allowedOrigins.includes(new URL(referer).origin)) {
+    return;
+  }
+  throw new CsrfError('csrf_rejected', 'Cross-site request rejected');
+}
+
+/**
  * Creates Web-Standard `login`, `callback`, and `logout` handlers for OIDC
  * Authorization Code + PKCE (`S256`) + `nonce` sign-in.
  */
@@ -292,23 +319,6 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
     } catch (err) {
       notifyRouteError(onError, err, 'logout');
       return null;
-    }
-  }
-
-  function csrfRejection(request: Request): Response | null {
-    const publicUrl = options.publicUrl ?? getEnvOrFile('PUBLIC_URL', env);
-    try {
-      assertCsrf(request, {
-        publicUrl,
-        allowedOrigins: buildLoginAllowedOrigins(request, publicUrl),
-        prefersBearer: false,
-      });
-      return null;
-    } catch (error) {
-      if (!(error instanceof CsrfError)) throw error;
-      const res = jsonResponse({ error: error.code, message: error.message }, 403);
-      res.headers.set('cache-control', 'no-store');
-      return res;
     }
   }
 
@@ -453,8 +463,17 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
       if (request.method !== 'POST') {
         return methodNotAllowed('POST');
       }
-      const rejected = csrfRejection(request);
-      if (rejected) return rejected;
+      if (options.csrf !== false) {
+        try {
+          const publicUrl = options.csrf?.publicUrl ?? options.publicUrl ?? getEnvOrFile('PUBLIC_URL', env);
+          assertLogoutCsrf(request, { ...options.csrf, publicUrl });
+        } catch (err) {
+          if (!(err instanceof CsrfError)) throw err;
+          const res = jsonResponse({ error: err.code, message: err.message }, err.status);
+          res.headers.set('cache-control', 'no-store');
+          return res;
+        }
+      }
       const clearedTx = clearTxCookie();
       let clearedSession: string;
       try {

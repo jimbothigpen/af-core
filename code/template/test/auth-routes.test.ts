@@ -416,7 +416,7 @@ describe('template local auth, session revocation, and local-users router', () =
       expect(res.status).toBe(401);
     }
 
-  });
+  }, 120_000); // 25 password hashes: over the 20s default on a loaded host
 
   it('CORE-029: /api/ready returns 503 and instrumentation fails fast in production without AUTH_SESSION_SECRET', async () => {
     const { GET: getReady } = await import('../src/app/api/ready/route');
