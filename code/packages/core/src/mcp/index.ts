@@ -161,6 +161,10 @@ export {
   wireDigestToSha256Hex,
 } from './skills.js';
 export type {
+  LazySkillEntry,
+  LazySkillFileMeta,
+  LazySkillReadResult,
+  LazySkillSource,
   SkillCatalogEntry,
   SkillDefinition,
   SkillFile,
@@ -168,6 +172,7 @@ export type {
   SkillManifestFile,
   SkillProvider,
   SkillProviderOptions,
+  SkillReadEvent,
   SkillRegisterContext,
   SkillWireEntry,
   SkillWireResource,
