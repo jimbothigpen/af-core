@@ -119,13 +119,13 @@ describe('template pages AuthGate and signed-out menu visibility', () => {
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/api/auth/session')) {
+      if (url.includes('/api/auth/session') || url.includes('/api/auth/local-users')) {
         return new Response(JSON.stringify({ authenticated: false }), {
           status: 401,
           headers: { 'content-type': 'application/json' },
         });
       }
-      return new Response(JSON.stringify({}), {
+      return new Response(JSON.stringify({ items: [] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -176,6 +176,14 @@ describe('template pages AuthGate and signed-out menu visibility', () => {
 
       expect(container.querySelector('nav')).toBeNull();
       expect(container.querySelectorAll('a[href="/"], a[href="/settings"], a[href="/assistant"]')).toHaveLength(0);
+
+      const entry = mounted.pop();
+      if (entry) {
+        act(() => {
+          entry.root.unmount();
+        });
+        entry.container.remove();
+      }
     }
 
     mockGetCurrentPublicUser.mockResolvedValue({
