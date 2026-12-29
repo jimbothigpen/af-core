@@ -280,8 +280,8 @@ const capabilities = createLoginCapabilitiesHandler({ store });
 
 ### API Key & Audit Routes (`@agent-fabric/core/auth`)
 
-- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, onError, userId })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.
-- `createAuditRoutes({ client, authenticate, canRead, onError })`: Web-Standard `GET` handler/router (default `basePath: '/api/audit'`) supporting `cursor`, `limit`, `actor`, `action`, `from`, and `to` filters with keyset pagination (`{ items, nextCursor }`).
+- `createApiKeyRoutes({ store, authenticate, allowedScopes, canManageAll, audit, onError, userId, service })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. When `service` is given, `<service>:admin` (or `*`) counts as admin (`canManageAll`) and may grant `<service>:*` scopes. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.
+- `createAuditRoutes({ client, authenticate, canRead, onError, service })`: Web-Standard `GET` handler/router (default `basePath: '/api/audit'`) supporting `cursor`, `limit`, `actor`, `action`, `from`, and `to` filters with keyset pagination (`{ items, nextCursor }`). When `service` is given, `<service>:admin` (or `*`) may read the audit log.
 
 ### Testing services (`@agent-fabric/core/testing`)
 
@@ -312,7 +312,7 @@ const oidc = createOidcHandlers({
 
 ### Local authentication and API keys
 
-`ApiKeysPanel` includes a Requests per minute number field (empty uses the service default) and a limit column. A revoked key offers Delete with confirmation when `api.delete` is available. Custom clients omit that optional function when unsupported. The default `apiKeysApi` reads `X-Api-Key-Permanent-Delete` from the list response and hides Delete when the store lacks support.
+`ApiKeysPanel` includes `Created` and sortable `Last used` columns (`Never` when unused), plus a Requests per minute number field (empty uses the service default) and a limit column. A revoked key offers Delete with confirmation when `api.delete` is available. Custom clients omit that optional function when unsupported. The default `apiKeysApi` reads `X-Api-Key-Permanent-Delete` from the list response and hides Delete when the store lacks support.
 
 `DELETE <basePath>/:id?permanent=true` permanently removes an already revoked key with the same tenant/ownership, `canManageAll`, and CSRF checks as revoke. Active keys return 409; missing optional `store.delete` returns 404. Success returns `{ id, deleted: true }` and emits `api_key.delete`. `createDbApiKeyStore` implements `delete(id)` with an atomic revoked-only, tenant-scoped delete; custom stores may omit it.
 

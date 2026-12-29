@@ -13,6 +13,7 @@ import {
   type AuditLogRecord,
   type DbAuditTarget,
 } from '../db/audit.js';
+import { serviceRightCovers } from '../contract/rights.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { normalizeTenantId, type Actor } from './actor.js';
@@ -55,6 +56,11 @@ export interface AuditRoutesOptions {
   backend?: DbBackend;
   /** Optional error hook called on unexpected failures. */
   onError?: (error: unknown, context: RouteErrorContext<'audit'>) => void;
+  /**
+   * Short lower-case service name. When given, an actor with `<service>:admin`
+   * (or `*`) in `scopes` or `grants` may read the audit log.
+   */
+  service?: string;
 }
 
 class QueryValidationError extends Error {
@@ -68,7 +74,17 @@ class QueryValidationError extends Error {
   }
 }
 
+function isServiceAdmin(actor: Actor, service?: string): boolean {
+  if (!service) return false;
+  return [...(actor.scopes ?? []), ...(actor.grants ?? [])].some((held) =>
+    serviceRightCovers(service, held, `${service}:admin`),
+  );
+}
+
 async function resolveCanRead(options: AuditRoutesOptions, actor: Actor): Promise<boolean> {
+  if (isServiceAdmin(actor, options.service)) {
+    return true;
+  }
   if (typeof options.canRead === 'function') {
     return Boolean(await options.canRead(actor));
   }

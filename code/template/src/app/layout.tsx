@@ -30,15 +30,20 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const user = await cookies().then(getCurrentPublicUser).catch(() => null);
 
   // Signed out there are no saved preferences to read; asking answers 401 in the browser console.
+  // Also omit ServiceShell when signed out so visitors on sign-in see no navigation menu.
   return (
     <ServiceDocument fontClassName={montserrat.variable} preferencesPath={user ? undefined : false}>
-      <ServiceShell
-        service={{ slug: config.service, version: user ? config.version : undefined }}
-        nav={NAV}
-        session={user}
-      >
-        {children}
-      </ServiceShell>
+      {user ? (
+        <ServiceShell
+          service={{ slug: config.service, version: config.version }}
+          nav={NAV}
+          session={user}
+        >
+          {children}
+        </ServiceShell>
+      ) : (
+        children
+      )}
     </ServiceDocument>
   );
 }

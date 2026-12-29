@@ -485,6 +485,25 @@ export function ApiKeysPanel({
       render: (row) => <KeyStatusBadge item={row} />,
     },
     {
+      key: 'createdAt',
+      header: 'Created',
+      render: (row) => (
+        <span className="text-xs text-af-dark-300 dark:text-af-light-300">
+          {formatDate(row.createdAt)}
+        </span>
+      ),
+    },
+    {
+      key: 'lastUsedAt',
+      header: 'Last used',
+      sortable: true,
+      render: (row) => (
+        <span className="text-xs text-af-dark-300 dark:text-af-light-300">
+          {row.lastUsedAt == null ? 'Never' : formatDate(row.lastUsedAt)}
+        </span>
+      ),
+    },
+    {
       key: 'expiresAt',
       header: 'Expires',
       render: (row) => (

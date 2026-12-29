@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `ApiKeysPanel` adds `Created` and sortable `Last used` columns to the key list, displaying `Never` when a key has not been used. (`core-1002`)
+- **Non-breaking** (`@agent-fabric/core`): add `mayConfigureService` in `contract/rights.ts` and optional `service?: string` to `createSettingsRoutes`, `createAgentDefinitionRoutes`, and `createAssistantRoutes` so rights covering `<service>:config:write` are accepted alongside `admin`. (`core-1007`)
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/models`): export `mayConfigureService` from `@agent-fabric/core/contract` and add optional `service?: string` to `createProviderRoutes`, `createModelRoleRoutes`, and `createMcpServerRoutes` so rights covering `<service>:config:write` are accepted. (`core-1008`)
+- **Non-breaking** (`@agent-fabric/core`): add optional `service?: string` to `createLocalUsersRouter`, `createApiKeyRoutes`, and `createAuditRoutes` so `<service>:admin` (or `*`) scopes/grants count as admin. (`core-1009`)
+- **Non-breaking** (`af-template`): forward `result.scopes` in `authorizeActor` (`src/lib/admin.ts`) and pass `service: config.service.replace(/^af-/, '')` (`'template'`) to all nine route creators. (`f51b38df`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --strict-db` (`inspectSqlite`) counts parentheses while skipping single-quoted text to read each `CHECK (...)` expression in full. (`core-1003`)
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` restricts the `async-mutex around sqlite` detector to files that also have a runtime database import (`better-sqlite3`, `.../db`, `.../db/client`, or `.../db/index`). (`core-1004`)
+- **Non-breaking** (`af-template`): gate `/` and `/users` with `AuthGate` and omit `ServiceShell` when signed out. (`core-1005`)
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --strict-repo` rule 9 accepts `/api/a2a` (exact path, with no further segments) as a core-owned route. (`core-1006`)
+
 ## 0.4.9 — 2026-12-28
 
 ### Added

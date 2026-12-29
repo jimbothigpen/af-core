@@ -46,6 +46,7 @@ export {
   type ErrorCodeDefinition,
 } from '../ops/errors.js';
 export {
+  mayConfigureService,
   rightsContract,
   rightVerbs,
   type RightVerb,

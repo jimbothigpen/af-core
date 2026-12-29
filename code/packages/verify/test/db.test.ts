@@ -132,3 +132,19 @@ it('knows every table that a migration of core creates', async () => {
   const { findings } = checkDatabase('sqlite', inspectSqlite(file));
   expect(findings.filter((finding) => finding.rule === 8)).toEqual([]);
 });
+
+it('reads an SQLite CHECK that holds parentheses in full', () => {
+  const file = join(fixture(), 'checks.sqlite');
+  const db = new Database(file);
+  db.exec(`CREATE TABLE flags (is_protected integer CHECK (is_protected IN (0, 1)));
+    CREATE TABLE pairs (a text CHECK (a <> ')'), b integer check(b IN (0, 1)));
+    CREATE TABLE quoted (a text CHECK (a NOT IN ('(', 'it''s )')))`);
+  db.close();
+  const tables = inspectSqlite(file);
+  const checks = (name: string): string[] => tables.find((t) => t.name === name)!.checks;
+  expect(checks('flags')).toEqual(['is_protected IN (0, 1)']);
+  expect(checks('pairs')).toEqual(["a <> ')'", 'b IN (0, 1)']);
+  expect(checks('quoted')).toEqual(["a NOT IN ('(', 'it''s )')"]);
+  const findings = checkDatabase('sqlite', tables).findings;
+  expect(findings.filter((f) => f.table === 'flags' && f.rule === 7)).toEqual([]);
+});

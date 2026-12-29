@@ -309,6 +309,28 @@ export function checkDatabase(
   return { findings, hints, notCompared, notChecked: NOT_CHECKED };
 }
 
+/** The expression of every `CHECK (...)` in a table's SQL; parentheses in single quotes do not count. */
+function sqliteChecks(sql: string): string[] {
+  const checks: string[] = [];
+  const opening = /CHECK\s*\(/gi;
+  while (opening.exec(sql)) {
+    const start = opening.lastIndex;
+    let depth = 1;
+    let quoted = false;
+    for (let i = start; i < sql.length; i++) {
+      if (sql[i] === "'") quoted = !quoted;
+      else if (quoted) continue;
+      else if (sql[i] === '(') depth++;
+      else if (sql[i] === ')' && --depth === 0) {
+        checks.push(sql.slice(start, i));
+        opening.lastIndex = i + 1;
+        break;
+      }
+    }
+  }
+  return checks;
+}
+
 /** Reads SQLite structure only, from a copy. Rows are never read. */
 export function inspectSqlite(file: string): DbTable[] {
   const require = createRequire(import.meta.url);
@@ -329,7 +351,7 @@ export function inspectSqlite(file: string): DbTable[] {
       });
       const fks = db.prepare<[string], { from: string; table: string; to: string }>('SELECT * FROM pragma_foreign_key_list(?)').all(name).map((fk) => ({ column: fk.from, table: fk.table, target: fk.to }));
       const sql = db.prepare<[string], { sql: string | null }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.sql ?? '';
-      const checks = sql.match(/CHECK\s*\(([^)]*(?:\([^)]*\)[^)]*)*)\)/gi)?.map((c) => c.replace(/^CHECK\s*\(/i, '').replace(/\)$/, '')) ?? [];
+      const checks = sqliteChecks(sql);
       return {
         name,
         columns: columns.map((c) => ({ name: c.name, type: c.type.toLowerCase(), primary: c.pk > 0, nullable: c.notnull === 0, default: c.dflt_value })),

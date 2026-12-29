@@ -135,6 +135,40 @@ describe('state own version', () => {
     expect(state(checkAlignment(dir, [client]), 'client')).toBe('used');
   });
 
+  it.each(['better-sqlite3', '@/lib/db', './db/client', '../db/index'])(
+    'finds a mutex alongside a database import from %s', (module) => {
+      const dir = service({
+        'src/uploads.ts': `import { Mutex } from 'async-mutex';
+          import db from '${module}';
+          const mutex = new Mutex();
+          mutex.runExclusive(() => db.prepare('SELECT 1').get());`,
+      });
+      const report = checkAlignment(dir, [entry('sqlite', { replaces: ['async-mutex around sqlite'] })]);
+      expect(state(report, 'sqlite')).toBe('own');
+      expect(report.entries[0]!.own).toHaveLength(1);
+      expect(report.errors).toHaveLength(1);
+      expect(report.errors[0]).toContain('src/uploads.ts:1');
+    },
+  );
+
+  it.each([
+    `import { chromium } from 'playwright';`,
+    `import db from './db/client-extra';`,
+    `import type { Database } from 'better-sqlite3';`,
+    `// import db from './db';`,
+  ])('does not flag a mutex without a runtime database import: %s', (otherImport) => {
+    const dir = service({
+      'src/browser.ts': `import { Mutex } from 'async-mutex';
+        ${otherImport}
+        const mutex = new Mutex();
+        mutex.runExclusive(() => chromium.launch());`,
+      'src/database.ts': `import db from 'better-sqlite3';`,
+    });
+    const report = checkAlignment(dir, [entry('sqlite', { replaces: ['async-mutex around sqlite'] })]);
+    expect(state(report, 'sqlite')).toBe('unanswered');
+    expect(report.entries[0]!.own).toEqual([]);
+  });
+
   it('accepts an approved exception', () => {
     const exception = { id: 'client', ...approved, files: ['src/legacy.ts'] };
     const dir = service({ 'src/legacy.ts': `import pg from 'pg';`, ...config({ exceptions: [exception] }) });

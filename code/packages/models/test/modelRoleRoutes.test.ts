@@ -271,6 +271,31 @@ describe('access', () => {
     }
   });
 
+  it('lets the settings right of the service read and change the roles', async () => {
+    for (const scopes of [['demo:config:write'], ['demo:admin']]) {
+      const actor = createActor({ subject: 'k', authMethod: 'api_key', scopes });
+      const { router } = setup({ service: 'demo', authorize: () => actor });
+      const put = await router(request('/api/model-roles', 'PUT', { roles: { agent: { targets: targetsFor('agent') } } }));
+      expect(put.status).toBe(200);
+      const got = await router(request('/api/model-roles', 'GET'));
+      expect(got.status).toBe(200);
+      expect((await put.text()) + (await got.text())).not.toContain(SECRET);
+      expect((await runTest(router, 'agent', targetsFor('agent'))).ok).toBe(true);
+    }
+  });
+
+  it('takes only the rights of its own service when service is set', async () => {
+    for (const scopes of [['other:admin'], ['other:config:write'], ['core:admin'], ['admin']]) {
+      const actor = createActor({ subject: 'k', authMethod: 'api_key', scopes });
+      const { router } = setup({ service: 'demo', authorize: () => actor });
+      expect((await router(request('/api/model-roles', 'GET'))).status).toBe(403);
+      expect((await router(request('/api/model-roles', 'PUT', { roles: {} }))).status).toBe(403);
+      expect((await router(request('/api/model-roles/test', 'POST', { role: 'agent' }))).status).toBe(403);
+    }
+    const writer = createActor({ subject: 'k', authMethod: 'api_key', scopes: ['demo:config:write'] });
+    expect((await setup({ authorize: () => writer }).router(request('/api/model-roles', 'GET'))).status).toBe(403);
+  });
+
   it('takes the same authorize and audit forms as the provider routes', async () => {
     const entries: unknown[] = [];
     const audit = async (entry: unknown) => void entries.push(entry);

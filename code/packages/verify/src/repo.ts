@@ -209,7 +209,7 @@ function checkImage(dir: string, node: boolean, add: Add): void {
   for (const label of LABELS) if (!labels.has(label)) differs(`no label ${label}`, `label ${label}`);
 }
 /** Core addresses whose first part is open to no other route. */
-const CORE_PATHS = new Set(['user/preferences']);
+const CORE_PATHS = new Set(['a2a', 'user/preferences']);
 
 const plural = (word: string): boolean => /s$/.test(word) && !/(ss|us|is)$/.test(word);
 

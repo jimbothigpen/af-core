@@ -40,6 +40,16 @@ const get = (headers: Record<string, string> = KEY_HEADERS): Request => new Requ
 const patch = (body: unknown, headers: Record<string, string> = KEY_HEADERS): Request =>
   new Request(URL_, { method: 'PATCH', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
 
+/** Keys as a service would resolve them: the key name carries the one scope (or grant) it holds. */
+const scoped = (field: 'scopes' | 'grants' = 'scopes') => (request: Request) => {
+  const scope = request.headers.get('authorization')?.replace('Bearer ', '');
+  if (!scope) return null;
+  return createActor({ subject: scope, authMethod: 'api_key', roles: ['user'], [field]: [scope] });
+};
+const bearer = (scope: string) => ({ authorization: `Bearer ${scope}`, 'content-type': 'application/json' });
+const ALLOWED = ['wiki:config:write', 'wiki:admin', 'wiki:*', '*'];
+const REFUSED = ['wiki:config:read', 'wiki:write', 'other:config:write', 'other:admin', 'other:*', 'admin'];
+
 function bus(): RedisInvalidationHook {
   const handlers: Array<(message: string) => void> = [];
   return {
@@ -222,6 +232,34 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       await three.manager.load();
       await one.route(patch({ title: 'Again' }));
       expect((await read(three.route)).values.title).toBe('Again');
+    });
+
+    it.each(ALLOWED)('with `service`, a key holding %s reads and writes without a CSRF header', async (scope) => {
+      for (const field of ['scopes', 'grants'] as const) {
+        const { route } = setup({}, { service: 'wiki', authorize: scoped(field) });
+        expect((await route(get(bearer(scope)))).status).toBe(200);
+        expect((await route(patch({ title: field }, bearer(scope)))).status).toBe(200);
+      }
+    });
+
+    it.each(REFUSED)('with `service`, a key holding %s gets 403', async (scope) => {
+      const { route } = setup({}, { service: 'wiki', authorize: scoped() });
+      for (const request of [get(bearer(scope)), patch({ title: 'x' }, bearer(scope))]) {
+        expect((await route(request)).status).toBe(403);
+      }
+      expect(await stored()).toEqual([]);
+    });
+
+    it('without `service`, only the admin role and `*` get through', async () => {
+      const { route } = setup({}, { authorize: scoped() });
+      for (const scope of ['wiki:config:write', 'wiki:admin']) {
+        for (const request of [get(bearer(scope)), patch({ title: 'x' }, bearer(scope))]) {
+          expect((await route(request)).status).toBe(403);
+        }
+      }
+      expect((await route(get(bearer('*')))).status).toBe(200);
+      expect((await route(patch({ title: 'x' }, bearer('*')))).status).toBe(200);
+      expect((await setup().route(patch({ title: 'y' }))).status).toBe(200);
     });
 
     it('is only for admins and refuses bad requests', async () => {

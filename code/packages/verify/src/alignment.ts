@@ -448,7 +448,9 @@ const DETECTORS: Readonly<Record<string, Detector>> = {
   Pool: packages(['pg'], 'Pool'),
   'BEGIN / COMMIT / ROLLBACK': strings(/^\s*(?:BEGIN(?:\s+(?:IMMEDIATE|EXCLUSIVE|TRANSACTION))?|COMMIT|ROLLBACK)\s*;?\s*$/),
   'client.query("BEGIN")': strings(/^\s*BEGIN\s*;?\s*$/),
-  'async-mutex around sqlite': packages(['async-mutex']),
+'async-mutex around sqlite': (scan) =>
+scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:client|index))?$/.test(item.module))
+? packages(['async-mutex'])(scan) : [],
   'SET LOCAL app.tenant_id': strings(/SET\s+(?:LOCAL\s+)?app\.tenant_id|set_config\(\s*'app\.tenant_id'/i),
   'x-tenant-id header parsing': strings(/^x-tenant-id$/i),
   'OFFSET/LIMIT pagination': strings(/\b(?:LIMIT\b[\s\S]*\bOFFSET|OFFSET\b[\s\S]*\bLIMIT)\s+[$?\d:]/i),

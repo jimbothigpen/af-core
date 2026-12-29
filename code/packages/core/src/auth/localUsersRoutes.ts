@@ -10,6 +10,7 @@
 
 import type { AsyncRateLimiter, OnStoreError } from '../cache/rateLimit.js';
 import { paginateList } from '../contract/http.js';
+import { serviceRightCovers } from '../contract/rights.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { BodyTooLargeError, InvalidJsonError, readJsonWithLimit } from '../ops/bodyLimit.js';
 import { jsonResponse } from '../ops/response.js';
@@ -109,6 +110,11 @@ export interface LocalUsersRouteOptions {
   socketAddress?: string | null;
   /** Clock override for audit timestamps and rate limiting. */
   now?: () => Date;
+  /**
+   * Short lower-case service name. When given, an actor with `<service>:admin`
+   * (or `*`) in `scopes` or `grants` counts as admin, in addition to `roles: ['admin']`.
+   */
+  service?: string;
 }
 
 export interface LocalUsersRouterOptions extends LocalUsersRouteOptions {
@@ -125,8 +131,16 @@ class ValidationError extends Error {
   }
 }
 
-function isAdmin(actor: Actor): boolean {
-  return Array.isArray(actor.roles) && actor.roles.includes('admin');
+function isAdmin(actor: Actor, service?: string): boolean {
+  if (Array.isArray(actor.roles) && actor.roles.includes('admin')) {
+    return true;
+  }
+  if (!service) {
+    return false;
+  }
+  return [...(actor.scopes ?? []), ...(actor.grants ?? [])].some((held) =>
+    serviceRightCovers(service, held, `${service}:admin`),
+  );
 }
 
 function isSameLocalUser(actor: Actor, target: LocalUserRecord): boolean {
@@ -421,7 +435,7 @@ async function guardRequest(
     return jsonResponse({ error: 'unauthorized' }, 401);
   }
   const { actor, tenantId } = revalidated;
-  if (opts.requireAdmin && !isAdmin(actor)) {
+  if (opts.requireAdmin && !isAdmin(actor, options.service)) {
     return jsonResponse({ error: 'forbidden' }, 403);
   }
   if (opts.requireAdmin) {

@@ -2,8 +2,9 @@
  * Web-Standard HTTP handlers for built-in agent definitions
  * (`@agent-fabric/core/agent`): `GET /api/agents` and `PATCH /api/agents/{key}`.
  *
- * Reading and writing require the admin right, whether the caller authenticates
- * with a session or an API key. Changes are stored through core's settings
+ * Reading and writing require the admin right or, with `service` set, a right
+ * covering `<service>:config:write`, whether the caller authenticates with a
+ * session or an API key. Changes are stored through core's settings
  * store and recorded in the audit log.
  */
 
@@ -12,6 +13,7 @@ import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
 import { writeAuditLog, type AuditEntryInput, type AuditStore } from '../auth/audit.js';
 import { assertCsrf, type CsrfConfig } from '../auth/csrf.js';
 import { isPlainObject } from '../auth/util.js';
+import { mayConfigureService } from '../contract/rights.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
@@ -45,10 +47,15 @@ export interface AgentDefinitionRoutesOptions extends ValidateBuiltInAgentsOptio
   agents?: readonly BuiltInAgentDefinition[];
   settings?: AgentDefinitionSettingsStore;
   settingKey?: (key: string) => string;
-  /** Authenticates the caller (session or API key); only admins get through. */
+  /** Authenticates the caller (session or API key); see `service` for who gets through. */
   authorize: AgentDefinitionAuthorize;
   /** Receives one `agent.definition.update` entry per write. */
   audit?: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
+  /**
+   * Short lower-case service name. When given, a right covering
+   * `<service>:config:write` is enough, as is the admin right.
+   */
+  service?: string;
   /** Defaults to `'/api/agents'`. */
   basePath?: string;
   /** CSRF config for `PATCH`; pass `false` to disable. Defaults to `{}`. */
@@ -107,12 +114,7 @@ async function authorizeAdmin(
     return apiError(401, 'unauthorized', 'Authentication required', { headers: NO_STORE_HEADERS });
   }
   const actor = result === true ? createActor({ subject: 'admin', roles: ['admin'] }) : result || null;
-  const admin =
-    actor !== null &&
-    (actor.roles?.includes('admin') === true ||
-      actor.scopes?.includes('*') === true ||
-      actor.grants?.includes('*') === true);
-  return admin
+  return actor !== null && mayConfigureService(actor, options.service)
     ? actor
     : apiError(403, 'forbidden', 'Admin right required', { headers: NO_STORE_HEADERS });
 }

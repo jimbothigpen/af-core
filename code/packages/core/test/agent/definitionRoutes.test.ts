@@ -22,6 +22,16 @@ const authorize: AgentDefinitionRoutesOptions['authorize'] = (request) => {
   return createActor({ subject: key, authMethod: 'api_key', scopes, roles: [deriveKeyRole(scopes, 'wiki')] });
 };
 
+/** Keys as a service would resolve them: the key name carries the one scope (or grant) it holds. */
+const scoped = (field: 'scopes' | 'grants' = 'scopes') => (request: Request) => {
+  const scope = request.headers.get('authorization')?.replace('Bearer ', '');
+  if (!scope) return null;
+  return createActor({ subject: scope, authMethod: 'api_key', roles: ['user'], [field]: [scope] });
+};
+const bearer = (scope: string) => ({ authorization: `Bearer ${scope}`, 'content-type': 'application/json' });
+const ALLOWED = ['wiki:config:write', 'wiki:admin', 'wiki:*', '*'];
+const REFUSED = ['wiki:config:read', 'wiki:write', 'other:config:write', 'other:admin', 'other:*', 'admin'];
+
 const settingsAgent = defineBuiltInAgent({
   key: 'settings',
   name: 'Settings',
@@ -157,6 +167,31 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
       expect((await route(get(READ_HEADERS))).status).toBe(403);
       expect((await route(patch('settings', { enabled: false }, READ_HEADERS))).status).toBe(403);
+    });
+
+    it.each(ALLOWED)('with `service`, a key holding %s reads and writes without a CSRF header', async (scope) => {
+      for (const field of ['scopes', 'grants'] as const) {
+        const { route } = setup({}, { service: 'wiki', authorize: scoped(field) });
+        expect((await route(get(bearer(scope)))).status).toBe(200);
+        expect((await route(patch('settings', { enabled: false }, bearer(scope)))).status).toBe(200);
+      }
+    });
+
+    it.each(REFUSED)('with `service`, a key holding %s gets 403', async (scope) => {
+      const { route } = setup({}, { service: 'wiki', authorize: scoped() });
+      expect((await route(get(bearer(scope)))).status).toBe(403);
+      expect((await route(patch('settings', { enabled: false }, bearer(scope)))).status).toBe(403);
+      expect(audit).toEqual([]);
+    });
+
+    it('without `service`, only the admin role and `*` get through', async () => {
+      const { route } = setup({}, { authorize: scoped() });
+      for (const scope of ['wiki:config:write', 'wiki:admin']) {
+        expect((await route(get(bearer(scope)))).status).toBe(403);
+        expect((await route(patch('settings', { enabled: false }, bearer(scope)))).status).toBe(403);
+      }
+      expect((await route(get(bearer('*')))).status).toBe(200);
+      expect((await route(patch('settings', { enabled: false }, bearer('*')))).status).toBe(200);
     });
 
     it('rejects writes when configuration is locked by INFRA_CONFIG_LOCKED', async () => {

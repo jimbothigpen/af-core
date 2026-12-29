@@ -51,13 +51,13 @@ Admins change everything under `/settings`; nothing has to be configured before 
 2. **Models**: choose a model per role (`agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`) and press Test. `AF_TEMPLATE_ROLE_<ROLE>` sets a role from the environment until one is saved.
 3. **General** and **MCP servers**: the service's own settings (declared in `src/lib/settings.ts`) and the external MCP servers.
 
-The addresses are `/api/providers`, `/api/model-roles`, `/api/settings` and `/api/mcp-servers` (see `/api/openapi.json`). They take a signed-in admin or an API key with `template:admin`; a signed-in user may also manage their own MCP servers. Call the chosen models through `getModelHelpers()` in `src/lib/models.ts`.
+The addresses are `/api/providers`, `/api/model-roles`, `/api/settings` and `/api/mcp-servers` (see `/api/openapi.json`). They take a signed-in admin or an API key with `template:admin` or `template:config:write`; a signed-in user may also manage their own MCP servers. Call the chosen models through `getModelHelpers()` in `src/lib/models.ts`.
 
 Saved keys are encrypted with `APP_ENCRYPTION_KEY`, which production needs before a key can be saved.
 
 ## Pages & Navigation
 
-The start page (`/`) is public and omits the service version, database backend, and runtime mode (both on `/` and in the shell header) unless a user session is active. `/settings` and `/assistant` are wrapped in `AuthGate`. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `preferences`, `api-keys` (API Keys) and, for admins, `general`, `providers`, `models`, `agents`, `mcp-servers` and `audit` (Audit Log), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.
+`/`, `/users`, `/settings`, and `/assistant` are wrapped in `AuthGate`, and `ServiceShell` is omitted when signed out so visitors on `/login` see no navigation menu. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `preferences`, `api-keys` (API Keys) and, for admins, `general`, `providers`, `models`, `agents`, `mcp-servers` and `audit` (Audit Log), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.
 
 ## Development / Tests
 
