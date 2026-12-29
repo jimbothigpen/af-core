@@ -165,6 +165,65 @@ function assertStatus(status: number, expected: number | readonly number[], labe
   }
 }
 
+interface WalkableSettingField {
+  key?: unknown;
+  type?: unknown;
+  locked?: unknown;
+  adminOnly?: unknown;
+  secret?: unknown;
+  min?: unknown;
+  max?: unknown;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Picks a writable, non-locked, non-adminOnly integer setting from `GET /api/settings`,
+ * choosing a new value within `[min, max]` and computing its restore value.
+ */
+function pickWritableIntSetting(
+  payload: unknown,
+): { key: string; nextValue: number; restoreValue: unknown } | null {
+  if (!isPlainRecord(payload) || !Array.isArray(payload.fields)) return null;
+  const values = isPlainRecord(payload.values) ? payload.values : {};
+  const sources = isPlainRecord(payload.sources) ? payload.sources : {};
+
+  for (const rawField of payload.fields) {
+    if (!isPlainRecord(rawField)) continue;
+    const field = rawField as WalkableSettingField;
+    if (typeof field.key !== 'string' || field.key.length === 0) continue;
+    if (field.type !== 'int' || field.locked === true || field.adminOnly === true || field.secret === true) {
+      continue;
+    }
+
+    const min = typeof field.min === 'number' && Number.isFinite(field.min) ? Math.ceil(field.min) : undefined;
+    const max = typeof field.max === 'number' && Number.isFinite(field.max) ? Math.floor(field.max) : undefined;
+    if (min !== undefined && max !== undefined && min > max) continue;
+
+    const current = values[field.key];
+    let nextValue: number | undefined;
+    if (typeof current === 'number' && Number.isSafeInteger(current)) {
+      const up = current + 1;
+      const down = current - 1;
+      if ((min === undefined || up >= min) && (max === undefined || up <= max)) {
+        nextValue = up;
+      } else if ((min === undefined || down >= min) && (max === undefined || down <= max)) {
+        nextValue = down;
+      }
+    } else {
+      nextValue = min !== undefined ? min : max !== undefined ? Math.min(1, max) : 1;
+    }
+
+    if (nextValue === undefined) continue;
+    const restoreValue = sources[field.key] === 'default' || current === undefined || current === null ? null : current;
+    return { key: field.key, nextValue, restoreValue };
+  }
+
+  return null;
+}
+
 export const API_WALK_STEPS: readonly WalkApiStep[] = [
   {
     id: 'ui-disabled',
@@ -241,12 +300,21 @@ export const API_WALK_STEPS: readonly WalkApiStep[] = [
     id: 'settings-and-preferences',
     title: 'Read and update settings and user preferences via API key',
     run: async (ctx) => {
-      assertStatus((await ctx.request('GET', '/api/settings', { useKey: true })).status, 200, 'GET /api/settings');
-      const patchSettings = await ctx.request('PATCH', '/api/settings', {
-        useKey: true,
-        body: { 'agent.decisions.retentionDays': 33 },
-      });
-      assertStatus(patchSettings.status, 200, 'PATCH /api/settings', patchSettings.body);
+      const settingsRes = await ctx.request('GET', '/api/settings', { useKey: true });
+      assertStatus(settingsRes.status, 200, 'GET /api/settings', settingsRes.body);
+      const candidate = pickWritableIntSetting(settingsRes.body);
+      if (candidate) {
+        const patchSettings = await ctx.request('PATCH', '/api/settings', {
+          useKey: true,
+          body: { [candidate.key]: candidate.nextValue },
+        });
+        assertStatus(patchSettings.status, 200, 'PATCH /api/settings', patchSettings.body);
+        const restoreSettings = await ctx.request('PATCH', '/api/settings', {
+          useKey: true,
+          body: { [candidate.key]: candidate.restoreValue },
+        });
+        assertStatus(restoreSettings.status, 200, 'PATCH /api/settings (restore)', restoreSettings.body);
+      }
 
       assertStatus((await ctx.request('GET', '/api/user/preferences', { useKey: true })).status, 200, 'GET /api/user/preferences');
       const patchPrefs = await ctx.request('PATCH', '/api/user/preferences', {
