@@ -227,6 +227,34 @@ describe('af-verify uiCheck', () => {
     expect(strictResult.detail).toContain('UI error');
   });
 
+  it('ignores non-CSS strings with Tailwind-like tokens and checks className, cn, and cx AST', () => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      dir,
+      'src/app/page.tsx',
+      `const example = 'bg-red-500 w-[320px]';
+       const config = { color: 'text-slate-500', size: 'p-[12px]' };
+       function cn(...args: Array<string | false>) { return args.filter(Boolean).join(' '); }
+       function cx(...args: Array<string | false>) { return args.filter(Boolean).join(' '); }
+       export default function Page() {
+         const extra = cx('bg-blue-500');
+         return (
+           <div data-token="bg-red-500" className={cn('bg-af-light-primary', extra)}>
+             <span>{example} {config.color}</span>
+           </div>
+         );
+       }\n`,
+    );
+
+    const findings = findUiViolations(dir, { strictUiTokens: true });
+    const tokenFindings = findings.filter(
+      (f) => f.kind === 'raw-tailwind-color' || f.kind === 'arbitrary-size-class',
+    );
+    expect(tokenFindings).toHaveLength(1);
+    expect(tokenFindings[0]?.message).toContain('bg-blue-500');
+  });
+
   it('recognizes --checks ui, --only ui, and --strict-ui-tokens in parseArgs', () => {
     const { options, errors } = parseArgs(['--checks', 'ui', '--strict-ui-tokens', './svc']);
     expect(errors).toEqual([]);

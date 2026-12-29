@@ -189,6 +189,28 @@ describe('rule env-docs', () => {
     expect(output).toContain('FAIL env-docs README.md:1: DATABASE_HOST is an old name');
     for (const name of ['SHARED_NAME', 'APP_SECRET', 'OTHER_SECRET']) expect(output).toContain(`${name} is neither`);
   });
+
+  it('detects non-standard compose YAML, non-README markdown, and unlisted third-party images', async () => {
+    const dir = service({
+      'deploy/stack.yaml': [
+        'services:',
+        '  app:',
+        '    image: af-xyz:latest',
+        '    environment:',
+        '      STACK_SECRET: "1"',
+        '  metrics:',
+        '    image: prom/prometheus:latest',
+        '    environment:',
+        '      PROM_RETENTION: 15d',
+      ].join('\n'),
+      'docs/setup.md': 'Set `CUSTOM_DOC_VAR` or formerly `DATABASE_HOST`.\n',
+    });
+    const output = (await run(dir)).output!;
+    expect(output).toContain('FAIL env-docs deploy/stack.yaml:5: STACK_SECRET is neither');
+    expect(output).not.toContain('PROM_RETENTION');
+    expect(output).toContain('FAIL env-docs docs/setup.md:1: DATABASE_HOST is an old name; use DB_HOST');
+    expect(output).not.toContain('CUSTOM_DOC_VAR');
+  });
 });
 
 describe('rule error-response', () => {
@@ -856,6 +878,20 @@ describe('rule logging', () => {
     const result = await run(dir);
     expect(result.ok).toBe(false);
     expect(row(result.output, 'logging')).toEqual([0, 2, 0]);
+  });
+
+  it('allows console in client-only helpers without use client, while flagging shared helpers', async () => {
+    const dir = service({
+      'src/client.tsx': `'use client';\nimport { logClient } from './client-helper';\nimport { logShared } from './shared-helper';\nexport function C() { logClient(); logShared(); return null; }\n`,
+      'src/client-helper.ts': `export function logClient() { console.log('client only'); }\n`,
+      'src/shared-helper.ts': `export function logShared() { console.warn('shared'); }\n`,
+      'src/server.ts': `import { logShared } from './shared-helper';\nexport function S() { logShared(); }\n`,
+    });
+    const result = await run(dir);
+    expect(result.ok).toBe(false);
+    expect(row(result.output, 'logging')).toEqual([0, 1, 0]);
+    expect(result.output).not.toContain('src/client-helper.ts');
+    expect(result.output).toContain('FAIL logging src/shared-helper.ts:1: console.warn');
   });
 });
 
