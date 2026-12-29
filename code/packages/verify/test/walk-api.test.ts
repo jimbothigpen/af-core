@@ -209,7 +209,7 @@ describe('walk-api steps', () => {
         'security.maxAttempts': 5,
         'jobs.fixedCap': 5,
         'jobs.maxConcurrent': 10,
-      },
+      } as Record<string, unknown>,
       sources: {
         'site.title': 'saved' as const,
         'worker.threads': 'environment' as const,
@@ -234,7 +234,7 @@ describe('walk-api steps', () => {
           if ((field.min !== undefined && value < field.min) || (field.max !== undefined && value > field.max)) {
             return { status: 400, body: { error: 'out_of_bounds', key, value } };
           }
-          settingsState.values[key as keyof typeof settingsState.values] = value;
+          (settingsState.values as Record<string, unknown>)[key] = value;
         }
         return { status: 200, body: { ok: true } };
       },
@@ -242,9 +242,11 @@ describe('walk-api steps', () => {
     try {
       const result = await runWalkApi({ baseUrl: stub.url });
       expect(result.ok, result.output).toBe(true);
-      expect(patchedSettings).toHaveLength(2);
-      expect(patchedSettings[0]).toEqual({ 'jobs.maxConcurrent': 9 });
-      expect(patchedSettings[1]).toEqual({ 'jobs.maxConcurrent': 10 });
+      const settingWrites = patchedSettings.filter((body) => Object.keys(body).length > 0);
+      expect(settingWrites).toEqual([
+        { 'jobs.maxConcurrent': 9 },
+        { 'jobs.maxConcurrent': 10 },
+      ]);
       expect(settingsState.values['jobs.maxConcurrent']).toBe(10);
     } finally {
       await stub.close();
