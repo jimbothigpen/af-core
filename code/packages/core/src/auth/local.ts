@@ -592,45 +592,51 @@ export async function authenticateLocalUser(
       store.compareAndSetPassword !== marker.cas;
     const useSetPasswordCas = Boolean(marker) && !casOverridden && Boolean(store.setPassword);
 
+    // Only the hash upgrade is optional. An error from a re-read that would reveal a
+    // concurrent password change or deactivation propagates (fail closed).
     let upgradedHash = '';
     if (useSetPasswordCas && store.setPassword) {
+      let swapped: boolean | void;
       try {
         upgradedHash = await hashPassword(password, targetParams);
-        const swapped = await store.setPassword(authenticated.id, upgradedHash, {
+        swapped = await store.setPassword(authenticated.id, upgradedHash, {
           tenantId: writeTenantId,
           expectedPasswordHash: authenticated.passwordHash,
         });
-        return await resolveAfterCas(swapped);
       } catch {
-        // Fail open: never fail a valid login if an unexpected storage error occurs.
+        // Fail open: never fail a valid login if the hash write errors.
+        return authenticated;
       }
+      return await resolveAfterCas(swapped);
     } else if (store.compareAndSetPassword) {
+      let swapped: boolean | void;
       try {
         upgradedHash = await hashPassword(password, targetParams);
-        const swapped = await store.compareAndSetPassword(
+        swapped = await store.compareAndSetPassword(
           authenticated.id,
           upgradedHash,
           authenticated.passwordHash,
           writeTenantId,
         );
-        return await resolveAfterCas(swapped);
       } catch {
-        // Fail open: never fail a valid login if an unexpected storage error occurs.
+        // Fail open: never fail a valid login if the hash write errors.
+        return authenticated;
       }
+      return await resolveAfterCas(swapped);
     } else if (store.setPassword) {
+      if (store.findById) {
+        const current = (await store.findById(authenticated.id, writeTenantId)) ?? null;
+        if (
+          !current ||
+          !current.isActive ||
+          current.passwordHash !== authenticated.passwordHash ||
+          isConcurrentCredentialChange(authenticated, current)
+        ) {
+          return null;
+        }
+      }
       try {
         upgradedHash = await hashPassword(password, targetParams);
-        if (store.findById) {
-          const current = (await store.findById(authenticated.id, writeTenantId)) ?? null;
-          if (
-            !current ||
-            !current.isActive ||
-            current.passwordHash !== authenticated.passwordHash ||
-            isConcurrentCredentialChange(authenticated, current)
-          ) {
-            return null;
-          }
-        }
         await store.setPassword(authenticated.id, upgradedHash, writeTenantId);
         return { ...authenticated, passwordHash: upgradedHash };
       } catch {

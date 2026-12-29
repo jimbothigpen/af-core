@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Behavior change** (`@agent-fabric/core`): local sign-in no longer succeeds when the user store fails while re-checking for a concurrent password change or deactivation during a password rehash; `authenticateLocalUser` rejects and `createLocalLoginHandler` answers 503. A failed hash write alone still signs in.
+- **Behavior change** (`@agent-fabric/core`): `createRedisSessionStore` `create` rejects, and removes the session, when its Redis transaction is aborted or a command in it fails. Before, it could issue a session that `revokeSubject` did not find.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed
