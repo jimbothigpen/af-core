@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.15 — 2026-12-29
+
+- 0.4.14 was tagged but never published.
+
 ## 0.4.14 — 2026-12-29
 
 ### Added
