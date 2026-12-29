@@ -302,6 +302,18 @@ describe('createMcpHandler protocol', () => {
     expect(audit.at(-1)).toMatchObject({ tool: 'delete_all', ok: true, subject: 'admin-1' });
   });
 
+  it('takes the output budget from MCP_MAX_OUTPUT_CHARS unless the option is set', async () => {
+    vi.stubEnv('MCP_MAX_OUTPUT_CHARS', '300');
+    const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'flood', arguments: {} } };
+    const fromEnv = makeHandler();
+    const fromOption = makeHandler([], 500);
+    vi.unstubAllEnvs();
+    expect(toolText((await rpc(fromEnv, call)).body).length).toBeLessThanOrEqual(300);
+    const length = toolText((await rpc(fromOption, call)).body).length;
+    expect(length).toBeGreaterThan(300);
+    expect(length).toBeLessThanOrEqual(500);
+  });
+
   it('truncates oversized output to the maxOutputChars budget', async () => {
     const audit: McpToolAuditEvent[] = [];
     const handler = makeHandler(audit, 256);
@@ -952,6 +964,8 @@ describe('MCP handler option validation (core-728 / F55)', () => {
   ] as const;
 
   describe.each(factories)('$name', ({ build }) => {
+    afterEach(() => vi.unstubAllEnvs());
+
     it.each([0, -5, 50, 199, 1.5, Number.NaN])(
       'throws TypeError with option name for invalid maxOutputChars=%s',
       (maxOutputChars) => {
@@ -959,6 +973,23 @@ describe('MCP handler option validation (core-728 / F55)', () => {
         expect(() => build({ maxOutputChars })).toThrow(/maxOutputChars/);
       },
     );
+
+    it.each(['0', '199', '-5', '1.5', 'many'])(
+      'refuses MCP_MAX_OUTPUT_CHARS=%s when the option is unset',
+      (value) => {
+        vi.stubEnv('MCP_MAX_OUTPUT_CHARS', value);
+        expect(() => build({})).toThrow(/MCP_MAX_OUTPUT_CHARS/);
+      },
+    );
+
+    it('accepts a valid or empty MCP_MAX_OUTPUT_CHARS, and ignores it when the option is set', () => {
+      for (const value of ['200', '']) {
+        vi.stubEnv('MCP_MAX_OUTPUT_CHARS', value);
+        expect(() => build({})).not.toThrow();
+      }
+      vi.stubEnv('MCP_MAX_OUTPUT_CHARS', 'many');
+      expect(() => build({ maxOutputChars: 200 })).not.toThrow();
+    });
 
     it.each([-1, Number.NEGATIVE_INFINITY, Number.NaN, 1.5])(
       'throws TypeError with option name for invalid maxBodyBytes=%s',

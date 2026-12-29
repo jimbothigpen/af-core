@@ -99,7 +99,7 @@ describe('coreEnv', () => {
     const unread = Object.keys(table).filter((name) => !source.has(name) && !table[name]!.declaredOnly);
     expect(unread).toEqual([]);
     const declared = Object.keys(table).filter((name) => table[name]!.declaredOnly);
-    expect(declared.sort()).toEqual(['MCP_RATE_LIMIT_RPM', 'OIDC_USERNAME_CLAIM', 'PGVECTOR_DIMS']);
+    expect(declared.sort()).toEqual(['MCP_RATE_LIMIT_RPM', 'OIDC_USERNAME_CLAIM', 'PGHOST', 'PGVECTOR_DIMS']);
   });
 
   it('gives every entry a type and one line, and keeps clear-text admin passwords out', () => {
@@ -109,6 +109,13 @@ describe('coreEnv', () => {
       expect(spec.description.length, name).toBeGreaterThan(0);
     }
     expect(table).not.toHaveProperty('LOCAL_ADMIN_PASSWORD');
+  });
+
+  it('lists LOG_LEVEL, PGHOST and MCP_MAX_OUTPUT_CHARS with descriptions', () => {
+    expect(table.LOG_LEVEL).toMatchObject({ type: 'string', secret: false });
+    expect(table.PGHOST).toMatchObject({ type: 'string', secret: false, declaredOnly: true });
+    expect(table.MCP_MAX_OUTPUT_CHARS).toMatchObject({ type: 'int', secret: false });
+    for (const name of ['LOG_LEVEL', 'PGHOST', 'MCP_MAX_OUTPUT_CHARS']) expect(table[name]?.description, name).toBeTruthy();
   });
 
   it('reads typed values with the default from the table', () => {
