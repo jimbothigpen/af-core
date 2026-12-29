@@ -414,6 +414,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service defines rights or writes audit actions.',
     replaces: ['custom right verbs', 'hand-coded audit exclusion lists'],
     required: true,
+    includedIn: ['authenticateActor', 'createAuditRecorder'],
   }),
 
   // ── auth ──────────────────────────────────────────────────────────────────
