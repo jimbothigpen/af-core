@@ -32,7 +32,7 @@ function adapterBody(extra = ''): string {
   return [
     `// ${ADAPTER_MARKER}: thin adapter over ${ADAPTER_PACKAGE}.`,
     `import { createDbClient } from '${ADAPTER_PACKAGE}/db';`,
-    'export const ok = true;',
+    'export const ok = createDbClient;',
     extra,
   ].join('\n') + '\n';
 }
