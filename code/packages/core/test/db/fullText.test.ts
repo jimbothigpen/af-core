@@ -683,5 +683,5 @@ describe.skipIf(!pgUrl)('fullText (postgres-only)', () => {
     const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
     expect(planText).not.toContain('Seq Scan');
     expect(planText).toMatch(/Bitmap Index Scan|Index Scan/);
-  });
+  }, 180_000); // indexes 30,000 rows: past 60s on a loaded host
 });
