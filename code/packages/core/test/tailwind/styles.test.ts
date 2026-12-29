@@ -57,3 +57,23 @@ describe('@agent-fabric/core/styles.css', () => {
     expect(css).not.toMatch(/\*\s*\{[^}]*transition\s*:/);
   });
 });
+describe('@agent-fabric/core/styles.css Montserrat', () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [join(packageRoot, 'scripts/copy-styles.mjs')], { stdio: 'ignore' });
+  }, 30_000);
+
+  it('declares Montserrat from files the package ships, so CSP font-src self allows it', () => {
+    const css = readFileSync(distStyles, 'utf8');
+    const faces = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
+    expect(faces.length).toBeGreaterThan(0);
+    for (const face of faces) {
+      expect(face).toContain("font-family: 'Montserrat'");
+      const url = /url\('([^']+)'\)/.exec(face)?.[1] ?? '';
+      expect(url.startsWith('./fonts/')).toBe(true);
+      expect(readFileSync(join(packageRoot, 'dist', url)).subarray(0, 4).toString()).toBe('wOF2');
+    }
+    expect(css).toContain('U+0000-00FF');
+    expect(css).not.toMatch(/https?:\/\//);
+    expect(readFileSync(join(packageRoot, 'dist/fonts/LICENSE'), 'utf8')).toContain('SIL OPEN FONT LICENSE');
+  });
+});
