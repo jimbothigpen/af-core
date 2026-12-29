@@ -24,7 +24,7 @@ it('serializes SQLite callers and permits migrations inside the callback', async
 });
 
 it('reuses the PostgreSQL connection and releases the lock after callback failure', async () => {
-  const query = vi.fn(async () => ({ rows: [] }));
+  const query = vi.fn(async (_sql: string, _values?: unknown[]) => ({ rows: [] }));
   const release = vi.fn();
   const connection = { query, release, on: vi.fn(), removeListener: vi.fn() };
   const connect = vi.fn(async () => connection);
@@ -50,7 +50,7 @@ describe.skipIf(!databaseUrl)('withMigrationLock (PostgreSQL)', () => {
   afterAll(async () => { await schema?.drop(); });
 
   it('serializes two starts across steps before and after migrations without deadlock', async () => {
-    const clients = await Promise.all([schema.createClient(), schema.createClient()]);
+    const clients = await Promise.all([schema.createClient({ pool: { max: 1 } }), schema.createClient({ pool: { max: 1 } })]);
     const events: string[] = [];
     try {
       await Promise.all(clients.map((client, id) => withMigrationLock(client, schema.schemaName, async (tx) => {

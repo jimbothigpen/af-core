@@ -25,6 +25,7 @@ export {
   MigrationError,
   pendingMigrations,
   runAdvisoryMigrations,
+  withMigrationLock,
   sessionMigrations,
   settingsMigrations,
   usersMigrations,
