@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { createLogger } from '../ops/logger.js';
 import type { DbBackend, DbClient, PgDbClient, SqliteDbClient } from './client.js';
@@ -8,7 +9,7 @@ import {
   TableShapeError,
   type CoreTableName,
 } from './tableShape.js';
-import type { TransactionClient } from './transaction.js';
+import { withWriteLock, type TransactionClient } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
 import {
   apiKeysForm,
@@ -1005,9 +1006,34 @@ export async function pendingMigrations(client: DbClient, migrations: Migration[
   return migrations.filter((migration) => !done.has(migration.id)).map((migration) => migration.id);
 }
 
-async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions): Promise<MigrationResult> {
-  const lockKey = options.lockKey ?? 'af_core_migrations';
-  const migrations = options.migrations ?? coreMigrations;
+interface MigrationLockState {
+  tx: TransactionClient;
+  held: boolean;
+}
+
+const migrationLockStateKey = Symbol.for('@agent-fabric/core/migration-lock-state.v1');
+const migrationLockGlobal = globalThis as typeof globalThis & {
+  [migrationLockStateKey]?: AsyncLocalStorage<Map<object, Map<string, MigrationLockState>>>;
+};
+const migrationLocks = migrationLockGlobal[migrationLockStateKey] ??= new AsyncLocalStorage();
+
+/**
+ * Holds a named PostgreSQL session lock across all awaited callback steps.
+ * Nested calls and runAdvisoryMigrations with the same pool and lockKey reuse
+ * the connection. The callback handle is not an open transaction: migrations
+ * retain their own per-step transactions. Await all work before returning.
+ * SQLite uses the process-local write mutex, not a cross-process schema lock.
+ */
+export async function withMigrationLock<T>(
+  client: DbClient,
+  lockKey: string,
+  fn: (tx: TransactionClient) => T | Promise<T>,
+): Promise<T> {
+  if (client.backend === 'sqlite') {
+    return withWriteLock(client, () => fn({ backend: 'sqlite', db: client.db, sqlite: client.sqlite }));
+  }
+  const held = migrationLocks.getStore()?.get(client.pool)?.get(lockKey);
+  if (held?.held) return fn(held.tx);
   const acquired = await connectWithErrorGuard(client.pool);
   const connection = acquired.client;
   let releaseError: boolean | Error | undefined;
@@ -1020,6 +1046,43 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       pool: client.pool,
       client: connection,
     };
+    const state: MigrationLockState = { tx, held: true };
+    const pools = new Map(migrationLocks.getStore());
+    pools.set(client.pool, new Map(pools.get(client.pool)).set(lockKey, state));
+    try {
+      return await migrationLocks.run(pools, () => fn(tx));
+    } finally {
+      state.held = false;
+    }
+  } catch (error) {
+    releaseError = error instanceof Error ? error : true;
+    throw error;
+  } finally {
+    try {
+      await connection.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]);
+    } catch (unlockErr) {
+      if (!releaseError) {
+        releaseError = unlockErr instanceof Error ? unlockErr : true;
+        throw unlockErr;
+      }
+    } finally {
+      if (!releaseError) {
+        try {
+          await connection.query('RESET statement_timeout');
+        } catch (resetErr) {
+          releaseError = resetErr instanceof Error ? resetErr : true;
+        }
+      }
+      acquired.release(releaseError);
+    }
+  }
+}
+
+async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions): Promise<MigrationResult> {
+  const migrations = options.migrations ?? coreMigrations;
+  return withMigrationLock(client, options.lockKey ?? 'af_core_migrations', async (tx) => {
+    if (tx.backend !== 'postgres') throw new Error('Expected PostgreSQL migration connection');
+    const connection = tx.client;
     const found = await connection.query<{ name: string | null }>("SELECT to_regclass('ran_migrations')::text AS name");
     const before = new Set(
       found.rows[0]?.name
@@ -1082,28 +1145,7 @@ async function runPgMigrations(client: PgDbClient, options: RunMigrationsOptions
       }
     }
     return { applied, skipped };
-  } catch (error) {
-    releaseError = error instanceof Error ? error : true;
-    throw error;
-  } finally {
-    try {
-      await connection.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]);
-    } catch (unlockErr) {
-      if (!releaseError) {
-        releaseError = unlockErr instanceof Error ? unlockErr : true;
-        throw unlockErr;
-      }
-    } finally {
-      if (!releaseError) {
-        try {
-          await connection.query('RESET statement_timeout');
-        } catch (resetErr) {
-          releaseError = resetErr instanceof Error ? resetErr : true;
-        }
-      }
-      acquired.release(releaseError);
-    }
-  }
+  });
 }
 
 function runSqliteMigrations(client: SqliteDbClient, options: RunMigrationsOptions): MigrationResult {

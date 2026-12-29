@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.13 — 2026-12-29
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `fullTextMigrations` accepts an optional SQLite FTS5 `tokenizer` (rebuilding an existing index when it differs), and `searchFullText` accepts `matchMode: 'any' | 'all'` (default `'all'`). (`d422a22b`)
+- **Non-breaking** (`@agent-fabric/core`): `A2aTaskOperations.subscribeToTask` supports A2A v1.0.0 `SubscribeToTask` SSE streaming in `createA2aHandler`. (`927440e6`)
+- **Non-breaking** (`@agent-fabric/core`): `LintableMcpTool`, `McpToolDefinition`, and `LazyMcpCatalogTool` accept per-tool `lint: { ignore: readonly McpRule[] }` (`McpToolLintOptions`) to suppress specific contract lint rules for that tool. (`0a8491a7`)
+- **Non-breaking** (`@agent-fabric/core`): `withMigrationLock(client, lockKey, fn)` in `@agent-fabric/core/db` holds a named PostgreSQL advisory lock across caller schema-upgrade steps, including nested `runAdvisoryMigrations` on the same pool and `lockKey` without deadlock. (`fdea8e77`)
+- **Non-breaking** (`@agent-fabric/core`): `withKeyedWriteLock(client, key, fn, { timeoutMs })` in `@agent-fabric/core/db` holds a per-record PostgreSQL advisory lock across processes and replicas (default `timeoutMs` 30000 ms, `0`/`Infinity` unlimited, throws `KeyedWriteLockTimeoutError`; SQLite uses a process-local mutex and ignores `timeoutMs`). (`6430bdf7`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` `ai-client` recognises OpenAPI `route()` declarations in `declaresRoute`. (`9e4b7875`)
+
 ## 0.4.12 — 2026-12-29
 
 ### Added

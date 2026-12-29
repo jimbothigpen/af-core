@@ -64,6 +64,11 @@ const jsonRpcRequestSchema = z.object({
   params: z.unknown().optional(),
 });
 
+const subscribeToTaskParamsSchema = z.object({
+  id: z.string().min(1),
+  tenant: z.string().min(1).optional(),
+});
+
 function jsonRpcError(
   id: string | number | null,
   code: number,
@@ -250,9 +255,97 @@ function auditActionForMethod(method: string): A2aAuditEvent['action'] {
       return 'a2a.task.list';
     case 'CancelTask':
       return 'a2a.task.cancel';
+    case 'SubscribeToTask':
+      return 'a2a.task.subscribe';
     default:
       return 'a2a.call';
   }
+}
+
+interface SseStreamOptions {
+  requestId: string | number | null;
+  action: A2aAuditEvent['action'];
+  method: string;
+  skillId?: string;
+  auth: A2aAuthContext;
+  tenantId: string;
+  startedAt: number;
+  emitAudit: (event: A2aAuditEvent) => Promise<void>;
+}
+
+/** Wraps an async chunk producer in a JSON-RPC 2.0 SSE Response with audit emission. */
+function createSseResponse(
+  opts: SseStreamOptions,
+  produce: (send: (result: unknown) => void) => Promise<void>,
+): Response {
+  const encoder = new TextEncoder();
+  let closed = false;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let ok = true;
+      let errorMessage: string | undefined;
+      let errorCode: number | undefined;
+      const safeEnqueue = (chunk: string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(chunk));
+        } catch {
+          closed = true;
+        }
+      };
+      const send = (result: unknown) => {
+        safeEnqueue(`data: ${JSON.stringify({ jsonrpc: '2.0', id: opts.requestId, result })}\n\n`);
+      };
+      try {
+        await produce(send);
+      } catch (err) {
+        ok = false;
+        errorCode = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        errorMessage = err instanceof Error ? err.message : 'Internal error';
+        const clientMessage = err instanceof A2aError ? err.message : 'Internal error';
+        safeEnqueue(
+          `data: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: opts.requestId,
+            error: { code: errorCode, message: clientMessage },
+          })}\n\n`,
+        );
+      } finally {
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed by client cancel.
+          }
+        }
+        await opts.emitAudit({
+          action: opts.action,
+          method: opts.method,
+          ...(opts.skillId ? { skillId: opts.skillId } : {}),
+          ...(opts.auth.subject ? { subject: opts.auth.subject } : {}),
+          ...(opts.auth.authMethod ? { authMethod: opts.auth.authMethod } : {}),
+          tenantId: opts.tenantId,
+          ok,
+          durationMs: Date.now() - opts.startedAt,
+          ...(errorCode !== undefined ? { errorCode } : {}),
+          ...(errorMessage ? { error: errorMessage } : {}),
+        });
+      }
+    },
+    cancel() {
+      closed = true;
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    },
+  });
 }
 
 /**
@@ -461,68 +554,29 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
 
         const taskId = paramsCheck.data.message.taskId ?? randomUUID();
         const contextId = paramsCheck.data.message.contextId;
-        const encoder = new TextEncoder();
-
-        const stream = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            let ok = true;
-            let errorMessage: string | undefined;
-            let errorCode: number | undefined;
-            try {
-              if (skill.stream) {
-                const iterable = await skill.stream(input, skillContext);
-                for await (const chunk of iterable) {
-                  const payload: A2aStreamResponse = normalizeStreamChunk(chunk, taskId, contextId);
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({ jsonrpc: '2.0', id: requestId, result: payload })}\n\n`),
-                  );
-                }
-              } else {
-                const output = await skill.handler(input, skillContext);
-                const payload = normalizeSkillOutput(output, paramsCheck.data.message);
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({ jsonrpc: '2.0', id: requestId, result: payload })}\n\n`),
-                );
+        return createSseResponse(
+          {
+            requestId,
+            action,
+            method,
+            skillId,
+            auth,
+            tenantId,
+            startedAt,
+            emitAudit,
+          },
+          async (send) => {
+            if (skill.stream) {
+              const iterable = await skill.stream(input, skillContext);
+              for await (const chunk of iterable) {
+                send(normalizeStreamChunk(chunk, taskId, contextId));
               }
-            } catch (err) {
-              ok = false;
-              errorCode = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
-              errorMessage = err instanceof Error ? err.message : 'Internal error';
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({
-                    jsonrpc: '2.0',
-                    id: requestId,
-                    error: { code: errorCode, message: errorMessage },
-                  })}\n\n`,
-                ),
-              );
-            } finally {
-              controller.close();
-              await emitAudit({
-                action,
-                method,
-                skillId,
-                ...(auth.subject ? { subject: auth.subject } : {}),
-                ...(auth.authMethod ? { authMethod: auth.authMethod } : {}),
-                tenantId,
-                ok,
-                durationMs: Date.now() - startedAt,
-                ...(errorCode !== undefined ? { errorCode } : {}),
-                ...(errorMessage ? { error: errorMessage } : {}),
-              });
+            } else {
+              const output = await skill.handler(input, skillContext);
+              send(normalizeSkillOutput(output, paramsCheck.data.message));
             }
           },
-        });
-
-        return new Response(stream, {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache',
-            Connection: 'keep-alive',
-          },
-        });
+        );
       }
 
       try {
@@ -562,6 +616,100 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
         });
         return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
       }
+    }
+
+    if (method === 'SubscribeToTask') {
+      const subscribeToTask = options.tasks?.subscribeToTask;
+      if (!subscribeToTask) {
+        await emitAudit({
+          action,
+          method,
+          ...(auth.subject ? { subject: auth.subject } : {}),
+          ...(auth.authMethod ? { authMethod: auth.authMethod } : {}),
+          tenantId,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          errorCode: A2A_JSONRPC_ERROR_CODES.METHOD_NOT_FOUND,
+          error: `Method not found: ${method}`,
+        });
+        return jsonRpcError(
+          requestId,
+          A2A_JSONRPC_ERROR_CODES.METHOD_NOT_FOUND,
+          `Method not found: ${method}`,
+        );
+      }
+
+      if (!streamingEnabled) {
+        await emitAudit({
+          action,
+          method,
+          ...(auth.subject ? { subject: auth.subject } : {}),
+          ...(auth.authMethod ? { authMethod: auth.authMethod } : {}),
+          tenantId,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          errorCode: A2A_JSONRPC_ERROR_CODES.UNSUPPORTED_OPERATION,
+          error: 'Streaming is not supported by this agent',
+        });
+        return jsonRpcError(
+          requestId,
+          A2A_JSONRPC_ERROR_CODES.UNSUPPORTED_OPERATION,
+          'Streaming is not supported by this agent',
+        );
+      }
+
+      const paramsCheck = subscribeToTaskParamsSchema.safeParse(params);
+      if (!paramsCheck.success) {
+        await emitAudit({
+          action,
+          method,
+          ...(auth.subject ? { subject: auth.subject } : {}),
+          ...(auth.authMethod ? { authMethod: auth.authMethod } : {}),
+          tenantId,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          errorCode: A2A_JSONRPC_ERROR_CODES.INVALID_PARAMS,
+          error: 'Invalid SubscribeToTask params',
+        });
+        return jsonRpcError(requestId, A2A_JSONRPC_ERROR_CODES.INVALID_PARAMS, 'Invalid params');
+      }
+
+      let iterable: AsyncIterable<A2aStreamChunk>;
+      try {
+        iterable = await subscribeToTask(paramsCheck.data, { ...baseContext, skillId: skillId ?? '' });
+      } catch (err) {
+        const code = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        const message = err instanceof A2aError ? err.message : 'Internal error';
+        await emitAudit({
+          action,
+          method,
+          ...(auth.subject ? { subject: auth.subject } : {}),
+          ...(auth.authMethod ? { authMethod: auth.authMethod } : {}),
+          tenantId,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          errorCode: code,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
+      }
+
+      return createSseResponse(
+        {
+          requestId,
+          action,
+          method,
+          auth,
+          tenantId,
+          startedAt,
+          emitAudit,
+        },
+        async (send) => {
+          for await (const chunk of iterable) {
+            send(normalizeStreamChunk(chunk, paramsCheck.data.id));
+          }
+        },
+      );
     }
 
     if (method === 'GetTask' || method === 'ListTasks' || method === 'CancelTask') {

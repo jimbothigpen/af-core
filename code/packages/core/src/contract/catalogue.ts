@@ -87,6 +87,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'usersMigrations',
         'pendingMigrations',
         'runAdvisoryMigrations',
+        'withMigrationLock',
         'MigrationError',
       ],
     },
@@ -139,7 +140,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'db',
     title: 'SQL transactions and SQLite write locks',
     exports: {
-      '@agent-fabric/core/db': ['withTransaction', 'withWriteLock'],
+      '@agent-fabric/core/db': ['withTransaction', 'withWriteLock', 'withKeyedWriteLock', 'KeyedWriteLockTimeoutError'],
     },
     appliesWhen: 'The service executes multi-statement SQL transactions or serialized SQLite writes.',
     replaces: ['BEGIN / COMMIT / ROLLBACK', 'client.query("BEGIN")', 'async-mutex around sqlite'],

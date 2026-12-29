@@ -337,6 +337,7 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
 | `assertHaTopology` | `HA_MODE`, `REPLICAS`, `haMode`, `replicas` | `false`, `1` | Throws `HaTopologyError` if `haMode \|\| replicas > 1` with SQLite or memory cache |
 | `withTransaction` | `isolation` | driver default | `'read uncommitted' \| 'read committed' \| 'repeatable read' \| 'serializable'`; nested calls use `SAVEPOINT`; SQLite uses `BEGIN IMMEDIATE` under write lock; ended `tx` throws `'The transaction has already ended'` |
 | `withWriteLock` | `client`, `fn` | — | Serializes standalone SQLite writes outside transactions; runs immediately on PostgreSQL or inside an active transaction/lock; ended `tx` throws `'The transaction has already ended'` |
+| `withKeyedWriteLock` | `client`, `key`, `fn`, `{ timeoutMs? }` | `timeoutMs: 30_000` | Holds a per-record PostgreSQL advisory lock across processes and replicas (`0`/`Infinity` unlimited; throws `KeyedWriteLockTimeoutError`); SQLite uses one process-local mutex and ignores `timeoutMs`. `tx` is not a transaction; call `withTransaction(client, ...)` inside `fn` (pool `max >= 2`), not `withTransaction(tx)` |
 | `decodeCursor` | `cursor` | — | Base64url JSON `{ createdAt, id }`; invalid input throws `InvalidCursorError` (`400`) |
 
 ### What changes for users
@@ -454,6 +455,7 @@ Always return the result: on PostgreSQL it is a Promise that the runner waits fo
 | Symbol | Option / Setting | Default | Notes |
 | --- | --- | --- | --- |
 | `runAdvisoryMigrations` | `lockKey`, `migrations`, `env`, `dryRun` | `'af_core_migrations'`, `coreMigrations`, `false` | `dryRun: true` reports pending IDs without writing; on SQLite, `run(tx, ctx)` must be synchronous |
+| `withMigrationLock` | `client`, `lockKey`, `fn` | — | Holds a named PostgreSQL advisory lock across caller schema-upgrade steps, including nested `runAdvisoryMigrations` on the same pool and `lockKey` without deadlock (`tx` is not an open transaction). Replace direct `pg_advisory_lock` calls with `await withMigrationLock(client, lockKey, async (tx) => { await runAdvisoryMigrations(client, { lockKey, migrations }); ... })` |
 | `Migration` | `sqliteForeignKeysOff` | `false` | Disables SQLite `PRAGMA foreign_keys` around a migration and runs `PRAGMA foreign_key_check` before commit |
 | `pendingMigrations` | `client`, `migrations` | — | Read-only check returning unapplied migration IDs |
 | Per-part migration lists | `settingsMigrations`, `sessionMigrations`, `idempotencyMigrations`, `eventMigrations`, `eventWebhookMigrations` | opt-in | Independent subsets for services with their own `users` table; safe to combine with `coreMigrations` in any order |
@@ -606,7 +608,7 @@ const params = filter?.params ?? [];
 
 ### `fullTextMigrations` and `searchFullText` (`core-912`)
 
-`fullTextMigrations({ table, idColumn, columns, language? })` returns migrations (add them to your `runAdvisoryMigrations` list) that index the columns: a `tsvector` index on PostgreSQL (`language`, default `'english'`) and FTS5 on SQLite. `searchFullText(client, { table, query, limit, where? })` returns `{ id, rank, excerpt, parts }` hits where `excerpt` is plain text without HTML marks and `parts` is `{ text, match }[]` cut at the matched terms; `where` takes a predicate string or `{ sql, params }`, for example for tenant isolation.
+`fullTextMigrations({ table, idColumn, columns, language?, tokenizer? })` returns migrations (add them to your `runAdvisoryMigrations` list) that index the columns: a `tsvector` index on PostgreSQL (`language`, default `'english'`) and FTS5 on SQLite (`tokenizer` is SQLite only; omitting it keeps the existing index, and changing it rebuilds the index). `searchFullText(client, { table, query, limit, where?, matchMode? })` returns `{ id, rank, excerpt, parts }` hits where `excerpt` is plain text without HTML marks and `parts` is `{ text, match }[]` cut at the matched terms; `where` takes a predicate string or `{ sql, params }`, for example for tenant isolation, and `matchMode` is `'any' | 'all'` (default `'all'`; PostgreSQL `'any'` reads plain words, and with `pg_trgm`, fuzzy matches can appear even in `'all'` mode).
 
 ```ts
 import { fullTextMigrations, searchFullText } from '@agent-fabric/core/db';

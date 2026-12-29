@@ -124,6 +124,30 @@ describe('lintTools', () => {
     expect(lintTools([tool({ scopes: ['read'], description: '' })], 'msgs', { ignore: ['scopes'] }).map((f) => f.rule))
       .toEqual(['description']);
   });
+
+  it('leaves out per-tool ignored rules without affecting other tools', () => {
+    const readWriteMismatch = {
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      scopes: ['msgs:thread:read'],
+    };
+    const ignoredTool = tool({ name: 'msgs_poll_inbox', ...readWriteMismatch, lint: { ignore: ['annotations'] } });
+    const checkedTool = tool({ name: 'msgs_other_read', ...readWriteMismatch });
+    expect(lintTools([ignoredTool, checkedTool], 'af-msgs')).toEqual([
+      {
+        tool: 'msgs_other_read',
+        rule: 'annotations',
+        message: 'readOnlyHint is false but the tool needs only a read scope',
+      },
+    ]);
+
+    const badListIgnored = tool({
+      name: 'msgs_list_threads',
+      inputSchema: strict({ cursor: z.string().optional() }),
+      outputSchema: strict({ rows: z.array(z.string()) }),
+      lint: { ignore: ['list'] },
+    });
+    expect(lintTools([badListIgnored], 'af-msgs')).toEqual([]);
+  });
 });
 
 function setup(tools: McpToolDefinition[], extra: Partial<McpHandlerOptions> = {}) {
