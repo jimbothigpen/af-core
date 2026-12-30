@@ -15,6 +15,7 @@ import { ApiKeysPanel, type ApiKeysPanelProps } from './api-keys-panel.js';
 import { AuditPanel, type AuditListItem, type AuditPanelProps } from './audit-panel.js';
 import { cx } from './cx.js';
 import { GeneralSettingsPanel, type GeneralSettingsPanelProps } from './general-settings-panel.js';
+import { InfrastructurePanel, type InfrastructurePanelProps } from './infrastructure-panel.js';
 import { providersApi, modelRolesApi } from './modelApis.js';
 import { PreferencesPanel, type PreferencesPanelProps } from './preferences-panel.js';
 import { AuthenticationSection, type AuthenticationSectionProps } from './local-users-panel.js';
@@ -50,6 +51,7 @@ export interface StandardSettingsSectionsInput {
   providers?: true | StandardSettingsPart<ProvidersPanelProps>;
   /** `true` uses the addresses of `createMcpServerRoutes`. */
   mcpServers?: true | StandardSettingsPart<McpServersPanelProps>;
+infrastructure?: true | StandardSettingsPart<InfrastructurePanelProps>;
   /** Built-in agents; shown to admins without being passed, at `/api/agents`. */
   agents?: StandardSettingsPart<AgentsPanelProps> | true;
   /** The signed-in user's own preferences; `true` uses `/api/user/preferences`. */
@@ -92,6 +94,7 @@ export function standardSettingsSections({
   modelRoles,
   providers,
   mcpServers,
+  infrastructure,
   preferences,
   agents = true,
   own = [],
@@ -137,6 +140,14 @@ export function standardSettingsSections({
       <McpServersPanel {...props} />
     )),
   );
+
+  if (isAdmin) {
+    sections.push(
+      standardSection<InfrastructurePanelProps>('infrastructure', 'Infrastructure', infrastructure === true ? {} : infrastructure, (props) => (
+        <InfrastructurePanel {...props} />
+      )),
+    );
+  }
 
   sections.push(...own);
 

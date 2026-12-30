@@ -26,6 +26,7 @@ interface Form {
   voiceName: string;
   readAloud: boolean;
   instructions: string;
+  measurementUnits: string;
 }
 
 function toForm(preferences: Preferences, mode: string): Form {
@@ -36,13 +37,14 @@ function toForm(preferences: Preferences, mode: string): Form {
     voiceName: preferences.voice?.name ?? '',
     readAloud: preferences.voice?.readAloud ?? false,
     instructions: preferences.instructions ?? '',
+    measurementUnits: preferences.measurementUnits ?? '',
   };
 }
 
 /** Only what was changed is sent, so a value set elsewhere in the meantime stays. */
 function changes(before: Form, after: Form): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
-  for (const key of ['theme', 'density', 'language', 'instructions'] as const) {
+  for (const key of ['theme', 'density', 'language', 'instructions', 'measurementUnits'] as const) {
     if (after[key] !== before[key]) patch[key] = after[key] === '' ? null : after[key];
   }
   const voice: Record<string, unknown> = {};
@@ -152,15 +154,30 @@ export function PreferencesPanel({ api, className }: PreferencesPanelProps): Rea
         <Input name="voice" maxLength={100} value={form.voiceName} onChange={(event) => set({ voiceName: event.target.value })} />
       </FormField>
       <Switch label="Read answers aloud" checked={form.readAloud} onCheckedChange={(readAloud) => set({ readAloud })} />
-      <FormField label="Instructions for the agents" hint="At most 4000 characters.">
-        <Textarea
-          name="instructions"
-          rows={6}
-          maxLength={4000}
-          value={form.instructions}
-          onChange={(event) => set({ instructions: event.target.value })}
-        />
-      </FormField>
+      <fieldset className="space-y-4">
+        <legend className="text-sm font-semibold">Personalization</legend>
+        <FormField label="Measurement units">
+          <Select
+            name="measurementUnits"
+            value={form.measurementUnits}
+            onChange={(event) => set({ measurementUnits: event.target.value })}
+            options={[
+              { value: '', label: 'Default' },
+              { value: 'metric', label: 'Metric' },
+              { value: 'imperial', label: 'Imperial' },
+            ]}
+          />
+        </FormField>
+        <FormField label="Instructions for the agents" hint="At most 4000 characters.">
+          <Textarea
+            name="instructions"
+            rows={6}
+            maxLength={4000}
+            value={form.instructions}
+            onChange={(event) => set({ instructions: event.target.value })}
+          />
+        </FormField>
+      </fieldset>
       {error ? (
         <p role="alert" className="text-sm text-af-status-error">
           {error}

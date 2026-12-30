@@ -44,13 +44,28 @@ export type { ResolveVersionOptions, VersionInfo } from './version.js';
 export {
   LOG_LEVELS,
   REDACTED,
+  containsSecret,
   createLogger,
+  createRedactingTransform,
   isSensitiveKey,
+  redactPaths,
   redactSensitiveFields,
   redactSensitiveText,
   redactText,
+  scanTextForSecrets,
+  stripInternalPaths,
 } from './logger.js';
-export type { LogLevel, LogRecord, Logger, LoggerOptions } from './logger.js';
+export type {
+  LogLevel,
+  LogRecord,
+  Logger,
+  LoggerOptions,
+  RedactingTransformOptions,
+  SecretFinding,
+  SecretKind,
+  SecretScanResult,
+  StripInternalPathsOptions,
+} from './logger.js';
 
 export {
   UiDisabledError,
@@ -131,3 +146,30 @@ export {
 export type { CoreRouteGroup, CoreRouteOptions } from './routes.js';
 
 export { installDrain } from './drain.js';
+
+export { createIntervalRunner, createJobRunner } from './jobs.js';
+export type {
+  EnqueueJobOptions,
+  IntervalRunner,
+  IntervalRunnerContext,
+  IntervalRunnerOptions,
+  JobContext,
+  JobEvent,
+  JobEventType,
+  JobInfo,
+  JobListFilter,
+  JobProgress,
+  JobRunner,
+  JobRunnerOptions,
+  JobStatus,
+  JobTask,
+} from './jobs.js';
+
+export { createRouteTable, defineRoute } from './openapi-router.js';
+export type {
+  AnyRouteDefinition,
+  RouteContext,
+  RouteDefinition,
+  RouteTable,
+  RouteTableOptions,
+} from './openapi-router.js';

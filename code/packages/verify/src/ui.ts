@@ -353,11 +353,16 @@ interface UiExceptionEntry {
   approvedBy?: unknown;
 }
 
+interface UiExceptionRecord {
+  reason: string;
+  approvedBy?: string;
+}
+
 function loadUiExceptions(
   dir: string,
   requireApprovedBy = false,
-): { exceptions: Map<string, string>; error?: string } {
-  const exceptions = new Map<string, string>();
+): { exceptions: Map<string, UiExceptionRecord>; error?: string } {
+  const exceptions = new Map<string, UiExceptionRecord>();
   const configPath = join(dir, 'af-verify.json');
   if (!existsSync(configPath)) return { exceptions };
 
@@ -395,16 +400,20 @@ function loadUiExceptions(
         error: `invalid af-verify.json: ui.exceptions entry for "${entry.file}" requires a non-empty reason`,
       };
     }
-    if (
-      requireApprovedBy &&
-      (typeof entry.approvedBy !== 'string' || entry.approvedBy.trim().length === 0)
-    ) {
+    const approvedBy =
+      typeof entry.approvedBy === 'string' && entry.approvedBy.trim().length > 0
+        ? entry.approvedBy.trim()
+        : undefined;
+    if (requireApprovedBy && !approvedBy) {
       return {
         exceptions,
         error: `invalid af-verify.json: ui.exceptions entry for "${entry.file}" requires approvedBy (who and when) with --strict-ui and --strict-adapters`,
       };
     }
-    exceptions.set(normalizeRelPath(entry.file), entry.reason.trim());
+    exceptions.set(normalizeRelPath(entry.file), {
+      reason: entry.reason.trim(),
+      approvedBy,
+    });
   }
 
   return { exceptions };
@@ -1104,11 +1113,25 @@ function isReturnedRootJsx(node: ts.JsxOpeningElement | ts.JsxSelfClosingElement
   );
 }
 
-function checkStrictUiFile(rel: string, raw: string): UiFinding[] {
+function hasExportModifier(node: ts.Node): boolean {
+  const tsCompiler = getTs();
+  if (!tsCompiler.canHaveModifiers(node)) return false;
+  return Boolean(
+    tsCompiler.getModifiers(node)?.some((m) => m.kind === tsCompiler.SyntaxKind.ExportKeyword),
+  );
+}
+
+function checkStrictUiFile(
+  rel: string,
+  raw: string,
+  hasApprovedException: boolean,
+): { suppressable: UiFinding[]; unapprovedOwn: UiFinding[]; usedApprovedException: boolean } {
   const tsCompiler = getTs();
   const sf = parseSourceFile(rel, raw);
   const imports = collectCoreImports(sf);
   const findings: UiFinding[] = [];
+  const unapprovedOwn: UiFinding[] = [];
+  let usedApprovedException = false;
   const isClient = hasUseClientDirective(sf);
 
   if (!isClient) {
@@ -1151,10 +1174,192 @@ function checkStrictUiFile(rel: string, raw: string): UiFinding[] {
       i.module === '@agent-fabric/core/ui' &&
       i.imported === 'standardSettingsSections',
   )?.localName;
+  const coreUiNamespaces = new Set(
+    imports
+      .filter((i) => !i.isTypeOnly && i.module === '@agent-fabric/core/ui' && i.imported === '*')
+      .map((i) => i.localName),
+  );
+  const pageMetaLocals = new Set(
+    imports
+      .filter((i) => !i.isTypeOnly && i.module === '@agent-fabric/core/icons' && i.imported === 'pageMetadata')
+      .map((i) => i.localName),
+  );
+  const iconsNamespaces = new Set(
+    imports
+      .filter((i) => !i.isTypeOnly && i.module === '@agent-fabric/core/icons' && i.imported === '*')
+      .map((i) => i.localName),
+  );
   let callsStandardSections = false;
   let settingsPageTagLine: number | undefined;
+  const standardSectionsVars = new Set<string>();
+
+  const isStandardSectionsCall = (node: ts.Node): node is ts.CallExpression => {
+    if (!tsCompiler.isCallExpression(node)) return false;
+    if (
+      standardSectionsLocal &&
+      tsCompiler.isIdentifier(node.expression) &&
+      node.expression.text === standardSectionsLocal
+    ) {
+      return true;
+    }
+    if (
+      tsCompiler.isPropertyAccessExpression(node.expression) &&
+      tsCompiler.isIdentifier(node.expression.expression) &&
+      coreUiNamespaces.has(node.expression.expression.text) &&
+      node.expression.name.text === 'standardSettingsSections'
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const isStandardSectionsExpr = (expr: ts.Expression): boolean => {
+    const e = unwrapExpression(expr);
+    if (isStandardSectionsCall(e)) return true;
+    if (tsCompiler.isIdentifier(e) && standardSectionsVars.has(e.text)) return true;
+    if (
+      tsCompiler.isCallExpression(e) &&
+      tsCompiler.isPropertyAccessExpression(e.expression) &&
+      ['filter', 'map', 'slice', 'concat'].includes(e.expression.name.text)
+    ) {
+      return isStandardSectionsExpr(e.expression.expression);
+    }
+    return false;
+  };
+
+  const objectOverridesRender = (obj: ts.ObjectLiteralExpression): boolean => {
+    if (findObjectProperty(obj, 'render')) return true;
+    return obj.properties.some(
+      (prop) =>
+        tsCompiler.isMethodDeclaration(prop) &&
+        tsCompiler.isIdentifier(prop.name) &&
+        prop.name.text === 'render',
+    );
+  };
+
+  const callbackOverridesRender = (cb: ts.Node): boolean => {
+    let found = false;
+    const walk = (n: ts.Node): void => {
+      if (found) return;
+      if (tsCompiler.isObjectLiteralExpression(n) && objectOverridesRender(n)) {
+        found = true;
+        return;
+      }
+      if (
+        tsCompiler.isBinaryExpression(n) &&
+        n.operatorToken.kind === tsCompiler.SyntaxKind.EqualsToken &&
+        tsCompiler.isPropertyAccessExpression(n.left) &&
+        n.left.name.text === 'render'
+      ) {
+        found = true;
+        return;
+      }
+      if (
+        tsCompiler.isCallExpression(n) &&
+        tsCompiler.isPropertyAccessExpression(n.expression) &&
+        tsCompiler.isIdentifier(n.expression.expression) &&
+        n.expression.expression.text === 'Object' &&
+        n.expression.name.text === 'assign'
+      ) {
+        for (const arg of n.arguments.slice(1)) {
+          const u = unwrapExpression(arg);
+          if (tsCompiler.isObjectLiteralExpression(u) && objectOverridesRender(u)) {
+            found = true;
+            return;
+          }
+        }
+      }
+      tsCompiler.forEachChild(n, walk);
+    };
+    walk(cb);
+    return found;
+  };
 
   const isPageOrLayout = /^(?:page|layout)\.[jt]sx?$/i.test(basename(rel));
+  const isNextAppPage =
+    /^(?:src\/)?app\/.+\/page\.[jt]sx?$/i.test(rel) &&
+    !/^(?:src\/)?app\/api(?:\/|$)/i.test(rel);
+
+  const containsPageMetadataCall = (node: ts.Node): boolean => {
+    let found = false;
+    const walk = (n: ts.Node): void => {
+      if (found) return;
+      if (tsCompiler.isCallExpression(n)) {
+        if (tsCompiler.isIdentifier(n.expression) && pageMetaLocals.has(n.expression.text)) {
+          found = true;
+          return;
+        }
+        if (
+          tsCompiler.isPropertyAccessExpression(n.expression) &&
+          tsCompiler.isIdentifier(n.expression.expression) &&
+          iconsNamespaces.has(n.expression.expression.text) &&
+          n.expression.name.text === 'pageMetadata'
+        ) {
+          found = true;
+          return;
+        }
+      }
+      tsCompiler.forEachChild(n, walk);
+    };
+    walk(node);
+    return found;
+  };
+
+  if (isNextAppPage) {
+    const namedExports = new Set<string>();
+    for (const stmt of sf.statements) {
+      if (
+        tsCompiler.isExportDeclaration(stmt) &&
+        !stmt.moduleSpecifier &&
+        stmt.exportClause &&
+        tsCompiler.isNamedExports(stmt.exportClause)
+      ) {
+        for (const spec of stmt.exportClause.elements) {
+          namedExports.add(spec.name.text);
+        }
+      }
+    }
+
+    let hasValidPageMetadata = false;
+    for (const stmt of sf.statements) {
+      if (tsCompiler.isVariableStatement(stmt)) {
+        const isExported = hasExportModifier(stmt);
+        for (const decl of stmt.declarationList.declarations) {
+          if (!tsCompiler.isIdentifier(decl.name)) continue;
+          const name = decl.name.text;
+          if (
+            (name === 'metadata' || name === 'generateMetadata') &&
+            (isExported || namedExports.has(name)) &&
+            decl.initializer &&
+            containsPageMetadataCall(decl.initializer)
+          ) {
+            hasValidPageMetadata = true;
+          }
+        }
+      } else if (tsCompiler.isFunctionDeclaration(stmt) && stmt.name) {
+        const name = stmt.name.text;
+        if (
+          name === 'generateMetadata' &&
+          (hasExportModifier(stmt) || namedExports.has(name)) &&
+          stmt.body &&
+          containsPageMetadataCall(stmt.body)
+        ) {
+          hasValidPageMetadata = true;
+        }
+      }
+    }
+
+    if (!hasValidPageMetadata) {
+      findings.push({
+        file: rel,
+        line: 1,
+        kind: 'missing-page-metadata',
+        severity: 'error',
+        message:
+          'Next.js page must export metadata or generateMetadata calling pageMetadata(...) from @agent-fabric/core/icons',
+      });
+    }
+  }
 
   const checkWrapperClassAttr = (attr: ts.JsxAttribute): void => {
     if (attr.name.getText(sf) !== 'className' || !attr.initializer) return;
@@ -1182,12 +1387,78 @@ function checkStrictUiFile(rel: string, raw: string): UiFinding[] {
 
   const visit = (node: ts.Node): void => {
     if (
-      standardSectionsLocal &&
-      tsCompiler.isCallExpression(node) &&
-      tsCompiler.isIdentifier(node.expression) &&
-      node.expression.text === standardSectionsLocal
+      tsCompiler.isVariableDeclaration(node) &&
+      tsCompiler.isIdentifier(node.name) &&
+      node.initializer &&
+      isStandardSectionsCall(unwrapExpression(node.initializer))
     ) {
+      standardSectionsVars.add(node.name.text);
+    }
+
+    if (isStandardSectionsCall(node)) {
       callsStandardSections = true;
+      if (node.arguments.length >= 1) {
+        const arg0 = unwrapExpression(node.arguments[0]!);
+        if (tsCompiler.isObjectLiteralExpression(arg0)) {
+          const ownProp = findObjectProperty(arg0, 'own');
+          if (ownProp) {
+            let isEmpty = false;
+            if (tsCompiler.isPropertyAssignment(ownProp)) {
+              const init = unwrapExpression(ownProp.initializer);
+              if (
+                (tsCompiler.isIdentifier(init) && init.text === 'undefined') ||
+                (tsCompiler.isArrayLiteralExpression(init) && init.elements.length === 0)
+              ) {
+                isEmpty = true;
+              }
+            }
+            if (!isEmpty) {
+              if (hasApprovedException) {
+                usedApprovedException = true;
+              } else {
+                unapprovedOwn.push({
+                  file: rel,
+                  line: lineOfNode(sf, ownProp),
+                  kind: 'unapproved-own-settings-sections',
+                  severity: 'error',
+                  message:
+                    'standardSettingsSections() "own" sections require an approved ui.exceptions entry in af-verify.json (with reason and approvedBy)',
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      tsCompiler.isCallExpression(node) &&
+      tsCompiler.isPropertyAccessExpression(node.expression) &&
+      isStandardSectionsExpr(node.expression.expression)
+    ) {
+      const methodName = node.expression.name.text;
+      if (methodName === 'filter') {
+        findings.push({
+          file: rel,
+          line: lineOfNode(sf, node.expression.name),
+          kind: 'filtered-standard-settings-sections',
+          severity: 'error',
+          message:
+            'filtering standardSettingsSections() with .filter() is forbidden; configure visibility via standardSettingsSections() options',
+        });
+      } else if (
+        methodName === 'map' &&
+        node.arguments.length >= 1 &&
+        callbackOverridesRender(unwrapExpression(node.arguments[0]!))
+      ) {
+        findings.push({
+          file: rel,
+          line: lineOfNode(sf, node.expression.name),
+          kind: 'replaced-standard-settings-render',
+          severity: 'error',
+          message: 'replacing render() on standardSettingsSections() with .map() is forbidden',
+        });
+      }
     }
 
     if (tsCompiler.isJsxOpeningElement(node) || tsCompiler.isJsxSelfClosingElement(node)) {
@@ -1252,7 +1523,7 @@ function checkStrictUiFile(rel: string, raw: string): UiFinding[] {
     });
   }
 
-  return findings;
+  return { suppressable: findings, unapprovedOwn, usedApprovedException };
 }
 
 function checkTailwindConfig(dir: string): UiFinding[] {
@@ -1828,11 +2099,23 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
-    findings.push(...checkCustomPageTitles(rel, raw));
+    const customTitleFindings = checkCustomPageTitles(rel, raw);
+    findings.push(...customTitleFindings);
 
     const suppressableFindings: UiFinding[] = [];
     if (strictUi) {
-      suppressableFindings.push(...checkStrictUiFile(rel, raw));
+      const hasApprovedException = Boolean(exceptions.get(rel)?.approvedBy);
+      const strictResult = checkStrictUiFile(rel, raw, hasApprovedException);
+      const hasCustomTitle = customTitleFindings.length > 0;
+      suppressableFindings.push(
+        ...strictResult.suppressable.filter(
+          (f) => !(hasCustomTitle && f.kind === 'missing-page-metadata'),
+        ),
+      );
+      findings.push(...strictResult.unapprovedOwn);
+      if (strictResult.usedApprovedException) {
+        usedExceptions.add(rel);
+      }
     }
 
     suppressableFindings.push(...findTailwindTokenFindings(rel, sf, tokenSeverity));

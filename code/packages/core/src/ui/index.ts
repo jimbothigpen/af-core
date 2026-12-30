@@ -18,6 +18,9 @@ export { preferencesApi } from './preferencesApi.js';
 export type { PreferencesApi } from './preferencesApi.js';
 export type { ThemeToggleButtonProps } from './theme-toggle.js';
 
+export { Toaster, dismissToast, toast } from './toaster.js';
+export type { ToastItem, ToastOptions, ToastVariant } from './toaster.js';
+
 export { StatusPill } from './status-pill.js';
 export type { StatusPillProps } from './status-pill.js';
 
@@ -94,6 +97,9 @@ export type { LoginScreenProps } from './login-screen.js';
 export { LoginPage, loginErrorMessage } from './login-page.js';
 export type { LoginPageProps } from './login-page.js';
 
+export { OAuthConsentView } from './oauth-consent.js';
+export type { OAuthConsentScope, OAuthConsentViewProps } from './oauth-consent.js';
+
 export { AuthenticationSection, LocalUsersPanel } from './local-users-panel.js';
 export type {
   AuthenticationSectionProps,
@@ -114,6 +120,11 @@ export type {
   StandardSettingsPart,
   StandardSettingsSectionsInput,
 } from './settings-page.js';
+
+export { InfrastructurePanel } from './infrastructure-panel.js';
+export type { InfrastructurePanelProps } from './infrastructure-panel.js';
+export { infraSettingsApi } from './infraSettingsApi.js';
+export type { InfraSettingsApi, InfraSettingsSnapshot, InfraTarget, InfraTestResult } from './infraSettingsApi.js';
 
 export { providersApi, modelRolesApi } from './modelApis.js';
 export { mcpServersApi } from './mcpServersApi.js';

@@ -6,6 +6,23 @@
 
 - **Non-breaking** (`@agent-fabric/core`): `createOidcTestHandler` in `@agent-fabric/core/auth` serves `POST /api/oidc-tests`, and `createInfraSettingsRoutes` in `@agent-fabric/core/config` serves `GET`/`PATCH`/`POST /api/infra-settings` and `POST /api/infra-settings/test`; the new `infra_config_locked` error code is registered. (`5d2dcdb4`, `8f30d4d7`)
 - **Non-breaking** (`@agent-fabric/core`): `@agent-fabric/core/cache` now exports `checkRateLimit` and `CheckRateLimitOptions`, wrapping `limiter.check` + `mapRateLimitDecision`. (`da4c917e`, `ca8786e5`)
+- **Non-breaking** (`@agent-fabric/core`): `preferencesRoutes` adds `measurementUnits` (`'metric' | 'imperial'`), and `PreferencesPanel` adds a Personalization fieldset. (`5172a95b`, `c32f12cd`)
+- **Non-breaking** (`@agent-fabric/core`): `af-verify --strict-ui` enforces `standardSettingsSections` integrity and Next.js `pageMetadata`. (`abc23f7f`, `c7239917`)
+- **Non-breaking** (`@agent-fabric/core`): `loadBootstrapConfig`, `resolveBootstrapPath`, and `saveBootstrapConfig` in `@agent-fabric/core/config`. (`add5b9a3`, `9a1f84c5`)
+- **Non-breaking** (`@agent-fabric/core`): `toast` helper and `Toaster` in `@agent-fabric/core/ui`, mounted in `ServiceDocument`. (`e7c54195`, `3acb206e`)
+- **Non-breaking** (`@agent-fabric/core`): `containsSecret`, `scanTextForSecrets`, `stripInternalPaths`, and `createRedactingTransform` in `@agent-fabric/core/ops`. (`673bbe53`, `152c1543`)
+- **Non-breaking** (`@agent-fabric/core`): `serviceNextConfig` factory at `@agent-fabric/core/next/config`. (`d396b03a`, `220dac80`)
+- **Non-breaking** (`@agent-fabric/core`): `sanitizeDbError` and `redactDbError` in `@agent-fabric/core/db`. (`7bdca439`, `a9edf8b5`)
+- **Non-breaking** (`@agent-fabric/core`): `OAuthConsentView` in `@agent-fabric/core/ui`. (`df64b3e0`, `c9fd8d45`)
+- **Non-breaking** (`@agent-fabric/core`): `createJobRunner` and `createIntervalRunner` in `@agent-fabric/core/ops`. (`472a7571`, `7dc40a2c`)
+- **Non-breaking** (`@agent-fabric/core`): `createRouteTable` and `defineRoute` in `@agent-fabric/core/ops`. (`475c7a8c`, `b17aa483`)
+- **Non-breaking** (`@agent-fabric/core`): `InfrastructurePanel` and `infraSettingsApi` in `@agent-fabric/core/ui`, plus an admin-only `infrastructure` section in `standardSettingsSections`. (`1a0f9527`, `37387de0`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): declare `AF_BOOTSTRAP_PATH`, `HOME`, and `XDG_CONFIG_HOME` in `coreEnv` and account for five optional catalogue rights in `code/template/af-verify.json`. (`e0b65dbd`, `f0334fc4`)
+- **Non-breaking** (`@agent-fabric/core`): `saveBootstrapConfig` preserves existing parent directory permissions, job/interval runners guard throwing `onError` hooks, and `job.error` sanitizes internal paths and database errors. (`866d2ae8`, `2651c6e0`)
+- **Non-breaking** (`@agent-fabric/verify`): `--strict-ui` `pageMetadata` enforcement applies to Next.js subpages (`app/**/page.*`) and exempts the root start page (`app/page.*`). (`abc23f7f`, PM fix)
 
 ## 0.4.23 — 2026-12-30
 

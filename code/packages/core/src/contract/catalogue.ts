@@ -172,6 +172,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'db-errors',
+    area: 'db',
+    title: 'Database error sanitizing for logs and tool responses',
+    exports: {
+      '@agent-fabric/core/db': ['sanitizeDbError', 'redactDbError'],
+    },
+    appliesWhen: 'The service writes database errors to logs, MCP results or A2A responses.',
+    replaces: ['error.message of a pg or SQLite error in a response', 'custom SQL or connection-string scrubbing'],
+    required: false,
+  }),
+  entry({
     id: 'db-pagination',
     area: 'db',
     title: 'Keyset cursor encoding and decoding',
@@ -350,6 +361,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service validates required secret environment variables at startup.',
     replaces: ['custom secret length checks', 'placeholder secret checks'],
     required: true,
+  }),
+  entry({
+    id: 'bootstrap-config',
+    area: 'config',
+    title: 'Bootstrap config file loading and saving',
+    exports: {
+      '@agent-fabric/core/config': ['loadBootstrapConfig', 'resolveBootstrapPath', 'saveBootstrapConfig'],
+    },
+    appliesWhen: 'The service reads or writes a bootstrap config file before the database is available.',
+    replaces: ['custom bootstrap config file readers and writers'],
+    required: false,
   }),
 
   // ── contract ──────────────────────────────────────────────────────────────
@@ -865,11 +887,16 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       '@agent-fabric/core/ops': [
         'LOG_LEVELS',
         'REDACTED',
+        'containsSecret',
         'createLogger',
+        'createRedactingTransform',
         'isSensitiveKey',
+        'redactPaths',
         'redactSensitiveFields',
         'redactSensitiveText',
         'redactText',
+        'scanTextForSecrets',
+        'stripInternalPaths',
       ],
     },
     appliesWhen: 'The service emits structured logs with secret redaction.',
@@ -886,6 +913,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service sets standard HTTP security headers.',
     replaces: ['helmet', 'custom CSP and HSTS header maps'],
     required: true,
+  }),
+  entry({
+    id: 'next-config',
+    area: 'ops',
+    title: 'Shared Next.js service configuration',
+    exports: {
+      '@agent-fabric/core/next/config': ['serviceNextConfig'],
+    },
+    appliesWhen: 'The service is built with Next.js.',
+    replaces: ['hand-written next.config.mjs defaults and security header rules'],
+    required: false,
   }),
   entry({
     id: 'body-limit',
@@ -947,6 +985,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'route-table',
+    area: 'ops',
+    title: 'Declarative route table with Zod validation and OpenAPI routes',
+    exports: {
+      '@agent-fabric/core/ops': ['createRouteTable', 'defineRoute'],
+    },
+    appliesWhen: 'The service routes Web Standard requests to its own HTTP handlers.',
+    replaces: ['hand-written pathname matching', 'custom request validation wrappers'],
+    required: false,
+  }),
+  entry({
     id: 'idempotency',
     area: 'ops',
     title: 'HTTP Idempotency-Key middleware, transactional guard and stores',
@@ -960,6 +1009,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service supports Idempotency-Key deduplication on mutating HTTP routes.',
     replaces: ['custom idempotency_keys tables', 'Redis SETNX request dedupe'],
+    required: false,
+  }),
+  entry({
+    id: 'background-jobs',
+    area: 'ops',
+    title: 'In-process background job and interval runners',
+    exports: {
+      '@agent-fabric/core/ops': ['createIntervalRunner', 'createJobRunner'],
+    },
+    appliesWhen: 'The service runs in-process background jobs or periodic interval tasks with cancellation.',
+    replaces: ['custom setInterval task loops', 'ad-hoc in-memory job queues'],
     required: false,
   }),
 
@@ -1489,6 +1549,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'ui-oauth-consent',
+    area: 'ui',
+    title: 'OAuth authorization consent page',
+    exports: {
+      '@agent-fabric/core/ui': ['OAuthConsentView'],
+    },
+    appliesWhen: 'The service asks a signed-in user to approve or deny an OAuth client.',
+    replaces: ['custom OAuth consent pages'],
+    required: false,
+  }),
+  entry({
     id: 'ui-primitives',
     area: 'ui',
     title: 'Core UI form and layout primitives',
@@ -1534,6 +1605,18 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'ui-toast',
+    area: 'ui',
+    title: 'Toast notifications',
+    exports: {
+      '@agent-fabric/core/ui': ['Toaster', 'toast', 'dismissToast'],
+    },
+    appliesWhen: 'The service UI confirms actions or reports errors in passing.',
+    replaces: ['custom toast components', 'toast notification libraries'],
+    required: false,
+    includedIn: ['ServiceDocument'],
+  }),
+  entry({
     id: 'ui-search',
     area: 'ui',
     title: 'Debounced search field synced with the URL',
@@ -1569,6 +1652,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'AuditPanel',
         'AuthenticationSection',
         'GeneralSettingsPanel',
+        'InfrastructurePanel',
         'LocalUsersPanel',
         'McpServersPanel',
         'ModelRolesPanel',
@@ -1576,6 +1660,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'SettingsPage',
         'apiKeysApi',
         'auditApi',
+        'infraSettingsApi',
         'mcpServersApi',
         'providersApi',
         'modelRolesApi',
@@ -1584,7 +1669,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       ],
     },
     appliesWhen: 'The service UI provides an administration or settings page.',
-    replaces: ['custom /settings pages', 'custom API key, audit, and user management UIs'],
+    replaces: ['custom /settings pages', 'custom API key, audit, and user management UIs', 'custom infrastructure settings section (infrastructure)'],
     required: false,
     everyService: true,
   }),

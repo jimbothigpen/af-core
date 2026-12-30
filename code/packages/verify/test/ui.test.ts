@@ -685,7 +685,9 @@ describe('af-verify --strict-ui and --report-unused', () => {
     write(
       dir,
       'src/app/page.tsx',
-      `import { PageLayout, PageHeader, Button } from '@agent-fabric/core/ui';
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { PageLayout, PageHeader, Button } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Home');
        export default function Home() {
          return <PageLayout><PageHeader title="Home" /><Button>Go</Button></PageLayout>;
        }\n`,
@@ -789,7 +791,9 @@ describe('af-verify --strict-ui and --report-unused', () => {
     write(
       good,
       'src/app/page.tsx',
-      `import { PageLayout, type PageLayoutProps } from '@agent-fabric/core/ui';
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { PageLayout, type PageLayoutProps } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Home');
        export default function Page(_props: Partial<PageLayoutProps>) { return <PageLayout>ok</PageLayout>; }\n`,
     );
     expect(findUiViolations(good, { strictUi: true } as Parameters<typeof findUiViolations>[1])).toEqual([]);
@@ -892,7 +896,9 @@ describe('af-verify --strict-ui and --report-unused', () => {
     write(
       dir,
       'src/app/page.tsx',
-      `import { LoginScreen } from '@agent-fabric/core/ui';
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { LoginScreen } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Home');
        export default function Page() { return <LoginScreen />; }\n`,
     );
 
@@ -1163,5 +1169,163 @@ describe('af-verify --strict-ui and --report-unused', () => {
         ['custom-page-title', 'src/app/page.tsx'],
       ]);
     }
+  });
+
+  it('rejects filtering standardSettingsSections(...) under --strict-ui', () => {
+    const dir = scratch();
+    writeStrictValidService(dir);
+    write(
+      dir,
+      'src/components/settings-panel.tsx',
+      `'use client';
+       import { SettingsPage, standardSettingsSections } from '@agent-fabric/core/ui';
+       export function SettingsPanel() {
+         const sections = standardSettingsSections({
+           authentication: { localEnabled: true, oidcEnabled: false, isAdmin: true },
+         }).filter((s) => s.id !== 'general');
+         return <SettingsPage sections={sections} />;
+       }\n`,
+    );
+
+    const findings = findUiViolations(dir, { strictUi: true });
+    expect(
+      findings.some(
+        (f) => f.severity === 'error' && f.file === 'src/components/settings-panel.tsx' && f.message.includes('filter'),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects replacing render() on standardSettingsSections(...) under --strict-ui', () => {
+    const dir = scratch();
+    writeStrictValidService(dir);
+    write(
+      dir,
+      'src/components/settings-panel.tsx',
+      `'use client';
+       import { SettingsPage, standardSettingsSections } from '@agent-fabric/core/ui';
+       export function SettingsPanel() {
+         const sections = standardSettingsSections({
+           authentication: { localEnabled: true, oidcEnabled: false, isAdmin: true },
+         }).map((s) => ({ ...s, render: () => <div>custom</div> }));
+         return <SettingsPage sections={sections} />;
+       }\n`,
+    );
+
+    const findings = findUiViolations(dir, { strictUi: true });
+    expect(
+      findings.some(
+        (f) => f.severity === 'error' && f.file === 'src/components/settings-panel.tsx' && f.message.includes('render'),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects standardSettingsSections own: [...] without an approved exception and passes with one', () => {
+    const dir = scratch();
+    writeStrictValidService(dir);
+    write(
+      dir,
+      'src/components/settings-panel.tsx',
+      `'use client';
+       import { SettingsPage, standardSettingsSections } from '@agent-fabric/core/ui';
+       export function SettingsPanel() {
+         const sections = standardSettingsSections({
+           authentication: { localEnabled: true, oidcEnabled: false, isAdmin: true },
+           own: [{ id: 'custom', title: 'Custom', render: () => <div>custom</div> }],
+         });
+         return <SettingsPage sections={sections} />;
+       }\n`,
+    );
+
+    const noExcFindings = findUiViolations(dir, { strictUi: true });
+    expect(
+      noExcFindings.some(
+        (f) => f.severity === 'error' && f.file === 'src/components/settings-panel.tsx' && f.message.includes('own'),
+      ),
+    ).toBe(true);
+
+    write(
+      dir,
+      'af-verify.json',
+      JSON.stringify({
+        ui: {
+          exceptions: [
+            { file: 'src/components/settings-panel.tsx', reason: 'Service-specific section' },
+          ],
+        },
+      }),
+    );
+    const unapprovedFindings = findUiViolations(dir, { strictUi: true });
+    expect(
+      unapprovedFindings.some(
+        (f) => f.severity === 'error' && f.file === 'src/components/settings-panel.tsx' && f.message.includes('approvedBy'),
+      ),
+    ).toBe(true);
+
+    write(
+      dir,
+      'af-verify.json',
+      JSON.stringify({
+        ui: {
+          exceptions: [
+            {
+              file: 'src/components/settings-panel.tsx',
+              reason: 'Service-specific section',
+              approvedBy: 'alice 2026-12-30',
+            },
+          ],
+        },
+      }),
+    );
+    const approvedFindings = findUiViolations(dir, { strictUi: true });
+    expect(approvedFindings.filter((f) => f.severity === 'error')).toEqual([]);
+  });
+
+  it('rejects app/settings/page.tsx without pageMetadata(...) and passes with pageMetadata("Settings")', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'app/settings/page.tsx',
+      `import { PageLayout, PageHeader } from '@agent-fabric/core/ui';
+       export default function Settings() {
+         return <PageLayout><PageHeader title="Settings" /></PageLayout>;
+       }\n`,
+    );
+
+    const badFindings = findUiViolations(bad, { strictUi: true });
+    expect(
+      badFindings.some(
+        (f) => f.severity === 'error' && f.file === 'app/settings/page.tsx' && f.message.includes('pageMetadata'),
+      ),
+    ).toBe(true);
+
+    const good = scratch();
+    writeStrictValidService(good);
+    write(
+      good,
+      'app/settings/page.tsx',
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { PageLayout, PageHeader } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Settings');
+       export default function Settings() {
+         return <PageLayout><PageHeader title="Settings" /></PageLayout>;
+       }\n`,
+    );
+
+    const goodFindings = findUiViolations(good, { strictUi: true });
+    expect(goodFindings.filter((f) => f.severity === 'error')).toEqual([]);
+
+    const rootPage = scratch();
+    writeStrictValidService(rootPage);
+    write(
+      rootPage,
+      'src/app/page.tsx',
+      `import { PageLayout, PageHeader } from '@agent-fabric/core/ui';
+       export default function Home() {
+         return <PageLayout><PageHeader title="Home" /></PageLayout>;
+       }\n`,
+    );
+    const rootFindings = findUiViolations(rootPage, { strictUi: true });
+    expect(rootFindings.filter((f) => f.severity === 'error')).toEqual([]);
   });
 });

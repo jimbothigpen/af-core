@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ReactNode } from 'react';
@@ -220,6 +221,7 @@ describe('standardSettingsSections', () => {
       modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
       providers: { api: {} as ProvidersPanelApi, types: [] },
       mcpServers: { api: {} as McpServersApi, isAdmin: true },
+      infrastructure: true,
       audit: { api: {} as AuditApi },
       own: [{ id: 'service', title: 'Service', render: () => null }],
     });
@@ -231,6 +233,7 @@ describe('standardSettingsSections', () => {
       'models',
       'agents',
       'mcp-servers',
+      'infrastructure',
       'service',
       'audit',
     ]);
@@ -241,6 +244,7 @@ describe('standardSettingsSections', () => {
       'Models',
       'Agents',
       'MCP servers',
+      'Infrastructure',
       'Service',
       'Audit log',
     ]);
@@ -281,6 +285,7 @@ describe('standardSettingsSections', () => {
       modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
       providers: { api: {} as ProvidersPanelApi, types: [] },
       mcpServers: { api: {} as McpServersApi, isAdmin: false },
+      infrastructure: true,
       audit: { api: {} as AuditApi },
       own: [{ id: 'service', title: 'Service', render: () => null }],
     });
@@ -302,6 +307,28 @@ describe('standardSettingsSections', () => {
     });
 
     expect(sections.map((section) => section.id)).toEqual(['auth']);
+  });
+});
+
+describe('standardSettingsSections infrastructure', () => {
+  it('takes `true` to use the default InfrastructurePanel API', () => {
+    const sections = standardSettingsSections({ authentication: standardAuth(true), infrastructure: true });
+    const section = sections.find((entry) => entry.id === 'infrastructure')!;
+    expect(section.title).toBe('Infrastructure');
+    const element = section.render({ canEdit: true }) as { props: { api?: unknown }; type: { name: string } };
+    expect(element.type.name).toBe('InfrastructurePanel');
+    expect(element.props.api).toBeUndefined();
+  });
+
+  it('keeps an unavailable infrastructure section locked for admins', () => {
+    const sections = standardSettingsSections({
+      authentication: standardAuth(true),
+      infrastructure: { unavailable: 'Managed externally.' },
+    });
+    expect(sections.find((entry) => entry.id === 'infrastructure')).toMatchObject({
+      canEdit: false,
+      lockedReason: 'Managed externally.',
+    });
   });
 });
 

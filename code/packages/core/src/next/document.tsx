@@ -4,7 +4,7 @@
  */
 
 import type { ReactNode } from 'react';
-import { ThemeProvider } from '../ui/index.js';
+import { ThemeProvider, Toaster } from '../ui/index.js';
 
 export interface ServiceDocumentProps {
   children: ReactNode;
@@ -18,7 +18,8 @@ export interface ServiceDocumentProps {
  * Canonical root document wrapper for every Agent Fabric service.
  *
  * Renders `<html lang="en">` with `fontClassName`, `<body className="font-sans">`,
- * and `<ThemeProvider>` configured to follow the system theme and persist user choice.
+ * `<ThemeProvider>` configured to follow the system theme and persist user choice,
+ * and the `<Toaster />` that shows `toast()` notifications.
  */
 export function ServiceDocument({ children, fontClassName, preferencesPath = '/api/user/preferences' }: ServiceDocumentProps): ReactNode {
   return (
@@ -31,6 +32,7 @@ export function ServiceDocument({ children, fontClassName, preferencesPath = '/a
           preferencesPath={preferencesPath || undefined}
         >
           {children}
+          <Toaster />
         </ThemeProvider>
       </body>
     </html>
