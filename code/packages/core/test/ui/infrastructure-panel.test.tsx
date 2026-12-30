@@ -6,6 +6,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
 InfrastructurePanel,
+infraSettingsApi,
 type InfraSettingsApi,
 type InfraSettingsSnapshot,
 } from '../../src/ui/index.js';
@@ -16,6 +17,7 @@ for (const { root, container } of mounted.splice(0)) {
 act(() => root.unmount());
 container.remove();
 }
+vi.unstubAllGlobals();
 });
 
 const snapshot: InfraSettingsSnapshot = {
@@ -27,7 +29,7 @@ storage: { ok: true },
 },
 config: {
 database: {
-url: 'postgres://app:pw-in-url@db.example.test:5432/app',
+url: '********',
 password: '********',
 poolSize: 5,
 },
@@ -88,6 +90,32 @@ el.dispatchEvent(new Event('input', { bubbles: true }));
 });
 }
 
+describe('infraSettingsApi', () => {
+it('uses the route methods, paths and bodies, including a custom base', async () => {
+const fetchMock = vi.fn(async () => Response.json(snapshot));
+vi.stubGlobal('fetch', fetchMock);
+const api = infraSettingsApi('/custom/infra/');
+expect(await api.get()).toEqual(snapshot);
+await api.update({ redis: { url: 'redis://new:6379' } });
+await api.test('redis', { url: 'redis://new:6379' });
+await infraSettingsApi().test('postgres');
+expect(fetchMock.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
+'/custom/infra', '/custom/infra', '/custom/infra/test', '/api/infra-settings/test',
+]);
+const options = fetchMock.mock.calls.map((call) => (call as unknown[])[1] as RequestInit);
+expect(options.map((option) => option.method)).toEqual(['GET', 'PATCH', 'POST', 'POST']);
+expect(options.every((option) => option.credentials === 'same-origin')).toBe(true);
+expect(JSON.parse(options[1]!.body as string)).toEqual({ redis: { url: 'redis://new:6379' } });
+expect(JSON.parse(options[2]!.body as string)).toEqual({ target: 'redis', config: { url: 'redis://new:6379' } });
+expect(JSON.parse(options[3]!.body as string)).toEqual({ target: 'postgres' });
+});
+
+it('preserves the lock error code even when its message does not name the environment setting', async () => {
+vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'infra_config_locked', message: 'Read only' }, { status: 403 })));
+await expect(infraSettingsApi().update({})).rejects.toMatchObject({ code: 'infra_config_locked', message: 'Read only' });
+});
+});
+
 describe('InfrastructurePanel', () => {
 it('loads the config and shows database, Redis and object storage status', async () => {
 const { container, api } = await mount();
@@ -109,10 +137,11 @@ await type(container, 'database.poolSize', '10');
 await click(container, 'Save infrastructure');
 
 expect(api.update).toHaveBeenCalledTimes(1);
-const patch = api.update.mock.calls[0][0] as Record<string, Record<string, unknown>>;
-expect(patch.database.poolSize).toBe(10);
-expect(patch.database.password).toBe('********');
-expect(patch.s3.secretAccessKey).toBe('********');
+const patch = vi.mocked(api.update).mock.calls[0]![0] as Record<string, Record<string, unknown>>;
+expect(patch.database!.poolSize).toBe(10);
+expect(patch.database!.password).toBe('********');
+expect(patch.database!.url).toBe('********');
+expect(patch.s3!.secretAccessKey).toBe('********');
 expect(container.textContent).toContain('Restart the service to apply the new settings.');
 });
 
