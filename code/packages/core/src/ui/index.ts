@@ -94,6 +94,9 @@ export type { LoginScreenProps } from './login-screen.js';
 export { LoginPage, loginErrorMessage } from './login-page.js';
 export type { LoginPageProps } from './login-page.js';
 
+export { OAuthConsentView } from './oauth-consent.js';
+export type { OAuthConsentScope, OAuthConsentViewProps } from './oauth-consent.js';
+
 export { AuthenticationSection, LocalUsersPanel } from './local-users-panel.js';
 export type {
   AuthenticationSectionProps,

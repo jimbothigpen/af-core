@@ -1489,6 +1489,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'ui-oauth-consent',
+    area: 'ui',
+    title: 'OAuth authorization consent page',
+    exports: {
+      '@agent-fabric/core/ui': ['OAuthConsentView'],
+    },
+    appliesWhen: 'The service asks a signed-in user to approve or deny an OAuth client.',
+    replaces: ['custom OAuth consent pages'],
+    required: false,
+  }),
+  entry({
     id: 'ui-primitives',
     area: 'ui',
     title: 'Core UI form and layout primitives',
