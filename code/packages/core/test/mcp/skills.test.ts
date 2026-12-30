@@ -1543,3 +1543,98 @@ describe('SEP-2640 skill provider (lazy per-caller source)', () => {
     expect(auditEvents.every((e) => !e.ok && e.error?.includes('secret:read'))).toBe(true);
   });
 });
+
+describe('namespaced <svc>/<name> skills', () => {
+  const body = (name: string) => `---\nname: ${name}\ndescription: ${name} skill\n---\n# ${name}\n`;
+  const script = 'echo recall';
+  const source: LazySkillSource = {
+    load: async () => [
+      {
+        name: 'af-mmry/recall',
+        description: 'recall skill',
+        frontmatter: 'name: recall\ndescription: recall skill',
+        files: [{ path: 'scripts/run.sh' }],
+      },
+    ],
+    readFile: vi.fn(async (skillName: string, file: string) =>
+      skillName !== 'af-mmry/recall' ? undefined : file === 'SKILL.md' ? body('recall') : script,
+    ),
+  };
+  // A single-segment skill whose name equals the namespace must stay reachable.
+  const plain: SkillDefinition = {
+    name: 'af-mmry',
+    description: 'af-mmry skill',
+    body: body('af-mmry'),
+    files: [{ path: 'references/a.md', content: 'ref' }],
+  };
+
+  const handlerFor = async () =>
+    createMcpHandler({
+      name: 'af-ns-test',
+      version: '1.0.0',
+      authenticate: () => ({ subject: 'a', tenantId: 't', scopes: [], authMethod: 'api_key' }),
+      tools: [],
+      skills: await createSkillProvider({ skills: [plain], source }),
+    });
+
+  it('serves a lazy namespaced skill through index, resources, skills/list and skills/get', async () => {
+    const handler = await handlerFor();
+    const index = JSON.parse(firstContent(await readResource(handler, SKILL_INDEX_URI)).text);
+    expect(index.map((s: { uri: string }) => s.uri)).toContain('skill://af-mmry/recall/SKILL.md');
+
+    const entry = firstContent(await readResource(handler, 'skill://af-mmry/recall/SKILL.md'));
+    expect(entry.text).toBe(body('recall'));
+    const support = firstContent(await readResource(handler, 'skill://af-mmry/recall/scripts/run.sh'));
+    expect(support.text ?? Buffer.from((support as { blob?: string }).blob!, 'base64').toString()).toBe(script);
+    expect(source.readFile).toHaveBeenCalledWith('af-mmry/recall', 'scripts/run.sh', expect.anything());
+    expect(firstContent(await readResource(handler, 'skill://af-mmry/SKILL.md')).text).toBe(body('af-mmry'));
+    expect(firstContent(await readResource(handler, 'skill://af-mmry/references/a.md')).text).toBe('ref');
+
+    const list = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'skills/list', params: {} });
+    expect((list.result as { skills: SkillWireEntry[] }).skills.map((s) => s.uri)).toContain(
+      'skill://af-mmry/recall/SKILL.md',
+    );
+
+    for (const params of [
+      { uri: 'skill://af-mmry/recall/SKILL.md' },
+      { uri: 'skill://af-mmry/recall' },
+      { name: 'af-mmry/recall' },
+    ]) {
+      const got = await rpc(handler, { jsonrpc: '2.0', id: 2, method: 'skills/get', params });
+      expect((got.result as { skill: SkillWireEntry }).skill.uri).toBe('skill://af-mmry/recall/SKILL.md');
+    }
+  });
+
+  it('exposes the namespaced skill through provider.get', async () => {
+    const provider = await createSkillProvider({ source });
+    await expect(provider.get('af-mmry/recall')).resolves.toMatchObject({
+      name: 'af-mmry/recall',
+      uri: 'skill://af-mmry/recall/SKILL.md',
+    });
+  });
+
+  it.each([
+    '../recall',
+    'af-mmry/..',
+    'af-mmry/.',
+    'af-mmry//recall',
+    '/recall',
+    'af-mmry/',
+    'a/b/c',
+    'af-mmry/re call',
+    'af-mmry\\recall',
+    'af-mmry/%2e%2e',
+    'af-mmry/scripts',
+    'af-mmry/references',
+    'af-mmry/SKILL.md',
+  ])('rejects the skill name %j', async (name) => {
+    await expect(createSkillProvider({ skills: [{ name, description: 'x', body: 'x' }] })).rejects.toThrow(
+      /Invalid skill name/,
+    );
+    const provider = await createSkillProvider({
+      source: { load: async () => [{ name, description: 'x' }], readFile: async () => undefined },
+    });
+    await expect(provider.list()).rejects.toThrow(/Invalid skill name/);
+    await expect(provider.get(name)).rejects.toThrow(/Invalid skill (name|URI)/);
+  });
+});

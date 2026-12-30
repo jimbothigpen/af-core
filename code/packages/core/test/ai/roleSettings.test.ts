@@ -426,6 +426,11 @@ describe('defineRoleCatalogue', () => {
     const OpenAI = (await import('openai')).default;
     const { OpenAiChatModel } = await import('../../src/ai/index.js');
 
+    // Wide margins so that a loaded machine cannot push a healthy chunk past the
+    // idle budget, while the whole healthy stream still outlasts that budget.
+    const idleTimeoutMs = 2000;
+    const chunkIntervalMs = 300;
+
     let serverClosedCount = 0;
     const sockets = new Set<import('node:net').Socket>();
     const server = createServer((req, res) => {
@@ -444,7 +449,7 @@ describe('defineRoleCatalogue', () => {
               clearInterval(iv);
               res.end('data: [DONE]\n\n');
             }
-          }, 50);
+          }, chunkIntervalMs);
           res.on('close', () => clearInterval(iv));
         } else {
           // Send one chunk then stall
@@ -465,21 +470,23 @@ describe('defineRoleCatalogue', () => {
     try {
       const nextTarget = makeFakeModel('next');
       const settingsStore = new Map<string, string>([
-        ['ai.roles.writer', JSON.stringify({ enabled: true, targets: [{ modelKey: 'http', timeoutMs: 180 }, { modelKey: 'next' }], failOpen: false })],
+        ['ai.roles.writer', JSON.stringify({ enabled: true, targets: [{ modelKey: 'http', timeoutMs: idleTimeoutMs }, { modelKey: 'next' }], failOpen: false })],
       ]);
       const cat = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
         settings: { get: (k) => settingsStore.get(k) },
         createModel: (t) => (t.modelKey === 'http' ? httpModel : nextTarget),
       });
 
-      // 1) Long stream: 8 chunks at 50ms = 400ms > 180ms total, succeeds without TimeoutError
+      // 1) Long stream: 8 chunks take longer in total than the idle budget, but each gap is within it
       let text = '';
+      const startedAt = performance.now();
       for await (const chunk of cat.resolveRole('writer')!.stream!({ messages: [{ role: 'user', content: 'long' }] })) {
         if (chunk.contentDelta) text += chunk.contentDelta;
       }
       expect(text).toBe('c1c2c3c4c5c6c7c8');
+      expect(performance.now() - startedAt).toBeGreaterThan(idleTimeoutMs);
 
-      // 2) Stall after first chunk: throws after ~180ms, does NOT fall over to nextTarget, closes HTTP connection
+      // 2) Stall after first chunk: throws once the idle budget passes, does NOT fall over to nextTarget, closes HTTP connection
       const stalledChunks: string[] = [];
       await expect(
         (async () => {
@@ -490,8 +497,7 @@ describe('defineRoleCatalogue', () => {
       ).rejects.toThrow(/timed out/i);
       expect(stalledChunks).toEqual(['first']);
       expect(nextTarget.calls).toHaveLength(0);
-      await new Promise((r) => setTimeout(r, 30));
-      expect(serverClosedCount).toBeGreaterThanOrEqual(1);
+      await vi.waitFor(() => expect(serverClosedCount).toBeGreaterThanOrEqual(1), { timeout: 5000 });
 
       // 3) Model that ignores signal in stream + caller abort
       const ignoreSignal: ChatModel = {
@@ -512,10 +518,15 @@ describe('defineRoleCatalogue', () => {
         })(),
       ).rejects.toThrow(/timed out/i);
 
+      // A long target timeout, so that only the caller abort can end this call.
+      const catAbort = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+        settings: { get: () => JSON.stringify({ enabled: true, targets: [{ modelKey: 'ign', timeoutMs: 30_000 }], failOpen: false }) },
+        createModel: () => ignoreSignal,
+      });
       const ctrl = new AbortController();
       setTimeout(() => ctrl.abort(new Error('caller-abort')), 30);
       await expect(
-        catIgn.resolveRole('writer')!.complete({ messages: [{ role: 'user', content: 'x' }], signal: ctrl.signal }),
+        catAbort.resolveRole('writer')!.complete({ messages: [{ role: 'user', content: 'x' }], signal: ctrl.signal }),
       ).rejects.toThrow('caller-abort');
     } finally {
       for (const sock of sockets) sock.destroy();

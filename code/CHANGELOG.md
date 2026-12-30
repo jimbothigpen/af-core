@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `buildSecurityHeaders` and `applySecurityHeaders` in `@agent-fabric/core/ops` accept `referrerPolicy`, `pathname`, and `pathOverrides` (`SecurityHeadersPathOverride`) for exact and `/*` prefix header overrides. (`4e246c4f`)
+- **Non-breaking** (`@agent-fabric/core`): `authenticateActor` and `authenticateApiKey` in `@agent-fabric/core/auth` accept `resolveAfKey` (`AfKeyResolver`) for in-process `af_live_*` key resolution without HTTP self-introspection. (`c5b86245`)
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify.json` supports a `processes` array (`[{ entry, env }]`) so a package-free second process with its own env reader and `envContract` passes `env-read`, `env-docs`, `env-readers`, and `env-contract`. (`b14233da`)
+- **Non-breaking** (`@agent-fabric/core`): add `@agent-fabric/core/secrets/token` subpath (`signHmacToken`, `verifyHmacToken`, `signPayload`, `verifyPayload`, `timingSafeEqualString`) with zero external dependencies (`node:crypto` only). (`98d208f4`)
+- **Non-breaking** (`@agent-fabric/core`): `LazySkillEntry`, `buildLazySkill`, `getCatalogEntry`, and `createSkillProvider` in `@agent-fabric/core/mcp` accept namespaced `<svc>/<name>` skill names, served at `skill://<svc>/<name>/SKILL.md`; the SEP-2640 frontmatter `name` remains `<name>`. (`4ef2f809`)
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): `pageMetadata(pageName, { service })` in `@agent-fabric/core/icons` returns `{ title: { absolute: '<Page> - <service>' } }` for the root `page.tsx`; `custom-page-title` accepts it. (`e30bf102`)
+
+### Fixed
+
+- **Non-breaking**: `@agent-fabric/verify` `custom-login-view` no longer flags settings credential forms (e.g. `new-password` / secret hints outside sign-in contexts); added real-shape tests for `af-msgs` and `af-keys`. (`f30421d6`)
+- **Non-breaking** (`tests`): widen `roleSettings.test.ts` stream idle-timeout test margins for loaded hosts. (`6a1cf55b`)
+- **Non-breaking** (`tests`): use a per-schema `lockKey` in `migrate.test.ts` to avoid PostgreSQL advisory-lock contention. (`1484bbeb`)
+
 ## 0.4.18 — 2026-12-29
 
 ### Added

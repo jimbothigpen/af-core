@@ -92,9 +92,91 @@ describe('buildSecurityHeaders', () => {
     const withoutHsts = buildSecurityHeaders({ hsts: false, hstsMaxAgeSeconds: 86400 });
     expect(withoutHsts['Strict-Transport-Security']).toBeUndefined();
   });
+
+  it('supports custom Referrer-Policy option', () => {
+    const headers = buildSecurityHeaders({ referrerPolicy: 'strict-origin-when-cross-origin' });
+    expect(headers['Referrer-Policy']).toBe('strict-origin-when-cross-origin');
+    expect(headers['Content-Security-Policy']).toBe(DEFAULT_SECURITY_HEADERS['Content-Security-Policy']);
+  });
+
+  it('supports per-path overrides for CSP and Referrer-Policy while keeping defaults for other paths', () => {
+    const oauthCsp = "default-src 'self'; form-action 'self' https://client.example.test; frame-ancestors 'none'";
+    const options = {
+      publicUrl: 'https://keys.example.test',
+      pathOverrides: {
+        '/oauth/authorize': {
+          csp: oauthCsp,
+          referrerPolicy: 'strict-origin-when-cross-origin',
+        },
+      },
+    };
+
+    const authorizeHeaders = buildSecurityHeaders({ ...options, pathname: '/oauth/authorize' });
+    expect(authorizeHeaders['Content-Security-Policy']).toBe(oauthCsp);
+    expect(authorizeHeaders['Referrer-Policy']).toBe('strict-origin-when-cross-origin');
+    expect(authorizeHeaders['X-Frame-Options']).toBe('DENY');
+    expect(authorizeHeaders['X-Content-Type-Options']).toBe('nosniff');
+    expect(authorizeHeaders['Strict-Transport-Security']).toBe('max-age=31536000; includeSubDomains');
+
+    const otherHeaders = buildSecurityHeaders({ ...options, pathname: '/api/keys' });
+    expect(otherHeaders['Content-Security-Policy']).toBe(DEFAULT_SECURITY_HEADERS['Content-Security-Policy']);
+    expect(otherHeaders['Referrer-Policy']).toBe('no-referrer');
+    expect(otherHeaders['Strict-Transport-Security']).toBe('max-age=31536000; includeSubDomains');
+
+    const noPathHeaders = buildSecurityHeaders(options);
+    expect(noPathHeaders['Content-Security-Policy']).toBe(DEFAULT_SECURITY_HEADERS['Content-Security-Policy']);
+    expect(noPathHeaders['Referrer-Policy']).toBe('no-referrer');
+  });
+
+  it('normalizes query strings, trailing slashes, and URLs and supports wildcard pathOverrides', () => {
+    const options = {
+      pathOverrides: {
+        '/oauth/*': {
+          referrerPolicy: 'same-origin',
+        },
+        '/oauth/authorize': {
+          formAction: ["'self'", 'https://app.example.test'],
+          referrerPolicy: 'strict-origin-when-cross-origin',
+        },
+      },
+    };
+
+    const exact = buildSecurityHeaders({ ...options, pathname: 'https://keys.example.test/oauth/authorize/?client_id=1' });
+    expect(exact['Referrer-Policy']).toBe('strict-origin-when-cross-origin');
+    expect(exact['Content-Security-Policy']).toContain("form-action 'self' https://app.example.test");
+
+    const wildcard = buildSecurityHeaders({ ...options, pathname: '/oauth/token' });
+    expect(wildcard['Referrer-Policy']).toBe('same-origin');
+    expect(wildcard['Content-Security-Policy']).toBe(DEFAULT_SECURITY_HEADERS['Content-Security-Policy']);
+  });
 });
 
 describe('applySecurityHeaders', () => {
+  it('applies per-path overrides onto a Response for matching paths and defaults otherwise', () => {
+    const oauthCsp = "default-src 'self'; form-action 'self' https://client.example.test";
+    const pathOverrides = {
+      '/oauth/authorize': {
+        csp: oauthCsp,
+        referrerPolicy: 'strict-origin-when-cross-origin',
+      },
+    };
+
+    const authorizeRes = applySecurityHeaders(new Response('ok'), {
+      pathname: '/oauth/authorize',
+      pathOverrides,
+    });
+    expect(authorizeRes.headers.get('content-security-policy')).toBe(oauthCsp);
+    expect(authorizeRes.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+
+    const defaultRes = applySecurityHeaders(new Response('ok'), {
+      pathname: '/dashboard',
+      pathOverrides,
+    });
+    expect(defaultRes.headers.get('content-security-policy')).toBe(
+      DEFAULT_SECURITY_HEADERS['Content-Security-Policy'],
+    );
+    expect(defaultRes.headers.get('referrer-policy')).toBe('no-referrer');
+  });
   it('applies headers onto a mutable Response while preserving existing headers', async () => {
     const response = new Response(JSON.stringify({ ok: true }), {
       status: 201,

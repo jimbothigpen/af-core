@@ -114,6 +114,18 @@ describe('@agent-fabric/core/ui icon system', () => {
     expect(formatPageTitle('af-agnt', 'Error')).toBe('Error - af-agnt');
   });
 
+  it('titles a root page.tsx "<Page> - <service>" when pageMetadata is given the service', () => {
+    // Next.js does not apply the root layout title.template to the root page.tsx.
+    expect(pageMetadata('Wiki', { service: 'af-wiki' })).toEqual({
+      title: { absolute: 'Wiki - af-wiki' },
+    });
+    expect(
+      pageMetadata(' Wiki ', { service: ' af-wiki ', description: 'Suite wiki' }),
+    ).toEqual({ title: { absolute: 'Wiki - af-wiki' }, description: 'Suite wiki' });
+    expect(() => pageMetadata('   ', { service: 'af-wiki' })).toThrow(/pageName/);
+    expect(() => pageMetadata('Wiki', { service: '   ' })).toThrow(/service/);
+  });
+
   it('produces Next.js-compatible serviceViewport with suite theme colour', () => {
     const viewport = serviceViewport();
     expect(viewport.themeColor).toBe('#0a0a0a');

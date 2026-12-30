@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
-import { isSystemEnvName } from './contract.js';
+import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
 import { startArgs } from './walkStart.js';
 
@@ -242,6 +242,8 @@ interface Context {
   scans: readonly Scan[];
   files: readonly string[];
   entry: CatalogueEntry;
+  /** Env readers of package-free processes. */
+  readers: ReadonlySet<string>;
 }
 
 function nodes(match: (node: ts.Node) => boolean): Detector {
@@ -1135,6 +1137,11 @@ function browserFiles(scans: readonly Scan[], files: readonly string[]): Set<str
 }
 
 /** Where one `replaces` text shows, or `undefined` when the source cannot show it. */
+/** What a package-free process's env reader does by hand, having no core to do it with. */
+const ENV_READER_TEXTS = new Set([
+  'process.env parsing', 'parseInt(process.env.X)', 'fs.readFileSync(process.env.*_FILE)', 'untyped process.env access',
+]);
+
 function search(text: string, context: Context): AlignmentFinding[] | undefined {
   const at = (file: string, line: number): AlignmentFinding => ({ replaces: text, file, line });
   const own = context.scans.filter(({ source }) =>
@@ -1178,7 +1185,8 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
   // `safe-fetch` protects a server, so a fetch in the browser is no own version.
   const browser = text === 'raw fetch()' ? browserFiles(context.scans, context.files) : new Set<string>();
   // One finding per file and text is enough to act on.
-  return own.filter(({ source }) => !browser.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
+  const readers = ENV_READER_TEXTS.has(text) ? context.readers : new Set<string>();
+  return own.filter(({ source }) => !browser.has(source.file) && !readers.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
 }
 
 // ── sign-on routes ─────────────────────────────────────────────────────────
@@ -1415,6 +1423,9 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
   const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
   const answers = loadAnswers(dir);
   const errors = [...answers.errors];
+  const processes = loadProcesses(dir);
+  errors.push(...processes.errors.map((message) => `af-verify.json: ${message}`));
+  const readers = new Set(processes.readers.keys());
 
   const ids = new Set(catalogue.map((entry) => entry.id));
   for (const [list, map] of [['noPlace', answers.noPlace], ['exceptions', answers.exceptions], ['sameRules', answers.sameRules]] as const) {
@@ -1436,7 +1447,7 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     const own: AlignmentFinding[] = [];
     const notSearched: string[] = [];
     for (const text of entry.replaces) {
-      const found = search(text, { dir, scans, files, entry });
+      const found = search(text, { dir, scans, files, entry, readers });
       if (found) own.push(...found);
       else notSearched.push(text);
     }

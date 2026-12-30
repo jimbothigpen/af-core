@@ -17,7 +17,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL primary with standalone SQLite fallback), `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
 - `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), `ConfigManager`, and `createDbConfigStore`.
 - `@agent-fabric/core/config/schema` — browser-safe settings schema helpers (`defineSettings`, `UnknownSettingError`, and schema types).
-- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` and server-side opaque sessions (`createSessionManager`, `createLogoutHandler`, `createSqlSessionStore`, `createRedisSessionStore` with `cookieName`, `idleTimeoutSeconds`, `secrets: [current, previous?]`, validation via `assertSecrets` from `/config`, and `Secure` default `true` unless `publicUrl` starts with `http://`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`), CSRF (`assertCsrf`), and audit logging.
+- `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` and server-side opaque sessions (`createSessionManager`, `createLogoutHandler`, `createSqlSessionStore`, `createRedisSessionStore` with `cookieName`, `idleTimeoutSeconds`, `secrets: [current, previous?]`, validation via `assertSecrets` from `/config`, and `Secure` default `true` unless `publicUrl` starts with `http://`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`, `authenticateActor`), CSRF (`assertCsrf`), and audit logging.
 - `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), Streamable HTTP MCP client (`createMcpClient`, `McpToolError`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`).
 - `@agent-fabric/core/ops` — `/api/health` (`createHealthHandler`, `resolveVersion`, `CORE_VERSION` reporting service `version`, `build`, and `commit` from `SERVICE_VERSION`, `BUILD_ID`, and `GIT_COMMIT` respectively, then `package.json`, then `'unknown'`; `coreVersion` comes from core's own package version) and `/api/ready` (`createReadyHandler` with per-check `AbortSignal` timeouts and `critical?: boolean` supporting `200` `status: 'degraded'` on optional check failure), redacting logger (`createLogger`), `UI_ENABLED` gate (`createUiGate`, `isUiEnabled`), baseline security headers (`buildSecurityHeaders`, `applySecurityHeaders`), bounded body readers (`readJsonWithLimit`), idempotency / repeat protection (`@agent-fabric/core/ops`), `/api/capabilities` (`createCapabilitiesHandler`, `buildCapabilitiesPayload`, with optional `events` (`{ name, description?, scopes? }`) and `mcpProtocolVersions` fields), and OpenAPI 3.1 (`createOpenApiDocument`, `createOpenApiHandler` with `includeCoreRoutes` / `coreRoutes`, `zodToOpenApi`), and SIGTERM HTTP connection draining (`installDrain`).
 - `@agent-fabric/core/ai` — OpenAI-compatible role clients, `FallbackLLM`, and text/similarity utilities (`OPENAI_TIMEOUT_MS` must be a positive whole number of milliseconds `>= 1`, defaulting to `60000`, and invalid values such as `30s` are rejected by `assertCoreEnv()` and `resolveProviderConfig()`).
@@ -31,6 +31,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/testing` — opt-in `fakeOidcProvider`, `fakeAfKeys`, and `temporaryDb` service-test helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
+- `@agent-fabric/core/secrets/token` — zero-dependency (`node:crypto` only) HMAC token signing and constant-time verification (`signHmacToken`, `verifyHmacToken`, `signPayload`, `verifyPayload`, `timingSafeEqualString`) for standalone images without `node_modules`.
 
 ## Blob Storage Streaming
 
@@ -186,6 +187,16 @@ so service-scoped policies need no mount-root list permission. `OpenBaoSecretSto
 reads records in batches of at most 8 and skips malformed record envelopes with
 a name-only warning.
 
+### Zero-dependency HMAC tokens (`@agent-fabric/core/secrets/token`)
+
+`@agent-fabric/core/secrets/token` uses only `node:crypto` with zero external
+dependencies so standalone processes without `node_modules` can import it directly
+(all symbols are also re-exported from `@agent-fabric/core/secrets`):
+
+- `signHmacToken(payload, secret, { algorithm? })` / `verifyHmacToken(token, secret, { algorithm? })`: sign and constant-time verify `<base64url(payload)>.<base64url(hmac)>` tokens (default `sha256`; also `sha384` / `sha512`).
+- `signPayload(payload, secret, { algorithm?, ttlSeconds?, nowMs? })` / `verifyPayload(token, secret, { algorithm?, nowMs?, clockSkewSeconds?, requireExp? })`: sign JSON object payloads (setting epoch-second `exp` when `ttlSeconds` is provided) and return `{ valid: true, payload }` or `{ valid: false, reason: 'malformed' | 'invalid_signature' | 'expired' }`.
+- `timingSafeEqualString(a, b)`: constant-time UTF-8 string comparison without length-leak early returns.
+
 ## Agent Streaming
 
 Use `runner.stream(input, { signal, detached, maxQueuedEvents })` to control
@@ -305,7 +316,10 @@ Resource reads return UTF-8 `text` for text MIME types and base64 `blob` for
 non-text types. `skills/list` omits unreadable skills with skill-named warnings
 rather than failing the entire list. Filesystem read errors sent to clients do
 not expose server paths; discovery logs non-`ENOENT` failures on `SKILL.md` and
-support directories. See the [MCP adoption guide](../../../docs/adoption/mcp.md)
+support directories. Skill names may be namespaced `<svc>/<name>` (in `LazySkillEntry`,
+`buildLazySkill`, `getCatalogEntry`, and `createSkillProvider`); they are served at
+`skill://<svc>/<name>/SKILL.md` while the SEP-2640 frontmatter `name` stays `<name>`.
+See the [MCP adoption guide](../../../docs/adoption/mcp.md)
 for custom provider signatures and scope/audit requirements.
 
 The template authenticates central keys with `afKeys: getEnvAfKeysClient()` on
@@ -431,6 +445,8 @@ client instance per configuration. Use `createDbApiKeyStore(client, { tenantId?,
 for Drizzle-backed `api_keys` persistence (`create`, `list`, `revoke`, `findByHash`,
 `touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; omitting `tenantId` searches all tenants in `findByHash` and updates the matched row in `touchLastUsed`, while `findByHash` enforces `users.is_active` and, when `user_id` is `null` and the optional `local_users` table exists, `local_users.is_active` by `created_by` in the same tenant). Services without `local_users` can authenticate keys after running only `apiKeysMigrations` on their existing users and API key tables. The store checks the database catalogue until `local_users` exists, then remembers its presence per client; adding `localUsersMigrations` enables local-owner checks on the next lookup without recreating the store. Failed `authenticateApiKey` results include a normalized `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'unknown' | 'unavailable'`) alongside `status` and `code`, and accepted central (`af_live_*`) results include `role` and `groups` from `af-keys` when present.
 
+`authenticateActor(request, { service, store?, afKeys?, resolveAfKey?, session })` resolves a request carrying `Authorization` or `X-API-Key` through `authenticateApiKey` (never falling back to session cookies) and delegates requests without a key header to `session(request)`. Both `authenticateActor` and `authenticateApiKey` accept `resolveAfKey?: AfKeyResolver` (`(key, { service }) => Promise<AfKeysIntrospection | null>`) for in-process `af_live_*` lookup by the key authority itself without HTTP self-introspection; when set, `afKeys` is not called.
+
 ## Ops Errors and Body Limits
 
 `@agent-fabric/core/ops` exports `PUBLIC_ERROR_SYMBOL` (`Symbol.for('@agent-fabric/core/public-error')`).
@@ -461,6 +477,10 @@ never submitted values.
 `buildSecurityHeaders` / `applySecurityHeaders` infer
 `Strict-Transport-Security` (HSTS) from an HTTPS `publicUrl` and accept
 per-response `formAction` CSP sources. The template forwards `PUBLIC_URL`.
+They also accept:
+
+- `referrerPolicy` — overrides `Referrer-Policy` (defaults to `'no-referrer'`).
+- `pathname` and `pathOverrides` (`Record<string, SecurityHeadersPathOverride>`, where `SecurityHeadersPathOverride` is `Omit<SecurityHeadersOptions, 'pathname' | 'pathOverrides'>`) — applies per-path header overrides keyed by exact pathname (e.g. `'/oauth/authorize'`) or `'/*'` prefix (e.g. `'/oauth/*'`, longest matching prefix wins; exact matches win over wildcards).
 
 ## Networking
 

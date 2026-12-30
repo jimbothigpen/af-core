@@ -1137,4 +1137,31 @@ describe('af-verify --strict-ui and --report-unused', () => {
     const validFindings = findUiViolations(validSubPage, { strictUi: true });
     expect(validFindings.filter((f) => f.severity === 'error')).toHaveLength(0);
   });
+
+  it('accepts pageMetadata with a service on the root page but rejects a manual title.absolute', () => {
+    const rootPage = (metadata: string) =>
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { PageLayout, PageHeader } from '@agent-fabric/core/ui';
+       export const metadata = ${metadata};
+       export default function Home() {
+         return <PageLayout><PageHeader title="Wiki" /></PageLayout>;
+       }\n`;
+    const titleErrors = (metadata: string) => {
+      const dir = scratch();
+      writeStrictValidService(dir);
+      write(dir, 'src/app/page.tsx', rootPage(metadata));
+      return findUiViolations(dir, { strictUi: true }).filter((f) => f.severity === 'error');
+    };
+
+    expect(titleErrors("pageMetadata('Wiki', { service: 'af-wiki' })")).toEqual([]);
+
+    for (const manual of [
+      "{ title: { absolute: 'Wiki - af-wiki' } }",
+      "{ ...pageMetadata('Wiki'), title: { absolute: 'Wiki - af-wiki' } }",
+    ]) {
+      expect(titleErrors(manual).map((f) => [f.kind, f.file])).toEqual([
+        ['custom-page-title', 'src/app/page.tsx'],
+      ]);
+    }
+  });
 });

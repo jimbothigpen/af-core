@@ -81,3 +81,67 @@ export const V = () => <LoginScreen service="x" onLocalLogin={() => { void fetch
     expect(loginFindings(dir)).toEqual([]);
   });
 });
+
+// Trimmed from af-msgs 718d7fd, src/components/settings/: the attributes and texts the check reads are unchanged.
+const msgsAdaptersSection = `export function AdaptersSection() {
+  return (
+    <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
+      <Input label="Name" required value={form.name} />
+      {fieldsFor(form.type).map((field) => (
+        <Input
+          key={field.path}
+          label={field.label}
+          type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'}
+          autoComplete={field.secret ? 'new-password' : undefined}
+          value={value}
+        />
+      ))}
+      <Input label="External ID" placeholder="Telegram user id" value={form.pairingExternal} />
+      <Input label="Human username" placeholder="alice" value={form.pairingUsername} />
+      <Button type="submit">{form.adapter ? 'Save adapter' : 'Create adapter'}</Button>
+    </form>
+  );
+}`;
+const msgsSinksSection = `export function SinksSection() {
+  return (
+    <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
+      <p>{form.kind === 'webhook' ? 'HMAC secret' : 'Username and password'}</p>
+      {form.kind === 'webhook' ? (
+        <Input label="HMAC secret (optional)" type="password" autoComplete="new-password" {...field('secret')} />
+      ) : (
+        <>
+          <Input label="Username (optional)" autoComplete="off" {...field('user')} />
+          <Input label="Password (optional)" type="password" autoComplete="new-password" {...field('pass')} />
+        </>
+      )}
+      <Button type="submit">{form.sink ? 'Save sink' : 'Create sink'}</Button>
+    </form>
+  );
+}`;
+
+describe('ui: custom login views, settings credential forms', () => {
+  it.each([
+    ['src/components/settings/AdaptersSection.tsx', msgsAdaptersSection],
+    ['src/components/settings/SinksSection.tsx', msgsSinksSection],
+  ])('accepts af-msgs %s', (file, body) => {
+    expect(loginFindings(scratch({ [file]: body }), true)).toEqual([]);
+  });
+
+  const userForm = (autoComplete: string, extra = '') =>
+    `export function F() { return <form${extra}><input name="username" /><input type="password" autoComplete="${autoComplete}" /></form>; }`;
+
+  it.each([
+    ['a current password', 'src/components/settings/AccountSection.tsx', userForm('current-password')],
+    ['the sign-in route', 'src/components/settings/AccountSection.tsx', userForm('new-password', ' action="/api/auth/login"')],
+    [
+      'the sign-in route outside the form',
+      'src/components/settings/AccountSection.tsx',
+      `export const send = () => fetch('/api/auth/login');\n${userForm('new-password')}`,
+    ],
+    ['a sign-in file name', 'src/components/settings/login.tsx', userForm('new-password')],
+    ['a sign-in component name', 'src/components/settings/Gate.tsx', userForm('new-password').replace('F()', 'SignInForm()')],
+    ['a place outside settings', 'src/components/Gate.tsx', userForm('new-password')],
+  ])('still flags a form with %s', (_name, file, body) => {
+    expect(loginFindings(scratch({ [file]: body }))).toMatchObject([{ file }]);
+  });
+});

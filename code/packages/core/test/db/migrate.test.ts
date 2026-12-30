@@ -24,6 +24,7 @@ import {
   sessionMigrations,
   settingsMigrations,
   usersMigrations,
+  withMigrationLock,
   type Migration,
   type MigrationResult,
 } from '../../src/db/index.js';
@@ -45,6 +46,17 @@ function waitForFileSync(filePath: string, timeoutMs: number): void {
     }
     sleepSync(10);
   }
+}
+
+// PostgreSQL advisory locks cover the whole database, so with the default key the migrations of
+// every test file queue behind each other. Each test schema takes its own key instead.
+// SQLite callers pass no schema and ignore the key.
+function migrateTestSchema(
+  client: DbClient,
+  schema: PgTestSchema | undefined,
+  migrations: Migration[],
+): Promise<MigrationResult> {
+  return runAdvisoryMigrations(client, { migrations, lockKey: schema?.schemaName });
 }
 
 describe('runAdvisoryMigrations (SQLite concurrency)', () => {
@@ -513,7 +525,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           },
         ];
 
-        const result = await runAdvisoryMigrations(client, { migrations });
+        const result = await migrateTestSchema(client, schema, migrations);
         expect(result.applied).toEqual(['0100_convert_legacy_users', '0101_verify_after_convert']);
         expect(observedRowsInNextMigration).toEqual([
           {
@@ -608,7 +620,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           expect(Array.isArray(list)).toBe(true);
         }
         for (const migrations of partLists) {
-          await runAdvisoryMigrations(client, { migrations });
+          await migrateTestSchema(client, schema, migrations);
         }
 
         if (client.backend === 'postgres') {
@@ -684,16 +696,16 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         }
 
         // Database A: coreMigrations then part lists
-        await runAdvisoryMigrations(client, { migrations: coreMigrations });
+        await migrateTestSchema(client, schema, coreMigrations);
         for (const migrations of partLists) {
-          await runAdvisoryMigrations(client, { migrations });
+          await migrateTestSchema(client, schema, migrations);
         }
 
         // Database B: part lists then coreMigrations
         for (const migrations of partLists) {
-          await runAdvisoryMigrations(extraClient, { migrations });
+          await migrateTestSchema(extraClient, extraSchema, migrations);
         }
-        await runAdvisoryMigrations(extraClient, { migrations: coreMigrations });
+        await migrateTestSchema(extraClient, extraSchema, coreMigrations);
 
         const tablesA = await listTableNames(client);
         const tablesB = await listTableNames(extraClient);
@@ -735,7 +747,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           });
         }
 
-        await runAdvisoryMigrations(client, { migrations: eventWebhookMigrations });
+        await migrateTestSchema(client, schema, eventWebhookMigrations);
 
         if (client.backend === 'postgres') {
           const webhookCols = await client.pool.query<{ column_name: string }>(
@@ -782,6 +794,38 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     },
   );
 }
+
+describe.skipIf(!getTestDatabaseUrl())('migrations in a test schema (PostgreSQL)', () => {
+  let schema: PgTestSchema | undefined;
+
+  afterEach(async () => {
+    await schema?.drop();
+    schema = undefined;
+  });
+
+  it('do not wait for another test file that holds the default migration lock', async () => {
+    schema = await createPgTestSchema(getTestDatabaseUrl()!, 'migrate_own_lock');
+    const otherFile = await schema.createClient({ env: {} });
+    const client = await schema.createClient({ env: {} });
+    let run: Promise<MigrationResult> | undefined;
+
+    const outcome = await withMigrationLock(otherFile, 'af_core_migrations', async () => {
+      run = migrateTestSchema(client, schema, settingsMigrations);
+      let timer: NodeJS.Timeout | undefined;
+      const blocked = new Promise<'blocked'>((resolve) => {
+        timer = setTimeout(() => resolve('blocked'), 20_000);
+      });
+      try {
+        return await Promise.race([run.then(() => 'applied' as const), blocked]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    await run;
+
+    expect(outcome).toBe('applied');
+  });
+});
 
 describe.skipIf(!getTestDatabaseUrl())(
   'runAdvisoryMigrations (PostgreSQL statement_timeout)',
@@ -912,7 +956,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         }
 
         const migrations = [...coreMigrations, ...auditMigrations];
-        const first = await runAdvisoryMigrations(client, { migrations });
+        const first = await migrateTestSchema(client, schema, migrations);
         expect(first.applied).toEqual([...new Set(migrations.map((m) => m.id))]);
 
         const indexesAfterFirst = await getAuditLogIndexes(client);
@@ -925,7 +969,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         );
         expect(tenantIdx).toBeDefined();
 
-        const second = await runAdvisoryMigrations(client, { migrations });
+        const second = await migrateTestSchema(client, schema, migrations);
         expect(second.applied).toEqual([]);
         expect(second.skipped).toEqual(migrations.map((m) => m.id));
 
