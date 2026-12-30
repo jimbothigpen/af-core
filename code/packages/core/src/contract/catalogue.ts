@@ -215,13 +215,14 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'audit-record',
     area: 'db',
-    title: 'Audit log recording and querying',
+    title: 'Audit log recording, transactional row building, and tenant or cross-tenant admin querying',
     exports: {
       '@agent-fabric/core/db': [
         'DEFAULT_AUDIT_LIST_LIMIT',
         'MAX_AUDIT_LIST_LIMIT',
         'auditAppendOnly',
         'buildAuditLogRow',
+        'buildAuditRow',
         'createAuditWriter',
         'createAuditRecorder', 'createDbAuditStore',
         'createInMemoryAuditStore',
@@ -233,7 +234,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       ],
     },
     appliesWhen: 'The service records or queries security and mutation audit events.',
-    replaces: ['custom audit_logs inserts', 'ad-hoc mutation logging'],
+    replaces: ['custom audit_logs inserts', 'ad-hoc mutation logging', 'hand-written cross-tenant audit queries'],
     required: false,
   }),
 

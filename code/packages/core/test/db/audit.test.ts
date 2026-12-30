@@ -589,10 +589,10 @@ describe('buildAuditRow', () => {
         resourceType: 'api_key',
         resourceId: 'key-1',
         action: ' api_key.create ',
-        summary: 'Created with Bearer sk-secret-summary-12345',
+        summary: 'Created with Bearer sk-secret-token-value',
         detail: { label: 'ci', password: 'hunter2' },
         ip: '192.0.2.10',
-        userAgent: 'Agent/1.0 Bearer sk-secret-agent-12345',
+        userAgent: 'Agent/1.0 Bearer sk-secret-token-value',
       },
       options,
     );

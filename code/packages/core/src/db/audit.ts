@@ -13,6 +13,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { isAuditExcluded } from '../contract/audit.js';
+import { redactText } from '../ops/logger.js';
 import {
   buildAuditLogRow,
   createAuditWriter,
@@ -99,6 +100,11 @@ export interface AuditListFilter {
 
 export interface ListAuditParams {
   tenantId?: string | null;
+  /**
+   * Cross-tenant admin listing; defaults to `false`. The caller must authorize it.
+   * Passing it with a non-empty `tenantId` throws.
+   */
+  allTenants?: boolean;
   filter?: AuditListFilter;
   cursor?: string | null;
   limit?: number;
@@ -114,6 +120,14 @@ export interface AuditLogRecord extends AuditLogRow {
   ip?: string | null;
   userAgent?: string | null;
   detailJson?: string | null;
+}
+
+/** A redacted `audit_logs` row, including the `auditMigrations` columns, ready to insert. */
+export interface BuiltAuditRow extends AuditLogRow {
+  id: string;
+  ip: string | null;
+  userAgent: string | null;
+  detailData: unknown;
 }
 
 export interface ListAuditResult {
@@ -290,6 +304,30 @@ function resolveWriteLockClient(
 }
 
 /**
+ * Builds the redacted row {@link writeMutationAudit} would persist, without
+ * inserting it, so callers can insert it inside their own Drizzle transaction.
+ * Insert into `auditLogsExtended*` to keep `ip`, `userAgent` and `detailData`
+ * (needs `auditMigrations`). Excluded actions (`isAuditExcluded`) are not
+ * filtered here; the caller decides whether to insert them.
+ */
+export function buildAuditRow(
+  input: MutationAuditInput,
+  options: Pick<MutationAuditOptions, 'idFactory' | 'now'> = {},
+): BuiltAuditRow {
+  const entry = toAuditEntryInput(input);
+  const row = buildAuditLogRow(entry, options.now);
+  // Without ip and userAgent, `detail` is serialized unmerged, as the `detail_data` column stores it.
+  const { detail } = buildAuditLogRow({ action: entry.action, detail: entry.detail });
+  return {
+    id: (options.idFactory ?? randomUUID)(),
+    ...row,
+    ip: entry.ip ? redactText(entry.ip) : null,
+    userAgent: entry.userAgent ? redactText(entry.userAgent) : null,
+    detailData: typeof entry.detail === 'string' || detail === null ? detail : (JSON.parse(detail) as unknown),
+  };
+}
+
+/**
  * Creates an {@link AuditStore} that persists redacted rows to `audit_logs`
  * on either PostgreSQL or SQLite via a {@link DbClient} or Drizzle handle.
  */
@@ -458,22 +496,28 @@ function isValidPgCursorTimestamp(value: string): boolean {
 }
 
 /**
- * Lists `audit_logs` rows for a single tenant with optional field filters and
- * keyset cursor pagination (`createdAt DESC, id DESC`).
+ * Lists `audit_logs` rows for a single tenant, or for every tenant with
+ * `params.allTenants`, with optional field filters and keyset cursor
+ * pagination (`createdAt DESC, id DESC`).
  */
 export async function listAudit(
   target: DbAuditTarget,
   params: ListAuditParams = {},
   options: ListAuditOptions = {},
 ): Promise<ListAuditResult> {
+  const allTenants = params.allTenants === true;
+  if (allTenants && params.tenantId) {
+    throw new Error('listAudit cannot combine allTenants with a tenantId');
+  }
   const extended = await hasAuditExtendedColumns(target, options.backend);
   const { db, table } = resolveInsertTarget(target, options.backend, extended);
   const backend = isDbClient(target) ? target.backend : detectBackend(target, options.backend);
   const maxLimit = options.maxLimit ?? MAX_AUDIT_LIST_LIMIT;
   const limit = resolveAuditLimit(params.limit, maxLimit);
-  const tenantId = normalizeTenantId(params.tenantId ?? DEFAULT_TENANT_ID);
 
-  const conditions: SQL[] = [eq(table.tenantId, tenantId)];
+  const conditions: SQL[] = allTenants
+    ? []
+    : [eq(table.tenantId, normalizeTenantId(params.tenantId ?? DEFAULT_TENANT_ID))];
   const filter = params.filter;
   if (filter) {
     if (filter.actor !== undefined) conditions.push(eq(table.actor, filter.actor));
