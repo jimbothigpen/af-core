@@ -140,6 +140,7 @@ export const isSystemEnvName = (name: string): boolean => SYSTEM_NAMES.has(name)
 
 const SKIP_DIRS = new Set([
   'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', 'scripts', 'test', 'tests', '__tests__', '__mocks__', 'e2e',
+  '.venv', 'venv', '__pycache__',
 ]);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 const SKIP_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$|^(?:vitest|jest|playwright)\.config\./i;
