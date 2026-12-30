@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `authenticateApiKey` (`ApiKeyAuthOptions`) in `@agent-fabric/core/auth` accepts an optional `scopeMatcher` (`McpScopeMatcher | McpScopeMatcherOptions`) for `requiredScopes` checks (`8ed745ee`).
+- **Non-breaking** (`@agent-fabric/core`): `@agent-fabric/core/cache` adds `createMemoizedCache` and dynamic `client`/`keyPrefix` getters in `createCache`, `SubscribeChannelOptions.disconnectOnUnsubscribe`, `AsyncRateLimitDecision.degraded` and `mapRateLimitDecision`, and `CreateLockOptions.allowWhenNoClient` (`25115ed9`).
+- **Non-breaking** (`@agent-fabric/core`): `@agent-fabric/core/db` accepts `'standalone'` as a cache backend in `assertHaTopology`, exports `findSslAddressParams`, and adds `borrowDbClient` (`2ddea9a9`).
+- **Non-breaking** (`@agent-fabric/core`): `@agent-fabric/core/auth` adds `createLocalAuthHelpers` for service migration/bootstrap hooks, dynamic OIDC config (`getOidcConfig`), and API-key admin-scope gating on local-users routes (`6c00feb4`).
+
 ## 0.4.22 — 2026-12-30
 
 ### Added
