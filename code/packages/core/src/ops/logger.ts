@@ -7,6 +7,8 @@
  * redacted before the line is written so logs are safe to ship off-box.
  */
 
+import { Transform } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 import { isPlainObject } from '../auth/util.js';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -154,10 +156,10 @@ const BEARER = new RegExp(
 const PREFIXED = new RegExp(`${START}(?:(?:sk|pk)-|(?:[A-Za-z0-9]+_)*live_)([A-Za-z0-9_-]{8,})`, 'g');
 
 const WHOLE = new RegExp(
-  `${START}(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}` +
+  `${START}(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}` +
     '|whsec_[A-Za-z0-9_-]{6,}|af_live_[A-Za-z0-9_-]{8,}' +
     // Slack, GitLab, AWS, Google, npm, Hugging Face.
-    '|xox[abeoprs]-[A-Za-z0-9-]{8,}|xapp-[A-Za-z0-9-]{8,}|glpat-[A-Za-z0-9_-]{16,}' +
+    '|xox[a-z]-[A-Za-z0-9-]{8,}|xapp-[A-Za-z0-9-]{8,}|glpat-[A-Za-z0-9_-]{16,}' +
     '|(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|AIza[A-Za-z0-9_-]{35}' +
     '|(?:npm|hf)_[A-Za-z0-9]{30,}' +
     // Vault and OpenBao; the short form needs a digit, so that code such as `s.someName` stays.
@@ -168,7 +170,7 @@ const WHOLE = new RegExp(
 );
 
 const TEXT_SECRET_NAMES =
-  'password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|encryption[_-]?key|signing[_-]?key|session[_-]?id';
+  'password|passwd|passphrase|secret|token|(?:api|private|encryption|signing|secret|access|master)[_-]?key|session[_-]?id';
 
 /**
  * `password=`, `token=`, `secret=`, `api_key=`, also as the last part of a longer name
@@ -200,6 +202,101 @@ const HEADER_SECRET = new RegExp(
 /** Redacts the password portion of `scheme://user:password@host` inside free text. (af-verify-scrub-ignore) */
 const URL_PASSWORD = /((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^:\s/@"']*:)([^\s/@"']+)(@)/g;
 
+export type SecretKind =
+  | 'pem'
+  | 'url-password'
+  | 'bearer'
+  | 'prefixed-key'
+  | 'token'
+  | 'json-labelled'
+  | 'header'
+  | 'labelled';
+
+export interface SecretFinding {
+  kind: SecretKind;
+  index: number;
+  length: number;
+}
+
+export interface SecretScanResult {
+  hasSecrets: boolean;
+  findings: SecretFinding[];
+  redacted: string;
+}
+
+export interface StripInternalPathsOptions {
+  /** Replacement string for stripped paths. Defaults to `'[PATH]'`. */
+  replacement?: string;
+  /** Strip V8 stack trace frame lines (`at ...`). Defaults to `false`. */
+  stripStackFrames?: boolean;
+  /** Additional path prefixes (such as `process.cwd()`) to strip. */
+  prefixes?: readonly string[];
+}
+
+export interface RedactingTransformOptions {
+  /** Also strip internal filesystem paths from each chunk/line. Defaults to `false`. */
+  stripPaths?: boolean;
+  /** Options passed to `stripInternalPaths` when `stripPaths` is `true`. */
+  pathOptions?: StripInternalPathsOptions;
+  /** Maximum characters to buffer while waiting for a newline or PEM footer. Defaults to `65536`. */
+  maxBufferBytes?: number;
+}
+
+function applyRedactions(text: string, findings?: SecretFinding[]): string {
+  const record = (kind: SecretKind, index: number, length: number): void => {
+    if (findings) findings.push({ kind, index, length });
+  };
+
+  return text
+    .replace(PEM, (all, offset: number) => {
+      record('pem', offset, all.length);
+      return REDACTED;
+    })
+    .replace(URL_PASSWORD, (_all, prefix: string, pass: string, at: string, offset: number) => {
+      record('url-password', offset + prefix.length, pass.length);
+      return `${prefix}${REDACTED}${at}`;
+    })
+    .replace(AUTH_BEARER, (_all, header: string, word: string, token: string, offset: number) => {
+      record('bearer', offset + header.length, word.length + 1 + token.length);
+      return `${header}${word} ${REDACTED}`;
+    })
+    .replace(BEARER, (all, word: string, offset: number) => {
+      record('bearer', offset, all.length);
+      return `${word} ${REDACTED}`;
+    })
+    .replace(PREFIXED, (all, body: string, offset: number) => {
+      if (!generated(body)) return all;
+      record('prefixed-key', offset, all.length);
+      return REDACTED;
+    })
+    .replace(WHOLE, (all, offset: number) => {
+      record('token', offset, all.length);
+      return REDACTED;
+    })
+    .replace(JSON_LABELLED, (_all, label: string, quoted: string, offset: number) => {
+      const quote = quoted.startsWith('\\"') ? '\\"' : quoted[0]!;
+      const replacement = `${quote}${REDACTED}${quote}`;
+      if (quoted !== replacement) {
+        record('json-labelled', offset + label.length, quoted.length);
+      }
+      return `${label}${replacement}`;
+    })
+    .replace(HEADER_SECRET, (all, label: string, _val: string, offset: number) => {
+      const value = all.slice(label.length);
+      if (value !== REDACTED) {
+        record('header', offset + label.length, value.length);
+      }
+      return `${label}${REDACTED}`;
+    })
+    .replace(LABELLED, (all, label: string, _val: string, offset: number) => {
+      const value = all.slice(label.length);
+      if (value !== REDACTED) {
+        record('labelled', offset + label.length, value.length);
+      }
+      return `${label}${REDACTED}`;
+    });
+}
+
 /**
  * Redacts secrets inside a free-text string: PEM private key blocks, URL
  * passwords, bearer credentials, prefixed API keys, GitHub/Slack/GitLab/AWS/Google/npm/Hugging Face/Vault/OpenBao/JWT/whsec/af_live/enc:v1/enc:v2 tokens,
@@ -207,23 +304,135 @@ const URL_PASSWORD = /((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^:\s
  * and labelled secrets (`password=`, `token=`, `secret=`, `api_key=`).
  */
 export function redactText(text: string): string {
-  return text
-    .replace(PEM, REDACTED)
-    .replace(URL_PASSWORD, `$1${REDACTED}$3`)
-    .replace(AUTH_BEARER, (_all, header: string, word: string) => `${header}${word} ${REDACTED}`)
-    .replace(BEARER, (_all, word: string) => `${word} ${REDACTED}`)
-    .replace(PREFIXED, (all, body: string) => (generated(body) ? REDACTED : all))
-    .replace(WHOLE, REDACTED)
-    .replace(JSON_LABELLED, (_all, label: string, quoted: string) => {
-      const quote = quoted.startsWith('\\"') ? '\\"' : quoted[0]!;
-      return `${label}${quote}${REDACTED}${quote}`;
-    })
-    .replace(HEADER_SECRET, (_all, label: string) => `${label}${REDACTED}`)
-    .replace(LABELLED, (_all, label: string) => `${label}${REDACTED}`);
+  return applyRedactions(text);
 }
 
 /** Alias of {@link redactText} kept for backwards compatibility. */
 export const redactSensitiveText = redactText;
+
+/** Returns `true` when `text` contains any unredacted secret pattern. */
+export function containsSecret(text: string): boolean {
+  return applyRedactions(text) !== text;
+}
+
+/**
+ * Scans `text` for unredacted secrets, returning non-secret finding metadata
+ * (`kind`, `index`, `length`) alongside the redacted output.
+ */
+export function scanTextForSecrets(text: string): SecretScanResult {
+  const findings: SecretFinding[] = [];
+  const redacted = applyRedactions(text, findings);
+  return {
+    hasSecrets: findings.length > 0,
+    findings,
+    redacted,
+  };
+}
+
+const DEFAULT_PATH_REPLACEMENT = '[PATH]';
+const STACK_FRAME_LINE =
+  /\r?\n?[ \t]*at[ \t]+(?:async[ \t]+)?(?:[^\r\n]+\((?:file:\/\/\/|\/|[A-Za-z]:[\\/]|node:)[^)\r\n]+\)|(?:file:\/\/\/|\/|[A-Za-z]:[\\/]|node:)\S+:\d+:\d+)[ \t]*(?=\r?\n|$)/g;
+const FILE_URL_PATH = /file:\/\/\/[^\s)"'\],;<>]+/g;
+const WINDOWS_PATH = /(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s)"'\],;<>]+|(?<![A-Za-z0-9_])[A-Za-z]:\/(?:Users|Windows|Program Files|[^\s)"'\],;<>]+\/[^\s)"'\],;<>]+)/g;
+const UNIX_INTERNAL_PATH =
+  /(?<![A-Za-z0-9_:/])\/(?:Users|home|var|tmp|opt|etc|srv|root|mnt|app|workspace|workspaces|private|Library|System|Volumes|proc|sys|dev|run|usr)\b(?:\/[^\s)"'\],;<>]+)*(?::\d+(?::\d+)?)?/g;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Strips internal filesystem paths (Unix roots, Windows drive paths, `file://` URLs,
+ * and optional custom prefixes) and optionally V8 stack trace frames from `text`.
+ */
+export function stripInternalPaths(text: string, options: StripInternalPathsOptions = {}): string {
+  const replacement = options.replacement ?? DEFAULT_PATH_REPLACEMENT;
+  let out = text;
+
+  if (options.stripStackFrames) {
+    out = out.replace(STACK_FRAME_LINE, '').replace(/^\r?\n/, '');
+  }
+
+  if (options.prefixes && options.prefixes.length > 0) {
+    for (const prefix of options.prefixes) {
+      if (!prefix) continue;
+      const re = new RegExp(`${escapeRegExp(prefix)}(?:[\\\\/][^\\s)"'\\],;<>]+)*`, 'g');
+      out = out.replace(re, replacement);
+    }
+  }
+
+  return out
+    .replace(FILE_URL_PATH, replacement)
+    .replace(WINDOWS_PATH, replacement)
+    .replace(UNIX_INTERNAL_PATH, replacement);
+}
+
+/** Alias of {@link stripInternalPaths}. */
+export const redactPaths = stripInternalPaths;
+
+const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
+const PEM_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
+
+function hasUnclosedPem(text: string): boolean {
+  PEM_BEGIN_RE.lastIndex = 0;
+  let lastBegin = -1;
+  let match: RegExpExecArray | null;
+  while ((match = PEM_BEGIN_RE.exec(text)) !== null) {
+    lastBegin = match.index;
+  }
+  if (lastBegin === -1) return false;
+  PEM_END_RE.lastIndex = lastBegin;
+  return PEM_END_RE.exec(text) === null;
+}
+
+/**
+ * Creates a Node.js `Transform` stream that redacts secrets (and optionally
+ * internal filesystem paths) across line and chunk boundaries.
+ */
+export function createRedactingTransform(options: RedactingTransformOptions = {}): Transform {
+  const decoder = new StringDecoder('utf8');
+  const maxBufferBytes = options.maxBufferBytes ?? 65_536;
+  let buffer = '';
+
+  const redactChunk = (text: string): string => {
+    let out = redactText(text);
+    if (options.stripPaths) {
+      out = stripInternalPaths(out, options.pathOptions);
+    }
+    return out;
+  };
+
+  return new Transform({
+    transform(chunk: Buffer | Uint8Array | string, _encoding, callback) {
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+
+      if (hasUnclosedPem(buffer) && buffer.length < maxBufferBytes) {
+        callback();
+        return;
+      }
+
+      const lastNewline = buffer.lastIndexOf('\n');
+      if (lastNewline !== -1) {
+        const ready = buffer.slice(0, lastNewline + 1);
+        buffer = buffer.slice(lastNewline + 1);
+        this.push(redactChunk(ready));
+      } else if (buffer.length >= maxBufferBytes) {
+        this.push(redactChunk(buffer));
+        buffer = '';
+      }
+
+      callback();
+    },
+    flush(callback) {
+      buffer += decoder.end();
+      if (buffer.length > 0) {
+        this.push(redactChunk(buffer));
+        buffer = '';
+      }
+      callback();
+    },
+  });
+}
 
 /**
  * Deeply redacts sensitive keys and secret-looking values.
