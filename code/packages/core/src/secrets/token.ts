@@ -1,8 +1,11 @@
 /**
  * Zero-dependency HMAC token signing and constant-time verification helpers.
  *
- * Uses only `node:crypto` so standalone proxy images without `node_modules`
- * can import `@agent-fabric/core/secrets/token` directly.
+ * This module imports only `node:crypto`, so a bundler can inline it without
+ * core's dependencies. It is still part of the package: an unbundled process in
+ * an image without `node_modules` cannot import
+ * `@agent-fabric/core/secrets/token`. See "Zero-dependency HMAC tokens" in the
+ * package README.
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
