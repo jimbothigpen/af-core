@@ -3,9 +3,9 @@
  *
  * After `@agent-fabric/core` owns a module, a service must not keep a full
  * private copy. A service file at an adapter path is allowed only when it is a
- * thin adapter: it carries the `af-verify-adapter` marker, has a real
- * `import`/`export … from` statement for `@agent-fabric/core` (or a subpath),
- * and stays within the spec's ≤50-line adapter budget.
+ * thin adapter: it carries the `af-verify-adapter` marker, every runtime export
+ * re-exports or delegates to `@agent-fabric/core` (or a subpath), and it stays
+ * within both the statement budget and the spec's ≤50-line adapter budget.
  *
  * The check is opt-in until the rsch/wiki/mmry swaps land: pass
  * `--checks adapters` (or `--only adapters`) to run it. It then becomes part of
@@ -35,6 +35,20 @@ export const ADAPTER_PACKAGE = '@agent-fabric/core';
 
 /** Maximum adapter length from consolidation spec §1. */
 export const MAX_ADAPTER_LINES = 50;
+
+/** Maximum statements in an adapter, so that squeezed formatting does not beat the line budget. */
+export const MAX_ADAPTER_STATEMENTS = 20;
+
+/** Next.js route segment config: literal settings a route adapter has to declare itself. */
+const ROUTE_CONFIG_EXPORTS = new Set([
+  'dynamic',
+  'dynamicParams',
+  'revalidate',
+  'fetchCache',
+  'runtime',
+  'preferredRegion',
+  'maxDuration',
+]);
 
 /** Exact files that must be adapters once core owns the module. */
 export const ADAPTER_FILES: readonly string[] = [
@@ -498,41 +512,70 @@ function referencesAnyBinding(
   function visit(n: tsNamespace.Node): void {
     if (found || isTypeOnlyNode(ts, n)) return;
     if (ts.isIdentifier(n) && bindings.has(n.text)) {
-      const parent = n.parent;
-      if (
-        parent &&
-        ((ts.isPropertyAccessExpression(parent) && parent.name === n) ||
-          (ts.isPropertyAssignment(parent) && parent.name === n) ||
-          (ts.isBindingElement(parent) && parent.propertyName === n))
-      ) {
-        return;
-      }
       found = true;
       return;
     }
-    ts.forEachChild(n, visit);
+    // Property names are not references. Sources are parsed without parent pointers, so skip them from above.
+    if (ts.isPropertyAccessExpression(n)) visit(n.expression);
+    else if (ts.isPropertyAssignment(n)) visit(n.initializer);
+    else if (ts.isBindingElement(n)) {
+      if (n.initializer) visit(n.initializer);
+    } else ts.forEachChild(n, visit);
   }
   visit(node);
   return found;
 }
 
-/** Collects runtime bindings imported from `@agent-fabric/core` (or subpaths) and checks for re-exports/delegation. */
-function delegatesToCore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+/** True for `require('@agent-fabric/core…')`. */
+function isCoreRequire(ts: typeof tsNamespace, node: tsNamespace.Expression): boolean {
+  if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'require') return false;
+  const [arg] = node.arguments;
+  return arg !== undefined && ts.isStringLiteral(arg) && isCoreSpecifier(arg.text);
+}
+
+/** True when `expr` hands the work to core. Each member of an object literal has to do so by itself. */
+function isDelegating(ts: typeof tsNamespace, expr: tsNamespace.Expression, derived: ReadonlySet<string>): boolean {
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
+    return isDelegating(ts, expr.expression, derived);
+  }
+  if (isCoreRequire(ts, expr)) return true;
+  if (!ts.isObjectLiteralExpression(expr)) return referencesAnyBinding(ts, expr, derived);
+  return (
+    expr.properties.length > 0 &&
+    expr.properties.every((prop) => {
+      if (ts.isPropertyAssignment(prop)) return isDelegating(ts, prop.initializer, derived);
+      if (ts.isShorthandPropertyAssignment(prop)) return derived.has(prop.name.text);
+      if (ts.isSpreadAssignment(prop)) return isDelegating(ts, prop.expression, derived);
+      return referencesAnyBinding(ts, prop, derived);
+    })
+  );
+}
+
+function isLiteralValue(ts: typeof tsNamespace, node: tsNamespace.Expression): boolean {
+  return (
+    ts.isStringLiteral(node) ||
+    ts.isNumericLiteral(node) ||
+    node.kind === ts.SyntaxKind.TrueKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword
+  );
+}
+
+interface Delegation {
+  /** At least one export (or, without exports, one statement) uses core. */
+  delegates: boolean;
+  /** The file has a runtime `export … from` core. */
+  reexportsCore: boolean;
+  /** Runtime exports that neither re-export nor delegate to core. */
+  ownExports: string[];
+}
+
+/** Collects runtime bindings imported from `@agent-fabric/core` (or subpaths) and judges every runtime export. */
+function analyzeDelegation(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): Delegation {
   const coreBindings = new Set<string>();
-  let hasReexport = false;
+  const typeNames = new Set<string>();
 
   for (const stmt of sf.statements) {
-    if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
-      if (!stmt.isTypeOnly && isCoreSpecifier(stmt.moduleSpecifier.text)) {
-        if (!stmt.exportClause || ts.isNamespaceExport(stmt.exportClause)) {
-          hasReexport = true;
-        } else if (ts.isNamedExports(stmt.exportClause)) {
-          if (stmt.exportClause.elements.some((el) => !el.isTypeOnly)) {
-            hasReexport = true;
-          }
-        }
-      }
-    } else if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
       const clause = stmt.importClause;
       if (!clause || clause.isTypeOnly || !isCoreSpecifier(stmt.moduleSpecifier.text)) continue;
       if (clause.name) coreBindings.add(clause.name.text);
@@ -566,9 +609,6 @@ function delegatesToCore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): bo
     }
   }
 
-  if (hasReexport) return true;
-  if (coreBindings.size === 0) return false;
-
   // Track local bindings derived from core bindings (e.g. `const helper = coreFn; export { helper };`).
   const derived = new Set<string>(coreBindings);
   for (let pass = 0; pass < 3; pass += 1) {
@@ -576,7 +616,7 @@ function delegatesToCore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): bo
     for (const stmt of sf.statements) {
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name) && decl.initializer && referencesAnyBinding(ts, decl.initializer, derived)) {
+          if (ts.isIdentifier(decl.name) && decl.initializer && isDelegating(ts, decl.initializer, derived)) {
             if (!derived.has(decl.name.text)) {
               derived.add(decl.name.text);
               added = true;
@@ -593,22 +633,70 @@ function delegatesToCore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): bo
     if (!added) break;
   }
 
-  let hasRuntimeExport = false;
+  for (const stmt of sf.statements) {
+    if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) typeNames.add(stmt.name.text);
+    else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+      const { isTypeOnly, name, namedBindings } = stmt.importClause;
+      if (isTypeOnly && name) typeNames.add(name.text);
+      if (namedBindings && ts.isNamedImports(namedBindings)) {
+        for (const el of namedBindings.elements) {
+          if (isTypeOnly || el.isTypeOnly) typeNames.add(el.name.text);
+        }
+      }
+    }
+  }
+
+  let delegated = false;
+  let reexportsCore = false;
+  const ownExports: string[] = [];
+  const judge = (name: string, delegating: boolean): void => {
+    if (delegating) delegated = true;
+    else ownExports.push(name);
+  };
+
   for (const stmt of sf.statements) {
     const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined;
-    const isExported = modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+    const hasModifier = (kind: tsNamespace.SyntaxKind): boolean => modifiers?.some((m) => m.kind === kind) ?? false;
 
-    if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && !stmt.isTypeOnly && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
-      hasRuntimeExport = true;
-      for (const el of stmt.exportClause.elements) {
-        if (!el.isTypeOnly && derived.has((el.propertyName ?? el.name).text)) return true;
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.isTypeOnly) continue;
+      const clause = stmt.exportClause;
+      const names = clause && ts.isNamedExports(clause) ? clause.elements.filter((el) => !el.isTypeOnly) : undefined;
+      if (names?.length === 0) continue;
+      if (stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        const fromCore = isCoreSpecifier(stmt.moduleSpecifier.text);
+        if (fromCore) reexportsCore = true;
+        judge(stmt.moduleSpecifier.text, fromCore);
+      } else {
+        for (const el of names ?? []) {
+          const local = (el.propertyName ?? el.name).text;
+          if (!typeNames.has(local)) judge(el.name.text, derived.has(local));
+        }
       }
-    } else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
-      hasRuntimeExport = true;
-      if (referencesAnyBinding(ts, stmt.expression, derived)) return true;
-    } else if (isExported && !ts.isInterfaceDeclaration(stmt) && !ts.isTypeAliasDeclaration(stmt)) {
-      hasRuntimeExport = true;
-      if (referencesAnyBinding(ts, stmt, derived)) return true;
+    } else if (ts.isExportAssignment(stmt)) {
+      if (!ts.isIdentifier(stmt.expression) || !typeNames.has(stmt.expression.text)) {
+        judge('default', isDelegating(ts, stmt.expression, derived));
+      }
+    } else if (hasModifier(ts.SyntaxKind.ExportKeyword)) {
+      if (
+        ts.isInterfaceDeclaration(stmt) ||
+        ts.isTypeAliasDeclaration(stmt) ||
+        hasModifier(ts.SyntaxKind.DeclareKeyword)
+      ) {
+        continue;
+      }
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          const name = ts.isIdentifier(decl.name) ? decl.name.text : '{…}';
+          const init = decl.initializer;
+          if (init && ROUTE_CONFIG_EXPORTS.has(name) && isLiteralValue(ts, init)) continue;
+          judge(name, init !== undefined && isDelegating(ts, init, derived));
+        }
+      } else {
+        const named = stmt as tsNamespace.DeclarationStatement;
+        const name = named.name && ts.isIdentifier(named.name) ? named.name.text : 'default';
+        judge(name, referencesAnyBinding(ts, stmt, derived));
+      }
     } else if (ts.isExpressionStatement(stmt) && ts.isBinaryExpression(stmt.expression)) {
       const { left, right, operatorToken } = stmt.expression;
       if (
@@ -617,29 +705,63 @@ function delegatesToCore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): bo
         ts.isIdentifier(left.expression) &&
         (left.expression.text === 'exports' || (left.expression.text === 'module' && left.name.text === 'exports'))
       ) {
-        hasRuntimeExport = true;
-        if (referencesAnyBinding(ts, right, derived)) return true;
+        judge(left.name.text, isDelegating(ts, right, derived));
       }
     }
   }
 
-  if (hasRuntimeExport) return false;
-
   // Side-effect-only adapter file with no runtime exports: require at least one runtime reference.
-  for (const stmt of sf.statements) {
-    if (!isTypeOnlyNode(ts, stmt) && referencesAnyBinding(ts, stmt, derived)) return true;
+  if (!delegated && ownExports.length === 0) {
+    delegated = sf.statements.some((stmt) => !isTypeOnlyNode(ts, stmt) && referencesAnyBinding(ts, stmt, derived));
   }
-  return false;
+  return { delegates: delegated, reexportsCore, ownExports };
 }
 
-/** True when the file declares itself an adapter, delegates to core, and stays within the line budget. */
-export function isAdapter(content: string, filePath?: string): boolean {
+/** Counts statements at any depth, one per variable declarator, ignoring imports, re-exports, and types. */
+function countStatements(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): number {
+  let count = 0;
+  function visit(node: tsNamespace.Node): void {
+    if (isTypeOnlyNode(ts, node) || ts.isExportDeclaration(node)) return;
+    if (ts.isVariableStatement(node)) {
+      if (node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return;
+      count += node.declarationList.declarations.length;
+    } else if (!ts.isBlock(node) && !ts.isEmptyStatement(node) && ts.isStatement(node)) {
+      count += 1;
+    }
+    ts.forEachChild(node, visit);
+  }
+  for (const stmt of sf.statements) visit(stmt);
+  return count;
+}
+
+/** Why the file is not a valid adapter, else `undefined`. */
+function adapterReason(content: string, filePath?: string): string | undefined {
   const ts = getTs();
   const sf = parseSource(ts, content, filePath);
-  if (!hasAdapterMarkerComment(ts, content, sf)) return false;
-  if (!delegatesToCore(ts, sf)) return false;
+  if (!hasAdapterMarkerComment(ts, content, sf)) {
+    return `missing the "${ADAPTER_MARKER}" marker`;
+  }
+  const { delegates, ownExports } = analyzeDelegation(ts, sf);
+  if (!delegates && !importsCore(content, filePath)) {
+    return `no real import of ${ADAPTER_PACKAGE} (or ${ADAPTER_PACKAGE}/<subpath>)`;
+  }
+  if (ownExports.length > 0) {
+    return `exports that do not re-export or delegate to ${ADAPTER_PACKAGE}: ${ownExports.join(', ')}`;
+  }
+  if (!delegates) {
+    return `imports ${ADAPTER_PACKAGE} without re-exporting or delegating to it`;
+  }
+  const statements = countStatements(ts, sf);
+  if (statements > MAX_ADAPTER_STATEMENTS) {
+    return `adapter has ${statements} statements (max ${MAX_ADAPTER_STATEMENTS})`;
+  }
   const lines = content.split(/\r?\n/).length;
-  return lines <= MAX_ADAPTER_LINES;
+  return lines > MAX_ADAPTER_LINES ? `adapter is ${lines} lines (max ${MAX_ADAPTER_LINES})` : undefined;
+}
+
+/** True when the file declares itself an adapter, only delegates to core, and stays within both budgets. */
+export function isAdapter(content: string, filePath?: string): boolean {
+  return adapterReason(content, filePath) === undefined;
 }
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
@@ -1227,22 +1349,6 @@ function loadAdapterExceptions(dir: string): { exceptions: Map<string, string>; 
   return { exceptions };
 }
 
-function adapterReason(content: string, filePath?: string): string {
-  const ts = getTs();
-  const sf = parseSource(ts, content, filePath);
-  if (!hasAdapterMarkerComment(ts, content, sf)) {
-    return `missing the "${ADAPTER_MARKER}" marker`;
-  }
-  if (!importsCore(content, filePath)) {
-    return `no real import of ${ADAPTER_PACKAGE} (or ${ADAPTER_PACKAGE}/<subpath>)`;
-  }
-  if (!delegatesToCore(ts, sf)) {
-    return `imports ${ADAPTER_PACKAGE} without re-exporting or delegating to it`;
-  }
-  const lines = content.split(/\r?\n/).length;
-  return `adapter is ${lines} lines (max ${MAX_ADAPTER_LINES})`;
-}
-
 /**
  * Returns every adapter-path file or R01-R25 copy in `dir` that is not a valid
  * core adapter and not exempted in `af-verify.json`.
@@ -1313,15 +1419,15 @@ export function findAdapterViolations(dir: string, options: AdapterCheckOptions 
     const facts = collectAstFacts(ts, sf);
     const hasMarker = hasAdapterMarkerComment(ts, source, sf);
     const hasRuntimeCoreImport = [...facts.importedModules].some((m) => isCoreSpecifier(m));
-    const validAdapter =
-      hasMarker && delegatesToCore(ts, sf) && source.split(/\r?\n/).length <= MAX_ADAPTER_LINES;
+    const problem = hasMarker ? adapterReason(source, rel) : undefined;
+    const validAdapter = hasMarker && problem === undefined;
 
-    if (hasMarker && hasRuntimeCoreImport && !validAdapter) {
+    if (problem !== undefined && (hasRuntimeCoreImport || analyzeDelegation(ts, sf).reexportsCore)) {
       reportedFiles.add(rel);
       findings.push({
         file: rel,
         severity: copySeverity,
-        reason: `not a core adapter (${adapterReason(source, rel)}); make it a ≤${MAX_ADAPTER_LINES}-line adapter that re-exports or delegates to ${ADAPTER_PACKAGE}, or delete the duplicated module`,
+        reason: `not a core adapter (${problem}); make it a ≤${MAX_ADAPTER_LINES}-line adapter that re-exports or delegates to ${ADAPTER_PACKAGE}, or delete the duplicated module`,
       });
       continue;
     }
