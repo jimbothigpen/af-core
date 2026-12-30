@@ -60,6 +60,11 @@ const switcher = (
 const mode = (container: HTMLElement) => container.querySelector('button')!.getAttribute('data-mode');
 const press = async (button: Element) => act(async () => { (button as HTMLButtonElement).click(); });
 
+const choose = async (select: HTMLSelectElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, value);
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
 describe('theme switch', () => {
   it('saves to the preferences, and a second browser shows the same theme', async () => {
     const first = await mount(switcher);
@@ -109,6 +114,31 @@ describe('PreferencesPanel', () => {
     await press(box.querySelector('button[type="submit"]')!);
     expect(writes).toEqual([{ theme: 'dark', voice: { readAloud: true } }]);
     expect(document.documentElement.dataset.theme).toBe('dark');
+  });
+
+  it('shows, saves and clears the measurement units under Personalization', async () => {
+    stored = { measurementUnits: 'imperial', instructions: 'Be brief.' };
+    const box = await mount(<PreferencesPanel />);
+    const group = [...box.querySelectorAll('fieldset')].find(
+      (set) => set.querySelector('legend')?.textContent === 'Personalization',
+    )!;
+    expect(group).toBeDefined();
+    expect(group.textContent).toContain('Measurement units');
+    expect(group.textContent).toContain('Instructions for the agents');
+    expect(group.querySelector('textarea')!.value).toBe('Be brief.');
+    const units = group.querySelector<HTMLSelectElement>('select[name="measurementUnits"]')!;
+    expect(units.value).toBe('imperial');
+    expect([...units.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['', 'Default'], ['metric', 'Metric'], ['imperial', 'Imperial'],
+    ]);
+    const save = box.querySelector('button[type="submit"]')!;
+    await choose(units, 'metric');
+    await press(save);
+    expect(units.value).toBe('metric');
+    await choose(units, '');
+    await press(save);
+    expect(units.value).toBe('');
+    expect(writes).toEqual([{ measurementUnits: 'metric' }, { measurementUnits: null }]);
   });
 
   it('is the section "Preferences" of the settings page', () => {
