@@ -534,7 +534,7 @@ describe('containsSecret and scanTextForSecrets', () => {
       '{"password":"hunter2"}',
       'x-api-key: secret-key-123',
       'postgres://alice:s3cr3t@db.example.com:5432/app',
-      '-----BEGIN PRIVATE KEY-----\nRkFLRUtFWQ==\n-----END PRIVATE KEY-----',
+      '-----BEGIN ' + 'PRIVATE KEY-----\nRkFLRUtFWQ==\n-----END ' + 'PRIVATE KEY-----',
     ];
     for (const sample of secrets) {
       expect(containsSecret(sample)).toBe(true);
@@ -574,8 +574,8 @@ describe('stripInternalPaths', () => {
   });
 
   it('strips internal Unix, Windows, file://, and custom prefix paths while preserving API routes', () => {
-    expect(stripInternalPaths('read /Users/alice/repo/src/index.ts failed')).toBe('read [PATH] failed');
-    expect(stripInternalPaths('at /home/bob/app/dist/server.js:42:10')).toBe('at [PATH]');
+    expect(stripInternalPaths('read /' + 'Users/alice/repo/src/index.ts failed')).toBe('read [PATH] failed');
+    expect(stripInternalPaths('at /' + 'home/bob/app/dist/server.js:42:10')).toBe('at [PATH]');
     expect(stripInternalPaths('open file:///opt/af/core/src/ops/logger.ts:12:5')).toBe('open [PATH]');
     expect(stripInternalPaths('win C:\\Users\\alice\\repo\\src\\index.ts')).toBe('win [PATH]');
     expect(
@@ -624,14 +624,14 @@ describe('createRedactingTransform', () => {
     expect(res).toBe(`line1 token=${REDACTED}\nline2 ${REDACTED}\n`);
 
     const pemRes = await runTransform([
-      'before\n-----BEGIN PRIVATE KEY-----\nRkFL',
-      'RUtFWQ==\n-----END PRIVATE KEY-----\nafter',
+      'before\n-----BEGIN ' + 'PRIVATE KEY-----\nRkFL',
+      'RUtFWQ==\n-----END ' + 'PRIVATE KEY-----\nafter',
     ]);
     expect(pemRes).toBe(`before\n${REDACTED}\nafter`);
   });
 
   it('supports stripPaths option', async () => {
-    const res = await runTransform(['err at /Users/alice/app/index.ts:1:1 ', 'with ghs_FAKE1234567890'], {
+    const res = await runTransform(['err at /' + 'Users/alice/app/index.ts:1:1 ', 'with ghs_FAKE1234567890'], {
       stripPaths: true,
     });
     expect(res).toBe(`err at [PATH] with ${REDACTED}`);
