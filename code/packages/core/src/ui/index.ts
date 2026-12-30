@@ -121,6 +121,11 @@ export type {
   StandardSettingsSectionsInput,
 } from './settings-page.js';
 
+export { InfrastructurePanel } from './infrastructure-panel.js';
+export type { InfrastructurePanelProps } from './infrastructure-panel.js';
+export { infraSettingsApi } from './infraSettingsApi.js';
+export type { InfraSettingsApi, InfraSettingsSnapshot, InfraTarget, InfraTestResult } from './infraSettingsApi.js';
+
 export { providersApi, modelRolesApi } from './modelApis.js';
 export { mcpServersApi } from './mcpServersApi.js';
 export { settingsApi } from './settingsApi.js';
