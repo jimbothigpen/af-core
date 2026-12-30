@@ -62,6 +62,7 @@ export default defineConfig([
       'otel/index': 'src/otel/index.ts',
       'testing/index': 'src/testing/index.ts',
       'secrets/index': 'src/secrets/index.ts',
+      'secrets/token': 'src/secrets/token.ts',
       'a2a/index': 'src/a2a/index.ts',
     },
   },

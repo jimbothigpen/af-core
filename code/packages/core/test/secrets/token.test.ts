@@ -35,7 +35,7 @@ describe('secrets/token', () => {
 
     it('rejects tampered tokens or wrong secrets', () => {
       const token = signHmacToken('grant:read', SECRET);
-      const [payloadPart, sigPart] = token.split('.');
+      const [payloadPart = '', sigPart = ''] = token.split('.');
       const tamperedPayload = `${Buffer.from('grant:admin', 'utf8').toString('base64url')}.${sigPart}`;
       const tamperedSig = `${payloadPart}.${sigPart.slice(0, -1)}${sigPart.endsWith('A') ? 'B' : 'A'}`;
 

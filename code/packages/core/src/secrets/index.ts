@@ -54,6 +54,21 @@ export {
   type SqlSecretStoreOptions,
 } from './sql.js';
 
+export {
+  signHmacToken,
+  signPayload,
+  timingSafeEqualString,
+  verifyHmacToken,
+  verifyPayload,
+  type HmacAlgorithm,
+  type SecretInput,
+  type SignHmacTokenOptions,
+  type SignPayloadOptions,
+  type VerifyPayloadFailureReason,
+  type VerifyPayloadOptions,
+  type VerifyPayloadResult,
+} from './token.js';
+
 export type SecretStoreBackendSelection = 'auto' | 'openbao' | 'sql' | 'memory';
 
 export interface CreateSecretStoreOptions {
