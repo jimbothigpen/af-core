@@ -177,6 +177,25 @@ describe.each(backends)('preferences routes (%s)', (backend) => {
     expect(audit.rows).toHaveLength(0);
   });
 
+  it('takes metric and imperial as measurement units, and removes them with null', async () => {
+    const { get, patch } = setup();
+    await patch({ theme: 'dark' });
+    for (const measurementUnits of ['metric', 'imperial']) {
+      expect(await patch({ measurementUnits })).toEqual({
+        status: 200, body: { preferences: { theme: 'dark', measurementUnits } },
+      });
+      expect((await get()).body.preferences).toEqual({ theme: 'dark', measurementUnits });
+    }
+    for (const measurementUnits of ['nautical', '', 1]) {
+      const answer = await patch({ measurementUnits });
+      expect(answer.status, JSON.stringify(measurementUnits)).toBe(400);
+      expect(answer.body.message).toMatch(/^measurementUnits: /);
+    }
+    expect((await get()).body.preferences).toEqual({ theme: 'dark', measurementUnits: 'imperial' });
+    expect(await patch({ measurementUnits: null })).toEqual({ status: 200, body: { preferences: { theme: 'dark' } } });
+    expect((await get()).body.preferences).toEqual({ theme: 'dark' });
+  });
+
   it('refuses more than 16 KB in all, and a body over the bound', async () => {
     const schema = z.object({ notes: z.string(), more: z.string() });
     const { get, patch } = setup({ schema });

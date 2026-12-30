@@ -32,6 +32,7 @@ const CORE_SHAPE = {
   voice: z.strictObject({ name: z.string().min(1).max(100).optional(), readAloud: z.boolean().optional() }),
   /** Text for the agents. */
   instructions: z.string().max(4000),
+  measurementUnits: z.enum(['metric', 'imperial']),
 };
 
 export interface Preferences {
@@ -40,6 +41,7 @@ export interface Preferences {
   language?: string;
   voice?: { name?: string; readAloud?: boolean };
   instructions?: string;
+  measurementUnits?: 'metric' | 'imperial';
   /** Keys of the service. */
   [key: string]: unknown;
 }
