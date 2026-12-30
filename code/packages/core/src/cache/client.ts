@@ -139,11 +139,18 @@ function registerChannelListener(
   return { isFirst, remove };
 }
 
+export interface SubscribeChannelOptions {
+  log?: (message: string) => void;
+  onHandlerError?: (error: unknown) => void;
+  /** Disconnect the subscriber client on unsubscribe when no channel listeners remain (default: false). */
+  disconnectOnUnsubscribe?: boolean;
+}
+
 export function subscribeChannel(
   client: Redis | null,
   channel: string,
   onMessage: (payload: unknown) => void,
-  options: { log?: (message: string) => void; onHandlerError?: (error: unknown) => void } = {},
+  options: SubscribeChannelOptions = {},
 ): () => void {
   if (!client) return () => undefined;
 
@@ -174,7 +181,14 @@ export function subscribeChannel(
       log(`redis subscribe failed channel=${channel}: ${errorMessage(error)}`);
     });
   }
-  return remove;
+  let disconnected = false;
+  return () => {
+    remove();
+    if (options.disconnectOnUnsubscribe && !disconnected && !channelSubscriptions.has(client)) {
+      disconnected = true;
+      client.disconnect();
+    }
+  };
 }
 
 /**

@@ -575,9 +575,15 @@ behavior with `onStoreError: 'open' | 'closed'`. In memory mode (and Redis
 `'deny'` sweeps expired windows and rejects new unseen keys with `allowed: false`
 and `retryAfter` instead of evicting live request windows. In-memory locks remove entries
 once released or expired (while preserving monotonic fencing tokens), and Redis
-locks apply and renew a 7-day expiry on `:seq` fencing keys. A PostgreSQL
+locks apply and renew a 7-day expiry on `:seq` fencing keys. Pass
+`CreateLockOptions.allowWhenNoClient: true` (default `false`) to grant a no-op
+`LockHandle` instead of `null` when neither `pg` nor `client` is configured. A PostgreSQL
 advisory lock holds one pool connection for as long as the lock is held; size
 the pool for concurrent locks as well as other database work.
+
+Use `mapRateLimitDecision(decision, { limit, windowMs, now, hasStore })` to
+normalize `AsyncRateLimitDecision` into `{ allowed, remaining, resetAtMs, degraded }`
+(marking open failovers with `hasStore: true` and `limit > 0` as `degraded: true`).
 
 ## Redis Configuration and Pub/Sub
 
@@ -588,9 +594,16 @@ and `REDIS_CA_FILE` for a custom TLS CA. Standalone connections accept `host` /
 hosts, and non-numeric, empty, or out-of-range ports. IPv6 brackets are stripped:
 `[::1]:26379` becomes host `::1`.
 
-Use `subscribeChannel(..., { onHandlerError })` to handle synchronous or
-asynchronous `onMessage` failures; otherwise a warning is logged. `onMessage`
-runs once, outside the JSON parsing `try/catch`.
+Use `subscribeChannel(..., { onHandlerError, disconnectOnUnsubscribe })` to
+handle synchronous or asynchronous `onMessage` failures (otherwise a warning is
+logged) and optionally disconnect the subscriber client when unsubscribing
+(`disconnectOnUnsubscribe` defaults to `false`). `onMessage` runs once, outside
+the JSON parsing `try/catch`.
+
+`createCache({ client, keyPrefix, log })` accepts static values or dynamic
+getter functions for `client` and `keyPrefix`; `createMemoizedCache(options)`
+returns a `() => Cache` accessor that recreates the cache only when the resolved
+`client` or `keyPrefix` changes.
 
 ## Redis Cache Prefix Ownership
 
