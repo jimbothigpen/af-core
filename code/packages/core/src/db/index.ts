@@ -220,3 +220,5 @@ export {
   type NormalizeColumnsOptions,
   type NormalizeColumnsResult,
 } from './normalizeColumns.js';
+
+export { redactDbError, sanitizeDbError, type SanitizedDbError } from './errors.js';
