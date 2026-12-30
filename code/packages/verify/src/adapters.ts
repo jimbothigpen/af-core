@@ -970,6 +970,9 @@ function usesOwnPasswordHash(facts: AstFacts): boolean {
   return false;
 }
 
+const SESSION_LIFECYCLE_NAME =
+  /^(?:create|issue|get|verify|validate|revoke|destroy|delete|clear|refresh)Session(?:Token|Cookie|Record)?$/i;
+
 /**
  * True when the source implements its own session store or session lifecycle:
  * a `SessionStore` implementation, a class/factory named `…SessionStore` that
@@ -979,6 +982,7 @@ function usesOwnPasswordHash(facts: AstFacts): boolean {
  */
 function definesSessionStoreOrLifecycle(ts: typeof tsNamespace, sf: tsNamespace.SourceFile, facts: AstFacts): boolean {
   let found = false;
+  let declaredLifecycleOps = 0;
   const isStoreType = (type: tsNamespace.TypeNode | undefined): boolean =>
     type !== undefined && /^(?:Promise<)?SessionStore>?$/.test(type.getText(sf));
   const revokes = (node: tsNamespace.Node): boolean => /\b(?:revoke|destroy)\w*\s*[(:]/.test(node.getText(sf));
@@ -995,15 +999,24 @@ function definesSessionStoreOrLifecycle(ts: typeof tsNamespace, sf: tsNamespace.
       );
       if (implementsStore || (node.name?.text.endsWith('SessionStore') && revokes(node))) found = true;
     } else if (ts.isFunctionDeclaration(node) && node.body) {
+      if (node.name && SESSION_LIFECYCLE_NAME.test(node.name.text)) declaredLifecycleOps += 1;
       const named = node.name !== undefined && factoryName.test(node.name.text) && revokes(node);
       if ((isStoreType(node.type) || named) && !wrapsCore(node)) found = true;
     } else if (ts.isVariableDeclaration(node) && node.initializer) {
       const init = node.initializer;
+      const isRequire =
+        ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === 'require';
+      if (!isRequire && ts.isIdentifier(node.name) && SESSION_LIFECYCLE_NAME.test(node.name.text)) {
+        declaredLifecycleOps += 1;
+      }
       const typed = isStoreType(node.type) || (ts.isSatisfiesExpression(init) && isStoreType(init.type));
       const named = ts.isIdentifier(node.name) && factoryName.test(node.name.text) && revokes(init);
       const builtHere = !ts.isCallExpression(init) && !ts.isIdentifier(init);
       if (((typed && builtHere) || named) && !wrapsCore(init)) found = true;
-    } else if ((ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) && node.body) {
+    } else if (ts.isMethodDeclaration(node) && node.body) {
+      if (ts.isIdentifier(node.name) && SESSION_LIFECYCLE_NAME.test(node.name.text)) declaredLifecycleOps += 1;
+      if (isStoreType(node.type) && !wrapsCore(node)) found = true;
+    } else if (ts.isArrowFunction(node) && node.body) {
       if (isStoreType(node.type) && !wrapsCore(node)) found = true;
     }
     ts.forEachChild(node, visit);
@@ -1030,13 +1043,7 @@ function definesSessionStoreOrLifecycle(ts: typeof tsNamespace, sf: tsNamespace.
     facts.stringValues.some((s) => /\bhttponly\b/i.test(s) || /\bsamesite=/i.test(s));
   if (signsOrVerifies && hasSessionCookieString) return true;
 
-  let lifecycleOps = 0;
-  for (const id of facts.identifiers) {
-    if (/^(?:create|issue|get|verify|validate|revoke|destroy|delete|clear|refresh)Session(?:Token|Cookie|Record)?$/i.test(id)) {
-      lifecycleOps += 1;
-    }
-  }
-  return lifecycleOps >= 2;
+  return declaredLifecycleOps >= 2;
 }
 
 /** Own password hashing or session lifecycle, found by AST/behaviour whatever the file is named. */
@@ -1111,13 +1118,26 @@ function findBehaviouralCopyRule(
     }
   }
 
-  // R10: Direct DB client drivers without @agent-fabric/core/db
-  if (
-    !importsCoreSubpath('db') &&
-    (facts.importedModules.has('pg') ||
-      facts.importedModules.has('better-sqlite3') ||
-      [...facts.importedModules].some((m) => m.startsWith('drizzle-orm')))
-  ) {
+  // R10: Direct DB client drivers / pool creation without @agent-fabric/core/db
+  // Exclude ordinary drizzle-orm query helpers (eq, and, sql) and schema builders (pg-core, sqlite-core).
+  const directDbDrivers = new Set(['pg', 'pg-pool', 'postgres', 'better-sqlite3']);
+  const drizzleDriverPrefixes = [
+    'drizzle-orm/node-postgres',
+    'drizzle-orm/better-sqlite3',
+    'drizzle-orm/postgres-js',
+    'drizzle-orm/pglite',
+    'drizzle-orm/libsql',
+    'drizzle-orm/neon-http',
+    'drizzle-orm/neon-serverless',
+    'drizzle-orm/mysql2',
+    'drizzle-orm/vercel-postgres',
+  ];
+  const importsDirectDbDriver = [...facts.importedModules].some(
+    (m) =>
+      directDbDrivers.has(m) ||
+      drizzleDriverPrefixes.some((prefix) => m === prefix || m.startsWith(`${prefix}/`)),
+  );
+  if (!importsCoreSubpath('db') && importsDirectDbDriver) {
     return ruleByTopic('R10');
   }
 
