@@ -685,7 +685,9 @@ describe('af-verify --strict-ui and --report-unused', () => {
     write(
       dir,
       'src/app/page.tsx',
-      `import { PageLayout, PageHeader, Button } from '@agent-fabric/core/ui';
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { PageLayout, PageHeader, Button } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Home');
        export default function Home() {
          return <PageLayout><PageHeader title="Home" /><Button>Go</Button></PageLayout>;
        }\n`,
@@ -789,7 +791,9 @@ describe('af-verify --strict-ui and --report-unused', () => {
     write(
       good,
       'src/app/page.tsx',
-      `import { PageLayout, type PageLayoutProps } from '@agent-fabric/core/ui';
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { PageLayout, type PageLayoutProps } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Home');
        export default function Page(_props: Partial<PageLayoutProps>) { return <PageLayout>ok</PageLayout>; }\n`,
     );
     expect(findUiViolations(good, { strictUi: true } as Parameters<typeof findUiViolations>[1])).toEqual([]);
@@ -892,7 +896,9 @@ describe('af-verify --strict-ui and --report-unused', () => {
     write(
       dir,
       'src/app/page.tsx',
-      `import { LoginScreen } from '@agent-fabric/core/ui';
+      `import { pageMetadata } from '@agent-fabric/core/icons';
+       import { LoginScreen } from '@agent-fabric/core/ui';
+       export const metadata = pageMetadata('Home');
        export default function Page() { return <LoginScreen />; }\n`,
     );
 
