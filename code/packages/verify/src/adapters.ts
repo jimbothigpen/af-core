@@ -1046,6 +1046,10 @@ function collectAstFacts(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): As
       return;
     }
 
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      return;
+    }
+
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
       const [arg] = node.initializer.arguments;
       const callee = node.initializer.expression;
@@ -1194,6 +1198,52 @@ function findOwnAuthCode(
   return own;
 }
 
+const INTROSPECT_URL_RE = /\/api\/keys\/introspect/i;
+const METADATA_STRING_KEYS = new Set([
+  'description',
+  'help',
+  'summary',
+  'title',
+  'label',
+  'placeholder',
+  'example',
+  'doc',
+  'docs',
+]);
+
+/** True when `/api/keys/introspect` appears in runtime code rather than module specifiers or doc/env descriptions. */
+function hasIntrospectUrlUsage(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+  let found = false;
+
+  function visit(node: tsNamespace.Node): void {
+    if (found) return;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+    if (ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return;
+    if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+    ) {
+      return;
+    }
+    if (ts.isPropertyAssignment(node)) {
+      const key = ts.isIdentifier(node.name) || ts.isStringLiteral(node.name) ? node.name.text.toLowerCase() : undefined;
+      if (key && METADATA_STRING_KEYS.has(key)) return;
+    }
+    if (
+      (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) &&
+      INTROSPECT_URL_RE.test(node.text)
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return found;
+}
+
 /** Path- and export-name-agnostic AST/import/behavioural detectors for R01-R25. */
 function findBehaviouralCopyRule(
   ts: typeof tsNamespace,
@@ -1211,7 +1261,7 @@ function findBehaviouralCopyRule(
   if (!importsCoreSubpath('auth')) {
     const hasKeyPrefix = hasString(/^af_(?:live|test|key)_/);
     const hasApiKeyHeader = hasString(/^x-api-key$/);
-    const hasIntrospectUrl = hasString(/\/api\/keys\/introspect/);
+    const hasIntrospectUrl = hasIntrospectUrlUsage(ts, sf);
     const hashesOrCompares = facts.cryptoCalls.has('createHash') || facts.cryptoCalls.has('timingSafeEqual');
     if (hasKeyPrefix || hasIntrospectUrl || (hasApiKeyHeader && hashesOrCompares)) {
       return ruleByTopic('R06');
