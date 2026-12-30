@@ -44,13 +44,28 @@ export type { ResolveVersionOptions, VersionInfo } from './version.js';
 export {
   LOG_LEVELS,
   REDACTED,
+  containsSecret,
   createLogger,
+  createRedactingTransform,
   isSensitiveKey,
+  redactPaths,
   redactSensitiveFields,
   redactSensitiveText,
   redactText,
+  scanTextForSecrets,
+  stripInternalPaths,
 } from './logger.js';
-export type { LogLevel, LogRecord, Logger, LoggerOptions } from './logger.js';
+export type {
+  LogLevel,
+  LogRecord,
+  Logger,
+  LoggerOptions,
+  RedactingTransformOptions,
+  SecretFinding,
+  SecretKind,
+  SecretScanResult,
+  StripInternalPathsOptions,
+} from './logger.js';
 
 export {
   UiDisabledError,
