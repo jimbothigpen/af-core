@@ -1,6 +1,6 @@
 {
   "name": "@agent-fabric/models",
-  "version": "0.4.17",
+  "version": "0.4.18",
   "description": "Agent Fabric model providers, registry, multimodal specialists, and PII guard",
   "license": "MIT",
   "author": "Jeremy Jones <jimbothigpen@gmail.com>",
@@ -55,7 +55,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@agent-fabric/core": "^0.4.0",
+    "@agent-fabric/core": "0.4.18",
     "@toolsycc/json-repair": "^0.1.22",
     "ollama": "^0.6.3",
     "openai": "^6.49.0",
