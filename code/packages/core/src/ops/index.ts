@@ -146,3 +146,21 @@ export {
 export type { CoreRouteGroup, CoreRouteOptions } from './routes.js';
 
 export { installDrain } from './drain.js';
+
+export { createIntervalRunner, createJobRunner } from './jobs.js';
+export type {
+  EnqueueJobOptions,
+  IntervalRunner,
+  IntervalRunnerContext,
+  IntervalRunnerOptions,
+  JobContext,
+  JobEvent,
+  JobEventType,
+  JobInfo,
+  JobListFilter,
+  JobProgress,
+  JobRunner,
+  JobRunnerOptions,
+  JobStatus,
+  JobTask,
+} from './jobs.js';
