@@ -10,6 +10,7 @@ import {
   createDbLocalUserStore,
   createInMemoryAuditStore,
   createLocalUserSession,
+  createLocalAuthHelpers,
   createLocalUsersRouter,
   createSessionManager,
   handleCreateLocalUser,
@@ -90,6 +91,98 @@ function jsonReq(path: string, method: string, body?: unknown, headers?: Record<
     ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
   });
 }
+
+describe('local auth helpers', () => {
+  it('awaits migration/bootstrap before resolving the store, shares default-env initialization, and resets it', async () => {
+    const { dbStore } = await setupRouter({ env: {} });
+    const events: string[] = [];
+    const beforeOpenStore = vi.fn(async (env: NodeJS.ProcessEnv) => {
+      events.push('migrate');
+      await Promise.resolve();
+      if (env.BOOTSTRAP_ADMIN_PASSWORD && (await dbStore.countUsers!()) === 0) {
+        await dbStore.createFirstUser!({ username: env.BOOTSTRAP_ADMIN_USERNAME!, passwordHash: 'hash', role: 'admin' });
+      }
+      events.push('bootstrap');
+    });
+    const helpers = createLocalAuthHelpers({
+      service: 'wiki',
+      beforeOpenStore,
+      resolveStore: (env) => {
+        events.push('resolve');
+        return createCompositeLocalUserStore({ dbStore, env });
+      },
+    });
+    const [first, second] = await Promise.all([helpers.getLocalUserStore(), helpers.getLocalUserStore()]);
+    expect(first).toBe(second);
+    expect(events).toEqual(['migrate', 'bootstrap', 'resolve']);
+    helpers.resetStoreCache();
+    await helpers.getLocalUserStore();
+    expect(beforeOpenStore).toHaveBeenCalledTimes(2);
+    const env = { BOOTSTRAP_ADMIN_USERNAME: 'operator', BOOTSTRAP_ADMIN_PASSWORD: 'secret' };
+    await helpers.getLocalUserStore(env);
+    await helpers.getLocalUserStore(env);
+    expect(beforeOpenStore).toHaveBeenCalledTimes(4);
+    expect(await dbStore.findByUsername('operator')).toMatchObject({ role: 'admin' });
+  });
+
+  it('retries failed initialization without caching a rejected promise', async () => {
+    const beforeOpenStore = vi.fn().mockRejectedValueOnce(new Error('migration failed')).mockResolvedValue(undefined);
+    const helpers = createLocalAuthHelpers({ service: 'wiki', beforeOpenStore, resolveStore: () => null });
+    await expect(helpers.getLocalUserStore()).rejects.toThrow('migration failed');
+    await expect(helpers.getLocalUserStore()).resolves.toBeNull();
+    expect(beforeOpenStore).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads dynamic OIDC settings for sessions, capabilities, logout cookies, and router CSRF', async () => {
+    const { store } = await setupRouter({ env: {} });
+    let config = { enabled: true, publicUrl: 'https://first.example', sessionTtlSeconds: 42 };
+    const getOidcConfig = vi.fn(() => config);
+    const helpers = createLocalAuthHelpers({
+      service: 'wiki', resolveStore: () => store, getOidcConfig,
+      session: { secret: 's'.repeat(40) },
+      localUsers: { authenticate: () => createActor({ subject: 'oidc-admin', authMethod: 'oidc', roles: ['admin'] }), scryptParams: FAST },
+    });
+    const sm = helpers.getSessionManager({});
+    const session = await sm.create({ sub: 'alice' });
+    expect(session.setCookie).toContain('Max-Age=42');
+    expect(session.setCookie).toContain('Secure');
+    expect(helpers.getLoginCapabilities({})).toEqual({ oidcEnabled: true, localEnabled: true });
+    const create = (origin: string, username: string) => helpers.handleLocalUsersRequest(jsonReq('/api/auth/local-users', 'POST', { username, password: 'password-123' }, { origin }), {});
+    expect((await create('https://first.example', 'first')).status).toBe(201);
+    config = { enabled: false, publicUrl: 'http://second.example', sessionTtlSeconds: 84 };
+    expect(helpers.getLoginCapabilities({})).toEqual({ oidcEnabled: false, localEnabled: true });
+    expect((await helpers.getSessionManager({}).create({ sub: 'alice' })).setCookie).toContain('Max-Age=84');
+    expect((await create('https://first.example', 'old')).status).toBe(403);
+    expect((await create('http://second.example', 'second')).status).toBe(201);
+    const logout = await helpers.handleLogoutRequest(jsonReq('/api/auth/logout', 'POST'), {});
+    expect(logout.status).toBe(204);
+    expect(logout.headers.get('set-cookie')).not.toContain('Secure');
+    expect(getOidcConfig).toHaveBeenCalled();
+  });
+
+  it('requires API-key admin scope regardless of roles, never falls back, and bypasses CSRF only on the key path', async () => {
+    const { store, dbStore } = await setupRouter({ env: {} });
+    const admin = await dbStore.createUser({ username: 'admin', passwordHash: 'hash', role: 'admin' });
+    let keyActor: Actor | null = createActor({ subject: 'key', authMethod: 'api_key', roles: ['admin'], scopes: ['wiki:read'] });
+    const authenticate = vi.fn(() => keyActor);
+    const helpers = createLocalAuthHelpers({
+      service: 'wiki', resolveStore: () => store, session: { secret: 's'.repeat(40) },
+      apiKey: { authenticate, adminScope: 'wiki:admin' },
+      localUsers: { scryptParams: FAST },
+    });
+    const sm = helpers.getSessionManager({});
+    const cookie = createLocalUserSession(sm, admin).setCookie.split(';')[0]!;
+    const mutate = (headers: Record<string, string>, username: string) => helpers.handleLocalUsersRequest(jsonReq('/api/auth/local-users', 'POST', { username, password: 'password-123' }, headers), {});
+    expect((await mutate({ authorization: 'Bearer key', cookie }, 'denied')).status).toBe(403);
+    keyActor = null;
+    expect((await mutate({ authorization: 'Bearer bad', cookie }, 'invalid')).status).toBe(401);
+    keyActor = createActor({ subject: 'key', authMethod: 'api_key', scopes: ['wiki:admin'] });
+    expect((await mutate({ authorization: 'Bearer key', cookie, origin: 'https://evil.example' }, 'allowed')).status).toBe(201);
+    expect((await mutate({ cookie, origin: 'https://evil.example' }, 'csrf')).status).toBe(403);
+    expect((await mutate({ cookie }, 'session')).status).toBe(201);
+    expect(authenticate).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe('localUsersRoutes', () => {
   it('returns 403 when LOCAL_LOGIN_ENABLED=false', async () => {
