@@ -1579,6 +1579,7 @@ export function reportUnusedCoreParts(dir: string): string {
 const PASSWORD_CHANGE_PATH = /(?:change|reset|update|set|new)-?password/i;
 const CORE_SIGN_IN_ROUTE = /\/api\/auth\/(?:login\b|oidc\/login\b)/;
 const SIGN_IN_CONTEXT_RE = /(?:login|sign-?in|auth)/i;
+const SETTINGS_DIR_RE = /(?:^|\/)settings\//i;
 const SECRET_INPUT_HINT_RE =
   /\b(?:secret|hmac|token|api[-_ ]?key|webhook|signing|bearer|credential|passphrase|private[-_ ]?key|client[-_ ]?secret|external)\b|new-password|hmacsecret|externaltoken|apikey/i;
 const SIGN_IN_INPUT_HINT_RE =
@@ -1647,17 +1648,24 @@ function isCustomSignInForm(rel: string, sf: ts.SourceFile, formNode: ts.JsxElem
   if (passwordKind === null) return false;
   if (passwordKind === 'current-password') return true;
 
+  const componentName = enclosingComponentName(formNode, '');
+  const hasSignInContext = SIGN_IN_CONTEXT_RE.test(rel) || SIGN_IN_CONTEXT_RE.test(componentName);
+  // A settings form stores the credentials of an external system, so its user name is no sign-in.
+  if (
+    SETTINGS_DIR_RE.test(rel) &&
+    SECRET_INPUT_HINT_RE.test(signals) &&
+    !hasSignInContext &&
+    !CORE_SIGN_IN_ROUTE.test(sf.text)
+  ) {
+    return false;
+  }
+
   const hasSignInInput = SIGN_IN_INPUT_HINT_RE.test(signals) || CORE_SIGN_IN_ROUTE.test(signals);
   if (SECRET_INPUT_HINT_RE.test(signals) && !hasSignInInput) {
     return false;
   }
 
-  const componentName = enclosingComponentName(formNode, '');
-  return (
-    hasSignInInput ||
-    SIGN_IN_CONTEXT_RE.test(rel) ||
-    SIGN_IN_CONTEXT_RE.test(componentName)
-  );
+  return hasSignInInput || hasSignInContext;
 }
 
 /** The reason a file is a private sign-in view that core's `LoginPage` replaces, else `undefined`. */

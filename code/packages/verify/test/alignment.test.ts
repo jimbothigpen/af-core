@@ -1187,3 +1187,73 @@ describe('a package-free second process', () => {
     expect(state(report, 'env-contract')).toBe('own');
   });
 });
+
+describe('security-headers: af-keys with per-path overrides (core task 4e246c4f)', () => {
+  // af-keys 2589b3f next.config.mjs and src/proxy.ts, rewritten from filtering and `headers.delete` to `pathOverrides`.
+  const overrides = `const pathOverrides = {
+  '/oauth/authorize': { referrerPolicy: 'same-origin' },
+};`;
+  const nextConfig = `import { buildSecurityHeaders } from '@agent-fabric/core/ops';
+
+${overrides}
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  output: 'standalone',
+  reactStrictMode: true,
+  poweredByHeader: false,
+  serverExternalPackages: ['better-sqlite3', 'pg'],
+  outputFileTracingIncludes: {
+    '/oauth/authorize': ['./node_modules/@agent-fabric/core/dist/styles.css'],
+  },
+  async headers() {
+    const hsts = process.env.NODE_ENV === 'production';
+    const rule = (source, pathname) => ({
+      source,
+      headers: Object.entries(buildSecurityHeaders({ hsts, pathname, pathOverrides }))
+        .map(([key, value]) => ({ key, value })),
+    });
+    return [rule('/:path((?!oauth/authorize/?$).*)', '/'), rule('/oauth/authorize', '/oauth/authorize')];
+  },
+};
+
+export default nextConfig;
+`;
+  const proxy = `import { NextResponse, type NextRequest } from 'next/server';
+import { applySecurityHeaders, createUiGate } from '@agent-fabric/core/ops';
+
+const uiGate = createUiGate();
+
+${overrides}
+
+export function proxy(request: NextRequest | Request): Response {
+  const blocked = uiGate(request);
+  const pathname = 'nextUrl' in request ? request.nextUrl.pathname : new URL(request.url).pathname;
+  let response: Response;
+  if (blocked) {
+    response = blocked;
+  } else {
+    const requestHeaders = new Headers(request.headers);
+    requestHeaders.set('x-pathname', pathname);
+    response = NextResponse.next({ request: { headers: requestHeaders } });
+  }
+  return applySecurityHeaders(response, {
+    hsts: process.env.NODE_ENV === 'production',
+    pathname,
+    pathOverrides: blocked ? undefined : pathOverrides,
+  });
+}
+
+export const config = {
+  matcher: ['/((?!_next/static|_next/image|favicon\\\\.ico|icon\\\\.svg).*)'],
+};
+`;
+
+  it('passes without a security-headers exception', () => {
+    const securityHeaders = catalogue.find((item) => item.id === 'security-headers')!;
+    const dir = service({ 'next.config.mjs': nextConfig, 'src/proxy.ts': proxy, ...config({ exceptions: [] }) });
+    const report = checkAlignment(dir, [securityHeaders]);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'security-headers')).toBe('used');
+  });
+});
