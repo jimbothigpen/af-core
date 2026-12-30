@@ -281,10 +281,10 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'config',
     title: 'API to read and change the settings of a service',
     exports: {
-      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
+      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createInfraSettingsRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
     },
     appliesWhen: 'The service lets admins change its own settings at runtime.',
-    replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms'],
+    replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms', 'custom /api/infra-settings routes'],
     required: false,
   }),
   entry({
@@ -543,6 +543,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'createOidcClient',
         'createOidcHandlers',
         'createOidcRoutes',
+        'createOidcTestHandler',
         'extractGroups',
         'identityFromClaims',
         'resolveOidcAccess',

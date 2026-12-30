@@ -427,3 +427,5 @@ export type {
 export { resolvePublicUrl } from './publicUrl.js';
 export type { PublicUrlRequestInput, ResolvePublicUrlOptions } from './publicUrl.js';
 export { createCatchAllRoute, type CatchAllRoute } from './routeSupport.js';
+export { createOidcTestHandler } from './oidcTestHandler.js';
+export type { OidcTestHandlerOptions } from './oidcTestHandler.js';
