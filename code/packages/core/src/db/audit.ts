@@ -273,7 +273,7 @@ function toAuditEntryInput(input: MutationAuditInput): AuditEntryInput {
     resourceId: input.resourceId,
     action: input.action,
     summary: input.summary,
-    detail: input.detail,
+    detail: input.detail !== undefined ? input.detail : input.details,
     ip: input.ip,
     userAgent: input.userAgent,
     tenantId: input.tenantId !== undefined ? input.tenantId : actorObj?.tenantId,

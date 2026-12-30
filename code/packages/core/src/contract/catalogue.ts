@@ -458,6 +458,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'hasSessionCookie',
         'isSecureCookie',
         'parseCookies',
+        'readSession',
       ],
     },
     appliesWhen: 'The service authenticates browser users with signed session cookies.',

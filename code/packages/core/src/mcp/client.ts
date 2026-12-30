@@ -204,6 +204,11 @@ export interface McpLiveClient extends McpClient {
    * the server sent it. Every method but `tools/call` is retried as a read is.
    */
   request(method: string, params?: Record<string, unknown>, options?: McpRequestOptions): Promise<unknown>;
+  /**
+   * Calls a tool and returns its `structuredContent`, else its first `text` content item parsed as
+   * JSON. Throws `McpProtocolError` when there is neither or the text is not JSON.
+   */
+  callToolJson<T = unknown>(name: string, args?: Record<string, unknown>, options?: McpCallToolOptions): Promise<T>;
   callTool(params: McpCallToolParams, options: McpCallToolStreamOptions): AsyncIterable<McpToolStreamEvent>;
   callTool(
     params: McpCallToolParams,
@@ -1035,6 +1040,7 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
     },
 
     callTool,
+    callToolJson,
   };
 
   function callTool(params: McpCallToolParams, options: McpCallToolStreamOptions): AsyncIterable<McpToolStreamEvent>;
@@ -1064,6 +1070,25 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
       return streamCall(given as McpCallToolStreamOptions, (inner) => runTool(params, inner));
     }
     return runTool(params, given);
+  }
+
+  async function callToolJson<T = unknown>(
+    name: string,
+    args?: Record<string, unknown>,
+    options: McpCallToolOptions = {},
+  ): Promise<T> {
+    const result = await runTool({ name, arguments: args }, options);
+    if (result.structuredContent !== undefined) return result.structuredContent as T;
+    const text = result.content?.find((item) => item.type === 'text')?.text;
+    if (typeof text !== 'string') {
+      throw new McpProtocolError('MCP tools/call result has no structuredContent or text content');
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // The parse error quotes the text, which may be private, so it is not passed on.
+      throw new McpProtocolError('MCP tools/call text content is not valid JSON');
+    }
   }
 
   async function runTool(params: McpCallToolParams, callOptions: McpCallToolOptions): Promise<McpCallToolResult> {

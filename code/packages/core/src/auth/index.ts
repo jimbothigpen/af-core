@@ -249,6 +249,7 @@ export {
   deriveSessionKey,
   getSessionSecret,
   isSecureCookie,
+  readSession,
   serializeSessionCookie,
   sessionCookieName,
   sessionServiceSlug,
@@ -257,9 +258,11 @@ export {
 } from './session.js';
 export type {
   AsyncSessionManager,
+  DefaultSessionUser,
   LogoutHandlerOptions,
   LogoutHandlerSyncOptions,
   LogoutSessionRevocationOptions,
+  ReadSessionOptions,
   SessionCookieOptions,
   SessionData,
   SessionManager,
