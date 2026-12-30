@@ -56,7 +56,7 @@ const ALIASES: Record<string, string> = {
   healthz: 'health', readyz: 'ready',
 };
 const ALIAS_RE = new RegExp(`(?<![\\w.-])/api/(${Object.keys(ALIASES).join('|')})(?![\\w-])`);
-const SKIPPED_DIRS = new Set(['.git', '.next', '.venv', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', '__pycache__']);
+const SKIPPED_DIRS = new Set(['.git', '.next', '.venv', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', 'venv', '__pycache__']);
 const SOURCE_EXTENSIONS = new Set(['.cjs', '.go', '.js', '.jsx', '.mjs', '.py', '.rs', '.sh', '.ts', '.tsx']);
 const TEST_PATH_RE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]+$|_test\.go$|(^|\/)test_[^/]+\.py$/;
 
@@ -246,12 +246,6 @@ function checkWorkflows(dir: string, add: Add): void {
   const workflow = read(dir, WORKFLOW);
   if (workflow !== standardFile(WORKFLOW)) {
     add(11, WORKFLOW, workflow === undefined ? 'missing' : 'differs from the template', 'the template\'s file unchanged');
-  }
-  const folder = join(dir, '.github/workflows');
-  if (!existsSync(folder)) return;
-  for (const name of readdirSync(folder).sort()) {
-    const file = `.github/workflows/${name}`;
-    if (file !== WORKFLOW && /\.ya?ml$/.test(name)) add(11, file, 'another workflow', `only ${WORKFLOW}`);
   }
 }
 

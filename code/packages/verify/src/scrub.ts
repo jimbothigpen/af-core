@@ -202,6 +202,7 @@ const PATTERNS: Pattern[] = [
 
 const SKIP_DIRS = new Set([
   'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.turbo', '.cache', 'work',
+  '.venv', 'venv', '__pycache__',
 ]);
 
 /** Lockfiles contain third-party package metadata (including maintainer emails). */

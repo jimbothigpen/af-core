@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): the `af-verify` source walkers skip `.venv`, `venv`, and `__pycache__` directories. (`b1b7ab81`)
+- **Behavior change** (`@agent-fabric/verify`): `af-verify-adapter` validation requires every runtime export to re-export or delegate to `@agent-fabric/core`, and enforces a 20-statement budget (`MAX_ADAPTER_STATEMENTS`) beside the 50-line budget; literal Next.js route segment config is allowed. (`4e8c7234`)
+- **Non-breaking** (`@agent-fabric/verify`, `af-template`): repo rule 11 allows extra `.yml`/`.yaml` workflows beside an unchanged `.github/workflows/ci.yml`; the template `eslint.config.mjs` ignores `**/.venv/`. (`60ee588e`)
+
 ## 0.4.19 — 2026-12-29
 
 ### Added

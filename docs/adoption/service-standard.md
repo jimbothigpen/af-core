@@ -72,7 +72,7 @@ Use core's logger. Emit one JSON line per event with service, version, and reque
 
 ## 11. CI
 
-Use the template's single workflow file unchanged.
+Keep `.github/workflows/ci.yml` from the template unchanged. Extra `.yml`/`.yaml` workflows beside it (for example `release.yml`) are allowed without a rule-11 exception; changing or removing `ci.yml` needs one.
 
 ## 12. Other languages and headless services
 
@@ -107,7 +107,7 @@ An exception approved by the operator goes into `af-verify.json`, in the form of
         "reason": "…",
         "coreLacks": "…",
         "approvedBy": "…",
-        "files": [".github/workflows/release.yml"]
+        "files": [".github/workflows/ci.yml"]
       }
     ]
   }
