@@ -1,5 +1,7 @@
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -129,6 +131,30 @@ describe('bootstrap config', () => {
 
       const entries = readdirSync(tempDir);
       expect(entries).toEqual(['bootstrap.json']);
+    });
+
+    it('preserves the mode of a pre-existing parent directory', () => {
+      const parentDir = join(tempDir, 'existing-config');
+      mkdirSync(parentDir, { recursive: true });
+      chmodSync(parentDir, 0o755);
+      const filePath = join(parentDir, 'bootstrap.json');
+
+      saveBootstrapConfig({ apiKey: 'k_test_123' }, { path: filePath });
+
+      expect(statSync(parentDir).mode & 0o777).toBe(0o755);
+      expect(statSync(filePath).mode & 0o777).toBe(0o600);
+    });
+
+    it('sets 0o700 on a newly created directory while leaving its parent untouched', () => {
+      chmodSync(tempDir, 0o750);
+      const dir = join(tempDir, 'created-config');
+      const filePath = join(dir, 'bootstrap.json');
+
+      saveBootstrapConfig({ apiKey: 'k_test_123' }, { path: filePath });
+
+      expect(statSync(tempDir).mode & 0o777).toBe(0o750);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(filePath).mode & 0o777).toBe(0o600);
     });
   });
 });
