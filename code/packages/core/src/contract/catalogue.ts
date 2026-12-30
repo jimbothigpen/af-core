@@ -1658,6 +1658,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'ModelRolesPanel',
         'ProvidersPanel',
         'SettingsPage',
+        'UsersView',
         'apiKeysApi',
         'auditApi',
         'infraSettingsApi',
