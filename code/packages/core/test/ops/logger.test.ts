@@ -1,11 +1,17 @@
+import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   REDACTED,
+  containsSecret,
   createLogger,
+  createRedactingTransform,
   isSensitiveKey,
+  redactPaths,
   redactSensitiveFields,
   redactSensitiveText,
   redactText,
+  scanTextForSecrets,
+  stripInternalPaths,
 } from '../../src/ops/index.js';
 
 function capture() {
@@ -501,5 +507,133 @@ describe('redactText', () => {
       redactText(line);
       expect(performance.now() - start).toBeLessThan(200);
     }
+  });
+
+  it('redacts gho_, ghs_, Slack xox*, and key=value secret patterns', () => {
+    expect(redactText('gho_FAKE1234567890')).toBe(REDACTED);
+    expect(redactText('ghs_FAKE_1234567890')).toBe(REDACTED);
+    expect(redactText('xoxp-1234567890-abcdefgh')).toBe(REDACTED);
+    expect(redactText('xoxs-1234567890-abcdefgh')).toBe(REDACTED);
+    expect(redactText('xoxc-1234567890-abcdefgh')).toBe(REDACTED);
+    expect(redactText('secret_key=my_secret_value, ok=1')).toBe(`secret_key=${REDACTED}, ok=1`);
+    expect(redactText('access_key="my_access_key"')).toBe(`access_key=${REDACTED}`);
+    expect(redactText('auth_token=tok_value_123')).toBe(`auth_token=${REDACTED}`);
+  });
+});
+
+describe('containsSecret and scanTextForSecrets', () => {
+  it('detects secrets across supported patterns without false positives', () => {
+    const secrets = [
+      'token=gho_FAKE1234567890',
+      'ghs_FAKE1234567890',
+      'xoxb-1234567890-abcdefgh',
+      'Authorization: Bearer abcdefghijklmnop',
+      'sk-FAKE1234567890',
+      'password=hunter2',
+      'secret_key=my_secret_value',
+      '{"password":"hunter2"}',
+      'x-api-key: secret-key-123',
+      'postgres://alice:s3cr3t@db.example.com:5432/app',
+      '-----BEGIN PRIVATE KEY-----\nRkFLRUtFWQ==\n-----END PRIVATE KEY-----',
+    ];
+    for (const sample of secrets) {
+      expect(containsSecret(sample)).toBe(true);
+      const scan = scanTextForSecrets(sample);
+      expect(scan.hasSecrets).toBe(true);
+      expect(scan.findings.length).toBeGreaterThan(0);
+      expect(scan.redacted).toBe(redactText(sample));
+      for (const finding of scan.findings) {
+        expect(finding.length).toBeGreaterThan(0);
+        expect(finding.index).toBeGreaterThanOrEqual(0);
+      }
+    }
+
+    const clean = [
+      '',
+      'hello world',
+      'sk-learn-notes',
+      'go_live_checklist',
+      'bearer of news',
+      'Please enter your password to continue.',
+      `password=${REDACTED}`,
+      `{"password":"${REDACTED}"}`,
+    ];
+    for (const sample of clean) {
+      expect(containsSecret(sample)).toBe(false);
+      const scan = scanTextForSecrets(sample);
+      expect(scan.hasSecrets).toBe(false);
+      expect(scan.findings).toEqual([]);
+      expect(scan.redacted).toBe(sample);
+    }
+  });
+});
+
+describe('stripInternalPaths', () => {
+  it('aliases redactPaths to stripInternalPaths', () => {
+    expect(redactPaths).toBe(stripInternalPaths);
+  });
+
+  it('strips internal Unix, Windows, file://, and custom prefix paths while preserving API routes', () => {
+    expect(stripInternalPaths('read /Users/alice/repo/src/index.ts failed')).toBe('read [PATH] failed');
+    expect(stripInternalPaths('at /home/bob/app/dist/server.js:42:10')).toBe('at [PATH]');
+    expect(stripInternalPaths('open file:///opt/af/core/src/ops/logger.ts:12:5')).toBe('open [PATH]');
+    expect(stripInternalPaths('win C:\\Users\\alice\\repo\\src\\index.ts')).toBe('win [PATH]');
+    expect(
+      stripInternalPaths('custom /srv/custom/app/file.ts', {
+        prefixes: ['/srv/custom'],
+        replacement: '<redacted-path>',
+      }),
+    ).toBe('custom <redacted-path>');
+
+    const apiText = 'GET https://example.com/api/v1/users/123 -> /api/health 200';
+    expect(stripInternalPaths(apiText)).toBe(apiText);
+  });
+
+  it('optionally strips V8 stack trace frames', () => {
+    const err = [
+      'Error: something failed at /app/src/handler.ts',
+      '    at handleRequest (/app/src/handler.ts:12:5)',
+      '    at processTicksAndRejections (node:internal/process/task_queues:95:5)',
+    ].join('\n');
+
+    expect(stripInternalPaths(err)).toBe(
+      [
+        'Error: something failed at [PATH]',
+        '    at handleRequest ([PATH])',
+        '    at processTicksAndRejections (node:internal/process/task_queues:95:5)',
+      ].join('\n'),
+    );
+
+    expect(stripInternalPaths(err, { stripStackFrames: true })).toBe('Error: something failed at [PATH]');
+  });
+});
+
+describe('createRedactingTransform', () => {
+  async function runTransform(chunks: string[], options?: Parameters<typeof createRedactingTransform>[0]): Promise<string> {
+    const transform = createRedactingTransform(options);
+    const source = Readable.from(chunks);
+    const out: string[] = [];
+    for await (const chunk of source.pipe(transform)) {
+      out.push(String(chunk));
+    }
+    return out.join('');
+  }
+
+  it('redacts secrets split across chunk boundaries and multi-line PEM blocks', async () => {
+    const res = await runTransform(['line1 token=gho_FAKE', '1234567890\nline2 xoxb-1234', '567890-abcdefgh\n']);
+    expect(res).toBe(`line1 token=${REDACTED}\nline2 ${REDACTED}\n`);
+
+    const pemRes = await runTransform([
+      'before\n-----BEGIN PRIVATE KEY-----\nRkFL',
+      'RUtFWQ==\n-----END PRIVATE KEY-----\nafter',
+    ]);
+    expect(pemRes).toBe(`before\n${REDACTED}\nafter`);
+  });
+
+  it('supports stripPaths option', async () => {
+    const res = await runTransform(['err at /Users/alice/app/index.ts:1:1 ', 'with ghs_FAKE1234567890'], {
+      stripPaths: true,
+    });
+    expect(res).toBe(`err at [PATH] with ${REDACTED}`);
   });
 });
