@@ -1426,6 +1426,56 @@ describe('authenticateApiKey — requiredScopes, extraLocalGrants, and mapResult
     }
   });
 
+  it('uses a custom scopeMatcher function for requiredScopes', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { grants: ['rsch:*'] })]);
+    const scopeMatcher = vi.fn((granted: readonly string[], required: string) =>
+      granted.includes('rsch:*') && required.startsWith('rsch:'),
+    );
+    const options = { service: 'rsch', store, scopeMatcher };
+
+    const allowed = await authenticateApiKey(bearerRequest(generated.key), { ...options, requiredScopes: ['rsch:write'] });
+    expect(allowed.ok).toBe(true);
+    expect(scopeMatcher).toHaveBeenCalledWith(['rsch:*'], 'rsch:write');
+
+    const denied = await authenticateApiKey(bearerRequest(generated.key), { ...options, requiredScopes: ['mmry:write'] });
+    expect(denied).toMatchObject({ ok: false, status: 403, code: 'insufficient_scope' });
+  });
+
+  it('applies McpScopeMatcherOptions aliases to requiredScopes for local and af_live_* keys', async () => {
+    const generated = generateApiKey('rsch');
+    const centralToken = 'af_live_centralalias123';
+    const afKeys: AfKeysClient = {
+      introspect: async () => ({ status: 'active', active: true, subject: 'usr-1', scopes: ['editor'] }),
+    };
+    const options = {
+      service: 'rsch',
+      store: createInMemoryApiKeyStore([recordFor(generated.key, { grants: ['editor'] })]),
+      afKeys,
+      scopeMatcher: { aliases: { editor: ['rsch:write'] } },
+    };
+
+    for (const token of [generated.key, centralToken]) {
+      const allowed = await authenticateApiKey(bearerRequest(token), { ...options, requiredScopes: ['rsch:write'] });
+      expect(allowed.ok).toBe(true);
+      const denied = await authenticateApiKey(bearerRequest(token), { ...options, requiredScopes: ['rsch:delete'] });
+      expect(denied).toMatchObject({ ok: false, status: 403, code: 'insufficient_scope' });
+    }
+  });
+
+  it('matches requiredScopes exactly or by admin super-scope when scopeMatcher is omitted', async () => {
+    const generated = generateApiKey('rsch');
+    const options = {
+      service: 'rsch',
+      store: createInMemoryApiKeyStore([recordFor(generated.key, { grants: ['rsch:*'] })]),
+    };
+
+    const exact = await authenticateApiKey(bearerRequest(generated.key), { ...options, requiredScopes: ['rsch:*'] });
+    expect(exact.ok).toBe(true);
+    const denied = await authenticateApiKey(bearerRequest(generated.key), { ...options, requiredScopes: ['rsch:write'] });
+    expect(denied).toMatchObject({ ok: false, status: 403, code: 'insufficient_scope' });
+  });
+
   it('calls mapResult before returning an ok result to transform key/actor/roles', async () => {
     const generated = generateApiKey('rsch');
     const store = createInMemoryApiKeyStore([recordFor(generated.key, { id: 'k-map', subject: 'raw-user', grants: ['reader'] })]);
