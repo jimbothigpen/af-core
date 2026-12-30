@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { sanitizeDbError } from '../db/errors.js';
 import { errorMessage } from './error-message.js';
+import { stripInternalPaths } from './logger.js';
 
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -113,6 +115,18 @@ function isTerminalStatus(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
 
+/**
+ * Reduces a thrown job error to a caller-safe string: database errors become
+ * their fixed sanitized text, and internal filesystem paths are stripped.
+ */
+function sanitizeJobError(error: unknown): string {
+  const sanitizedDbError = sanitizeDbError(error);
+  if (sanitizedDbError.code !== undefined) {
+    return stripInternalPaths(`${sanitizedDbError.message} (${sanitizedDbError.code})`);
+  }
+  return stripInternalPaths(errorMessage(error));
+}
+
 function snapshotJob<TResult>(job: InternalJob<TResult>): JobInfo<TResult> {
   const info: JobInfo<TResult> = {
     id: job.id,
@@ -217,11 +231,15 @@ export function createJobRunner(options: JobRunnerOptions = {}): JobRunner {
         (err: unknown) => {
           if (job.status !== 'running') return;
           job.status = 'failed';
-          job.error = errorMessage(err);
+          job.error = sanitizeJobError(err);
           job.finishedAt = new Date().toISOString();
           const info = snapshotJob(job);
           emit('failed', job);
-          options.onError?.(err, info);
+          try {
+            options.onError?.(err, info);
+          } catch {
+            // A throwing error hook must not prevent settlement.
+          }
           job.resolveSettled(info);
         },
       )
@@ -459,7 +477,11 @@ export function createIntervalRunner(options: IntervalRunnerOptions): IntervalRu
     const tickPromise = Promise.resolve()
       .then(() => options.task({ signal: currentSignal, runCount }))
       .catch((err: unknown) => {
-        options.onError?.(err);
+        try {
+          options.onError?.(err);
+        } catch {
+          // A throwing error hook must not break the tick loop or `stop()`.
+        }
       })
       .finally(() => {
         if (inFlight === tickPromise) {

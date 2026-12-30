@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -108,8 +109,8 @@ export function loadBootstrapConfig(options?: BootstrapConfigOptions): Bootstrap
 }
 
 /**
- * Saves the bootstrap config JSON file atomically with `0o600` file permissions
- * and `0o700` parent directory permissions.
+ * Saves the bootstrap config JSON file atomically with `0o600` file permissions.
+ * A newly created parent directory is given `0o700`; an existing one keeps its mode.
  */
 export function saveBootstrapConfig(
   config: BootstrapConfig,
@@ -121,9 +122,12 @@ export function saveBootstrapConfig(
 
   const filePath = resolveBootstrapPath(options);
   const dir = dirname(filePath);
+  const dirExisted = existsSync(dir);
 
   mkdirSync(dir, { recursive: true, mode: DIR_MODE });
-  chmodSync(dir, DIR_MODE);
+  if (!dirExisted) {
+    chmodSync(dir, DIR_MODE);
+  }
 
   const tmpPath = join(
     dir,

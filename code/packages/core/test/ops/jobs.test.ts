@@ -158,7 +158,91 @@ describe('createJobRunner', () => {
     expect(events[2]?.error).toBe('boom');
   });
 
-  it('respects concurrency limits for queued jobs', async () => {
+  it('settles the job when the onError hook throws', async () => {
+const rejections: unknown[] = [];
+const onRejection = (reason: unknown): void => {
+rejections.push(reason);
+};
+process.on('unhandledRejection', onRejection);
+try {
+const runner = createJobRunner({
+onError: () => {
+throw new Error('hook failed');
+},
+});
+runners.push(runner);
+
+runner.enqueue(
+async () => {
+throw new Error('boom');
+},
+{ id: 'fail-hook-1' },
+);
+
+const finalInfo = await Promise.race([
+runner.waitFor('fail-hook-1'),
+new Promise<never>((_, reject) => {
+setTimeout(() => reject(new Error('settled hung after onError threw')), 250);
+}),
+]);
+
+expect(finalInfo.status).toBe('failed');
+expect(finalInfo.error).toBe('boom');
+
+await new Promise((resolve) => setTimeout(resolve, 20));
+expect(rejections).toEqual([]);
+} finally {
+process.off('unhandledRejection', onRejection);
+}
+});
+
+it('strips internal filesystem paths from job.error', async () => {
+const runner = createJobRunner();
+runners.push(runner);
+
+const events: JobEvent[] = [];
+runner.subscribe((event) => events.push(event));
+
+runner.enqueue(
+async () => {
+throw new Error('cannot open /var/lib/agent-fabric/data/af.sqlite for writing');
+},
+{ id: 'path-1' },
+);
+
+const finalInfo = await runner.waitFor('path-1');
+
+expect(finalInfo.status).toBe('failed');
+expect(finalInfo.error).not.toContain('/var/lib/agent-fabric');
+expect(finalInfo.error).toContain('[PATH]');
+const failedEvent = events.find((event) => event.type === 'failed');
+expect(failedEvent?.error).toBe(finalInfo.error);
+expect(runner.getStatus('path-1')?.error).toBe(finalInfo.error);
+});
+
+it('redacts database error details from job.error', async () => {
+const runner = createJobRunner();
+runners.push(runner);
+
+const driverError = Object.assign(
+new Error('duplicate key value violates unique constraint "users_email_key" (SQL: insert into users)'),
+{ code: '23505' },
+);
+
+runner.enqueue(
+async () => {
+throw driverError;
+},
+{ id: 'db-1' },
+);
+
+const finalInfo = await runner.waitFor('db-1');
+
+expect(finalInfo.status).toBe('failed');
+expect(finalInfo.error).toBe('Duplicate value (23505)');
+});
+
+it('respects concurrency limits for queued jobs', async () => {
     const runner = createJobRunner({ concurrency: 1 });
     runners.push(runner);
 
@@ -284,5 +368,47 @@ describe('createIntervalRunner', () => {
     expect(errors).toHaveLength(1);
     expect((errors[0] as Error).message).toBe('tick failed');
     expect(ticks).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps ticking and stops cleanly when the onError hook throws', async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+    try {
+      let ticks = 0;
+      const runner = createIntervalRunner({
+        intervalMs: 10,
+        runImmediately: true,
+        onError: () => {
+          throw new Error('hook failed');
+        },
+        task: async () => {
+          ticks += 1;
+          if (ticks === 1) {
+            throw new Error('tick failed');
+          }
+        },
+      });
+      intervalRunners.push(runner);
+
+      runner.start();
+      await new Promise((resolve) => setTimeout(resolve, 45));
+      await Promise.race([
+        runner.stop(),
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('stop hung after onError threw')), 250);
+        }),
+      ]);
+
+      expect(runner.isRunning()).toBe(false);
+      expect(ticks).toBeGreaterThanOrEqual(2);
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
   });
 });
