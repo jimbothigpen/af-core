@@ -893,6 +893,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: true,
   }),
   entry({
+    id: 'next-config',
+    area: 'ops',
+    title: 'Shared Next.js service configuration',
+    exports: {
+      '@agent-fabric/core/next/config': ['serviceNextConfig'],
+    },
+    appliesWhen: 'The service is built with Next.js.',
+    replaces: ['hand-written next.config.mjs defaults and security header rules'],
+    required: false,
+  }),
+  entry({
     id: 'body-limit',
     area: 'ops',
     title: 'Bounded JSON request body parsing',
