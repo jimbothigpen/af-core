@@ -549,7 +549,7 @@ describe('af-verify scrub', () => {
     const dir = tempDir();
     try {
       const lines = [
-        '# mirror of db.internal', // af-verify-scrub-ignore (fixture)
+        '# mirror of db.corp', // af-verify-scrub-ignore (fixture)
         'printer.local', // af-verify-scrub-ignore (fixture)
         'env.local', // af-verify-scrub-ignore (fixture)
         'api.env.local', // af-verify-scrub-ignore (fixture)
