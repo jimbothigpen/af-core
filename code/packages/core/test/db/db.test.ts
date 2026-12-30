@@ -6,9 +6,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import BetterSqlite from 'better-sqlite3';
 import { buildSync } from 'esbuild';
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
-import { corePgTables, coreSqliteTables, pendingMigrations } from '../../src/db/index.js';
+import { corePgTables, coreSqliteTables, createDbSingleton, pendingMigrations } from '../../src/db/index.js';
 import {
   apiKeysMigrations,
   auditMigrations,
@@ -1047,3 +1048,207 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     }
   });
 }
+
+describe('createDbSingleton', () => {
+  const keys: string[] = [];
+
+  function uniqueKey(): string {
+    const key = `test.db-singleton.${keys.length}.${Math.random()}`;
+    keys.push(key);
+    return key;
+  }
+
+  afterEach(() => {
+    for (const key of keys.splice(0)) delete (globalThis as Record<symbol, unknown>)[Symbol.for(key)];
+    vi.doUnmock('pg');
+    vi.resetModules();
+  });
+
+  function sqliteOpen() {
+    return vi.fn(() => createDbClient({ env: sqliteEnv(), sqlitePath: ':memory:' }));
+  }
+
+  it('opens once for concurrent and later calls, across helpers with the same key', async () => {
+    const key = uniqueKey();
+    const open = sqliteOpen();
+    const first = createDbSingleton({ globalKey: key, open });
+    const otherOpen = sqliteOpen();
+    const second = createDbSingleton({ globalKey: key, open: otherOpen });
+    const [a, b] = await Promise.all([first.connectDb(), second.connectDb()]);
+    expect(b).toBe(a);
+    expect(await first.connectDb()).toBe(a);
+    expect(second.getCoreDbClient()).toBe(a);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(otherOpen).not.toHaveBeenCalled();
+    expect((globalThis as Record<symbol, unknown>)[Symbol.for(key)]).toMatchObject({ client: a });
+    await first.closeDbConnections();
+  });
+
+  it('opens through createDbClient when no open is given', async () => {
+    const single = createDbSingleton({ globalKey: uniqueKey(), env: sqliteEnv() });
+    const opened = await single.connectDb();
+    expect(opened.backend).toBe('sqlite');
+    expect(single.getSqliteInstance().open).toBe(true);
+    await single.closeDbConnections();
+  });
+
+  it('closeDbConnections closes, resets, and allows a new connection', async () => {
+    const open = sqliteOpen();
+    const single = createDbSingleton({ globalKey: uniqueKey(), open });
+    const first = await single.connectDb();
+    const sqlite = single.getSqliteInstance();
+    await single.closeDbConnections();
+    expect(sqlite.open).toBe(false);
+    expect(() => single.getCoreDbClient()).toThrow(/connectDb/);
+    const second = await single.connectDb();
+    expect(second).not.toBe(first);
+    expect(open).toHaveBeenCalledTimes(2);
+    await single.closeDbConnections();
+    await single.closeDbConnections();
+  });
+
+  it('closes a client that is still opening', async () => {
+    const single = createDbSingleton({ globalKey: uniqueKey(), open: sqliteOpen() });
+    const pending = single.connectDb();
+    await single.closeDbConnections();
+    const opened = await pending;
+    expect(opened.backend === 'sqlite' && opened.sqlite.open).toBe(false);
+    expect(() => single.getCoreDbClient()).toThrow(/connectDb/);
+  });
+
+  it('retries after a failed open', async () => {
+    let calls = 0;
+    const single = createDbSingleton({
+      globalKey: uniqueKey(),
+      open: () => {
+        calls += 1;
+        return calls === 1
+          ? Promise.reject(new Error('boom'))
+          : createDbClient({ env: sqliteEnv(), sqlitePath: ':memory:' });
+      },
+    });
+    await expect(single.connectDb()).rejects.toThrow('boom');
+    await single.closeDbConnections();
+    await expect(single.connectDb()).resolves.toMatchObject({ backend: 'sqlite' });
+    await single.closeDbConnections();
+  });
+
+  it('accessors throw before connect and work after connect', async () => {
+    const single = createDbSingleton({ globalKey: uniqueKey(), open: sqliteOpen() });
+    for (const get of [
+      single.getCoreDbClient,
+      single.getSqliteInstance,
+      single.getSqliteDb,
+      single.getPgPool,
+      single.getPgReadPool,
+      single.getPgDb,
+      single.getPgReadDb,
+    ]) {
+      expect(get).toThrow(/connectDb/);
+    }
+    await expect(single.withDbTransaction(() => 1)).rejects.toThrow(/connectDb/);
+
+    const notYet = { backend: 'sqlite' } as Parameters<typeof single.getTxSqliteDb>[0];
+    expect(() => single.getTxSqliteDb(notYet)).toThrow(/connectDb/);
+    expect(() => single.getTxPgDb(notYet)).toThrow(/connectDb/);
+
+    const opened = await single.connectDb();
+    if (opened.backend !== 'sqlite') throw new Error('expected sqlite');
+    expect(single.getSqliteInstance()).toBe(opened.sqlite);
+    expect(single.getSqliteDb()).toBe(opened.db);
+    expect(() => single.getPgPool()).toThrow(/sqlite/);
+    expect(() => single.getPgDb()).toThrow(/sqlite/);
+
+    await single.withDbTransaction(async (tx) => {
+      expect(single.getTxSqliteDb(tx)).toBe(opened.db);
+      expect(() => single.getTxPgDb(tx)).toThrow(/sqlite/);
+    }, { isolation: 'serializable' });
+    await single.closeDbConnections();
+  });
+
+  it('gives postgres handles, with the primary standing in for a missing replica', async () => {
+    class MockPool extends EventEmitter {
+      query = vi.fn().mockResolvedValue({ rows: [] });
+      end = vi.fn().mockResolvedValue(undefined);
+      connect = vi.fn(async () => Object.assign(new EventEmitter(), { query: this.query, release: vi.fn() }));
+      constructor(readonly config: Record<string, unknown>) {
+        super();
+      }
+    }
+    vi.resetModules();
+    vi.doMock('pg', () => ({ default: { Pool: MockPool }, Pool: MockPool }));
+    const mod = await import('../../src/db/index.js');
+    const single = mod.createDbSingleton({
+      globalKey: uniqueKey(),
+      env: { DATABASE_URL: 'postgres://u:p@localhost:5432/app' },
+    });
+    const opened = await single.connectDb();
+    if (opened.backend !== 'postgres') throw new Error('expected postgres');
+    expect(single.getPgPool()).toBe(opened.pool);
+    expect(single.getPgReadPool()).toBe(opened.pool);
+    expect(single.getPgDb()).toBe(opened.db);
+    expect(single.getPgReadDb()).toBe(opened.db);
+    expect(() => single.getSqliteDb()).toThrow(/postgres/);
+    await single.withDbTransaction((tx) => {
+      expect(tx.backend).toBe('postgres');
+      expect(single.getTxPgDb(tx)).toBe(tx.db);
+      expect(() => single.getTxSqliteDb(tx)).toThrow(/postgres/);
+    });
+    await single.closeDbConnections();
+    expect((opened.pool as unknown as MockPool).end).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false, undefined])('forwards pool.allowExitOnIdle=%s to both pools', async (allowExitOnIdle) => {
+    const configs: Record<string, unknown>[] = [];
+    class MockPool extends EventEmitter {
+      end = vi.fn().mockResolvedValue(undefined);
+      constructor(config: Record<string, unknown>) {
+        super();
+        configs.push(config);
+      }
+    }
+    vi.resetModules();
+    vi.doMock('pg', () => ({ default: { Pool: MockPool }, Pool: MockPool }));
+    const mod = await import('../../src/db/index.js');
+    const single = mod.createDbSingleton({
+      globalKey: uniqueKey(),
+      env: {
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+        DATABASE_READ_URL: 'postgres://u:p@replica:5432/app',
+      },
+      pool: { allowExitOnIdle },
+    });
+    await single.connectDb();
+    expect(configs).toHaveLength(2);
+    for (const config of configs) {
+      if (allowExitOnIdle === undefined) expect(config).not.toHaveProperty('allowExitOnIdle');
+      else expect(config.allowExitOnIdle).toBe(allowExitOnIdle);
+    }
+    await single.closeDbConnections();
+  });
+});
+
+describe('createDbSingleton with a service schema', () => {
+  const things = sqliteTable('things', { name: text('name').notNull() });
+  const globalKey = 'test.db-singleton.service-schema';
+
+  it('keeps the schema types on the handles and on transactions', async () => {
+    const single = createDbSingleton({
+      globalKey,
+      env: sqliteEnv(),
+      sqlitePath: ':memory:',
+      sqliteSchema: { things },
+    });
+    try {
+      await single.connectDb();
+      single.getSqliteInstance().exec('CREATE TABLE things (name text NOT NULL)');
+      await single.withDbTransaction((tx) => {
+        single.getTxSqliteDb(tx).insert(things).values({ name: 'a' }).run();
+      });
+      expect(single.getSqliteDb().query.things.findMany().sync()).toEqual([{ name: 'a' }]);
+    } finally {
+      await single.closeDbConnections();
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for(globalKey)];
+    }
+  });
+});

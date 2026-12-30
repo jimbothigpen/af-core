@@ -220,7 +220,8 @@ export function createRateLimitedHandler(
 | `createRateLimiter` | `client` | `undefined` (in-memory) | Uses Redis Lua scripts when a `Redis` client is provided; in-memory `Map` otherwise |
 | `createRateLimiter` | `keyPrefix` | `'af:rl:'` | Prefix prepended to Redis keys unless already present |
 | `createRateLimiter` | `onStoreError` | `'closed'` | In Redis mode: `'closed'` denies on Redis error, `'open'` allows, `'local'` counts per process until Redis answers again |
-| `createRateLimiter` | `maxKeys` | `10_000` | In-memory mode cap; evicts expired or oldest entries |
+| `createRateLimiter` | `maxKeys` | `10_000` | In-memory mode cap; evicts expired or oldest entries when `onCapacity` is `'evict'` |
+| `createRateLimiter` | `onCapacity` | `'evict'` | In-memory / `'local'` fallback capacity policy at `maxKeys`: `'evict'` evicts oldest entries; `'deny'` sweeps expired windows and denies new unseen keys with `retryAfter` without evicting live windows |
 | `createRateLimiter` | `now` | `Date.now` | Clock function in epoch milliseconds |
 | `createRateLimiter` | `log` | `console.warn` | Logger for Redis evaluation errors |
 | `clientIp` | `TRUST_PROXY` (`trustProxy`) | `0` (proxy headers ignored, result `null`) | Behind Traefik set `TRUST_PROXY=1`; without it all callers of a tenant share the key `unknown` |

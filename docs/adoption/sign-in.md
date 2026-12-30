@@ -100,6 +100,8 @@ export function createSessions(client: DbClient, redis: Redis | null, secret: st
 | `createSessionManager` | `cookieName`, `service` | `af_<svc>_session` | `cookieName` overrides `sessionCookieName(service)` |
 | `createSessionManager` | `store` | `undefined` (stateless) | With `store`, cookie holds a random ID and store persists its SHA-256 hash |
 | `createSessionManager` | `secrets` / `secret` | — | Pass `[current, previous?]` explicitly; validates both with `assertSecrets`. Does not read `AUTH_SESSION_SECRET`; `getSessionSecret(env)` reads it or its `_FILE` variant |
+| `assertProductionAuthSecrets` | `env` | `process.env` | Throws in `NODE_ENV=production` when `AUTH_SESSION_SECRET` (or `_FILE`) is missing, blank, or a placeholder (`isPlaceholderSecret`); no-op outside production |
+| `resolveSessionSecret` | `env`, `devKey` (`ResolveSessionSecretOptions`) | `process.env`, `'af/core/dev-session-secret'` | Calls `assertProductionAuthSecrets(env)`; outside production returns a random hex secret cached on `globalThis` via `Symbol.for(devKey)` when `AUTH_SESSION_SECRET` is unset |
 | `createSessionManager` | `idleTimeoutSeconds`, `maxAgeSeconds` | `undefined`, `604_800` (7d) | `idleTimeoutSeconds` requires `store` |
 | `createSessionManager` | `touchIntervalMs` | `60_000` (1m) | Minimum ms between `store.touch` writes; `0` = every `get()`; never more than half of `idleTimeoutSeconds`; idle expiry may be earlier by at most `touchIntervalMs` |
 | `createSessionManager` | `publicUrl`, `secure`, `path`, `sameSite` | `secure: true` unless `publicUrl` starts with `http://`, `path: '/'`, `sameSite: 'lax'` | `clearSessionCookie` uses the same `path`, `sameSite`, and `secure` attributes |
