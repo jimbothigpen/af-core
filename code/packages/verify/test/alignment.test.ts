@@ -1144,3 +1144,46 @@ describe('AST call-context detectors for SQL, headers/secrets, and endpoints', (
     })).toEqual(['src/client.ts']);
   });
 });
+
+describe('a package-free second process', () => {
+  const readers = catalogue.find((item) => item.id === 'env-readers')!;
+  const contract = catalogue.find((item) => item.id === 'env-contract')!;
+  const files: Record<string, string> = {
+    ...config({}),
+    'af-verify.json': JSON.stringify({ processes: [{ entry: 'src/proxy/server.ts', env: 'src/proxy/env.ts' }] }),
+    'src/app.ts': `import { getEnvInt } from '@agent-fabric/core/config';\nimport { defineServiceEnv } from '@agent-fabric/core/contract';\ngetEnvInt('X', 1);\ndefineServiceEnv('af-xyz', {});`,
+    'src/proxy/env.ts': `
+      export const envContract = { PROXY_PORT: 'listen port', PROXY_TOKEN_FILE: 'token file' };
+      import { readFileSync } from 'node:fs';
+      export const port = Number(process.env.PROXY_PORT ?? 2375);
+      export const token = readFileSync(process.env.PROXY_TOKEN_FILE!, 'utf8');`,
+    'src/proxy/server.ts': `import { port } from './env.js';\nexport const listening = port;`,
+  };
+
+  it('has its own env reader and env contract without an exception', () => {
+    const report = checkAlignment(service(files), [readers, contract]);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'env-readers')).toBe('used');
+    expect(state(report, 'env-contract')).toBe('used');
+  });
+
+  it('reads the environment only in its env reader', () => {
+    const report = checkAlignment(service({
+      ...files,
+      'src/proxy/server.ts': `import { port } from './env.js';\nexport const listening = Number(process.env.PROXY_PORT ?? port);`,
+    }), [readers, contract]);
+    expect(state(report, 'env-readers')).toBe('own');
+    expect(state(report, 'env-contract')).toBe('own');
+    expect(report.errors.join('\n')).not.toContain('src/proxy/env.ts');
+  });
+
+  it('gets nothing when it loads a package', () => {
+    const report = checkAlignment(service({
+      ...files,
+      'src/proxy/server.ts': `import 'left-pad';\nimport { port } from './env.js';\nexport const listening = port;`,
+    }), [readers, contract]);
+    expect(report.errors.join('\n')).toContain('processes[0]');
+    expect(state(report, 'env-readers')).toBe('own');
+    expect(state(report, 'env-contract')).toBe('own');
+  });
+});
