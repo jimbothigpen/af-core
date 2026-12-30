@@ -1167,6 +1167,24 @@ describe('readSession', () => {
     expect(findById).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('returns null when mapUser rejects the user (async: %s)', async (asyncMapper) => {
+    const sessionManager = newManager();
+    const { setCookie } = createLocalUserSession(sessionManager, user);
+    const { store } = storeWith({ ...user, isActive: true });
+    const mapUser = vi.fn(() => asyncMapper ? Promise.resolve(null) : null);
+    const read = await readSession<string>(requestWith(setCookie), {
+      cookieName: COOKIE,
+      sessionManager,
+      localUserStore: store,
+      mapUser,
+    });
+    expect(read).toBeNull();
+    expect(mapUser).toHaveBeenCalledWith(
+      expect.objectContaining({ sub: user.id }),
+      expect.objectContaining({ subject: user.id, roles: ['admin'] }),
+    );
+  });
+
   it('applies mapUser to the payload and the verified actor', async () => {
     const sessionManager = newManager();
     const { setCookie } = createLocalUserSession(sessionManager, user);
