@@ -14,7 +14,7 @@ describe('findSslAddressParams', () => {
   });
 
   it('returns nothing for an address without SSL parameters', () => {
-    expect(findSslAddressParams('postgres://u:sslmode@h/sslmode?application_name=ssl')).toEqual([]);
+    expect(findSslAddressParams('postgres://sslmode@h/sslmode?application_name=ssl')).toEqual([]);
   });
 });
 
