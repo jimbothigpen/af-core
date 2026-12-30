@@ -28,7 +28,7 @@ import {
 } from '../../src/auth/local.js';
 import { createDbLocalUserStore } from '../../src/auth/localDb.js';
 import { createSessionManager } from '../../src/auth/session.js';
-import { readSession } from '../../src/auth/index.js';
+import { assertProductionAuthSecrets, readSession, resolveSessionSecret } from '../../src/auth/index.js';
 
 // Watches every scrypt derivation; `delayMs` stands in for a loaded runner.
 const kdf = vi.hoisted(() => ({ calls: [] as string[], delayMs: null as null | (() => number) }));
@@ -1178,5 +1178,98 @@ describe('readSession', () => {
       mapUser: (payload, actor) => `${payload.sub}:${actor?.roles?.join(',')}`,
     });
     expect(read).toBe('usr-1:admin');
+  });
+});
+
+describe('assertProductionAuthSecrets', () => {
+  const production = (secret?: string): NodeJS.ProcessEnv => ({
+    NODE_ENV: 'production',
+    ...(secret === undefined ? {} : { AUTH_SESSION_SECRET: secret }),
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['blank', '   '],
+    ['a placeholder', 'change-me'],
+  ])('throws in production when the secret is %s', (_label, secret) => {
+    expect(() => assertProductionAuthSecrets(production(secret))).toThrow(/AUTH_SESSION_SECRET/);
+  });
+
+  it('accepts a configured secret in production', () => {
+    expect(() => assertProductionAuthSecrets(production('k9'.repeat(32)))).not.toThrow();
+  });
+
+  it('does not check outside production', () => {
+    expect(() => assertProductionAuthSecrets({ NODE_ENV: 'development' })).not.toThrow();
+    expect(() => assertProductionAuthSecrets({ NODE_ENV: 'test', AUTH_SESSION_SECRET: 'change-me' })).not.toThrow();
+  });
+
+  it('reads process.env by default', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('AUTH_SESSION_SECRET', '');
+    try {
+      expect(() => assertProductionAuthSecrets()).toThrow(/AUTH_SESSION_SECRET/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('resolveSessionSecret', () => {
+  const configured = 'k9'.repeat(32);
+
+  it.each(['production', 'development'])('returns the configured secret in %s', (nodeEnv) => {
+    const env = { NODE_ENV: nodeEnv, AUTH_SESSION_SECRET: configured };
+    expect(resolveSessionSecret({ env })).toBe(configured);
+  });
+
+  it('reads AUTH_SESSION_SECRET_FILE', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'af-session-secret-'));
+    try {
+      const file = join(dir, 'secret');
+      writeFileSync(file, configured);
+      expect(resolveSessionSecret({ env: { NODE_ENV: 'production', AUTH_SESSION_SECRET_FILE: file } })).toBe(configured);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([undefined, '', '   '])('throws in production when the secret is %j', (secret) => {
+    const env = { NODE_ENV: 'production', AUTH_SESSION_SECRET: secret };
+    expect(() => resolveSessionSecret({ env })).toThrow('AUTH_SESSION_SECRET is required in production');
+  });
+
+  it('throws in production for a placeholder secret', () => {
+    const env = { NODE_ENV: 'production', AUTH_SESSION_SECRET: 'change-me' };
+    expect(() => resolveSessionSecret({ env })).toThrow(/placeholder/);
+  });
+
+  it('caches one ephemeral 64-hex secret per devKey outside production', () => {
+    const keys = ['af/test/dev-secret-a', 'af/test/dev-secret-b'] as const;
+    const env = { NODE_ENV: 'development' };
+    try {
+      const first = resolveSessionSecret({ env, devKey: keys[0] });
+      expect(first).toMatch(/^[0-9a-f]{64}$/);
+      expect(resolveSessionSecret({ env: { NODE_ENV: 'test' }, devKey: keys[0] })).toBe(first);
+      expect((globalThis as Record<symbol, unknown>)[Symbol.for(keys[0])]).toBe(first);
+      expect(resolveSessionSecret({ env, devKey: keys[1] })).not.toBe(first);
+    } finally {
+      for (const key of keys) delete (globalThis as Record<symbol, unknown>)[Symbol.for(key)];
+    }
+  });
+
+  it('uses process.env and the default cache key when called without options', () => {
+    const slot = Symbol.for('af/core/dev-session-secret');
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('AUTH_SESSION_SECRET', '');
+    try {
+      const secret = resolveSessionSecret();
+      expect(secret).toMatch(/^[0-9a-f]{64}$/);
+      expect((globalThis as Record<symbol, unknown>)[slot]).toBe(secret);
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[slot];
+      vi.unstubAllEnvs();
+    }
   });
 });

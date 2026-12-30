@@ -446,6 +446,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     title: 'Signed browser sessions and session stores',
     exports: {
       '@agent-fabric/core/auth': [
+        'assertProductionAuthSecrets',
         'clearSessionCookie',
         'createCatchAllRoute',
         'createLoginCapabilitiesHandler',
@@ -460,6 +461,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'isSecureCookie',
         'parseCookies',
         'readSession',
+        'resolveSessionSecret',
       ],
     },
     appliesWhen: 'The service authenticates browser users with signed session cookies.',
