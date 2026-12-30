@@ -6,7 +6,7 @@ const BASE = 'https://app.test/api/infra-settings';
 const STATUS = { database: { ok: true }, redis: { ok: false }, storage: { ok: true } };
 
 const stored = () => ({
-  database: { url: 'postgres://app:pw-in-url@db:5432/app', password: 'pw-plain', poolSize: 5 },
+  database: { url: 'postgres://app:pw-in-url@db.example.test:5432/app', password: 'pw-plain', poolSize: 5 },
   redis: { url: 'redis://cache:6379' },
   s3: { bucket: 'files', accessKeyId: 'AKIA-plain', secretAccessKey: 'sk-plain' },
   vault: { token: 12345, credentials: { value: 'nested-plain' } },
@@ -153,7 +153,7 @@ describe('createInfraSettingsRoutes', () => {
   it('adds latencyMs and hides the text of a failed test', async () => {
     const context = setup({
       testTarget: async () => {
-        throw new Error('cannot reach postgres://app:pw-plain@db');
+        throw new Error('cannot reach postgres://app:pw-plain@db.example.test');
       },
     });
     const response = await context.routes(send('POST', { target: 'postgres' }, `${BASE}/test`));
@@ -162,7 +162,7 @@ describe('createInfraSettingsRoutes', () => {
 
   it('redacts credentials a test result or status carries', async () => {
     const context = setup({
-      testTarget: async () => ({ ok: false, error: 'bad postgres://app:pw-plain@db' }),
+      testTarget: async () => ({ ok: false, error: 'bad postgres://app:pw-plain@db.example.test' }),
       healthCheck: async () => ({ ...STATUS, database: { ok: false, error: 'redis://:pw-plain@h' } }),
     });
     for (const request of [send('GET'), send('POST', { target: 'postgres' }, `${BASE}/test`)]) {
