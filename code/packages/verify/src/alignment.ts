@@ -688,9 +688,20 @@ function headerContextName(node: ts.Node): string | undefined {
     const isHeaderMap = (t.isPropertyAssignment(obj.parent) && /^headers$/i.test(obj.parent.name.getText())) ||
       (t.isNewExpression(obj.parent) && callee(obj.parent) === 'Headers') ||
       /headers?/i.test(holderName(obj));
-    if (!isHeaderMap) return undefined;
-    if (t.isComputedPropertyName(node.name)) return resolveExprText(node.name.expression);
-    return literalText(node.name) ?? (t.isIdentifier(node.name) ? node.name.text : undefined);
+    if (isHeaderMap) {
+      if (t.isComputedPropertyName(node.name)) return resolveExprText(node.name.expression);
+      return literalText(node.name) ?? (t.isIdentifier(node.name) ? node.name.text : undefined);
+    }
+    // Next.js `headers: [{ key: 'Content-Security-Policy', value: '...' }]`.
+    if (node.name.getText() === 'key' && t.isArrayLiteralExpression(obj.parent)) {
+      const outer = obj.parent;
+      const isHeaderList = (t.isPropertyAssignment(outer.parent) && /^headers$/i.test(outer.parent.name.getText())) ||
+        /headers?/i.test(holderName(outer));
+      if (isHeaderList && obj.properties.some((prop) => t.isPropertyAssignment(prop) && prop.name.getText() === 'value')) {
+        return resolveExprText(node.initializer);
+      }
+    }
+    return undefined;
   }
   if (t.isArrayLiteralExpression(node) && node.elements.length === 2 && t.isArrayLiteralExpression(node.parent)) {
     const outer = node.parent;
@@ -962,11 +973,6 @@ function matchingRouteLines(scan: Scan, spec: RouteSpec): number[] {
     if (!t.isCallExpression(node)) return;
     const target = callee(node);
     if (!target) return;
-    if (target === 'route' && /^(?:get|post|put|patch|delete|head|options)$/i.test(literalText(node.arguments[0]) ?? '')) {
-      const path = literalText(node.arguments[1]);
-      if (path && spec.pattern.test(path)) lines.push(lineOf(node));
-      return;
-    }
     const dot = target.lastIndexOf('.');
     if (dot < 0) return;
     const receiver = target.slice(0, dot);
