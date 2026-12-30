@@ -415,6 +415,34 @@ const session = createSessionInfoHandler({ authenticate });
 const capabilities = createLoginCapabilitiesHandler({ store });
 ```
 
+### Runtime setup routes (OIDC test, infrastructure settings)
+
+`setupComplete` and the runtime OIDC settings are ordinary settings: declare them in your `defineSettings` schema and serve them with `createSettingsRoutes` (`/api/settings`). There is no separate setup-complete route.
+
+`createOidcTestHandler({ authorize })` (`@agent-fabric/core/auth`) serves `POST /api/oidc-tests` (option `path`) with `{ "issuer": "https://..." }`. It runs discovery through `safeFetch` (private addresses refused, 8 s timeout) and answers `200 { ok: true, latencyMs, issuer, authorizationEndpoint, tokenEndpoint }` or `200 { ok: false, latencyMs, error }`; a missing issuer is `400 invalid_request`.
+
+`createInfraSettingsRoutes(options)` (`@agent-fabric/core/config`) serves, under `basePath` (default `/api/infra-settings`):
+
+| Request | Answer |
+| --- | --- |
+| `GET` | `{ config, status, locked }`; `status` is `healthCheck()` (`{ database, redis, storage }`) |
+| `PATCH` or `POST` | `saveConfig(body)`, audit `infra_config.update`, `{ config, restartRequired: true }` |
+| `POST /test` with `{ target: 'postgres' \| 'redis' \| 's3', config? }` | `testTarget(target, config)` as `{ ok, latencyMs, ... }` |
+
+```ts
+const infra = createInfraSettingsRoutes({
+  authorize: (request, action) => authenticate(request), // action: 'read' | 'update' | 'test'
+  getConfig,
+  saveConfig,
+  healthCheck,
+  testTarget,
+  audit: auditStore,
+  secretPaths: ['s3.roleArn'], // only for secrets the field name does not show
+});
+```
+
+Both routes are admin only (role `admin` or `*`) and check CSRF on writes (`csrf`, `false` to disable). Secrets are returned as `********`: fields with secret-like names, `secretPaths`, encrypted values and text carrying credentials. `saveConfig` and `testTarget` receive the body as sent, so **they must treat `********` as "keep the stored secret"**. Saving answers `403 infra_config_locked` only when `INFRA_CONFIG_LOCKED` is exactly `true`; testing stays available.
+
 ### API Key & Audit Routes (`@agent-fabric/core/auth`)
 
 - `createApiKeyRoutes({ store, authenticate, allowedScopes, scopeRules, defaultScopes, canManageAll, audit, onError, userId, service })`: Web-Standard router (default `basePath: '/api/keys'`) for `GET` (list), `POST` (create `{ name, scopes?, expiresInDays?, rateLimitRpm? }`, returning plain `key` once), and `DELETE /:id` (revoke) with tenant isolation (pass `store: (tenantId) => createDbApiKeyStore(db, { tenantId, service })` when serving multiple tenants), own-key vs `canManageAll` visibility, and scope-grant checks. When `service` is given, `<service>:admin` (or `*`) counts as admin (`canManageAll`) and may grant `<service>:*` scopes. By default (`userId` omitted), `api_keys.user_id` stays `null` (including for `local` users) and `created_by` records `actor.subject`.

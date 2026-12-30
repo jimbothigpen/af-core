@@ -288,6 +288,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'infra-settings-routes',
+    area: 'config',
+    title: 'API to read, save and test infrastructure settings',
+    exports: {
+      '@agent-fabric/core/config': ['createInfraSettingsRoutes'],
+    },
+    appliesWhen: 'The service lets admins change its database, Redis or object storage settings.',
+    replaces: ['custom /api/infra-settings or first-run setup routes', 'hand-built connection test routes'],
+    required: false,
+  }),
+  entry({
     id: 'settings-store',
     area: 'config',
     title: 'Runtime settings manager and DB store',
@@ -543,6 +554,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'createOidcClient',
         'createOidcHandlers',
         'createOidcRoutes',
+        'createOidcTestHandler',
         'extractGroups',
         'identityFromClaims',
         'resolveOidcAccess',
