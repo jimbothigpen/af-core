@@ -47,6 +47,20 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - **`http`** — Verifies `/api/health`, `/api/ready`, `/api/mcp` (`405` on `GET`, `401` + `WWW-Authenticate: Bearer` on unauthenticated `POST`), and optional authenticated MCP calls via `AF_VERIFY_MCP_TOKEN`.
 - **`mcp-events`** — Verifies `/api/capabilities`, `server/discover`, legacy `initialize`, `thing.happened` event names, descriptions, `payloadSchema`, and `capabilities` vs `events/list` agreement when `--url` is supplied (passes when a service has no events). The key in `AF_VERIFY_MCP_TOKEN` needs the scopes of all events.
 
+### Package-free processes (`af-verify.json`)
+
+For services that run a second standalone process in an image without `node_modules` (so it cannot import `@agent-fabric/core`), declare `processes` in `af-verify.json` as an array of `{ entry, env }` service-relative paths:
+
+```json
+{
+  "processes": [
+    { "entry": "src/proxy/server.ts", "env": "src/proxy/env.ts" }
+  ]
+}
+```
+
+`af-verify` verifies that `entry` and its transitive imports load only Node built-ins (excluding `node:module`) and service-local files, that `env` is reachable from `entry`, and that `env` exports `envContract` as an object literal of the environment variable names it reads so the process passes `env-read`, `env-docs`, `env-readers`, and `env-contract`.
+
 ## Walk
 
 `af-verify --only walk --local <dir>` or `--url <base-url> --cookie-file <file> [--write]` goes through a service in a real browser (needs `playwright-core`). Steps: [docs/adoption/walk.md](https://github.com/jimbothigpen/af-core/blob/main/docs/adoption/walk.md).

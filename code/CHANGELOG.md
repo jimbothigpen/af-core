@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `buildSecurityHeaders` and `applySecurityHeaders` in `@agent-fabric/core/ops` accept `referrerPolicy`, `pathname`, and `pathOverrides` (`SecurityHeadersPathOverride`) for exact and `/*` prefix header overrides. (`4e246c4f`)
+- **Non-breaking** (`@agent-fabric/core`): `authenticateActor` and `authenticateApiKey` in `@agent-fabric/core/auth` accept `resolveAfKey` (`AfKeyResolver`) for in-process `af_live_*` key resolution without HTTP self-introspection. (`c5b86245`)
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify.json` supports a `processes` array (`[{ entry, env }]`) so a package-free second process with its own env reader and `envContract` passes `env-read`, `env-docs`, `env-readers`, and `env-contract`. (`b14233da`)
+- **Non-breaking** (`@agent-fabric/core`): add `@agent-fabric/core/secrets/token` subpath (`signHmacToken`, `verifyHmacToken`, `signPayload`, `verifyPayload`, `timingSafeEqualString`) with zero external dependencies (`node:crypto` only). (`98d208f4`)
+
+### Fixed
+
+- **Non-breaking** (`tests`): widen `roleSettings.test.ts` stream idle-timeout test margins for loaded hosts. (`6a1cf55b`)
+- **Non-breaking** (`tests`): use a per-schema `lockKey` in `migrate.test.ts` to avoid PostgreSQL advisory-lock contention. (`1484bbeb`)
+
 ## 0.4.18 — 2026-12-29
 
 ### Added
