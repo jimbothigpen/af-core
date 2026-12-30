@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `onCapacity: 'evict' | 'deny'` on `CreateRateLimiterOptions` in `@agent-fabric/core/cache` to deny new unseen keys at `maxKeys` capacity without evicting live request windows. (`4a9182d9`)
+- **Non-breaking** (`@agent-fabric/core`): `createDbSingleton` (`CreateDbSingletonOptions`, `DbSingleton`) and `PgPoolOptions.allowExitOnIdle` in `@agent-fabric/core/db`. (`9e3f82d7`)
+- **Non-breaking** (`@agent-fabric/core`): `authenticateCoreRouteActor` (`AuthenticateCoreRouteActorOptions`) dual-auth helper in `@agent-fabric/core/auth`. (`e13263b2`)
+- **Non-breaking** (`@agent-fabric/core`): `assertProductionAuthSecrets` and `resolveSessionSecret` (`ResolveSessionSecretOptions`) in `@agent-fabric/core/auth` so production fails closed on missing, blank, or placeholder `AUTH_SESSION_SECRET`. (`3ba3d57f`)
 - **Non-breaking** (`@agent-fabric/core`): `buildAuditRow` and a `listAudit` `allTenants` option in `@agent-fabric/core/db`. (`67376ec9`)
 - **Non-breaking** (`@agent-fabric/core`): `SessionActor`, `SYSTEM_ADMIN_ACTOR`, and `actorFromAuth` in `@agent-fabric/core/auth`. (`063ba07c`)
 - **Non-breaking** (`@agent-fabric/core`): `readSession` in `core/auth`, an `AuditEntryInput.details` alias in `core/db`, and `McpLiveClient.callToolJson` in `core/mcp`. (`f25ba553`)
