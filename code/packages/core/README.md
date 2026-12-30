@@ -31,7 +31,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/testing` — opt-in `fakeOidcProvider`, `fakeAfKeys`, and `temporaryDb` service-test helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
-- `@agent-fabric/core/secrets/token` — zero-dependency (`node:crypto` only) HMAC token signing and constant-time verification (`signHmacToken`, `verifyHmacToken`, `signPayload`, `verifyPayload`, `timingSafeEqualString`) for standalone images without `node_modules`.
+- `@agent-fabric/core/secrets/token` — zero-dependency (`node:crypto` only) HMAC token signing and constant-time verification (`signHmacToken`, `verifyHmacToken`, `signPayload`, `verifyPayload`, `timingSafeEqualString`); the module can be bundled without core's dependencies.
 
 ## Blob Storage Streaming
 
@@ -189,13 +189,33 @@ a name-only warning.
 
 ### Zero-dependency HMAC tokens (`@agent-fabric/core/secrets/token`)
 
-`@agent-fabric/core/secrets/token` uses only `node:crypto` with zero external
-dependencies so standalone processes without `node_modules` can import it directly
-(all symbols are also re-exported from `@agent-fabric/core/secrets`):
+`@agent-fabric/core/secrets/token` imports only `node:crypto`, so a bundler can
+inline it without core's dependencies (all symbols are also re-exported from
+`@agent-fabric/core/secrets`):
 
 - `signHmacToken(payload, secret, { algorithm? })` / `verifyHmacToken(token, secret, { algorithm? })`: sign and constant-time verify `<base64url(payload)>.<base64url(hmac)>` tokens (default `sha256`; also `sha384` / `sha512`).
 - `signPayload(payload, secret, { algorithm?, ttlSeconds?, nowMs? })` / `verifyPayload(token, secret, { algorithm?, nowMs?, clockSkewSeconds?, requireExp? })`: sign JSON object payloads (setting epoch-second `exp` when `ttlSeconds` is provided) and return `{ valid: true, payload }` or `{ valid: false, reason: 'malformed' | 'invalid_signature' | 'expired' }`.
 - `timingSafeEqualString(a, b)`: constant-time UTF-8 string comparison without length-leak early returns.
+
+#### Proxies in images without `node_modules`
+
+An unbundled process in such an image cannot import this subpath, because the
+package is not there. This applies to the proxies of `af-agnt` and `af-orch`:
+
+- **Proxy declared in `processes` of `af-verify.json`:** do not import the
+  subpath. `af-verify` reads the source and allows only Node built-ins and files
+  of the service, so it refuses the import even if the build bundles it. The
+  proxy keeps its own `node:crypto` code. If that code is why the service has the
+  `secret-encryption` exception, keep the exception.
+- **Bundled proxy:** to use the subpath, bundle the proxy at build time (for
+  example `esbuild <entry> --bundle --platform=node --format=esm`) so the image
+  needs no `node_modules`, and remove its `processes` entry. `af-verify` then
+  checks it like any other service code, including the environment rules for its
+  env reader.
+
+`secret-encryption` covers the whole service. Drop the exception only when no
+file of the service, the proxy included, has its own `timingSafeEqual` or
+`createCipheriv`/`createDecipheriv` code. These helpers do not encrypt.
 
 ## Agent Streaming
 
