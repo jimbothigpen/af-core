@@ -343,6 +343,9 @@ export type {
   OidcOnUserResult,
 } from './oidcHandlers.js';
 
+export { upsertOidcUser } from './oidcUsers.js';
+export type { OidcUserRecord, OidcUserUpsertInput } from './oidcUsers.js';
+
 export { createOidcRoutes } from './oidcRoutes.js';
 export type { OidcRoutesOptions } from './oidcRoutes.js';
 

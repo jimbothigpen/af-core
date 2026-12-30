@@ -91,6 +91,78 @@ const RAW_TAILWIND_COLOR_RE =
 const ARBITRARY_SIZE_RE =
   /(?<![A-Za-z0-9_-])(?:(?:[a-z0-9-]+:)*)(?:w|min-w|max-w|h|min-h|max-h|size|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|gap-x|gap-y|space-x|space-y|text|rounded|top|right|bottom|left|inset)-\[(?!#|rgb|hsl|oklch|oklab)[^\]]+\](?![A-Za-z0-9_-])/g;
 
+function scanTailwindTokensInText(
+  file: string,
+  line: number,
+  text: string,
+  severity: UiFindingSeverity,
+  out: UiFinding[],
+): void {
+  for (const match of text.matchAll(RAW_TAILWIND_COLOR_RE)) {
+    out.push({
+      file,
+      line,
+      kind: 'raw-tailwind-color',
+      severity,
+      message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
+    });
+  }
+  for (const match of text.matchAll(ARBITRARY_SIZE_RE)) {
+    out.push({
+      file,
+      line,
+      kind: 'arbitrary-size-class',
+      severity,
+      message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
+    });
+  }
+}
+
+function findTailwindTokenFindings(
+  file: string,
+  sf: ts.SourceFile,
+  severity: UiFindingSeverity,
+): UiFinding[] {
+  const tsCompiler = getTs();
+  const out: UiFinding[] = [];
+  const visit = (node: ts.Node, inClassContext: boolean): void => {
+    if (tsCompiler.isJsxAttribute(node)) {
+      const attrName = node.name.getText(sf);
+      if ((attrName === 'className' || attrName === 'class') && node.initializer) {
+        visit(node.initializer, true);
+      }
+      return;
+    }
+    if (
+      tsCompiler.isCallExpression(node) &&
+      tsCompiler.isIdentifier(node.expression) &&
+      (node.expression.text === 'cn' || node.expression.text === 'cx')
+    ) {
+      for (const arg of node.arguments) {
+        visit(arg, true);
+      }
+      return;
+    }
+    if (inClassContext) {
+      if (tsCompiler.isStringLiteralLike(node)) {
+        scanTailwindTokensInText(file, lineOfNode(sf, node), node.text, severity, out);
+        return;
+      }
+      if (tsCompiler.isTemplateExpression(node)) {
+        scanTailwindTokensInText(file, lineOfNode(sf, node.head), node.head.text, severity, out);
+        for (const span of node.templateSpans) {
+          visit(span.expression, true);
+          scanTailwindTokensInText(file, lineOfNode(sf, span.literal), span.literal.text, severity, out);
+        }
+        return;
+      }
+    }
+    tsCompiler.forEachChild(node, (child) => visit(child, inClassContext));
+  };
+  visit(sf, false);
+  return out;
+}
+
 const CSS_GLOBAL_SELECTOR_RE =
   /(?:^|[},{;])\s*(?::root\b|html(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|body(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])?\b|\*(?:::[a-z-]+)?)\s*(?:,|\{)/g;
 
@@ -400,25 +472,32 @@ function collectCssFiles(rootDir: string): string[] {
   return collectFilesWithExtensions(rootDir, CSS_SOURCE_DIRS, CSS_EXTENSIONS);
 }
 
-function findDirectSidebarImports(cleaned: string): number[] {
+function findDirectSidebarImports(sf: ts.SourceFile): number[] {
+  const tsCompiler = getTs();
   const lines: number[] = [];
 
-  const defaultImportRe = /(?:^|[;\n])\s*import\s+Sidebar\s*(?:,|\bfrom\b)/g;
-  for (const match of cleaned.matchAll(defaultImportRe)) {
-    lines.push(lineNumberAt(cleaned, match.index ?? 0));
-  }
+  for (const stmt of sf.statements) {
+    if (
+      !tsCompiler.isImportDeclaration(stmt) ||
+      !tsCompiler.isStringLiteral(stmt.moduleSpecifier)
+    ) {
+      continue;
+    }
+    const mod = stmt.moduleSpecifier.text;
+    if (mod !== '@agent-fabric/core' && !mod.startsWith('@agent-fabric/core/')) continue;
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly) continue;
 
-  const namedImportRe = /(?:^|[;\n])\s*import\s+(?!type\b)(?:\*\s+as\s+\w+\s*,)?\s*\{([^}]+)\}\s*from\s*['"][^'"]+['"]/g;
-  for (const match of cleaned.matchAll(namedImportRe)) {
-    const clause = match[1] ?? '';
-    const specifiers = clause.split(',').map((part) => part.trim()).filter(Boolean);
-    for (const spec of specifiers) {
-      if (/^type\s+/.test(spec)) continue;
-      const parts = spec.split(/\s+as\s+/);
-      const imported = parts[0]?.trim();
-      const local = parts[1]?.trim();
-      if (imported === 'Sidebar' || local === 'Sidebar') {
-        lines.push(lineNumberAt(cleaned, match.index ?? 0));
+    if (clause.name?.text === 'Sidebar') {
+      lines.push(lineOfNode(sf, clause.name));
+    }
+    if (clause.namedBindings && tsCompiler.isNamedImports(clause.namedBindings)) {
+      for (const spec of clause.namedBindings.elements) {
+        if (spec.isTypeOnly) continue;
+        const imported = (spec.propertyName ?? spec.name).text;
+        if (imported === 'Sidebar') {
+          lines.push(lineOfNode(sf, spec));
+        }
       }
     }
   }
@@ -481,26 +560,58 @@ function findAppShellSlotFindings(cleaned: string): Array<{ line: number; slot: 
   return results;
 }
 
-function findCustomChromeDefinitions(cleaned: string): Array<{ line: number; name: string }> {
+function jsxTagIdentifier(tag: ts.JsxTagNameExpression): string | undefined {
+  const tsCompiler = getTs();
+  return tsCompiler.isIdentifier(tag) ? tag.text : undefined;
+}
+
+function enclosingComponentName(node: ts.Node, fallback: string): string {
+  const tsCompiler = getTs();
+  let cur: ts.Node | undefined = node.parent;
+  while (cur) {
+    if (tsCompiler.isFunctionDeclaration(cur) && cur.name) return cur.name.text;
+    if (tsCompiler.isVariableDeclaration(cur) && tsCompiler.isIdentifier(cur.name)) {
+      return cur.name.text;
+    }
+    if (tsCompiler.isClassDeclaration(cur) && cur.name) return cur.name.text;
+    if (tsCompiler.isMethodDeclaration(cur) && tsCompiler.isIdentifier(cur.name)) {
+      return cur.name.text;
+    }
+    cur = cur.parent;
+  }
+  return fallback;
+}
+
+const CHROME_COMPONENT_NAME_RE =
+  /(?:Chrome|Sidebar|NavDrawer|Drawer|Navbar|NavBar|SideNav|TopNav|AppNav|Shell)$/i;
+const CHROME_FILE_PATH_RE =
+  /(?:^|\/)(?:layout|chrome|app-chrome|sidebar|nav-drawer)\.[jt]sx?$/i;
+
+function findCustomChromeDefinitions(rel: string, sf: ts.SourceFile): Array<{ line: number; name: string }> {
+  const tsCompiler = getTs();
   const results: Array<{ line: number; name: string }> = [];
-  const fnOrClassRe =
-    /(?:^|[;\n])\s*(?:export\s+(?:default\s+)?)?(?:function\*?\s+|class\s+)(AppChrome|Sidebar)\b/g;
-  for (const match of cleaned.matchAll(fnOrClassRe)) {
-    results.push({
-      line: lineNumberAt(cleaned, match.index ?? 0),
-      name: match[1]!,
-    });
-  }
+  const isChromeFile = CHROME_FILE_PATH_RE.test(rel);
 
-  const varRe =
-    /(?:^|[;\n])\s*(?:export\s+)?(?:const|let|var)\s+(AppChrome|Sidebar)\s*(?::[^=\n]+)?=/g;
-  for (const match of cleaned.matchAll(varRe)) {
-    results.push({
-      line: lineNumberAt(cleaned, match.index ?? 0),
-      name: match[1]!,
-    });
-  }
+  const visit = (node: ts.Node): void => {
+    const tag = tsCompiler.isJsxElement(node)
+      ? jsxTagIdentifier(node.openingElement.tagName)
+      : tsCompiler.isJsxSelfClosingElement(node)
+        ? jsxTagIdentifier(node.tagName)
+        : undefined;
+    if (tag === 'aside' || tag === 'nav') {
+      const name = enclosingComponentName(node, `<${tag}>`);
+      if (isChromeFile || CHROME_COMPONENT_NAME_RE.test(name)) {
+        results.push({
+          line: lineOfNode(sf, node),
+          name,
+        });
+      }
+      return;
+    }
+    tsCompiler.forEachChild(node, visit);
+  };
 
+  tsCompiler.forEachChild(sf, visit);
   return results;
 }
 
@@ -1218,8 +1329,68 @@ function checkTailwindConfig(dir: string): UiFinding[] {
   ];
 }
 
-function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
-  if (basename(rel).toLowerCase() !== 'globals.css') return [];
+function collectRootLayoutCssImports(dir: string, layoutRel: string): Set<string> {
+  const tsCompiler = getTs();
+  const imported = new Set<string>();
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, layoutRel), 'utf8');
+  } catch {
+    return imported;
+  }
+  const sf = parseSourceFile(layoutRel, raw);
+  const layoutDir = dirname(join(dir, layoutRel));
+
+  const addSpec = (spec: string): void => {
+    if (!spec.toLowerCase().endsWith('.css')) return;
+    if (spec.startsWith('./') || spec.startsWith('../')) {
+      const relCss = relative(dir, resolve(layoutDir, spec)).replace(/\\/g, '/');
+      if (relCss && !relCss.startsWith('..')) imported.add(relCss);
+      return;
+    }
+    if (spec.startsWith('@/') || spec.startsWith('~/')) {
+      const sub = spec.slice(2);
+      if (existsSync(join(dir, 'src', sub))) {
+        imported.add(`src/${sub}`.replace(/\\/g, '/'));
+      } else if (existsSync(join(dir, sub))) {
+        imported.add(sub.replace(/\\/g, '/'));
+      }
+    }
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (
+      tsCompiler.isImportDeclaration(node) &&
+      !node.importClause?.isTypeOnly &&
+      tsCompiler.isStringLiteral(node.moduleSpecifier)
+    ) {
+      addSpec(node.moduleSpecifier.text);
+    } else if (
+      tsCompiler.isCallExpression(node) &&
+      tsCompiler.isIdentifier(node.expression) &&
+      node.expression.text === 'require' &&
+      node.arguments.length === 1 &&
+      tsCompiler.isStringLiteral(node.arguments[0]!)
+    ) {
+      addSpec(node.arguments[0]!.text);
+    }
+    tsCompiler.forEachChild(node, visit);
+  };
+
+  tsCompiler.forEachChild(sf, visit);
+  return imported;
+}
+
+function checkStrictGlobalsCss(
+  rel: string,
+  cleaned: string,
+  layoutCssFiles: ReadonlySet<string>,
+): UiFinding[] {
+  const normalizedRel = rel.replace(/\\/g, '/');
+  if (basename(rel).toLowerCase() !== 'globals.css' && !layoutCssFiles.has(normalizedRel)) {
+    return [];
+  }
+  const fileLabel = basename(rel);
   const findings: UiFinding[] = [];
   const lines = cleaned.split(/\r?\n/);
   const allowedCoreImport =
@@ -1240,7 +1411,7 @@ function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
       kind: 'invalid-globals-css',
       severity: 'error',
       message:
-        'globals.css may only import @agent-fabric/core/styles.css and @tailwind directives',
+        `${fileLabel} may only import @agent-fabric/core/styles.css and @tailwind directives`,
     });
   });
   if (!hasCoreImport) {
@@ -1249,7 +1420,7 @@ function checkStrictGlobalsCss(rel: string, cleaned: string): UiFinding[] {
       line: 1,
       kind: 'invalid-globals-css',
       severity: 'error',
-      message: 'globals.css must import @agent-fabric/core/styles.css',
+      message: `${fileLabel} must import @agent-fabric/core/styles.css`,
     });
   }
   return findings;
@@ -1405,18 +1576,131 @@ export function reportUnusedCoreParts(dir: string): string {
   return lines.join('\n');
 }
 
-/** Scans a service directory for Suite Chrome contract violations and token drift. */
-const SIGN_IN_PATH = /(?:log-?in|sign-?in)/i;
-const PASSWORD_INPUT = /<(?:input|Input)\b[^<]*?\btype\s*=\s*\{?\s*["']password["']/;
-const CORE_LOGIN_SCREEN = /import\s*\{[^}]*\bLoginScreen\b[^}]*\}\s*from\s*["']@agent-fabric\/core\/ui["']/;
-const CORE_SIGN_IN_ROUTE = /["'`]\/api\/auth\/(?:login\b|oidc\/login\b)/;
+const PASSWORD_CHANGE_PATH = /(?:change|reset|update|set|new)-?password/i;
+const CORE_SIGN_IN_ROUTE = /\/api\/auth\/(?:login\b|oidc\/login\b)/;
+const SIGN_IN_CONTEXT_RE = /(?:login|sign-?in|auth)/i;
+const SECRET_INPUT_HINT_RE =
+  /\b(?:secret|hmac|token|api[-_ ]?key|webhook|signing|bearer|credential|passphrase|private[-_ ]?key|client[-_ ]?secret|external)\b|new-password|hmacsecret|externaltoken|apikey/i;
+const SIGN_IN_INPUT_HINT_RE =
+  /\b(?:username|email|sign[- ]?in|log[- ]?in)\b|current-password/i;
+
+function exprContainsStringValue(node: ts.Node, target: string): boolean {
+  const tsCompiler = getTs();
+  if (tsCompiler.isStringLiteralLike(node)) return node.text === target;
+  let found = false;
+  tsCompiler.forEachChild(node, (child) => {
+    if (!found && exprContainsStringValue(child, target)) found = true;
+  });
+  return found;
+}
+
+function classifyPasswordInput(node: ts.JsxOpeningLikeElement): 'current-password' | 'password' | null {
+  const tsCompiler = getTs();
+  let hasPasswordType = false;
+  for (const attr of node.attributes.properties) {
+    if (!tsCompiler.isJsxAttribute(attr) || !tsCompiler.isIdentifier(attr.name) || !attr.initializer) {
+      continue;
+    }
+    if (
+      attr.name.text === 'autoComplete' &&
+      exprContainsStringValue(attr.initializer, 'current-password')
+    ) {
+      return 'current-password';
+    }
+    if (attr.name.text === 'type' && exprContainsStringValue(attr.initializer, 'password')) {
+      hasPasswordType = true;
+    }
+  }
+  return hasPasswordType ? 'password' : null;
+}
+
+function collectFormTextAndAttrSignals(formNode: ts.Node, sf: ts.SourceFile): {
+  passwordKind: 'current-password' | 'password' | null;
+  signals: string;
+} {
+  const tsCompiler = getTs();
+  let passwordKind: 'current-password' | 'password' | null = null;
+  const parts: string[] = [];
+
+  const visit = (cur: ts.Node): void => {
+    if (tsCompiler.isJsxElement(cur) || tsCompiler.isJsxSelfClosingElement(cur)) {
+      const opening = tsCompiler.isJsxElement(cur) ? cur.openingElement : cur;
+      const pw = classifyPasswordInput(opening);
+      if (pw === 'current-password') passwordKind = 'current-password';
+      else if (pw === 'password' && passwordKind === null) passwordKind = 'password';
+    }
+    if (tsCompiler.isStringLiteralLike(cur)) {
+      parts.push(cur.text);
+    } else if (tsCompiler.isJsxText(cur)) {
+      const text = cur.getText(sf).trim();
+      if (text) parts.push(text);
+    }
+    tsCompiler.forEachChild(cur, visit);
+  };
+
+  tsCompiler.forEachChild(formNode, visit);
+  return { passwordKind, signals: parts.join(' ') };
+}
+
+function isCustomSignInForm(rel: string, sf: ts.SourceFile, formNode: ts.JsxElement): boolean {
+  const { passwordKind, signals } = collectFormTextAndAttrSignals(formNode, sf);
+  if (passwordKind === null) return false;
+  if (passwordKind === 'current-password') return true;
+
+  const hasSignInInput = SIGN_IN_INPUT_HINT_RE.test(signals) || CORE_SIGN_IN_ROUTE.test(signals);
+  if (SECRET_INPUT_HINT_RE.test(signals) && !hasSignInInput) {
+    return false;
+  }
+
+  const componentName = enclosingComponentName(formNode, '');
+  return (
+    hasSignInInput ||
+    SIGN_IN_CONTEXT_RE.test(rel) ||
+    SIGN_IN_CONTEXT_RE.test(componentName)
+  );
+}
 
 /** The reason a file is a private sign-in view that core's `LoginPage` replaces, else `undefined`. */
-function findCustomLoginView(rel: string, cleaned: string): string | undefined {
-  if (SIGN_IN_PATH.test(rel) && PASSWORD_INPUT.test(cleaned)) return 'own sign-in form';
-  if (CORE_LOGIN_SCREEN.test(cleaned) && CORE_SIGN_IN_ROUTE.test(cleaned)) {
-    return 'own wiring of LoginScreen to the sign-in routes';
+function findCustomLoginView(rel: string, sf: ts.SourceFile): string | undefined {
+  const tsCompiler = getTs();
+  if (!PASSWORD_CHANGE_PATH.test(rel)) {
+    let hasLoginForm = false;
+    const visitForm = (node: ts.Node): void => {
+      if (hasLoginForm) return;
+      if (
+        tsCompiler.isJsxElement(node) &&
+        jsxTagIdentifier(node.openingElement.tagName) === 'form' &&
+        isCustomSignInForm(rel, sf, node)
+      ) {
+        hasLoginForm = true;
+        return;
+      }
+      tsCompiler.forEachChild(node, visitForm);
+    };
+    tsCompiler.forEachChild(sf, visitForm);
+    if (hasLoginForm) return 'own sign-in form';
   }
+
+  const importsLoginScreen = collectCoreImports(sf).some(
+    (imp) => !imp.isTypeOnly && imp.module === '@agent-fabric/core/ui' && imp.imported === 'LoginScreen',
+  );
+  if (importsLoginScreen) {
+    let wiresSignInRoute = false;
+    const visitRoute = (node: ts.Node): void => {
+      if (wiresSignInRoute) return;
+      if (
+        (tsCompiler.isStringLiteralLike(node) && CORE_SIGN_IN_ROUTE.test(node.text)) ||
+        (tsCompiler.isTemplateExpression(node) && CORE_SIGN_IN_ROUTE.test(node.getText(sf)))
+      ) {
+        wiresSignInRoute = true;
+        return;
+      }
+      tsCompiler.forEachChild(node, visitRoute);
+    };
+    tsCompiler.forEachChild(sf, visitRoute);
+    if (wiresSignInRoute) return 'own wiring of LoginScreen to the sign-in routes';
+  }
+
   return undefined;
 }
 
@@ -1479,6 +1763,8 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     findings.push(...checkCorePackageVersions(dir, options.publishedVersions));
   }
 
+  const layoutCssFiles = layoutRel ? collectRootLayoutCssImports(dir, layoutRel) : new Set<string>();
+
   const uiFiles = collectUiFiles(dir);
   for (const rel of uiFiles) {
     let raw: string;
@@ -1488,8 +1774,9 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       continue;
     }
     const cleaned = stripCommentsKeepLines(raw);
+    const sf = parseSourceFile(rel, raw);
 
-    for (const line of findDirectSidebarImports(cleaned)) {
+    for (const line of findDirectSidebarImports(sf)) {
       findings.push({
         file: rel,
         line,
@@ -1499,7 +1786,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
-    const customLogin = findCustomLoginView(rel, cleaned);
+    const customLogin = findCustomLoginView(rel, sf);
     if (customLogin) {
       if (exceptions.has(rel)) {
         usedExceptions.add(rel);
@@ -1523,7 +1810,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
-    for (const { line, name } of findCustomChromeDefinitions(cleaned)) {
+    for (const { line, name } of findCustomChromeDefinitions(rel, sf)) {
       findings.push({
         file: rel,
         line,
@@ -1540,28 +1827,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       suppressableFindings.push(...checkStrictUiFile(rel, raw));
     }
 
-    const lines = cleaned.split(/\r?\n/);
-    lines.forEach((lineText, idx) => {
-      const lineNo = idx + 1;
-      for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
-        suppressableFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'raw-tailwind-color',
-          severity: tokenSeverity,
-          message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
-        });
-      }
-      for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
-        suppressableFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'arbitrary-size-class',
-          severity: tokenSeverity,
-          message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
-        });
-      }
-    });
+    suppressableFindings.push(...findTailwindTokenFindings(rel, sf, tokenSeverity));
 
     if (exceptions.has(rel)) {
       if (suppressableFindings.length > 0) usedExceptions.add(rel);
@@ -1570,7 +1836,14 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     }
   }
 
-  for (const rel of collectCssFiles(dir)) {
+  const cssFiles = Array.from(
+    new Set([
+      ...collectCssFiles(dir),
+      ...[...layoutCssFiles].filter((f) => existsSync(join(dir, f))),
+    ]),
+  ).sort();
+
+  for (const rel of cssFiles) {
     let raw: string;
     try {
       raw = readFileSync(join(dir, rel), 'utf8');
@@ -1580,7 +1853,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
     const cleaned = stripCssCommentsKeepLines(raw);
     const cssFindings: UiFinding[] = [];
 
-    cssFindings.push(...checkStrictGlobalsCss(rel, cleaned));
+    cssFindings.push(...checkStrictGlobalsCss(rel, cleaned, layoutCssFiles));
 
     for (const match of cleaned.matchAll(CSS_GLOBAL_SELECTOR_RE)) {
       cssFindings.push({
@@ -1646,25 +1919,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
 
     const lines = cleaned.split(/\r?\n/);
     lines.forEach((lineText, idx) => {
-      const lineNo = idx + 1;
-      for (const match of lineText.matchAll(RAW_TAILWIND_COLOR_RE)) {
-        cssFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'raw-tailwind-color',
-          severity: tokenSeverity,
-          message: `raw Tailwind color class "${match[0]}" — prefer @agent-fabric/core tokens (af-light/af-dark/af-accent/af-status)`,
-        });
-      }
-      for (const match of lineText.matchAll(ARBITRARY_SIZE_RE)) {
-        cssFindings.push({
-          file: rel,
-          line: lineNo,
-          kind: 'arbitrary-size-class',
-          severity: tokenSeverity,
-          message: `arbitrary-size class "${match[0]}" — prefer Tailwind scale or @agent-fabric/core primitives`,
-        });
-      }
+      scanTailwindTokensInText(rel, idx + 1, lineText, tokenSeverity, cssFindings);
     });
 
     if (exceptions.has(rel)) {

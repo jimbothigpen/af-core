@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `LocalStorageProvider` and `S3StorageProvider` in `@agent-fabric/core/storage` add `putObjectStream` and `getObjectStream` for large objects (optional on `BlobStorageProvider`). S3 needs `contentLength` for non-file streams and is limited to one 5 GiB `PutObject`.
+- **Non-breaking** (`@agent-fabric/core`): `upsertOidcUser(db, input)` in `@agent-fabric/core/auth` creates or updates the `users` row of `(issuer, oidc_subject)` in one statement on PostgreSQL and SQLite, so concurrent first sign-ins make one row; `createOidcHandlers` accepts `db` (or `upsertUser`) to call it on every sign-in. Services can replace their own select-then-insert with it. An email that another row of the tenant holds is not stored (`emailConflict`), and rows are never matched by email or without an issuer.
+- **Behavior change** (`af-template`): OIDC sign-in records the user in `users`, and refuses a user whose row has `is_active = false` with `403 access_denied`.
+- **Non-breaking** (`@agent-fabric/core`): `withAdvisoryLock` and `acquireAdvisoryLock` in `@agent-fabric/core/db` serialize critical sections with a transaction-scoped lock (`pg_advisory_xact_lock` on PostgreSQL, the client's transaction queue on SQLite), so services need no `pg_advisory_lock` SQL.
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): add canonical `resolvePublicUrl` in `@agent-fabric/core/auth` (preferring `PUBLIC_URL`, honouring `X-Forwarded-Host`/`Host`/`X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy, and failing closed on untrusted or malformed headers/config); wire `createOidcHandlers` and `af-template` config/auth to use it.
 - **Non-breaking** (`@agent-fabric/core`): `authenticateActor` (API key or session to one `Actor`) and `checkCsrf` (403 `Response` or `null`) in `core/auth`, and `createAuditRecorder` (audit writes that never fail the request) in `core/db`. The template uses all three.
 - **Non-breaking** (`@agent-fabric/core`): `LoginPage` and `loginErrorMessage` in `@agent-fabric/core/ui` are the canonical sign-in page over `/api/auth/login` and `/api/auth/oidc/login`; `createOidcRoutes` in `@agent-fabric/core/auth` mounts the OIDC routes (`403 oidc_disabled`, error-page redirect on setup failure). (3cc30878)
@@ -14,6 +18,10 @@
 
 ### Changed
 
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
+
+- **Non-breaking** (`@agent-fabric/verify`): `ui` Tailwind token checks now inspect JSX `className`/`cx`/`cn` AST instead of raw source lines, `contract` `logging` checks use a browser call-graph to allow client-only helpers without `'use client'`, and `contract` compose/doc checks use YAML structure, all markdown files, and a service-image allowlist instead of filename/image blocklist regexes.
+- **Non-breaking** (`@agent-fabric/verify`): `ui` checks now use TypeScript AST/import detection instead of filename-only or literal-string matching for custom login views (`<form>` + password input), strict layout-imported CSS files, `@agent-fabric/core` `Sidebar` imports, and custom `<aside>`/`<nav>` chrome components.
 - **Behavior change** (`@agent-fabric/core`, `@agent-fabric/core/testing`): `createAfKeysClient` / `AfKeysTriStateClient` now authenticate introspection with per-service credentials (`introspectToken` or `serviceTokens[service]`) and no longer send a self-declared `service` in `POST /api/keys/introspect` request bodies; `fakeAfKeys` adds `issueIntrospectToken(service)` / `serviceTokens`, enforces caller-service scoping on both token and `keyId` lookups, and rejects self-declared `body.service`.
 - **Non-breaking** (`@agent-fabric/core`): `createSkillProvider` (`@agent-fabric/core/mcp`) now accepts `source` (`LazySkillSource`: `load(context)`, `readFile(skillName, filePath, context)`, `onRead?`) and `onRead?` (`SkillReadEvent`) for per-caller lazy skill resolution, `size`/`sha256` catalog metadata without eager body loads, and read hooks.
 - **Breaking** (`@agent-fabric/verify`): the opt-in `adapters` check now requires `src/lib/auth/{apiKeyRoutes,csrf,mode,actor,audit,auditRoutes}.ts` and `src/lib/db/audit.ts` to be thin `af-verify-adapter` files, and reports more private copies of API key routes, CSRF guards, auth mode, actor and audit code (warnings, errors with `--strict-adapters`). Upgrade: replace each reported file with core imports or a ≤50-line adapter, or add an `adapters.exceptions` entry with a reason in `af-verify.json`.
@@ -26,6 +34,12 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/verify`): `scrub` no longer flags `.env[.mode].local` ignore patterns in `.gitignore` and `.dockerignore` as `internal-domain` (`a64f9f49`); `adapters` R10 no longer flags ordinary `drizzle-orm` query helpers (`eq`, `and`) and schema builders as direct DB drivers, and R02 only flags declared session stores/lifecycles (`47fcc88e`); `alignment` excludes OpenAPI `route()` documentation tables from own route handlers and detects Next.js `{ key, value }` security header arrays (`ff3c1868`); `ui` no longer flags non-login secret/token forms as `custom-login-view` or content `<aside>` elements as `custom-chrome-component` (`f3c44124`).
+
+- **Non-breaking** (`@agent-fabric/verify`): replace literal-string `alignment.ts` detectors for DB/SQL (`drizzle-kit migrate`, `pg_advisory_*`, custom migration tables, `BEGIN`/`COMMIT`/`ROLLBACK`), headers/secrets (`x-tenant-id`, `x-forwarded-for`, `change-me`, CSP/HSTS, `x-vault-token`), and endpoints/services (`/introspect`, `/v1/traces`, `/rerank`, `/audio/*`, `presidio`) with AST call-context checks (`db.query`/`execute` + `package.json` scripts, `headers.get`/`req.headers`/header maps + comparisons, and `fetch`/HTTP-client call sites + `!declaresRoute`).
+- **Non-breaking** (`@agent-fabric/verify`): replace filename-only and literal-string `alignment.ts` detectors for `ROUTES`, `FILES`, SSE `readsDone`/`ReadableStream`, and webhooks with AST/behavioural checks (Pages Router/Express/Hono route handler + core delegation check, `TEST_PATH_RE` exclusion + OpenAPI JSON schema / UI primitive AST detection, `getReader()`+`TextDecoder`+`data:` SSE parsing, and `createHmac`+`fetch` detection).
+- **Non-breaking** (`@agent-fabric/verify`): harden `scrub` against extension-skip, tracked-directory, and ignore-marker/placeholder evasion: scan all non-binary, non-lockfile files; use `git ls-files` inside git repositories so tracked files under `build/`, `out/`, and `work/` are scanned; require a `>=8`-character reason on `af-verify-scrub-ignore` outside test files; and tighten `PLACEHOLDER_RE` so real secrets containing `xxx`, `your-`, or `example` are not exempted.
+- **Non-breaking** (`tests`): replace wall-clock elapsed-time assertions in `packages/core/test/ai/text.test.ts` with deterministic `Tiktoken.prototype.encode` piece-length checks, and stub `authenticateLocalUser` in `template/test/auth-routes.test.ts` (`CORE-028`) to avoid 25 real `scrypt` hashes on loaded hosts.
 - **Non-breaking** (`@agent-fabric/core`): the alignment check counts `rights-and-audit-contract` as used when a service imports `authenticateActor` or `createAuditRecorder`, so `af-template` passes it again. (57dad204)
 - **Non-breaking** (`@agent-fabric/core`): `ActivityList` subscribes to named `activity` SSE frames by default and accepts `eventTypes` to subscribe to custom named SSE events (such as `task.claimed`).
 - **Non-breaking** (`tests`): tests no longer time out on a loaded host. The template runs at most 4 vitest workers; `testTimeout` and `hookTimeout` are `60_000` in the template and every package. (7e45f166)
@@ -34,9 +48,13 @@
 - **Behavior change** (`@agent-fabric/core`): `createRedisSessionStore` `create` rejects, and removes the session, when its Redis transaction is aborted or a command in it fails. Before, it could issue a session that `revokeSubject` did not find. (eeb48c1f)
 - **Behavior change** (`@agent-fabric/core`): the `logout` handler of `createOidcHandlers` answers `403 csrf_rejected`, without revoking the session or clearing cookies, to a cross-site POST and to a POST with cookies but no `Origin`, `Sec-Fetch-Site` or `Referer`. Upgrade: a script or other non-browser client that signs out with a session cookie sends `Origin: <public URL>`; a front end on another origin is listed in the new `csrf.allowedOrigins` option.
 
+- **Behavior change** (`@agent-fabric/core`): `ThemeProvider` (and so `ServiceDocument`) asks `GET /api/auth/session` before it reads or saves the theme in the user's preferences, so a signed-out page such as `/login` no longer logs a `401` from `/api/user/preferences`. A service without `/api/auth/session` keeps the theme in the browser only.
+
 ## 0.4.17 — 2026-12-29
 
 ### Changed
+
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
 
 - **Breaking** (`@agent-fabric/core`): core supplies the suite font. `styles.css` declares Montserrat from files in `dist/fonts`, and the Tailwind `font-sans` stack no longer reads `--font-montserrat`. Upgrade: remove the `next/font` `Montserrat` load and `fontClassName` from the root layout, and keep `@import '@agent-fabric/core/styles.css'` in `globals.css`.
 - **Behavior change** (`@agent-fabric/core`): rendered from a server component, `ServiceShell` shows the version `/api/health` reports (`resolveVersion()`, through the new `react-server` export of `@agent-fabric/core/next`) in place of `service.version`. Upgrade: remove `version` from `ServiceShell` and `createHealthHandler`, and render `ServiceShell` from a server component.
@@ -134,6 +152,8 @@
 
 ### Changed
 
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
+
 - **Breaking** (`@agent-fabric/core`): `lintTools` now checks tool `scopes` against `rightsContract` instead of `mcpContract.scopeLevels` (removed): `<short>:<level>` (`mcpContract.scopeLevels`) -> `<short>:<thing>:<verb>` with a verb from `rightVerbs` (`read`, `write`, `delete`, `run`, `approve`) or `<short>:admin`. Rule `annotations` now reads the verb from the last segment: `write`, `delete`, `run` and `approve` are not read-only, while only `read` is. (`core-1001`)
 
 ### Fixed
@@ -151,6 +171,8 @@
 - **Non-breaking** (`@agent-fabric/core`, `af-template`): `installDrain` in `@agent-fabric/core/ops` marks HTTP keep-alive responses `Connection: close` from `SIGTERM` on, closes connections that become idle afterwards, and ignores repeat calls; `af-template` installs it in `src/instrumentation.ts`. (`core-993`)
 
 ### Changed
+
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
 
 - **Breaking** (`@agent-fabric/core`): `assertSecrets` and `validateSecret` refuse a secret that merely contains a placeholder fragment (`change-me`, `changeme`, `change_me`, `replace-me`, `replace_me`, `replaceme`, `placeholder`, in any case), so a service that used a value like `my-change-me-secret-123` may now be refused at start; the message names the setting, never the value. (`core-994`)
 - **Breaking** (`@agent-fabric/core`): a failed migration step now names itself: `runAdvisoryMigrations` throws `MigrationError` (`migrationId`, `code`, `cause`; message `Migration <id> failed: <original message>`) and logs the id, code, table and constraint. Services that throw their own error in a step and recognise it with `instanceof` (such as `af-rsch` optional steps) now receive `MigrationError` and must read `error.cause`. (`core-998`)
@@ -171,6 +193,8 @@
 - **Non-breaking** (`@agent-fabric/core`): `safeFetch` and `createGuardedFetch` accept `allowLoopback` (defaulting to the existing behavior per `egress` mode) so services can permit private addresses while still refusing loopback, and `createGuardedFetch` accepts the `resolve` hook. (`core-981`)
 
 ### Changed
+
+- **Non-breaking** (`@agent-fabric/verify`): `adapters` check now uses path-agnostic AST, import, and behavioural detection for R01-R25 copies, password hashing (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`), and session lifecycle code, and requires `af-verify-adapter` files to re-export or delegate to `@agent-fabric/core` in the AST rather than accepting unused core imports.
 
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/models`, `@agent-fabric/verify`, `af-template`): Settings > Models now uses one full-width `Model` selection per role (with `"Other model ..."` for unlisted models), an ordered list of chosen models with up/down/remove controls and `"Add a fallback"`, and renames `"Fail open"` to `"Go on without this model if it fails"` with a one-line explanation. Settings > General and `defineSettings` support an optional `label` (humanized from the key when omitted, with the key shown small below the field); template, default provider, and `UIConfigField` settings include labels, and `af-verify --only walk` is updated for the new Models form. (`core-984`)
 - **Breaking** (`@agent-fabric/core`): `convertTable` checks every value before its first change and throws `MigrationValueError` with table, column, the primary key of the first ten rows, the number of all of them, and type and length of each value, never the value. Values that converted before now stop it: an upper-case UUID on PostgreSQL, a text time that is not ISO 8601, a `NULL` or empty id on SQLite, and text in a whole-number column on SQLite. A converter function now runs twice for every row. (`core-985`)

@@ -948,3 +948,199 @@ describe('rights and audit contract used through core', () => {
     expect(report.errors).toEqual([]);
   });
 });
+
+describe('AST/behavioural detectors for SSE, FILES, ROUTES, and webhooks', () => {
+  const ownFiles = (replaces: string, files: Record<string, string>, extra: Partial<CatalogueEntry> = {}): string[] =>
+    checkAlignment(service(files), [entry('x', { replaces: [replaces], ...extra })]).entries[0]!.own.map((item) => item.file);
+
+  it('detects manual SSE parsing via getReader + TextDecoder + data: without literal [DONE]', () => {
+    const files = {
+      'src/sse-client.ts': `
+        export async function readEvents(res: Response) {
+          const reader = res.body!.getReader();
+          const decoder = new TextDecoder();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            for (const line of decoder.decode(value).split('\\n')) {
+              if (line.startsWith('data:')) handle(line.slice(5));
+            }
+          }
+        }`,
+      'src/concat-done.ts': `export const isDone = (s: string) => s === '[' + 'DONE' + ']';`,
+    };
+    expect(ownFiles('manual SSE [DONE] checks', files)).toEqual(['src/concat-done.ts', 'src/sse-client.ts']);
+  });
+
+  it('does not trigger FILES for test fixtures or non-OpenAPI json', () => {
+    expect(ownFiles('shadcn/ui duplicates', {
+      'test/fixtures/components/ui/button.tsx': `export function Button() { return <button />; }`,
+      'tests/__mocks__/components/ui/tabs.tsx': `export const Tabs = () => <div />;`,
+      'src/components/ui/button.tsx': `export function Button() { return <button />; }`,
+    })).toEqual(['src/components/ui/button.tsx']);
+
+    expect(ownFiles('hand-written openapi.json', {
+      'test/fixtures/openapi.json': JSON.stringify({ openapi: '3.1.0', paths: { '/x': {} } }),
+      'src/not-openapi/openapi.json': JSON.stringify({ note: 'unrelated config' }),
+      'public/openapi.json': JSON.stringify({ openapi: '3.1.0', info: { title: 'x', version: '1' }, paths: {} }),
+    })).toEqual(['public/openapi.json']);
+  });
+
+  it('detects non-App-Router route handlers and renamed segments unless they delegate to core', () => {
+    const healthEntry = {
+      area: 'ops',
+      exports: { '@agent-fabric/core/ops': ['createHealthHandler'] },
+    };
+    expect(ownFiles('custom /health and /ready route handlers', {
+      'src/pages/api/health.ts': `export default function handler(req: any, res: any) { res.status(200).json({ ok: true }); }`,
+      'src/server.ts': `app.get('/ready', (req, res) => res.json({ ok: true }));`,
+      'src/app/api/v1/health/route.ts': `export const GET = () => Response.json({ ok: true });`,
+      'src/lib/documented.ts': `
+        route('get', '/health', 'ops', { summary: 'Health check' });
+        route('get', '/ready', 'ops', { summary: 'Ready check' });`,
+      'src/lib/openapi.ts': `route('get', '/api/v1/health', 'ops', { summary: 'Health' });`,
+      'src/delegated.ts': `
+        import { createHealthHandler } from '@agent-fabric/core/ops';
+        app.get('/health', createHealthHandler());`,
+    }, healthEntry)).toEqual([
+      'src/app/api/v1/health/route.ts',
+      'src/pages/api/health.ts',
+      'src/server.ts',
+    ]);
+
+    expect(ownFiles('custom /api/audit GET handlers', {
+      'src/lib/documented.ts': `route('get', '/api/audit', 'audit', { summary: 'List audit' });`,
+      'src/app/api/audit/route.ts': `export const GET = () => Response.json({ items: [] });`,
+    })).toEqual(['src/app/api/audit/route.ts']);
+
+    expect(ownFiles('custom /settings pages', {
+      'src/pages/settings.tsx': `export default function Settings() { return <main />; }`,
+    })).toEqual(['src/pages/settings.tsx']);
+  });
+
+  it('detects createHmac + fetch webhooks without literal "webhook" and ignores comments for SSE encoders', () => {
+    expect(ownFiles('custom webhook fetch + HMAC signing', {
+      'src/deliver.ts': `
+        import { createHmac } from 'node:crypto';
+        export async function deliver(url: string, body: string, secret: string) {
+          const sig = createHmac('sha256', secret).update(body).digest('hex');
+          return fetch(url, { method: 'POST', headers: { 'x-sig': sig }, body });
+        }`,
+      'src/sign-only.ts': `
+        import { createHmac } from 'node:crypto';
+        // webhook signature helper only, no fetch
+        export const sign = (s: string, b: string) => createHmac('sha256', s).update(b).digest('hex');`,
+    })).toEqual(['src/deliver.ts']);
+
+    expect(ownFiles('custom ReadableStream SSE encoders', {
+      'src/comment-only.ts': `// text/event-stream mentioned in comment\nexport const s = new ReadableStream({});`,
+      'src/sse-stream.ts': `
+        export function stream() {
+          return new Response(new ReadableStream({ start(c) { c.enqueue('data: ok\\n\\n'); } }), {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }`,
+    })).toEqual(['src/sse-stream.ts']);
+  });
+});
+
+describe('AST call-context detectors for SQL, headers/secrets, and endpoints', () => {
+  const ownFiles = (replaces: string, files: Record<string, string>): string[] =>
+    checkAlignment(service(files), [entry('x', { replaces: [replaces] })]).entries[0]!.own.map((item) => item.file);
+
+  it('does not trigger BEGIN/COMMIT/ROLLBACK on non-SQL strings, but triggers on SQL execution calls', () => {
+    expect(ownFiles('BEGIN / COMMIT / ROLLBACK', {
+      'src/state.ts': `
+        export type TxAction = 'BEGIN' | 'COMMIT' | 'ROLLBACK';
+        export function apply(action: TxAction) {
+          if (action === 'COMMIT') return 'committed';
+          if (action === 'ROLLBACK') return 'rolled back';
+          return 'started';
+        }`,
+      'src/sql-direct.ts': `export async function tx(client: any) { await client.query('COMMIT'); }`,
+      'src/sql-const.ts': `const CMD = 'ROLLBACK';\nexport async function tx(db: any) { await db.execute(CMD); }`,
+      'src/sql-tag.ts': `export async function tx(db: any, sql: any) { await db.execute(sql\`BEGIN IMMEDIATE\`); }`,
+    })).toEqual(['src/sql-const.ts', 'src/sql-direct.ts', 'src/sql-tag.ts']);
+  });
+
+  it('detects pg_advisory_lock and renamed _migrations tables in SQL call context only', () => {
+    expect(ownFiles('pg_advisory_lock', {
+      'src/docs.ts': `export const help = 'Uses pg_advisory_lock internally';`,
+      'src/lock.ts': `export const lock = (client: any, k: string) => client.query('SELECT pg_advisory_lock(hashtext($1))', [k]);`,
+    })).toEqual(['src/lock.ts']);
+
+    expect(ownFiles('custom _migrations tables', {
+      'src/docs.ts': `export const note = 'CREATE TABLE schema_migrations (id text)';`,
+      'src/renamed.ts': `export const init = (sqlite: any) => sqlite.exec('CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY)');`,
+      'src/custom.ts': `export const init = (pool: any) => pool.query('CREATE TABLE db_migration_history (id text)');`,
+    })).toEqual(['src/custom.ts', 'src/renamed.ts']);
+  });
+
+  it('detects drizzle-kit migrate in package.json scripts and split-arg exec calls', () => {
+    expect(ownFiles('drizzle-kit migrate', {
+      'package.json': JSON.stringify({ name: 'af-xyz', scripts: { migrate: 'drizzle-kit migrate' } }),
+      'src/docs.ts': `export const cmd = 'run drizzle-kit migrate manually';`,
+      'src/split.ts': `import { spawn } from 'node:child_process';\nspawn('npx', ['drizzle-kit', 'migrate']);`,
+    })).toEqual(['package.json', 'src/split.ts']);
+  });
+
+  it('does not trigger header detectors on CORS/docs/redaction lists, and catches constant indirection', () => {
+    expect(ownFiles('x-tenant-id header parsing', {
+      'src/cors.ts': `export const corsConfig = { allowedHeaders: ['content-type', 'x-tenant-id', 'authorization'] };`,
+      'src/openapi.ts': `export const param = { name: 'x-tenant-id', in: 'header' };`,
+      'src/read.ts': `export const getTenant = (req: Request) => req.headers.get('x-tenant-id');`,
+      'src/const.ts': `const HDR = 'x-tenant-id';\nexport const getTenant = (headers: Headers) => headers.get(HDR);`,
+    })).toEqual(['src/const.ts', 'src/read.ts']);
+
+    expect(ownFiles('x-forwarded-for parsing', {
+      'src/redact.ts': `export const REDACT = ['x-forwarded-for', 'cookie'];`,
+      'src/req.ts': `export const ip = (req: any) => req.headers['x-forwarded-for'];`,
+    })).toEqual(['src/req.ts']);
+
+    expect(ownFiles('custom OpenBao HTTP clients', {
+      'src/redact.ts': `export const SENSITIVE_HEADERS = ['authorization', 'x-vault-token'];`,
+      'src/fetch.ts': `const HDR = 'x-vault-token';\nexport const read = (u: string, t: string) => fetch(u, { headers: { [HDR]: t } });`,
+    })).toEqual(['src/fetch.ts']);
+
+    expect(ownFiles('custom CSP and HSTS header maps', {
+      'src/docs.ts': `export const headersList = ['content-security-policy', 'strict-transport-security'];`,
+      'src/set.ts': `export const apply = (res: any) => res.setHeader('Content-Security-Policy', "default-src 'self'");`,
+      'src/map.ts': `export const secHeaders = { 'Strict-Transport-Security': 'max-age=31536000' };`,
+      'next.config.mjs': `export default { async headers() { return [{ source: '/:path*', headers: [{ key: 'Content-Security-Policy', value: "default-src 'self'" }] }]; } };`,
+    })).toEqual(['next.config.mjs', 'src/map.ts', 'src/set.ts']);
+
+    expect(ownFiles('placeholder secret checks', {
+      'src/docs.ts': `export const msg = 'change-me before deploying';`,
+      'src/check.ts': `const DEF = 'change-me';\nexport const bad = (s: string) => s === DEF;`,
+    })).toEqual(['src/check.ts']);
+  });
+
+  it('does not trigger endpoint/service detectors on declaresRoute or non-HTTP strings, and catches HTTP calls', () => {
+    expect(ownFiles('direct fetch to af-keys /introspect', {
+      'src/server.ts': `app.post('/introspect', (req: any, res: any) => res.json({ active: true }));`,
+      'src/openapi.ts': `export const spec = { paths: { '/api/keys/introspect': { post: { summary: 'Introspect' } } } };`,
+      'src/client.ts': `export const check = (base: string) => fetch(\`\${base}/api/keys/introspect\`, { method: 'POST' });`,
+    })).toEqual(['src/client.ts']);
+
+    expect(ownFiles('custom OTLP fetch exporters', {
+      'src/route.ts': `route('post', '/v1/traces', 'otel', { summary: 'Receive traces' });`,
+      'src/docs.ts': `export const info = 'OTLP endpoint is /v1/traces';`,
+      'src/send.ts': `export const send = (url: string, body: string) => axios.post(\`\${url}/v1/traces\`, body);`,
+    })).toEqual(['src/send.ts']);
+
+    expect(ownFiles('custom /rerank fetch wrappers', {
+      'src/routes.ts': `export const routes = [{ method: 'POST', path: '/rerank', summary: 'Rerank' }];`,
+      'src/call.ts': `const ep = '/rerank';\nexport const run = (b: string) => fetch(\`\${b}\${ep}\`, { method: 'POST' });`,
+    })).toEqual(['src/call.ts']);
+
+    expect(ownFiles('custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers', {
+      'src/server.ts': `app.post('/v1/audio/transcriptions', (req: any, res: any) => res.json({}));`,
+      'src/call.ts': `export const tts = (b: string) => fetch(\`\${b}/audio/speech\`, { method: 'POST' });`,
+    })).toEqual(['src/call.ts']);
+
+    expect(ownFiles('presidio clients', {
+      'src/docs.ts': `export const label = 'presidio analyzer';`,
+      'src/client.ts': `export const analyze = (body: string) => fetch('http://presidio-analyzer:5002/analyze', { method: 'POST', body });`,
+    })).toEqual(['src/client.ts']);
+  });
+});

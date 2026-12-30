@@ -453,10 +453,191 @@ export function importsCore(source: string, filePath?: string): boolean {
   return false;
 }
 
-/** True when the file declares itself an adapter and really imports core. */
+/** True when `ADAPTER_MARKER` appears inside a comment (not just a string literal). */
+function hasAdapterMarkerComment(ts: typeof tsNamespace, source: string, sf: tsNamespace.SourceFile): boolean {
+  if (!source.includes(ADAPTER_MARKER)) return false;
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, sf.languageVariant, source);
+  while (true) {
+    const tok = scanner.scan();
+    if (tok === ts.SyntaxKind.EndOfFileToken) break;
+    if (
+      tok === ts.SyntaxKind.SingleLineCommentTrivia ||
+      tok === ts.SyntaxKind.MultiLineCommentTrivia
+    ) {
+      const comment = source.slice(scanner.getTokenStart(), scanner.getTextPos());
+      if (comment.includes(ADAPTER_MARKER)) return true;
+    }
+  }
+  return false;
+}
+
+const SKIP_VALUE_REF_KINDS = new Set<number>();
+
+function isTypeOnlyNode(ts: typeof tsNamespace, node: tsNamespace.Node): boolean {
+  if (SKIP_VALUE_REF_KINDS.size === 0) {
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.TypeReference);
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.TypeQuery);
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.TypeLiteral);
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.InterfaceDeclaration);
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.TypeAliasDeclaration);
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.TypeParameter);
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.ImportType);
+    SKIP_VALUE_REF_KINDS.add(ts.SyntaxKind.ImportDeclaration);
+  }
+  return SKIP_VALUE_REF_KINDS.has(node.kind);
+}
+
+/** True when `node` references any identifier in `bindings` in a runtime value position. */
+function referencesAnyBinding(
+  ts: typeof tsNamespace,
+  node: tsNamespace.Node,
+  bindings: ReadonlySet<string>,
+): boolean {
+  if (bindings.size === 0) return false;
+  let found = false;
+  function visit(n: tsNamespace.Node): void {
+    if (found || isTypeOnlyNode(ts, n)) return;
+    if (ts.isIdentifier(n) && bindings.has(n.text)) {
+      const parent = n.parent;
+      if (
+        parent &&
+        ((ts.isPropertyAccessExpression(parent) && parent.name === n) ||
+          (ts.isPropertyAssignment(parent) && parent.name === n) ||
+          (ts.isBindingElement(parent) && parent.propertyName === n))
+      ) {
+        return;
+      }
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, visit);
+  }
+  visit(node);
+  return found;
+}
+
+/** Collects runtime bindings imported from `@agent-fabric/core` (or subpaths) and checks for re-exports/delegation. */
+function delegatesToCore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+  const coreBindings = new Set<string>();
+  let hasReexport = false;
+
+  for (const stmt of sf.statements) {
+    if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      if (!stmt.isTypeOnly && isCoreSpecifier(stmt.moduleSpecifier.text)) {
+        if (!stmt.exportClause || ts.isNamespaceExport(stmt.exportClause)) {
+          hasReexport = true;
+        } else if (ts.isNamedExports(stmt.exportClause)) {
+          if (stmt.exportClause.elements.some((el) => !el.isTypeOnly)) {
+            hasReexport = true;
+          }
+        }
+      }
+    } else if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const clause = stmt.importClause;
+      if (!clause || clause.isTypeOnly || !isCoreSpecifier(stmt.moduleSpecifier.text)) continue;
+      if (clause.name) coreBindings.add(clause.name.text);
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        coreBindings.add(bindings.name.text);
+      } else if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          if (!el.isTypeOnly) coreBindings.add(el.name.text);
+        }
+      }
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (
+          decl.initializer &&
+          ts.isCallExpression(decl.initializer) &&
+          ts.isIdentifier(decl.initializer.expression) &&
+          decl.initializer.expression.text === 'require' &&
+          decl.initializer.arguments[0] &&
+          ts.isStringLiteral(decl.initializer.arguments[0]) &&
+          isCoreSpecifier(decl.initializer.arguments[0].text)
+        ) {
+          if (ts.isIdentifier(decl.name)) coreBindings.add(decl.name.text);
+          else if (ts.isObjectBindingPattern(decl.name)) {
+            for (const el of decl.name.elements) {
+              if (ts.isIdentifier(el.name)) coreBindings.add(el.name.text);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (hasReexport) return true;
+  if (coreBindings.size === 0) return false;
+
+  // Track local bindings derived from core bindings (e.g. `const helper = coreFn; export { helper };`).
+  const derived = new Set<string>(coreBindings);
+  for (let pass = 0; pass < 3; pass += 1) {
+    let added = false;
+    for (const stmt of sf.statements) {
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && decl.initializer && referencesAnyBinding(ts, decl.initializer, derived)) {
+            if (!derived.has(decl.name.text)) {
+              derived.add(decl.name.text);
+              added = true;
+            }
+          }
+        }
+      } else if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
+        if (referencesAnyBinding(ts, stmt.body, derived) && !derived.has(stmt.name.text)) {
+          derived.add(stmt.name.text);
+          added = true;
+        }
+      }
+    }
+    if (!added) break;
+  }
+
+  let hasRuntimeExport = false;
+  for (const stmt of sf.statements) {
+    const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined;
+    const isExported = modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+
+    if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && !stmt.isTypeOnly && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      hasRuntimeExport = true;
+      for (const el of stmt.exportClause.elements) {
+        if (!el.isTypeOnly && derived.has((el.propertyName ?? el.name).text)) return true;
+      }
+    } else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
+      hasRuntimeExport = true;
+      if (referencesAnyBinding(ts, stmt.expression, derived)) return true;
+    } else if (isExported && !ts.isInterfaceDeclaration(stmt) && !ts.isTypeAliasDeclaration(stmt)) {
+      hasRuntimeExport = true;
+      if (referencesAnyBinding(ts, stmt, derived)) return true;
+    } else if (ts.isExpressionStatement(stmt) && ts.isBinaryExpression(stmt.expression)) {
+      const { left, right, operatorToken } = stmt.expression;
+      if (
+        operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(left) &&
+        ts.isIdentifier(left.expression) &&
+        (left.expression.text === 'exports' || (left.expression.text === 'module' && left.name.text === 'exports'))
+      ) {
+        hasRuntimeExport = true;
+        if (referencesAnyBinding(ts, right, derived)) return true;
+      }
+    }
+  }
+
+  if (hasRuntimeExport) return false;
+
+  // Side-effect-only adapter file with no runtime exports: require at least one runtime reference.
+  for (const stmt of sf.statements) {
+    if (!isTypeOnlyNode(ts, stmt) && referencesAnyBinding(ts, stmt, derived)) return true;
+  }
+  return false;
+}
+
+/** True when the file declares itself an adapter, delegates to core, and stays within the line budget. */
 export function isAdapter(content: string, filePath?: string): boolean {
-  if (!content.includes(ADAPTER_MARKER)) return false;
-  if (!importsCore(content, filePath)) return false;
+  const ts = getTs();
+  const sf = parseSource(ts, content, filePath);
+  if (!hasAdapterMarkerComment(ts, content, sf)) return false;
+  if (!delegatesToCore(ts, sf)) return false;
   const lines = content.split(/\r?\n/).length;
   return lines <= MAX_ADAPTER_LINES;
 }
@@ -681,65 +862,127 @@ export function extractExportedNames(source: string, filePath?: string): Set<str
 }
 
 const SCRYPT_MODULES = new Set(['scrypt', 'scrypt-js', '@noble/hashes/scrypt', '@noble/hashes/scrypt.js']);
+const PASSWORD_HASH_MODULES = new Set([
+  ...SCRYPT_MODULES,
+  'bcrypt',
+  'bcryptjs',
+  'argon2',
+  '@node-rs/argon2',
+  '@node-rs/bcrypt',
+  'hash-password',
+  'password-hash',
+]);
 const CRYPTO_MODULES = new Set(['crypto', 'node:crypto']);
-const SCRYPT_NAMES = new Set(['scrypt', 'scryptSync']);
+const KDF_NAMES = new Set(['scrypt', 'scryptSync', 'pbkdf2', 'pbkdf2Sync']);
 const CORE_STORE_FACTORIES = /\bcreate(?:Sql|Redis)SessionStore\s*\(/;
 
-/** True when the source derives scrypt hashes itself (`node:crypto` or a scrypt package). */
-function usesOwnScrypt(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+interface AstFacts {
+  importedModules: Set<string>;
+  coreImportedSymbols: Set<string>;
+  cryptoCalls: Set<string>;
+  stringValues: string[];
+  identifiers: Set<string>;
+}
+
+/** Collects imports, crypto calls, string literals, and identifier names from an AST in one pass. */
+function collectAstFacts(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): AstFacts {
+  const importedModules = new Set<string>();
+  const coreImportedSymbols = new Set<string>();
+  const cryptoCalls = new Set<string>();
   const cryptoObjects = new Set<string>();
-  let found = false;
+  const stringValues: string[] = [];
+  const identifiers = new Set<string>();
 
   function visit(node: tsNamespace.Node): void {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const from = node.moduleSpecifier.text;
       const clause = node.importClause;
       if (clause?.isTypeOnly) return;
-      if (SCRYPT_MODULES.has(from)) found = true;
-      if (!CRYPTO_MODULES.has(from) || !clause) return;
-      if (clause.name) cryptoObjects.add(clause.name.text);
-      const bindings = clause.namedBindings;
-      if (bindings && ts.isNamespaceImport(bindings)) cryptoObjects.add(bindings.name.text);
-      else if (bindings) {
-        found ||= bindings.elements.some((el) => !el.isTypeOnly && SCRYPT_NAMES.has((el.propertyName ?? el.name).text));
+      importedModules.add(from);
+      if (isCoreSpecifier(from) && clause) {
+        if (clause.name) coreImportedSymbols.add(clause.name.text);
+        const bindings = clause.namedBindings;
+        if (bindings && ts.isNamespaceImport(bindings)) coreImportedSymbols.add(bindings.name.text);
+        else if (bindings && ts.isNamedImports(bindings)) {
+          for (const el of bindings.elements) {
+            if (!el.isTypeOnly) coreImportedSymbols.add((el.propertyName ?? el.name).text);
+          }
+        }
+      }
+      if (CRYPTO_MODULES.has(from) && clause) {
+        if (clause.name) cryptoObjects.add(clause.name.text);
+        const bindings = clause.namedBindings;
+        if (bindings && ts.isNamespaceImport(bindings)) cryptoObjects.add(bindings.name.text);
+        else if (bindings && ts.isNamedImports(bindings)) {
+          for (const el of bindings.elements) {
+            if (!el.isTypeOnly) cryptoCalls.add((el.propertyName ?? el.name).text);
+          }
+        }
       }
       return;
     }
+
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
       const [arg] = node.initializer.arguments;
       const callee = node.initializer.expression;
       if (ts.isIdentifier(callee) && callee.text === 'require' && arg && ts.isStringLiteral(arg)) {
-        if (SCRYPT_MODULES.has(arg.text)) found = true;
+        importedModules.add(arg.text);
         if (CRYPTO_MODULES.has(arg.text)) {
           if (ts.isIdentifier(node.name)) cryptoObjects.add(node.name.text);
           else if (ts.isObjectBindingPattern(node.name)) {
-            found ||= node.name.elements.some((el) => SCRYPT_NAMES.has((el.propertyName ?? el.name).getText(sf)));
+            for (const el of node.name.elements) {
+              cryptoCalls.add((el.propertyName ?? el.name).getText(sf));
+            }
           }
         }
       }
     }
+
     if (
       ts.isPropertyAccessExpression(node) &&
       ts.isIdentifier(node.expression) &&
-      cryptoObjects.has(node.expression.text) &&
-      SCRYPT_NAMES.has(node.name.text)
+      cryptoObjects.has(node.expression.text)
     ) {
-      found = true;
+      cryptoCalls.add(node.name.text);
     }
+
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
+      stringValues.push(node.text);
+    } else if (ts.isIdentifier(node)) {
+      identifiers.add(node.text);
+    }
+
     ts.forEachChild(node, visit);
   }
 
   visit(sf);
-  return found;
+  return { importedModules, coreImportedSymbols, cryptoCalls, stringValues, identifiers };
 }
 
+/** True when the source derives password hashes itself (`scrypt`, `pbkdf2`, `bcrypt`, `argon2`, etc.). */
+function usesOwnPasswordHash(facts: AstFacts): boolean {
+  for (const mod of facts.importedModules) {
+    if (PASSWORD_HASH_MODULES.has(mod)) return true;
+  }
+  for (const fn of facts.cryptoCalls) {
+    if (KDF_NAMES.has(fn)) return true;
+  }
+  return false;
+}
+
+const SESSION_LIFECYCLE_NAME =
+  /^(?:create|issue|get|verify|validate|revoke|destroy|delete|clear|refresh)Session(?:Token|Cookie|Record)?$/i;
+
 /**
- * True when the source implements its own session store: a `SessionStore`
- * implementation, or a class/factory named `…SessionStore` that revokes or
- * destroys sessions. Wrappers around core's store factories are not copies.
+ * True when the source implements its own session store or session lifecycle:
+ * a `SessionStore` implementation, a class/factory named `…SessionStore` that
+ * revokes or destroys sessions, signed session cookies (`createHmac` + session
+ * cookie attributes), or multi-operation session lifecycle helpers not backed
+ * by `@agent-fabric/core/auth`.
  */
-function definesSessionStore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+function definesSessionStoreOrLifecycle(ts: typeof tsNamespace, sf: tsNamespace.SourceFile, facts: AstFacts): boolean {
   let found = false;
+  let declaredLifecycleOps = 0;
   const isStoreType = (type: tsNamespace.TypeNode | undefined): boolean =>
     type !== undefined && /^(?:Promise<)?SessionStore>?$/.test(type.getText(sf));
   const revokes = (node: tsNamespace.Node): boolean => /\b(?:revoke|destroy)\w*\s*[(:]/.test(node.getText(sf));
@@ -747,6 +990,7 @@ function definesSessionStore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile)
   const factoryName = /^(?:create|make|build)\w*SessionStore$/;
 
   function visit(node: tsNamespace.Node): void {
+    if (found) return;
     if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
       const implementsStore = node.heritageClauses?.some(
         (clause) =>
@@ -755,47 +999,189 @@ function definesSessionStore(ts: typeof tsNamespace, sf: tsNamespace.SourceFile)
       );
       if (implementsStore || (node.name?.text.endsWith('SessionStore') && revokes(node))) found = true;
     } else if (ts.isFunctionDeclaration(node) && node.body) {
+      if (node.name && SESSION_LIFECYCLE_NAME.test(node.name.text)) declaredLifecycleOps += 1;
       const named = node.name !== undefined && factoryName.test(node.name.text) && revokes(node);
       if ((isStoreType(node.type) || named) && !wrapsCore(node)) found = true;
     } else if (ts.isVariableDeclaration(node) && node.initializer) {
       const init = node.initializer;
+      const isRequire =
+        ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === 'require';
+      if (!isRequire && ts.isIdentifier(node.name) && SESSION_LIFECYCLE_NAME.test(node.name.text)) {
+        declaredLifecycleOps += 1;
+      }
       const typed = isStoreType(node.type) || (ts.isSatisfiesExpression(init) && isStoreType(init.type));
       const named = ts.isIdentifier(node.name) && factoryName.test(node.name.text) && revokes(init);
-      // A call or an alias only passes on a store built elsewhere.
       const builtHere = !ts.isCallExpression(init) && !ts.isIdentifier(init);
       if (((typed && builtHere) || named) && !wrapsCore(init)) found = true;
-    } else if ((ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) && node.body) {
+    } else if (ts.isMethodDeclaration(node) && node.body) {
+      if (ts.isIdentifier(node.name) && SESSION_LIFECYCLE_NAME.test(node.name.text)) declaredLifecycleOps += 1;
+      if (isStoreType(node.type) && !wrapsCore(node)) found = true;
+    } else if (ts.isArrowFunction(node) && node.body) {
       if (isStoreType(node.type) && !wrapsCore(node)) found = true;
     }
     ts.forEachChild(node, visit);
   }
 
   visit(sf);
-  return found;
+  if (found) return true;
+
+  // Broader session-lifecycle check: skip if the file already delegates to core's session primitives.
+  if (
+    facts.coreImportedSymbols.has('createSessionManager') ||
+    facts.coreImportedSymbols.has('createSqlSessionStore') ||
+    facts.coreImportedSymbols.has('createRedisSessionStore')
+  ) {
+    return false;
+  }
+
+  const signsOrVerifies =
+    facts.cryptoCalls.has('createHmac') ||
+    facts.importedModules.has('jose') ||
+    facts.importedModules.has('jsonwebtoken');
+  const hasSessionCookieString =
+    facts.stringValues.some((s) => /\bsession(?:_?id|_?token)?=/i.test(s) || /\bset-cookie\b/i.test(s)) &&
+    facts.stringValues.some((s) => /\bhttponly\b/i.test(s) || /\bsamesite=/i.test(s));
+  if (signsOrVerifies && hasSessionCookieString) return true;
+
+  return declaredLifecycleOps >= 2;
 }
 
-/** Own password hashing or session storage, found by content whatever the file is named. */
-function findOwnAuthCode(content: string, rel: string): { topic: string; what: string; coreReplacement: string }[] {
-  // Parsing every file is slow; only these words can lead to a finding.
-  if (!/scrypt|SessionStore/.test(content)) return [];
-  const ts = getTs();
-  const sf = parseSource(ts, content, rel);
+/** Own password hashing or session lifecycle, found by AST/behaviour whatever the file is named. */
+function findOwnAuthCode(
+  ts: typeof tsNamespace,
+  sf: tsNamespace.SourceFile,
+  facts: AstFacts,
+): { topic: string; what: string; coreReplacement: string }[] {
   const own: { topic: string; what: string; coreReplacement: string }[] = [];
-  if (usesOwnScrypt(ts, sf)) {
+  if (usesOwnPasswordHash(facts)) {
     own.push({
       topic: 'R05',
-      what: 'hashes with scrypt itself',
+      what: 'hashes passwords itself',
       coreReplacement: '@agent-fabric/core/auth (hashPassword, verifyPassword)',
     });
   }
-  if (definesSessionStore(ts, sf)) {
+  if (definesSessionStoreOrLifecycle(ts, sf, facts)) {
     own.push({
       topic: 'R02',
-      what: 'defines its own session store',
-      coreReplacement: '@agent-fabric/core/auth (createSqlSessionStore, createRedisSessionStore)',
+      what: 'defines its own session store or session lifecycle',
+      coreReplacement: '@agent-fabric/core/auth (createSessionManager, createSqlSessionStore, createRedisSessionStore)',
     });
   }
   return own;
+}
+
+/** Path- and export-name-agnostic AST/import/behavioural detectors for R01-R25. */
+function findBehaviouralCopyRule(
+  ts: typeof tsNamespace,
+  sf: tsNamespace.SourceFile,
+  facts: AstFacts,
+): CopyRule | undefined {
+  const ruleByTopic = (topic: string) => COPY_RULES.find((r) => r.topic === topic);
+  const importsCoreSubpath = (subpath: string): boolean =>
+    [...facts.importedModules].some((m) => m === `${ADAPTER_PACKAGE}/${subpath}` || m === ADAPTER_PACKAGE);
+
+  const stringsLower = facts.stringValues.map((s) => s.toLowerCase());
+  const hasString = (re: RegExp): boolean => stringsLower.some((s) => re.test(s));
+
+  // R06: API keys / caller credentials (key prefix checks, or x-api-key / bearer + sha256/timingSafeEqual/introspect)
+  if (!importsCoreSubpath('auth')) {
+    const hasKeyPrefix = hasString(/^af_(?:live|test|key)_/);
+    const hasApiKeyHeader = hasString(/^x-api-key$/);
+    const hasIntrospectUrl = hasString(/\/api\/keys\/introspect/);
+    const hashesOrCompares = facts.cryptoCalls.has('createHash') || facts.cryptoCalls.has('timingSafeEqual');
+    if (hasKeyPrefix || hasIntrospectUrl || (hasApiKeyHeader && hashesOrCompares)) {
+      return ruleByTopic('R06');
+    }
+  }
+
+  // R01: CSRF / origin / sec-fetch-site validation returning 403
+  if (!importsCoreSubpath('auth')) {
+    const checksOriginOrCsrfHeader =
+      (hasString(/^origin$/) && hasString(/^(?:sec-fetch-site|referer|same-origin)$/)) ||
+      hasString(/^x-csrf-token$/);
+    let has403 = false;
+    const visit403 = (node: tsNamespace.Node): void => {
+      if (has403) return;
+      if (ts.isNumericLiteral(node) && node.text === '403') has403 = true;
+      ts.forEachChild(node, visit403);
+    };
+    if (checksOriginOrCsrfHeader) {
+      visit403(sf);
+      if (has403) return ruleByTopic('R01');
+    }
+  }
+
+  // R18: SSRF / private-IP blocking
+  if (!importsCoreSubpath('net')) {
+    if (hasString(/^169\.254\.169\.254$/) || (hasString(/^127\.0\.0\.1$/) && hasString(/^::1$/))) {
+      return ruleByTopic('R18');
+    }
+  }
+
+  // R10: Direct DB client drivers / pool creation without @agent-fabric/core/db
+  // Exclude ordinary drizzle-orm query helpers (eq, and, sql) and schema builders (pg-core, sqlite-core).
+  const directDbDrivers = new Set(['pg', 'pg-pool', 'postgres', 'better-sqlite3']);
+  const drizzleDriverPrefixes = [
+    'drizzle-orm/node-postgres',
+    'drizzle-orm/better-sqlite3',
+    'drizzle-orm/postgres-js',
+    'drizzle-orm/pglite',
+    'drizzle-orm/libsql',
+    'drizzle-orm/neon-http',
+    'drizzle-orm/neon-serverless',
+    'drizzle-orm/mysql2',
+    'drizzle-orm/vercel-postgres',
+  ];
+  const importsDirectDbDriver = [...facts.importedModules].some(
+    (m) =>
+      directDbDrivers.has(m) ||
+      drizzleDriverPrefixes.some((prefix) => m === prefix || m.startsWith(`${prefix}/`)),
+  );
+  if (!importsCoreSubpath('db') && importsDirectDbDriver) {
+    return ruleByTopic('R10');
+  }
+
+  // R13 / R14: Direct MCP SDK server/client without @agent-fabric/core/mcp or @agent-fabric/core/agent
+  if (
+    !importsCoreSubpath('mcp') &&
+    [...facts.importedModules].some((m) => m.startsWith('@modelcontextprotocol/sdk/server'))
+  ) {
+    return ruleByTopic('R13');
+  }
+  if (
+    !importsCoreSubpath('mcp') &&
+    !importsCoreSubpath('agent') &&
+    [...facts.importedModules].some((m) => m.startsWith('@modelcontextprotocol/sdk/client'))
+  ) {
+    return ruleByTopic('R14');
+  }
+
+  // R19: Direct Redis client without @agent-fabric/core/cache
+  if (!importsCoreSubpath('cache') && (facts.importedModules.has('ioredis') || facts.importedModules.has('redis'))) {
+    return ruleByTopic('R19');
+  }
+
+  // R20: Direct S3 client without @agent-fabric/core/storage
+  if (!importsCoreSubpath('storage') && facts.importedModules.has('@aws-sdk/client-s3')) {
+    return ruleByTopic('R20');
+  }
+
+  // R21: Direct pino/winston logger without @agent-fabric/core/ops
+  if (!importsCoreSubpath('ops') && (facts.importedModules.has('pino') || facts.importedModules.has('winston'))) {
+    return ruleByTopic('R21');
+  }
+
+  // R11: Direct AES-GCM / enc:v1: secret encryption without @agent-fabric/core/config or secrets
+  if (
+    !importsCoreSubpath('config') &&
+    !importsCoreSubpath('secrets') &&
+    (facts.cryptoCalls.has('createCipheriv') || facts.cryptoCalls.has('createDecipheriv')) &&
+    (hasString(/^aes-256-gcm$/) || hasString(/^enc:v1:/))
+  ) {
+    return ruleByTopic('R11');
+  }
+
+  return undefined;
 }
 
 interface AdapterExceptionEntry {
@@ -840,11 +1226,16 @@ function loadAdapterExceptions(dir: string): { exceptions: Map<string, string>; 
 }
 
 function adapterReason(content: string, filePath?: string): string {
-  if (!content.includes(ADAPTER_MARKER)) {
+  const ts = getTs();
+  const sf = parseSource(ts, content, filePath);
+  if (!hasAdapterMarkerComment(ts, content, sf)) {
     return `missing the "${ADAPTER_MARKER}" marker`;
   }
   if (!importsCore(content, filePath)) {
     return `no real import of ${ADAPTER_PACKAGE} (or ${ADAPTER_PACKAGE}/<subpath>)`;
+  }
+  if (!delegatesToCore(ts, sf)) {
+    return `imports ${ADAPTER_PACKAGE} without re-exporting or delegating to it`;
   }
   const lines = content.split(/\r?\n/).length;
   return `adapter is ${lines} lines (max ${MAX_ADAPTER_LINES})`;
@@ -892,6 +1283,8 @@ export function findAdapterViolations(dir: string, options: AdapterCheckOptions 
 
   const resolvedMode = resolveServiceMode(dir, options.mode);
   const copySeverity: AdapterSeverity = options.strictAdapters ? 'error' : 'warning';
+  const ts = getTs();
+
   for (const rel of collectCandidateFiles(dir, resolvedMode)) {
     if (reportedFiles.has(rel) || exceptions.has(rel)) continue;
     let source: string;
@@ -900,6 +1293,7 @@ export function findAdapterViolations(dir: string, options: AdapterCheckOptions 
     } catch {
       continue;
     }
+
     const customOidc = findCustomOidc(source, rel);
     if (customOidc) {
       reportedFiles.add(rel);
@@ -912,53 +1306,73 @@ export function findAdapterViolations(dir: string, options: AdapterCheckOptions 
       });
       continue;
     }
-    const matchingRules = COPY_RULES.filter((rule) =>
-      rule.filePatterns.some((pattern) => matchesFilePattern(rel, pattern)),
-    );
-    if (matchingRules.length === 0) continue;
 
-    let content: string;
-    try {
-      content = readFileSync(join(dir, rel), 'utf8');
-    } catch {
-      continue;
-    }
-    if (isAdapter(content, rel)) continue;
+    const sf = parseSource(ts, source, rel);
+    const facts = collectAstFacts(ts, sf);
+    const hasMarker = hasAdapterMarkerComment(ts, source, sf);
+    const hasRuntimeCoreImport = [...facts.importedModules].some((m) => isCoreSpecifier(m));
+    const validAdapter =
+      hasMarker && delegatesToCore(ts, sf) && source.split(/\r?\n/).length <= MAX_ADAPTER_LINES;
 
-    const exported = extractExportedNames(content, rel);
-    for (const rule of matchingRules) {
-      const matched = rule.exportedNames.filter((name) => exported.has(name));
-      if (matched.length === 0) continue;
+    if (hasMarker && hasRuntimeCoreImport && !validAdapter) {
       reportedFiles.add(rel);
       findings.push({
         file: rel,
-        topic: rule.topic,
-        coreReplacement: rule.coreReplacement,
-        matchedExports: matched,
         severity: copySeverity,
-        reason: `[${rule.topic}] exports ${matched.join(', ')} which copies ${rule.coreReplacement}; replace with a ≤${MAX_ADAPTER_LINES}-line ${ADAPTER_MARKER} adapter or add an exception with a reason in af-verify.json`,
+        reason: `not a core adapter (${adapterReason(source, rel)}); make it a ≤${MAX_ADAPTER_LINES}-line adapter that re-exports or delegates to ${ADAPTER_PACKAGE}, or delete the duplicated module`,
       });
-      break;
-    }
-  }
-
-  for (const rel of collectCandidateFiles(dir, resolvedMode)) {
-    if (reportedFiles.has(rel) || exceptions.has(rel)) continue;
-    let content: string;
-    try {
-      content = readFileSync(join(dir, rel), 'utf8');
-    } catch {
       continue;
     }
-    // The adapter marker does not excuse these: an adapter hands the work to core.
-    for (const { topic, what, coreReplacement } of findOwnAuthCode(content, rel)) {
-      findings.push({
-        file: rel,
-        topic,
-        coreReplacement,
-        severity: copySeverity,
-        reason: `[${topic}] ${what}; use ${coreReplacement} or add an exception with a reason in af-verify.json`,
-      });
+
+    if (!validAdapter) {
+      const exported = extractExportedNames(source, rel);
+      let matchedCopyRule = false;
+      for (const rule of COPY_RULES) {
+        const matched = rule.exportedNames.filter(
+          (name) => exported.has(name) && !facts.coreImportedSymbols.has(name),
+        );
+        if (matched.length === 0) continue;
+        reportedFiles.add(rel);
+        matchedCopyRule = true;
+        findings.push({
+          file: rel,
+          topic: rule.topic,
+          coreReplacement: rule.coreReplacement,
+          matchedExports: matched,
+          severity: copySeverity,
+          reason: `[${rule.topic}] exports ${matched.join(', ')} which copies ${rule.coreReplacement}; replace with a ≤${MAX_ADAPTER_LINES}-line ${ADAPTER_MARKER} adapter or add an exception with a reason in af-verify.json`,
+        });
+        break;
+      }
+
+      if (!matchedCopyRule) {
+        const behaviouralRule = findBehaviouralCopyRule(ts, sf, facts);
+        if (behaviouralRule) {
+          reportedFiles.add(rel);
+          findings.push({
+            file: rel,
+            topic: behaviouralRule.topic,
+            coreReplacement: behaviouralRule.coreReplacement,
+            severity: copySeverity,
+            reason: `[${behaviouralRule.topic}] implements ${behaviouralRule.coreReplacement} behaviourally; replace with a ≤${MAX_ADAPTER_LINES}-line ${ADAPTER_MARKER} adapter or add an exception with a reason in af-verify.json`,
+          });
+          continue;
+        }
+      }
+    }
+
+    if (!reportedFiles.has(rel)) {
+      // The adapter marker does not excuse these: an adapter hands the work to core.
+      for (const { topic, what, coreReplacement } of findOwnAuthCode(ts, sf, facts)) {
+        reportedFiles.add(rel);
+        findings.push({
+          file: rel,
+          topic,
+          coreReplacement,
+          severity: copySeverity,
+          reason: `[${topic}] ${what}; use ${coreReplacement} or add an exception with a reason in af-verify.json`,
+        });
+      }
     }
   }
 

@@ -151,7 +151,7 @@ describe('af-verify uiCheck', () => {
     expect(findings.some((f) => f.kind === 'forbidden-sidebar-import' && f.severity === 'error')).toBe(true);
   });
 
-  it('allows type-only SidebarProps import', () => {
+  it('allows type-only SidebarProps import and non-core Sidebar imports (e.g. lucide-react)', () => {
     const dir = scratch();
     write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
     write(
@@ -159,6 +159,12 @@ describe('af-verify uiCheck', () => {
       'src/components/nav-types.ts',
       `import type { SidebarProps } from '@agent-fabric/core/ui';
        export type MyProps = Pick<SidebarProps, 'items'>;\n`,
+    );
+    write(
+      dir,
+      'src/components/icons.tsx',
+      `import { Sidebar } from 'lucide-react';
+       export function PanelIcon() { return <Sidebar />; }\n`,
     );
 
     expect(findUiViolations(dir)).toEqual([]);
@@ -182,14 +188,43 @@ describe('af-verify uiCheck', () => {
     expect(findings.map((f) => f.message).join(' ')).toContain('sidebarFooter');
   });
 
-  it('fails when a custom AppChrome or Sidebar component is defined', () => {
+  it('fails when a custom AppChrome, Sidebar, or NavDrawer chrome component is defined', () => {
     const dir = scratch();
     write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
     write(dir, 'src/components/chrome.tsx', `export function AppChrome() { return <aside />; }\n`);
     write(dir, 'src/components/sidebar.tsx', `const Sidebar = () => <aside />;\nexport default Sidebar;\n`);
+    write(dir, 'src/components/drawer.tsx', `export function NavDrawer() { return <aside><nav>links</nav></aside>; }\n`);
+    write(dir, 'src/components/domain-sidebar.tsx', `export function Sidebar() { return <div>Inspector</div>; }\n`);
 
     const findings = findUiViolations(dir).filter((f) => f.kind === 'custom-chrome-component');
-    expect(findings).toHaveLength(2);
+    expect(findings).toHaveLength(3);
+    expect(findings.map((f) => f.file).sort()).toEqual([
+      'src/components/chrome.tsx',
+      'src/components/drawer.tsx',
+      'src/components/sidebar.tsx',
+    ]);
+  });
+
+  it('allows content <aside> elements in page and feature components', () => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      dir,
+      'src/components/InboxClient.tsx',
+      `export function InboxClient() {
+         return <div><aside aria-label="Threads"><ul><li>Thread 1</li></ul></aside><main>Body</main></div>;
+       }\n`,
+    );
+    write(
+      dir,
+      'src/app/research/page.tsx',
+      `export default function ResearchPage() {
+         return <div><section>Results</section><aside aria-label="Sources">Sources</aside></div>;
+       }\n`,
+    );
+
+    const findings = findUiViolations(dir).filter((f) => f.kind === 'custom-chrome-component');
+    expect(findings).toEqual([]);
   });
 
   it('warns on raw Tailwind colors and arbitrary sizes by default, and fails with strictUiTokens', async () => {
@@ -212,6 +247,34 @@ describe('af-verify uiCheck', () => {
     const strictResult = await uiCheck(dir, { strictUiTokens: true })(RUN_OPTIONS);
     expect(strictResult.ok).toBe(false);
     expect(strictResult.detail).toContain('UI error');
+  });
+
+  it('ignores non-CSS strings with Tailwind-like tokens and checks className, cn, and cx AST', () => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      dir,
+      'src/app/page.tsx',
+      `const example = 'bg-red-500 w-[320px]';
+       const config = { color: 'text-slate-500', size: 'p-[12px]' };
+       function cn(...args: Array<string | false>) { return args.filter(Boolean).join(' '); }
+       function cx(...args: Array<string | false>) { return args.filter(Boolean).join(' '); }
+       export default function Page() {
+         const extra = cx('bg-blue-500');
+         return (
+           <div data-token="bg-red-500" className={cn('bg-af-light-primary', extra)}>
+             <span>{example} {config.color}</span>
+           </div>
+         );
+       }\n`,
+    );
+
+    const findings = findUiViolations(dir, { strictUiTokens: true });
+    const tokenFindings = findings.filter(
+      (f) => f.kind === 'raw-tailwind-color' || f.kind === 'arbitrary-size-class',
+    );
+    expect(tokenFindings).toHaveLength(1);
+    expect(tokenFindings[0]?.message).toContain('bg-blue-500');
   });
 
   it('recognizes --checks ui, --only ui, and --strict-ui-tokens in parseArgs', () => {
@@ -887,6 +950,26 @@ describe('af-verify --strict-ui and --report-unused', () => {
 
     const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
     const match = findings.find((f) => f.severity === 'error' && f.file === 'src/app/globals.css');
+    expect(match).toBeDefined();
+    expect(match?.line).toBe(5);
+  });
+
+  it('rule (9): rejects renamed CSS imported by root layout (app.css)', () => {
+    const bad = scratch();
+    writeStrictValidService(bad);
+    write(
+      bad,
+      'src/app/layout.tsx',
+      `import './app.css';\n${STRICT_VALID_LAYOUT}`,
+    );
+    write(
+      bad,
+      'src/app/app.css',
+      `@import '@agent-fabric/core/styles.css';\n@tailwind base;\n@tailwind components;\n@tailwind utilities;\n.custom { padding: 4px; }\n`,
+    );
+
+    const findings = findUiViolations(bad, { strictUi: true } as Parameters<typeof findUiViolations>[1]);
+    const match = findings.find((f) => f.severity === 'error' && f.file === 'src/app/app.css');
     expect(match).toBeDefined();
     expect(match?.line).toBe(5);
   });

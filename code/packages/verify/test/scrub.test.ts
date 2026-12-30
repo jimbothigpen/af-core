@@ -234,13 +234,24 @@ describe('af-verify scrub', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('honours the ignore marker', () => {
+  it('honours a bare ignore marker in test/ files, but requires a reason (>=8 chars) in non-test files', () => {
     const dir = tempDir();
-    const marker = ['af-verify', 'scrub', 'ignore'].join('-');
-    const ip = ['10', '1', '2', '3'].join('.');
-    writeFileSync(join(dir, 'ignored.ts'), `const h = "${ip}"; // ${marker}\n`);
-    expect(scanForSecrets([dir])).toEqual([]);
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      const marker = ['af-verify', 'scrub', 'ignore'].join('-');
+      const ip = ['10', '1', '2', '3'].join('.');
+      mkdirSync(join(dir, 'test'));
+      mkdirSync(join(dir, 'src'));
+      writeFileSync(join(dir, 'test', 'ignored.test.ts'), `const h = "${ip}"; // ${marker}\n`);
+      writeFileSync(join(dir, 'src', 'bare.ts'), `const h = "${ip}"; // ${marker}\n`);
+      writeFileSync(join(dir, 'src', 'short.ts'), `const h = "${ip}"; // ${marker}: ok\n`);
+      writeFileSync(join(dir, 'src', 'reasoned.ts'), `const h = "${ip}"; // ${marker}: deliberate SSRF blocklist\n`);
+      expect(scanForSecrets([dir]).map((finding) => finding.file).sort()).toEqual([
+        'src/bare.ts',
+        'src/short.ts',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('scans Dockerfile, Containerfile, .npmrc and entrypoint scripts with any suffix', () => {
@@ -431,6 +442,126 @@ describe('af-verify scrub', () => {
         Buffer.concat([Buffer.alloc(8192, 'a'), Buffer.from([0x00]), Buffer.from(`\n${pemHeader}\n`)]),
       );
       expect(scanForSecrets([dir]).map((finding) => finding.file)).toEqual(['text-with-late-null']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('scans unlisted text extensions such as .tf, .xml, and .zsh while skipping binary extensions', () => {
+    const dir = tempDir();
+    try {
+      const ip = ['10', '9', '9', '9'].join('.');
+      const token = ['glpat', 'abcdefghijklmnopqrstuv'].join('-');
+      writeFileSync(join(dir, 'main.tf'), `variable "host" { default = "${ip}" }\n`);
+      writeFileSync(join(dir, 'config.xml'), `<config><token>${token}</token></config>\n`);
+      writeFileSync(join(dir, 'init.zsh'), `export HOST=${ip}\n`);
+      writeFileSync(join(dir, 'logo.png'), `not-really-png ${ip}\n`);
+      expect(scanForSecrets([dir]).map((finding) => finding.file).sort()).toEqual([
+        'config.xml',
+        'init.zsh',
+        'main.tf',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('scans git-tracked files under build/, out/, and work/ while skipping untracked gitignored files there', () => {
+    const dir = tempDir();
+    try {
+      expect(spawnSync('git', ['init', dir]).status).toBe(0);
+      const ip = ['10', '9', '9', '9'].join('.');
+      mkdirSync(join(dir, 'build'));
+      mkdirSync(join(dir, 'out'));
+      writeFileSync(join(dir, '.gitignore'), 'build/\nout/\n');
+      writeFileSync(join(dir, 'build', 'tracked.ts'), `export const host = "${ip}";\n`);
+      writeFileSync(join(dir, 'build', 'untracked.ts'), `export const host = "${ip}";\n`);
+      writeFileSync(join(dir, 'out', 'tracked.js'), `export const host = "${ip}";\n`);
+      expect(spawnSync('git', ['-C', dir, 'add', '-f', 'build/tracked.ts', 'out/tracked.js']).status).toBe(0);
+      expect(scanForSecrets([dir]).map((finding) => finding.file).sort()).toEqual([
+        'build/tracked.ts',
+        'out/tracked.js',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('flags real secrets that contain xxx, your-, or example as substrings', () => {
+    const dir = tempDir();
+    try {
+      const realWithXxx = ['af', 'live', 'a1b2c3xxx4d5e6f7g8h9i0j1k2l3m4n5o6'].join('_');
+      const realWithYour = ['sk', 'your-RealKey99887766554433221100'].join('-');
+      const realWithExample = ['sk', 'example99887766554433221100'].join('-');
+      const realUrlWithXxx = ['postgres://admin', 'myxxxsecret99'].join(':') + ['@db', 'prod-host.net:5432/app'].join('.');
+      const realUrlWithYour = ['postgres://admin', 'your-real-p4ss'].join(':') + ['@db', 'prod-host.net:5432/app'].join('.');
+      writeFileSync(
+        join(dir, 'real.ts'),
+        [
+          `const a = "${realWithXxx}";`,
+          `const b = "${realWithYour}";`,
+          `const c = "${realWithExample}";`,
+          `const d = "${realUrlWithXxx}";`,
+          `const e = "${realUrlWithYour}";`,
+          '',
+        ].join('\n'),
+      );
+      const matches = scanForSecrets([dir]).map((finding) => finding.match);
+      expect(matches).toContain(realWithXxx);
+      expect(matches).toContain(realWithYour);
+      expect(matches).toContain(realWithExample);
+      expect(matches).toContain(realUrlWithXxx);
+      expect(matches).toContain(realUrlWithYour);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['.gitignore', '.dockerignore'])('allows env-file ignore patterns in %s', (name) => {
+    const dir = tempDir();
+    try {
+      mkdirSync(join(dir, 'service'));
+      const content = [
+        '# local overrides, copy .env.example to .env.local', // af-verify-scrub-ignore (fixture)
+        'node_modules',
+        '.env',
+        '.env.local', // af-verify-scrub-ignore (fixture)
+        '.env.*.local',
+        '.env*.local',
+        '.env.development.local', // af-verify-scrub-ignore (fixture)
+        '.env.test.local', // af-verify-scrub-ignore (fixture)
+        '.env.production.local', // af-verify-scrub-ignore (fixture)
+        '!.env.local', // af-verify-scrub-ignore (fixture)
+        '/.env.local', // af-verify-scrub-ignore (fixture)
+        '**/.env.local', // af-verify-scrub-ignore (fixture)
+        '**/*.env.local', // af-verify-scrub-ignore (fixture)
+        '',
+      ].join('\n');
+      writeFileSync(join(dir, name), content);
+      writeFileSync(join(dir, 'service', name), content);
+      expect(scanForSecrets([dir])).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['.gitignore', '.dockerignore'])('still flags internal hostnames in %s', (name) => {
+    const dir = tempDir();
+    try {
+      const lines = [
+        '# mirror of db.corp', // af-verify-scrub-ignore (fixture)
+        'printer.local', // af-verify-scrub-ignore (fixture)
+        'env.local', // af-verify-scrub-ignore (fixture)
+        'api.env.local', // af-verify-scrub-ignore (fixture)
+        'https://build.env.local', // af-verify-scrub-ignore (fixture)
+        '.env.internal', // af-verify-scrub-ignore (fixture)
+        '*.local', // af-verify-scrub-ignore (fixture)
+        '.env.local # from nas.lan', // af-verify-scrub-ignore (fixture)
+      ];
+      writeFileSync(join(dir, name), `${lines.join('\n')}\n`);
+      const findings = scanForSecrets([dir]);
+      expect(findings.map((finding) => finding.line)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(findings.every((finding) => finding.kind === 'internal-domain')).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -27,16 +27,78 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/icons` — server/build-time SVG and PNG icon/manifest generators.
 - `@agent-fabric/core/net` — SSRF-safe `safeFetch`, `createGuardedFetch` (`GuardedFetchOptions`), `sendWebhook` / `isDeliverableUrl`, URL validation (`assertPublicUrl`), and response size caps.
 - `@agent-fabric/core/cache` — Redis/Sentinel config, fail-open `createCache`, `createGuardedCache` (per-operation deadline, independent cache/counter circuit breakers, `countInWindow`, `probe`, outage-safe `invalidate` / `subscribe` via `keysFor`), and pub-sub helpers.
-- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`). Missing files/keys (`ENOENT`, `NoSuchKey`) and S3 responses without a body read as `null`; other storage errors propagate.
+- `@agent-fabric/core/storage` — `BlobStorageProvider` (`createBlobStorage`, `LocalStorageProvider`, `S3StorageProvider`), with [streaming methods for large objects](#blob-storage-streaming). Missing files/keys (`ENOENT`, `NoSuchKey`) and S3 responses without a body read as `null`; other storage errors propagate.
 - `@agent-fabric/core/otel` — fail-open OTLP HTTP JSON tracing helpers.
 - `@agent-fabric/core/testing` — opt-in `fakeOidcProvider`, `fakeAfKeys`, and `temporaryDb` service-test helpers.
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
+
+## Blob Storage Streaming
+
+Both built-in providers implement `putObjectStream(key, stream, contentType?, options?)`
+and `getObjectStream(key)` with Node `Readable` streams (convert a web stream with
+`Readable.fromWeb`). They are optional on `BlobStorageProvider`, so custom providers
+stay valid; check that the method exists when holding the interface type.
+
+```ts
+import fs from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createBlobStorage } from '@agent-fabric/core/storage';
+
+const storage = createBlobStorage();
+await storage.putObjectStream!('models/v1/weights.bin', fs.createReadStream(stagedPath));
+
+const stream = await storage.getObjectStream!('models/v1/weights.bin');
+if (stream) await pipeline(stream, fs.createWriteStream(outPath));
+```
+
+- `putObjectStream` consumes the source and destroys it on failure. To retry, open a new stream.
+- `getObjectStream` resolves `null` for a missing object. Consume or destroy the stream
+  you get, or its file handle or connection stays open. Later read errors arrive on the stream.
+- Local: the data goes to a temp file beside the target and is renamed over it, so readers
+  see the old or the new object, never a partial one. Nothing is `fsync`ed, and a killed
+  process can leave a `.tmp-*` file behind. `contentType` and `options` are ignored.
+- S3: one `PutObject` request. Pass `options.contentLength` unless the source is a
+  whole-file `fs.ReadStream` (do not use `start`/`end` without `contentLength`). Objects
+  over 5 GiB exceed the S3 single-request limit, and core does not do multipart uploads.
+
+### Files staged by another process (Python) and symlink switching
+
+These stay in the service. Storage keys are not filesystem paths the service may link to:
+S3 has no symlinks, and `BlobStorageProvider` exposes no local path, rename or link
+operation. A Python worker cannot call these TypeScript methods, and streaming a
+multi-GB staged file through them copies it.
+
+- If the worker's files are served from disk, the service owns the whole layout: stage
+  into a new versioned directory, verify size and checksum, then switch by creating a
+  temporary symlink and renaming it over the live one (`os.replace` in Python) on the
+  same filesystem.
+- If they belong in blob storage, let the worker hand over the finished file path and
+  have the service upload it with `putObjectStream` under a new versioned key, then
+  record the current key in its database. S3 objects over 5 GiB need the service's own
+  multipart upload.
+
+### Metadata for stored credentials
+
+`SecretStore` maps a key to a value. Keep domain fields such as `kind`, `name`, `creator`
+and `listing` in a service table with a column holding the secret's key (or `bao:`
+reference), never the value. Write the secret before the row and delete the row before
+the secret, so a failure leaves an unused secret rather than a row that points at nothing.
 
 ## Database
 
 `createDbClient` supports PostgreSQL/SQLite, pool configuration, TLS, read replicas, and environment/file settings; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
 
 Use `withTransaction` for PostgreSQL/SQLite transactions and nested savepoints, and `withWriteLock` for standalone SQLite writes; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
+
+To serialize a critical section, such as a check followed by a write, use `withAdvisoryLock(clientOrTx, key, fn)`, or `acquireAdvisoryLock(tx, key)` inside `withTransaction`, instead of `pg_advisory_lock` SQL:
+
+```ts
+await withAdvisoryLock(client, `task-dag:${tenantId}:${projectId}`, async (tx) => {
+  // check for a cycle, then write, all through tx
+});
+```
+
+The lock lasts until the outermost transaction ends. On PostgreSQL it is `pg_advisory_xact_lock(hashtext(key))`; on SQLite, transactions on one client already run one at a time. Keys must be non-empty and share their PostgreSQL lock space with `withKeyedWriteLock` and `withMigrationLock`, so prefix them per use: taking a key in a new transaction while the same call chain holds it through either of those deadlocks on PostgreSQL. Waiting has no timeout, callers sharing one transaction do not exclude each other, and the default `read committed` isolation is the one to use.
 
 Isolation levels apply only on PostgreSQL. Pool-client error guards destroy broken connections. SQLite core stores share a write lock across built package entry points; raw writes bypassing it can join another request's transaction. After a transaction ends, use the root client rather than `tx` or `tx.db`; passing an ended `tx` to `withTransaction` or `withWriteLock` throws `'The transaction has already ended'`.
 
@@ -297,6 +359,8 @@ const capabilities = createLoginCapabilitiesHandler({ store });
 Opt-in test helpers (`fakeOidcProvider({ clientSecret?, ... })`, `fakeAfKeys({ now?, ... })`, `temporaryDb('sqlite' | 'postgres', { databaseUrl?, migrations? })`) for service tests without opening a server or loading test code into production exports. `fakeAfKeys` treats expired keys as inactive; `fakeOidcProvider` requires PKCE `S256` on `issueCode`/`/authorize`, verifies `code_verifier`, `redirect_uri`, and single-use codes on `/token`, and checks `clientSecret` when configured.
 
 Use `createOidcHandlers({ client, sessions, paths, tokenAuthMethod, access, isFirstUser, txSecret, env, onError, onUser })` to mount ready-made Web-Standard `login`, `callback`, and `logout` handlers with always-on PKCE (`S256`), `nonce`, `resolveOidcAccess` enforcement, and a short-lived `HttpOnly` `SameSite=Lax` browser-bound state cookie (`tokenAuthMethod` defaults to `'client_secret_basic'` and also supports `'client_secret_post'`). For multi-replica deployments, pass `txSecret` or set `AUTH_SESSION_SECRET` (`env`, required in `NODE_ENV=production`); `onError(error, { step })` observes every caught failure without leaking provider or database messages (`502 provider_unavailable` on `login`, `502 oidc_provider_error` on `callback` provider faults, `503 service_unavailable` on `callback`/`logout`, preserving `PublicError` from `onUser`), and `logout` redirects with `303` when `paths.afterLogout` is set. All redirect targets are sanitized with `safeReturnPath(value)`, which allows only same-site paths, returns the ASCII-encoded form, caps encoded length at `1024` characters, and falls back to `'/'` on `//` or `\\` in the path portion, control characters, or invalid encodings. `createOidcClient` caches one client instance per configuration and caches discovery documents for 1 hour (`DISCOVERY_CACHE_MS`).
+
+Pass `db` (a `DbClient` with `coreMigrations` applied) to record every accepted sign-in in `users` with `upsertOidcUser(db, { issuer, subject, email, displayName, groups, tenantId, role })`, or `upsertUser(input, request)` to store it yourself. The upsert is one statement keyed on `(issuer, oidc_subject)`: it sets `email`, `display_name`, `groups` and `last_login_at` (a blank `email` or `displayName` keeps the stored one), while `role` and `tenant_id` are set only when the row is created. Rows are never matched by email or without an issuer: an email that another row of the tenant holds is not stored and the result says `emailConflict: true`. A user with `is_active = false` keeps its `last_login_at` and gets `403 access_denied`. The session, including its `sub` (the OIDC subject, not `users.id`), is unchanged. In `onUser`, the row is not yet written.
 
 `logout` refuses cross-origin POSTs; `providerLogout: true` also ends the provider session. `createOidcRoutes(() => handlers, { enabled, errorUrl, onError })` keeps route files one-line adapters, and `<LoginPage service localEnabled oidcEnabled errorCode>` from `@agent-fabric/core/ui` is the whole sign-in page.
 

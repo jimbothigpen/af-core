@@ -12,7 +12,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { extname, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
@@ -147,10 +147,52 @@ const SKIP_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$|^(?:vitest|je
 const TEST_PATH_RE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
 const ENV_EXAMPLE_RE = /^\.?env(?:\.[\w-]+)*\.(?:example|sample|template)$|^\.env\.(?:example|sample|template)$/i;
-const COMPOSE_RE = /^(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml$/i;
-const README_RE = /^readme(?:[.-][\w-]+)*\.md$/i;
-/** Compose services of other software; their settings are not this service's. */
-const THIRD_PARTY_IMAGE_RE = /(?:^|\/)(?:postgres|pgvector|redis|valkey|openbao|vault|minio|ollama|nginx|traefik|caddy)(?=[:@\s]|$)/i;
+const YAML_EXT_RE = /\.ya?ml$/i;
+const MD_EXT_RE = /\.md$/i;
+const OWN_IMAGE_ALLOWLIST = new Set(['node', 'app', 'web', 'server', 'worker']);
+
+/** Detect Docker Compose YAML files by top-level `services:` or `secrets:` structure. */
+function isComposeYaml(text: string): boolean {
+  let hasServices = false;
+  let hasSecrets = false;
+  let inServices = false;
+  let inSecrets = false;
+  let hasServiceChild = false;
+  let hasSecretComposeProp = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const content = raw.replace(/(^|\s)#.*$/, '$1').trimEnd();
+    if (!content.trim()) continue;
+    const indent = content.length - content.trimStart().length;
+    const body = content.trim();
+    if (indent === 0) {
+      const key = body.split(':')[0]!;
+      inServices = key === 'services';
+      inSecrets = key === 'secrets';
+      if (inServices) hasServices = true;
+      if (inSecrets) hasSecrets = true;
+    } else if (inServices) {
+      if (/^[A-Za-z0-9_.-]+\s*:/.test(body)) hasServiceChild = true;
+    } else if (inSecrets) {
+      if (/^(?:external|file|name|driver)\s*:/.test(body)) hasSecretComposeProp = true;
+    }
+  }
+  return (hasServices && hasServiceChild) || (hasSecrets && hasSecretComposeProp);
+}
+
+/** Allowlist check: true when a compose service runs this service's own image/build rather than third-party software. */
+function isOwnComposeService(image: string, hasBuild: boolean, serviceShort: string | undefined): boolean {
+  if (hasBuild || !image || /\$\{[^}]+\}/.test(image)) return true;
+  const repo = (image.split('@')[0]!.split(':')[0]!.split('/').at(-1) ?? '').toLowerCase();
+  if (!repo) return true;
+  if (repo.startsWith('af-') || OWN_IMAGE_ALLOWLIST.has(repo)) return true;
+  if (!serviceShort) return false;
+  return (
+    repo === serviceShort ||
+    repo === `af-${serviceShort}` ||
+    repo.startsWith(`${serviceShort}-`) ||
+    repo.startsWith(`af-${serviceShort}-`)
+  );
+}
 
 const ENV_HELPERS = new Set([
   'getEnvOrFile', 'getEnvBool', 'getEnvInt', 'getEnvBoolStrict', 'getEnvIntStrict',
@@ -492,11 +534,12 @@ function envExampleMentions(text: string): Mention[] {
 
 interface ComposeService {
   image: string;
+  hasBuild: boolean;
   mentions: Mention[];
 }
 
 /** Environment names of a compose file, read by indentation. */
-function composeMentions(text: string): Mention[] {
+function composeMentions(text: string, serviceShort: string | undefined): Mention[] {
   const services: ComposeService[] = [];
   const shared: Mention[] = [];
   let section = '';
@@ -526,7 +569,7 @@ function composeMentions(text: string): Mention[] {
     if (section !== 'services') return;
     serviceIndent ??= indent;
     if (indent === serviceIndent) {
-      service = { image: '', mentions: [] };
+      service = { image: '', hasBuild: false, mentions: [] };
       services.push(service);
       environmentIndent = undefined;
       return;
@@ -540,10 +583,11 @@ function composeMentions(text: string): Mention[] {
       return;
     }
     environmentIndent = body === 'environment:' || body.startsWith('environment: ') ? indent : undefined;
+    if (body === 'build:' || body.startsWith('build:')) service.hasBuild = true;
     if (body.startsWith('image:')) service.image = body.slice('image:'.length).trim().replace(/["']/g, '');
   });
 
-  const theirs = services.filter((entry) => THIRD_PARTY_IMAGE_RE.test(entry.image));
+  const theirs = services.filter((entry) => !isOwnComposeService(entry.image, entry.hasBuild, serviceShort));
   const theirNames = new Set(theirs.flatMap((entry) => entry.mentions.map((mention) => mention.name)));
   return [
     ...shared,
@@ -574,16 +618,23 @@ function readmeMentions(text: string): Mention[] {
   return mentions;
 }
 
-function envDocs(dir: string, names: Naming): ContractItem[] {
+function envDocs(dir: string, names: Naming, serviceShort: string | undefined): ContractItem[] {
   const items: ContractItem[] = [];
-  for (const path of collectFiles(dir, (name) => ENV_EXAMPLE_RE.test(name) || COMPOSE_RE.test(name) || README_RE.test(name))) {
+  for (const path of collectFiles(dir, (name) => ENV_EXAMPLE_RE.test(name) || YAML_EXT_RE.test(name) || MD_EXT_RE.test(name))) {
     const file = relative(dir, path).replace(/\\/g, '/');
     const name = file.split('/').at(-1)!;
-    const text = readFileSync(path, 'utf8');
-    const isReadme = README_RE.test(name);
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      continue;
+    }
+    const isReadme = MD_EXT_RE.test(name);
+    const isYaml = YAML_EXT_RE.test(name);
+    if (isYaml && !isComposeYaml(text)) continue;
     const mentions = isReadme
       ? readmeMentions(text)
-      : COMPOSE_RE.test(name) ? composeMentions(text) : envExampleMentions(text);
+      : isYaml ? composeMentions(text, serviceShort) : envExampleMentions(text);
     const seen = new Set<string>();
     for (const mention of mentions) {
       if (seen.has(mention.name)) continue;
@@ -742,9 +793,15 @@ function composeSecrets(dir: string, names: Naming, serviceShort: string | undef
   const items: ContractItem[] = [];
   const svcPrefix = serviceShort ? serviceShort.replace(/[^a-z0-9]+/g, '_') : undefined;
 
-  for (const path of collectFiles(dir, (name) => COMPOSE_RE.test(name))) {
+  for (const path of collectFiles(dir, (name) => YAML_EXT_RE.test(name))) {
     const file = relative(dir, path).replace(/\\/g, '/');
-    const text = readFileSync(path, 'utf8');
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      continue;
+    }
+    if (!isComposeYaml(text)) continue;
     const topSecrets: Mention[] = [];
     const ownServiceSecrets: Mention[] = [];
     const thirdPartySecrets = new Set<string>();
@@ -753,6 +810,7 @@ function composeSecrets(dir: string, names: Naming, serviceShort: string | undef
     let serviceIndent: number | undefined;
     let secretsIndent: number | undefined;
     let currentImage = '';
+    let currentHasBuild = false;
     let inTopSecrets = false;
 
     text.split(/\r?\n/).forEach((raw, index) => {
@@ -780,7 +838,12 @@ function composeSecrets(dir: string, names: Naming, serviceShort: string | undef
       serviceIndent ??= indent;
       if (indent === serviceIndent) {
         currentImage = '';
+        currentHasBuild = false;
         secretsIndent = undefined;
+        return;
+      }
+      if (body === 'build:' || body.startsWith('build:')) {
+        currentHasBuild = true;
         return;
       }
       if (body.startsWith('image:')) {
@@ -790,7 +853,7 @@ function composeSecrets(dir: string, names: Naming, serviceShort: string | undef
       if (secretsIndent !== undefined && (indent > secretsIndent || (indent === secretsIndent && body.startsWith('-')))) {
         const name = /^(?:-\s+(?:source:\s*)?)["']?([A-Za-z0-9_.-]+)["']?$/.exec(body)?.[1];
         if (name) {
-          if (THIRD_PARTY_IMAGE_RE.test(currentImage)) thirdPartySecrets.add(name);
+          if (!isOwnComposeService(currentImage, currentHasBuild, serviceShort)) thirdPartySecrets.add(name);
           else ownServiceSecrets.push({ name, line });
         }
         return;
@@ -1126,18 +1189,94 @@ function redisNameChecks(
   return items;
 }
 
+function hasTopDirective(ast: ts.SourceFile, directive: string): boolean {
+  const t = getTs();
+  for (const stmt of ast.statements) {
+    if (!t.isExpressionStatement(stmt) || !t.isStringLiteral(stmt.expression)) return false;
+    if (stmt.expression.text === directive) return true;
+  }
+  return false;
+}
+
+function resolveLocalSource(from: string, mod: string, known: ReadonlySet<string>): string | undefined {
+  let bases: string[];
+  if (mod.startsWith('.')) bases = [join(dirname(from), mod)];
+  else if (mod.startsWith('@/')) bases = [join('src', mod.slice(2)), mod.slice(2)];
+  else return undefined;
+  for (const raw of bases) {
+    const base = raw.replace(/\\/g, '/');
+    const bare = base.replace(/\.[cm]?js$/, '');
+    const found = [
+      base,
+      ...['.ts', '.tsx', '.js', '.jsx', '.mjs'].flatMap((ext) => [`${bare}${ext}`, `${base}/index${ext}`]),
+    ].find((path) => known.has(path));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function browserFiles(sources: readonly Source[]): Set<string> {
+  const t = getTs();
+  const known = new Set(sources.map((s) => s.file));
+  const imported = new Map<string, string[]>();
+  const importers = new Map<string, string[]>();
+  for (const { file, ast } of sources) {
+    if (TEST_PATH_RE.test(file)) continue;
+    const modules: string[] = [];
+    for (const stmt of ast.statements) {
+      if (t.isImportDeclaration(stmt) && !stmt.importClause?.isTypeOnly) {
+        const mod = literalText(stmt.moduleSpecifier);
+        if (mod) modules.push(mod);
+      } else if (
+        t.isExportDeclaration(stmt) &&
+        !stmt.isTypeOnly &&
+        stmt.moduleSpecifier &&
+        (!stmt.exportClause || t.isNamespaceExport(stmt.exportClause))
+      ) {
+        const mod = literalText(stmt.moduleSpecifier);
+        if (mod) modules.push(mod);
+      }
+    }
+    for (const mod of modules) {
+      const to = resolveLocalSource(file, mod, known);
+      if (!to) continue;
+      imported.set(file, [...(imported.get(file) ?? []), to]);
+      importers.set(to, [...(importers.get(to) ?? []), file]);
+    }
+  }
+  const server = new Set(sources.filter(({ ast }) => hasTopDirective(ast, 'use server')).map((s) => s.file));
+  const marked = new Set(
+    sources
+      .filter(({ file, ast }) => !server.has(file) && (hasTopDirective(ast, 'use client') || file.startsWith('public/')))
+      .map((s) => s.file),
+  );
+  const browser = new Set(marked);
+  for (const file of browser) {
+    for (const next of imported.get(file) ?? []) {
+      if (!server.has(next)) browser.add(next);
+    }
+  }
+  let dropped = true;
+  while (dropped) {
+    dropped = false;
+    for (const file of browser) {
+      if (!marked.has(file) && (importers.get(file) ?? []).some((from) => !browser.has(from))) {
+        browser.delete(file);
+        dropped = true;
+      }
+    }
+  }
+  return browser;
+}
+
 function loggingChecks(sources: readonly Source[], lookup: Lookup): ContractItem[] {
   const t = getTs();
   const items: ContractItem[] = [];
+  const browser = browserFiles(sources);
 
   for (const { file, ast } of sources) {
     if (TEST_PATH_RE.test(file)) continue;
-    const first = ast.statements[0];
-    const isClient =
-      first !== undefined &&
-      t.isExpressionStatement(first) &&
-      t.isStringLiteral(first.expression) &&
-      first.expression.text === 'use client';
+    const isClient = browser.has(file);
 
     walkNodes(ast, (node) => {
       if (
@@ -1228,7 +1367,7 @@ export function contractSourceOutcome(dir: string, contract: CoreContract): Cont
   const items: ContractItem[] = [
     ...own.unreadable,
     ...envReads(sources, lookup, names),
-    ...envDocs(dir, names),
+    ...envDocs(dir, names, serviceShort),
     ...errorResponses(sources, lookup),
     ...composeSecrets(dir, names, serviceShort),
     ...rightsChecks(sources, lookup, contract, serviceShort, notes),

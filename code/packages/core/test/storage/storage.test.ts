@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -303,6 +306,196 @@ describe('S3StorageProvider', () => {
       endpoint: 'https://s3.example.test',
       error: 'S3 network failure',
     });
+  });
+});
+
+describe('LocalStorageProvider streaming', () => {
+  it('round-trips a multi-chunk stream and creates parent folders', async () => {
+    const provider = new LocalStorageProvider(makeTempDir());
+    const chunks = [Buffer.alloc(1 << 20, 'a'), Buffer.alloc(1 << 20, 'b'), Buffer.from('end')];
+
+    expect(await provider.putObjectStream('models/v1/weights.bin', Readable.from(chunks))).toBe(
+      'models/v1/weights.bin',
+    );
+
+    const stream = await provider.getObjectStream('models/v1/weights.bin');
+    expect(stream).toBeInstanceOf(Readable);
+    expect((await buffer(stream!)).equals(Buffer.concat(chunks))).toBe(true);
+  });
+
+  it('keeps the old object visible until the new stream is complete', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+    await provider.putObject('doc.txt', Buffer.from('old'));
+
+    const source = new PassThrough();
+    const pending = provider.putObjectStream('doc.txt', source);
+    source.write('new ');
+    await vi.waitFor(() => expect(fs.readdirSync(dir)).toHaveLength(2));
+    expect(await provider.getObject('doc.txt')).toEqual(Buffer.from('old'));
+
+    source.end('content');
+    await pending;
+    expect(await provider.getObject('doc.txt')).toEqual(Buffer.from('new content'));
+    expect(fs.readdirSync(dir)).toEqual(['doc.txt']);
+  });
+
+  it('keeps the old object and removes the temp file when the source stream fails', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+    await provider.putObject('doc.txt', Buffer.from('old'));
+
+    const source = Readable.from(
+      (async function* () {
+        yield Buffer.from('partial');
+        throw new Error('source failed');
+      })(),
+    );
+    await expect(provider.putObjectStream('doc.txt', source)).rejects.toThrow('source failed');
+
+    expect(await provider.getObject('doc.txt')).toEqual(Buffer.from('old'));
+    expect(fs.readdirSync(dir)).toEqual(['doc.txt']);
+  });
+
+  it('removes the temp file when rename fails', async () => {
+    const dir = makeTempDir();
+    const provider = new LocalStorageProvider(dir);
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('EACCES: permission denied');
+    });
+
+    await expect(provider.putObjectStream('doc.txt', Readable.from(['x']))).rejects.toThrow('EACCES');
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('returns null for a missing key and rejects directories and non-directory parents', async () => {
+    const provider = new LocalStorageProvider(makeTempDir());
+    expect(await provider.getObjectStream('missing/file.bin')).toBeNull();
+
+    await provider.putObject('dir/file', Buffer.from('x'));
+    await expect(provider.getObjectStream('dir')).rejects.toMatchObject({ code: 'EISDIR' });
+    await expect(provider.getObjectStream('dir/file/child')).rejects.toMatchObject({
+      code: 'ENOTDIR',
+    });
+  });
+
+  it('rejects traversal keys and destroys the source stream', async () => {
+    const provider = new LocalStorageProvider(makeTempDir());
+    for (const bad of ['', '..', '../escape', 'a/../../escape', '..\\escape', '/etc/passwd', 'a\0b']) {
+      const source = Readable.from(['x']);
+      await expect(provider.putObjectStream(bad, source)).rejects.toThrow(/storage key/i);
+      expect(source.destroyed).toBe(true);
+      await expect(provider.getObjectStream(bad)).rejects.toThrow(/storage key/i);
+    }
+  });
+});
+
+describe('S3StorageProvider streaming', () => {
+  const cfg: S3StorageConfig = {
+    enabled: true,
+    endpoint: 'https://s3.example.test',
+    bucket: 'test-bucket',
+    region: 'us-east-1',
+    forcePathStyle: true,
+    accessKey: 'key-id',
+    secretKey: 'secret-val',
+  };
+
+  it('passes the stream through as the request body with type and length', async () => {
+    const send = vi.fn(async (_command: unknown) => ({}));
+    const provider = new S3StorageProvider(cfg, { client: { send } });
+    const source = new PassThrough();
+
+    expect(
+      await provider.putObjectStream('m/a.bin', source, 'model/x', { contentLength: 3 }),
+    ).toBe('m/a.bin');
+
+    const command = send.mock.calls[0]![0] as PutObjectCommand;
+    expect(command).toBeInstanceOf(PutObjectCommand);
+    expect(command.input.Body).toBe(source);
+    expect(command.input).toMatchObject({
+      Bucket: 'test-bucket',
+      Key: 'm/a.bin',
+      ContentType: 'model/x',
+      ContentLength: 3,
+    });
+  });
+
+  it('rejects a stream of unknown length before sending and destroys it', async () => {
+    const send = vi.fn(async () => ({}));
+    const provider = new S3StorageProvider(cfg, { client: { send } });
+    const source = new PassThrough();
+
+    await expect(provider.putObjectStream('a', source)).rejects.toThrow(/contentLength/);
+    expect(send).not.toHaveBeenCalled();
+    expect(source.destroyed).toBe(true);
+  });
+
+  it('destroys the source stream when the upload fails', async () => {
+    const provider = new S3StorageProvider(cfg, {
+      client: {
+        send: async () => {
+          throw new Error('S3 network failure');
+        },
+      },
+    });
+    const source = new PassThrough();
+
+    await expect(
+      provider.putObjectStream('a', source, undefined, { contentLength: 1 }),
+    ).rejects.toThrow('S3 network failure');
+    expect(source.destroyed).toBe(true);
+  });
+
+  it('returns the response body stream, null on NoSuchKey or no body, and rethrows the rest', async () => {
+    const body = Readable.from(['abc']);
+    const provider = new S3StorageProvider(cfg, {
+      client: {
+        send: async (command: unknown) => {
+          const key = (command as GetObjectCommand).input.Key;
+          if (key === 'found') return { Body: body };
+          if (key === 'empty') return {};
+          const err = new Error('failed');
+          err.name = key === 'missing' ? 'NoSuchKey' : 'NoSuchBucket';
+          throw err;
+        },
+      },
+    });
+
+    expect(await provider.getObjectStream('found')).toBe(body);
+    expect(await provider.getObjectStream('missing')).toBeNull();
+    expect(await provider.getObjectStream('empty')).toBeNull();
+    await expect(provider.getObjectStream('other')).rejects.toMatchObject({ name: 'NoSuchBucket' });
+  });
+
+  it('uploads and downloads streams with the real S3 client over HTTP', async () => {
+    const uploads: string[] = [];
+    const server = http.createServer(async (req, res) => {
+      const received = await buffer(req);
+      if (req.method === 'PUT') uploads.push(received.toString('latin1'));
+      res.end(req.method === 'GET' ? 'downloaded' : '');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as { port: number };
+      const provider = new S3StorageProvider({ ...cfg, endpoint: `http://127.0.0.1:${port}` });
+      const file = path.join(makeTempDir(), 'model.bin');
+      fs.writeFileSync(file, 'from-a-file');
+
+      await provider.putObjectStream('file', fs.createReadStream(file));
+      await provider.putObjectStream('memory', Readable.from([Buffer.from('from-memory')]), undefined, {
+        contentLength: 11,
+      });
+      expect(uploads).toHaveLength(2);
+      expect(uploads[0]).toContain('from-a-file');
+      expect(uploads[1]).toContain('from-memory');
+
+      const stream = await provider.getObjectStream('file');
+      expect((await buffer(stream!)).toString()).toBe('downloaded');
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

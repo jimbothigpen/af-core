@@ -48,24 +48,33 @@ describe('adapters: custom OIDC code (R26)', () => {
 
 describe('ui: custom login views', () => {
   const form = 'export function F() { return <form><input type="password" /></form>; }';
+  const dynamicForm =
+    "export function F({ show }: { show: boolean }) { return <form><input type={show ? 'text' : 'password'} /></form>; }";
   const wrapper = `'use client';
 import { LoginScreen } from '@agent-fabric/core/ui';
 export const V = () => <LoginScreen service="x" onLocalLogin={() => { void fetch('/api/auth/login'); }} />;`;
 
   it.each([
     ['src/app/login/page.tsx', form],
+    ['src/app/auth/page.tsx', form],
+    ['src/app/auth/page.tsx', dynamicForm],
     ['src/components/signin-form.tsx', form],
     ['src/components/login-view.tsx', wrapper],
+    ['src/components/Gate.tsx', 'export function Gate() { return <form><input type="email" /><input type="password" /></form>; }'],
   ])('flags %s', (file, body) => {
     const dir = scratch({ [file]: body });
     expect(loginFindings(dir)).toMatchObject([{ file, severity: 'warning' }]);
     expect(loginFindings(dir, true)).toMatchObject([{ severity: 'error' }]);
   });
 
-  it('accepts the core LoginPage, other password fields, and exceptions', () => {
+  it('accepts the core LoginPage, other password fields, secret/token forms, and exceptions', () => {
     const dir = scratch({
       'src/app/login/page.tsx': "import { LoginPage } from '@agent-fabric/core/ui';\nexport default () => <LoginPage service=\"x\" localEnabled oidcEnabled />;",
       'src/components/change-password.tsx': form,
+      'src/components/SinksSection.tsx':
+        'export function SinksSection() { return <form><input type="password" name="hmacSecret" placeholder="HMAC secret" /><input type="password" name="password" /></form>; }',
+      'src/components/identities-view.tsx':
+        "export function IdentitiesView({ show }: { show: boolean }) { return <form><label>External token<input type={show ? 'text' : 'password'} name=\"externalToken\" /></label></form>; }",
       'src/components/login-legacy.tsx': form,
       'af-verify.json': JSON.stringify({ ui: { exceptions: [{ file: 'src/components/login-legacy.tsx', reason: 'kiosk' }] } }),
     });
