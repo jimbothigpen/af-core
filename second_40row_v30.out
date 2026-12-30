@@ -1,0 +1,10 @@
+RESULT: 40/40 PASS, 0/40 FAIL
+
+I checked all 40 cited symbols at their cited lines, and I read the implementation for each of the rows below. The tree is at 36ec586c, and `packages/core/package.json` is at version 0.4.23. Nothing was changed. The "semantic match" is mostly the row's one-line description against the core symbol's own code or doc comment. I did not compare against the consumer service files in the findings, since those aren't in this repo. All 40 rows were checked this way, but the list below is only the five I'm citing as examples.
+
+Five spot-checked examples:
+1. `code/packages/core/src/db/audit.ts:145` `auditAppendOnly` (af-orch-C027): it's a `Migration` that installs `BEFORE UPDATE` and `BEFORE DELETE` triggers on `audit_logs`, for both Postgres and SQLite. That is the append-only migration the row says should move to core.
+2. `code/packages/core/src/auth/apiKeys.ts:1727` `apiKeyAuthToMcp` (af-agnt-017): it turns an API-key auth result into an MCP `authenticate` return value. On success it returns `scopes` and `tenantId`. On failure it returns a `reject` with status, code and `retryAfter`. That matches the row's duplicated MCP/API-key auth glue.
+3. `code/packages/core/src/auth/returnPath.ts:36` `safeReturnPath` (af-keys-C001): it rejects `//`, backslashes, control characters and percent-encoded forms, and falls back to `/`. That is the OIDC return-path hardening the row describes.
+4. `code/packages/core/src/db/tenant.ts:19` `resolveTenantId` (af-orch-003 and af-wiki-C024): it trims the tenant id and falls back to `DEFAULT_TENANT_ID`, which is the duplicated tenant helper.
+5. `code/template/.github/workflows/ci.yml:13` `jobs.check` (af-construction-crew-C018): the job runs `npm test` and `npm run verify`, and `code/template/package.json:19` depends on `@agent-fabric/core` `^0.4.0`. The row's gap (no `.github`, no script running `verify`) is covered by the template.

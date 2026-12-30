@@ -1,0 +1,22 @@
+RESULT: 37/40 PASS, 3/40 FAIL
+
+I checked all 40 rows at 36ec586c. Every cited `file:line` symbol exists at the stated line, and the template `"test"` script is at `package.json:14`. I checked the 3 rows below for meaning as well as location, and they fail on that. I only read the other 37 rows' symbols at their lines, so for those, PASS means the symbol is there and its name fits the row. I did not read their implementations.
+
+**FAIL rows**
+
+1. `af-mmry-C058` (DRIFT, area 15)
+   - Cited: `code/packages/verify/src/adapters.ts:1541 adapterCheck`.
+   - The symbol exists, but the doc comment above it says it is the `af-verify --checks adapters` check.
+   - The row is about `--checks ui` and about duplicated auth, db and config files (`session.ts`, `apiKeys.ts`, `oidc.ts`, `db/client.ts`, `config/secrets.ts`).
+   - `adapterCheck` is a different check and covers none of that.
+
+2. `af-msgs-036` (DRIFT, area 11)
+   - Cited: `code/packages/core/src/ops/logger.ts:209 redactText`.
+   - `redactText` exists. It redacts secrets in log text.
+   - The row's drift is about `package.json:20–36` dependency versions and the installed source's provenance hash. Log redaction has nothing to do with that.
+
+3. `af-fntn-085` (DRIFT, area 5/13)
+   - Cited: `code/packages/core/src/mcp/server.ts:1256 createMcpHandler`.
+   - `createMcpHandler` is a server-side MCP handler. It does set `isError: true` on its own results, for example at `server.ts:532`, `:817` and `:981`.
+   - The row is about the Python client-side ingest (`ingest/base.py:145-227`) not checking `result.isError` before it extracts content.
+   - Core's server handler does not fix that, so this is not a matching core replacement for the row.
