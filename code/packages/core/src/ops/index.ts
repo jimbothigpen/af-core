@@ -164,3 +164,12 @@ export type {
   JobStatus,
   JobTask,
 } from './jobs.js';
+
+export { createRouteTable, defineRoute } from './openapi-router.js';
+export type {
+  AnyRouteDefinition,
+  RouteContext,
+  RouteDefinition,
+  RouteTable,
+  RouteTableOptions,
+} from './openapi-router.js';
