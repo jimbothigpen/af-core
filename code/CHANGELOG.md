@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.22 — 2026-12-30
 
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`): `createOidcHandlers` (`OidcHandlersOptions`) in `@agent-fabric/core/auth` adds `txData`, `maxInvalidStateRestarts` (default `0`), and `onInvalidState` for signed transaction metadata and bounded restart/handling of expired or mismatched OIDC state. (`497dc725`)
-- **Non-breaking** (`@agent-fabric/core`): `authenticateApiKey` (`ApiKeyAuthOptions`) in `@agent-fabric/core/auth` adds `requiredScopes` (returning `403 insufficient_scope` before rate-limit checks and `touchLastUsed`), `extraLocalGrants`, and `mapResult`; `ApiKeyRejectionReason` adds `'insufficient_scope'`. (`66ebf6d1`)
+- **Non-breaking** (`@agent-fabric/core`): `authenticateApiKey` (`ApiKeyAuthOptions`) in `@agent-fabric/core/auth` adds `requiredScopes` (returning `403 insufficient_scope` before rate-limit checks and `touchLastUsed`), `extraLocalGrants`, and `mapResult`; `ApiKeyRejectionReason` adds `'insufficient_scope'`, and `grantMode: 'additive'` now also puts local record grants into `scopes`. (`66ebf6d1`, `3b8410b0`)
 
 ### Fixed
 
