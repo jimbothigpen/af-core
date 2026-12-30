@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createOidcTestHandler` in `@agent-fabric/core/auth` serves `POST /api/oidc-tests`, and `createInfraSettingsRoutes` in `@agent-fabric/core/config` serves `GET`/`PATCH`/`POST /api/infra-settings` and `POST /api/infra-settings/test`; the new `infra_config_locked` error code is registered. (`5d2dcdb4`, `8f30d4d7`)
+
 ## 0.4.23 — 2026-12-30
 
 ### Added
