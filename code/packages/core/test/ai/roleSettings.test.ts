@@ -444,7 +444,7 @@ describe('defineRoleCatalogue', () => {
               clearInterval(iv);
               res.end('data: [DONE]\n\n');
             }
-          }, 50);
+          }, 300);
           res.on('close', () => clearInterval(iv));
         } else {
           // Send one chunk then stall
