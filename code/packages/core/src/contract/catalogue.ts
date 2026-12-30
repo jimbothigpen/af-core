@@ -600,7 +600,15 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'auth',
     title: 'Actor identity and suite role mapping',
     exports: {
-      '@agent-fabric/core/auth': ['authenticateActor', 'createActor', 'isBearerAuthenticated', 'mapRoles', 'parseBearer'],
+      '@agent-fabric/core/auth': [
+        'SYSTEM_ADMIN_ACTOR',
+        'actorFromAuth',
+        'authenticateActor',
+        'createActor',
+        'isBearerAuthenticated',
+        'mapRoles',
+        'parseBearer',
+      ],
     },
     appliesWhen: 'The service maps authenticated claims or keys to suite roles and actors.',
     replaces: ['Authorization: Bearer parsing', 'ad-hoc group-to-role mapping'],
