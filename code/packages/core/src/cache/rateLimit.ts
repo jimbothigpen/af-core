@@ -16,6 +16,10 @@ export interface AsyncRateLimitOptions {
   onStoreError?: OnStoreError;
 }
 
+export interface CheckRateLimitOptions extends AsyncRateLimitOptions {
+  hasStore?: boolean;
+}
+
 export interface AsyncRateLimitInfo {
   limit: number;
   remaining: number;
@@ -438,6 +442,15 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
       };
     }
   }
+}
+
+export async function checkRateLimit(
+  limiter: AsyncRateLimiter,
+  key: string,
+  options: CheckRateLimitOptions,
+): Promise<MappedRateLimitDecision> {
+  const decision = await limiter.check(key, options);
+  return mapRateLimitDecision(decision, options);
 }
 
 /**

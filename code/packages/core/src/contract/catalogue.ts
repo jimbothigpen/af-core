@@ -1060,7 +1060,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'cache',
     title: 'Redis distributed rate limiter',
     exports: {
-      '@agent-fabric/core/cache': ['createRateLimiter', 'mapRateLimitDecision'],
+      '@agent-fabric/core/cache': ['checkRateLimit', 'createRateLimiter', 'mapRateLimitDecision'],
     },
     appliesWhen: 'The service enforces rate limits across replicas using Redis.',
     replaces: ['rate-limiter-flexible (Redis)', '@upstash/ratelimit', 'custom Redis INCR/EXPIRE'],

@@ -641,8 +641,15 @@ locks apply and renew a 7-day expiry on `:seq` fencing keys. Pass
 advisory lock holds one pool connection for as long as the lock is held; size
 the pool for concurrent locks as well as other database work.
 
+Use `checkRateLimit(limiter, key, options)` to call `limiter.check` and normalize
+its decision into `{ allowed, remaining, resetAtMs, degraded }` in one step.
+`CheckRateLimitOptions` extends `AsyncRateLimitOptions` (`limit`, `windowMs`,
+optional `now` and `onStoreError`) with optional `hasStore`. The same options
+are passed to the limiter and `mapRateLimitDecision`; `now` overrides the clock
+in memory mode or store-error fallback, and sets the fallback reset time.
+
 Use `mapRateLimitDecision(decision, { limit, windowMs, now, hasStore })` to
-normalize `AsyncRateLimitDecision` into `{ allowed, remaining, resetAtMs, degraded }`
+normalize an existing `AsyncRateLimitDecision` into the same summary
 (marking open failovers with `hasStore: true` and `limit > 0` as `degraded: true`).
 
 ## Redis Configuration and Pub/Sub
