@@ -380,3 +380,40 @@ describe('Lock store error handling', () => {
     expect(log).toHaveBeenCalled();
   });
 });
+
+describe('Lock allowWhenNoClient', () => {
+  it('defaults allowWhenNoClient to false (in-memory mutual exclusion)', async () => {
+    const lock = createLock();
+    const first = await lock.acquire('k1', 5_000);
+    expect(first).not.toBeNull();
+    expect(await lock.acquire('k1', 5_000)).toBeNull();
+    expect(await first!.release()).toBe(true);
+  });
+
+  it('grants a no-op LockHandle when allowWhenNoClient is true and no client or pg is configured', async () => {
+    const lock = createLock({ allowWhenNoClient: true });
+    const h1 = await lock.acquire('k1', 5_000);
+    const h2 = await lock.acquire('k1', 5_000);
+
+    expect(h1).not.toBeNull();
+    expect(h2).not.toBeNull();
+    expect(h2!.token).toBeGreaterThan(h1!.token);
+
+    expect(await h1!.renew(5_000)).toBe(true);
+    expect(await h1!.release()).toBe(true);
+    expect(await h1!.renew(5_000)).toBe(false);
+    expect(await h1!.release()).toBe(false);
+
+    await expect(lock.acquire('k1', 0)).rejects.toThrow();
+    await expect(h2!.renew(-1)).rejects.toThrow();
+    expect(await h2!.release()).toBe(true);
+  });
+
+  it('does not bypass Redis when client is provided alongside allowWhenNoClient', async () => {
+    const evalSpy = vi.fn().mockResolvedValue(null);
+    const fakeRedis = { eval: evalSpy } as unknown as Redis;
+    const lock = createLock({ client: fakeRedis, allowWhenNoClient: true });
+    expect(await lock.acquire('k1', 5_000)).toBeNull();
+    expect(evalSpy).toHaveBeenCalledOnce();
+  });
+});

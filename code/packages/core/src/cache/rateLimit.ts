@@ -28,6 +28,23 @@ export interface AsyncRateLimitInfo {
 export interface AsyncRateLimitDecision {
   allowed: boolean;
   info?: AsyncRateLimitInfo;
+  /** Optional indicator that the decision was made in degraded/failover mode. */
+  degraded?: boolean;
+}
+
+export interface MappedRateLimitDecision {
+  allowed: boolean;
+  remaining: number;
+  resetAtMs: number;
+  degraded: boolean;
+}
+
+export interface MapRateLimitDecisionOptions {
+  limit: number;
+  windowMs: number;
+  now?: number;
+  /** Whether a distributed store (e.g. Redis) is configured. */
+  hasStore?: boolean;
 }
 
 export interface AsyncRateLimiter {
@@ -421,6 +438,25 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
       };
     }
   }
+}
+
+/**
+ * Maps an {@link AsyncRateLimitDecision} to a normalized summary with fallback
+ * `remaining`, `resetAtMs`, and `degraded` status when `info` is absent.
+ */
+export function mapRateLimitDecision(
+  decision: AsyncRateLimitDecision,
+  options: MapRateLimitDecisionOptions,
+): MappedRateLimitDecision {
+  const now = options.now ?? Date.now();
+  const { limit, windowMs } = options;
+  const info = decision.info;
+  return {
+    allowed: decision.allowed,
+    remaining: info ? info.remaining : Math.max(0, limit),
+    resetAtMs: info ? info.resetAt : now + windowMs,
+    degraded: decision.degraded ?? (!info && Boolean(options.hasStore) && limit > 0),
+  };
 }
 
 /**

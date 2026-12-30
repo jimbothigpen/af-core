@@ -2,6 +2,32 @@
 
 Shared TypeScript runtime primitives, security/auth middleware, dual-backend database helpers, MCP handlers, and Suite Chrome UI components for Agent Fabric (`af-*`) services.
 
+## Local auth service wiring
+
+`createLocalAuthHelpers` from `@agent-fabric/core/auth` binds existing session, logout, capability, and local-users primitives:
+
+```ts
+const auth = createLocalAuthHelpers({
+  service: 'wiki',
+  beforeOpenStore: async (env) => {
+    await runMigrations();
+    await bootstrapAdmin(env);
+  },
+  resolveStore: (env) => resolveLocalUserStore({ client, env }),
+  getOidcConfig: (env) => readServiceOidcConfig(env),
+  apiKey: {
+    authenticate: authenticateServiceApiKey,
+    adminScope: 'wiki:admin',
+  },
+});
+```
+
+- `beforeOpenStore(env)` runs before `resolveStore(env)`: services own migrations and first-admin bootstrap policy, including `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD`. Neither runs implicitly. Omit `resolveStore` for the existing env-backed resolver.
+- `getLocalUserStore()` shares initialization only for `env === process.env`, including concurrent callers. Failed initialization is evicted for retry. Explicit alternate env objects are never cached. `resetStoreCache()` invalidates future calls without cancelling an in-flight initialization.
+- `getOidcConfig(env)` returns `{ enabled, publicUrl, sessionTtlSeconds }`, read on each helper call rather than cached. `getSessionManager()` uses its URL and TTL; `getLoginCapabilities()` uses its enabled flag and live local-login policy; `handleLogoutRequest()` clears the current cookie and revokes local sessions; `handleLocalUsersRequest()` uses the current public URL for CSRF. Without the callback, session options and env policy apply. `session` forwards existing session options, including stateful stores and secret rotation.
+- `apiKey.authenticate(request)` adapts a service's API-key result to `Actor | null`. By default, Bearer or `x-api-key` requests select this path; override `isApiKeyRequest` for another credential format. Selected key requests never fall back to cookies. Only `actor.scopes` covering `adminScope` grant admin access (`<service>:*` and `*` are supported); incoming roles and grants cannot elevate a key. CSRF is disabled only for this separately authenticated path, even when a cookie is also present.
+- Other requests use `createLocalSessionAuthenticator` and cookie-first CSRF. `localUsers` forwards existing router options (including a custom session authenticator for OIDC), limits, audit store, and base path. Explicit `localUsers.csrf: false` retains the existing opt-out; otherwise the helper supplies the session cookie name and dynamic public URL. No changes to standalone `createLocalUsersRouter` behavior.
+
 ## Install
 
 ```bash
@@ -90,6 +116,12 @@ the secret, so a failure leaves an unused secret rather than a row that points a
 `createDbClient` supports PostgreSQL/SQLite, pool configuration (including `PgPoolOptions.allowExitOnIdle` to let Node exit while pool clients are idle), TLS, read replicas, and environment/file settings; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
 
 `createDbSingleton({ globalKey, open?, ...clientOptions })` (`CreateDbSingletonOptions` -> `DbSingleton`) shares one `DbClient` per process on `globalThis` via `Symbol.for(globalKey)` across Next.js hot reloads and separate route bundles (`connectDb`, `closeDbConnections`, `getCoreDbClient`, `getSqliteInstance`, `getSqliteDb`, `getPgPool`, `getPgReadPool`, `getPgDb`, `getPgReadDb`, `getTxPgDb`, `getTxSqliteDb`, `withDbTransaction`). A failed `connectDb()` retries on the next call, and accessors throw before `connectDb()` resolves.
+
+Pass `borrowDbClient(client)` to code that closes the client it is given: it has the same handles, and its `close()` does nothing. The owner still closes the original.
+
+`createDbClient` refuses a database URL that carries SSL parameters together with `pool.ssl` or `DB_SSL`. A service with its own default SSL mode can leave `pool.ssl` unset when `findSslAddressParams(url)` returns any name (`sslmode`, `ssl`, `sslrootcert`, `sslcert`, `sslkey`); check the read-replica URL too.
+
+`assertHaTopology` accepts `cache: 'standalone'`, the `RedisBackend` name for a single Redis server, as a shared cache like `'redis'`, so the value needs no mapping.
 
 Use `withTransaction` for PostgreSQL/SQLite transactions and nested savepoints, and `withWriteLock` for standalone SQLite writes; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
 
@@ -465,7 +497,7 @@ in the past or `ownerActive: false` are rejected (`401`). For `af_live_*` keys,
 unless `acceptWildcardGrants: true` is set, and `getEnvAfKeysClient` caches one
 client instance per configuration. Use `createDbApiKeyStore(client, { tenantId?, service })`
 for Drizzle-backed `api_keys` persistence (`create`, `list`, `revoke`, `findByHash`,
-`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; omitting `tenantId` searches all tenants in `findByHash` and updates the matched row in `touchLastUsed`, while `findByHash` enforces `users.is_active` and, when `user_id` is `null` and the optional `local_users` table exists, `local_users.is_active` by `created_by` in the same tenant). Services without `local_users` can authenticate keys after running only `apiKeysMigrations` on their existing users and API key tables. The store checks the database catalogue until `local_users` exists, then remembers its presence per client; adding `localUsersMigrations` enables local-owner checks on the next lookup without recreating the store. Failed `authenticateApiKey` results include a normalized `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'insufficient_scope' | 'unknown' | 'unavailable'`) alongside `status` and `code`, and accepted central (`af_live_*`) results include `role` and `groups` from `af-keys` when present. `authenticateApiKey` also accepts `requiredScopes` (returning `403` `insufficient_scope` before rate-limit increments and `touchLastUsed`), `extraLocalGrants` (unioned with local grants before `grantMode` combination for `af_live_*` keys or with `record.grants` for local keys), and `mapResult` (transforming `{ ok: true }` results before returning).
+`touchLastUsed`) on PostgreSQL and SQLite after running `apiKeysMigrations` (`service` is required and `'af'` is refused; omitting `tenantId` searches all tenants in `findByHash` and updates the matched row in `touchLastUsed`, while `findByHash` enforces `users.is_active` and, when `user_id` is `null` and the optional `local_users` table exists, `local_users.is_active` by `created_by` in the same tenant). Services without `local_users` can authenticate keys after running only `apiKeysMigrations` on their existing users and API key tables. The store checks the database catalogue until `local_users` exists, then remembers its presence per client; adding `localUsersMigrations` enables local-owner checks on the next lookup without recreating the store. Failed `authenticateApiKey` results include a normalized `reason` (`'introspection_throttled' | 'key_limit' | 'expired' | 'revoked' | 'owner_inactive' | 'insufficient_scope' | 'unknown' | 'unavailable'`) alongside `status` and `code`, and accepted central (`af_live_*`) results include `role` and `groups` from `af-keys` when present. `authenticateApiKey` also accepts `requiredScopes` (returning `403` `insufficient_scope` before rate-limit increments and `touchLastUsed`), `scopeMatcher` (`McpScopeMatcher | McpScopeMatcherOptions`, how `requiredScopes` are matched; defaults to exact match plus `admin`/`*`, and e.g. `{ aliases: { editor: ['rsch:write'] } }` adds scope aliases; it does not change how `grantMode` combines grants), `extraLocalGrants` (unioned with local grants before `grantMode` combination for `af_live_*` keys or with `record.grants` for local keys), and `mapResult` (transforming `{ ok: true }` results before returning).
 
 `authenticateActor(request, { service, store?, afKeys?, resolveAfKey?, session })` resolves a request carrying `Authorization` or `X-API-Key` through `authenticateApiKey` (never falling back to session cookies) and delegates requests without a key header to `session(request)`. Both `authenticateActor` and `authenticateApiKey` accept `resolveAfKey?: AfKeyResolver` (`(key, { service }) => Promise<AfKeysIntrospection | null>`) for in-process `af_live_*` lookup by the key authority itself without HTTP self-introspection; when set, `afKeys` is not called.
 
@@ -575,9 +607,15 @@ behavior with `onStoreError: 'open' | 'closed'`. In memory mode (and Redis
 `'deny'` sweeps expired windows and rejects new unseen keys with `allowed: false`
 and `retryAfter` instead of evicting live request windows. In-memory locks remove entries
 once released or expired (while preserving monotonic fencing tokens), and Redis
-locks apply and renew a 7-day expiry on `:seq` fencing keys. A PostgreSQL
+locks apply and renew a 7-day expiry on `:seq` fencing keys. Pass
+`CreateLockOptions.allowWhenNoClient: true` (default `false`) to grant a no-op
+`LockHandle` instead of `null` when neither `pg` nor `client` is configured. A PostgreSQL
 advisory lock holds one pool connection for as long as the lock is held; size
 the pool for concurrent locks as well as other database work.
+
+Use `mapRateLimitDecision(decision, { limit, windowMs, now, hasStore })` to
+normalize `AsyncRateLimitDecision` into `{ allowed, remaining, resetAtMs, degraded }`
+(marking open failovers with `hasStore: true` and `limit > 0` as `degraded: true`).
 
 ## Redis Configuration and Pub/Sub
 
@@ -588,9 +626,16 @@ and `REDIS_CA_FILE` for a custom TLS CA. Standalone connections accept `host` /
 hosts, and non-numeric, empty, or out-of-range ports. IPv6 brackets are stripped:
 `[::1]:26379` becomes host `::1`.
 
-Use `subscribeChannel(..., { onHandlerError })` to handle synchronous or
-asynchronous `onMessage` failures; otherwise a warning is logged. `onMessage`
-runs once, outside the JSON parsing `try/catch`.
+Use `subscribeChannel(..., { onHandlerError, disconnectOnUnsubscribe })` to
+handle synchronous or asynchronous `onMessage` failures (otherwise a warning is
+logged) and optionally disconnect the subscriber client when unsubscribing
+(`disconnectOnUnsubscribe` defaults to `false`). `onMessage` runs once, outside
+the JSON parsing `try/catch`.
+
+`createCache({ client, keyPrefix, log })` accepts static values or dynamic
+getter functions for `client` and `keyPrefix`; `createMemoizedCache(options)`
+returns a `() => Cache` accessor that recreates the cache only when the resolved
+`client` or `keyPrefix` changes.
 
 ## Redis Cache Prefix Ownership
 

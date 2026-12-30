@@ -19,7 +19,12 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { AsyncRateLimiter, OnStoreError } from '../cache/rateLimit.js';
 import { getEnvOrFile } from '../config/env.js';
-import { defaultScopeMatcher } from '../mcp/server.js';
+import {
+  defaultScopeMatcher,
+  resolveScopeMatcher,
+  type McpScopeMatcher,
+  type McpScopeMatcherOptions,
+} from '../mcp/server.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 import { timingSafeEqualString } from './util.js';
 
@@ -1289,6 +1294,13 @@ export interface ApiKeyAuthOptions {
    */
   requiredScopes?: readonly string[];
   /**
+   * How `requiredScopes` are matched against the key's grants and scopes: a
+   * matcher function, or options for `createScopeMatcher` (e.g. `aliases`).
+   * Defaults to exact match plus `admin`/`*`. It does not change how
+   * `grantMode` combines local and central grants.
+   */
+  scopeMatcher?: McpScopeMatcher | McpScopeMatcherOptions;
+  /**
    * Optional hook to supply extra local grants for the resolved key. For `af_live_*`
    * keys, unioned with `localRecord?.grants` and combined with central grants/scopes
    * per `grantMode`. For local keys, unioned with `record.grants`.
@@ -1410,11 +1422,12 @@ function checkRequiredScopes(
   requiredScopes: readonly string[] | undefined,
   grants: readonly string[],
   scopes: readonly string[],
+  scopeMatcher: McpScopeMatcher,
 ): Extract<ApiKeyAuthResult, { ok: false }> | null {
   if (!requiredScopes || requiredScopes.length === 0) return null;
   const granted = [...new Set([...grants, ...scopes])];
   for (const scope of requiredScopes) {
-    if (!defaultScopeMatcher(granted, scope)) {
+    if (!scopeMatcher(granted, scope)) {
       return {
         ok: false,
         status: 403,
@@ -1533,6 +1546,7 @@ export async function authenticateApiKey(
 
   const nowMs = options.now?.() ?? Date.now();
   const hashers = options.hashers ?? [sha256];
+  const scopeMatcher = resolveScopeMatcher(options.scopeMatcher);
 
   if (isAfKey(token)) {
     const { resolveAfKey, afKeys } = options;
@@ -1576,7 +1590,7 @@ export async function authenticateApiKey(
     const grantMode = options.grantMode ?? 'intersect';
     const grants = combineGrants(central.grants, localGrants, grantMode);
     const scopes = combineGrants(central.scopes, localGrants, grantMode);
-    const scopeFailure = checkRequiredScopes(options.requiredScopes, grants, scopes);
+    const scopeFailure = checkRequiredScopes(options.requiredScopes, grants, scopes, scopeMatcher);
     if (scopeFailure) return scopeFailure;
     const rate = await checkApiKeyLimit(options, localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm);
     if (!rate.allowed) {
@@ -1634,7 +1648,7 @@ export async function authenticateApiKey(
     ? mergeLocalGrants(record.grants, extraGrants)
     : [...(record.grants ?? [])];
   const scopes = [...grants];
-  const scopeFailure = checkRequiredScopes(options.requiredScopes, grants, scopes);
+  const scopeFailure = checkRequiredScopes(options.requiredScopes, grants, scopes, scopeMatcher);
   if (scopeFailure) return scopeFailure;
 
   const rate = await checkApiKeyLimit(options, record.id, record.rateLimitRpm);

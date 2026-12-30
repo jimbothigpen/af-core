@@ -1,6 +1,8 @@
 export {
+  borrowDbClient,
   createDbClient,
   createDbSingleton,
+  findSslAddressParams,
   pgSchema,
   resolveBackend,
   resolveSqlitePath,

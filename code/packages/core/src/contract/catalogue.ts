@@ -59,6 +59,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       '@agent-fabric/core/db': [
         'createDbClient',
         'createDbSingleton',
+        'borrowDbClient',
+        'findSslAddressParams',
         'resolveBackend',
         'resolveSqlitePath',
         'pgSchema',
@@ -494,6 +496,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'createCompositeLocalUserStore',
         'createDbLocalUserStore',
         'createEnvLocalAdminStore',
+        'createLocalAuthHelpers',
         'createLocalLoginHandler',
         'createLocalSessionAuthenticator',
         'createLocalUserSession',
@@ -1033,6 +1036,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'DEFAULT_GUARDED_OP_TIMEOUT_MS',
         'createCache',
         'createGuardedCache',
+        'createMemoizedCache',
       ],
     },
     appliesWhen: 'The service caches JSON values in Redis.',
@@ -1055,7 +1059,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'cache',
     title: 'Redis distributed rate limiter',
     exports: {
-      '@agent-fabric/core/cache': ['createRateLimiter'],
+      '@agent-fabric/core/cache': ['createRateLimiter', 'mapRateLimitDecision'],
     },
     appliesWhen: 'The service enforces rate limits across replicas using Redis.',
     replaces: ['rate-limiter-flexible (Redis)', '@upstash/ratelimit', 'custom Redis INCR/EXPIRE'],

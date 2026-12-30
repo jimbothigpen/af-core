@@ -13,11 +13,16 @@ import {
   publishChannel,
   subscribeChannel,
 } from '../../src/cache/client.js';
-import { createCache } from '../../src/cache/index.js';
+import {
+  createCache,
+  createMemoizedCache,
+  type SubscribeChannelOptions,
+} from '../../src/cache/index.js';
 
 class FakeRedisClient extends EventEmitter {
   subscribe = vi.fn().mockResolvedValue(1);
   unsubscribe = vi.fn().mockResolvedValue(1);
+  disconnect = vi.fn();
 }
 
 const fakeClient = () => new FakeRedisClient() as unknown as Redis;
@@ -220,6 +225,74 @@ describe('cache client helpers', () => {
     expect(loader).toHaveBeenCalledOnce();
     expect(get).toHaveBeenCalledWith('af:key');
     expect(set).toHaveBeenCalledWith('af:key', '{"value":1}', 'EX', 1);
+  });
+
+  it('memoizes createMemoizedCache until client or keyPrefix changes and supports dynamic getters', async () => {
+    const getA = vi.fn().mockResolvedValue('"a"');
+    const getB = vi.fn().mockResolvedValue('"b"');
+    const clientA = { get: getA } as unknown as Redis;
+    const clientB = { get: getB } as unknown as Redis;
+    let currentClient: Redis | null = clientA;
+    let currentPrefix: string | undefined = 'p1:';
+
+    const getCache = createMemoizedCache({
+      client: () => currentClient,
+      keyPrefix: () => currentPrefix,
+    });
+
+    const first = getCache();
+    expect(getCache()).toBe(first);
+    expect(await first.get('k')).toBe('a');
+    expect(getA).toHaveBeenCalledWith('p1:k');
+
+    currentPrefix = 'p2:';
+    const second = getCache();
+    expect(second).not.toBe(first);
+    expect(getCache()).toBe(second);
+    expect(await second.get('k')).toBe('a');
+    expect(getA).toHaveBeenCalledWith('p2:k');
+
+    currentClient = clientB;
+    const third = getCache();
+    expect(third).not.toBe(second);
+    expect(await third.get('k')).toBe('b');
+    expect(getB).toHaveBeenCalledWith('p2:k');
+
+    // Dynamic getters directly in createCache resolve on each operation
+    let directClient: Redis | null = clientA;
+    let directPrefix = 'd1:';
+    const direct = createCache({
+      client: () => directClient,
+      keyPrefix: () => directPrefix,
+    });
+    expect(await direct.get('x')).toBe('a');
+    expect(getA).toHaveBeenCalledWith('d1:x');
+    directClient = clientB;
+    directPrefix = 'd2:';
+    expect(await direct.get('x')).toBe('b');
+    expect(getB).toHaveBeenCalledWith('d2:x');
+  });
+
+  it('disconnects subscriber on unsubscribe only when disconnectOnUnsubscribe is true', () => {
+    const defaultClient = fakeClient() as unknown as FakeRedisClient;
+    const stopDefault = subscribeChannel(defaultClient as unknown as Redis, 'events', () => undefined);
+    stopDefault();
+    expect(defaultClient.disconnect).not.toHaveBeenCalled();
+
+    const optFalseClient = fakeClient() as unknown as FakeRedisClient;
+    const optsFalse: SubscribeChannelOptions = { disconnectOnUnsubscribe: false };
+    const stopFalse = subscribeChannel(optFalseClient as unknown as Redis, 'events', () => undefined, optsFalse);
+    stopFalse();
+    expect(optFalseClient.disconnect).not.toHaveBeenCalled();
+
+    const discClient = fakeClient() as unknown as FakeRedisClient;
+    const optsTrue: SubscribeChannelOptions = { disconnectOnUnsubscribe: true };
+    const stopDisc = subscribeChannel(discClient as unknown as Redis, 'events', () => undefined, optsTrue);
+    stopDisc();
+    expect(discClient.unsubscribe).toHaveBeenCalledWith('events');
+    expect(discClient.disconnect).toHaveBeenCalledOnce();
+    stopDisc();
+    expect(discClient.disconnect).toHaveBeenCalledOnce();
   });
 });
 

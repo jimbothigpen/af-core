@@ -30,6 +30,8 @@ export interface CreateLockOptions {
   now?: () => number;
   /** Optional logger (default: console.warn). */
   log?: (message: string) => void;
+  /** When true and neither pg nor client is provided, grant a no-op LockHandle instead of in-memory mutual exclusion (default: false). */
+  allowWhenNoClient?: boolean;
 }
 
 const DEFAULT_LOCK_PREFIX = 'af:lock:';
@@ -347,10 +349,32 @@ class PostgresAdvisoryLock implements Lock {
   }
 }
 
+class NoopLock implements Lock {
+  private lastToken = 0;
+
+  async acquire(_key: string, ttlMs: number): Promise<LockHandle> {
+    assertValidTtl(ttlMs);
+    const token = ++this.lastToken;
+    let released = false;
+    return {
+      token,
+      renew: async (nextTtlMs: number): Promise<boolean> => {
+        assertValidTtl(nextTtlMs);
+        return !released;
+      },
+      release: async (): Promise<boolean> => {
+        if (released) return false;
+        released = true;
+        return true;
+      },
+    };
+  }
+}
+
 /**
  * Creates a {@link Lock} backed by Postgres advisory locks when `options.pg` is
  * provided, Redis when `options.client` is provided, or in-memory storage by
- * default.
+ * default (or a no-op lock when `allowWhenNoClient` is `true`).
  */
 export function createLock(options: CreateLockOptions = {}): Lock {
   if (options.pg) {
@@ -358,6 +382,9 @@ export function createLock(options: CreateLockOptions = {}): Lock {
   }
   if (options.client) {
     return new RedisLock({ ...options, client: options.client });
+  }
+  if (options.allowWhenNoClient) {
+    return new NoopLock();
   }
   return new MemoryLock(options.now);
 }
