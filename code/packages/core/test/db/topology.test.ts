@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { HaTopologyError, assertHaTopology, resolveHaTopology } from '../../src/db/topology.js';
+import type { RedisBackend } from '../../src/cache/config.js';
 
 describe('resolveHaTopology (X6)', () => {
   it('defaults to a single replica with no HA mode', () => {
@@ -35,6 +36,11 @@ describe('assertHaTopology (X6)', () => {
     expect(
       assertHaTopology({ backend: 'postgres', cache: 'redis', env: { HA_MODE: 'true', REPLICAS: '3' } }),
     ).toMatchObject({ required: true, replicas: 3 });
+  });
+
+  it("accepts the 'standalone' Redis backend of the cache config as a shared cache", () => {
+    const cache: RedisBackend = 'standalone';
+    expect(assertHaTopology({ backend: 'postgres', cache, env: { REPLICAS: '2' } })).toMatchObject({ required: true });
   });
 
   it('accepts explicit overrides', () => {

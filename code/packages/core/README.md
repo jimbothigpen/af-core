@@ -91,6 +91,12 @@ the secret, so a failure leaves an unused secret rather than a row that points a
 
 `createDbSingleton({ globalKey, open?, ...clientOptions })` (`CreateDbSingletonOptions` -> `DbSingleton`) shares one `DbClient` per process on `globalThis` via `Symbol.for(globalKey)` across Next.js hot reloads and separate route bundles (`connectDb`, `closeDbConnections`, `getCoreDbClient`, `getSqliteInstance`, `getSqliteDb`, `getPgPool`, `getPgReadPool`, `getPgDb`, `getPgReadDb`, `getTxPgDb`, `getTxSqliteDb`, `withDbTransaction`). A failed `connectDb()` retries on the next call, and accessors throw before `connectDb()` resolves.
 
+Pass `borrowDbClient(client)` to code that closes the client it is given: it has the same handles, and its `close()` does nothing. The owner still closes the original.
+
+`createDbClient` refuses a database URL that carries SSL parameters together with `pool.ssl` or `DB_SSL`. A service with its own default SSL mode can leave `pool.ssl` unset when `findSslAddressParams(url)` returns any name (`sslmode`, `ssl`, `sslrootcert`, `sslcert`, `sslkey`); check the read-replica URL too.
+
+`assertHaTopology` accepts `cache: 'standalone'`, the `RedisBackend` name for a single Redis server, as a shared cache like `'redis'`, so the value needs no mapping.
+
 Use `withTransaction` for PostgreSQL/SQLite transactions and nested savepoints, and `withWriteLock` for standalone SQLite writes; see the [database adoption guide](../../../docs/adoption/settings-data.md#3-database).
 
 To serialize a critical section, such as a check followed by a write, use `withAdvisoryLock(clientOrTx, key, fn)`, or `acquireAdvisoryLock(tx, key)` inside `withTransaction`, instead of `pg_advisory_lock` SQL:

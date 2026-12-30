@@ -31,7 +31,8 @@ export function resolveHaTopology(env: NodeJS.ProcessEnv = process.env): HaTopol
   return { required: haMode || replicas > 1, replicas, haMode };
 }
 
-export type CacheBackend = 'redis' | 'memory' | 'sentinel';
+/** `standalone` (the `RedisBackend` name for a single Redis server) is a shared cache, like `redis`. */
+export type CacheBackend = 'redis' | 'standalone' | 'memory' | 'sentinel';
 
 export interface AssertHaTopologyInput {
   /** Database backend in use. */
