@@ -118,6 +118,11 @@ describe('coreEnv', () => {
     for (const name of ['LOG_LEVEL', 'PGHOST', 'MCP_MAX_OUTPUT_CHARS']) expect(table[name]?.description, name).toBeTruthy();
   });
 
+  it.each(['AF_BOOTSTRAP_PATH', 'HOME', 'XDG_CONFIG_HOME'])('declares %s as a non-secret bootstrap path setting', (name) => {
+    expect(table[name]).toMatchObject({ type: 'string', secret: false });
+    expect(table[name]).not.toHaveProperty('default');
+  });
+
   it('reads typed values with the default from the table', () => {
     expect(readCoreEnv('MCP_RATE_LIMIT_RPM', {})).toBe(120);
     expect(readCoreEnv('MCP_RATE_LIMIT_RPM', { MCP_RATE_LIMIT_RPM: '0' })).toBe(0);

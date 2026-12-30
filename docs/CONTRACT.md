@@ -11,6 +11,9 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | `NODE_ENV` | string |  | no | Node environment; production turns on the strict checks |
 | `PUBLIC_URL` | string |  | no | Public base URL of the service |
 | `DATA_DIR` | string |  | no | Directory below which SQLite and local files are stored (default: working directory) |
+| `AF_BOOTSTRAP_PATH` | string |  | no | Bootstrap config JSON file path; overrides XDG_CONFIG_HOME and HOME unless an explicit path option is supplied |
+| `HOME` | string |  | no | Home directory used for .config/agent-fabric/bootstrap.json when AF_BOOTSTRAP_PATH and XDG_CONFIG_HOME are unset (default: os.homedir()) |
+| `XDG_CONFIG_HOME` | string |  | no | Config directory used for agent-fabric/bootstrap.json when AF_BOOTSTRAP_PATH is unset; overrides HOME/.config |
 | `UI_ENABLED` | bool | `true` | no | Serve the web interface |
 | `DOCKER` | string |  | no | Any value makes the default Ollama address point at the container host |
 | `SERVICE_VERSION` | string |  | no | Version reported by the service; wins over BUILD_VERSION |
