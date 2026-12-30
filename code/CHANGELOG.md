@@ -18,6 +18,11 @@
 - **Non-breaking** (`@agent-fabric/core`): `createRouteTable` and `defineRoute` in `@agent-fabric/core/ops`. (`475c7a8c`, `b17aa483`)
 - **Non-breaking** (`@agent-fabric/core`): `InfrastructurePanel` and `infraSettingsApi` in `@agent-fabric/core/ui`, plus an admin-only `infrastructure` section in `standardSettingsSections`. (`1a0f9527`, `37387de0`)
 
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): declare `AF_BOOTSTRAP_PATH`, `HOME`, and `XDG_CONFIG_HOME` in `coreEnv` and account for five optional catalogue rights in `code/template/af-verify.json`. (`e0b65dbd`, `f0334fc4`)
+- **Non-breaking** (`@agent-fabric/core`): `saveBootstrapConfig` preserves existing parent directory permissions, job/interval runners guard throwing `onError` hooks, and `job.error` sanitizes internal paths and database errors. (`866d2ae8`, `2651c6e0`)
+
 ## 0.4.23 — 2026-12-30
 
 ### Added
