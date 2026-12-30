@@ -299,9 +299,13 @@ export type { CsrfConfig, LoginCsrfGuardOptions } from './csrf.js';
 
 export {
   DEFAULT_TENANT_ID,
+  SYSTEM_ADMIN_ACTOR,
+  actorFromAuth,
   createActor,
   normalizeTenantId,
   type Actor,
+  type SessionActor,
+  type SessionAuthInput,
 } from './actor.js';
 
 export { authenticateActor } from './requestActor.js';
