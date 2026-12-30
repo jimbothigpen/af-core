@@ -397,6 +397,15 @@ describe('raw fetch() in browser code', () => {
     })).toEqual(['src/app/public/route.ts']);
   });
 
+  it('does not scan Python virtualenvs and caches', () => {
+    expect(found({
+      'worker/.venv/lib/python3.13/site-packages/pkg/static/app.js': call,
+      'worker/venv/lib/python3.13/site-packages/pkg/static/app.js': call,
+      'worker/__pycache__/app.js': call,
+      'src/keys/gateway.ts': call,
+    })).toEqual(['src/keys/gateway.ts']);
+  });
+
   it('follows relative and @/ imports of browser files over several steps', () => {
     expect(found({
       'src/studio/panel.tsx': page(`import { load } from './api';\nimport '@/lib/hooks';`),
