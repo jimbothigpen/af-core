@@ -156,3 +156,57 @@ describe('AsyncRateLimiter store error handling', () => {
     expect(log).toHaveBeenCalledOnce();
   });
 });
+
+describe.each(['memory', 'redis local fallback'] as const)('onCapacity deny (%s)', (mode) => {
+function createLimiter() {
+const client = mode === 'memory' ? undefined : {
+eval: vi.fn().mockRejectedValue(new Error('Connection is closed')),
+} as unknown as Redis;
+return createRateLimiter({ client, maxKeys: 2, onCapacity: 'deny', onStoreError: 'local', log: vi.fn() });
+}
+
+async function fill(limiter: AsyncRateLimiter) {
+await limiter.check('long', { limit: 2, windowMs: 10_000, now: 1_000 });
+await limiter.check('short', { limit: 1, windowMs: 2_000, now: 2_000 });
+}
+
+it.each(['check', 'peek'] as const)('%s denies new keys until the earliest live expiry', async (method) => {
+const limiter = createLimiter();
+await fill(limiter);
+expect(await limiter[method]!('new', { limit: 7, windowMs: 20_000, now: 2_500 })).toEqual({
+allowed: false,
+info: { limit: 7, remaining: 0, resetAt: 4_000, retryAfter: 2 },
+});
+expect((await limiter.check('long', { limit: 2, windowMs: 10_000, now: 2_500 })).info?.remaining).toBe(0);
+expect((await limiter.check('long', { limit: 2, windowMs: 10_000, now: 2_500 })).allowed).toBe(false);
+expect((await limiter.check('short', { limit: 1, windowMs: 2_000, now: 2_500 })).allowed).toBe(false);
+});
+
+it.each(['check', 'peek'] as const)('%s sweeps expired windows at capacity', async (method) => {
+const limiter = createLimiter();
+await fill(limiter);
+expect((await limiter[method]!('new', { limit: 1, windowMs: 5_000, now: 4_000 })).allowed).toBe(true);
+expect((await limiter.check('new', { limit: 1, windowMs: 5_000, now: 4_000 })).allowed).toBe(method === 'peek');
+expect((await limiter.check('long', { limit: 2, windowMs: 10_000, now: 4_000 })).info?.remaining).toBe(0);
+expect((await limiter.check('long', { limit: 2, windowMs: 10_000, now: 4_000 })).allowed).toBe(false);
+});
+
+it('still allows disabled limits at capacity', async () => {
+const limiter = createLimiter();
+await fill(limiter);
+for (const limit of [0, -1]) {
+expect(await limiter.check('new', { limit, windowMs: 5_000, now: 2_500 })).toEqual({ allowed: true });
+expect(await limiter.peek!('new', { limit, windowMs: 5_000, now: 2_500 })).toEqual({ allowed: true });
+}
+});
+});
+
+describe('onCapacity eviction compatibility', () => {
+it.each([undefined, 'evict'] as const)('evicts live keys with policy %s', async (onCapacity) => {
+const limiter = createRateLimiter({ maxKeys: 1, onCapacity });
+const options = { limit: 1, windowMs: 10_000, now: 1_000 };
+expect((await limiter.check('first', options)).allowed).toBe(true);
+expect((await limiter.check('second', options)).allowed).toBe(true);
+expect((await limiter.check('first', options)).allowed).toBe(true);
+});
+});
