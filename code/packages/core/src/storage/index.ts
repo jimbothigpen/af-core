@@ -222,7 +222,14 @@ export class LocalStorageProvider implements BlobStorageProvider {
       }
       throw err;
     }
-    if (fs.fstatSync(fd).isDirectory()) {
+    let isDir = false;
+    try {
+      isDir = fs.fstatSync(fd).isDirectory();
+    } catch (err) {
+      fs.closeSync(fd);
+      throw err;
+    }
+    if (isDir) {
       fs.closeSync(fd);
       throw Object.assign(new Error(`EISDIR: storage key is a directory: ${key}`), {
         code: 'EISDIR',

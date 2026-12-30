@@ -1153,8 +1153,8 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
     const pkgFindings = context.files
       .filter((path) => /(?:^|\/)package\.json$/.test(path) && !TEST_PATH_RE.test(path) && !SCRIPT_PATH_RE.test(path))
       .flatMap((path) => {
-        const raw = readFileSync(join(context.dir, path), 'utf8');
         try {
+          const raw = readFileSync(join(context.dir, path), 'utf8');
           const parsed = JSON.parse(raw) as { scripts?: Record<string, unknown> };
           const scripts = isObject(parsed?.scripts) ? Object.values(parsed.scripts) : [];
           if (!scripts.some((cmd) => typeof cmd === 'string' && /\bdrizzle-kit\s+migrate\b/.test(cmd))) return [];

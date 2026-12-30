@@ -21,7 +21,7 @@ let session: unknown;
 beforeEach(() => {
   stored = {};
   writes = [];
-  session = { authenticated: true, user: { sub: 'u1' } };
+  session = { authenticated: true, user: { id: 'u1', label: 'u1', role: 'user', authMethod: 'session', tenantId: 'default' } };
   window.localStorage.clear();
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/session') return Response.json(session);
@@ -132,7 +132,7 @@ describe('PreferencesPanel', () => {
   it('saves after a sign-in that did not reload the page', async () => {
     session = { authenticated: false, user: null };
     const page = await mount(switcher);
-    session = { authenticated: true, user: { sub: 'u1' } };
+    session = { authenticated: true, user: { id: 'u1', label: 'u1', role: 'user', authMethod: 'session', tenantId: 'default' } };
     await press(page.querySelector('button')!);
     expect(writes).toEqual([{ theme: 'dark' }]);
   });

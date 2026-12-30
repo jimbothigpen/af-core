@@ -623,7 +623,12 @@ function envDocs(dir: string, names: Naming, serviceShort: string | undefined): 
   for (const path of collectFiles(dir, (name) => ENV_EXAMPLE_RE.test(name) || YAML_EXT_RE.test(name) || MD_EXT_RE.test(name))) {
     const file = relative(dir, path).replace(/\\/g, '/');
     const name = file.split('/').at(-1)!;
-    const text = readFileSync(path, 'utf8');
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      continue;
+    }
     const isReadme = MD_EXT_RE.test(name);
     const isYaml = YAML_EXT_RE.test(name);
     if (isYaml && !isComposeYaml(text)) continue;
@@ -790,7 +795,12 @@ function composeSecrets(dir: string, names: Naming, serviceShort: string | undef
 
   for (const path of collectFiles(dir, (name) => YAML_EXT_RE.test(name))) {
     const file = relative(dir, path).replace(/\\/g, '/');
-    const text = readFileSync(path, 'utf8');
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      continue;
+    }
     if (!isComposeYaml(text)) continue;
     const topSecrets: Mention[] = [];
     const ownServiceSecrets: Mention[] = [];
