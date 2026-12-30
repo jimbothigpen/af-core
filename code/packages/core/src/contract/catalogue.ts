@@ -58,6 +58,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/db': [
         'createDbClient',
+        'createDbSingleton',
         'resolveBackend',
         'resolveSqlitePath',
         'pgSchema',
@@ -65,7 +66,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       ],
     },
     appliesWhen: 'The service stores rows in PostgreSQL or SQLite.',
-    replaces: ['pg', 'Pool', 'better-sqlite3', 'drizzle-orm/node-postgres', 'drizzle-orm/better-sqlite3'],
+    replaces: ['pg', 'Pool', 'better-sqlite3', 'drizzle-orm/node-postgres', 'drizzle-orm/better-sqlite3', 'globalThis database client singleton'],
     required: false,
   }),
   entry({

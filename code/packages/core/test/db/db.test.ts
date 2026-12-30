@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import BetterSqlite from 'better-sqlite3';
 import { buildSync } from 'esbuild';
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDbClient, resolveBackend, resolveSqlitePath, type SqliteDbClient } from '../../src/db/client.js';
 import { corePgTables, coreSqliteTables, createDbSingleton, pendingMigrations } from '../../src/db/index.js';
@@ -1147,6 +1148,10 @@ describe('createDbSingleton', () => {
     }
     await expect(single.withDbTransaction(() => 1)).rejects.toThrow(/connectDb/);
 
+    const notYet = { backend: 'sqlite' } as Parameters<typeof single.getTxSqliteDb>[0];
+    expect(() => single.getTxSqliteDb(notYet)).toThrow(/connectDb/);
+    expect(() => single.getTxPgDb(notYet)).toThrow(/connectDb/);
+
     const opened = await single.connectDb();
     if (opened.backend !== 'sqlite') throw new Error('expected sqlite');
     expect(single.getSqliteInstance()).toBe(opened.sqlite);
@@ -1220,5 +1225,30 @@ describe('createDbSingleton', () => {
       else expect(config.allowExitOnIdle).toBe(allowExitOnIdle);
     }
     await single.closeDbConnections();
+  });
+});
+
+describe('createDbSingleton with a service schema', () => {
+  const things = sqliteTable('things', { name: text('name').notNull() });
+  const globalKey = 'test.db-singleton.service-schema';
+
+  it('keeps the schema types on the handles and on transactions', async () => {
+    const single = createDbSingleton({
+      globalKey,
+      env: sqliteEnv(),
+      sqlitePath: ':memory:',
+      sqliteSchema: { things },
+    });
+    try {
+      await single.connectDb();
+      single.getSqliteInstance().exec('CREATE TABLE things (name text NOT NULL)');
+      await single.withDbTransaction((tx) => {
+        single.getTxSqliteDb(tx).insert(things).values({ name: 'a' }).run();
+      });
+      expect(single.getSqliteDb().query.things.findMany().sync()).toEqual([{ name: 'a' }]);
+    } finally {
+      await single.closeDbConnections();
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for(globalKey)];
+    }
   });
 });

@@ -1,10 +1,13 @@
 export {
   createDbClient,
+  createDbSingleton,
   pgSchema,
   resolveBackend,
   resolveSqlitePath,
   sqliteSchema,
   type CreateDbClientOptions,
+  type CreateDbSingletonOptions,
+  type DbSingleton,
   type DbBackend,
   type DbClient,
   type NoServiceSchema,

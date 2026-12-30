@@ -9,6 +9,12 @@ import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
 import type { Pool, PoolConfig } from 'pg';
 import * as pgSchema from './schema.pg.js';
 import * as sqliteSchema from './schema.sqlite.js';
+import type {
+  PgTransactionClient,
+  SqliteTransactionClient,
+  TransactionClient,
+  WithTransactionOptions,
+} from './transaction.js';
 
 /**
  * Dual-backend database client.
@@ -35,6 +41,8 @@ export interface PgPoolOptions {
   statementTimeoutMs?: number;
   /** SSL mode or TLS options (env `DB_SSL` = disable | require | verify-full, `DB_SSL_CA_FILE`). */
   ssl?: boolean | DbSslMode | ConnectionOptions;
+  /** Let the process exit while pool clients are idle (`pg` default `false`). */
+  allowExitOnIdle?: boolean;
 }
 
 /** A service's own Drizzle tables and relations, keyed by export name. */
@@ -346,12 +354,16 @@ function resolvePgSsl(options: CreateDbClientOptions, env: NodeJS.ProcessEnv): b
 function resolvePoolSettings(
   options: CreateDbClientOptions,
   env: NodeJS.ProcessEnv,
-): Pick<PoolConfig, 'max' | 'connectionTimeoutMillis' | 'idleTimeoutMillis' | 'statement_timeout' | 'ssl'> {
+): Pick<
+  PoolConfig,
+  'max' | 'connectionTimeoutMillis' | 'idleTimeoutMillis' | 'statement_timeout' | 'ssl' | 'allowExitOnIdle'
+> {
   const max = options.pool?.max ?? options.poolMax ?? getEnvInt('DB_POOL_MAX', 10, env);
   const connectionTimeoutMillis = options.pool?.connectTimeoutMs ?? getEnvInt('DB_CONNECT_TIMEOUT_MS', 10_000, env);
   const idleTimeoutMillis = options.pool?.idleTimeoutMs ?? getEnvInt('DB_IDLE_TIMEOUT_MS', 30_000, env);
   const statementTimeoutMs = options.pool?.statementTimeoutMs ?? getEnvInt('DB_STATEMENT_TIMEOUT_MS', 0, env);
   const ssl = resolvePgSsl(options, env);
+  const allowExitOnIdle = options.pool?.allowExitOnIdle;
 
   return {
     max,
@@ -359,6 +371,7 @@ function resolvePoolSettings(
     idleTimeoutMillis,
     ...(statementTimeoutMs > 0 ? { statement_timeout: statementTimeoutMs } : {}),
     ...(ssl !== undefined ? { ssl } : {}),
+    ...(allowExitOnIdle !== undefined ? { allowExitOnIdle } : {}),
   };
 }
 
@@ -484,6 +497,151 @@ export async function createDbClient<
     assertHaTopology({ backend, env });
   }
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
+}
+
+export type CreateDbSingletonOptions<
+  TPgSchema extends ServiceSchema = NoServiceSchema,
+  TSqliteSchema extends ServiceSchema = NoServiceSchema,
+> = CreateDbClientOptions<TPgSchema, TSqliteSchema> & {
+  /** Names the shared connection: helpers with the same key in one process share it. */
+  globalKey: string;
+  /** Opens the client instead of `createDbClient(options)`; the other client options are then not used. */
+  open?: () => Promise<DbClient<TPgSchema, TSqliteSchema>>;
+};
+
+export interface DbSingleton<
+  TPgSchema extends ServiceSchema = NoServiceSchema,
+  TSqliteSchema extends ServiceSchema = NoServiceSchema,
+> {
+  /** Opens the client once; concurrent and later calls get the same one. A failed open is retried on the next call. */
+  connectDb(): Promise<DbClient<TPgSchema, TSqliteSchema>>;
+  /** Closes the client, also one that is still opening. Close errors are logged, not thrown. */
+  closeDbConnections(): Promise<void>;
+  /** The connected client. Like every accessor below, it throws before `connectDb()` has resolved. */
+  getCoreDbClient(): DbClient<TPgSchema, TSqliteSchema>;
+  getSqliteInstance(): BetterSqliteDatabase;
+  getSqliteDb(): SqliteDbClient<TSqliteSchema>['db'];
+  getPgPool(): Pool;
+  /** The read-replica pool, or the primary pool without a replica. */
+  getPgReadPool(): Pool;
+  getPgDb(): PgDbClient<TPgSchema>['db'];
+  /** The read-replica handle, or the primary handle without a replica. */
+  getPgReadDb(): PgDbClient<TPgSchema>['db'];
+  /** The Drizzle handle of a PostgreSQL transaction, typed with the service schema. */
+  getTxPgDb(tx: TransactionClient | PgTransactionClient<TPgSchema>): PgDbClient<TPgSchema>['db'];
+  getTxSqliteDb(tx: TransactionClient | SqliteTransactionClient<TSqliteSchema>): SqliteDbClient<TSqliteSchema>['db'];
+  /** `withTransaction` on the connected client. */
+  withDbTransaction<TResult>(
+    fn: (tx: PgTransactionClient<TPgSchema> | SqliteTransactionClient<TSqliteSchema>) => Promise<TResult> | TResult,
+    options?: WithTransactionOptions,
+  ): Promise<TResult>;
+}
+
+/**
+ * One database connection per process for a service. The state lives on
+ * `globalThis`, so Next.js hot reload and separate route bundles share it.
+ */
+export function createDbSingleton<
+  TPgSchema extends ServiceSchema = NoServiceSchema,
+  TSqliteSchema extends ServiceSchema = NoServiceSchema,
+>(options: CreateDbSingletonOptions<TPgSchema, TSqliteSchema>): DbSingleton<TPgSchema, TSqliteSchema> {
+  type Client = DbClient<TPgSchema, TSqliteSchema>;
+  interface State {
+    client: Client | null;
+    connect: Promise<Client> | null;
+  }
+
+  const { globalKey } = options;
+  const open = options.open ?? (() => createDbClient<TPgSchema, TSqliteSchema>(options));
+  const key = Symbol.for(globalKey);
+  const shared = globalThis as typeof globalThis & { [key: symbol]: State | undefined };
+  const state: State = (shared[key] ??= { client: null, connect: null });
+
+  function connectDb(): Promise<Client> {
+    if (state.connect) return state.connect;
+    const pending: Promise<Client> = (async () => open())().then(
+      (client) => {
+        // A close that ran meanwhile owns this client; do not publish it.
+        if (state.connect === pending) state.client = client;
+        return client;
+      },
+      (error: unknown) => {
+        if (state.connect === pending) state.connect = null;
+        throw error;
+      },
+    );
+    state.connect = pending;
+    return pending;
+  }
+
+  async function closeDbConnections(): Promise<void> {
+    const { client, connect } = state;
+    state.client = null;
+    state.connect = null;
+    // A failed open has nothing to close; its error goes to the connectDb caller.
+    const opened = client ?? (await connect?.catch(() => null));
+    try {
+      await opened?.close();
+    } catch (error) {
+      console.warn(`[db] close failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  function getCoreDbClient(): Client {
+    if (!state.client) {
+      throw new Error(`Database "${globalKey}" is not connected: await connectDb() first`);
+    }
+    return state.client;
+  }
+
+  function sqliteClient(): SqliteDbClient<TSqliteSchema> {
+    const client = getCoreDbClient();
+    if (client.backend !== 'sqlite') {
+      throw new Error(`Database "${globalKey}" uses ${client.backend}, not sqlite`);
+    }
+    return client;
+  }
+
+  function pgClient(): PgDbClient<TPgSchema> {
+    const client = getCoreDbClient();
+    if (client.backend !== 'postgres') {
+      throw new Error(`Database "${globalKey}" uses ${client.backend}, not postgres`);
+    }
+    return client;
+  }
+
+  function txDb(tx: { readonly backend: DbBackend; readonly db: unknown }, backend: DbBackend): unknown {
+    getCoreDbClient();
+    if (tx.backend !== backend) {
+      throw new Error(`Transaction of database "${globalKey}" uses ${tx.backend}, not ${backend}`);
+    }
+    return tx.db;
+  }
+
+  return {
+    connectDb,
+    closeDbConnections,
+    getCoreDbClient,
+    getSqliteInstance: () => sqliteClient().sqlite,
+    getSqliteDb: () => sqliteClient().db,
+    getPgPool: () => pgClient().pool,
+    getPgReadPool: () => pgClient().readPool ?? pgClient().pool,
+    getPgDb: () => pgClient().db,
+    getPgReadDb: () => pgClient().readDb ?? pgClient().db,
+    getTxPgDb: (tx) => txDb(tx, 'postgres') as PgDbClient<TPgSchema>['db'],
+    getTxSqliteDb: (tx) => txDb(tx, 'sqlite') as SqliteDbClient<TSqliteSchema>['db'],
+    async withDbTransaction(fn, transactionOptions) {
+      const client = getCoreDbClient();
+      // Loaded on use: transaction.js imports the PostgreSQL driver.
+      const { withTransaction } = await import('./transaction.js');
+      // TypeScript cannot relate the generic service schemas to core's transaction types.
+      return withTransaction(
+        client as unknown as DbClient,
+        fn as unknown as (tx: TransactionClient) => Promise<Awaited<ReturnType<typeof fn>>>,
+        transactionOptions,
+      );
+    },
+  };
 }
 
 export { pgSchema, sqliteSchema };
