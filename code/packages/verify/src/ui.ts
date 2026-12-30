@@ -1277,7 +1277,7 @@ function checkStrictUiFile(
 
   const isPageOrLayout = /^(?:page|layout)\.[jt]sx?$/i.test(basename(rel));
   const isNextAppPage =
-    /^(?:src\/)?app\/(?:.*\/)?page\.[jt]sx?$/i.test(rel) &&
+    /^(?:src\/)?app\/.+\/page\.[jt]sx?$/i.test(rel) &&
     !/^(?:src\/)?app\/api(?:\/|$)/i.test(rel);
 
   const containsPageMetadataCall = (node: ts.Node): boolean => {

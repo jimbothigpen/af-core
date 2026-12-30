@@ -22,6 +22,7 @@
 
 - **Non-breaking** (`@agent-fabric/core`): declare `AF_BOOTSTRAP_PATH`, `HOME`, and `XDG_CONFIG_HOME` in `coreEnv` and account for five optional catalogue rights in `code/template/af-verify.json`. (`e0b65dbd`, `f0334fc4`)
 - **Non-breaking** (`@agent-fabric/core`): `saveBootstrapConfig` preserves existing parent directory permissions, job/interval runners guard throwing `onError` hooks, and `job.error` sanitizes internal paths and database errors. (`866d2ae8`, `2651c6e0`)
+- **Non-breaking** (`@agent-fabric/verify`): `--strict-ui` `pageMetadata` enforcement applies to Next.js subpages (`app/**/page.*`) and exempts the root start page (`app/page.*`). (`abc23f7f`, PM fix)
 
 ## 0.4.23 — 2026-12-30
 

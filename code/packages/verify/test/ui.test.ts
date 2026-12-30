@@ -1314,5 +1314,18 @@ describe('af-verify --strict-ui and --report-unused', () => {
 
     const goodFindings = findUiViolations(good, { strictUi: true });
     expect(goodFindings.filter((f) => f.severity === 'error')).toEqual([]);
+
+    const rootPage = scratch();
+    writeStrictValidService(rootPage);
+    write(
+      rootPage,
+      'src/app/page.tsx',
+      `import { PageLayout, PageHeader } from '@agent-fabric/core/ui';
+       export default function Home() {
+         return <PageLayout><PageHeader title="Home" /></PageLayout>;
+       }\n`,
+    );
+    const rootFindings = findUiViolations(rootPage, { strictUi: true });
+    expect(rootFindings.filter((f) => f.severity === 'error')).toEqual([]);
   });
 });
