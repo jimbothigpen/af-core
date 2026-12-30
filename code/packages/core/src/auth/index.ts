@@ -304,9 +304,11 @@ export {
   DEFAULT_TENANT_ID,
   SYSTEM_ADMIN_ACTOR,
   actorFromAuth,
+  authenticateCoreRouteActor,
   createActor,
   normalizeTenantId,
   type Actor,
+  type AuthenticateCoreRouteActorOptions,
   type SessionActor,
   type SessionAuthInput,
 } from './actor.js';

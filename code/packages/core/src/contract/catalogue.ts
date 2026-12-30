@@ -606,6 +606,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'SYSTEM_ADMIN_ACTOR',
         'actorFromAuth',
         'authenticateActor',
+        'authenticateCoreRouteActor',
         'createActor',
         'isBearerAuthenticated',
         'mapRoles',
