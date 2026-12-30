@@ -643,7 +643,8 @@ export function isAdapter(content: string, filePath?: string): boolean {
 }
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
-const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', '.git', 'test', 'tests', '__tests__']);
+const VENV_AND_CACHE_DIRS = new Set(['.venv', 'venv', '__pycache__']);
+const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', '.git', 'test', 'tests', '__tests__', '.venv', 'venv', '__pycache__']);
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
 function normalizeRelPath(relPath: string): string {
@@ -658,6 +659,7 @@ function collectDirFiles(dir: string, root: string, files: string[]): void {
     return;
   }
   for (const name of entries) {
+    if (VENV_AND_CACHE_DIRS.has(name)) continue;
     const full = join(dir, name);
     if (statSync(full).isDirectory()) collectDirFiles(full, root, files);
     else files.push(normalizeRelPath(relative(root, full)));
