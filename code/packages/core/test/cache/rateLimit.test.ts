@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Redis } from 'ioredis';
 
-import { createRateLimiter, type AsyncRateLimiter } from '../../src/cache/index.js';
+import {
+  createRateLimiter,
+  mapRateLimitDecision,
+  type AsyncRateLimiter,
+} from '../../src/cache/index.js';
 
 const testRedisUrl = process.env.TEST_REDIS_URL?.trim() || undefined;
 if (!testRedisUrl) {
@@ -208,5 +212,70 @@ describe('onCapacity eviction compatibility', () => {
     expect((await limiter.check('first', options)).allowed).toBe(true);
     expect((await limiter.check('second', options)).allowed).toBe(true);
     expect((await limiter.check('first', options)).allowed).toBe(true);
+  });
+});
+
+describe('mapRateLimitDecision', () => {
+  it('maps decisions with info as non-degraded', () => {
+    expect(
+      mapRateLimitDecision(
+        { allowed: true, info: { limit: 10, remaining: 9, resetAt: 5_000, retryAfter: 5 } },
+        { limit: 10, windowMs: 5_000, now: 1_000, hasStore: true },
+      ),
+    ).toEqual({
+      allowed: true,
+      remaining: 9,
+      resetAtMs: 5_000,
+      degraded: false,
+    });
+  });
+
+  it('marks open failovers as degraded when a store is configured and limit > 0', async () => {
+    const brokenRedis = {
+      eval: vi.fn().mockRejectedValue(new Error('Connection is closed')),
+    } as unknown as Redis;
+    const limiter = createRateLimiter({ client: brokenRedis, onStoreError: 'open', log: vi.fn() });
+    const decision = await limiter.check('k1', { limit: 5, windowMs: 2_000, now: 1_000 });
+
+    expect(
+      mapRateLimitDecision(decision, { limit: 5, windowMs: 2_000, now: 1_000, hasStore: true }),
+    ).toEqual({
+      allowed: true,
+      remaining: 5,
+      resetAtMs: 3_000,
+      degraded: true,
+    });
+
+    expect(
+      mapRateLimitDecision(decision, { limit: 5, windowMs: 2_000, now: 1_000, hasStore: false }),
+    ).toEqual({
+      allowed: true,
+      remaining: 5,
+      resetAtMs: 3_000,
+      degraded: false,
+    });
+
+    expect(
+      mapRateLimitDecision({ allowed: true }, { limit: 0, windowMs: 2_000, now: 1_000, hasStore: true }),
+    ).toEqual({
+      allowed: true,
+      remaining: 0,
+      resetAtMs: 3_000,
+      degraded: false,
+    });
+  });
+
+  it('preserves explicit degraded flag on decision', () => {
+    expect(
+      mapRateLimitDecision(
+        { allowed: true, degraded: true },
+        { limit: 5, windowMs: 2_000, now: 1_000, hasStore: false },
+      ),
+    ).toEqual({
+      allowed: true,
+      remaining: 5,
+      resetAtMs: 3_000,
+      degraded: true,
+    });
   });
 });
