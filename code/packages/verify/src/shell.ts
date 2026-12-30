@@ -141,6 +141,8 @@ export interface ShellCheckOptions {
   waitUntil?: 'load' | 'domcontentloaded' | 'networkidle';
   /** Optional `playwright-core` module override (used by tests). */
   playwright?: PlaywrightCoreModule;
+  /** Optional `playwright-core` loader override (used by tests). */
+  loadPlaywright?: () => Promise<PlaywrightCoreModule>;
 }
 
 /** Captured from the running template with `af-verify shell-ref --write`; never edited by hand. */
@@ -680,9 +682,13 @@ function collectDomCaptureInBrowser(viewport: ShellViewport): ShellPageCapture {
 
 async function loadPlaywrightCore(
   override?: PlaywrightCoreModule,
+  loader?: () => Promise<PlaywrightCoreModule>,
 ): Promise<{ pw?: PlaywrightCoreModule; error?: string }> {
   if (override) return { pw: override };
   try {
+    if (loader) {
+      return { pw: await loader() };
+    }
     const mod = 'playwright-core';
     const pw = (await import(mod)) as PlaywrightCoreModule;
     return { pw };
@@ -696,7 +702,7 @@ async function loadPlaywrightCore(
 export async function captureShellSlots(
   options: ShellCheckOptions,
 ): Promise<{ slots?: Record<string, ShellPageCapture>; error?: string; detail?: string }> {
-  const { pw, error } = await loadPlaywrightCore(options.playwright);
+  const { pw, error } = await loadPlaywrightCore(options.playwright, options.loadPlaywright);
   if (!pw) {
     return {
       detail: 'playwright-core is not installed (optional dependency required for --checks shell)',
