@@ -881,3 +881,178 @@ describe('email_verified from UserInfo', () => {
     expect(merged).not.toHaveProperty('email_verified');
   });
 });
+
+describe('createOidcHandlers transaction data and invalid-state restart', () => {
+  const LOGIN_URL = 'https://app.example.test/api/auth/login?returnTo=/projects/7';
+  const START = new Date('2026-01-01T00:00:00Z').getTime();
+
+  type Options = Parameters<typeof createOidcHandlers>[0];
+  type InvalidStateContext = Parameters<NonNullable<Options['onInvalidState']>>[0];
+
+  function restartSetup(extra: Partial<Options> = {}) {
+    const provider = createFakeProvider();
+    const client = createOidcClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: REDIRECT_URI,
+      fetch: provider.fetchImpl,
+    });
+    const sessions = createSessionManager({ service: 'test-app', secret: SESSION_SECRET });
+    const time = { ms: START };
+    const seen: InvalidStateContext[] = [];
+    const handlers = createOidcHandlers({
+      client,
+      sessions,
+      txSecret: 'test-tx-secret',
+      now: () => new Date(time.ms),
+      onInvalidState: (context) => {
+        seen.push(context);
+      },
+      ...extra,
+    });
+    return { provider, client, handlers, time, seen };
+  }
+
+  async function startLogin(handlers: ReturnType<typeof restartSetup>['handlers']) {
+    const res = await handlers.login(new Request(LOGIN_URL));
+    expect(res.status).toBe(302);
+    return { cookie: extractCookiePair(res.headers.getSetCookie()[0]!), location: res.headers.get('location')! };
+  }
+
+  function callbackRequest(cookie: string | undefined, state = 'wrong', code = 'unused'): Request {
+    return new Request(
+      `https://app.example.test/api/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+      cookie ? { headers: { cookie } } : undefined,
+    );
+  }
+
+  function txPayload(cookie: string): Record<string, unknown> {
+    const encoded = cookie.slice(cookie.indexOf('=') + 1).split('.')[0]!;
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<string, unknown>;
+  }
+
+  async function expectInvalidState(res: Response): Promise<void> {
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_state' });
+    expect(res.headers.getSetCookie().some((c) => c.includes('Max-Age=0'))).toBe(true);
+  }
+
+  it('signs txData into the transaction cookie and surfaces it to onInvalidState', async () => {
+    const { handlers, seen } = restartSetup({
+      txData: async (request) => ({ ref: new URL(request.url).searchParams.get('returnTo') }),
+    });
+    const { cookie } = await startLogin(handlers);
+    expect(txPayload(cookie).data).toEqual({ ref: '/projects/7' });
+    expect(txPayload(cookie)).not.toHaveProperty('attempts');
+
+    const request = callbackRequest(cookie);
+    await expectInvalidState(await handlers.callback(request));
+    expect(seen).toEqual([
+      {
+        reason: 'state_mismatch',
+        tx: { returnPath: '/projects/7', exp: START / 1000 + 600, data: { ref: '/projects/7' } },
+        request,
+      },
+    ]);
+  });
+
+  it.each(['state_mismatch', 'expired'] as const)(
+    'restarts sign-in once on a %s transaction, then fails closed',
+    async (reason) => {
+      let txDataCalls = 0;
+      const { provider, handlers, time, seen } = restartSetup({
+        maxInvalidStateRestarts: 1,
+        txData: () => ({ call: ++txDataCalls }),
+      });
+      const first = await startLogin(handlers);
+      expect(txPayload(first.cookie).attempts).toBe(0);
+      const firstState = provider.authorize(first.location).state;
+      const expire = () => {
+        if (reason === 'expired') time.ms += 601_000;
+      };
+      expire();
+
+      const restart = await handlers.callback(
+        callbackRequest(first.cookie, reason === 'expired' ? firstState : 'wrong'),
+      );
+      expect(restart.status).toBe(302);
+      expect(restart.headers.get('location')).toContain(`${ISSUER}/authorize`);
+      expect(seen).toEqual([]);
+      const cookie = extractCookiePair(restart.headers.getSetCookie()[0]!);
+      expect(txPayload(cookie)).toMatchObject({
+        attempts: 1,
+        returnPath: '/projects/7',
+        data: { call: 1 },
+        exp: Math.floor(time.ms / 1000) + 600,
+      });
+      const second = provider.authorize(restart.headers.get('location')!);
+      expect(second.state).not.toBe(firstState);
+
+      // The restarted transaction completes a normal sign-in.
+      const ok = await handlers.callback(callbackRequest(cookie, second.state, second.code));
+      expect(ok.status).toBe(302);
+      expect(ok.headers.get('location')).toBe('/projects/7');
+
+      expire();
+      await expectInvalidState(
+        await handlers.callback(callbackRequest(cookie, reason === 'expired' ? second.state : 'wrong')),
+      );
+      expect(seen.map((c) => [c.reason, c.tx?.attempts, c.tx?.returnPath])).toEqual([[reason, 1, '/projects/7']]);
+    },
+  );
+
+  it('never restarts a missing, tampered, or foreign-key transaction cookie', async () => {
+    const { handlers, time, seen } = restartSetup({ maxInvalidStateRestarts: 1 });
+    const { cookie } = await startLogin(handlers);
+    const [name, value] = cookie.split('=') as [string, string];
+    const [encoded, sig] = value.split('.') as [string, string];
+    const forged = Buffer.from(JSON.stringify({ ...txPayload(cookie), returnPath: '/evil' })).toString('base64url');
+    const foreign = await startLogin(restartSetup({ txSecret: 'another-secret' }).handlers);
+    const cases = [
+      `${name}=${forged}.${sig}`,
+      `${name}=${encoded}.${sig.slice(0, -2)}`,
+      `${name}=${encoded}`,
+      foreign.cookie,
+    ];
+    time.ms += 601_000;
+    for (const bad of cases) {
+      await expectInvalidState(await handlers.callback(callbackRequest(bad)));
+    }
+    await expectInvalidState(await handlers.callback(callbackRequest(undefined)));
+    expect(seen.map((c) => [c.reason, c.tx])).toEqual([
+      ...cases.map(() => ['invalid_signature', null]),
+      ['missing', null],
+    ]);
+  });
+
+  it('returns the Response from onInvalidState', async () => {
+    const { handlers } = restartSetup({
+      onInvalidState: async () => new Response('custom', { status: 409 }),
+    });
+    const res = await handlers.callback(callbackRequest(undefined));
+    expect(res.status).toBe(409);
+    expect(await res.text()).toBe('custom');
+  });
+
+  it('fails closed and reports onError when onInvalidState or the restart throws', async () => {
+    const errors: unknown[] = [];
+    const hookError = new Error('hook boom');
+    const hook = restartSetup({
+      onInvalidState: () => {
+        throw hookError;
+      },
+      onError: (err) => errors.push(err),
+    });
+    await expectInvalidState(await hook.handlers.callback(callbackRequest(undefined)));
+
+    const restart = restartSetup({ maxInvalidStateRestarts: 1, onError: (err) => errors.push(err) });
+    const { cookie } = await startLogin(restart.handlers);
+    const providerError = new Error('provider down');
+    vi.spyOn(restart.client, 'createAuthorizationUrl').mockRejectedValueOnce(providerError);
+    const res = await restart.handlers.callback(callbackRequest(cookie));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: 'oidc_provider_error' });
+    expect(errors).toEqual([hookError, providerError]);
+  });
+});

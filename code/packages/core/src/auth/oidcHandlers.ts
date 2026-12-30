@@ -117,6 +117,29 @@ export interface OidcHandlersOptions {
     input: OidcUserUpsertInput,
     request: Request,
   ) => Promise<Pick<OidcUserRecord, 'isActive'> | void> | Pick<OidcUserRecord, 'isActive'> | void;
+  /**
+   * Extra data for the sign-in transaction, called by `login` and signed into
+   * the transaction cookie. It must be JSON-serializable and small (browsers
+   * limit a cookie to about 4 KB). It is signed, not encrypted: the browser can
+   * read it. A restart keeps the data and does not call this again.
+   */
+  txData?: (request: Request) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
+  /**
+   * How many times `callback` may restart sign-in with a new transaction when
+   * the signed one is expired or its state does not match; defaults to 0.
+   * A missing or tampered cookie never restarts.
+   */
+  maxInvalidStateRestarts?: number;
+  /**
+   * Called before `callback` answers `invalid_state`; a returned `Response`
+   * replaces that answer (the transaction cookie is then not cleared for you).
+   * `tx` is set only when the cookie signature and payload are valid.
+   */
+  onInvalidState?: (context: {
+    reason: 'missing' | 'invalid_signature' | 'expired' | 'state_mismatch';
+    tx: { returnPath: string; exp: number; data?: Record<string, unknown>; attempts?: number } | null;
+    request: Request;
+  }) => Promise<Response | void> | Response | void;
   /** Cookie name for the short-lived OIDC transaction cookie; defaults to `<sessions.cookieName>_oidc_tx`. */
   txCookieName?: string;
   /** Lifetime of the short-lived OIDC transaction cookie in seconds; defaults to 600 (10 min). */
@@ -157,7 +180,13 @@ interface OidcTxPayload {
   codeVerifier: string;
   returnPath: string;
   exp: number;
+  data?: Record<string, unknown>;
+  attempts?: number;
 }
+
+type VerifiedTx =
+  | { status: 'valid' | 'expired'; tx: OidcTxPayload }
+  | { status: 'missing' | 'invalid_signature'; tx: null };
 
 function isOidcClient(value: OidcClient | OidcClientOptions): value is OidcClient {
   return typeof (value as OidcClient).createAuthorizationUrl === 'function';
@@ -169,22 +198,23 @@ function signTx(payload: OidcTxPayload, key: Buffer): string {
   return `${encoded}.${sig}`;
 }
 
-function verifyTx(raw: string | undefined, key: Buffer, nowSeconds: number): OidcTxPayload | null {
-  if (!raw) return null;
+function verifyTx(raw: string | undefined, key: Buffer, nowSeconds: number): VerifiedTx {
+  if (!raw) return { status: 'missing', tx: null };
+  const rejected: VerifiedTx = { status: 'invalid_signature', tx: null };
   const dot = raw.indexOf('.');
-  if (dot <= 0) return null;
+  if (dot <= 0) return rejected;
   const encoded = raw.slice(0, dot);
   const sig = raw.slice(dot + 1);
   const expectedSig = base64UrlEncode(createHmac('sha256', key).update(encoded).digest());
-  if (!timingSafeEqualString(sig, expectedSig)) return null;
+  if (!timingSafeEqualString(sig, expectedSig)) return rejected;
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(base64UrlDecode(encoded).toString('utf8'));
   } catch {
-    return null;
+    return rejected;
   }
-  if (!isPlainObject(parsed)) return null;
+  if (!isPlainObject(parsed)) return rejected;
   if (
     typeof parsed.state !== 'string' ||
     parsed.state === '' ||
@@ -193,12 +223,14 @@ function verifyTx(raw: string | undefined, key: Buffer, nowSeconds: number): Oid
     typeof parsed.codeVerifier !== 'string' ||
     parsed.codeVerifier === '' ||
     typeof parsed.returnPath !== 'string' ||
-    typeof parsed.exp !== 'number'
+    typeof parsed.exp !== 'number' ||
+    (parsed.data !== undefined && !isPlainObject(parsed.data)) ||
+    (parsed.attempts !== undefined && typeof parsed.attempts !== 'number')
   ) {
-    return null;
+    return rejected;
   }
-  if (parsed.exp <= nowSeconds) return null;
-  return parsed as unknown as OidcTxPayload;
+  const tx = parsed as unknown as OidcTxPayload;
+  return { status: tx.exp <= nowSeconds ? 'expired' : 'valid', tx };
 }
 
 function serializeTxCookie(
@@ -299,6 +331,7 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
   const txCookieName = options.txCookieName?.trim() || `${sessions.cookieName}${DEFAULT_OIDC_TX_COOKIE_SUFFIX}`;
   const txTtlSeconds = options.txTtlSeconds ?? DEFAULT_OIDC_TX_TTL_SECONDS;
   const txKey = resolveTxKey(options.txSecret, env);
+  const maxRestarts = options.maxInvalidStateRestarts ?? 0;
   const resolvedPublicUrl = resolvePublicUrl({
     publicUrl: options.publicUrl,
     env,
@@ -347,6 +380,64 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
     return res;
   }
 
+  /** Starts a new authorization transaction and redirects to the provider. */
+  async function startTransaction(
+    carried: Pick<OidcTxPayload, 'returnPath' | 'data' | 'attempts'>,
+  ): Promise<Response> {
+    const auth = await client.createAuthorizationUrl();
+    const nowSeconds = Math.floor(clock().getTime() / 1000);
+    const txValue = signTx(
+      {
+        state: auth.state,
+        nonce: auth.nonce,
+        codeVerifier: auth.codeVerifier,
+        exp: nowSeconds + txTtlSeconds,
+        ...carried,
+      },
+      txKey,
+    );
+    const txCookie = serializeTxCookie(txCookieName, txValue, txTtlSeconds, { secure, path: cookiePath });
+    return redirectResponse(auth.url, [txCookie]);
+  }
+
+  /** Restarts sign-in while allowed, else lets `onInvalidState` answer before the default error. */
+  async function invalidState(
+    reason: 'missing' | 'invalid_signature' | 'expired' | 'state_mismatch',
+    tx: OidcTxPayload | null,
+    request: Request,
+  ): Promise<Response> {
+    if (tx && (tx.attempts ?? 0) < maxRestarts) {
+      try {
+        return await startTransaction({
+          returnPath: tx.returnPath,
+          data: tx.data,
+          attempts: (tx.attempts ?? 0) + 1,
+        });
+      } catch (err) {
+        notifyRouteError(onError, err, 'callback');
+        return callbackError('oidc_provider_error', 'OIDC provider unavailable', 502);
+      }
+    }
+    if (options.onInvalidState) {
+      try {
+        const response = await options.onInvalidState({
+          reason,
+          tx: tx && {
+            returnPath: tx.returnPath,
+            exp: tx.exp,
+            ...(tx.data !== undefined ? { data: tx.data } : {}),
+            ...(tx.attempts !== undefined ? { attempts: tx.attempts } : {}),
+          },
+          request,
+        });
+        if (response) return response;
+      } catch (err) {
+        notifyRouteError(onError, err, 'callback');
+      }
+    }
+    return callbackError('invalid_state', 'Invalid or expired OIDC state', 400);
+  }
+
   return {
     async login(request: Request): Promise<Response> {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -361,20 +452,8 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
           url.searchParams.get('next');
         const returnPath = requestedReturn !== null ? safeReturnPath(requestedReturn) : defaultAfterLogin;
 
-        const auth = await client.createAuthorizationUrl();
-        const nowSeconds = Math.floor(clock().getTime() / 1000);
-        const txValue = signTx(
-          {
-            state: auth.state,
-            nonce: auth.nonce,
-            codeVerifier: auth.codeVerifier,
-            returnPath,
-            exp: nowSeconds + txTtlSeconds,
-          },
-          txKey,
-        );
-        const txCookie = serializeTxCookie(txCookieName, txValue, txTtlSeconds, { secure, path: cookiePath });
-        return redirectResponse(auth.url, [txCookie]);
+        const data = await options.txData?.(request);
+        return await startTransaction({ returnPath, data, ...(maxRestarts > 0 ? { attempts: 0 } : {}) });
       } catch (err) {
         notifyRouteError(onError, err, 'login');
         if (paths?.error) return redirectResponse(errorLocation('provider_unavailable', options.publicUrl));
@@ -391,9 +470,13 @@ export function createOidcHandlers(options: OidcHandlersOptions): OidcHandlers {
       const url = new URL(request.url);
       const state = url.searchParams.get('state');
       const nowSeconds = Math.floor(clock().getTime() / 1000);
-      const tx = verifyTx(getCookie(request, txCookieName), txKey, nowSeconds);
-      if (!state || !tx || !timingSafeEqualString(tx.state, state)) {
-        return callbackError('invalid_state', 'Invalid or expired OIDC state', 400);
+      const verified = verifyTx(getCookie(request, txCookieName), txKey, nowSeconds);
+      if (verified.status !== 'valid') {
+        return invalidState(verified.status, verified.tx, request);
+      }
+      const { tx } = verified;
+      if (!state || !timingSafeEqualString(tx.state, state)) {
+        return invalidState('state_mismatch', tx, request);
       }
 
       const providerError = url.searchParams.get('error');

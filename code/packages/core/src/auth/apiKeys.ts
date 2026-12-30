@@ -1212,6 +1212,7 @@ export type ApiKeyRejectionReason =
   | 'expired'
   | 'revoked'
   | 'owner_inactive'
+  | 'insufficient_scope'
   | 'unknown'
   | 'unavailable';
 
@@ -1282,6 +1283,29 @@ export interface ApiKeyAuthOptions {
    * `additive` trusts the local store to extend central grants.
    */
   grantMode?: 'additive' | 'intersect';
+  /**
+   * Optional required scopes; checked after key/revocation/expiry/owner-active/grant
+   * resolution and before rate limiting or `touchLastUsed`.
+   */
+  requiredScopes?: readonly string[];
+  /**
+   * Optional hook to supply extra local grants for the resolved key. For `af_live_*`
+   * keys, unioned with `localRecord?.grants` and combined with central grants/scopes
+   * per `grantMode`. For local keys, unioned with `record.grants`.
+   */
+  extraLocalGrants?: (context: {
+    token: string;
+    central?: AfKeysActiveIntrospection;
+    localRecord?: ApiKeyRecord;
+  }) => Promise<readonly string[] | undefined> | readonly string[] | undefined;
+  /**
+   * Optional mapper called before returning an `{ ok: true }` result so callers
+   * can transform key, actor, or role fields.
+   */
+  mapResult?: (
+    result: Extract<ApiKeyAuthResult, { ok: true }>,
+    context: { central?: AfKeysActiveIntrospection; localRecord?: ApiKeyRecord },
+  ) => Promise<ApiKeyAuthResult> | ApiKeyAuthResult;
   onTouchError?: (error: unknown) => void;
   now?: () => number;
 }
@@ -1373,6 +1397,34 @@ async function findLocalRecord(
     }
   }
   return undefined;
+}
+
+function mergeLocalGrants(
+  base: readonly string[] | null | undefined,
+  extra: readonly string[] | undefined,
+): string[] {
+  return [...new Set([...(base ?? []), ...(extra ?? [])])];
+}
+
+function checkRequiredScopes(
+  requiredScopes: readonly string[] | undefined,
+  grants: readonly string[],
+  scopes: readonly string[],
+): Extract<ApiKeyAuthResult, { ok: false }> | null {
+  if (!requiredScopes || requiredScopes.length === 0) return null;
+  const granted = [...new Set([...grants, ...scopes])];
+  for (const scope of requiredScopes) {
+    if (!defaultScopeMatcher(granted, scope)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'insufficient_scope',
+        reason: 'insufficient_scope',
+        message: `API key lacks required scope: ${scope}`,
+      };
+    }
+  }
+  return null;
 }
 
 function combineGrants(
@@ -1510,12 +1562,22 @@ export async function authenticateApiKey(
         return { ok: false, status: 401, code: 'owner_inactive', reason: 'owner_inactive', message: 'API key owner is inactive' };
       }
     }
+    const extraGrants = options.extraLocalGrants
+      ? await options.extraLocalGrants({
+          token,
+          central: central as AfKeysActiveIntrospection,
+          localRecord,
+        })
+      : undefined;
+    const localGrants =
+      localRecord?.grants || extraGrants
+        ? mergeLocalGrants(localRecord?.grants, extraGrants)
+        : undefined;
     const grantMode = options.grantMode ?? 'intersect';
-    const grants = combineGrants(central.grants, localRecord?.grants, grantMode);
-    const scopes =
-      grantMode === 'intersect'
-        ? combineGrants(central.scopes, localRecord?.grants, 'intersect')
-        : [...new Set(central.scopes ?? [])];
+    const grants = combineGrants(central.grants, localGrants, grantMode);
+    const scopes = combineGrants(central.scopes, localGrants, grantMode);
+    const scopeFailure = checkRequiredScopes(options.requiredScopes, grants, scopes);
+    if (scopeFailure) return scopeFailure;
     const rate = await checkApiKeyLimit(options, localRecord?.id ?? hashApiKey(token), localRecord?.rateLimitRpm);
     if (!rate.allowed) {
       return {
@@ -1527,7 +1589,7 @@ export async function authenticateApiKey(
         retryAfter: rate.info?.retryAfter,
       };
     }
-    const result: ApiKeyAuthResult = {
+    const result: Extract<ApiKeyAuthResult, { ok: true }> = {
       ok: true,
       authMethod: 'af_keys',
       keyId: central.keyId ?? localRecord?.id,
@@ -1539,7 +1601,9 @@ export async function authenticateApiKey(
     };
     if (central.role !== undefined) result.role = central.role;
     if (central.groups !== undefined) result.groups = [...central.groups];
-    return result;
+    return options.mapResult
+      ? await options.mapResult(result, { central: central as AfKeysActiveIntrospection, localRecord })
+      : result;
   }
 
   if (!options.store) {
@@ -1562,6 +1626,16 @@ export async function authenticateApiKey(
   if (isOwnerInactive(record)) {
     return { ok: false, status: 401, code: 'owner_inactive', reason: 'owner_inactive', message: 'API key owner is inactive' };
   }
+
+  const extraGrants = options.extraLocalGrants
+    ? await options.extraLocalGrants({ token, localRecord: record })
+    : undefined;
+  const grants = extraGrants
+    ? mergeLocalGrants(record.grants, extraGrants)
+    : [...(record.grants ?? [])];
+  const scopes = [...grants];
+  const scopeFailure = checkRequiredScopes(options.requiredScopes, grants, scopes);
+  if (scopeFailure) return scopeFailure;
 
   const rate = await checkApiKeyLimit(options, record.id, record.rateLimitRpm);
   if (!rate.allowed) {
@@ -1590,16 +1664,19 @@ export async function authenticateApiKey(
   } catch (error) {
     onTouchError(error);
   }
-  return {
+  const result: Extract<ApiKeyAuthResult, { ok: true }> = {
     ok: true,
     authMethod: 'api_key',
     keyId: record.id,
     subject: record.subject ?? record.userId ?? undefined,
     tenantId: normalizeTenantId(record.tenantId),
-    grants: [...(record.grants ?? [])],
-    scopes: [...(record.grants ?? [])],
+    grants,
+    scopes,
     rateLimit: rate.info,
   };
+  return options.mapResult
+    ? await options.mapResult(result, { localRecord: record })
+    : result;
 }
 
 /** Builds response headers for an `ApiKeyAuthResult` (e.g. `Retry-After`). */

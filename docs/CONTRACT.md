@@ -239,6 +239,7 @@ A page's search field must send its text to the API, not filter only rows alread
 | `no_store` | 401 | Local API keys are not configured |
 | `central_keys_disabled` | 401 | Central keys are not accepted |
 | `kill_switch` | 403 | The key is disabled centrally |
+| `insufficient_scope` | 403 | The key lacks a required scope |
 | `introspection_unavailable` | 503 | The key could not be checked centrally |
 | `mcp_disabled` | 404 | The MCP endpoint is switched off |
 | `mcp_tool_error` | 502 | A downstream MCP tool failed |

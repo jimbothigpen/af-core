@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createOidcHandlers` (`OidcHandlersOptions`) in `@agent-fabric/core/auth` adds `txData`, `maxInvalidStateRestarts` (default `0`), and `onInvalidState` for signed transaction metadata and bounded restart/handling of expired or mismatched OIDC state. (`497dc725`)
+- **Non-breaking** (`@agent-fabric/core`): `authenticateApiKey` (`ApiKeyAuthOptions`) in `@agent-fabric/core/auth` adds `requiredScopes` (returning `403 insufficient_scope` before rate-limit checks and `touchLastUsed`), `extraLocalGrants`, and `mapResult`; `ApiKeyRejectionReason` adds `'insufficient_scope'`. (`66ebf6d1`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): `createLogoutHandler` (`LogoutHandlerOptions`) in `@agent-fabric/core/auth` adds `storeRevocationErrorCode` (default `'service_unavailable'`) for `503` store revocation errors, and `ReadSessionOptions<T>.mapUser` in `readSession` widens to `T | null | Promise<T | null>`. (`ae5936a2`)
+
 ## 0.4.21 — 2026-12-30
 
 ### Added

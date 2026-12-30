@@ -209,6 +209,52 @@ describe('createLogoutHandler', () => {
     expect(response.headers.get('allow')).toBe('POST');
   });
 
+  it.each([
+    ['sessionStore', undefined, 'service_unavailable'],
+    ['sessionStore', 'session_revocation_failed', 'session_revocation_failed'],
+    ['sessionManager', undefined, 'service_unavailable'],
+    ['sessionManager', 'session_revocation_failed', 'session_revocation_failed'],
+  ] as const)('reports %s failure with error code %s', async (source, storeRevocationErrorCode, expectedError) => {
+    const failure = new Error('store offline');
+    const fail = vi.fn(async () => {
+      throw failure;
+    });
+    const onError = vi.fn();
+    const onLogout = vi.fn();
+    const sessionStore: SessionStore = {
+      create: vi.fn(),
+      get: vi.fn(),
+      touch: vi.fn(),
+      revoke: fail,
+      revokeSubject: vi.fn(),
+    };
+    const sessionManager = {
+      ...createSessionManager({ service: 'rsch', secret: SECRET, store: sessionStore }),
+      destroy: fail,
+    };
+    const logout = createLogoutHandler({
+      service: 'rsch',
+      publicUrl: 'https://af-rsch.example.test',
+      ...(source === 'sessionStore' ? { sessionStore } : { sessionManager }),
+      storeRevocationErrorCode,
+      onError,
+      onLogout,
+    });
+    const request = new Request('https://af-rsch.example.test/api/auth/logout', {
+      method: 'POST',
+      headers: { cookie: 'af_rsch_session=copied-session' },
+    });
+    const response = await logout(request);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: expectedError, message: 'Session store unavailable' });
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(response.headers.get('set-cookie')).toContain('af_rsch_session=');
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(fail).toHaveBeenCalledWith(source === 'sessionStore' ? hashSessionId('copied-session') : request);
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(onLogout).not.toHaveBeenCalled();
+  });
+
   it('CORE-025: bumps DB sessionVersion on logout so a copied cookie is immediately rejected', async () => {
     const sqlite = new BetterSqlite(':memory:');
     sqlite.pragma('foreign_keys = ON');
