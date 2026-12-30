@@ -362,6 +362,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['custom secret length checks', 'placeholder secret checks'],
     required: true,
   }),
+  entry({
+    id: 'bootstrap-config',
+    area: 'config',
+    title: 'Bootstrap config file loading and saving',
+    exports: {
+      '@agent-fabric/core/config': ['loadBootstrapConfig', 'resolveBootstrapPath', 'saveBootstrapConfig'],
+    },
+    appliesWhen: 'The service reads or writes a bootstrap config file before the database is available.',
+    replaces: ['custom bootstrap config file readers and writers'],
+    required: false,
+  }),
 
   // ── contract ──────────────────────────────────────────────────────────────
   entry({
