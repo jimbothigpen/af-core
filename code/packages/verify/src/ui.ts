@@ -582,9 +582,15 @@ function enclosingComponentName(node: ts.Node, fallback: string): string {
   return fallback;
 }
 
-function findCustomChromeDefinitions(sf: ts.SourceFile): Array<{ line: number; name: string }> {
+const CHROME_COMPONENT_NAME_RE =
+  /(?:Chrome|Sidebar|NavDrawer|Drawer|Navbar|NavBar|SideNav|TopNav|AppNav|Shell)$/i;
+const CHROME_FILE_PATH_RE =
+  /(?:^|\/)(?:layout|chrome|app-chrome|sidebar|nav-drawer)\.[jt]sx?$/i;
+
+function findCustomChromeDefinitions(rel: string, sf: ts.SourceFile): Array<{ line: number; name: string }> {
   const tsCompiler = getTs();
   const results: Array<{ line: number; name: string }> = [];
+  const isChromeFile = CHROME_FILE_PATH_RE.test(rel);
 
   const visit = (node: ts.Node): void => {
     const tag = tsCompiler.isJsxElement(node)
@@ -593,10 +599,13 @@ function findCustomChromeDefinitions(sf: ts.SourceFile): Array<{ line: number; n
         ? jsxTagIdentifier(node.tagName)
         : undefined;
     if (tag === 'aside' || tag === 'nav') {
-      results.push({
-        line: lineOfNode(sf, node),
-        name: enclosingComponentName(node, `<${tag}>`),
-      });
+      const name = enclosingComponentName(node, `<${tag}>`);
+      if (isChromeFile || CHROME_COMPONENT_NAME_RE.test(name)) {
+        results.push({
+          line: lineOfNode(sf, node),
+          name,
+        });
+      }
       return;
     }
     tsCompiler.forEachChild(node, visit);
@@ -1569,6 +1578,11 @@ export function reportUnusedCoreParts(dir: string): string {
 
 const PASSWORD_CHANGE_PATH = /(?:change|reset|update|set|new)-?password/i;
 const CORE_SIGN_IN_ROUTE = /\/api\/auth\/(?:login\b|oidc\/login\b)/;
+const SIGN_IN_CONTEXT_RE = /(?:login|sign-?in|auth)/i;
+const SECRET_INPUT_HINT_RE =
+  /\b(?:secret|hmac|token|api[-_ ]?key|webhook|signing|bearer|credential|passphrase|private[-_ ]?key|client[-_ ]?secret|external)\b|new-password|hmacsecret|externaltoken|apikey/i;
+const SIGN_IN_INPUT_HINT_RE =
+  /\b(?:username|email|sign[- ]?in|log[- ]?in)\b|current-password/i;
 
 function exprContainsStringValue(node: ts.Node, target: string): boolean {
   const tsCompiler = getTs();
@@ -1580,42 +1594,70 @@ function exprContainsStringValue(node: ts.Node, target: string): boolean {
   return found;
 }
 
-function isPasswordInputElement(node: ts.JsxOpeningLikeElement): boolean {
+function classifyPasswordInput(node: ts.JsxOpeningLikeElement): 'current-password' | 'password' | null {
   const tsCompiler = getTs();
+  let hasPasswordType = false;
   for (const attr of node.attributes.properties) {
     if (!tsCompiler.isJsxAttribute(attr) || !tsCompiler.isIdentifier(attr.name) || !attr.initializer) {
       continue;
-    }
-    if (attr.name.text === 'type' && exprContainsStringValue(attr.initializer, 'password')) {
-      return true;
     }
     if (
       attr.name.text === 'autoComplete' &&
       exprContainsStringValue(attr.initializer, 'current-password')
     ) {
-      return true;
+      return 'current-password';
+    }
+    if (attr.name.text === 'type' && exprContainsStringValue(attr.initializer, 'password')) {
+      hasPasswordType = true;
     }
   }
-  return false;
+  return hasPasswordType ? 'password' : null;
 }
 
-function subtreeHasPasswordInput(node: ts.Node): boolean {
+function collectFormTextAndAttrSignals(formNode: ts.Node, sf: ts.SourceFile): {
+  passwordKind: 'current-password' | 'password' | null;
+  signals: string;
+} {
   const tsCompiler = getTs();
-  let found = false;
+  let passwordKind: 'current-password' | 'password' | null = null;
+  const parts: string[] = [];
+
   const visit = (cur: ts.Node): void => {
-    if (found) return;
-    if (tsCompiler.isJsxElement(cur) && isPasswordInputElement(cur.openingElement)) {
-      found = true;
-      return;
+    if (tsCompiler.isJsxElement(cur) || tsCompiler.isJsxSelfClosingElement(cur)) {
+      const opening = tsCompiler.isJsxElement(cur) ? cur.openingElement : cur;
+      const pw = classifyPasswordInput(opening);
+      if (pw === 'current-password') passwordKind = 'current-password';
+      else if (pw === 'password' && passwordKind === null) passwordKind = 'password';
     }
-    if (tsCompiler.isJsxSelfClosingElement(cur) && isPasswordInputElement(cur)) {
-      found = true;
-      return;
+    if (tsCompiler.isStringLiteralLike(cur)) {
+      parts.push(cur.text);
+    } else if (tsCompiler.isJsxText(cur)) {
+      const text = cur.getText(sf).trim();
+      if (text) parts.push(text);
     }
     tsCompiler.forEachChild(cur, visit);
   };
-  tsCompiler.forEachChild(node, visit);
-  return found;
+
+  tsCompiler.forEachChild(formNode, visit);
+  return { passwordKind, signals: parts.join(' ') };
+}
+
+function isCustomSignInForm(rel: string, sf: ts.SourceFile, formNode: ts.JsxElement): boolean {
+  const { passwordKind, signals } = collectFormTextAndAttrSignals(formNode, sf);
+  if (passwordKind === null) return false;
+  if (passwordKind === 'current-password') return true;
+
+  const hasSignInInput = SIGN_IN_INPUT_HINT_RE.test(signals) || CORE_SIGN_IN_ROUTE.test(signals);
+  if (SECRET_INPUT_HINT_RE.test(signals) && !hasSignInInput) {
+    return false;
+  }
+
+  const componentName = enclosingComponentName(formNode, '');
+  return (
+    hasSignInInput ||
+    SIGN_IN_CONTEXT_RE.test(rel) ||
+    SIGN_IN_CONTEXT_RE.test(componentName)
+  );
 }
 
 /** The reason a file is a private sign-in view that core's `LoginPage` replaces, else `undefined`. */
@@ -1628,7 +1670,7 @@ function findCustomLoginView(rel: string, sf: ts.SourceFile): string | undefined
       if (
         tsCompiler.isJsxElement(node) &&
         jsxTagIdentifier(node.openingElement.tagName) === 'form' &&
-        subtreeHasPasswordInput(node)
+        isCustomSignInForm(rel, sf, node)
       ) {
         hasLoginForm = true;
         return;
@@ -1768,7 +1810,7 @@ export function findUiViolations(dir: string, options: UiCheckOptions = {}): UiF
       });
     }
 
-    for (const { line, name } of findCustomChromeDefinitions(sf)) {
+    for (const { line, name } of findCustomChromeDefinitions(rel, sf)) {
       findings.push({
         file: rel,
         line,
