@@ -48,12 +48,15 @@ function waitForFileSync(filePath: string, timeoutMs: number): void {
   }
 }
 
+// PostgreSQL advisory locks cover the whole database, so with the default key the migrations of
+// every test file queue behind each other. Each test schema takes its own key instead.
+// SQLite callers pass no schema and ignore the key.
 function migrateTestSchema(
   client: DbClient,
   schema: PgTestSchema | undefined,
   migrations: Migration[],
 ): Promise<MigrationResult> {
-  return runAdvisoryMigrations(client, { migrations });
+  return runAdvisoryMigrations(client, { migrations, lockKey: schema?.schemaName });
 }
 
 describe('runAdvisoryMigrations (SQLite concurrency)', () => {
