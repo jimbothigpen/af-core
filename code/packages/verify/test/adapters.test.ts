@@ -729,6 +729,12 @@ describe('adapter statement budget and non-delegating exports', () => {
     expect(isAdapter(body, 'src/lib/db/client.ts')).toBe(false);
   });
 
+  it('reports an own-logic export beside a core re-export outside the adapter paths', () => {
+    const dir = scratch();
+    write(dir, 'src/lib/queries.ts', [marker, `export * from '${ADAPTER_PACKAGE}/db';`, 'export const own = () => 1;'].join('\n') + '\n');
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toMatchObject([{ file: 'src/lib/queries.ts', severity: 'error' }]);
+  });
+
   it.each([
     ['re-exports', [`export * from '${ADAPTER_PACKAGE}/db';`, `export { assertCsrf as csrf } from '${ADAPTER_PACKAGE}/auth';`]],
     ['import then export', [coreImport, 'export { createDbClient };', 'export default createDbClient;']],
