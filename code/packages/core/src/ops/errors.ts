@@ -85,6 +85,7 @@ const coreCodes = {
   no_store: { status: 401, meaning: 'Local API keys are not configured' },
   central_keys_disabled: { status: 401, meaning: 'Central keys are not accepted' },
   kill_switch: { status: 403, meaning: 'The key is disabled centrally' },
+  insufficient_scope: { status: 403, meaning: 'The key lacks a required scope' },
   introspection_unavailable: { status: 503, meaning: 'The key could not be checked centrally' },
   mcp_disabled: { status: 404, meaning: 'The MCP endpoint is switched off' },
   mcp_tool_error: { status: 502, meaning: 'A downstream MCP tool failed' },
