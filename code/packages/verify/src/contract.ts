@@ -11,7 +11,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
@@ -368,6 +368,113 @@ function serviceEnvNames(sources: readonly Source[], lookup: Lookup): ServiceEnv
   return { names, unreadable };
 }
 
+// ── package-free processes ─────────────────────────────────────────────────
+
+/** A second process of the service, in an image without node_modules, as `processes` of af-verify.json names it. */
+export interface PackageFreeProcesses {
+  /** Each proven process's env reader, with the names of its `envContract`. */
+  readers: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Declarations that prove nothing; their processes get no reader. */
+  errors: string[];
+}
+
+/** The modules a file loads at run time; `undefined` stands for a name the source does not show. */
+function runtimeModules(ast: ts.SourceFile): Array<string | undefined> {
+  const t = getTs();
+  const found: Array<string | undefined> = [];
+  walkNodes(ast, (node) => {
+    if (t.isImportDeclaration(node)) {
+      if (!node.importClause?.isTypeOnly) found.push(literalText(node.moduleSpecifier));
+    } else if (t.isExportDeclaration(node)) {
+      if (node.moduleSpecifier && !node.isTypeOnly) found.push(literalText(node.moduleSpecifier));
+    } else if (t.isImportEqualsDeclaration(node)) {
+      if (!node.isTypeOnly && t.isExternalModuleReference(node.moduleReference)) {
+        found.push(literalText(node.moduleReference.expression));
+      }
+    } else if (t.isCallExpression(node) && (node.expression.kind === t.SyntaxKind.ImportKeyword ||
+      (t.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      found.push(literalText(node.arguments[0]));
+    }
+  });
+  return found;
+}
+
+/** The keys of `export const envContract = { … }`. */
+function envContractNames(ast: ts.SourceFile): Set<string> | undefined {
+  const t = getTs();
+  for (const statement of ast.statements) {
+    if (!t.isVariableStatement(statement) ||
+      !statement.modifiers?.some((modifier) => modifier.kind === t.SyntaxKind.ExportKeyword)) continue;
+    for (const { name, initializer } of statement.declarationList.declarations) {
+      if (!t.isIdentifier(name) || name.text !== 'envContract' || !initializer) continue;
+      const table = unwrap(initializer);
+      if (!t.isObjectLiteralExpression(table)) return undefined;
+      const keys = table.properties.map((property) =>
+        t.isSpreadAssignment(property) ? undefined : propertyName(property.name));
+      return keys.every((key) => key !== undefined) ? new Set(keys as string[]) : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Proves each declared process: everything its entry loads is a Node built-in or
+ * a file of the service, so it can run without packages and cannot use core. Its
+ * env reader is one of those files and exports the process's `envContract`.
+ */
+export function loadProcesses(dir: string): PackageFreeProcesses {
+  const readers = new Map<string, Set<string>>();
+  const errors: string[] = [];
+  let declared: unknown;
+  try {
+    declared = (JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as { processes?: unknown } | null)?.processes;
+  } catch {
+    // No file, or one that the exception lists report.
+    return { readers, errors };
+  }
+  if (declared === undefined) return { readers, errors };
+  if (!Array.isArray(declared)) return { readers, errors: ['processes must be a list'] };
+
+  const known = new Set(collectFiles(dir, (name) => SOURCE_EXTENSIONS.has(extname(name)) || extname(name) === '.json')
+    .map((path) => relative(dir, path).replace(/\\/g, '/')));
+  const parsed = new Map<string, ts.SourceFile>();
+  const parse = (file: string): ts.SourceFile => {
+    const t = getTs();
+    const ast = parsed.get(file) ??
+      t.createSourceFile(file, readFileSync(join(dir, file), 'utf8'), t.ScriptTarget.Latest, true);
+    parsed.set(file, ast);
+    return ast;
+  };
+
+  (declared as unknown[]).forEach((process, index) => {
+    const fail = (message: string): void => void errors.push(`processes[${index}]: ${message}`);
+    const { entry, env } = (process ?? {}) as { entry?: unknown; env?: unknown };
+    if (typeof entry !== 'string' || typeof env !== 'string') return fail('needs entry and env, both files of the service');
+    const start = entry.replace(/^\.\//, '');
+    const reader = env.replace(/^\.\//, '');
+    if (!known.has(start)) return fail(`no source file ${start}`);
+
+    const loaded = new Set([start]);
+    for (const file of loaded) {
+      if (!SOURCE_EXTENSIONS.has(extname(file))) continue;
+      for (const module of runtimeModules(parse(file))) {
+        if (module === undefined) return fail(`${file} loads a module the source does not name`);
+        // `node:module` makes a `require` that the source cannot be followed through.
+        if (isBuiltin(module) && !/^(?:node:)?module$/.test(module)) continue;
+        const target = module.startsWith('.') ? resolveLocalSource(file, module, known) : undefined;
+        if (!target) return fail(`${file} loads "${module}"; only Node built-ins and files of the service are allowed`);
+        loaded.add(target);
+      }
+    }
+
+    if (!loaded.has(reader)) return fail(`the env reader ${reader} is not loaded by ${start}`);
+    const names = envContractNames(parse(reader));
+    if (!names) return fail(`${reader} must export envContract as an object literal of the names it reads`);
+    readers.set(reader, new Set([...(readers.get(reader) ?? []), ...names]));
+  });
+  return { readers, errors };
+}
+
 /**
  * Names that settings had before, with the present name. Core does not read them;
  * the list only words the finding.
@@ -397,7 +504,13 @@ interface Naming {
   refusal(name: string): string | undefined;
 }
 
-function naming(dir: string, contract: CoreContract, own: ReadonlySet<string>, services: readonly string[]): Naming {
+function naming(
+  dir: string,
+  contract: CoreContract,
+  own: ReadonlySet<string>,
+  services: readonly string[],
+  table = "the service's defineServiceEnv",
+): Naming {
   let packageName: string | undefined;
   try {
     packageName = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string }).name;
@@ -418,18 +531,19 @@ function naming(dir: string, contract: CoreContract, own: ReadonlySet<string>, s
       if (known(name) || known(base)) return undefined;
       const now = OLD_NAMES.get(base);
       if (now) return `${name} is an old name; use ${now}`;
-      return `${name} is neither in coreEnv nor in the service's defineServiceEnv`;
+      return `${name} is neither in coreEnv nor in ${table}`;
     },
   };
 }
 
 /** Every setting the source reads: `process.env`, its aliases, core's helpers and settings schemas. */
-function envReads(sources: readonly Source[], lookup: Lookup, names: Naming): ContractItem[] {
+function envReads(sources: readonly Source[], lookup: Lookup, namesOf: (file: string) => Naming): ContractItem[] {
   const t = getTs();
   const items: ContractItem[] = [];
 
   for (const { file, ast } of sources) {
     if (TEST_PATH_RE.test(file)) continue;
+    const names = namesOf(file);
     const aliases = new Set<string>();
     const isProcessEnv = (expression: ts.Expression): boolean => {
       const node = unwrap(expression);
@@ -1362,14 +1476,21 @@ export function contractSourceOutcome(dir: string, contract: CoreContract): Cont
     });
   }
   const names = naming(dir, contract, own.names, services);
+  const processes = loadProcesses(dir);
+  // A process's env reader is judged by its own contract; its names may be documented anywhere.
+  const readerNames = new Map([...processes.readers].map(([file, declared]) =>
+    [file, naming(dir, contract, declared, [], 'the envContract of the process')]));
+  const documented = naming(
+    dir, contract, new Set([...own.names, ...[...processes.readers.values()].flatMap((declared) => [...declared])]), services);
   const serviceShort = shortServiceName(dir, services);
   const notes: string[] = [];
   const items: ContractItem[] = [
     ...own.unreadable,
-    ...envReads(sources, lookup, names),
-    ...envDocs(dir, names, serviceShort),
+    ...processes.errors.map((message): ContractItem => ({ rule: 'env-read', file: 'af-verify.json', line: 1, message })),
+    ...envReads(sources, lookup, (file) => readerNames.get(file) ?? names),
+    ...envDocs(dir, documented, serviceShort),
     ...errorResponses(sources, lookup),
-    ...composeSecrets(dir, names, serviceShort),
+    ...composeSecrets(dir, documented, serviceShort),
     ...rightsChecks(sources, lookup, contract, serviceShort, notes),
     ...scopeMatcherChecks(sources, lookup, contract, serviceShort),
     ...auditActionChecks(sources, lookup, contract, notes),
