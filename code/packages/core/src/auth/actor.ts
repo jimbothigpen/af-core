@@ -38,6 +38,39 @@ export function createActor(input: Omit<Actor, 'tenantId'> & { tenantId?: string
   return { ...input, tenantId: normalizeTenantId(input.tenantId) };
 }
 
+/** Callbacks for {@link authenticateCoreRouteActor}. */
+export interface AuthenticateCoreRouteActorOptions {
+  /** Authenticates a request that carries an API key; `null` refuses it. */
+  authenticateApiKey: (req: Request) => Promise<Actor | null>;
+  /** Authenticates a request without an API key (session cookie). */
+  authenticateSession: (req: Request) => Promise<Actor | null>;
+  /**
+   * Replaces the default test for an API key request, which is the presence of
+   * an `Authorization` or `X-API-Key` header.
+   */
+  isApiKeyHeader?: (req: Request) => boolean;
+}
+
+function hasDefaultApiKeyHeader(req: Request): boolean {
+  return req.headers.has('authorization') || req.headers.has('x-api-key');
+}
+
+/**
+ * Returns the `Actor` behind a request that may carry an API key or a session,
+ * or `null` when unauthenticated. A request with an API key never falls back to
+ * the session. Use `authenticateActor` instead when core should check the key
+ * itself and answer a refused key with an error `Response`.
+ */
+export async function authenticateCoreRouteActor(
+  request: Request,
+  options: AuthenticateCoreRouteActorOptions,
+): Promise<Actor | null> {
+  const isApiKey = options.isApiKeyHeader ?? hasDefaultApiKeyHeader;
+  return isApiKey(request)
+    ? options.authenticateApiKey(request)
+    : options.authenticateSession(request);
+}
+
 /** Flat actor describing the signed-in user (or anonymous caller) of a request. */
 export interface SessionActor {
   /** User id; `null` when there is no signed-in user. */

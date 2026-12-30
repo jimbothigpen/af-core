@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TENANT_ID,
   SYSTEM_ADMIN_ACTOR,
   actorFromAuth,
+  authenticateCoreRouteActor,
+  createActor,
   type SessionActor,
   type SessionAuthInput,
 } from '../../src/auth/index.js';
@@ -65,5 +67,62 @@ describe('actorFromAuth', () => {
       tenantId: authTenant,
     });
     expect(actor.tenantId).toBe(expected);
+  });
+});
+
+describe('authenticateCoreRouteActor', () => {
+  const keyActor = createActor({ subject: 'key-1', authMethod: 'api_key' });
+  const userActor = createActor({ subject: 'u1', authMethod: 'local' });
+  const request = (headers: Record<string, string> = {}) =>
+    new Request('https://svc.test/api/items', { headers });
+  const callbacks = () => ({
+    authenticateApiKey: vi.fn(async () => keyActor),
+    authenticateSession: vi.fn(async () => userActor),
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['Authorization', { authorization: 'Bearer k' }],
+    ['X-API-Key', { 'x-api-key': 'k' }],
+    ['empty Authorization', { authorization: '' }],
+  ])('uses the API key check for a request with %s', async (_name, headers) => {
+    const options = callbacks();
+    const req = request(headers);
+    await expect(authenticateCoreRouteActor(req, options)).resolves.toBe(keyActor);
+    expect(options.authenticateApiKey).toHaveBeenCalledWith(req);
+    expect(options.authenticateSession).not.toHaveBeenCalled();
+  });
+
+  it('uses the session check for a request without key headers', async () => {
+    const options = callbacks();
+    const req = request({ cookie: 'session=s' });
+    await expect(authenticateCoreRouteActor(req, options)).resolves.toBe(userActor);
+    expect(options.authenticateSession).toHaveBeenCalledWith(req);
+    expect(options.authenticateApiKey).not.toHaveBeenCalled();
+  });
+
+  it('returns null for a refused key and does not fall back to the session', async () => {
+    const options = { ...callbacks(), authenticateApiKey: vi.fn(async () => null) };
+    await expect(
+      authenticateCoreRouteActor(request({ authorization: 'Bearer bad' }), options),
+    ).resolves.toBeNull();
+    expect(options.authenticateSession).not.toHaveBeenCalled();
+  });
+
+  it('returns null without a session', async () => {
+    const options = { ...callbacks(), authenticateSession: vi.fn(async () => null) };
+    await expect(authenticateCoreRouteActor(request(), options)).resolves.toBeNull();
+  });
+
+  it('lets isApiKeyHeader replace the default header check', async () => {
+    const options = {
+      ...callbacks(),
+      isApiKeyHeader: (req: Request) => req.headers.has('x-wiki-key'),
+    };
+    await expect(
+      authenticateCoreRouteActor(request({ 'x-wiki-key': 'k' }), options),
+    ).resolves.toBe(keyActor);
+    await expect(
+      authenticateCoreRouteActor(request({ authorization: 'Bearer k' }), options),
+    ).resolves.toBe(userActor);
   });
 });
