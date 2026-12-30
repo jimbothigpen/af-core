@@ -64,6 +64,16 @@ export interface PageMetadata {
   description?: string;
 }
 
+export interface RootPageMetadataOptions extends PageMetadataOptions {
+  /** Service slug (e.g. `'af-wiki'`). Set only on the root `page.tsx`. */
+  service: string;
+}
+
+export interface RootPageMetadata {
+  title: { absolute: string };
+  description?: string;
+}
+
 export interface ServiceViewport {
   themeColor: string;
 }
@@ -107,24 +117,39 @@ export function serviceMetadata(
 }
 
 /**
- * Next.js-compatible `Metadata` object for a service sub-page.
+ * Next.js-compatible `Metadata` object for a service page.
  *
- * Pass only the page name (e.g. `'Settings'`, `'Sign In'`, `'Error'`).
- * Combined with the root layout's {@link serviceMetadata} template, this
- * renders `<Page> - <service>`.
+ * On a sub-page pass only the page name (e.g. `'Settings'`, `'Sign In'`,
+ * `'Error'`). Combined with the root layout's {@link serviceMetadata}
+ * template, this renders `<Page> - <service>`.
+ *
+ * Next.js does not apply a layout's `title.template` to the `page.tsx` in the
+ * same segment, so on the root `page.tsx` also pass the service slug:
+ * `pageMetadata('Wiki', { service: 'af-wiki' })` renders `Wiki - af-wiki`.
  */
 export function pageMetadata(
   pageName: string,
-  options: PageMetadataOptions = {},
-): PageMetadata {
+  options: RootPageMetadataOptions,
+): RootPageMetadata;
+export function pageMetadata(pageName: string, options?: PageMetadataOptions): PageMetadata;
+export function pageMetadata(
+  pageName: string,
+  options: PageMetadataOptions & { service?: string } = {},
+): PageMetadata | RootPageMetadata {
   const trimmed = pageName.trim();
   if (!trimmed) {
     throw new Error('pageMetadata requires a non-empty pageName');
   }
-  return {
-    title: trimmed,
-    ...(options.description !== undefined ? { description: options.description } : {}),
-  };
+  const description =
+    options.description !== undefined ? { description: options.description } : {};
+  if (options.service === undefined) {
+    return { title: trimmed, ...description };
+  }
+  const service = options.service.trim();
+  if (!service) {
+    throw new Error('pageMetadata requires a non-empty service when one is given');
+  }
+  return { title: { absolute: formatPageTitle(service, trimmed) }, ...description };
 }
 
 /**
