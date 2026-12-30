@@ -1,6 +1,6 @@
 {
   "name": "af-template",
-  "version": "0.4.22",
+  "version": "0.4.23",
   "description": "Reference Next.js service template for Agent Fabric",
   "private": true,
   "license": "MIT",
