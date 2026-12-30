@@ -1,4 +1,4 @@
-import type { NextConfig } from 'next';
+import type { NextConfig } from 'next/dist/server/config-shared.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serviceNextConfig } from '../../src/next/config.js';
 import { buildSecurityHeaders } from '../../src/ops/index.js';
