@@ -316,7 +316,10 @@ Resource reads return UTF-8 `text` for text MIME types and base64 `blob` for
 non-text types. `skills/list` omits unreadable skills with skill-named warnings
 rather than failing the entire list. Filesystem read errors sent to clients do
 not expose server paths; discovery logs non-`ENOENT` failures on `SKILL.md` and
-support directories. See the [MCP adoption guide](../../../docs/adoption/mcp.md)
+support directories. Skill names may be namespaced `<svc>/<name>` (in `LazySkillEntry`,
+`buildLazySkill`, `getCatalogEntry`, and `createSkillProvider`); they are served at
+`skill://<svc>/<name>/SKILL.md` while the SEP-2640 frontmatter `name` stays `<name>`.
+See the [MCP adoption guide](../../../docs/adoption/mcp.md)
 for custom provider signatures and scope/audit requirements.
 
 The template authenticates central keys with `afKeys: getEnvAfKeysClient()` on
