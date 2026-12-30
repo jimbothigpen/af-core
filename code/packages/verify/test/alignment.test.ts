@@ -995,6 +995,10 @@ describe('AST/behavioural detectors for SSE, FILES, ROUTES, and webhooks', () =>
       'src/pages/api/health.ts': `export default function handler(req: any, res: any) { res.status(200).json({ ok: true }); }`,
       'src/server.ts': `app.get('/ready', (req, res) => res.json({ ok: true }));`,
       'src/app/api/v1/health/route.ts': `export const GET = () => Response.json({ ok: true });`,
+      'src/lib/documented.ts': `
+        route('get', '/health', 'ops', { summary: 'Health check' });
+        route('get', '/ready', 'ops', { summary: 'Ready check' });`,
+      'src/lib/openapi.ts': `route('get', '/api/v1/health', 'ops', { summary: 'Health' });`,
       'src/delegated.ts': `
         import { createHealthHandler } from '@agent-fabric/core/ops';
         app.get('/health', createHealthHandler());`,
@@ -1003,6 +1007,11 @@ describe('AST/behavioural detectors for SSE, FILES, ROUTES, and webhooks', () =>
       'src/pages/api/health.ts',
       'src/server.ts',
     ]);
+
+    expect(ownFiles('custom /api/audit GET handlers', {
+      'src/lib/documented.ts': `route('get', '/api/audit', 'audit', { summary: 'List audit' });`,
+      'src/app/api/audit/route.ts': `export const GET = () => Response.json({ items: [] });`,
+    })).toEqual(['src/app/api/audit/route.ts']);
 
     expect(ownFiles('custom /settings pages', {
       'src/pages/settings.tsx': `export default function Settings() { return <main />; }`,
@@ -1097,7 +1106,8 @@ describe('AST call-context detectors for SQL, headers/secrets, and endpoints', (
       'src/docs.ts': `export const headersList = ['content-security-policy', 'strict-transport-security'];`,
       'src/set.ts': `export const apply = (res: any) => res.setHeader('Content-Security-Policy', "default-src 'self'");`,
       'src/map.ts': `export const secHeaders = { 'Strict-Transport-Security': 'max-age=31536000' };`,
-    })).toEqual(['src/map.ts', 'src/set.ts']);
+      'next.config.mjs': `export default { async headers() { return [{ source: '/:path*', headers: [{ key: 'Content-Security-Policy', value: "default-src 'self'" }] }]; } };`,
+    })).toEqual(['next.config.mjs', 'src/map.ts', 'src/set.ts']);
 
     expect(ownFiles('placeholder secret checks', {
       'src/docs.ts': `export const msg = 'change-me before deploying';`,
