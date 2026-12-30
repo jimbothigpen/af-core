@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -671,5 +671,82 @@ describe('path-agnostic and AST/behavioural adapter detection', () => {
         expect.objectContaining({ file: 'src/lib/custom-sqlite.ts', topic: 'R10' }),
       ]),
     );
+  });
+});
+
+describe('adapter statement budget and non-delegating exports', () => {
+  const marker = `// ${ADAPTER_MARKER}: adapter`;
+  const coreImport = `import { createDbClient } from '${ADAPTER_PACKAGE}/db';`;
+  const source = (...lines: string[]) => [marker, coreImport, ...lines].join('\n') + '\n';
+
+  function reasonFor(body: string): string {
+    const dir = scratch();
+    write(dir, 'src/lib/db/client.ts', body);
+    const found = findAdapterViolations(dir, { strictAdapters: true });
+    expect(found.map((f) => f.file)).toEqual(['src/lib/db/client.ts']);
+    return found[0]!.reason;
+  }
+
+  it('rejects a squeezed db/index.ts-style file that fits the line budget', () => {
+    const squeezed = source(
+      'export const client = createDbClient;',
+      ...Array.from(
+        { length: 8 },
+        (_, i) => `export function q${i}(id: string) { const db = client(); const row = db.find(id); if (!row) return null; return row; }`,
+      ),
+    );
+    expect(squeezed.split('\n').length).toBeLessThanOrEqual(MAX_ADAPTER_LINES);
+    expect(isAdapter(squeezed, 'src/lib/db/index.ts')).toBe(false);
+    expect(reasonFor(squeezed)).toContain('statements');
+
+    const dir = scratch();
+    write(dir, 'src/lib/db/index.ts', squeezed);
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toMatchObject([
+      { file: 'src/lib/db/index.ts', severity: 'error' },
+    ]);
+  });
+
+  it.each([
+    ['function', 'export function own() { return []; }', 'own'],
+    ['constant', 'export const own = 1;', 'own'],
+    ['second declarator', 'export const a = createDbClient, own = () => 1;', 'own'],
+    ['export list', 'const own = () => 1;\nexport { own };', 'own'],
+    ['default', 'export default () => 1;', 'default'],
+    ['object member', 'export const api = { open: createDbClient, own: () => 1 };', 'api'],
+    ['property name matching a core binding', 'export const own = (db: any) => db.createDbClient();', 'own'],
+    ['non-core re-export', "export * from './own-queries';", './own-queries'],
+    ['commonjs', 'exports.own = () => 1;', 'own'],
+  ])('rejects an own-logic export next to a delegating one (%s)', (_name, extra, name) => {
+    const body = source('export const open = createDbClient;', extra);
+    expect(isAdapter(body, 'src/lib/db/client.ts')).toBe(false);
+    const reason = reasonFor(body);
+    expect(reason).toContain('do not re-export or delegate');
+    expect(reason).toContain(name);
+  });
+
+  it('rejects an own-logic export next to a core re-export', () => {
+    const body = [marker, `export * from '${ADAPTER_PACKAGE}/db';`, 'export const own = () => 1;'].join('\n') + '\n';
+    expect(isAdapter(body, 'src/lib/db/client.ts')).toBe(false);
+  });
+
+  it('reports an own-logic export beside a core re-export outside the adapter paths', () => {
+    const dir = scratch();
+    write(dir, 'src/lib/queries.ts', [marker, `export * from '${ADAPTER_PACKAGE}/db';`, 'export const own = () => 1;'].join('\n') + '\n');
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toMatchObject([{ file: 'src/lib/queries.ts', severity: 'error' }]);
+  });
+
+  it.each([
+    ['re-exports', [`export * from '${ADAPTER_PACKAGE}/db';`, `export { assertCsrf as csrf } from '${ADAPTER_PACKAGE}/auth';`]],
+    ['import then export', [coreImport, 'export { createDbClient };', 'export default createDbClient;']],
+    ['local helper chain', [coreImport, 'const db = createDbClient({} as never);', 'export function getDb() { return db; }', 'export const api = { db, getDb };']],
+    ['types beside delegation', [coreImport, 'export interface Row { id: string }', 'export type Id = string;', 'export declare const version: string;', 'export const open = createDbClient;']],
+    ['route segment config', [coreImport, "export const dynamic = 'force-dynamic';", 'export const revalidate = 0;', 'export const GET = createDbClient;']],
+  ])('accepts a thin adapter (%s)', (_name, lines) => {
+    expect(isAdapter([marker, ...lines].join('\n') + '\n', 'src/lib/db/client.ts')).toBe(true);
+  });
+
+  it('accepts the template audit adapter', () => {
+    const file = fileURLToPath(new URL('../../../template/src/lib/audit.ts', import.meta.url));
+    expect(isAdapter(readFileSync(file, 'utf8'), 'src/lib/audit.ts')).toBe(true);
   });
 });
