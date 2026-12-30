@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): export `UsersView` from `@agent-fabric/core/ui` (replacing the local `code/template/src/components/users-view.tsx` component) and add `playwright-core` to `code/template/package.json` `devDependencies`.
+
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` waits for page content instead of an idle network, so pages that hold an event stream (SSE, e.g. `/api/events`) no longer time out.

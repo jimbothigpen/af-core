@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { DataTable, PageHeader, SearchField, Section, Toolbar, useSearchParam } from '@agent-fabric/core/ui';
-import type { LocalUserListItem } from '@agent-fabric/core/ui';
+import type { LocalUserListItem } from './local-users-panel.js';
+import { DataTable, PageHeader, Section, Toolbar } from './primitives.js';
+import { SearchField, useSearchParam } from './search-field.js';
 
 export function UsersView() {
   const query = useSearchParam();
