@@ -8,8 +8,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import * as auth from '../../src/auth/index.js';
 import {
   auditAppendOnly,
+  auditLogsExtendedSqlite,
   auditMigrations,
   buildAuditLogRow,
+  buildAuditRow,
   coreMigrations,
   type Migration,
   corePgTables,
@@ -573,6 +575,129 @@ expect(seen).toEqual(items);
     );
     expect(tableInfoCalls).toHaveLength(1);
     prepareSpy.mockRestore();
+  });
+});
+
+describe('buildAuditRow', () => {
+  const fixed = new Date('2026-03-01T00:00:00.000Z');
+  const options = { idFactory: () => 'built-1', now: () => fixed };
+
+  it('builds a redacted row with id, createdAt, ip, userAgent and detailData', () => {
+    const row = buildAuditRow(
+      {
+        actor: { subject: 'alice', authMethod: 'oidc', tenantId: 'acme' },
+        resourceType: 'api_key',
+        resourceId: 'key-1',
+        action: ' api_key.create ',
+        summary: 'Created with Bearer sk-secret-token-value',
+        detail: { label: 'ci', password: 'hunter2' },
+        ip: '192.0.2.10',
+        userAgent: 'Agent/1.0 Bearer sk-secret-token-value',
+      },
+      options,
+    );
+
+    expect(row).toMatchObject({
+      id: 'built-1',
+      actor: 'alice',
+      authMethod: 'oidc',
+      resourceType: 'api_key',
+      resourceId: 'key-1',
+      action: 'api_key.create',
+      tenantId: 'acme',
+      createdAt: fixed,
+      ip: '192.0.2.10',
+      detailData: { label: 'ci', password: '[REDACTED]' },
+    });
+    expect(JSON.stringify(row)).not.toMatch(/sk-secret|hunter2/);
+  });
+
+  it('defaults tenantId, id, createdAt and the optional columns', () => {
+    const row = buildAuditRow({ action: 'doc.delete' });
+    expect(row).toMatchObject({ tenantId: 'default', ip: null, userAgent: null, detail: null, detailData: null });
+    expect(row.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(row.createdAt).toBeInstanceOf(Date);
+  });
+
+  it('keeps a string detail as a redacted string in detailData', () => {
+    const row = buildAuditRow({ action: 'doc.update', detail: '{"a":1} password=topsecret' }, options);
+    expect(typeof row.detailData).toBe('string');
+    expect(row.detailData).not.toContain('topsecret');
+  });
+
+  it('stores the same values as writeMutationAudit when inserted in a caller transaction', async () => {
+    const c = await setupSqlite([...coreMigrations, ...auditMigrations]);
+    const input = {
+      actor: 'alice',
+      action: 'doc.update',
+      detail: { token: 'tok-1', n: 1 },
+      ip: '192.0.2.10',
+      userAgent: 'Agent/1.0',
+    };
+    const built = buildAuditRow(input, options);
+    expect(await c.db.select().from(auditLogsExtendedSqlite)).toHaveLength(0);
+
+    c.db.transaction((tx) => {
+      tx.insert(auditLogsExtendedSqlite).values(built).run();
+    });
+    await writeMutationAudit(c, input, { idFactory: () => 'written-1', now: () => fixed });
+
+    const rows = await c.db.select().from(auditLogsExtendedSqlite);
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect({ ...byId['built-1'], id: 'written-1' }).toEqual(byId['written-1']);
+  });
+
+  it('rejects empty actions', () => {
+    expect(() => buildAuditRow({ action: '  ' })).toThrow(/non-empty action/);
+  });
+});
+
+describe('listAudit allTenants', () => {
+  async function seed(count: number): Promise<SqliteDbClient> {
+    const c = await setupSqlite();
+    await c.db.insert(coreSqliteTables.auditLogs).values(
+      Array.from({ length: count }, (_, i) =>
+        buildAuditLogRow(
+          { action: 'seed', tenantId: ['default', 'acme', 'globex'][i % 3] },
+          () => new Date(Date.UTC(2026, 0, 1) + i * 1000),
+        ),
+      ).map((row, i) => ({ ...row, id: `seed-${String(i).padStart(5, '0')}` })),
+    );
+    return c;
+  }
+
+  it('returns rows from every tenant up to maxLimit 1000 and pages the rest', async () => {
+    const c = await seed(1005);
+    const first = await listAudit(c, { allTenants: true, limit: 5000 }, { maxLimit: 1000 });
+    expect(first.items).toHaveLength(1000);
+    expect(new Set(first.items.map((r) => r.tenantId))).toEqual(new Set(['default', 'acme', 'globex']));
+    expect(first.items[0]?.createdAt).toBeInstanceOf(Date);
+
+    const rest = await listAudit(c, { allTenants: true, cursor: first.nextCursor, limit: 1000 }, { maxLimit: 1000 });
+    expect(rest.items).toHaveLength(5);
+    expect(rest.nextCursor).toBeNull();
+    expect(new Set([...first.items, ...rest.items].map((r) => r.id)).size).toBe(1005);
+  });
+
+  it('isolates the tenant by default', async () => {
+    const c = await seed(9);
+    for (const params of [{}, { allTenants: false }, { tenantId: 'acme' }, { tenantId: 'acme', allTenants: false }]) {
+      const { items } = await listAudit(c, params);
+      expect(items).toHaveLength(3);
+      expect(new Set(items.map((r) => r.tenantId))).toEqual(new Set([params.tenantId ?? 'default']));
+    }
+  });
+
+  it('accepts an empty tenantId with allTenants', async () => {
+    const c = await seed(9);
+    for (const tenantId of ['', null, undefined]) {
+      expect((await listAudit(c, { allTenants: true, tenantId })).items).toHaveLength(9);
+    }
+  });
+
+  it('rejects allTenants together with a tenantId', async () => {
+    const c = await seed(3);
+    await expect(listAudit(c, { allTenants: true, tenantId: 'acme' })).rejects.toThrow(/allTenants.*tenantId/);
   });
 });
 
