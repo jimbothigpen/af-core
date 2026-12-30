@@ -1321,3 +1321,164 @@ describe('apiKeyAuthToMcp + guide isStillAllowed webhook revocation (F54)', () =
     expect(delivered).toEqual([{ item: 'one' }]);
   });
 });
+
+describe('authenticateApiKey — requiredScopes, extraLocalGrants, and mapResult', () => {
+  it('rejects with 403 insufficient_scope when requiredScopes are missing, before rate-limit increment and touchLastUsed', async () => {
+    const generated = generateApiKey('rsch');
+    const touchLastUsed = vi.fn();
+    const store: ApiKeyStore = {
+      findByPrefix: () => [recordFor(generated.key, { grants: ['rsch:read'], rateLimitRpm: 1 })],
+      touchLastUsed,
+    };
+    const limiter = new RateLimiter();
+    const checkSpy = vi.spyOn(limiter, 'check');
+
+    const denied = await authenticateApiKey(bearerRequest(generated.key), {
+      service: 'rsch',
+      store,
+      rateLimiter: limiter,
+      requiredScopes: ['rsch:read', 'rsch:write'],
+    });
+    expect(denied).toMatchObject({
+      ok: false,
+      status: 403,
+      code: 'insufficient_scope',
+      reason: 'insufficient_scope',
+    });
+    expect(checkSpy).not.toHaveBeenCalled();
+    expect(touchLastUsed).not.toHaveBeenCalled();
+
+    // Rate limit budget was not consumed by the 403 above, so a permitted request succeeds.
+    const allowed = await authenticateApiKey(bearerRequest(generated.key), {
+      service: 'rsch',
+      store,
+      rateLimiter: limiter,
+      requiredScopes: ['rsch:read'],
+    });
+    expect(allowed.ok).toBe(true);
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(touchLastUsed).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows wildcard "*" grant to satisfy requiredScopes', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { grants: ['*'] })]);
+
+    const result = await authenticateApiKey(bearerRequest(generated.key), {
+      service: 'rsch',
+      store,
+      requiredScopes: ['rsch:admin', 'rsch:write'],
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('unions extraLocalGrants with central af-keys scopes and grants under grantMode: additive', async () => {
+    const centralToken = 'af_live_centralextra123';
+    const afKeys: AfKeysClient = {
+      introspect: async () => ({
+        status: 'active',
+        active: true,
+        subject: 'usr-1',
+        grants: ['central:grant'],
+        scopes: ['central:scope'],
+      }),
+    };
+    const store = createInMemoryApiKeyStore([
+      recordFor(centralToken, { id: 'k-local', grants: ['local:grant'] }),
+    ]);
+
+    const result = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      store,
+      afKeys,
+      grantMode: 'additive',
+      extraLocalGrants: async ({ token, central, localRecord }) => {
+        expect(token).toBe(centralToken);
+        expect(central?.subject).toBe('usr-1');
+        expect(localRecord?.id).toBe('k-local');
+        return ['extra:scope'];
+      },
+      requiredScopes: ['central:scope', 'local:grant', 'extra:scope'],
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.grants.sort()).toEqual(['central:grant', 'extra:scope', 'local:grant']);
+      expect(result.scopes.sort()).toEqual(['central:scope', 'extra:scope', 'local:grant']);
+    }
+  });
+
+  it('unions extraLocalGrants with local record grants', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { id: 'k-loc', grants: ['base:read'] })]);
+
+    const result = await authenticateApiKey(bearerRequest(generated.key), {
+      service: 'rsch',
+      store,
+      extraLocalGrants: ({ localRecord }) => (localRecord?.id === 'k-loc' ? ['extra:write'] : undefined),
+      requiredScopes: ['base:read', 'extra:write'],
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.grants.sort()).toEqual(['base:read', 'extra:write']);
+      expect(result.scopes.sort()).toEqual(['base:read', 'extra:write']);
+    }
+  });
+
+  it('calls mapResult before returning an ok result to transform key/actor/roles', async () => {
+    const generated = generateApiKey('rsch');
+    const store = createInMemoryApiKeyStore([recordFor(generated.key, { id: 'k-map', subject: 'raw-user', grants: ['reader'] })]);
+
+    const localMapped = await authenticateApiKey(bearerRequest(generated.key), {
+      service: 'rsch',
+      store,
+      mapResult: async (result, context) => ({
+        ...result,
+        keyId: `mapped-${context.localRecord?.id}`,
+        subject: 'actor-42',
+        role: 'editor',
+        groups: ['team-a'],
+      }),
+    });
+
+    expect(localMapped).toMatchObject({
+      ok: true,
+      keyId: 'mapped-k-map',
+      subject: 'actor-42',
+      role: 'editor',
+      groups: ['team-a'],
+    });
+
+    const centralToken = 'af_live_centralmap123';
+    const afKeys: AfKeysClient = {
+      introspect: async () => ({
+        status: 'active',
+        active: true,
+        keyId: 'ck-1',
+        subject: 'central-user',
+        role: 'viewer',
+        grants: ['rsch:read'],
+        scopes: ['rsch:read'],
+      }),
+    };
+
+    const centralMapped = await authenticateApiKey(bearerRequest(centralToken), {
+      service: 'rsch',
+      afKeys,
+      mapResult: (result, context) => ({
+        ...result,
+        subject: `${context.central?.subject}-mapped`,
+        role: 'admin',
+      }),
+    });
+
+    expect(centralMapped).toMatchObject({
+      ok: true,
+      keyId: 'ck-1',
+      subject: 'central-user-mapped',
+      role: 'admin',
+    });
+  });
+});
+
