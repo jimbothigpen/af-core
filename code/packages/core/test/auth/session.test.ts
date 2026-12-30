@@ -216,7 +216,9 @@ describe('createLogoutHandler', () => {
     ['sessionManager', 'session_revocation_failed', 'session_revocation_failed'],
   ] as const)('reports %s failure with error code %s', async (source, storeRevocationErrorCode, expectedError) => {
     const failure = new Error('store offline');
-    const fail = vi.fn(async () => { throw failure; });
+    const fail = vi.fn(async () => {
+      throw failure;
+    });
     const onError = vi.fn();
     const onLogout = vi.fn();
     const sessionStore: SessionStore = {
@@ -226,7 +228,10 @@ describe('createLogoutHandler', () => {
       revoke: fail,
       revokeSubject: vi.fn(),
     };
-    const sessionManager = { ...createSessionManager({ service: 'rsch', secret: SECRET }), destroy: fail };
+    const sessionManager = {
+      ...createSessionManager({ service: 'rsch', secret: SECRET, store: sessionStore }),
+      destroy: fail,
+    };
     const logout = createLogoutHandler({
       service: 'rsch',
       publicUrl: 'https://af-rsch.example.test',

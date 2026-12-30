@@ -482,6 +482,8 @@ export interface LogoutHandlerOptions {
   onLogout?: (request: Request) => Promise<void> | void;
   /** Optional error hook invoked if the session store fails during logout. */
   onError?: (error: unknown) => void;
+  /** JSON error code for store revocation failures; defaults to `'service_unavailable'`. */
+  storeRevocationErrorCode?: string;
   /**
    * Optional session manager whose `destroy(request)` is invoked on POST logout
    * (revoking store-backed sessions for both local and OIDC sign-ins).
@@ -601,7 +603,10 @@ export function createLogoutHandler(
     } catch (error) {
       options.onError?.(error);
       return new Response(
-        JSON.stringify({ error: 'service_unavailable', message: 'Session store unavailable' }),
+        JSON.stringify({
+          error: options.storeRevocationErrorCode ?? 'service_unavailable',
+          message: 'Session store unavailable',
+        }),
         {
           status: 503,
           headers: {
@@ -648,8 +653,8 @@ export interface ReadSessionOptions<T = DefaultSessionUser> {
   sessionManager: SessionManager | AsyncSessionManager;
   /** When set, `local` sessions with a `sessionVersion` are checked against the live user record. */
   localUserStore?: LocalUserStore;
-  /** Builds the result; `actor` is the verified local user, or `null` when no local check ran. */
-  mapUser?: (payload: SessionTokenPayload, actor: LocalSessionActor | null) => T | Promise<T>;
+  /** Builds the result, or returns `null` to reject the user; `actor` is the verified local user, or `null` when no local check ran. */
+  mapUser?: (payload: SessionTokenPayload, actor: LocalSessionActor | null) => T | null | Promise<T | null>;
 }
 
 /**
