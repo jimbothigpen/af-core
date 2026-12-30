@@ -66,7 +66,7 @@ export {
   applySecurityHeaders,
   buildSecurityHeaders,
 } from './securityHeaders.js';
-export type { SecurityHeadersOptions } from './securityHeaders.js';
+export type { SecurityHeadersOptions, SecurityHeadersPathOverride } from './securityHeaders.js';
 
 export {
   BodyTooLargeError,

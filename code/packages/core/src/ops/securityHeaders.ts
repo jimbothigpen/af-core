@@ -26,6 +26,11 @@ export const DEFAULT_SECURITY_HEADERS: Readonly<Record<string, string>> = Object
   'Referrer-Policy': 'no-referrer',
 });
 
+export type SecurityHeadersPathOverride = Omit<
+  SecurityHeadersOptions,
+  'pathname' | 'pathOverrides'
+>;
+
 export interface SecurityHeadersOptions {
   /** Full `Content-Security-Policy` override; replaces all directive options when set. */
   csp?: string;
@@ -41,6 +46,8 @@ export interface SecurityHeadersOptions {
   connectSrc?: readonly string[];
   /** Override for CSP `img-src` sources; defaults to `["'self'", 'data:', 'blob:']`. */
   imgSrc?: readonly string[];
+  /** Override for `Referrer-Policy`; defaults to `'no-referrer'`. */
+  referrerPolicy?: string;
   /**
    * Enable `Strict-Transport-Security`. Pass `true` for `max-age=31536000; includeSubDomains`
    * (or {@link hstsMaxAgeSeconds}), or pass a custom header value string.
@@ -48,6 +55,58 @@ export interface SecurityHeadersOptions {
   hsts?: boolean | string;
   /** Max-age in seconds when `hsts` is enabled; defaults to `31536000` (1 year). */
   hstsMaxAgeSeconds?: number;
+  /** Request pathname (or URL) used to match {@link pathOverrides}. */
+  pathname?: string;
+  /** Per-path header overrides keyed by exact pathname (e.g. `'/oauth/authorize'`) or `'/*'` prefix (e.g. `'/oauth/*'`). */
+  pathOverrides?: Readonly<Record<string, SecurityHeadersPathOverride>>;
+}
+
+function normalizePathname(rawPath: string): string {
+  let path = rawPath;
+  if (path.startsWith('http://') || path.startsWith('https://')) {
+    try {
+      path = new URL(path).pathname;
+    } catch {
+      // keep rawPath if URL parsing fails
+    }
+  }
+  const queryIdx = path.indexOf('?');
+  if (queryIdx !== -1) path = path.slice(0, queryIdx);
+  const hashIdx = path.indexOf('#');
+  if (hashIdx !== -1) path = path.slice(0, hashIdx);
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.slice(0, -1);
+  }
+  return path;
+}
+
+function resolvePathOverride(
+  pathname: string | undefined,
+  pathOverrides: Readonly<Record<string, SecurityHeadersPathOverride>> | undefined,
+): SecurityHeadersPathOverride | undefined {
+  if (!pathname || !pathOverrides) return undefined;
+  const normalized = normalizePathname(pathname);
+
+  let bestWildcardLength = -1;
+  let bestWildcardOverride: SecurityHeadersPathOverride | undefined;
+
+  for (const [pattern, override] of Object.entries(pathOverrides)) {
+    if (pattern.endsWith('/*')) {
+      const prefix = normalizePathname(pattern.slice(0, -1));
+      const matches =
+        prefix === '/'
+          ? normalized.startsWith('/')
+          : normalized === prefix || normalized.startsWith(`${prefix}/`);
+      if (matches && prefix.length > bestWildcardLength) {
+        bestWildcardLength = prefix.length;
+        bestWildcardOverride = override;
+      }
+    } else if (normalizePathname(pattern) === normalized) {
+      return override;
+    }
+  }
+
+  return bestWildcardOverride;
 }
 
 function joinSources(sources: readonly string[] | undefined, fallback: string): string {
@@ -75,23 +134,30 @@ function buildCsp(options: SecurityHeadersOptions): string {
 
 /** Builds a fresh security header map from {@link DEFAULT_SECURITY_HEADERS} and options. */
 export function buildSecurityHeaders(options: SecurityHeadersOptions = {}): Record<string, string> {
+  const override = resolvePathOverride(options.pathname, options.pathOverrides);
+  const effective: SecurityHeadersOptions = override ? { ...options, ...override } : options;
+  const referrerPolicy =
+    effective.referrerPolicy !== undefined && effective.referrerPolicy.trim() !== ''
+      ? effective.referrerPolicy
+      : DEFAULT_SECURITY_HEADERS['Referrer-Policy']!;
+
   const headers: Record<string, string> = {
-    'Content-Security-Policy': buildCsp(options),
+    'Content-Security-Policy': buildCsp(effective),
     'X-Frame-Options': DEFAULT_SECURITY_HEADERS['X-Frame-Options']!,
     'X-Content-Type-Options': DEFAULT_SECURITY_HEADERS['X-Content-Type-Options']!,
-    'Referrer-Policy': DEFAULT_SECURITY_HEADERS['Referrer-Policy']!,
+    'Referrer-Policy': referrerPolicy,
   };
 
-  if (typeof options.hsts === 'string') {
-    if (options.hsts.trim() !== '') {
-      headers['Strict-Transport-Security'] = options.hsts;
+  if (typeof effective.hsts === 'string') {
+    if (effective.hsts.trim() !== '') {
+      headers['Strict-Transport-Security'] = effective.hsts;
     }
   } else if (
-    options.hsts === true ||
-    (options.hsts !== false &&
-      (options.hstsMaxAgeSeconds !== undefined || options.publicUrl?.startsWith('https://')))
+    effective.hsts === true ||
+    (effective.hsts !== false &&
+      (effective.hstsMaxAgeSeconds !== undefined || effective.publicUrl?.startsWith('https://')))
   ) {
-    const maxAge = Math.max(0, Math.floor(options.hstsMaxAgeSeconds ?? DEFAULT_HSTS_MAX_AGE_SECONDS));
+    const maxAge = Math.max(0, Math.floor(effective.hstsMaxAgeSeconds ?? DEFAULT_HSTS_MAX_AGE_SECONDS));
     headers['Strict-Transport-Security'] = `max-age=${maxAge}; includeSubDomains`;
   }
 
