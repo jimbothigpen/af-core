@@ -105,3 +105,11 @@ export {
   type InfraTarget,
   type InfraTestResult,
 } from './infraSettingsRoutes.js';
+
+export {
+  loadBootstrapConfig,
+  resolveBootstrapPath,
+  saveBootstrapConfig,
+  type BootstrapConfig,
+  type BootstrapConfigOptions,
+} from './bootstrap.js';
