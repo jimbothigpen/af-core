@@ -604,4 +604,72 @@ describe('path-agnostic and AST/behavioural adapter detection', () => {
     expect(isAdapter(reexport, 'src/lib/auth/csrf.ts')).toBe(true);
     expect(isAdapter(delegating, 'src/lib/auth/audit.ts')).toBe(true);
   });
+
+  it('does not flag ordinary drizzle-orm query/schema helpers (R10) or routes calling session adapters (R02)', () => {
+    const dir = scratch();
+    write(dir, 'package.json', JSON.stringify({ name: 'msgs', version: '1.0.0', dependencies: { next: '^16.5.0' } }));
+    write(
+      dir,
+      'src/app/api/messages/ack/route.ts',
+      [
+        "import { and, eq } from 'drizzle-orm';",
+        "import { db } from '@/lib/db/client';",
+        "import { messages } from '@/lib/db/schema';",
+        'export async function POST(id: string, tenantId: string) {',
+        '  return db.update(messages).set({ acked: true }).where(and(eq(messages.id, id), eq(messages.tenantId, tenantId)));',
+        '}',
+      ].join('\n') + '\n',
+    );
+    write(
+      dir,
+      'src/lib/db/schema.ts',
+      [
+        "import { pgTable, text, boolean } from 'drizzle-orm/pg-core';",
+        'export const messages = pgTable("messages", { id: text("id").primaryKey(), acked: boolean("acked") });',
+      ].join('\n') + '\n',
+    );
+    write(
+      dir,
+      'src/app/api/auth/logout/route.ts',
+      [
+        "import { getSession, clearSession } from '@/lib/auth/session';",
+        'export async function POST(req: Request) {',
+        '  const session = await getSession(req);',
+        '  if (!session) return new Response(null, { status: 401 });',
+        '  return clearSession();',
+        '}',
+      ].join('\n') + '\n',
+    );
+
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toEqual([]);
+  });
+
+  it('still flags direct DB client drivers without @agent-fabric/core/db (R10)', () => {
+    const dir = scratch();
+    write(
+      dir,
+      'src/lib/custom-pg.ts',
+      [
+        "import { Pool } from 'pg';",
+        "import { drizzle } from 'drizzle-orm/node-postgres';",
+        'export const db = drizzle(new Pool());',
+      ].join('\n') + '\n',
+    );
+    write(
+      dir,
+      'src/lib/custom-sqlite.ts',
+      [
+        "import { drizzle } from 'drizzle-orm/better-sqlite3';",
+        'export const openSqlite = (raw: never) => drizzle(raw);',
+      ].join('\n') + '\n',
+    );
+
+    const found = findAdapterViolations(dir, { strictAdapters: true });
+    expect(found).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ file: 'src/lib/custom-pg.ts', topic: 'R10' }),
+        expect.objectContaining({ file: 'src/lib/custom-sqlite.ts', topic: 'R10' }),
+      ]),
+    );
+  });
 });
