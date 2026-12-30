@@ -1,0 +1,61 @@
+
+ RUN  v5.1.2 /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/template
+
+{"ts":"2026-12-29T10:35:37.126Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+{"ts":"2026-12-29T10:35:37.209Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.209Z","level":"info","service":"af-template","msg":"mcp tool call","version":"0.4.12","tool":"template_echo","subject":"k1","authMethod":"api_key","tenantId":"default","scopes":["template:mcp:run"],"ok":true,"durationMs":1,"outputChars":40,"truncated":false}
+{"ts":"2026-12-29T10:35:37.214Z","level":"warn","service":"af-template","msg":"audit write failed","version":"0.4.12","action":"mcp.tool.call","errorClass":"Error"}
+{"ts":"2026-12-29T10:35:37.260Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.271Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.293Z","level":"warn","service":"af-template","msg":"assistant route error","version":"0.4.12","step":"chat","errorClass":"NoModelForRoleError"}
+{"ts":"2026-12-29T10:35:37.315Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.359Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.367Z","level":"warn","service":"af-template","msg":"assistant route error","version":"0.4.12","step":"chat","errorClass":"NoModelForRoleError"}
+{"ts":"2026-12-29T10:35:37.371Z","level":"warn","service":"af-template","msg":"assistant route error","version":"0.4.12","step":"chat","errorClass":"NoModelForRoleError"}
+{"ts":"2026-12-29T10:35:37.384Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.387Z","level":"info","service":"af-template","msg":"service ready","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.389Z","level":"error","service":"af-template","msg":"boot migrations failed","version":"0.4.12","error":"ENOTDIR: not a directory, mkdir '/var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-template-ready-retry-lzMeAI/db-dir/data'"}
+{"ts":"2026-12-29T10:36:07.389Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:36:07.389Z","level":"info","service":"af-template","msg":"service ready","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.435Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"postgres"}
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+{"ts":"2026-12-29T10:35:37.464Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.464Z","level":"info","service":"af-template","msg":"service ready","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.464Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.531Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.544Z","level":"info","service":"af-template","msg":"mcp tool call","version":"0.4.12","tool":"template_example_create","subject":"events-a","authMethod":"api_key","tenantId":"tenant-a","scopes":["template:mcp:run"],"ok":true,"durationMs":5,"outputChars":69,"truncated":false}
+{"ts":"2026-12-29T10:35:37.547Z","level":"warn","service":"af-template","msg":"audit write failed","version":"0.4.12","action":"mcp.tool.call","errorClass":"Error"}
+{"ts":"2026-12-29T10:35:37.552Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:37.577Z","level":"info","service":"af-template","msg":"mcp tool call","version":"0.4.12","tool":"template_example_create","subject":"events-a","authMethod":"api_key","tenantId":"tenant-a","scopes":["template:mcp:run"],"ok":true,"durationMs":3,"outputChars":71,"truncated":false}
+{"ts":"2026-12-29T10:35:37.577Z","level":"warn","service":"af-template","msg":"audit write failed","version":"0.4.12","action":"mcp.tool.call","errorClass":"Error"}
+{"ts":"2026-12-29T10:35:37.602Z","level":"error","service":"af-core-mcp","msg":"Unhandled error","requestId":"017faa49-5a88-4d87-84b3-6ba460370d42","error":{"name":"error","message":"event insert rejected","stack":"error: event insert rejected\n    at /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/node_modules/pg/lib/client.js:694:17\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async Object.append (/var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/src/db/eventLog.ts:423:21)\n    at async /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/template/src/lib/examples.ts:68:7\n    at async withTransaction (/var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/src/db/transaction.ts:238:22)\n    at async Object.handler (/var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/template/src/lib/examples.ts:61:5)\n    at async execute (/var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/src/mcp/server.ts:956:21)\n    at async Server._invokeInputRequiredCapableHandler (file:///var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/node_modules/@modelcontextprotocol/server/dist/mcp-BsZdsxbD.mjs:847:13)\n    at async file:///var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/node_modules/@modelcontextprotocol/server/dist/mcp-BsZdsxbD.mjs:798:19"}}
+{"ts":"2026-12-29T10:35:37.603Z","level":"info","service":"af-template","msg":"mcp tool call","version":"0.4.12","tool":"template_example_create","subject":"events-a","authMethod":"api_key","tenantId":"tenant-a","scopes":["template:mcp:run"],"ok":false,"durationMs":12,"outputChars":0,"truncated":false,"error":"event insert rejected"}
+{"ts":"2026-12-29T10:35:37.603Z","level":"warn","service":"af-template","msg":"audit write failed","version":"0.4.12","action":"mcp.tool.call","errorClass":"Error"}
+{"ts":"2026-12-29T10:35:37.701Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:35:37.749Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"postgres"}
+{"ts":"2026-12-29T10:35:37.774Z","level":"warn","service":"af-template","msg":"assistant route error","version":"0.4.12","step":"chat","errorClass":"NoModelForRoleError"}
+{"ts":"2026-12-29T10:35:37.859Z","level":"warn","service":"af-template","msg":"assistant route error","version":"0.4.12","step":"chat","errorClass":"NoModelForRoleError"}
+{"ts":"2026-12-29T10:35:37.863Z","level":"warn","service":"af-template","msg":"assistant route error","version":"0.4.12","step":"chat","errorClass":"NoModelForRoleError"}
+{"ts":"2026-12-29T10:35:37.916Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"postgres"}
+{"ts":"2026-12-29T10:35:37.994Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"postgres"}
+{"ts":"2026-12-29T10:35:38.504Z","level":"info","service":"af-template","msg":"mcp tool call","version":"0.4.12","tool":"template_echo","subject":"26deae18-ab0a-4fd7-85b3-fa5ad6890a96","authMethod":"api_key","tenantId":"default","scopes":["template:mcp:run"],"ok":true,"durationMs":0,"outputChars":40,"truncated":false}
+{"ts":"2026-12-29T10:35:44.698Z","level":"info","service":"af-template","msg":"service ready","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:44.699Z","level":"warn","service":"af-template","msg":"OIDC_ENABLED is true but required OIDC settings are missing; disabling OIDC","version":"0.4.12","missing":["OIDC_ISSUER","OIDC_CLIENT_ID"]}
+{"ts":"2026-12-29T10:35:48.532Z","level":"warn","service":"af-template","msg":"oidc handler error","version":"0.4.12","step":"login","errorClass":"TypeError"}
+{"ts":"2026-12-29T10:35:48.541Z","level":"warn","service":"af-template","msg":"api keys route error","version":"0.4.12","step":"create","errorClass":"CsrfError"}
+{"ts":"2026-12-29T10:35:48.937Z","level":"warn","service":"af-template","msg":"api keys route error","version":"0.4.12","step":"create","errorClass":"ForbiddenError"}
+{"ts":"2026-12-29T10:35:49.212Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+{"ts":"2026-12-29T10:35:49.609Z","level":"info","service":"af-template","msg":"migrations complete","version":"0.4.12","backend":"sqlite"}
+
+ Test Files  19 passed (19)
+      Tests  153 passed (153)
+   Start at  05:35:36
+   Duration  13.99s (tests 66%, import 22%, transform 8%, environment 4%)
+
+{"ts":"2026-12-29T10:35:50.304Z","level":"warn","service":"af-template","msg":"redis client error: connect ECONNREFUSED 127.0.0.1:42405","version":"0.4.12"}
+{"ts":"2026-12-29T10:35:50.305Z","level":"warn","service":"af-template","msg":"redis client error: connect ECONNREFUSED 127.0.0.1:42405","version":"0.4.12"}

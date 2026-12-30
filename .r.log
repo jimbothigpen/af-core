@@ -1,0 +1,38 @@
+[auth] step=callback error=PublicError code=taken
+✔ check passes when the tag matches and the commit is on main (93.439415ms)
+✔ check refuses a tag that differs from a version to be published (81.944574ms)
+✔ check refuses a tag without the v prefix (104.699847ms)
+✔ check refuses a missing tag (111.126864ms)
+✔ check skips the version match for an already published package (123.2408ms)
+✔ check ignores private packages (83.690157ms)
+✔ check refuses a commit that is not contained in origin/main (55.128225ms)
+✔ check stops when origin/main is missing (65.972791ms)
+✔ check stops when the commit is unknown or not given (89.510135ms)
+✔ check stops on a E401 answer from npm view and publishes nothing (127.978722ms)
+✔ publish stops on a E401 answer from npm view and publishes nothing (116.522585ms)
+✔ check stops on a E403 answer from npm view and publishes nothing (118.824924ms)
+✔ publish stops on a E403 answer from npm view and publishes nothing (121.608792ms)
+✔ check stops on a E500 answer from npm view and publishes nothing (115.465714ms)
+✔ publish stops on a E500 answer from npm view and publishes nothing (125.116559ms)
+✔ check stops on a ECONNREFUSED answer from npm view and publishes nothing (150.631391ms)
+✔ publish stops on a ECONNREFUSED answer from npm view and publishes nothing (107.256634ms)
+✔ check stops on a garbage answer from npm view and publishes nothing (115.347284ms)
+✔ publish stops on a garbage answer from npm view and publishes nothing (110.319586ms)
+✔ check stops on a empty answer from npm view and publishes nothing (138.844389ms)
+✔ publish stops on a empty answer from npm view and publishes nothing (89.992773ms)
+✔ publish skips published packages and publishes the rest (116.364225ms)
+✔ a repository.url mismatch stops the check (64.964075ms)
+✔ release.yml runs the check before the publish step, in the npm-release environment (0.578147ms)
+✔ publish only reads a skipped package, so its latest tag cannot move (149.464725ms)
+✔ release.yml builds before it tests, because some tests load the built packages (0.123733ms)
+✔ models builds the workspace core before its tests, so that they also run without a full build (0.141656ms)
+✔ core, verify and models carry one version number (0.24969ms)
+✔ dist /ops PublicError is recognized across dist /auth entrypoint in createOidcHandlers (242.81292ms)
+ℹ tests 29
+ℹ suites 0
+ℹ pass 29
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2879.271547

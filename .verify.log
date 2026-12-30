@@ -1,0 +1,52 @@
+
+ RUN  v5.1.2 /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/verify
+
+af-verify: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-ui-1r3gLK
+✓ ui (0.0s)
+
+af-verify: 1/1 checks passed
+af-verify: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-ui-v8yPEt
+✗ ui (0.0s) — 1 UI error(s)
+    src/app/layout.tsx: [error] missing-suite-shell: root layout does not render <SuiteShell>
+
+af-verify: 0/1 checks passed
+gallery: captured 16 screenshot(s) -> /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-ui-8P8sXQ/gallery-out/index.html
+gallery: --viewports requires one or more positive widths
+shell-ref: template matches shipped reference
+[/ 1440px light open] page-title: fontWeight — expected 600, found 700
+af-verify: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-scrub-hJOk8n
+✗ scrub (0.0s) — ENOENT: no such file or directory, scandir '/var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-scrub-hJOk8n/no-such-dir'
+    ENOENT: no such file or directory, scandir '/var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-scrub-hJOk8n/no-such-dir'
+
+af-verify: 0/1 checks passed
+af-verify: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-scrub-hJOk8n
+✗ scrub (0.0s) — EACCES: permission denied, scandir '/var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-scrub-hJOk8n/locked'
+    EACCES: permission denied, scandir '/var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-scrub-hJOk8n/locked'
+
+af-verify: 0/1 checks passed
+af-verify: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-adapters-lldVlF
+✓ scrub (0.0s)
+✓ tool-prefix (0.0s)
+✗ adapters (0.0s) — 1 non-adapter file(s)
+    src/lib/auth/csrf.ts: [error] [R01] exports assertCsrf which copies @agent-fabric/core/auth (assertCsrf); replace with a ≤50-line af-verify-adapter adapter or add an exception with a reason in af-verify.json
+
+af-verify: 2/3 checks passed
+af-verify: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-adapters-Vdp6Yg
+✗ adapters (0.0s) — 1 non-adapter file(s)
+    src/csrf.ts: [error] [R01] exports assertCsrf which copies @agent-fabric/core/auth (assertCsrf); replace with a ≤50-line af-verify-adapter adapter or add an exception with a reason in af-verify.json
+
+af-verify: 0/1 checks passed
+af-verify: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/tmp/af-verify-events-cli-m7QJ5V
+✓ mcp-events (0.0s)
+
+af-verify: 1/1 checks passed
+gallery: captured 16 screenshot(s) -> /var/tmp/af-scratch/run-20261228T223250Z-44345c79/af-verify-gallery-ok-M4XC3y/out/index.html
+
+ Test Files  19 passed (19)
+      Tests  427 passed (427)
+   Start at  05:35:07
+   Duration  9.77s (tests 71%, transform 21%, import 8%)
+
+    Isolate  19 workers spawned · ~116ms startup each (spawn + environment, per file)
+             at least ~619ms faster with isolate: false — reuses workers across files instead of one per file
+

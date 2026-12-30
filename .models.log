@@ -1,0 +1,9 @@
+
+ RUN  v5.1.2 /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/models
+
+
+ Test Files  11 passed (11)
+      Tests  220 passed | 12 skipped (232)
+   Start at  05:35:07
+   Duration  10.55s (tests 45%, transform 34%, import 21%)
+

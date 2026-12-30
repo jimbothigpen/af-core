@@ -1,0 +1,308 @@
+
+> af-core-workspace@0.0.0 build
+> npm run build --workspaces --if-present
+
+
+> @agent-fabric/core@0.4.12 build
+> npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs && node scripts/write-address-ranges.mjs
+
+
+> @agent-fabric/core@0.4.12 clean
+> node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"
+
+CLI Building entry: {"db/index":"src/db/index.ts","config/index":"src/config/index.ts","config/schema":"src/config/schema.ts","contract/index":"src/contract/index.ts","auth/index":"src/auth/index.ts","mcp/index":"src/mcp/index.ts","ops/index":"src/ops/index.ts","ai/index":"src/ai/index.ts","agent/index":"src/agent/index.ts","icons/index":"src/icons/index.ts","net/index":"src/net/index.ts","cache/index":"src/cache/index.ts","storage/index":"src/storage/index.ts","otel/index":"src/otel/index.ts","testing/index":"src/testing/index.ts","secrets/index":"src/secrets/index.ts","a2a/index":"src/a2a/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"tailwind/index":"src/tailwind/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"next/document":"src/next/document.tsx"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"ui/index":"src/ui/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"next/index":"src/next/index.tsx"}
+CLI Using tsconfig: tsconfig.json
+CLI Building entry: {"mcp/eventCli":"src/mcp/eventCli.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/tsup.config.ts
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core/tsup.config.ts
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+CJS Build start
+CLI Target: node22
+ESM Build start
+CLI Target: node22
+ESM Build start
+ESM dist/next/document.js     720.00 B
+ESM dist/next/document.js.map 1.89 KB
+ESM ⚡️ Build success in 68ms
+ESM dist/tailwind/index.js     2.95 KB
+ESM dist/tailwind/index.js.map 7.33 KB
+ESM ⚡️ Build success in 69ms
+ESM dist/mcp/eventCli.js     16.72 KB
+ESM dist/mcp/eventCli.js.map 43.67 KB
+ESM ⚡️ Build success in 115ms
+dist/next/index.js (1:0): Module level directives cause errors when bundled, "use client" in "dist/next/index.js" was ignored.
+DTS Build start
+DTS Build start
+CJS dist/tailwind/index.cjs     3.73 KB
+CJS dist/tailwind/index.cjs.map 7.37 KB
+CJS ⚡️ Build success in 378ms
+ESM dist/next/index.js     30.05 KB
+ESM dist/next/index.js.map 54.94 KB
+ESM ⚡️ Build success in 380ms
+DTS Build start
+DTS Build start
+DTS Build start
+"randomUUID" is imported from external module "crypto" but never used in "dist/contract/index.js".
+"randomUUID" is imported from external module "crypto" but never used in "dist/ui/index.js".
+"drizzle" is imported from external module "drizzle-orm/node-postgres" but never used in "dist/config/index.js".
+"randomUUID" is imported from external module "crypto" but never used in "dist/config/index.js".
+"timingSafeEqual" and "createHmac" are imported from external module "crypto" but never used in "dist/ops/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/mcp/index.js".
+"drizzle" is imported from external module "drizzle-orm/node-postgres" but never used in "dist/mcp/index.js".
+"createCipheriv", "randomBytes" and "timingSafeEqual" are imported from external module "crypto" but never used in "dist/ai/index.js".
+"timingSafeEqual", "createCipheriv", "createDecipheriv", "createHash" and "randomBytes" are imported from external module "crypto" but never used in "dist/agent/index.js".
+"McpServer" and "ProtocolErrorCode" are imported from external module "@modelcontextprotocol/server" but never used in "dist/auth/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/testing/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/a2a/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/secrets/index.js".
+"timingSafeEqual" is imported from external module "crypto" but never used in "dist/db/index.js".
+DTS ⚡️ Build success in 1225ms
+DTS dist/tailwind/index.d.ts  3.94 KB
+DTS dist/tailwind/index.d.cts 3.94 KB
+ESM dist/ui/index.js     309.08 KB
+ESM dist/ui/index.js.map 704.08 KB
+ESM ⚡️ Build success in 1861ms
+ESM dist/config/schema.js      3.45 KB
+ESM dist/contract/index.js     106.81 KB
+ESM dist/ops/index.js          102.03 KB
+ESM dist/icons/index.js        13.73 KB
+ESM dist/ai/index.js           70.65 KB
+ESM dist/net/index.js          32.35 KB
+ESM dist/storage/index.js      7.36 KB
+ESM dist/agent/index.js        112.01 KB
+ESM dist/otel/index.js         10.84 KB
+ESM dist/cache/index.js        44.52 KB
+ESM dist/auth/index.js         310.71 KB
+ESM dist/testing/index.js      122.89 KB
+ESM dist/a2a/index.js          41.15 KB
+ESM dist/secrets/index.js      154.04 KB
+ESM dist/db/index.js           262.29 KB
+ESM dist/config/index.js       98.30 KB
+ESM dist/mcp/index.js          269.18 KB
+ESM dist/config/schema.js.map  10.56 KB
+ESM dist/icons/index.js.map    29.77 KB
+ESM dist/contract/index.js.map 227.39 KB
+ESM dist/net/index.js.map      79.79 KB
+ESM dist/ai/index.js.map       203.71 KB
+ESM dist/ops/index.js.map      319.10 KB
+ESM dist/agent/index.js.map    378.11 KB
+ESM dist/otel/index.js.map     35.59 KB
+ESM dist/cache/index.js.map    112.21 KB
+ESM dist/storage/index.js.map  22.22 KB
+ESM dist/testing/index.js.map  290.92 KB
+ESM dist/a2a/index.js.map      128.86 KB
+ESM dist/secrets/index.js.map  369.04 KB
+ESM dist/config/index.js.map   289.03 KB
+ESM dist/db/index.js.map       600.53 KB
+ESM dist/auth/index.js.map     917.91 KB
+ESM dist/mcp/index.js.map      722.80 KB
+ESM ⚡️ Build success in 1864ms
+DTS ⚡️ Build success in 2079ms
+DTS dist/next/document.d.ts 956.00 B
+DTS ⚡️ Build success in 2539ms
+DTS dist/ui/index.d.ts 67.03 KB
+DTS ⚡️ Build success in 2728ms
+DTS dist/next/index.d.ts 10.29 KB
+DTS ⚡️ Build success in 9616ms
+DTS dist/a2a/index.d.ts                13.46 KB
+DTS dist/agent/index.d.ts              32.53 KB
+DTS dist/ai/index.d.ts                 10.80 KB
+DTS dist/auth/index.d.ts               85.47 KB
+DTS dist/cache/index.d.ts              8.49 KB
+DTS dist/config/index.d.ts             11.31 KB
+DTS dist/config/schema.d.ts            2.08 KB
+DTS dist/contract/index.d.ts           24.11 KB
+DTS dist/db/index.d.ts                 23.31 KB
+DTS dist/icons/index.d.ts              11.60 KB
+DTS dist/mcp/index.d.ts                59.51 KB
+DTS dist/net/index.d.ts                1.60 KB
+DTS dist/ops/index.d.ts                20.36 KB
+DTS dist/otel/index.d.ts               1.83 KB
+DTS dist/secrets/index.d.ts            11.32 KB
+DTS dist/storage/index.d.ts            3.50 KB
+DTS dist/testing/index.d.ts            1.98 KB
+DTS dist/standardRoles-BS-nZenW.d.ts   22.39 KB
+DTS dist/manager-BgHyOLTY.d.ts         6.82 KB
+DTS dist/audit-CX_Hajl3.d.ts           5.19 KB
+DTS dist/csrf-H_XdtIEp.d.ts            5.51 KB
+DTS dist/mcp-D-YUQrl8.d.ts             3.67 KB
+DTS dist/audit-BbSFmB-c.d.ts           2.26 KB
+DTS dist/safeFetch-DwUF9_0C.d.ts       3.83 KB
+DTS dist/logger-CFsGK2Ik.d.ts          3.19 KB
+DTS dist/openapi-CKMuO08h.d.ts         9.12 KB
+DTS dist/errors-v0QvbKEX.d.ts          12.27 KB
+DTS dist/publicErrorMark-DKNTny4D.d.ts 608.00 B
+DTS dist/crypto-CtNq7I8K.d.ts          4.13 KB
+DTS dist/types-DnTW8TPL.d.ts           2.67 KB
+DTS dist/apiKeys-DJG-mAyB.d.ts         34.88 KB
+DTS dist/rateLimit-DE6-prxL.d.ts       2.23 KB
+DTS dist/migrate-Blzl3rTm.d.ts         6.33 KB
+DTS dist/tableShape-1ag_sClz.d.ts      1.20 KB
+DTS dist/transaction-TmTnlOgq.d.ts     3.84 KB
+DTS dist/client-DJoq0HlO.d.ts          392.17 KB
+af: 'use client'; ensured in dist/ui/index.js
+af: 'use client'; ensured in dist/next/index.js
+af: dist/styles.css copied
+af: dist/net/blocked-address-ranges.json written (15 IPv4, 11 IPv6)
+
+> @agent-fabric/models@0.4.12 build
+> npm run clean && tsup
+
+
+> @agent-fabric/models@0.4.12 clean
+> node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"
+
+CLI Building entry: {"index":"src/index.ts","providers/index":"src/providers/index.ts","registry":"src/registry.ts","specialists":"src/specialists.ts","piiGuard":"src/piiGuard.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/models/tsup.config.ts
+CLI Target: node22
+ESM Build start
+"extractTargetCooldownMs" and "parseRoleTargets" are imported from external module "@agent-fabric/core/ai" but never used in "dist/specialists.js".
+DTS Build start
+"extractTargetCooldownMs" and "parseRoleTargets" are imported from external module "@agent-fabric/core/ai" but never used in "dist/piiGuard.js".
+ESM dist/specialists.js         12.70 KB
+ESM dist/registry.js            71.57 KB
+ESM dist/piiGuard.js            10.41 KB
+ESM dist/specialists.js.map     32.71 KB
+ESM dist/registry.js.map        169.06 KB
+ESM dist/piiGuard.js.map        26.66 KB
+ESM dist/index.js               180.63 KB
+ESM dist/providers/index.js     62.93 KB
+ESM dist/providers/index.js.map 145.47 KB
+ESM dist/index.js.map           436.58 KB
+ESM ⚡️ Build success in 399ms
+DTS ⚡️ Build success in 1832ms
+DTS dist/index.d.ts               24.23 KB
+DTS dist/piiGuard.d.ts            620.00 B
+DTS dist/registry.d.ts            4.36 KB
+DTS dist/specialists.d.ts         1.68 KB
+DTS dist/providers/index.d.ts     1.15 KB
+DTS dist/index-BpkwILnT.d.ts      10.53 KB
+DTS dist/provider-CP7PMGBR.d.ts   2.78 KB
+DTS dist/slotRunner-CKKaD_AL.d.ts 4.09 KB
+DTS dist/types-CHT4mXkQ.d.ts      5.97 KB
+
+> @agent-fabric/verify@0.4.12 build
+> tsup
+
+CLI Building entry: {"cli":"src/cli.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v9.0.0
+CLI Using tsup config: /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/verify/tsup.config.ts
+CLI Target: node22
+CLI Cleaning output folder
+ESM Build start
+ESM dist/cli.js     548.78 KB
+ESM dist/cli.js.map 986.66 KB
+ESM ⚡️ Build success in 32ms
+
+> af-template@0.4.12 build
+> next build
+
+▲ Next.js 16.5.0 (Turbopack)
+✓ Running next.config.mjs took 55ms
+Attention: Next.js now collects completely anonymous telemetry regarding usage.
+This information is used to shape Next.js' roadmap and prioritize features.
+You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+https://nextjs.org/telemetry
+
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 10.8s
+  Running TypeScript ...
+  Finished TypeScript in 2.0s ...
+  Collecting page data using 23 workers ...
+{"ts":"2026-12-29T10:34:52.513Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.554Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.586Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.590Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.639Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.702Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.858Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.872Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.878Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.897Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:52.921Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:53.030Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:53.032Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:53.055Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:53.114Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+{"ts":"2026-12-29T10:34:53.118Z","level":"warn","service":"af-template","msg":"PUBLIC_URL is not set in production; session cookies default to Secure unless AF_TEMPLATE_AUTH_COOKIE_SECURE=false","version":"0.4.12","envVar":"PUBLIC_URL"}
+  Generating static pages using 23 workers (0/1) ...
+✓ Generating static pages using 23 workers (1/1) in 50ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ƒ /
+├ ƒ /_not-found
+├ ƒ /.well-known/oauth-protected-resource
+├ ƒ /api/[...path]
+├ ƒ /api/agents/[[...key]]
+├ ƒ /api/assistant/[...path]
+├ ƒ /api/audit
+├ ƒ /api/auth/capabilities
+├ ƒ /api/auth/local-users
+├ ƒ /api/auth/local-users/[id]
+├ ƒ /api/auth/local-users/[id]/reset-password
+├ ƒ /api/auth/local-users/password
+├ ƒ /api/auth/login
+├ ƒ /api/auth/logout
+├ ƒ /api/auth/oidc/callback
+├ ƒ /api/auth/oidc/login
+├ ƒ /api/auth/oidc/logout
+├ ƒ /api/auth/session
+├ ƒ /api/capabilities
+├ ƒ /api/health
+├ ƒ /api/keys
+├ ƒ /api/keys/[id]
+├ ƒ /api/mcp
+├ ƒ /api/mcp-servers
+├ ƒ /api/mcp-servers/[id]
+├ ƒ /api/mcp-servers/test
+├ ƒ /api/model-roles
+├ ƒ /api/model-roles/test
+├ ƒ /api/openapi.json
+├ ƒ /api/providers
+├ ƒ /api/providers/[id]
+├ ƒ /api/providers/[id]/models
+├ ƒ /api/ready
+├ ƒ /api/settings
+├ ƒ /api/user/preferences
+├ ƒ /assistant
+├ ƒ /login
+├ ƒ /settings
+├ ƒ /states
+└ ƒ /users
+
+
+ƒ Proxy (Middleware)
+
+ƒ  (Dynamic)  server-rendered on demand
+

@@ -1,0 +1,17 @@
+
+ RUN  v5.1.2 /var/tmp/af-scratch/run-20261228T223250Z-44345c79/corewk/code/packages/core
+
+{"ts":"2026-12-29T10:35:10.096Z","level":"error","service":"af-core","msg":"Migration failed","migrationId":"0001_missing_fk_off"}
+{"ts":"2026-12-29T10:35:10.100Z","level":"error","service":"af-core","msg":"Migration failed","migrationId":"0002_revert_missing_fk_off"}
+{"ts":"2026-12-29T10:35:10.102Z","level":"error","service":"af-core","msg":"Migration failed","migrationId":"0001_fail_halfway"}
+{"ts":"2026-12-29T10:35:10.104Z","level":"error","service":"af-core","msg":"Migration failed","migrationId":"0001_orphan_fk"}
+{"ts":"2026-12-29T10:35:11.073Z","level":"error","service":"af-core","msg":"Migration failed","migrationId":"0004_users_shared_columns","code":"SQLITE_ERROR"}
+
+ Test Files  57 passed | 4 skipped (61)
+      Tests  1133 passed | 163 skipped (1296)
+   Start at  05:35:07
+   Duration  14.93s (tests 57%, transform 19%, import 19%, environment 4%)
+
+    Isolate  61 workers spawned · ~127ms startup each (spawn + environment, per file)
+             at least ~1.81s faster with isolate: false — reuses workers across files instead of one per file
+
