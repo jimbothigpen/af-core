@@ -672,6 +672,61 @@ describe('path-agnostic and AST/behavioural adapter detection', () => {
       ]),
     );
   });
+
+  it('does not flag route re-export aliases or env descriptions mentioning /api/keys/introspect (R06)', () => {
+    const dir = scratch();
+    write(dir, 'src/app/api/introspect/route.ts', "export { POST } from '../keys/introspect/route';\n");
+    write(dir, 'src/app/api/introspect-star/route.ts', "export * from '@/app/api/keys/introspect/route';\n");
+    write(
+      dir,
+      'src/lib/env.ts',
+      [
+        "import { readEnv } from '@agent-fabric/core/config';",
+        'export const env = readEnv({',
+        '  KEYS_BASE_URL: {',
+        "    description: 'Base URL for /api/keys/introspect calls',",
+        "    default: 'http://localhost:3000',",
+        '  },',
+        '});',
+      ].join('\n') + '\n',
+    );
+
+    expect(findAdapterViolations(dir, { strictAdapters: true })).toEqual([]);
+  });
+
+  it('flags genuine /api/keys/introspect HTTP calls without @agent-fabric/core/auth (R06)', () => {
+    const dir = scratch();
+    write(
+      dir,
+      'src/lib/verify-key.ts',
+      [
+        'export async function verifyCallerKey(baseUrl: string, token: string) {',
+        "  const url = new URL('/api/keys/introspect', baseUrl);",
+        "  return fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}` } });",
+        '}',
+      ].join('\n') + '\n',
+    );
+    write(
+      dir,
+      'src/lib/introspect-fetch.ts',
+      [
+        'export async function introspect(baseUrl: string, apiKey: string) {',
+        '  return fetch(`${baseUrl}/api/keys/introspect`, {',
+        "    method: 'POST',",
+        "    headers: { 'x-api-key': apiKey },",
+        '  });',
+        '}',
+      ].join('\n') + '\n',
+    );
+
+    const found = findAdapterViolations(dir, { strictAdapters: true });
+    expect(found).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ file: 'src/lib/verify-key.ts', topic: 'R06' }),
+        expect.objectContaining({ file: 'src/lib/introspect-fetch.ts', topic: 'R06' }),
+      ]),
+    );
+  });
 });
 
 describe('adapter statement budget and non-delegating exports', () => {
