@@ -2,6 +2,32 @@
 
 Shared TypeScript runtime primitives, security/auth middleware, dual-backend database helpers, MCP handlers, and Suite Chrome UI components for Agent Fabric (`af-*`) services.
 
+## Local auth service wiring
+
+`createLocalAuthHelpers` from `@agent-fabric/core/auth` binds existing session, logout, capability, and local-users primitives:
+
+```ts
+const auth = createLocalAuthHelpers({
+  service: 'wiki',
+  beforeOpenStore: async (env) => {
+    await runMigrations();
+    await bootstrapAdmin(env);
+  },
+  resolveStore: (env) => resolveLocalUserStore({ client, env }),
+  getOidcConfig: (env) => readServiceOidcConfig(env),
+  apiKey: {
+    authenticate: authenticateServiceApiKey,
+    adminScope: 'wiki:admin',
+  },
+});
+```
+
+- `beforeOpenStore(env)` runs before `resolveStore(env)`: services own migrations and first-admin bootstrap policy, including `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD`. Neither runs implicitly. Omit `resolveStore` for the existing env-backed resolver.
+- `getLocalUserStore()` shares initialization only for `env === process.env`, including concurrent callers. Failed initialization is evicted for retry. Explicit alternate env objects are never cached. `resetStoreCache()` invalidates future calls without cancelling an in-flight initialization.
+- `getOidcConfig(env)` returns `{ enabled, publicUrl, sessionTtlSeconds }`, read on each helper call rather than cached. `getSessionManager()` uses its URL and TTL; `getLoginCapabilities()` uses its enabled flag and live local-login policy; `handleLogoutRequest()` clears the current cookie and revokes local sessions; `handleLocalUsersRequest()` uses the current public URL for CSRF. Without the callback, session options and env policy apply. `session` forwards existing session options, including stateful stores and secret rotation.
+- `apiKey.authenticate(request)` adapts a service's API-key result to `Actor | null`. By default, Bearer or `x-api-key` requests select this path; override `isApiKeyRequest` for another credential format. Selected key requests never fall back to cookies. Only `actor.scopes` covering `adminScope` grant admin access (`<service>:*` and `*` are supported); incoming roles and grants cannot elevate a key. CSRF is disabled only for this separately authenticated path, even when a cookie is also present.
+- Other requests use `createLocalSessionAuthenticator` and cookie-first CSRF. `localUsers` forwards existing router options (including a custom session authenticator for OIDC), limits, audit store, and base path. Explicit `localUsers.csrf: false` retains the existing opt-out; otherwise the helper supplies the session cookie name and dynamic public URL. No changes to standalone `createLocalUsersRouter` behavior.
+
 ## Install
 
 ```bash

@@ -147,7 +147,7 @@ describe('local auth helpers', () => {
     expect(session.setCookie).toContain('Max-Age=42');
     expect(session.setCookie).toContain('Secure');
     expect(helpers.getLoginCapabilities({})).toEqual({ oidcEnabled: true, localEnabled: true });
-    const create = (origin: string, username: string) => helpers.handleLocalUsersRequest(jsonReq('/api/auth/local-users', 'POST', { username, password: 'password-123' }, { origin }), {});
+    const create = (origin: string, username: string) => helpers.handleLocalUsersRequest(jsonReq('/api/auth/local-users', 'POST', { username, password: 'password-123' }, { origin, cookie: 'af_wiki_session=test' }), {});
     expect((await create('https://first.example', 'first')).status).toBe(201);
     config = { enabled: false, publicUrl: 'http://second.example', sessionTtlSeconds: 84 };
     expect(helpers.getLoginCapabilities({})).toEqual({ oidcEnabled: false, localEnabled: true });
@@ -178,9 +178,15 @@ describe('local auth helpers', () => {
     expect((await mutate({ authorization: 'Bearer bad', cookie }, 'invalid')).status).toBe(401);
     keyActor = createActor({ subject: 'key', authMethod: 'api_key', scopes: ['wiki:admin'] });
     expect((await mutate({ authorization: 'Bearer key', cookie, origin: 'https://evil.example' }, 'allowed')).status).toBe(201);
+    keyActor = createActor({ subject: 'key', authMethod: 'api_key', roles: ['admin'], grants: ['wiki:admin'], scopes: ['other:admin'] });
+    expect((await mutate({ 'x-api-key': 'key', cookie }, 'grants-denied')).status).toBe(403);
+    for (const scope of ['wiki:*', '*']) {
+      keyActor = createActor({ subject: 'key', authMethod: 'api_key', scopes: [scope] });
+      expect((await mutate({ 'x-api-key': 'key', cookie, origin: 'https://evil.example' }, scope === '*' ? 'global' : 'service')).status).toBe(201);
+    }
     expect((await mutate({ cookie, origin: 'https://evil.example' }, 'csrf')).status).toBe(403);
     expect((await mutate({ cookie }, 'session')).status).toBe(201);
-    expect(authenticate).toHaveBeenCalledTimes(3);
+    expect(authenticate).toHaveBeenCalledTimes(6);
   });
 });
 
