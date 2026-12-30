@@ -37,3 +37,50 @@ export interface Actor {
 export function createActor(input: Omit<Actor, 'tenantId'> & { tenantId?: string | null }): Actor {
   return { ...input, tenantId: normalizeTenantId(input.tenantId) };
 }
+
+/** Flat actor describing the signed-in user (or anonymous caller) of a request. */
+export interface SessionActor {
+  /** User id; `null` when there is no signed-in user. */
+  userId?: string | null;
+  /** Groups of the user. */
+  groups: string[];
+  /** Suite role of the user. */
+  role: 'admin' | 'user' | string;
+  /** Whether OIDC is enabled for the deployment. */
+  oidcEnabled: boolean;
+  /** Tenant scope; always present (default `'default'`). */
+  tenantId: string;
+}
+
+/** Successful auth check result accepted by {@link actorFromAuth}. */
+export interface SessionAuthInput {
+  user?: {
+    id?: string | null;
+    groups?: string[] | null;
+    role?: string | null;
+    tenantId?: string | null;
+  } | null;
+  oidcEnabled: boolean;
+  /** Takes precedence over `user.tenantId`. */
+  tenantId?: string | null;
+}
+
+/** Actor for internal work performed with admin rights and no user. */
+export const SYSTEM_ADMIN_ACTOR: SessionActor = {
+  userId: null,
+  groups: [],
+  role: 'admin',
+  oidcEnabled: false,
+  tenantId: DEFAULT_TENANT_ID,
+};
+
+/** Builds a {@link SessionActor} from a successful auth check. */
+export function actorFromAuth(auth: SessionAuthInput): SessionActor {
+  return {
+    userId: auth.user?.id ?? null,
+    groups: auth.user?.groups || [],
+    role: auth.user?.role || 'user',
+    oidcEnabled: auth.oidcEnabled,
+    tenantId: normalizeTenantId(auth.tenantId ?? auth.user?.tenantId),
+  };
+}

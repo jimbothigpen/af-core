@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `buildAuditRow` and a `listAudit` `allTenants` option in `@agent-fabric/core/db`. (`67376ec9`)
+- **Non-breaking** (`@agent-fabric/core`): `SessionActor`, `SYSTEM_ADMIN_ACTOR`, and `actorFromAuth` in `@agent-fabric/core/auth`. (`063ba07c`)
+- **Non-breaking** (`@agent-fabric/core`): `readSession` in `core/auth`, an `AuditEntryInput.details` alias in `core/db`, and `McpLiveClient.callToolJson` in `core/mcp`. (`f25ba553`)
+- **Non-breaking** (`@agent-fabric/core`): `SecurityHeadersPathOverride` accepts `csp: null` and `referrerPolicy: null` to omit those headers for a path. (`353ed605`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify` R06 no longer false-positives on route re-exports and env descriptions. (`4b354a18`)
+
 ## 0.4.20 — 2026-12-29
 
 ### Fixed

@@ -17,6 +17,8 @@ export interface AuditEntryInput {
   action: string;
   summary?: string | null;
   detail?: unknown;
+  /** Alias of `detail`, used when `detail` is `undefined`. */
+  details?: unknown;
   ip?: string | null;
   userAgent?: string | null;
   /** Tenant scope; defaults to `'default'`. */
@@ -77,6 +79,10 @@ function mergeContextDetail(detail: unknown, ip: string | null, userAgent: strin
   return { detail, ...extra };
 }
 
+function inputDetail(input: AuditEntryInput): unknown {
+  return input.detail !== undefined ? input.detail : input.details;
+}
+
 function serializeDetail(detail: unknown): string | null {
   if (detail === undefined || detail === null) return null;
   const redacted = redactSensitiveFields(detail);
@@ -95,7 +101,7 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
   }
   const ip = redactOptional(input.ip);
   const userAgent = redactOptional(input.userAgent);
-  const mergedDetail = mergeContextDetail(input.detail, ip, userAgent);
+  const mergedDetail = mergeContextDetail(inputDetail(input), ip, userAgent);
 
   return {
     actor: redactOptional(input.actor),
@@ -113,11 +119,12 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
 /** Writes one redacted audit row through the supplied store. */
 export async function writeAuditLog(input: AuditEntryInput, options: WriteAuditLogOptions): Promise<AuditLogRow> {
   const row = buildAuditLogRow(input, options.now);
-  const detail = serializeDetail(input.detail);
+  const rawDetail = inputDetail(input);
+  const detail = serializeDetail(rawDetail);
   await options.store.insert(row, {
     ip: redactOptional(input.ip),
     userAgent: redactOptional(input.userAgent),
-    detailJson: typeof input.detail === 'string' ? JSON.stringify(detail) : detail,
+    detailJson: typeof rawDetail === 'string' ? JSON.stringify(detail) : detail,
   });
   return row;
 }
