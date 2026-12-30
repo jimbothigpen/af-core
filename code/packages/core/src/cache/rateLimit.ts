@@ -47,6 +47,7 @@ export interface CreateRateLimiterOptions {
   onStoreError?: OnStoreError;
   /** Max keys tracked in memory mode (default: 10_000). */
   maxKeys?: number;
+  onCapacity?: 'evict' | 'deny';
   /** Optional clock function (default: Date.now). */
   now?: () => number;
   /** Optional logger (default: console.warn). */
@@ -106,7 +107,11 @@ class MemoryAsyncRateLimiter implements AsyncRateLimiter {
   private readonly clock: () => number;
   private sweepCounter = 0;
 
-  constructor(maxKeys = DEFAULT_MAX_KEYS, clock: () => number = Date.now) {
+  constructor(
+    maxKeys = DEFAULT_MAX_KEYS,
+    clock: () => number = Date.now,
+    private readonly onCapacity: 'evict' | 'deny' = 'evict',
+  ) {
     this.maxKeys = Math.max(1, Math.trunc(maxKeys));
     this.clock = clock;
   }
@@ -141,6 +146,28 @@ class MemoryAsyncRateLimiter implements AsyncRateLimiter {
     this.evictToLimit(now);
   }
 
+  private capacityDecision(key: string, limit: number, now: number): AsyncRateLimitDecision | undefined {
+    if (this.onCapacity !== 'deny' || this.windows.has(key) || this.windows.size < this.maxKeys) {
+      return undefined;
+    }
+    this.sweep(now);
+    if (this.windows.size < this.maxKeys) return undefined;
+
+    let resetAt = Number.POSITIVE_INFINITY;
+    for (const entry of this.windows.values()) {
+      resetAt = Math.min(resetAt, entry.start + entry.windowMs);
+    }
+    return {
+      allowed: false,
+      info: {
+        limit,
+        remaining: 0,
+        resetAt,
+        retryAfter: Math.max(1, Math.ceil((resetAt - now) / 1000)),
+      },
+    };
+  }
+
   async check(key: string, options: AsyncRateLimitOptions): Promise<AsyncRateLimitDecision> {
     const { limit, windowMs } = options;
     if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(windowMs) || windowMs <= 0) {
@@ -152,6 +179,9 @@ class MemoryAsyncRateLimiter implements AsyncRateLimiter {
     if (this.sweepCounter % 256 === 0) {
       this.sweep(now);
     }
+
+    const capacity = this.capacityDecision(key, limit, now);
+    if (capacity) return capacity;
 
     const existing = this.windows.get(key);
     if (!existing || now - existing.start >= windowMs) {
@@ -202,6 +232,9 @@ class MemoryAsyncRateLimiter implements AsyncRateLimiter {
     }
 
     const now = options.now ?? this.clock();
+    const capacity = this.capacityDecision(key, limit, now);
+    if (capacity) return capacity;
+
     const existing = this.windows.get(key);
     if (!existing || now - existing.start >= windowMs) {
       return {
@@ -245,7 +278,7 @@ class RedisAsyncRateLimiter implements AsyncRateLimiter {
     this.onStoreError = options.onStoreError ?? 'closed';
     this.clock = options.now ?? Date.now;
     this.log = options.log ?? console.warn;
-    this.localFallback = new MemoryAsyncRateLimiter(options.maxKeys, this.clock);
+    this.localFallback = new MemoryAsyncRateLimiter(options.maxKeys, this.clock, options.onCapacity);
   }
 
   /** One line per interval and without the key: an outage hits every request. */
@@ -398,5 +431,5 @@ export function createRateLimiter(options: CreateRateLimiterOptions = {}): Async
   if (options.client) {
     return new RedisAsyncRateLimiter({ ...options, client: options.client });
   }
-  return new MemoryAsyncRateLimiter(options.maxKeys, options.now);
+  return new MemoryAsyncRateLimiter(options.maxKeys, options.now, options.onCapacity);
 }
