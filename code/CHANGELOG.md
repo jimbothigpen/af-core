@@ -5,6 +5,7 @@
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`): `createOidcTestHandler` in `@agent-fabric/core/auth` serves `POST /api/oidc-tests`, and `createInfraSettingsRoutes` in `@agent-fabric/core/config` serves `GET`/`PATCH`/`POST /api/infra-settings` and `POST /api/infra-settings/test`; the new `infra_config_locked` error code is registered. (`5d2dcdb4`, `8f30d4d7`)
+- **Non-breaking** (`@agent-fabric/core`): `@agent-fabric/core/cache` now exports `checkRateLimit` and `CheckRateLimitOptions`, wrapping `limiter.check` + `mapRateLimitDecision`. (`da4c917e`, `ca8786e5`)
 
 ## 0.4.23 — 2026-12-30
 
