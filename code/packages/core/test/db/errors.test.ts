@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { redactDbError, sanitizeDbError } from '../../src/db/index.js';
 
-const URL = 'postgres://app_user:s3cretpw@db.internal:5432/appdb';
+const URL = 'postgres://app_user:s3cretpw@db.example.com:5432/appdb';
 const SQL = 'insert into "af_users" ("email") values ($1)';
 const LEAKS = [
-  's3cretpw', 'app_user', 'db.internal', 'appdb', 'postgres://', 'insert into', 'select',
-  'af_users', 'email', 'af_users_email_key', 'alice@example.com', '10.0.0.5', '/var/lib',
+  's3cretpw', 'app_user', 'db.example.com', 'appdb', 'postgres://', 'insert into', 'select',
+  'af_users', 'email', 'af_users_email_key', 'alice@example.com', '192.0.2.5', '/var/lib',
 ];
 
 function expectClean(input: unknown): void {
@@ -75,7 +75,7 @@ describe('database error sanitizer', () => {
   });
 
   it('maps a network error code to a connection failure', () => {
-    const error = Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:5432'), { code: 'ECONNREFUSED' });
+    const error = Object.assign(new Error('connect ECONNREFUSED 192.0.2.5:5432'), { code: 'ECONNREFUSED' });
     expect(sanitizeDbError(error)).toEqual({ code: 'ECONNREFUSED', message: 'Database connection failed' });
     expectClean(error);
   });
