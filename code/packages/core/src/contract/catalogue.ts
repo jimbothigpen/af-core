@@ -1534,6 +1534,18 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'ui-toast',
+    area: 'ui',
+    title: 'Toast notifications',
+    exports: {
+      '@agent-fabric/core/ui': ['Toaster', 'toast', 'dismissToast'],
+    },
+    appliesWhen: 'The service UI confirms actions or reports errors in passing.',
+    replaces: ['custom toast components', 'toast notification libraries'],
+    required: false,
+    includedIn: ['ServiceDocument'],
+  }),
+  entry({
     id: 'ui-search',
     area: 'ui',
     title: 'Debounced search field synced with the URL',
