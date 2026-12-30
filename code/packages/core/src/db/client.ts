@@ -262,7 +262,12 @@ function readSslCaFile(path: string): string {
 
 const SSL_ADDRESS_PARAMS = ['sslmode', 'ssl', 'sslrootcert', 'sslcert', 'sslkey'] as const;
 
-function findSslAddressParams(connectionString: string): string[] {
+/**
+ * The SSL parameters (`sslmode`, `ssl`, `sslrootcert`, `sslcert`, `sslkey`) set in a
+ * PostgreSQL URL or key=value connection string, lower-cased. `createDbClient`
+ * refuses an address with any of them together with `pool.ssl` or `DB_SSL`.
+ */
+export function findSslAddressParams(connectionString: string): string[] {
   const found = new Set<string>();
   try {
     const parsed = new URL(connectionString);
@@ -497,6 +502,15 @@ export async function createDbClient<
     assertHaTopology({ backend, env });
   }
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
+}
+
+/**
+ * A view of `client` whose `close()` does nothing, for code that closes the client
+ * it is given. The owner still closes the original.
+ */
+export function borrowDbClient<TClient extends DbClient<ServiceSchema, ServiceSchema>>(client: TClient): TClient {
+  const close = client.backend === 'postgres' ? async () => {} : () => {};
+  return { ...client, close };
 }
 
 export type CreateDbSingletonOptions<
