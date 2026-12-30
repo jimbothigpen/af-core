@@ -277,3 +277,15 @@ test('dist /ops PublicError is recognized across dist /auth entrypoint in create
   assert.equal(cbRes.status, 409);
   assert.deepEqual(await cbRes.json(), { error: 'taken', message: 'Name taken' });
 });
+
+test('verify pins @agent-fabric/core to the workspace version with no nested lockfile copy', () => {
+  const codeDir = path.dirname(here);
+  const verifyPkg = JSON.parse(fs.readFileSync(path.join(codeDir, 'packages/verify/package.json'), 'utf8'));
+  const corePkg = JSON.parse(fs.readFileSync(path.join(codeDir, 'packages/core/package.json'), 'utf8'));
+  assert.equal(verifyPkg.dependencies['@agent-fabric/core'], corePkg.version);
+  const lock = JSON.parse(fs.readFileSync(path.join(codeDir, 'package-lock.json'), 'utf8'));
+  const nested = Object.keys(lock.packages ?? {}).filter(
+    (key) => /\/node_modules\/@agent-fabric\//.test(key),
+  );
+  assert.deepEqual(nested, []);
+});

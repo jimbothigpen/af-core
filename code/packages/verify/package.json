@@ -27,7 +27,7 @@
     "shell-ref": "node dist/cli.js shell-ref"
   },
   "dependencies": {
-    "@agent-fabric/core": "0.4.21",
+    "@agent-fabric/core": "0.4.22",
     "better-sqlite3": "^13.2.0",
     "pg": "^8.23.1",
     "typescript": "^5.9.3"
