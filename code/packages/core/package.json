@@ -128,6 +128,11 @@
       "import": "./dist/secrets/index.js",
       "default": "./dist/secrets/index.js"
     },
+    "./secrets/token": {
+      "types": "./dist/secrets/token.d.ts",
+      "import": "./dist/secrets/token.js",
+      "default": "./dist/secrets/token.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "import": "./dist/testing/index.js",
