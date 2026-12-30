@@ -11,10 +11,10 @@
  * key differs.
  */
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEnvOrFile } from '../config/env.js';
 import { readCoreEnv } from '../contract/env.js';
-import { assertSecrets } from '../config/secret-validation.js';
+import { assertSecrets, isPlaceholderSecret } from '../config/secret-validation.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
 import {
   createLocalSessionAuthenticator,
@@ -420,6 +420,45 @@ export function createSessionManager(options: SessionOptions): SessionManager | 
 export function getSessionSecret(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const secret = getEnvOrFile('AUTH_SESSION_SECRET', env);
   return secret && secret !== '' ? secret : undefined;
+}
+
+const DEFAULT_DEV_SECRET_KEY = 'af/core/dev-session-secret';
+
+/**
+ * Throws in production when `AUTH_SESSION_SECRET` is missing, blank, or a
+ * placeholder. Does nothing outside production.
+ */
+export function assertProductionAuthSecrets(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV !== 'production') return;
+  const secret = getSessionSecret(env);
+  if (!secret?.trim()) {
+    throw new Error('AUTH_SESSION_SECRET is required in production');
+  }
+  if (isPlaceholderSecret(secret)) {
+    throw new Error('AUTH_SESSION_SECRET is set to a placeholder or development value; use a unique secret');
+  }
+}
+
+export interface ResolveSessionSecretOptions {
+  /** Environment to read; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** `Symbol.for` name under which the ephemeral dev/test secret is cached on `globalThis`. */
+  devKey?: string;
+}
+
+/**
+ * Returns the session signing secret. Production fails closed (see
+ * `assertProductionAuthSecrets`). Elsewhere an unset secret is replaced by a
+ * random one, cached on `globalThis` for the life of the process.
+ */
+export function resolveSessionSecret(options: ResolveSessionSecretOptions = {}): string {
+  const env = options.env ?? process.env;
+  assertProductionAuthSecrets(env);
+  const configured = getSessionSecret(env);
+  if (configured !== undefined) return configured;
+  const cache = globalThis as Record<symbol, string | undefined>;
+  const slot = Symbol.for(options.devKey ?? DEFAULT_DEV_SECRET_KEY);
+  return (cache[slot] ??= randomBytes(32).toString('hex'));
 }
 
 export interface LogoutSessionRevocationOptions {
