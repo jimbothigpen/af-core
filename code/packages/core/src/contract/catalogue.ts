@@ -172,6 +172,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'db-errors',
+    area: 'db',
+    title: 'Database error sanitizing for logs and tool responses',
+    exports: {
+      '@agent-fabric/core/db': ['sanitizeDbError', 'redactDbError'],
+    },
+    appliesWhen: 'The service writes database errors to logs, MCP results or A2A responses.',
+    replaces: ['error.message of a pg or SQLite error in a response', 'custom SQL or connection-string scrubbing'],
+    required: false,
+  }),
+  entry({
     id: 'db-pagination',
     area: 'db',
     title: 'Keyset cursor encoding and decoding',
