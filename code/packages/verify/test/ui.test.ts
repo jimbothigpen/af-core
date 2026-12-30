@@ -205,6 +205,28 @@ describe('af-verify uiCheck', () => {
     ]);
   });
 
+  it('allows content <aside> elements in page and feature components', () => {
+    const dir = scratch();
+    write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
+    write(
+      dir,
+      'src/components/InboxClient.tsx',
+      `export function InboxClient() {
+         return <div><aside aria-label="Threads"><ul><li>Thread 1</li></ul></aside><main>Body</main></div>;
+       }\n`,
+    );
+    write(
+      dir,
+      'src/app/research/page.tsx',
+      `export default function ResearchPage() {
+         return <div><section>Results</section><aside aria-label="Sources">Sources</aside></div>;
+       }\n`,
+    );
+
+    const findings = findUiViolations(dir).filter((f) => f.kind === 'custom-chrome-component');
+    expect(findings).toEqual([]);
+  });
+
   it('warns on raw Tailwind colors and arbitrary sizes by default, and fails with strictUiTokens', async () => {
     const dir = scratch();
     write(dir, 'src/app/layout.tsx', VALID_LAYOUT);
