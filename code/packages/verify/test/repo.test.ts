@@ -177,11 +177,20 @@ describe('rule 9: addresses', () => {
 });
 
 describe('rule 11: CI', () => {
-  it('names a changed, a second and a missing workflow', () => {
+  it('accepts extra workflows beside the unchanged one', () => {
     const dir = service();
+    put(dir, '.github/workflows/worker-ci.yml', 'name: worker-ci\n');
+    put(dir, '.github/workflows/release.yaml', 'name: release\n');
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+
+  it('names a changed and a missing workflow, also beside an extra one', () => {
+    const dir = service();
+    put(dir, '.github/workflows/worker-ci.yml', 'name: worker-ci\n');
     edit(dir, '.github/workflows/ci.yml', 'npm run lint', 'npm run lint || true');
-    put(dir, '.github/workflows/release.yml', 'name: release\n');
-    expect(found(checkRepo(dir))).toEqual(['11 .github/workflows/ci.yml', '11 .github/workflows/release.yml']);
+    expect(found(checkRepo(dir))).toEqual(['11 .github/workflows/ci.yml']);
+    remove(dir, '.github/workflows/ci.yml');
+    expect(found(checkRepo(dir))).toEqual(['11 .github/workflows/ci.yml']);
     remove(dir, '.github');
     expect(found(checkRepo(dir))).toEqual(['11 .github/workflows/ci.yml']);
   });
@@ -195,10 +204,10 @@ it('checks a service in another language by the points that name no Node tool', 
 });
 
 describe('exceptions in af-verify.json', () => {
-  const approved = { id: 'rule-11', reason: 'r', coreLacks: 'c', approvedBy: 'operator', files: ['.github/workflows/release.yml'] };
+  const approved = { id: 'rule-11', reason: 'r', coreLacks: 'c', approvedBy: 'operator', files: ['.github/workflows/ci.yml'] };
   const withExceptions = (exceptions: unknown[]): string => {
     const dir = service();
-    put(dir, '.github/workflows/release.yml', 'name: release\n');
+    edit(dir, '.github/workflows/ci.yml', 'npm run lint', 'npm run lint || true');
     json(dir, 'af-verify.json', (value) => { value.repo = { exceptions }; });
     return dir;
   };

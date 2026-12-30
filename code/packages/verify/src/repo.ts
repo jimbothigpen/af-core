@@ -247,12 +247,6 @@ function checkWorkflows(dir: string, add: Add): void {
   if (workflow !== standardFile(WORKFLOW)) {
     add(11, WORKFLOW, workflow === undefined ? 'missing' : 'differs from the template', 'the template\'s file unchanged');
   }
-  const folder = join(dir, '.github/workflows');
-  if (!existsSync(folder)) return;
-  for (const name of readdirSync(folder).sort()) {
-    const file = `.github/workflows/${name}`;
-    if (file !== WORKFLOW && /\.ya?ml$/.test(name)) add(11, file, 'another workflow', `only ${WORKFLOW}`);
-  }
 }
 
 /** `repo.exceptions` of af-verify.json, in the form of `alignment.exceptions` with `rule-<n>` as the id. */
