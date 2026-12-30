@@ -18,6 +18,9 @@ export { preferencesApi } from './preferencesApi.js';
 export type { PreferencesApi } from './preferencesApi.js';
 export type { ThemeToggleButtonProps } from './theme-toggle.js';
 
+export { Toaster, dismissToast, toast } from './toaster.js';
+export type { ToastItem, ToastOptions, ToastVariant } from './toaster.js';
+
 export { StatusPill } from './status-pill.js';
 export type { StatusPillProps } from './status-pill.js';
 
