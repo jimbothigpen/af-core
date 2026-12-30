@@ -5,6 +5,8 @@ import {
   createInMemoryApiKeyStore,
   generateApiKey,
   type Actor,
+  type AfKeysClient,
+  type AuthenticateActorOptions,
 } from '../../src/auth/index.js';
 
 const SESSION_ACTOR: Actor = { subject: 'alice', tenantId: 'default', roles: ['admin'] };
@@ -50,6 +52,61 @@ describe('authenticateActor', () => {
     expect(result).toBeInstanceOf(Response);
     expect((result as Response).status).toBe(401);
     expect(session).not.toHaveBeenCalled();
+  });
+});
+
+describe('authenticateActor with an in-process af_live_* resolver', () => {
+  const token = 'af_live_abc123';
+  const session = async () => SESSION_ACTOR;
+  const request = () => new Request('https://keys.test/api/mcp', { headers: { authorization: `Bearer ${token}` } });
+  const active = { active: true, keyId: 'k9', tenantId: 't9', grants: ['keys:admin'], scopes: ['keys:admin'] };
+  const run = (resolveAfKey: AuthenticateActorOptions['resolveAfKey'], afKeys?: AfKeysClient) =>
+    authenticateActor(request(), { service: 'af-keys', resolveAfKey, afKeys, session });
+
+  it('resolves the key without any HTTP call, in place of a configured client', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no HTTP expected'));
+    const introspect = vi.fn();
+    const resolve = vi.fn(async () => active);
+    try {
+      await expect(run(resolve, { introspect })).resolves.toEqual({
+        subject: 'k9',
+        tenantId: 't9',
+        authMethod: 'af_keys',
+        roles: ['admin'],
+        scopes: ['keys:admin'],
+      });
+      expect(resolve).toHaveBeenCalledWith(token, { service: 'af-keys' });
+      expect(introspect).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['an unknown key', null, 401, 'revoked'],
+    ['an inactive key', { active: false }, 401, 'revoked'],
+    ['a kill-switched key', { active: false, killSwitch: true }, 403, 'kill_switch'],
+    ['an expired key', { ...active, expiresAt: '2000-01-01T00:00:00.000Z' }, 401, 'expired'],
+    ['an unreadable expiry', { ...active, expiresAt: 'tomorrow' }, 401, 'invalid_expiry'],
+  ])('refuses %s', async (_name, answer, status, code) => {
+    const result = (await run(async () => answer)) as Response;
+    expect(result.status).toBe(status);
+    await expect(result.json()).resolves.toMatchObject({ error: code });
+  });
+
+  it('answers 503 with Retry-After when the resolver throws, without logging the key', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const result = (await run(async () => {
+        throw new Error(`database down for ${token}`);
+      })) as Response;
+      expect(result.status).toBe(503);
+      expect(result.headers.get('retry-after')).toBe('5');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
