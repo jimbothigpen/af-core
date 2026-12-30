@@ -101,6 +101,8 @@ export type {
   VerifyPasswordOptions,
 } from './local.js';
 
+export { createLocalAuthHelpers } from './localHelpers.js';
+export type { LocalAuthHelpersOptions, LocalAuthHelpers } from './localHelpers.js';
 export { createDbLocalUserStore, resolveLocalUserStore } from './localDb.js';
 export type { DbLocalUserStoreOptions, ResolveLocalUserStoreOptions } from './localDb.js';
 
