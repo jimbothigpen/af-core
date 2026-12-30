@@ -122,6 +122,10 @@ export interface LazySkillFileMeta {
 
 /** Skill metadata entry returned by {@link LazySkillSource.load}. */
 export interface LazySkillEntry {
+  /**
+   * `<name>` or namespaced `<svc>/<name>`, served at `skill://<name>/SKILL.md`.
+   * `SEP-2640` requires the frontmatter `name` to equal the final segment.
+   */
   name: string;
   description: string;
   /** Raw YAML frontmatter (text between `---` fences) for `SEP-2640` `skills/list` and `skills/get`. */
@@ -221,7 +225,12 @@ export interface SkillProvider {
   register(server: McpServer, context?: SkillRegisterContext): void;
 }
 
-const SKILL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/**
+ * `<name>` or `<svc>/<name>`. The second segment may not be `scripts`,
+ * `references` or `SKILL.md`, which would be ambiguous with a file of skill `<svc>`.
+ */
+const SKILL_NAME_PATTERN =
+  /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/(?!(?:scripts|references|SKILL\.md)$)[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   '.md': 'text/markdown',
@@ -434,9 +443,9 @@ export function toSkillWireEntry(entry: SkillCatalogEntry): SkillWireEntry {
       throw new Error(`Skill ${JSON.stringify(entry.name)}: frontmatter.${key} must be a non-empty string`);
     }
   }
-  if (frontmatter.name !== entry.name || entry.uri !== skillUri(entry.name)) {
+  if (frontmatter.name !== entry.name.split('/').pop() || entry.uri !== skillUri(entry.name)) {
     throw new Error(
-      `Skill ${JSON.stringify(entry.name)}: frontmatter.name ${JSON.stringify(frontmatter.name)} must equal the skill name in ${entry.uri}`,
+      `Skill ${JSON.stringify(entry.name)}: frontmatter.name ${JSON.stringify(frontmatter.name)} must equal the skill name (final path segment) in ${entry.uri}`,
     );
   }
   return {
@@ -982,13 +991,16 @@ function resolveSkillNameParam(uriOrName: string): string {
     if (parsed.protocol !== 'skill:' || !parsed.host) {
       throw skillError(`Invalid skill URI ${JSON.stringify(uriOrName)}`);
     }
-    const pathname = parsed.pathname.replace(/^\//, '');
-    if (pathname && pathname !== SKILL_ENTRY_FILE) {
+    const segments = parsed.pathname.split('/').slice(1);
+    if (segments.at(-1) === SKILL_ENTRY_FILE) segments.pop();
+    else if (segments.length === 1 && segments[0] === '') segments.pop();
+    const name = [parsed.host, ...segments].join('/');
+    if (!SKILL_NAME_PATTERN.test(name)) {
       throw skillError(
         `Invalid skill URI ${JSON.stringify(uriOrName)}: expected skill://<name>/${SKILL_ENTRY_FILE}`,
       );
     }
-    return parsed.host;
+    return name;
   }
   return uriOrName;
 }
@@ -1200,8 +1212,14 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
     if (uri.toString() === SKILL_INDEX_URI) {
       return textResult(SKILL_INDEX_URI, indexForScopes(scopes, scopeMatcher, auth, store.list), 'application/json');
     }
-    const name = variables?.name ?? uri.host;
-    const rawFile = variables?.file ?? uri.pathname.replace(/^\//, '');
+    let name = variables?.name ?? uri.host;
+    let rawFile = variables?.file ?? uri.pathname.replace(/^\//, '');
+    // The URI template captures only `<svc>` of a `<svc>/<name>` skill.
+    const [second, ...rest] = rawFile.split('/');
+    if (rest.length > 0 && store.byName.has(`${name}/${second}`)) {
+      name = `${name}/${second}`;
+      rawFile = rest.join('/');
+    }
     assertSkillName(name);
     const skill = store.byName.get(name);
     if (!skill) throw new Error(`Unknown skill ${JSON.stringify(name)}`);
