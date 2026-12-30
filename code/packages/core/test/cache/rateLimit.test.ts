@@ -2,9 +2,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Redis } from 'ioredis';
 
 import {
+  checkRateLimit,
   createRateLimiter,
   mapRateLimitDecision,
   type AsyncRateLimiter,
+  type CheckRateLimitOptions,
 } from '../../src/cache/index.js';
 
 const testRedisUrl = process.env.TEST_REDIS_URL?.trim() || undefined;
@@ -212,6 +214,59 @@ describe('onCapacity eviction compatibility', () => {
     expect((await limiter.check('first', options)).allowed).toBe(true);
     expect((await limiter.check('second', options)).allowed).toBe(true);
     expect((await limiter.check('first', options)).allowed).toBe(true);
+  });
+});
+
+describe('checkRateLimit', () => {
+  it('checks the key once and maps an allowed decision', async () => {
+    const check = vi.fn().mockResolvedValue({
+      allowed: true,
+      info: { limit: 5, remaining: 4, resetAt: 3_000, retryAfter: 2 },
+    });
+    const options: CheckRateLimitOptions = {
+      limit: 5, windowMs: 2_000, now: 1_000, onStoreError: 'closed', hasStore: true,
+    };
+
+    expect(await checkRateLimit({ check }, 'tenant:user', options)).toEqual({
+      allowed: true, remaining: 4, resetAtMs: 3_000, degraded: false,
+    });
+    expect(check).toHaveBeenCalledOnce();
+    expect(check).toHaveBeenCalledWith('tenant:user', options);
+  });
+
+  it('maps a denied decision after the memory limit is reached', async () => {
+    const limiter = createRateLimiter();
+    const options = { limit: 1, windowMs: 2_000, now: 1_000 };
+    await limiter.check('k1', options);
+
+    expect(await checkRateLimit(limiter, 'k1', options)).toEqual({
+      allowed: false, remaining: 0, resetAtMs: 3_000, degraded: false,
+    });
+  });
+
+  it('marks an open store failover as degraded with hasStore true', async () => {
+    const client = {
+      eval: vi.fn().mockRejectedValue(new Error('Connection is closed')),
+    } as unknown as Redis;
+    const limiter = createRateLimiter({ client, log: vi.fn() });
+
+    expect(await checkRateLimit(limiter, 'k1', {
+      limit: 5, windowMs: 2_000, now: 1_000, onStoreError: 'open', hasStore: true,
+    })).toEqual({
+      allowed: true, remaining: 5, resetAtMs: 3_000, degraded: true,
+    });
+  });
+
+  it('uses the now override for the memory window and fallback reset time', async () => {
+    const options = { limit: 2, windowMs: 500, now: 10_000 };
+    const limiter = createRateLimiter({ now: () => 99_000 });
+
+    expect(await checkRateLimit(limiter, 'k1', options)).toEqual({
+      allowed: true, remaining: 1, resetAtMs: 10_500, degraded: false,
+    });
+    expect(await checkRateLimit({ check: async () => ({ allowed: true }) }, 'k1', options)).toEqual({
+      allowed: true, remaining: 2, resetAtMs: 10_500, degraded: false,
+    });
   });
 });
 
