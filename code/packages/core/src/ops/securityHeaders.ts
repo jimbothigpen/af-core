@@ -32,8 +32,8 @@ export type SecurityHeadersPathOverride = Omit<
 >;
 
 export interface SecurityHeadersOptions {
-  /** Full `Content-Security-Policy` override; replaces all directive options when set. */
-  csp?: string;
+  /** Full `Content-Security-Policy` override; replaces all directive options when set, or pass `null` to omit the header. */
+  csp?: string | null;
   /** Override for the CSP `frame-ancestors` directive; defaults to `'none'`. */
   frameAncestors?: string;
   formAction?: readonly string[];
@@ -46,8 +46,8 @@ export interface SecurityHeadersOptions {
   connectSrc?: readonly string[];
   /** Override for CSP `img-src` sources; defaults to `["'self'", 'data:', 'blob:']`. */
   imgSrc?: readonly string[];
-  /** Override for `Referrer-Policy`; defaults to `'no-referrer'`. */
-  referrerPolicy?: string;
+  /** Override for `Referrer-Policy`; defaults to `'no-referrer'`, or pass `null` to omit the header. */
+  referrerPolicy?: string | null;
   /**
    * Enable `Strict-Transport-Security`. Pass `true` for `max-age=31536000; includeSubDomains`
    * (or {@link hstsMaxAgeSeconds}), or pass a custom header value string.
@@ -114,7 +114,7 @@ function joinSources(sources: readonly string[] | undefined, fallback: string): 
 }
 
 function buildCsp(options: SecurityHeadersOptions): string {
-  if (options.csp !== undefined) return options.csp;
+  if (typeof options.csp === 'string') return options.csp;
   const directives = [
     "default-src 'self'",
     "base-uri 'self'",
@@ -136,17 +136,22 @@ function buildCsp(options: SecurityHeadersOptions): string {
 export function buildSecurityHeaders(options: SecurityHeadersOptions = {}): Record<string, string> {
   const override = resolvePathOverride(options.pathname, options.pathOverrides);
   const effective: SecurityHeadersOptions = override ? { ...options, ...override } : options;
-  const referrerPolicy =
-    effective.referrerPolicy !== undefined && effective.referrerPolicy.trim() !== ''
-      ? effective.referrerPolicy
-      : DEFAULT_SECURITY_HEADERS['Referrer-Policy']!;
 
   const headers: Record<string, string> = {
-    'Content-Security-Policy': buildCsp(effective),
     'X-Frame-Options': DEFAULT_SECURITY_HEADERS['X-Frame-Options']!,
     'X-Content-Type-Options': DEFAULT_SECURITY_HEADERS['X-Content-Type-Options']!,
-    'Referrer-Policy': referrerPolicy,
   };
+
+  if (effective.csp !== null) {
+    headers['Content-Security-Policy'] = buildCsp(effective);
+  }
+
+  if (effective.referrerPolicy !== null) {
+    headers['Referrer-Policy'] =
+      effective.referrerPolicy !== undefined && effective.referrerPolicy.trim() !== ''
+        ? effective.referrerPolicy
+        : DEFAULT_SECURITY_HEADERS['Referrer-Policy']!;
+  }
 
   if (typeof effective.hsts === 'string') {
     if (effective.hsts.trim() !== '') {
