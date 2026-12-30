@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`, `af-template`): export `UsersView` from `@agent-fabric/core/ui` (replacing the local `code/template/src/components/users-view.tsx` component) and add `playwright-core` to `code/template/package.json` `devDependencies`.
+
 ## 0.4.24 — 2026-12-30
 
 ### Added

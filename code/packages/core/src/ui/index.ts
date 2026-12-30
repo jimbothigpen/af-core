@@ -112,6 +112,8 @@ export type {
   UpdateLocalUserPayload,
 } from './local-users-panel.js';
 
+export { UsersView } from './users-view.js';
+
 export { SettingsPage, standardSettingsSections } from './settings-page.js';
 export type {
   SettingsPageProps,
