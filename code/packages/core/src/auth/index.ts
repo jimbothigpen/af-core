@@ -190,6 +190,7 @@ export {
 } from './apiKeys.js';
 export { hmacSha256, sha256 } from './apiKeys.js';
 export type {
+  AfKeyResolver,
   AfKeysActiveIntrospection,
   AfKeysClient,
   AfKeysClientOptions,

@@ -6,7 +6,7 @@
 import { createScopeMatcher } from '../mcp/server.js';
 import { apiError } from '../ops/errors.js';
 import { createActor, type Actor } from './actor.js';
-import { apiKeyAuthHeaders, authenticateApiKey, type AfKeysClient, type ApiKeyStore } from './apiKeys.js';
+import { apiKeyAuthHeaders, authenticateApiKey, type AfKeyResolver, type AfKeysClient, type ApiKeyStore } from './apiKeys.js';
 
 export interface AuthenticateActorOptions {
   /** Service name, e.g. `af-rsch`; used to validate `<service>_live_*` keys. */
@@ -15,6 +15,8 @@ export interface AuthenticateActorOptions {
   store?: ApiKeyStore | (() => Promise<ApiKeyStore>);
   /** `af-keys` client for `af_live_*` keys. */
   afKeys?: AfKeysClient | null;
+  /** In-process `af_live_*` lookup for the key authority itself; replaces `afKeys`. */
+  resolveAfKey?: AfKeyResolver;
   /** Authenticates a request that carries no API key (session cookie). */
   session: (request: Request) => Promise<Actor | null>;
 }
@@ -38,6 +40,7 @@ export async function authenticateActor(
     service: options.service,
     store,
     afKeys: options.afKeys ?? undefined,
+    resolveAfKey: options.resolveAfKey,
   });
   if (!result.ok) {
     return apiError(result.status, result.code, result.message, { headers: apiKeyAuthHeaders(result) });

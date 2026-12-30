@@ -1243,6 +1243,14 @@ export type ApiKeyHeader = 'bearer' | 'x-api-key';
 
 export const DEFAULT_API_KEY_HEADERS: readonly ApiKeyHeader[] = ['bearer'];
 
+/**
+ * In-process lookup of an `af_live_*` key, for the service that owns the key
+ * database and must not introspect itself over HTTP. Return `null` for an
+ * unknown key. An active answer must carry only the grants and scopes that
+ * apply to `options.service`; `expiresAt` uses the `toISOString()` shape.
+ */
+export type AfKeyResolver = (key: string, options: { service: string }) => Promise<AfKeysIntrospection | null>;
+
 export interface ApiKeyAuthOptions {
   /** Service name; used to validate `<svc>_live_*` keys. */
   service: string;
@@ -1261,6 +1269,8 @@ export interface ApiKeyAuthOptions {
   store?: ApiKeyStore;
   /** Central introspector for `af_live_*` keys. */
   afKeys?: AfKeysClient | null;
+  /** Resolves `af_live_*` keys in-process; when set, `afKeys` is not called. */
+  resolveAfKey?: AfKeyResolver;
   /** Rate limiter instance; defaults to a fresh per-authenticator limiter. */
   rateLimiter?: RateLimiter | AsyncRateLimiter;
   onStoreError?: OnStoreError;
@@ -1427,6 +1437,35 @@ function introspectionFailureReason(failure: AfKeysIntrospectionFailure): ApiKey
   }
 }
 
+/**
+ * Runs an {@link AfKeyResolver} and applies what the HTTP client would: a
+ * throwing lookup is `unavailable` (never an invalid key) and a passed or
+ * unreadable `expiresAt` denies.
+ */
+async function resolveInProcess(
+  resolve: AfKeyResolver,
+  key: string,
+  service: string,
+  nowMs: number,
+): Promise<AfKeysIntrospection> {
+  let answer: AfKeysIntrospection | null;
+  try {
+    answer = await resolve(key, { service });
+  } catch {
+    // The error is not logged: it may quote the key.
+    console.warn('[api-keys] In-process af_live_* key resolver failed');
+    return { status: 'unavailable', active: false };
+  }
+  if (!answer) return { active: false };
+  if (answer.active !== true) return answer;
+  const expiry = parseExpiry(answer.expiresAt);
+  if (expiry.expiryInvalid) return { ...answer, active: false, status: 'inactive', inactiveReason: 'invalid_expiry' };
+  if (expiry.keyExpiryMs !== undefined && !(nowMs < expiry.keyExpiryMs)) {
+    return { ...answer, active: false, status: 'inactive', inactiveReason: 'expired' };
+  }
+  return answer;
+}
+
 /** Validates a bearer token against local keys and/or `af-keys` introspection. */
 export async function authenticateApiKey(
   request: Request,
@@ -1444,10 +1483,13 @@ export async function authenticateApiKey(
   const hashers = options.hashers ?? [sha256];
 
   if (isAfKey(token)) {
-    if (!options.afKeys) {
+    const { resolveAfKey, afKeys } = options;
+    if (!resolveAfKey && !afKeys) {
       return { ok: false, status: 401, code: 'central_keys_disabled', reason: 'unknown', message: 'af_live_* keys are not accepted by this service' };
     }
-    const central = await options.afKeys.introspect(token, { service: options.service });
+    const central = resolveAfKey
+      ? await resolveInProcess(resolveAfKey, token, options.service, nowMs)
+      : await afKeys!.introspect(token, { service: options.service });
     const failure = afKeysIntrospectionFailure(central);
     if (failure) {
       const reason = introspectionFailureReason(failure);
