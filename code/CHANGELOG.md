@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **Non-breaking**: `@agent-fabric/verify` `custom-login-view` no longer flags settings credential forms (e.g. `new-password` / secret hints outside sign-in contexts); added real-shape tests for `af-msgs` and `af-keys`. (`f30421d6`)
 - **Non-breaking** (`tests`): widen `roleSettings.test.ts` stream idle-timeout test margins for loaded hosts. (`6a1cf55b`)
 - **Non-breaking** (`tests`): use a per-schema `lockKey` in `migrate.test.ts` to avoid PostgreSQL advisory-lock contention. (`1484bbeb`)
 
