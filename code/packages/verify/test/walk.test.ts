@@ -215,8 +215,11 @@ describe('walk step 11 login page', () => {
         isSettings.value = new URL(url).pathname === '/settings';
         return { status: () => 200 };
       },
+      waitForLoadState: async () => {},
       locator: (selector: string) =>
-        makeLocator(() => isSettings.value && selector === '[data-component="settings-page"]'),
+        selector === 'body'
+          ? { innerText: async () => 'page' }
+          : makeLocator(() => isSettings.value && selector === '[data-component="settings-page"]'),
       getByRole: (role: string, options?: { name?: string | RegExp }) => {
         if (role === 'button' && options?.name === 'Sign in with SSO') {
           return makeLocator(() => !isSettings.value && state.ssoButton);

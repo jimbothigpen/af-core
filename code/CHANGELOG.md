@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only walk` waits for page content instead of an idle network, so pages that hold an event stream (SSE, e.g. `/api/events`) no longer time out.
+
 ## 0.4.24 — 2026-12-30
 
 ### Added
