@@ -131,3 +131,12 @@ export {
 export type { CoreRouteGroup, CoreRouteOptions } from './routes.js';
 
 export { installDrain } from './drain.js';
+
+export { createRouteTable, defineRoute } from './openapi-router.js';
+export type {
+  AnyRouteDefinition,
+  RouteContext,
+  RouteDefinition,
+  RouteTable,
+  RouteTableOptions,
+} from './openapi-router.js';

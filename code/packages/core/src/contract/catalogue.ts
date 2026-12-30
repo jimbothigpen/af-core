@@ -947,6 +947,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
   entry({
+    id: 'route-table',
+    area: 'ops',
+    title: 'Declarative route table with Zod validation and OpenAPI routes',
+    exports: {
+      '@agent-fabric/core/ops': ['createRouteTable', 'defineRoute'],
+    },
+    appliesWhen: 'The service routes Web Standard requests to its own HTTP handlers.',
+    replaces: ['hand-written pathname matching', 'custom request validation wrappers'],
+    required: false,
+  }),
+  entry({
     id: 'idempotency',
     area: 'ops',
     title: 'HTTP Idempotency-Key middleware, transactional guard and stores',
