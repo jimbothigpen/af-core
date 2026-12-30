@@ -921,3 +921,30 @@ it('refuses update and delete on PostgreSQL while allowing inserts', async () =>
     querySpy.mockRestore();
   });
 });
+
+describe('AuditEntryInput.details', () => {
+  it('is used as detail, redacted, when detail is undefined', async () => {
+    const store = createInMemoryAuditStore();
+    const row = await writeAuditLog({ action: 'a', details: { label: 'ci', token: 'abc' } }, { store });
+    expect(JSON.parse(row.detail ?? 'null')).toEqual({ label: 'ci', token: '[REDACTED]' });
+  });
+
+  it('loses to detail, including a null detail', () => {
+    expect(buildAuditLogRow({ action: 'a', detail: { from: 'detail' }, details: { from: 'details' } }).detail).toBe(
+      JSON.stringify({ from: 'detail' }),
+    );
+    expect(buildAuditLogRow({ action: 'a', detail: null, details: { from: 'details' } }).detail).toBeNull();
+  });
+
+  it('reaches the extended columns and the database writers', async () => {
+    const columns: unknown[] = [];
+    await writeAuditLog(
+      { action: 'a', details: { n: 1 } },
+      { store: { insert: (_row, extra) => void columns.push(extra?.detailJson) } },
+    );
+    expect(columns).toEqual([JSON.stringify({ n: 1 })]);
+    const built = buildAuditRow({ action: 'a', details: { n: 1 } });
+    expect(built.detail).toBe(JSON.stringify({ n: 1 }));
+    expect(built.detailData).toEqual({ n: 1 });
+  });
+});

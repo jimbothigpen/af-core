@@ -20,6 +20,7 @@ import {
   createLocalSessionAuthenticator,
   resolveLocalUserBySubject,
   revokeLocalUserSession,
+  type LocalSessionActor,
   type LocalUserStore,
 } from './local.js';
 import { generateSessionId, hashSessionId, type SessionStore } from './sessionStore.js';
@@ -591,4 +592,63 @@ export function createLogoutHandler(
 
     return clearCookieResponse(destroyedCookie);
   };
+}
+/** User returned by {@link readSession} when no `mapUser` is given. */
+export interface DefaultSessionUser {
+  id: string;
+  /** `username`, else `name`, of the session data. */
+  username?: string;
+  role?: string;
+  tenantId: string;
+  authMethod?: string;
+}
+
+export interface ReadSessionOptions<T = DefaultSessionUser> {
+  /** Cookie that must be present before the session manager is asked. */
+  cookieName: string;
+  sessionManager: SessionManager | AsyncSessionManager;
+  /** When set, `local` sessions with a `sessionVersion` are checked against the live user record. */
+  localUserStore?: LocalUserStore;
+  /** Builds the result; `actor` is the verified local user, or `null` when no local check ran. */
+  mapUser?: (payload: SessionTokenPayload, actor: LocalSessionActor | null) => T | Promise<T>;
+}
+
+/**
+ * Returns the signed-in user of a request, or `null`.
+ *
+ * A `local` session with a `sessionVersion` is refused when `localUserStore` no longer accepts it.
+ * `oidc` sessions and sessions without a `sessionVersion` are not checked against the store.
+ */
+export async function readSession<T = DefaultSessionUser>(
+  request: Request,
+  options: ReadSessionOptions<T>,
+): Promise<T | null> {
+  if (!getCookie(request, options.cookieName)) return null;
+  const payload = await options.sessionManager.get(request);
+  if (!payload) return null;
+
+  const data = payload.data ?? {};
+  const authMethod = typeof data.authMethod === 'string' ? data.authMethod : undefined;
+  let actor: LocalSessionActor | null = null;
+  if (authMethod === 'local' && data.sessionVersion !== undefined && options.localUserStore) {
+    actor = await createLocalSessionAuthenticator({
+      sessionManager: options.sessionManager,
+      store: options.localUserStore,
+    })(request);
+    if (!actor) return null;
+  }
+  if (options.mapUser) return options.mapUser(payload, actor);
+
+  const username = [data.username, data.name].find((value): value is string => typeof value === 'string');
+  // A verified actor has the live role; a local session token carries `roles`, others may carry `role`.
+  const tokenRole: unknown = data.role ?? (Array.isArray(data.roles) ? data.roles[0] : undefined);
+  const role = actor?.roles?.[0] ?? (typeof tokenRole === 'string' ? tokenRole : undefined);
+  const user: DefaultSessionUser = {
+    id: payload.sub,
+    username,
+    role,
+    tenantId: actor?.tenantId ?? payload.tenantId,
+    authMethod,
+  };
+  return user as T;
 }
