@@ -15,7 +15,7 @@ export interface SuppliedFinding {
 
 const CORE = '@agent-fabric/core';
 const PACKAGES = [CORE, '@agent-fabric/verify', '@agent-fabric/models'];
-const SKIPPED_DIRS = new Set(['.git', '.next', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor']);
+const SKIPPED_DIRS = new Set(['.git', '.next', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', '.venv', 'venv', '__pycache__']);
 const SOURCE_RE = /\.([cm]?[jt]sx?|s?css)$/;
 const TEST_PATH_RE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]+$/;
 const FONT_LOADS = [

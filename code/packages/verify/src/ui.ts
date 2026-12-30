@@ -80,7 +80,7 @@ const UI_SOURCE_DIRS = ['src/app', 'src/components', 'app', 'components'] as con
 const CSS_SOURCE_DIRS = ['src/app', 'src/components', 'app', 'components', 'src/styles', 'styles'] as const;
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
 const CSS_EXTENSIONS = new Set(['.css']);
-const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', '__tests__']);
+const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', '__tests__', '.venv', 'venv', '__pycache__']);
 const TEST_FILE_RE = /\.(?:test|spec)\.[jt]sx?$/i;
 
 const FORBIDDEN_APPSHELL_SLOTS = ['sidebarHeader', 'sidebarFooter', 'topbar', 'header'] as const;

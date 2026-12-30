@@ -16,6 +16,7 @@ const require = createRequire(import.meta.url);
 
 const SKIP_DIRS = new Set([
   'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'test', 'tests', '__tests__',
+  '.venv', 'venv', '__pycache__',
 ]);
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
 const TEST_OR_TYPES_FILE = /\.(test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/;

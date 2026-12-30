@@ -880,6 +880,18 @@ describe('rule logging', () => {
     expect(row(result.output, 'logging')).toEqual([0, 2, 0]);
   });
 
+  it('does not scan Python virtualenvs and caches', async () => {
+    const call = `console.log('third party');\n`;
+    const dir = service({
+      'worker/.venv/lib/python3.13/site-packages/pkg/static/app.js': call,
+      'worker/venv/lib/python3.13/site-packages/pkg/static/app.js': call,
+      'worker/__pycache__/app.js': call,
+    });
+    const result = await run(dir);
+    expect(result.output).not.toContain('console.log in server code');
+    expect(result.ok, result.output).toBe(true);
+  });
+
   it('allows console in client-only helpers without use client, while flagging shared helpers', async () => {
     const dir = service({
       'src/client.tsx': `'use client';\nimport { logClient } from './client-helper';\nimport { logShared } from './shared-helper';\nexport function C() { logClient(); logShared(); return null; }\n`,
