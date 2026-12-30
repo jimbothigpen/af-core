@@ -257,6 +257,18 @@ describe('skills that cannot be served conformantly', () => {
     expect(() => toSkillWireEntry(entry)).toThrow(/invalid YAML frontmatter/);
   });
 
+  it('toSkillWireEntry requires frontmatter.name to be the final segment of a namespaced path (SEP-2640)', () => {
+    const entry = (name: string): SkillCatalogEntry => ({
+      name: 'af-mmry/recall',
+      description: 'd',
+      uri: 'skill://af-mmry/recall/SKILL.md',
+      frontmatter: `name: ${name}\ndescription: d`,
+      files: [],
+    });
+    expect(toSkillWireEntry(entry('recall')).uri).toBe('skill://af-mmry/recall/SKILL.md');
+    expect(() => toSkillWireEntry(entry('af-mmry/recall'))).toThrow(/must equal the skill name/);
+  });
+
   it('toSkillWireEntry throws for an internal entry without frontmatter', () => {
     const entry: SkillCatalogEntry = { name: 'plain', description: 'd', uri: 'skill://plain/SKILL.md', files: [] };
     expect(() => toSkillWireEntry(entry)).toThrow(/no YAML frontmatter/);
