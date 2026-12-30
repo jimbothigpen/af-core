@@ -994,3 +994,75 @@ describe('rule api-coverage', () => {
     expect(broken.some((item) => item.message!.includes('POST /api/undocumented') && item.message!.includes('openapi.json'))).toBe(true);
   });
 });
+
+/** A second process whose image holds no node_modules, in the shape of af-agnt's socket proxy. */
+const proxyFiles: Record<string, string> = {
+  'af-verify.json': JSON.stringify({ processes: [{ entry: 'src/proxy/server.ts', env: 'src/proxy/env.ts' }] }),
+  'src/proxy/env.ts': `
+    export const envContract = {
+      DOCKER_ENGINE_URL: 'Docker engine address',
+      PROXY_HOST: 'listen address',
+      PROXY_PORT: 'listen port',
+    } as const;
+    export function readProxyEnv(env: NodeJS.ProcessEnv = process.env) {
+      return { engineUrl: env.DOCKER_ENGINE_URL, host: env.PROXY_HOST ?? '0.0.0.0', port: Number(process.env.PROXY_PORT ?? 2375) };
+    }`,
+  'src/proxy/server.ts': `
+    import { createServer } from 'node:http';
+    import type { Options } from 'some-types';
+    import { allow } from '../lib/policy.js';
+    import { engine } from './engine.js';
+    import { readProxyEnv } from './env.js';
+    const { host, port } = readProxyEnv();
+    createServer((req, res) => res.end(String(allow(engine, req.url)))).listen(port, host);`,
+  'src/proxy/engine.ts': `import { request } from 'node:http';\nexport const engine = request;`,
+  'src/lib/policy.ts': `import { timingSafeEqual } from 'node:crypto';\nexport const allow = (..._: unknown[]) => Boolean(timingSafeEqual);`,
+  '.env.example': '# DOCKER_ENGINE_URL=unix:///var/run/docker.sock\n# PROXY_HOST=0.0.0.0\n# PROXY_PORT=2375\n',
+};
+
+describe('a package-free second process', () => {
+  it('passes env-read and env-docs with its own env reader and contract', async () => {
+    const result = await run(service(proxyFiles));
+    expect(result.output).not.toContain('FAIL');
+    expect(row(result.output, 'env-read')).toEqual([3, 0, 0]);
+    expect(row(result.output, 'env-docs')).toEqual([3, 0, 0]);
+  });
+
+  it('keeps its names to its own env reader', async () => {
+    const { output } = await run(service({
+      ...proxyFiles,
+      'src/app.ts': 'export const url = process.env.DOCKER_ENGINE_URL;',
+      'src/proxy/engine.ts': `export const engine = process.env.PROXY_HOST;`,
+      'src/proxy/env.ts': proxyFiles['src/proxy/env.ts']!.replace('env.DOCKER_ENGINE_URL', 'env.PROXY_TOKEN'),
+    }));
+    expect(output).toContain('FAIL env-read src/app.ts:1: DOCKER_ENGINE_URL is neither');
+    expect(output).toContain('FAIL env-read src/proxy/engine.ts:1: PROXY_HOST is neither');
+    expect(output).toContain('PROXY_TOKEN is neither in coreEnv nor in the envContract of the process');
+  });
+
+  it.each([
+    ['imports a package', { 'src/lib/policy.ts': `import x from 'left-pad';\nexport const allow = x;` }, 'src/lib/policy.ts loads "left-pad"'],
+    ['loads a package when running', { 'src/proxy/engine.ts': `export const engine = () => import('left-pad');` }, 'loads "left-pad"'],
+    ['loads a name the source does not show', { 'src/proxy/engine.ts': 'export const engine = (name: string) => require(name);' }, 'a module the source does not name'],
+    ['re-exports a package', { 'src/proxy/engine.ts': `export * from 'left-pad';` }, 'loads "left-pad"'],
+    ['imports a file that is not there', { 'src/proxy/engine.ts': `export * from './gone.js';` }, 'loads "./gone.js"'],
+    ['does not load its env reader', { 'src/proxy/server.ts': 'export const nothing = 1;' }, 'is not loaded by'],
+    ['has no env contract', { 'src/proxy/env.ts': 'export const port = process.env.PROXY_PORT;' }, 'envContract'],
+  ])('refuses a process that %s', async (_, files, message) => {
+    const { ok, output } = await run(service({ ...proxyFiles, ...files }));
+    expect(ok).toBe(false);
+    expect(output).toContain('FAIL env-read af-verify.json:1: processes[0]');
+    expect(output).toContain(message);
+    expect(output).toContain('FAIL env-docs .env.example');
+  });
+
+  it.each([
+    [{ processes: {} }, 'processes must be a list'],
+    [{ processes: [{ env: 'src/proxy/env.ts' }] }, 'needs entry and env'],
+    [{ processes: [{ entry: 'src/none.ts', env: 'src/proxy/env.ts' }] }, 'src/none.ts'],
+  ])('refuses the declaration %j', async (declaration, message) => {
+    const { output } = await run(service({ ...proxyFiles, 'af-verify.json': JSON.stringify(declaration) }));
+    expect(output).toContain('FAIL env-read af-verify.json:1: processes');
+    expect(output).toContain(message);
+  });
+});
