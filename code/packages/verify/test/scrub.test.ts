@@ -516,4 +516,54 @@ describe('af-verify scrub', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.each(['.gitignore', '.dockerignore'])('allows env-file ignore patterns in %s', (name) => {
+    const dir = tempDir();
+    try {
+      mkdirSync(join(dir, 'service'));
+      const content = [
+        '# local overrides, copy .env.example to .env.local', // af-verify-scrub-ignore (fixture)
+        'node_modules',
+        '.env',
+        '.env.local', // af-verify-scrub-ignore (fixture)
+        '.env.*.local',
+        '.env*.local',
+        '.env.development.local', // af-verify-scrub-ignore (fixture)
+        '.env.test.local', // af-verify-scrub-ignore (fixture)
+        '.env.production.local', // af-verify-scrub-ignore (fixture)
+        '!.env.local', // af-verify-scrub-ignore (fixture)
+        '/.env.local', // af-verify-scrub-ignore (fixture)
+        '**/.env.local', // af-verify-scrub-ignore (fixture)
+        '**/*.env.local', // af-verify-scrub-ignore (fixture)
+        '',
+      ].join('\n');
+      writeFileSync(join(dir, name), content);
+      writeFileSync(join(dir, 'service', name), content);
+      expect(scanForSecrets([dir])).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['.gitignore', '.dockerignore'])('still flags internal hostnames in %s', (name) => {
+    const dir = tempDir();
+    try {
+      const lines = [
+        '# mirror of db.corp', // af-verify-scrub-ignore (fixture)
+        'printer.local', // af-verify-scrub-ignore (fixture)
+        'env.local', // af-verify-scrub-ignore (fixture)
+        'api.env.local', // af-verify-scrub-ignore (fixture)
+        'https://build.env.local', // af-verify-scrub-ignore (fixture)
+        '.env.internal', // af-verify-scrub-ignore (fixture)
+        '*.local', // af-verify-scrub-ignore (fixture)
+        '.env.local # from nas.lan', // af-verify-scrub-ignore (fixture)
+      ];
+      writeFileSync(join(dir, name), `${lines.join('\n')}\n`);
+      const findings = scanForSecrets([dir]);
+      expect(findings.map((finding) => finding.line)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(findings.every((finding) => finding.kind === 'internal-domain')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

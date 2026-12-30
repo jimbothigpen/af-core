@@ -40,6 +40,8 @@ interface MatchContext {
   line: string;
   /** Offset of the match within `line`. */
   index: number;
+  /** Path of the scanned file, relative to the scanned directory. */
+  file: string;
 }
 
 interface Pattern {
@@ -77,6 +79,23 @@ const HOSTNAME_SUFFIX = /^[A-Za-z0-9_$:/\-]/;
 /** Punctuation that follows a property access expression in code (not prose). */
 const CODE_CONTINUATION = /^\s*[)\]},;?|&=+*<>(\[]/;
 
+/** Files whose lines are path globs, so dotfile names in them are not hostnames. */
+const IGNORE_FILES = new Set(['.gitignore', '.dockerignore']);
+
+/**
+ * In an ignore file, allows the `env[.<mode>].local` tail of a dotenv file name
+ * (`.env*.local` family). The name must start a path segment or glob, so
+ * hostnames that merely end the same way stay flagged.
+ */
+function isEnvFileIgnorePattern(match: string, context: MatchContext): boolean {
+  if (!IGNORE_FILES.has(basename(context.file))) return false;
+  const parts = /^(\*\.)?env(?:\.[A-Za-z0-9_-]+)*\.local$/.exec(match);
+  if (!parts) return false;
+  const before = context.line.slice(0, context.index);
+  // A `*.env…` match already holds the dot; otherwise the dot comes right before it.
+  return (parts[1] ? /(?:^|[\s!/*])$/ : /(?:^|[\s!/*])\.$/).test(before);
+}
+
 /**
  * Allows the Docker container host alias and JS property access (`<obj>.internal`)
  * while still flagging real internal hostnames in strings, URLs
@@ -85,6 +104,7 @@ const CODE_CONTINUATION = /^\s*[)\]},;?|&=+*<>(\[]/;
  */
 function isAllowedInternalDomain(match: string, context: MatchContext): boolean {
   if (match.toLowerCase() === DOCKER_HOST_ALIAS) return true;
+  if (isEnvFileIgnorePattern(match, context)) return true;
   if (!JS_PROPERTY_INTERNAL.test(match)) return false;
   const before = context.line.slice(0, context.index);
   const after = context.line.slice(context.index + match.length);
@@ -294,7 +314,7 @@ export function scanForSecrets(dirs: readonly string[]): ScrubFinding[] {
           for (const found of line.matchAll(pattern.re)) {
             const match = found[0];
             const at = found.index ?? 0;
-            if (pattern.allow?.(match, { line, index: at })) continue;
+            if (pattern.allow?.(match, { line, index: at, file })) continue;
             findings.push({ file, line: index + 1, kind: pattern.name, match });
           }
         }
