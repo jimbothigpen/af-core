@@ -1130,6 +1130,31 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
 
+  entry({
+    id: 'secret-token',
+    area: 'secrets',
+    title: 'Package-free HMAC token signing and constant-time verification',
+    exports: {
+      '@agent-fabric/core/secrets': [
+        'signHmacToken',
+        'signPayload',
+        'timingSafeEqualString',
+        'verifyHmacToken',
+        'verifyPayload',
+      ],
+      '@agent-fabric/core/secrets/token': [
+        'signHmacToken',
+        'signPayload',
+        'timingSafeEqualString',
+        'verifyHmacToken',
+        'verifyPayload',
+      ],
+    },
+    appliesWhen: 'The service or standalone proxy signs or verifies HMAC tokens or payloads.',
+    replaces: ['ad-hoc crypto.createHmac / timingSafeEqual token helpers'],
+    required: false,
+  }),
+
   // ── ai ────────────────────────────────────────────────────────────────────
   entry({
     id: 'ai-client',
