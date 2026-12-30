@@ -227,9 +227,13 @@ describe('shell check CLI args', () => {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
     const result = await shellCheck({
       baseUrl: 'http://service.example.test',
+      loadPlaywright: async () => {
+        throw new Error("Cannot find package 'playwright-core'");
+      },
     })({ cwd: dir, timeoutMs: 5000, verbose: false });
     expect(result.ok).toBe(false);
-    expect(result.detail).toContain('playwright-core');
+    expect(result.detail).toContain('playwright-core is not installed');
+    expect(result.output).toContain('Cannot find package');
   });
 
   it('fails clearly when playwright-core browser launch fails', async () => {

@@ -38,6 +38,8 @@
       "agent-run-files": "The service does not read or write agent run-folder files.",
       "ui-form": "The service delegates settings form rendering to SettingsPage in @agent-fabric/core/ui.",
       "ui-dialog": "The service delegates modal and one-time secret dialogs to @agent-fabric/core/ui.",
+      "ui-table": "The service delegates tabular user display to UsersView in @agent-fabric/core/ui.",
+      "ui-search": "The service delegates user list search/filtering to UsersView in @agent-fabric/core/ui.",
       "a2a-server": "The service exposes no Agent-to-Agent endpoint or Agent Card.",
       "secret-encryption": "The service encrypts nothing itself; ConfigManager and the MCP server registry encrypt the saved keys."
     }

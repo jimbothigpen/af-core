@@ -113,10 +113,10 @@ interface Locator {
 }
 
 interface Page extends Pick<Locator, 'locator' | 'getByRole' | 'getByLabel'> {
-  goto(url: string, options?: { waitUntil?: 'load' | 'networkidle' }): Promise<{ status(): number } | null>;
-  reload(options?: { waitUntil?: 'load' | 'networkidle' }): Promise<unknown>;
+  goto(url: string, options?: { waitUntil?: 'domcontentloaded' }): Promise<{ status(): number } | null>;
+  reload(options?: { waitUntil?: 'domcontentloaded' }): Promise<unknown>;
   waitForURL(url: (url: URL) => boolean): Promise<void>;
-  waitForLoadState(state: 'networkidle'): Promise<void>;
+  waitForLoadState(state: 'load'): Promise<void>;
   url(): string;
   evaluate<T, Arg>(fn: (arg: Arg) => T | Promise<T>, arg: Arg): Promise<T>;
   on(event: 'console', listener: (message: { type(): string; text(): string; location(): { url: string } }) => void): void;
@@ -223,19 +223,44 @@ async function newPage(context: WalkContext, options?: Parameters<Browser['newCo
   const browserContext = await context.browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
   const page = await browserContext.newPage();
   page.setDefaultTimeout(context.timeoutMs);
-  page.on('request', (request) => noteApiRequest(context.apiRequests, context.base, request.method(), request.url()));
+  page.on('request', (request) => {
+    lastRequest.set(page, Date.now());
+    noteApiRequest(context.apiRequests, context.base, request.method(), request.url());
+  });
   return { browserContext, page };
+}
+
+/** When each page last started a request. */
+const lastRequest = new WeakMap<Page, number>();
+const QUIET_MS = 500;
+const SETTLE_MS = 5_000;
+
+/**
+ * Waits for the page's content: loaded, showing text, and starting no more
+ * requests. An open event stream (SSE) does not hold this up, as it would hold
+ * up an idle network. A page that keeps polling goes on after `SETTLE_MS`.
+ */
+async function ready(context: WalkContext, page: Page): Promise<void> {
+  await page.waitForLoadState('load');
+  await until(context, 'the page shows no content', async () => (await page.locator('body').innerText()).trim() !== '');
+  const deadline = Date.now() + SETTLE_MS;
+  while (Date.now() - (lastRequest.get(page) ?? 0) < QUIET_MS && Date.now() < deadline) {
+    await new Promise((done) => setTimeout(done, 100));
+  }
 }
 
 async function open(context: WalkContext, page: Page, path: string): Promise<number> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const response = await page.goto(`${context.base}${path}`, { waitUntil: 'networkidle' });
-      return response?.status() ?? 200;
+      const response = await page.goto(`${context.base}${path}`, { waitUntil: 'domcontentloaded' });
+      const status = response?.status() ?? 200;
+      // An error answer may have an empty body; the caller reports its status.
+      if (status < 400) await ready(context, page);
+      return status;
     } catch (error) {
       // The app's own navigation after sign-in or sign-out may still be on its way.
       if (attempt === 3 || !/interrupted by another navigation|ERR_ABORTED/.test(String(error))) throw error;
-      await page.waitForLoadState('networkidle');
+      await page.waitForLoadState('load');
     }
   }
 }
@@ -269,8 +294,9 @@ async function signedIn(page: Page): Promise<boolean> {
 async function signIn(context: WalkContext, page: Page, account: Account): Promise<void> {
   await open(context, page, '/login');
   const username = field(page, 'Username');
+  const toggle = button(page, 'Local admin sign in');
+  await until(context, 'the sign-in page has no Username field', async () => (await username.count()) + (await toggle.count()) > 0);
   if (!(await username.count())) {
-    const toggle = button(page, 'Local admin sign in');
     if (await toggle.count()) await toggle.click();
   }
   await fill(username, account.username, 'the sign-in page has no Username field');
@@ -279,7 +305,7 @@ async function signIn(context: WalkContext, page: Page, account: Account): Promi
   await page.waitForURL((url) => !url.pathname.startsWith('/login')).catch(() => {
     throw new Error(`sign-in of ${account.username} stays on the sign-in page`);
   });
-  await page.waitForLoadState('networkidle');
+  await ready(context, page);
   need(await signedIn(page), `no session after sign-in of ${account.username}`);
 }
 
@@ -595,7 +621,7 @@ export const WALK_STEPS: readonly WalkStep[] = [
       await click(button(page, 'Sign out'), 'there is no Sign out button');
       await until(context, 'Sign out leaves the session', async () => !(await signedIn(page)));
       await until(context, 'the page still offers Sign out after signing out', async () => (await button(page, 'Sign out').count()) === 0);
-      await page.waitForLoadState('networkidle');
+      await ready(context, page);
       await signIn(context, page, walker);
       expect(context, '1', /login|sign_?in/, /logout|sign_?out/);
     },
@@ -847,8 +873,9 @@ export const WALK_STEPS: readonly WalkStep[] = [
       }
       const typed = await input.inputValue();
       await until(context, 'the search is not in the address', async () => new URL(page.url()).searchParams.get('q') === typed);
-      await page.reload({ waitUntil: 'networkidle' });
-      need((await input.inputValue()) === typed, 'the search is lost on reload');
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await ready(context, page);
+      await until(context, 'the search is lost on reload', async () => (await input.inputValue()) === typed);
     },
   },
   {

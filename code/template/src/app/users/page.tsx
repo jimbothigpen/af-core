@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { pageMetadata } from '@agent-fabric/core/icons';
-import { AuthGate } from '@agent-fabric/core/ui';
-import { UsersView } from '@/components/users-view';
+import { AuthGate, UsersView } from '@agent-fabric/core/ui';
 
 export const metadata: Metadata = pageMetadata('Users');
 

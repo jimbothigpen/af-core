@@ -215,8 +215,11 @@ describe('walk step 11 login page', () => {
         isSettings.value = new URL(url).pathname === '/settings';
         return { status: () => 200 };
       },
+      waitForLoadState: async () => {},
       locator: (selector: string) =>
-        makeLocator(() => isSettings.value && selector === '[data-component="settings-page"]'),
+        selector === 'body'
+          ? { innerText: async () => 'page' }
+          : makeLocator(() => isSettings.value && selector === '[data-component="settings-page"]'),
       getByRole: (role: string, options?: { name?: string | RegExp }) => {
         if (role === 'button' && options?.name === 'Sign in with SSO') {
           return makeLocator(() => !isSettings.value && state.ssoButton);
@@ -367,5 +370,118 @@ describe('walk step 11 login page', () => {
       },
     }));
     expect(result.status).toBe('missing');
+  });
+});
+
+describe('walk with a long-lived connection (SSE)', () => {
+  /**
+   * A page that holds an open event stream: the network is never idle, so any
+   * wait for `networkidle` times out as it does in Playwright. Its content comes
+   * a moment after the load event, as on a client-rendered page.
+   */
+  function ssePage() {
+    const late = 150;
+    const state = { signedIn: false, path: '/', query: '', renderedAt: 0, waits: [] as string[] };
+    const rendered = () => Date.now() >= state.renderedAt;
+    const navigate = (waitUntil?: string) => {
+      state.waits.push(waitUntil ?? 'load');
+      if (waitUntil === 'networkidle') throw new Error('page.goto: Timeout 500ms exceeded.');
+      state.renderedAt = Date.now() + late;
+    };
+    const locator = (name: string): any => {
+      const present = () => {
+        if (!rendered()) return false;
+        if (name === 'Sign out') return state.signedIn;
+        return true;
+      };
+      const loc: any = {
+        first: () => loc,
+        last: () => loc,
+        filter: () => loc,
+        locator: (selector: string) => locator(selector),
+        getByRole: (role: string, options?: { name?: string }) => locator(options?.name ?? role),
+        getByLabel: (label: RegExp) => locator(String(label)),
+        count: async () => (present() ? 1 : 0),
+        waitFor: async () => {
+          const deadline = Date.now() + 500;
+          while (!present()) {
+            if (Date.now() > deadline) throw new Error('element not visible');
+            await new Promise((done) => setTimeout(done, 20));
+          }
+        },
+        click: async () => {
+          if (name === 'Sign in') {
+            state.signedIn = true;
+            state.path = '/';
+          }
+          if (name === 'Sign out') state.signedIn = false;
+        },
+        fill: async (value: string) => {
+          if (name === 'input[type="search"]') state.query = value;
+        },
+        selectOption: async () => {},
+        inputValue: async () => (rendered() ? state.query : ''),
+        innerText: async () => (rendered() ? 'Sign-in' : ''),
+      };
+      return loc;
+    };
+    const page: any = {
+      setDefaultTimeout: () => {},
+      on: () => {},
+      goto: async (url: string, options?: { waitUntil?: string }) => {
+        state.path = new URL(url).pathname;
+        navigate(options?.waitUntil);
+        return { status: () => 200 };
+      },
+      reload: async (options?: { waitUntil?: string }) => navigate(options?.waitUntil),
+      waitForURL: async () => {},
+      waitForLoadState: async (wait?: string) => {
+        state.waits.push(wait ?? 'load');
+        if (wait === 'networkidle') throw new Error('page.waitForLoadState: Timeout 500ms exceeded.');
+      },
+      url: () => `http://walk.test${state.path}${state.query ? `?q=${state.query}` : ''}`,
+      evaluate: async () => ({ status: 200, body: state.signedIn ? { user: {} } : null }),
+      locator: (selector: string) => locator(selector),
+      getByRole: (role: string, options?: { name?: string }) => locator(options?.name ?? role),
+      getByLabel: (label: RegExp) => locator(String(label)),
+    };
+    return { page, state };
+  }
+
+  async function runStep(id: string) {
+    const { page, state } = ssePage();
+    state.signedIn = true;
+    const browserContext = { newPage: async () => page, close: async () => {}, cookies: async () => [], addCookies: async () => {} };
+    const [result] = await runWalkSteps(
+      [WALK_STEPS.find((s) => s.id === id)!],
+      {
+        base: 'http://walk.test',
+        browser: { newContext: async () => browserContext, close: async () => {} } as any,
+        write: true,
+        timeoutMs: 1_000,
+        cookies: [],
+        page,
+        session: browserContext as any,
+        created: [],
+        undo: [],
+        expected: [],
+        apiRequests: [],
+      },
+      { write: true },
+    );
+    return { result: result!, waits: state.waits };
+  }
+
+  it('signs in, out and in again without waiting for an idle network', async () => {
+    const { result, waits } = await runStep('1');
+    expect(result).toEqual({ id: '1', title: expect.any(String), status: 'passed' });
+    expect(waits).not.toContain('networkidle');
+    expect(waits).toContain('domcontentloaded');
+  });
+
+  it('navigates and reloads without waiting for an idle network', async () => {
+    const { result, waits } = await runStep('10');
+    expect(result).toEqual({ id: '10', title: expect.any(String), status: 'passed' });
+    expect(waits).not.toContain('networkidle');
   });
 });
