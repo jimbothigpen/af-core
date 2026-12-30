@@ -904,3 +904,48 @@ describe('createMcpClient live messages', () => {
     ]);
   });
 });
+
+describe('callToolJson', () => {
+  const closers: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (closers.length > 0) await closers.pop()!();
+  });
+
+  async function clientAnswering(result: Record<string, unknown>) {
+    const server = await startServer(async (request) => {
+      const { id } = await request.json() as { id: number };
+      return Response.json({ jsonrpc: '2.0', id, result });
+    });
+    closers.push(server.close);
+    return createMcpClient({ url: server.url, egress: 'private' });
+  }
+
+  it('returns structuredContent before the text content', async () => {
+    const client = await clientAnswering({ content: [{ type: 'text', text: '{"a":2}' }], structuredContent: { a: 1 } });
+    await expect(client.callToolJson('t')).resolves.toEqual({ a: 1 });
+  });
+
+  it('parses the first text content item', async () => {
+    const client = await clientAnswering({
+      content: [{ type: 'image' }, { type: 'text', text: '[1,2]' }, { type: 'text', text: 'no' }],
+    });
+    await expect(client.callToolJson<number[]>('t', { q: 1 })).resolves.toEqual([1, 2]);
+  });
+
+  it.each([
+    ['no content', {}],
+    ['no text item', { content: [{ type: 'image' }] }],
+    ['invalid JSON', { content: [{ type: 'text', text: 'private-body-marker' }] }],
+  ])('throws McpProtocolError for %s', async (_label, result) => {
+    const client = await clientAnswering(result);
+    const error = await client.callToolJson('t').catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(mcp.McpProtocolError);
+    expect(String(error)).not.toContain('private-body-marker');
+  });
+
+  it('passes McpToolError through', async () => {
+    const client = await clientAnswering({ isError: true, content: [{ type: 'text', text: 'boom' }] });
+    await expect(client.callToolJson('t')).rejects.toBeInstanceOf(McpToolError);
+  });
+});

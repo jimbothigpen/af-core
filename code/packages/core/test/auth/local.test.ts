@@ -28,6 +28,7 @@ import {
 } from '../../src/auth/local.js';
 import { createDbLocalUserStore } from '../../src/auth/localDb.js';
 import { createSessionManager } from '../../src/auth/session.js';
+import { readSession } from '../../src/auth/index.js';
 
 // Watches every scrypt derivation; `delayMs` stands in for a loaded runner.
 const kdf = vi.hoisted(() => ({ calls: [] as string[], delayMs: null as null | (() => number) }));
@@ -1095,5 +1096,87 @@ describe('createLocalUserSession name', () => {
     expect(await nameOf('Alice Example')).toBe('Alice Example');
     expect(await nameOf(null)).toBe('alice');
     expect(await nameOf('  ')).toBe('alice');
+  });
+});
+
+describe('readSession', () => {
+  const COOKIE = 'af_testsvc_session';
+  const newManager = () => createSessionManager({ service: 'testsvc', secret: 'x7Qm2Lp9Vz4Kd8Rt3Wn6Yb1Hc5Jf0Sg-read' });
+  const requestWith = (setCookie: string) =>
+    new Request('http://localhost/', { headers: { cookie: setCookie.split(';')[0]! } });
+  const user = { id: 'usr-1', role: 'admin' as const, tenantId: 'acme', username: 'alice', sessionVersion: 1 };
+  const storeWith = (record: Partial<LocalUserRecord> | null) => {
+    const findById = vi.fn(async () => record as LocalUserRecord | null);
+    return { findById, store: { findById, findByUsername: async () => null } as unknown as LocalUserStore };
+  };
+
+  it('returns null without reading the session manager when the cookie is absent', async () => {
+    const get = vi.fn(() => null);
+    const sessionManager = { ...newManager(), get };
+    expect(await readSession(new Request('http://localhost/'), { cookieName: COOKIE, sessionManager })).toBeNull();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('returns null for a cookie that does not verify', async () => {
+    const request = new Request('http://localhost/', { headers: { cookie: `${COOKIE}=nonsense` } });
+    expect(await readSession(request, { cookieName: COOKIE, sessionManager: newManager() })).toBeNull();
+  });
+
+  it('maps a session to the default user', async () => {
+    const sessionManager = newManager();
+    const { setCookie } = createLocalUserSession(sessionManager, user);
+    expect(await readSession(requestWith(setCookie), { cookieName: COOKIE, sessionManager })).toEqual({
+      id: 'usr-1',
+      username: 'alice',
+      role: 'admin',
+      tenantId: 'acme',
+      authMethod: 'local',
+    });
+  });
+
+  it('takes the role of a local session from the live record', async () => {
+    const sessionManager = newManager();
+    const { setCookie } = createLocalUserSession(sessionManager, user);
+    const { store } = storeWith({ ...user, role: 'user', isActive: true });
+    const read = await readSession(requestWith(setCookie), { cookieName: COOKIE, sessionManager, localUserStore: store });
+    expect(read).toMatchObject({ id: 'usr-1', role: 'user' });
+  });
+
+  it.each([
+    ['missing', null],
+    ['disabled', { ...user, isActive: false }],
+    ['revoked', { ...user, isActive: true, sessionVersion: 2 }],
+  ])('returns null for a local session of a %s user', async (_label, record) => {
+    const sessionManager = newManager();
+    const { setCookie } = createLocalUserSession(sessionManager, user);
+    const { store } = storeWith(record);
+    expect(
+      await readSession(requestWith(setCookie), { cookieName: COOKIE, sessionManager, localUserStore: store }),
+    ).toBeNull();
+  });
+
+  it.each([
+    ['a local session without sessionVersion', { authMethod: 'local', role: 'admin' }],
+    ['an oidc session', { authMethod: 'oidc', role: 'admin', sessionVersion: 1 }],
+  ])('does not check the local store for %s', async (_label, data) => {
+    const sessionManager = newManager();
+    const { setCookie } = sessionManager.create({ sub: 'env:admin', ...data });
+    const { store, findById } = storeWith(null);
+    const read = await readSession(requestWith(setCookie), { cookieName: COOKIE, sessionManager, localUserStore: store });
+    expect(read).toMatchObject({ id: 'env:admin', role: 'admin', authMethod: data.authMethod });
+    expect(findById).not.toHaveBeenCalled();
+  });
+
+  it('applies mapUser to the payload and the verified actor', async () => {
+    const sessionManager = newManager();
+    const { setCookie } = createLocalUserSession(sessionManager, user);
+    const { store } = storeWith({ ...user, isActive: true });
+    const read = await readSession<string>(requestWith(setCookie), {
+      cookieName: COOKIE,
+      sessionManager,
+      localUserStore: store,
+      mapUser: (payload, actor) => `${payload.sub}:${actor?.roles?.join(',')}`,
+    });
+    expect(read).toBe('usr-1:admin');
   });
 });
