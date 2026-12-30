@@ -61,6 +61,7 @@ const coreCodes = {
   idempotency_in_progress: { status: 409, meaning: 'The request is still running' },
   idempotency_expired: { status: 409, meaning: 'The request reservation expired' },
   csrf_rejected: { status: 403, meaning: 'Cross-site request rejected' },
+  infra_config_locked: { status: 403, meaning: 'Infrastructure settings are locked by INFRA_CONFIG_LOCKED' },
   csrf_origin_mismatch: { status: 403, meaning: 'Sign-in from a foreign origin' },
   forbidden_origin: { status: 403, meaning: 'The Origin header is not allowed' },
   local_login_disabled: { status: 403, meaning: 'Local login is switched off' },
