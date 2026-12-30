@@ -962,6 +962,17 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['custom idempotency_keys tables', 'Redis SETNX request dedupe'],
     required: false,
   }),
+  entry({
+    id: 'background-jobs',
+    area: 'ops',
+    title: 'In-process background job and interval runners',
+    exports: {
+      '@agent-fabric/core/ops': ['createIntervalRunner', 'createJobRunner'],
+    },
+    appliesWhen: 'The service runs in-process background jobs or periodic interval tasks with cancellation.',
+    replaces: ['custom setInterval task loops', 'ad-hoc in-memory job queues'],
+    required: false,
+  }),
 
   // ── net ───────────────────────────────────────────────────────────────────
   entry({
