@@ -463,7 +463,7 @@ export function createScopeMatcher(options: McpScopeMatcherOptions = {}): McpSco
 /** Default scope matcher: exact match plus `admin` and `*` super-scopes. */
 export const defaultScopeMatcher: McpScopeMatcher = createScopeMatcher();
 
-function resolveScopeMatcher(option?: McpScopeMatcher | McpScopeMatcherOptions): McpScopeMatcher {
+export function resolveScopeMatcher(option?: McpScopeMatcher | McpScopeMatcherOptions): McpScopeMatcher {
   if (typeof option === 'function') return option;
   if (option && typeof option === 'object') return createScopeMatcher(option);
   return defaultScopeMatcher;
