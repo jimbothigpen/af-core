@@ -123,6 +123,28 @@ it('reads SQLite structure, leaves rows untouched and checks the template-shaped
   expect(reread.prepare('SELECT count(*) AS n FROM widgets').get()).toEqual({ n: 1 }); reread.close();
 });
 
+it.each([0, 1])('checks an actual converted database with %i rows without changing its retained backup', async (rows) => {
+  const file = join(fixture(), 'converted.sqlite');
+  const db = await coreDb.createDbClient({ backend: 'sqlite', sqlitePath: file, env: {} });
+  if (db.backend !== 'sqlite') throw new Error('expected sqlite');
+  db.sqlite.exec('CREATE TABLE app_config (key text, value text)');
+  if (rows) db.sqlite.prepare('INSERT INTO app_config VALUES (?, ?)').run('legacy', 'retained');
+  await coreDb.withTransaction(db, (tx) => coreDb.convertTable(tx, {
+    table: 'app_config',
+    columns: { key: 'key', value: 'value', is_secret: () => 0, tenant_id: () => 'default', created_at: () => 1, updated_at: () => 1 },
+  }));
+  await db.close();
+  const result = await dbCheck(fixture(), { dbFile: file })({ cwd: fixture(), timeoutMs: 1000, verbose: false });
+  expect(result.ok, result.output).toBe(true);
+  expect(result.output).toContain('core table, not compared: app_config_before_core');
+  const backup = new Database(file, { readonly: true });
+  try {
+    expect(backup.prepare('SELECT * FROM app_config_before_core').all()).toEqual(rows ? [{ key: 'legacy', value: 'retained' }] : []);
+  } finally {
+    backup.close();
+  }
+});
+
 it('fails closed on malformed exceptions and redacts connection failures', async () => {
   const dir = fixture(); const file = join(dir, 'url');
   writeFileSync(file, 'postgres://private:password@127.0.0.1:1/private');
