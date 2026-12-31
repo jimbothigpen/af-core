@@ -237,6 +237,105 @@ describe('MCP Events webhooks (SEP-3415)', () => {
     return { db, store, encryptionKey };
   }
 
+  function createResumingHandler(store: SqlWebhookSubscriptionStore, ttlMs = 60_000) {
+    return createMcpHandler({
+      name: 'webhooks-close',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+      eventOptions: { webhooks: { store, ttlMs, isStillAllowed: () => true } },
+      events: [makeOrderEvent([])],
+    });
+  }
+
+  it('close() before the first resume round keeps both timers from starting one', async () => {
+    const { store } = await createSharedStore();
+    const list = vi.spyOn(store, 'listByName');
+    const handler = createResumingHandler(store, 200);
+
+    await handler.close();
+    await sleep(350);
+
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('close() stops the scheduled resume rounds', async () => {
+    const { store } = await createSharedStore();
+    const list = vi.spyOn(store, 'listByName');
+    const handler = createResumingHandler(store, 200);
+    await waitFor(() => list.mock.calls.length >= 2);
+
+    await handler.close();
+    const calls = list.mock.calls.length;
+    await sleep(350);
+
+    expect(list).toHaveBeenCalledTimes(calls);
+  });
+
+  it('every close() call waits for the running resume round', async () => {
+    const { store } = await createSharedStore();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = false;
+    const list = vi.spyOn(store, 'listByName').mockImplementation(async function* () {
+      entered = true;
+      await gate;
+    });
+    const handler = createResumingHandler(store, 200);
+    await waitFor(() => entered);
+
+    let settled = 0;
+    const first = handler.close().then(() => settled++);
+    const second = handler.close().then(() => settled++);
+    // Long enough for the interval to fire while the round is still running.
+    await sleep(120);
+    expect(settled).toBe(0);
+
+    release();
+    await Promise.all([first, second]);
+    await handler.close();
+    await sleep(120);
+
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('close() resolves after a resume round that fails', async () => {
+    const { store } = await createSharedStore();
+    let fail!: (error: Error) => void;
+    const gate = new Promise<void>((_, reject) => {
+      fail = reject;
+    });
+    let entered = false;
+    vi.spyOn(store, 'listByName').mockImplementation(async function* () {
+      entered = true;
+      await gate;
+    });
+    const handler = createResumingHandler(store);
+    await waitFor(() => entered);
+
+    const closed = handler.close();
+    fail(new Error('store away'));
+
+    await expect(closed).resolves.toBeUndefined();
+  });
+
+  it('close() resolves without events, and the handler still answers requests', async () => {
+    const handler = createMcpHandler({
+      name: 'webhooks-close-plain',
+      version: '1.0.0',
+      authenticate: () => null,
+      tools: [],
+    });
+
+    await handler.close();
+    await handler.close();
+
+    const response = await handler(new Request(ENDPOINT, { method: 'POST' }));
+    expect(response.status).toBe(401);
+  });
+
   it('offers no webhook delivery while eventOptions.webhooks is off', async () => {
     const eventStore: Array<{ id: string; tenantId: string; orderId: string }> = [];
     const handler = createMcpHandler({
