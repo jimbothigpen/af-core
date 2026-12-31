@@ -27,6 +27,11 @@
       "import": "./dist/config/index.js",
       "default": "./dist/config/index.js"
     },
+    "./config/env": {
+      "types": "./dist/config/env.d.ts",
+      "import": "./dist/config/env.js",
+      "default": "./dist/config/env.js"
+    },
     "./config/schema": {
       "types": "./dist/config/schema.d.ts",
       "import": "./dist/config/schema.js",

@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/config/env` with the env readers (`getEnvOrFile`, `requireEnvOrFile`, `getEnvBool`, `getEnvInt`, `getEnvBoolStrict`, `getEnvIntStrict`). A bundled helper that imports it no longer pulls in `drizzle-orm`.
 - **Non-breaking** (`@agent-fabric/core`): `createInfraSettingsRoutes` takes a `store` and does the masking, allowed values, secret rules, health checks and connection tests itself, so a service drops its own glue. No disk is needed. See [infra-settings](../docs/adoption/infra-settings.md).
 - **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/protocol` with `createChatCompletionsHandler`, `createModelsHandler` and `createAgUiHandler` for `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}`; the service supplies the model or agent callback. (`49cc6efe`)
 

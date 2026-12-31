@@ -42,6 +42,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL; SQLite for development and tests), `assertProductionDatabase` (start check that refuses SQLite in production), `createDbSingleton`, `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
 - `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), `ConfigManager`, and `createDbConfigStore`.
+- `@agent-fabric/core/config/env` — the env readers (`getEnvOrFile`, `requireEnvOrFile`, `getEnvBool`, `getEnvInt` and the strict variants) with Node built-ins as their only imports, so a standalone helper can bundle them without the database stack. `@agent-fabric/core/config` exports the same functions.
 - `@agent-fabric/core/config/schema` — browser-safe settings schema helpers (`defineSettings`, `UnknownSettingError`, and schema types).
 - `@agent-fabric/core/auth` — OIDC (PKCE + JWKS), local user authentication (`authenticateLocalUser`, `resolveLocalUserStore`, `createDbLocalUserStore`, `createCompositeLocalUserStore`, `createLocalUsersHandlers`, `createLocalUsersRouter`, `createLocalSessionAuthenticator`), purpose-bound `v2` and server-side opaque sessions (`createSessionManager`, `createLogoutHandler`, `createSqlSessionStore`, `createRedisSessionStore` with `cookieName`, `idleTimeoutSeconds`, `secrets: [current, previous?]`, validation via `assertSecrets` from `/config`, `assertProductionAuthSecrets`, `resolveSessionSecret`, and `Secure` default `true` unless `publicUrl` starts with `http://`), login rate limiting (`throttleLocalLogin`, `throttleLocalLoginAsync`), scoped API keys (`authenticateApiKey`, `authenticateActor`, `authenticateCoreRouteActor`), CSRF (`assertCsrf`), and audit logging.
 - `@agent-fabric/core/mcp` — Streamable HTTP MCP handlers (`createMcpHandler`, `createLazyMcpGatewayHandler`, `createScopeMatcher`), Streamable HTTP MCP client (`createMcpClient`, `McpToolError`), RFC 9728 OAuth Protected Resource Metadata (`createProtectedResourceMetadataHandler`, `formatBearerWwwAuthenticate`), output budgets (`applyOutputBudget`, `assertOutputBudget`), cursor pagination (`paginate`), and `SEP-2640` skill resources. `createMcpHandler` takes an optional `toolPrefix` (every tool name must start with `<prefix>_`).
@@ -248,7 +249,8 @@ package is not there. This applies to the proxies of `af-agnt` and `af-orch`:
   example `esbuild <entry> --bundle --platform=node --format=esm`) so the image
   needs no `node_modules`, and remove its `processes` entry. `af-verify` then
   checks it like any other service code, including the environment rules for its
-  env reader.
+  env reader. The env reader itself can come from `@agent-fabric/core/config/env`,
+  which bundles the same way.
 
 `secret-encryption` covers the whole service. Drop the exception only when no
 file of the service, the proxy included, has its own `timingSafeEqual` or
