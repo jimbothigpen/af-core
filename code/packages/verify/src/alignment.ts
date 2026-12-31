@@ -77,8 +77,8 @@ export interface AlignmentCheckOptions {
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.venv', 'venv', '__pycache__']);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 /** Code that is not the running service. It counts as use only for `TEST_AREA` and `SCRIPT_AREAS`. */
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
-const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
+export const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
+export const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
 const TEST_AREA = 'testing';
 /** Areas whose parts are meant for build scripts too. */
 const SCRIPT_AREAS = new Set(['ui', TEST_AREA]);
@@ -88,13 +88,13 @@ const require = createRequire(import.meta.url);
 let typescript: typeof ts | undefined;
 const getTs = (): typeof ts => (typescript ??= require('typescript') as typeof ts);
 
-interface Source {
+export interface Source {
   file: string;
   text: string;
   ast: ts.SourceFile;
 }
 
-function collectFiles(root: string): string[] {
+export function collectFiles(root: string): string[] {
   const found: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -110,7 +110,7 @@ function collectFiles(root: string): string[] {
   return found.sort();
 }
 
-function parseSources(dir: string, files: readonly string[]): Source[] {
+export function parseSources(dir: string, files: readonly string[]): Source[] {
   const t = getTs();
   return files
     .filter((file) => SOURCE_EXTENSIONS.has(extname(file)) && !/\.d\.[cm]?ts$/.test(file))
@@ -121,7 +121,7 @@ function parseSources(dir: string, files: readonly string[]): Source[] {
     });
 }
 
-function walkNodes(node: ts.Node, visit: (node: ts.Node) => void): void {
+export function walkNodes(node: ts.Node, visit: (node: ts.Node) => void): void {
   visit(node);
   node.forEachChild((child) => walkNodes(child, visit));
 }
@@ -135,7 +135,7 @@ function literalText(node: ts.Node | undefined): string | undefined {
 
 // ── imports ────────────────────────────────────────────────────────────────
 
-interface Imported {
+export interface Imported {
   module: string;
   /** `undefined` when only the module is known to be loaded. */
   name?: string;
@@ -178,7 +178,7 @@ function membersOf(binding: ts.BindingName, scope: ts.Node): Array<{ name: strin
 }
 
 /** Runtime imports of one file; type-only imports load nothing. */
-function importsOf({ ast }: Source): Imported[] {
+export function importsOf({ ast }: Source): Imported[] {
   const t = getTs();
   const found: Imported[] = [];
   walkNodes(ast, (node) => {
@@ -230,7 +230,7 @@ function importsOf({ ast }: Source): Imported[] {
 
 // ── own versions ───────────────────────────────────────────────────────────
 
-interface Scan {
+export interface Scan {
   source: Source;
   imports: Imported[];
 }
@@ -1292,8 +1292,13 @@ const HANDLERS = 'createOidcHandlers';
 
 const makesHandlers = (item: Imported): boolean => item.name === HANDLERS && item.module.startsWith('@agent-fabric/core');
 
-/** Whether a Next route file answers `address`; a catch-all does when it reaches the handlers. */
-function routeFileAnswers(scan: Scan, address: string, scans: readonly Scan[], files: ReadonlySet<string>): boolean {
+/**
+ * Whether a Next route file answers `address`. A file for that very address does;
+ * a catch-all above it does when it reaches what `makes` names.
+ */
+export function routeFileAnswers(
+  scan: Scan, address: string, scans: readonly Scan[], files: ReadonlySet<string>, makes: (item: Imported) => boolean,
+): boolean {
   const { file } = scan.source;
   const route = /^(?:src\/)?(?:app\/(.*\/)?route|pages\/(.*))\.[cm]?[jt]sx?$/.exec(file.slice(packageRoot(file, files).length));
   if (!route) return false;
@@ -1302,15 +1307,17 @@ function routeFileAnswers(scan: Scan, address: string, scans: readonly Scan[], f
   const wanted = address.slice(1).split('/');
   const rest = segments.findIndex((segment) => /^\[\[?\.\.\./.test(segment));
   const matches = (segment: string, i: number): boolean => segment === wanted[i] || /^\[[^.]/.test(segment);
-  if (rest < 0 && segments.length === wanted.length && segments.every((segment, i) => segment === wanted[i])) return true;
+  const literal = rest < 0 ? segments : segments.slice(0, rest);
+  if (literal.length === wanted.length && literal.every((segment, i) => segment === wanted[i]) &&
+    (rest < 0 || segments[rest]!.startsWith('[['))) return true;
   const catchAll = rest < 0
     ? segments.length === wanted.length && segments.every(matches)
     : segments.slice(0, rest).every(matches) && (rest < wanted.length || segments[rest]!.startsWith('[['));
-  return catchAll && reached(scan, scans).some((next) => next.imports.some(makesHandlers));
+  return catchAll && reached(scan, scans).some((next) => next.imports.some(makes));
 }
 
 /** A file and what it imports locally. */
-function reached(start: Scan, scans: readonly Scan[]): Scan[] {
+export function reached(start: Scan, scans: readonly Scan[]): Scan[] {
   const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));
   const known = new Set(byFile.keys());
   const seen = new Set<Scan>([start]);
@@ -1327,7 +1334,7 @@ function reached(start: Scan, scans: readonly Scan[]): Scan[] {
  * The addresses a program's source answers: texts and patterns that are a path.
  * A full URL or a redirect address says where to go, not what is answered.
  */
-function programPaths(scans: readonly Scan[]): string[] {
+export function programPaths(scans: readonly Scan[]): string[] {
   const t = getTs();
   const paths: string[] = [];
   for (const { source } of scans) {
@@ -1344,10 +1351,10 @@ function programPaths(scans: readonly Scan[]): string[] {
 }
 
 /** A prefix or pattern that takes every address below sign-on. */
-const BELOW_SIGN_ON_RE = /^\/api\/auth(?:\/oidc\/(?:$|\*|:|\(|\.\*)|\/\*)/;
+export const BELOW_SIGN_ON_RE = /^\/api\/auth(?:\/oidc\/(?:$|\*|:|\(|\.\*)|\/\*)/;
 
 /** The scan of `walk.start` of af-verify.json, when the service has its own start program. */
-function startProgram(dir: string, scans: readonly Scan[], errors: string[]): Scan | undefined {
+export function startProgram(dir: string, scans: readonly Scan[], errors: string[]): Scan | undefined {
   try {
     const config = JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as { walk?: { start?: unknown } } | null;
     if (config?.walk?.start === undefined) return undefined;
@@ -1375,7 +1382,7 @@ function signOnRoutes(dir: string, scans: readonly Scan[], files: readonly strin
   const start = startProgram(dir, scans, errors);
   const paths = start ? programPaths(reached(start, scans)) : [];
   const missing = SIGN_ON_ROUTES.filter((address) =>
-    !running.some((scan) => routeFileAnswers(scan, address, scans, known)) &&
+    !running.some((scan) => routeFileAnswers(scan, address, scans, known, makesHandlers)) &&
     !paths.some((path) => path.replace(/\/?(?:\?.*)?$/, '') === address || BELOW_SIGN_ON_RE.test(path)));
   return { places, missing };
 }

@@ -8,6 +8,8 @@
 
 ### Changed
 
+- **Breaking** (`@agent-fabric/verify`): the new check `settings-sections` runs by default and fails a service with a web interface that lacks a standard settings section or the API route behind it. A locked `unavailable` placeholder, an exception only in the source and `alignment.noPlace` do not excuse it. Add the section and route, or an approved exception (`settingsSections.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
+- **Non-breaking** (`af-template`): serves `/api/infra-settings` (read and test; saving is locked) and shows the Infrastructure section.
 - **Breaking** (`@agent-fabric/verify`): rule 9 accepts those four addresses and fails a route there that does not use the matching handler of `@agent-fabric/core/protocol`. A service with its own implementation moves to the handler or declares a `rule-9` exception. (`49cc6efe`)
 ## 0.4.27 — 2026-12-31
 
