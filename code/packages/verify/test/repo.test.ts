@@ -98,6 +98,21 @@ describe('rule 2: packages', () => {
     });
     expect(checkRepo(dir).findings).toEqual([]);
   });
+
+  it('rejects a playwright-core range other than "1.60.0"', () => {
+    const dir = service();
+    json(dir, 'package.json', (pkg) => {
+      pkg.devDependencies['playwright-core'] = '>=1.40.0';
+    });
+    const report = checkRepo(dir);
+    expect(found(report)).toEqual(['2 package.json']);
+    expect(report.findings).toContainEqual({
+      rule: 2,
+      file: 'package.json',
+      present: 'playwright-core >=1.40.0',
+      wanted: 'playwright-core 1.60.0',
+    });
+  });
 });
 
 describe('rule 3: scripts', () => {
