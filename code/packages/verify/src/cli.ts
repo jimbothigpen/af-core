@@ -22,6 +22,7 @@ import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } 
 import { httpCheck } from './http.js';
 import { mcpEventsCheck } from './mcpEvents.js';
 import { scrubCheck } from './scrub.js';
+import { checkLocalState, localStateCheck } from './localState.js';
 import { settingsSectionsCheck } from './settingsSections.js';
 import { oidcRolesCheck, scanOidcRoles } from './oidcRoles.js';
 import { suppliedCheck } from './supplied.js';
@@ -78,6 +79,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   checks.push({ name: 'supplied', check: suppliedCheck(dir) });
   checks.push({ name: 'oidc-roles', check: oidcRolesCheck(dir, { baseUrl: options.url }) });
   checks.push({ name: 'settings-sections', check: settingsSectionsCheck(dir) });
+  checks.push({ name: 'local-state', check: localStateCheck(dir) });
   // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
     checks.push({
@@ -296,11 +298,13 @@ export async function main(argv: readonly string[]): Promise<number> {
   let wanted = selectedNames(options);
   // A Go or Python service has no package.json; only its catalogue answers, repository files, DB, and live URL checks can run.
   if (!existsSync(join(options.dir, 'package.json'))) {
-    const allowed = new Set(['alignment', 'repo', 'db', 'oidc-roles', ...(options.url ? ['contract', 'http', 'mcp-events', 'shell', 'walk'] : [])]);
+    const allowed = new Set(['alignment', 'repo', 'db', 'oidc-roles', 'local-state', ...(options.url ? ['contract', 'http', 'mcp-events', 'shell', 'walk'] : [])]);
     const readsFiles = new Set([...wanted].filter((name) => allowed.has(name)));
-    // `oidc-roles` runs by default, so alone it has something to check only in a service that uses OIDC.
-    const nothing = !options.only && readsFiles.size === 1 && readsFiles.has('oidc-roles') &&
-      existsSync(options.dir) && !scanOidcRoles(options.dir).oidc;
+    // `oidc-roles` and `local-state` run by default, so they alone have something to check only in a
+    // service that uses OIDC or has a Dockerfile, compose file or spec.
+    const nothing = !options.only && existsSync(options.dir) && [...readsFiles].every((name) =>
+      (name === 'oidc-roles' && !scanOidcRoles(options.dir).oidc) ||
+      (name === 'local-state' && checkLocalState(options.dir).files === 0));
     if (existsSync(options.dir) && readsFiles.size > 0 && !nothing) wanted = readsFiles;
     else {
       process.stderr.write(`af-verify: no package.json in ${options.dir}\n`);

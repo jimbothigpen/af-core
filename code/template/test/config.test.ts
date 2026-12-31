@@ -98,6 +98,8 @@ describe('session cookie Secure flag', () => {
     dirs.push(dir);
     vi.stubEnv('DATA_DIR', dir);
     vi.stubEnv('DATABASE_URL', '');
+    // Production behaviour on SQLite.
+    vi.stubEnv('AF_TEST_ALLOW_LOCAL_STATE', 'true');
     vi.stubEnv('DB_BACKEND', 'sqlite');
     vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
     for (const [key, value] of Object.entries(envOverrides)) {

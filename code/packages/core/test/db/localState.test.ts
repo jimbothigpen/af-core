@@ -25,7 +25,7 @@ const production = (extra: Record<string, string> = {}): NodeJS.ProcessEnv =>
   ({ NODE_ENV: 'production', DATA_DIR: dir, ...extra });
 
 describe('SQLite in production', () => {
-  it.each([{}, { DB_BACKEND: 'sqlite' }])('is refused and names DATABASE_URL (%o)', async (extra) => {
+  it.each<Record<string, string>>([{}, { DB_BACKEND: 'sqlite' }])('is refused and names DATABASE_URL (%o)', async (extra) => {
     await expect(createDbClient({ env: production(extra) })).rejects.toThrow(/DATABASE_URL/);
     expect(() => assertProductionDatabase(production(extra))).toThrow(/DATABASE_URL/);
   });

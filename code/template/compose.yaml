@@ -33,8 +33,6 @@ services:
       OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-}
       UI_ENABLED: "true"
       MCP_RATE_LIMIT_RPM: "120"
-    volumes:
-      - af_template_data:/data
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,5 +65,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  af_template_data:
   af_template_pg:

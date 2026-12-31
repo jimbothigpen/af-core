@@ -13,14 +13,14 @@ npm test
 npm run verify
 ```
 
-For development, copy `.env.example` to `.env`. `DATA_DIR` defaults to `/data`, so point it to a writable directory:
+For development, copy `.env.example` to `.env`. Without `DATABASE_URL` the service uses SQLite under `data/`:
 
 ```bash
 cp .env.example .env
-DATA_DIR=./.data npm run dev
+npm run dev
 ```
 
-For production (`NODE_ENV=production`), `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, the image runs the standalone server through `entrypoint.sh`, which also reads `*_FILE` secrets.
+For production (`NODE_ENV=production`), PostgreSQL through `DATABASE_URL` is required: the service needs no persistent disk and does not start on SQLite. `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, the image runs the standalone server through `entrypoint.sh`, which also reads `*_FILE` secrets.
 
 ## Run With Compose
 
