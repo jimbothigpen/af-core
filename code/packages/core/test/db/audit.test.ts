@@ -157,6 +157,26 @@ describe('createDbAuditStore & writeMutationAudit', () => {
     });
   });
 
+  it('detects a raw SQLite handle with a minified dialect constructor name', async () => {
+    const c = await setupSqlite();
+    const dialect = (c.db as unknown as { dialect: object }).dialect;
+    Object.defineProperty(dialect, 'constructor', { value: { name: 'a' }, configurable: true });
+    const execute = vi.fn(() => { throw new Error('Unexpected PostgreSQL query'); });
+    const db = Object.assign(c.db, { execute });
+    const prepareSpy = vi.spyOn(c.sqlite, 'prepare');
+    const store = createDbAuditStore(db, { idFactory: () => 'minified-db-1' });
+
+    await writeAuditLog({ actor: 'system', action: 'migration.run' }, { store });
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(prepareSpy.mock.calls.some(([text]) => text.includes('PRAGMA table_info'))).toBe(true);
+    expect(prepareSpy.mock.calls.some(([text]) => text.includes('information_schema.columns'))).toBe(false);
+    const rows = await c.db.select().from(coreSqliteTables.auditLogs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: 'minified-db-1', action: 'migration.run' });
+    prepareSpy.mockRestore();
+  });
+
   it('extracts subject, authMethod, and tenantId from an Actor object and allows overrides', async () => {
     const store = createInMemoryAuditStore();
     const actor = auth.createActor({
