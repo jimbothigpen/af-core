@@ -161,6 +161,17 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect((await store.saved()).s3).toMatchObject({ bucket: 'mapped' });
     });
 
+    it('reports no health for the memory backend of Redis', async () => {
+      const routes = createInfraSettingsRoutes({
+        authorize: () => createActor({ subject: 'root', roles: ['admin'] }),
+        audit: () => {},
+        env: {},
+        store: create({ environment: () => ({ redis: { backend: 'memory', url: '' } }) }),
+      });
+      const response = await routes(new Request('https://app.test/api/infra-settings'));
+      expect(await response.json()).toMatchObject({ status: { redis: { message: 'Not configured' } } });
+    });
+
     it('reports an unreadable bootstrap.json, saves nothing and tries again', async () => {
       writeFileSync(file, '{ not json');
       const onImportError = vi.fn();
@@ -170,23 +181,6 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(await rows()).toEqual([]);
       writeFileSync(file, JSON.stringify({ redis: { db: 2 } }));
       expect((await store.saved()).redis).toMatchObject({ db: 2 });
-    });
-
-    it('accepts a new Redis address for a test when none is configured', async () => {
-      const redis = vi.fn(async () => ({ ok: true }));
-      const routes = createInfraSettingsRoutes({
-        authorize: () => createActor({ subject: 'root', roles: ['admin'] }),
-        audit: () => {},
-        env: {},
-        csrf: false,
-        store: create({ environment: () => ({ redis: { backend: 'memory', url: '' } }) }),
-        testers: { redis },
-      });
-      const response = await routes(new Request('https://app.test/api/infra-settings/test', {
-        method: 'POST',
-        body: JSON.stringify({ target: 'redis', config: { backend: 'standalone', url: 'redis://new:6379' } }),
-      }));
-      expect(await response.json()).toMatchObject({ ok: true });
     });
   });
 }

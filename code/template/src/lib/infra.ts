@@ -1,29 +1,50 @@
 /**
- * `/api/infra-settings`: health and connection tests of the database and Redis.
- * The template takes its infrastructure from the environment, so its store has
- * no `save`: the settings can be read and tested, not changed.
+ * `/api/infra-settings`: health, connection tests and the saved Redis settings.
+ * Saved values are kept encrypted in the database; the database itself is set
+ * by the environment only.
  */
 
-import { isRedisConfigured, resolveRedisConfig } from '@agent-fabric/core/cache';
-import { createInfraSettingsRoutes, type InfraConfig } from '@agent-fabric/core/config';
+import { resolveRedisConfig, type RedisConnectionConfig } from '@agent-fabric/core/cache';
+import { createDbInfraStore, createInfraSettingsRoutes, type InfraConfig } from '@agent-fabric/core/config';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { adminCsrf, authorizeActor, lazy, logRouteError, unavailable } from './admin';
 import { config, getDb, migrate } from './server';
 
-/** The connections in use; the routes mask what is secret. */
-function currentConfig(env: NodeJS.ProcessEnv): InfraConfig {
+/** Every field that can be saved has a value here; unset ones are empty. */
+function fromEnvironment(env: NodeJS.ProcessEnv): InfraConfig {
+  const redis = resolveRedisConfig(env);
   return {
     dbBackend: config.dbBackend,
     postgres: { backend: config.dbBackend, ...(config.databaseUrl ? { url: config.databaseUrl } : {}) },
-    ...(isRedisConfigured(env) ? { redis: { ...resolveRedisConfig(env) } } : {}),
+    redis: {
+      backend: redis.backend,
+      url: redis.url ?? '',
+      password: redis.password ?? '',
+      db: redis.db ?? 0,
+      tls: redis.tls ?? false,
+      sentinelHosts: redis.sentinelHosts ?? '',
+      sentinelMaster: redis.sentinelMaster ?? '',
+      sentinelPassword: redis.sentinelPassword ?? '',
+    },
   };
+}
+
+const infraStore = (env: NodeJS.ProcessEnv) =>
+  createDbInfraStore({ database: getDb, environment: () => fromEnvironment(env), env });
+
+/** The Redis connection to start with: the environment with the saved values over it. */
+export async function savedRedisConfig(env: NodeJS.ProcessEnv = process.env): Promise<RedisConnectionConfig> {
+  await migrate();
+  const { redis = {} } = await infraStore(env).saved();
+  const set = Object.fromEntries(Object.entries(redis).filter(([, value]) => value !== ''));
+  return { ...resolveRedisConfig(env), ...set } as RedisConnectionConfig;
 }
 
 const getRoutes = lazy(async (env) => {
   await migrate();
   return createInfraSettingsRoutes({
     authorize: (request) => authorizeActor(request, env),
-    store: { environment: () => currentConfig(env) },
+    store: infraStore(env),
     database: getDb,
     audit: createDbAuditStore(await getDb()),
     env,

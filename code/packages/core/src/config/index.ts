@@ -108,10 +108,12 @@ export {
 
 export type { InfraConfig, InfraSection, InfraStore, InfraStoreOptions } from './infraSettingsStore.js';
 
+export { createDbInfraStore, type DbInfraStoreOptions } from './dbInfraStore.js';
+
+// Read only: core never writes the file.
 export {
   loadBootstrapConfig,
   resolveBootstrapPath,
-  saveBootstrapConfig,
   type BootstrapConfig,
   type BootstrapConfigOptions,
 } from './bootstrap.js';

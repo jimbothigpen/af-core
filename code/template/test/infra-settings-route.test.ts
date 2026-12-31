@@ -52,7 +52,7 @@ describe('template infrastructure settings route', () => {
 
     const tried = async (body: unknown) =>
       (await test(new Request(`${BASE}/test`, { method: 'POST', headers, body: JSON.stringify(body) }))).json();
-    expect(await tried({ target: 'redis' })).toMatchObject({ ok: false, error: 'Redis is not configured' });
+    expect(await tried({ target: 'redis' })).toMatchObject({ ok: true });
     expect(await tried({ target: 's3' })).toMatchObject({ ok: false });
     expect(await tried({ target: 'postgres' })).toMatchObject({ ok: false, error: 'PostgreSQL is not configured' });
 

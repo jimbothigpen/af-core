@@ -1,23 +1,14 @@
-import { randomBytes } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 /**
- * Bootstrap configuration object stored on disk before database-backed settings
- * are available.
+ * The `bootstrap.json` of an earlier release. Core only reads it, to import it
+ * into the database (`createDbInfraStore`).
  */
 export type BootstrapConfig = Record<string, unknown>;
 
-/** Options for resolving, loading, and saving the bootstrap config file. */
+/** Options for resolving and loading the bootstrap config file. */
 export interface BootstrapConfigOptions {
   /** Explicit path to the bootstrap config file. Overrides env and default resolution. */
   path?: string;
@@ -27,8 +18,6 @@ export interface BootstrapConfigOptions {
 
 const DEFAULT_DIR_NAME = 'agent-fabric';
 const DEFAULT_FILE_NAME = 'bootstrap.json';
-const DIR_MODE = 0o700;
-const FILE_MODE = 0o600;
 
 function isPlainObject(value: unknown): value is BootstrapConfig {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -106,49 +95,4 @@ export function loadBootstrapConfig(options?: BootstrapConfigOptions): Bootstrap
   }
 
   return parsed;
-}
-
-/**
- * Saves the bootstrap config JSON file atomically with `0o600` file permissions.
- * A newly created parent directory is given `0o700`; an existing one keeps its mode.
- */
-export function saveBootstrapConfig(
-  config: BootstrapConfig,
-  options?: BootstrapConfigOptions,
-): void {
-  if (!isPlainObject(config)) {
-    throw new TypeError('Bootstrap config must be a plain JSON object');
-  }
-
-  const filePath = resolveBootstrapPath(options);
-  const dir = dirname(filePath);
-  const dirExisted = existsSync(dir);
-
-  mkdirSync(dir, { recursive: true, mode: DIR_MODE });
-  if (!dirExisted) {
-    chmodSync(dir, DIR_MODE);
-  }
-
-  const tmpPath = join(
-    dir,
-    `.${basename(filePath)}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`,
-  );
-  const serialized = `${JSON.stringify(config, null, 2)}\n`;
-
-  try {
-    writeFileSync(tmpPath, serialized, {
-      encoding: 'utf8',
-      mode: FILE_MODE,
-      flag: 'wx',
-    });
-    chmodSync(tmpPath, FILE_MODE);
-    renameSync(tmpPath, filePath);
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // Best-effort cleanup of the temporary file.
-    }
-    throw error;
-  }
 }

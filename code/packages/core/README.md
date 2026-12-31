@@ -444,11 +444,11 @@ const infra = createInfraSettingsRoutes({
   authorize: (request) => authenticate(request),
   audit: auditStore,
   csrf,
-  store: {
+  // Saved values live in the database, encrypted with APP_ENCRYPTION_KEY.
+  store: createDbInfraStore({
+    database: () => getDb(),
     environment: () => fromEnv(),   // { dbBackend, postgres, redis, s3 }; leave unused sections out
-    saved: () => fromEnvAndSaved(), // optional
-    save: (patch) => persist(patch), // optional; without it the settings are read-only
-  },
+  }),
   database: () => getDb(),          // health check and test of the database
 });
 ```

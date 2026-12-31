@@ -49,7 +49,7 @@ Adopt the shared modules in this order so each layer builds on the previous one:
    Optional (for services with A2A, such as `af-task`, `af-msgs`, `af-rsch`): expose A2A v1.0.0 `/.well-known/agent-card.json` and `POST /api/a2a` with `createAgentCardHandler` and `createA2aHandler`.
 
 **Infrastructure settings (`@agent-fabric/core/config`)** — [docs/adoption/infra-settings.md](./adoption/infra-settings.md)
-`/api/infra-settings` from core over the service's store; database settings come from the environment.
+`/api/infra-settings` from core; saved settings live in the service database (`createDbInfraStore`), database settings come from the environment.
 
 **Protocol addresses (`@agent-fabric/core/protocol`)** — [docs/adoption/protocol.md](./adoption/protocol.md)
 Services with an OpenAI-compatible or AG-UI interface serve `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}` with these handlers.

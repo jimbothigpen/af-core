@@ -55,6 +55,8 @@ The addresses are `/api/providers`, `/api/model-roles`, `/api/settings` and `/ap
 
 Saved keys are encrypted with `APP_ENCRYPTION_KEY`, which production needs before a key can be saved.
 
+Redis settings saved on the settings page are kept in the database, also encrypted with `APP_ENCRYPTION_KEY`, override the environment and apply after a restart. The database is set by the environment only.
+
 ## Pages & Navigation
 
 `/`, `/users`, `/settings`, and `/assistant` are wrapped in `AuthGate`, and `ServiceShell` is omitted when signed out so visitors on `/login` see no navigation menu. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `preferences`, `api-keys` (API Keys) and, for admins, `general`, `providers`, `models`, `agents`, `mcp-servers` and `audit` (Audit Log), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.

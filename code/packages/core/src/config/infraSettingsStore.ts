@@ -52,11 +52,11 @@ type Section = 'redis' | 's3';
 const SECTIONS: readonly Section[] = ['redis', 's3'];
 
 /** Fields that name the server, and fields that are sent to it. */
-const ADDRESS_FIELDS: Record<Section, readonly string[]> = {
+export const ADDRESS_FIELDS: Record<Section, readonly string[]> = {
   redis: ['url', 'host', 'port', 'sentinelHosts'],
   s3: ['endpoint'],
 };
-const SECRET_FIELDS: Record<Section, readonly string[]> = {
+export const SECRET_FIELDS: Record<Section, readonly string[]> = {
   redis: ['password', 'sentinelPassword'],
   s3: ['accessKey', 'secretKey'],
 };
@@ -219,7 +219,7 @@ export function createStoreHandlers(
     async healthCheck(includeDatabase: boolean): Promise<InfraStatus> {
       const config = await saved();
       const databaseCheck = checks.database ?? (database && (async () => pingClient(await database())));
-      const redisCheck = checks.redis ?? (redisConfigured(config.redis) ? () => testRedis(config.redis!) : undefined);
+      const redisCheck = checks.redis ?? (redisConfigured(config.redis) && config.redis.backend !== 'memory' ? () => testRedis(config.redis!) : undefined);
       const storageCheck =
         checks.storage ??
         (config.s3?.enabled ? () => testS3Config(config.s3 as unknown as S3StorageConfig) : undefined);
