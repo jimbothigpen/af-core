@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
-import { definesOwnSessionCode } from './adapters.js';
+import { signsOwnSessionCookies } from './adapters.js';
 import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
 import { startArgs } from './walkStart.js';
@@ -821,9 +821,36 @@ const ownRevocation = nodes((node) => {
   return t.isNewExpression(value) && /^(?:Map|Set)$/.test(callee(value) ?? '') && REVOKED_LIST_RE.test(name);
 });
 
+const STORE_NAME_RE = /session_?store\b/i;
+
+/** Whether a node sits in something that says it is a session store, by name or type. */
+function inSessionStore(node: ts.Node): boolean {
+  const t = getTs();
+  for (let current = node.parent; current; current = current.parent) {
+    if (t.isClassLike(current) && current.heritageClauses?.some((clause) => STORE_NAME_RE.test(clause.getText()))) return true;
+    if (t.isSatisfiesExpression(current) && STORE_NAME_RE.test(current.type.getText())) return true;
+    if (t.isClassLike(current) || t.isFunctionLike(current) || t.isVariableDeclaration(current) || t.isPropertyAssignment(current)) {
+      const typed = t.isFunctionLike(current) || t.isVariableDeclaration(current) ? current.type?.getText() ?? '' : '';
+      if (STORE_NAME_RE.test(current.name?.getText() ?? '') || STORE_NAME_RE.test(typed)) return true;
+    }
+  }
+  return false;
+}
+
+/** `revoke` or `destroy` of a session store that does the work itself instead of handing it to another store. */
+const ownStoreMembers = nodes((node) => {
+  const t = getTs();
+  if (!t.isMethodDeclaration(node) && !t.isPropertyAssignment(node) && !t.isPropertyDeclaration(node)) return false;
+  if (!/^(?:revoke|destroy)/.test(node.name.getText())) return false;
+  const value = t.isMethodDeclaration(node) ? node : node.initializer;
+  if (!value || !(t.isMethodDeclaration(value) || t.isArrowFunction(value) || t.isFunctionExpression(value))) return false;
+  return value.body !== undefined && !handsOn(value.body) && inSessionStore(node);
+});
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
-  'own session stores': ({ source }) => (definesOwnSessionCode(getTs(), source.ast) ? [1] : []),
+  'own session stores': (scan) =>
+    signsOwnSessionCookies(getTs(), scan.source.ast) ? [1] : ownStoreMembers(scan),
   'own session revocation': ownRevocation,
   'drizzle-kit migrate': nodes((node) => /\bdrizzle-kit\s+migrate\b/.test(execCommandText(node) ?? '')),
   pg_advisory_lock: sqlCalls(/pg_(?:try_)?advisory_/),
