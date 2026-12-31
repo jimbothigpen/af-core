@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --strict-contract` takes `contract.federatedTools` in `af-verify.json`: a list of `{ prefix, reason }` for MCP tools relayed from other services. Matching tools are not linted and are reported as not checked with their count; misnamed own tools still fail, the service's own prefix is refused, and the unknown-field refusal probe uses an own tool only.
 - **Non-breaking** (`@agent-fabric/core`): `createInfraSettingsRoutes` takes a `store` and does the masking, allowed values, secret rules, health checks and connection tests itself, so a service drops its own glue. No disk is needed. See [infra-settings](../docs/adoption/infra-settings.md).
 - **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/protocol` with `createChatCompletionsHandler`, `createModelsHandler` and `createAgUiHandler` for `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}`; the service supplies the model or agent callback. (`49cc6efe`)
 
