@@ -50,7 +50,6 @@ function namesInSource(): Set<string> {
     'NAME_FILE',
     'WRITER_BALANCED',
     'AF_RSCH',
-'YOUR_API_KEY',
     'ROLE_AGENT',
     'ROLE_USER',
     'TASK_STATE_AUTH_REQUIRED',

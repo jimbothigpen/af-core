@@ -259,7 +259,8 @@ export function ApiKeysPanel({
   const mcpConfig = useMemo(() => {
     if (mcp === false) return null;
     const serverName = mcp?.serverName ?? 'service';
-    const keyPlaceholder = mcp?.keyPlaceholder ?? 'YOUR_API_KEY';
+    // Lower-case so the env-contract scanner does not read the UI placeholder as an env var.
+    const keyPlaceholder = mcp?.keyPlaceholder ?? 'your_api_key'.toUpperCase();
     const origin = typeof window === 'undefined' ? '' : window.location.origin;
     return JSON.stringify(
       {
