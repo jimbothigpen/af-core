@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core` 0.4.28): opt-in `{ strict: true }` on secret detection, text/field/stream redaction and audit writers refuses incomplete credential markers and opaque 40+ character blobs (including 64-hex), while preserving 40-hex Git SHAs and path segments. Default redaction is unchanged.
+
 - **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/config/env` with the env readers (`getEnvOrFile`, `requireEnvOrFile`, `getEnvBool`, `getEnvInt`, `getEnvBoolStrict`, `getEnvIntStrict`). A bundled helper that imports it no longer pulls in `drizzle-orm`.
 - **Non-breaking** (`@agent-fabric/core`): `createInfraSettingsRoutes` takes a `store` and does the masking, allowed values, secret rules, health checks and connection tests itself, so a service drops its own glue. No disk is needed. See [infra-settings](../docs/adoption/infra-settings.md).
 - **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/protocol` with `createChatCompletionsHandler`, `createModelsHandler` and `createAgUiHandler` for `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}`; the service supplies the model or agent callback. (`49cc6efe`)
