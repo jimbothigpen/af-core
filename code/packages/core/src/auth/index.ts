@@ -221,6 +221,8 @@ export type {
 } from './apiKeys.js';
 
 export { createDbApiKeyStore } from './apiKeysDb.js';
+export { DEAD_API_KEY_RETENTION_DAYS, purgeDeadApiKeys } from './apiKeyPurge.js';
+export type { PurgeDeadApiKeysOptions } from './apiKeyPurge.js';
 export type {
   CreateDbApiKeyInput,
   CreatedApiKey,

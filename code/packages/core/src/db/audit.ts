@@ -12,6 +12,7 @@ import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import { withKeyHolder } from '../auth/keyHolders.js';
 import { isAuditExcluded } from '../contract/audit.js';
 import { redactText, type SecretDetectionOptions } from '../ops/logger.js';
 import {
@@ -318,13 +319,13 @@ export function buildAuditRow(
   const entry = toAuditEntryInput(input);
   const row = buildAuditLogRow(entry, options.now, options);
   // Without ip and userAgent, `detail` is serialized unmerged, as the `detail_data` column stores it.
-  const { detail } = buildAuditLogRow({ action: entry.action, detail: entry.detail }, options.now, options);
+  const { detail } = buildAuditLogRow({ action: entry.action, actor: entry.actor, detail: entry.detail }, options.now, options);
   return {
     id: (options.idFactory ?? randomUUID)(),
     ...row,
     ip: entry.ip ? redactText(entry.ip, options) : null,
     userAgent: entry.userAgent ? redactText(entry.userAgent, options) : null,
-    detailData: typeof entry.detail === 'string' || detail === null ? detail : (JSON.parse(detail) as unknown),
+    detailData: typeof withKeyHolder(entry.detail, entry.actor) === 'string' || detail === null ? detail : (JSON.parse(detail) as unknown),
   };
 }
 

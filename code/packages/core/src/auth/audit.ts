@@ -8,6 +8,7 @@
 
 import { redactSensitiveFields, redactText, type SecretDetectionOptions } from '../ops/logger.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+import { withKeyHolder } from './keyHolders.js';
 
 export interface AuditEntryInput {
   actor?: string | null;
@@ -101,7 +102,7 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
   }
   const ip = redactOptional(input.ip, options);
   const userAgent = redactOptional(input.userAgent, options);
-  const mergedDetail = mergeContextDetail(inputDetail(input), ip, userAgent);
+  const mergedDetail = mergeContextDetail(withKeyHolder(inputDetail(input), input.actor), ip, userAgent);
 
   return {
     actor: redactOptional(input.actor, options),
@@ -119,7 +120,7 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
 /** Writes one redacted audit row through the supplied store. */
 export async function writeAuditLog(input: AuditEntryInput, options: WriteAuditLogOptions): Promise<AuditLogRow> {
   const row = buildAuditLogRow(input, options.now, options);
-  const rawDetail = inputDetail(input);
+  const rawDetail = withKeyHolder(inputDetail(input), input.actor);
   const detail = serializeDetail(rawDetail, options);
   await options.store.insert(row, {
     ip: redactOptional(input.ip, options),

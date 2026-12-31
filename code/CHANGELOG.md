@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Removed
+
+- **Breaking** (`@agent-fabric/core` 0.4.28): local API keys revoked or expired more than 7 days ago are deleted automatically and permanently, including ones that are already that old at upgrade. A process that calls `createDbApiKeyStore` purges a minute later and then hourly; `purgeDeadApiKeys(client)` runs it at once. Each deletion writes an `api_key.purge` audit entry (key id, name, owner) in the same transaction; without it the key is kept. Rows with an `af_live_` prefix are never purged. New audit entries whose actor is a key id carry `detail.keyHolder` (name, owner). Existing audit rows are not changed, and refresh tokens are not affected.
+
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core` 0.4.28): opt-in `{ strict: true }` on secret detection, text/field/stream redaction and audit writers refuses incomplete credential markers and opaque 40+ character blobs (including 64-hex), while preserving 40-hex Git SHAs and path segments. Default redaction is unchanged.

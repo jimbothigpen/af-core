@@ -26,6 +26,7 @@ import {
   type McpScopeMatcherOptions,
 } from '../mcp/server.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+import { rememberKeyHolder } from './keyHolders.js';
 import { timingSafeEqualString } from './util.js';
 
 export const DEFAULT_KEY_PREFIX_LENGTH = 16;
@@ -1663,6 +1664,7 @@ export async function authenticateApiKey(
     };
   }
 
+  rememberKeyHolder(record);
   const onTouchError = (error: unknown): void => {
     try {
       const result = options.onTouchError

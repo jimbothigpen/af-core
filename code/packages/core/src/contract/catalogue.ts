@@ -603,6 +603,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/auth': [
         'DEFAULT_API_KEY_HEADERS',
+        'DEAD_API_KEY_RETENTION_DAYS',
         'DEFAULT_KEY_PREFIX_LENGTH',
         'apiKeyAuthToMcp',
         'authenticateApiKey',
@@ -616,6 +617,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'handleListApiKeys',
         'handleRevokeApiKey',
         'hmacSha256',
+        'purgeDeadApiKeys',
         'sha256',
       ],
     },

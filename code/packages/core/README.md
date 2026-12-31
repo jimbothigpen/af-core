@@ -507,6 +507,12 @@ const oidc = createOidcHandlers({
 
 `DELETE <basePath>/:id?permanent=true` permanently removes an already revoked key with the same tenant/ownership, `canManageAll`, and CSRF checks as revoke. Active keys return 409; missing optional `store.delete` returns 404. Success returns `{ id, deleted: true }` and emits `api_key.delete`. `createDbApiKeyStore` implements `delete(id)` with an atomic revoked-only, tenant-scoped delete; custom stores may omit it.
 
+**Automatic purge.** Keys revoked or expired more than 7 days ago (`DEAD_API_KEY_RETENTION_DAYS`) are deleted for good, in every tenant. The first `createDbApiKeyStore` for a database starts it: one run after a minute, then hourly; a process that never creates a store does not purge, and may call `purgeDeadApiKeys(client)` itself. Each deletion and its `api_key.purge` audit entry (`resourceId` and `detail.keyId` = key id, plus `name`, `prefix`, `userId`, `createdBy`) are one transaction, so the `audit_logs` table is required: if the entry cannot be written, the key stays.
+
+Rows whose `key_prefix` starts with `af_live_` are never purged. Such a row holds local state of a central key (`authenticateApiKey` rejects a central key whose local row is revoked or expired), so deleting it would let that key in again.
+
+Audit entries written by the process that authenticated a local key, with the key id as `actor`, carry `detail.keyHolder` (`name`, `owner`). Older entries keep only the id; look it up in the `api_key.purge` entry.
+
 `createCatchAllRoute` mounts a request router in one Next.js route file:
 
 ```ts

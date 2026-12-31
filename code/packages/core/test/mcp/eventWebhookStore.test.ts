@@ -105,7 +105,7 @@ function runSharedWebhookStoreTests(
       await cleanup();
     });
 
-    it.skipIf(label !== 'sqlite')('keeps concurrent writes after another request rolls back', async () => {
+    if (label === 'sqlite') it('keeps concurrent writes after another request rolls back', async () => {
   const secrets = createSecretStore({ backend: 'memory', env: { APP_ENCRYPTION_KEY: encryptionKey } });
   const store = createSqlWebhookSubscriptionStore({ client, secrets });
   const removed = makeRecord({ id: 'removed' });
