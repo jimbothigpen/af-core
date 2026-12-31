@@ -173,6 +173,8 @@ export interface McpEventsController {
   installEventsAuthMiddleware(server: McpServer, auth: McpAuthContext): void;
   getInternalAuth(request: Request): McpAuthContext | undefined;
   startWebhookResume(handler: (request: Request) => Promise<Response>, isEnabled: () => boolean): void;
+  /** Stops the resume timers and resolves when the running resume round has ended. */
+  close(): Promise<void>;
 }
 
 function hasSubject(auth: McpAuthContext | undefined): auth is McpAuthContext & { subject: string } {
@@ -700,6 +702,10 @@ export function createMcpEventsController(options: {
   let mcpHandler: ((request: Request) => Promise<Response>) | undefined;
   let resumeStarted = false;
   let resuming = false;
+  let initialTimer: ReturnType<typeof setTimeout> | undefined;
+  let intervalTimer: ReturnType<typeof setInterval> | undefined;
+  let resumeRound: Promise<void> = Promise.resolve();
+  let closed: Promise<void> | undefined;
 
   async function resumeSubscription(
     handler: (request: Request) => Promise<Response>,
@@ -890,14 +896,23 @@ export function createMcpEventsController(options: {
       resumeStarted = true;
       const ttlMs = webhooks.ttlMs ?? DEFAULT_EVENT_WEBHOOK_TTL_MS;
       const intervalMs = Math.min(Math.max(1, Math.floor(ttlMs / 4)), MAX_TIMER_DELAY_MS);
-      const initialTimer = setTimeout(() => {
-        void runResumeRound(handler, isEnabled);
-      }, 200);
+      const startRound = () => {
+        // A skipped tick must not replace the round that close() has to wait for.
+        if (closed || resuming) return;
+        resumeRound = runResumeRound(handler, isEnabled).catch((err) => {
+          logResumeFault('MCP webhook resume round failed', { error: redactSensitiveFields(err) });
+        });
+      };
+      initialTimer = setTimeout(startRound, 200);
       initialTimer.unref?.();
-      const intervalTimer = setInterval(() => {
-        void runResumeRound(handler, isEnabled);
-      }, intervalMs);
+      intervalTimer = setInterval(startRound, intervalMs);
       intervalTimer.unref?.();
+    },
+    close: () => {
+      clearTimeout(initialTimer);
+      clearInterval(intervalTimer);
+      closed ??= resumeRound;
+      return closed;
     },
     installEventsAuthMiddleware: (server, auth) => {
       server.server.use('events/list', async (request, ctx, next) => {
