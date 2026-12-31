@@ -174,6 +174,33 @@ describe('rule 9: addresses', () => {
       '9 src/app/api/stream/route.ts',
     ]);
   });
+  it('accepts the protocol addresses that use the core handlers', () => {
+    const dir = service();
+    const core = (name: string) => `import { ${name} } from '@agent-fabric/core/protocol';\nexport const h = ${name};\n`;
+    put(dir, 'src/app/api/v1/chat/completions/route.ts', core('createChatCompletionsHandler'));
+    put(dir, 'src/app/api/v1/models/route.ts', core('createModelsHandler'));
+    put(dir, 'src/lib/agui.ts', core('createAgUiHandler'));
+    put(dir, 'src/app/api/ag-ui/route.ts', "export { h as GET, h as POST } from '@/lib/agui';\n");
+    put(dir, 'src/app/api/ag-ui/[mode]/route.ts', "import { h } from '../../../../lib/agui.js';\nexport const GET = h;\nexport const POST = h;\n");
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+
+  it('flags own implementations of the protocol addresses', () => {
+    const dir = service();
+    put(dir, 'src/app/api/v1/chat/completions/route.ts', 'export async function POST() {}\n');
+    put(dir, 'src/app/api/v1/models/route.ts', "import { createModelsHandler } from '@/lib/own';\nexport const GET = createModelsHandler;\n");
+    put(dir, 'src/lib/own.ts', 'export const createModelsHandler = () => new Response();\n');
+    put(dir, 'src/app/api/ag-ui/route.ts', "// createAgUiHandler from '@agent-fabric/core/protocol'\nexport async function POST() {}\n");
+    put(dir, 'src/app/api/ag-ui/[mode]/route.ts', "import { createModelsHandler } from '@agent-fabric/core/protocol';\nexport const GET = createModelsHandler;\n");
+    const report = checkRepo(dir);
+    expect(found(report).sort()).toEqual([
+      '9 src/app/api/ag-ui/[mode]/route.ts',
+      '9 src/app/api/ag-ui/route.ts',
+      '9 src/app/api/v1/chat/completions/route.ts',
+      '9 src/app/api/v1/models/route.ts',
+    ]);
+    expect(report.findings).toContainEqual({ rule: 9, file: 'src/app/api/v1/models/route.ts', present: 'own /api/v1/models', wanted: 'createModelsHandler of @agent-fabric/core/protocol' });
+  });
 });
 
 describe('rule 11: CI', () => {

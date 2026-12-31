@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAgUiHandler } from '../../src/protocol/agui.js';
 
 const actor = { subject: 'user', tenantId: 'tenant', scopes: ['research:run'] };
-const request = (path = '', body: unknown = { messages: [] }) => new Request(`https://example.test/api/ag-ui${path}`, { method: 'POST', body: JSON.stringify(body) });
+const request = (path = '', body: unknown = { messages: [] }) => new Request(`https://example.test/api/ag-ui${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 describe('AG-UI protocol handler', () => {
   it('exposes public discovery, normalizes aliases and retains capability extensions', async () => {

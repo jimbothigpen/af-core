@@ -4,7 +4,7 @@ import { createModelsHandler } from '../../src/protocol/models.js';
 
 const actor = { subject: 'user', tenantId: 'tenant', scopes: ['research:run'] };
 const authenticate = async () => actor;
-const request = (body: unknown) => new Request('https://example.test/v1/chat/completions', { method: 'POST', body: JSON.stringify(body) });
+const request = (body: unknown) => new Request('https://example.test/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const messages = [{ role: 'user', content: 'Hello' }];
 
 describe('chat completions protocol', () => {
