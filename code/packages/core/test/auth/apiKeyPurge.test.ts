@@ -161,8 +161,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(JSON.parse(other.detail!)).toEqual({ thing: 1 });
     });
 
-    // Timers are faked, which the PostgreSQL driver does not survive.
-    it.runIf(backend === 'sqlite')('purges by itself once a key store exists, then every hour', async () => {
+    // SQLite only: timers are faked, which the PostgreSQL driver does not survive.
+    if (backend === 'sqlite') it('purges by itself once a key store exists, then every hour', async () => {
       await seed('first', { revokedAt: ago(8) });
       await client.close();
       client = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });

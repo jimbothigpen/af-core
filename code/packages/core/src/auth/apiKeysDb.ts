@@ -22,6 +22,7 @@ import {
   type ApiKeyRecord,
   type ApiKeyStore,
 } from './apiKeys.js';
+import { scheduleApiKeyPurge } from './apiKeyPurge.js';
 
 export interface DbApiKeyStoreOptions {
   /** Tenant scope for all operations; defaults to `'default'`. */
@@ -245,6 +246,7 @@ export function createDbApiKeyStore(
   const defaultHashKind = options.hashKind ?? (options.hasher ? null : 'sha256');
   const defaultPrefixLength = options.prefixLength ?? DEFAULT_KEY_PREFIX_LENGTH;
   const { db, table, usersTable, localUsersTable } = resolveQueryTarget(client);
+  scheduleApiKeyPurge(client);
   // PostgreSQL ids are `uuid`: any other string names no row and must not reach the query.
   const isId = (value: string): boolean => client.backend !== 'postgres' || UUID.test(value);
   // `created_by` is free text; `local_users.id` is `uuid` on PostgreSQL.
