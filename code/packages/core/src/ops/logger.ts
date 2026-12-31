@@ -233,7 +233,11 @@ export interface StripInternalPathsOptions {
   prefixes?: readonly string[];
 }
 
-export interface RedactingTransformOptions {
+export interface SecretDetectionOptions {
+  strict?: boolean;
+}
+
+export interface RedactingTransformOptions extends SecretDetectionOptions {
   /** Also strip internal filesystem paths from each chunk/line. Defaults to `false`. */
   stripPaths?: boolean;
   /** Options passed to `stripInternalPaths` when `stripPaths` is `true`. */
@@ -303,25 +307,41 @@ function applyRedactions(text: string, findings?: SecretFinding[]): string {
  * header secrets (`x-api-key:`), JSON-labelled secrets (`"password":"..."`),
  * and labelled secrets (`password=`, `token=`, `secret=`, `api_key=`).
  */
-export function redactText(text: string): string {
-  return applyRedactions(text);
+const STRICT_MARKERS = /(?<![A-Za-z0-9_-])(?:af_live_[A-Za-z0-9_-]*|hv[sbr]\.[A-Za-z0-9_-]*|(?:gh[pousr]_|github_pat_|whsec_|glpat-|sk-|pk-|xox[a-z]-|xapp-|npm_|hf_)[A-Za-z0-9_-]*|enc:v[12]:[A-Za-z0-9+/=_:-]*|Bearer(?:[ \t]+[A-Za-z0-9._~+/=-]+)?|PRIVATE[ \t]+KEY)(?![A-Za-z0-9_-])/gi;
+const STRICT_BLOB = /(?<![A-Za-z0-9_.\\/+=-])[A-Za-z0-9_+=-]{40,}(?![A-Za-z0-9_.\\/+=-])/g;
+
+function applyStrictRedactions(text: string, findings?: SecretFinding[]): string {
+  return text.replace(STRICT_MARKERS, (value, index: number) => {
+    findings?.push({ kind: 'token', index, length: value.length });
+    return REDACTED;
+  }).replace(STRICT_BLOB, (value, index: number) => {
+    if (/^[a-f0-9]{40}$/i.test(value)) return value;
+    findings?.push({ kind: 'token', index, length: value.length });
+    return REDACTED;
+  });
+}
+
+export function redactText(text: string, options: SecretDetectionOptions = {}): string {
+  const redacted = applyRedactions(text);
+  return options.strict ? applyStrictRedactions(redacted) : redacted;
 }
 
 /** Alias of {@link redactText} kept for backwards compatibility. */
 export const redactSensitiveText = redactText;
 
 /** Returns `true` when `text` contains any unredacted secret pattern. */
-export function containsSecret(text: string): boolean {
-  return applyRedactions(text) !== text;
+export function containsSecret(text: string, options: SecretDetectionOptions = {}): boolean {
+  return redactText(text, options) !== text;
 }
 
 /**
  * Scans `text` for unredacted secrets, returning non-secret finding metadata
  * (`kind`, `index`, `length`) alongside the redacted output.
  */
-export function scanTextForSecrets(text: string): SecretScanResult {
+export function scanTextForSecrets(text: string, options: SecretDetectionOptions = {}): SecretScanResult {
   const findings: SecretFinding[] = [];
-  const redacted = applyRedactions(text, findings);
+  const baseline = applyRedactions(text, findings);
+  const redacted = options.strict ? applyStrictRedactions(baseline, findings) : baseline;
   return {
     hasSecrets: findings.length > 0,
     findings,
@@ -395,7 +415,7 @@ export function createRedactingTransform(options: RedactingTransformOptions = {}
   let buffer = '';
 
   const redactChunk = (text: string): string => {
-    let out = redactText(text);
+    let out = redactText(text, options);
     if (options.stripPaths) {
       out = stripInternalPaths(out, options.pathOptions);
     }
@@ -440,25 +460,27 @@ export function createRedactingTransform(options: RedactingTransformOptions = {}
  * Handles cycles (`'[Circular]'`), `BigInt` values, `Error` instances, `Date`s,
  * and plain arrays/objects. The input is never mutated.
  */
-export function redactSensitiveFields<T>(input: T, seen: WeakSet<object> = new WeakSet()): T {
+export function redactSensitiveFields<T>(input: T, optionsOrSeen: SecretDetectionOptions | WeakSet<object> = {}, seen: WeakSet<object> = new WeakSet()): T {
+  const options = optionsOrSeen instanceof WeakSet ? {} : optionsOrSeen;
+  if (optionsOrSeen instanceof WeakSet) seen = optionsOrSeen;
   if (typeof input === 'bigint') {
     return String(input) as unknown as T;
   }
   if (typeof input === 'string') {
-    return looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactText(input) as unknown as T);
+    return looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactText(input, options) as unknown as T);
   }
   if (input instanceof Date) return input;
   if (input instanceof Error) {
     return {
       name: input.name,
-      message: redactText(input.message),
-      ...(input.stack ? { stack: redactText(input.stack) } : {}),
+      message: redactText(input.message, options),
+      ...(input.stack ? { stack: redactText(input.stack, options) } : {}),
     } as unknown as T;
   }
   if (Array.isArray(input)) {
     if (seen.has(input)) return '[Circular]' as unknown as T;
     seen.add(input);
-    const out = input.map((item) => redactSensitiveFields(item, seen));
+    const out = input.map((item) => redactSensitiveFields(item, options, seen));
     seen.delete(input);
     return out as unknown as T;
   }
@@ -467,7 +489,7 @@ export function redactSensitiveFields<T>(input: T, seen: WeakSet<object> = new W
     seen.add(input);
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(input)) {
-      out[key] = isSensitiveKey(key) ? REDACTED : redactSensitiveFields(value, seen);
+      out[key] = isSensitiveKey(key) ? REDACTED : redactSensitiveFields(value, options, seen);
     }
     seen.delete(input);
     return out as T;
