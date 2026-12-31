@@ -21,6 +21,20 @@ function table(backend: 'pg' | 'sqlite', name = 'widgets'): DbTable {
 
 describe.each(['pg', 'sqlite'] as const)('%s database rules', (backend) => {
   it('accepts a conforming service table', () => expect(checkDatabase(backend, [table(backend)]).findings).toEqual([]));
+  it('recognises converter metadata and default core backups without service exceptions', () => {
+    const tables = ['_af_convert_meta', 'users_before_core', 'audit_logs_before_core'].map((name) => ({
+      name, columns: [{ name: 'meta_json', type: 'text' }], indexes: [], foreignKeys: [], checks: [],
+    }));
+    const report = checkDatabase(backend, tables);
+    expect(report.findings).toEqual([]);
+    expect(report.hints).toEqual([]);
+    expect(report.notCompared).toEqual(tables.map((t) => t.name).sort());
+  });
+  it('still checks unknown tables with converter-like names', () => {
+    for (const name of ['widgets_before_core', '_af_unknown_meta', 'users_before_core_extra']) {
+      expect(checkDatabase(backend, [{ name, columns: [], indexes: [], foreignKeys: [], checks: [] }]).findings.length).toBeGreaterThan(0);
+    }
+  });
   it.each([1, 2, 3, 4, 5, 6, 7, 8])('names table, column, present and wanted for rule %i', (rule) => {
     const t = table(backend);
     if (rule === 1) t.name = 'BadWidget';
