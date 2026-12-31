@@ -399,7 +399,12 @@ export function ApiKeysPanel({
       setRefreshing(false);
       hasLoadedRef.current = true;
       setKeys((prev) => [createdItem, ...prev]);
-      await onCreated?.(result, submittedExtraValues);
+      try {
+        await onCreated?.(result, submittedExtraValues);
+      } catch {
+        // The key exists; callback errors may carry internals, so they are neither shown nor logged.
+        setActionError('Key created, but follow-up failed.');
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to create API key');
     } finally {

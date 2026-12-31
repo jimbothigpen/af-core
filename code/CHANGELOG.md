@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): when `ApiKeysPanel`'s `onCreated` callback throws or rejects, the panel shows `Key created, but follow-up failed.` instead of the callback's error message; the created key, one-time secret and list entry remain.
 - **Non-breaking** (`@agent-fabric/verify`): API coverage probes no longer time out on endpoints that return a never-ending `text/event-stream`; the stream is cancelled unread and only status and headers are checked. MCP `POST` probes still read the stream. (`ddd9f1b4`)
 - **Non-breaking** (`@agent-fabric/core`): SQLite audit stores detect raw Drizzle handles when a production build minifies the dialect constructor name. (`0eba271a`)
 
