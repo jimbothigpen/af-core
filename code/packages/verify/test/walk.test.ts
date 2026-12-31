@@ -485,3 +485,98 @@ describe('walk with a long-lived connection (SSE)', () => {
     expect(waits).not.toContain('networkidle');
   });
 });
+
+describe('walk step 3 key scopes', () => {
+  const offered = [
+    'task:admin', 'task:mcp:run', 'task:preferences:read', 'task:preferences:write',
+    'task:job:read', 'task:job:write', 'task:job:delete', 'task:job:approve',
+    'task:config:write', 'other:job:read', '*',
+  ];
+
+  /** The API keys panel and a service that lists only the tools the chosen scopes allow. */
+  async function runKeyStep(toolScopes: string[]) {
+    const chosen: string[] = [];
+    const state = { created: false, revoked: false };
+    const server = createServer(async (req, res) => {
+      let text = '';
+      for await (const chunk of req) text += chunk;
+      res.setHeader('content-type', 'application/json');
+      res.statusCode = state.revoked ? 401 : 200;
+      if (req.url !== '/api/mcp') return void res.end('{}');
+      const tools = toolScopes
+        .filter((scope) => chosen.includes('task:mcp:run') && chosen.includes(scope))
+        .map((scope, index) => ({ name: `task_${index}`, annotations: { readOnlyHint: true }, scopes: [scope] }));
+      res.end(JSON.stringify({ result: JSON.parse(text).method === 'tools/list' ? { tools } : { content: [] } }));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const locator = (name: string): any => {
+      const exact = /\[value="([^"]*)"\]/.exec(name)?.[1];
+      const suffix = /\[value\$="([^"]*)"\]/.exec(name)?.[1];
+      const values = offered.filter((value) => (exact ? value === exact : !suffix || value.endsWith(suffix)));
+      const checkbox = name.startsWith('input[type="checkbox"]');
+      const loc: any = {
+        first: () => loc,
+        last: () => loc,
+        filter: () => loc,
+        locator: (selector: string) => locator(selector),
+        getByRole: (role: string, options?: { name?: string }) => locator(options?.name ?? role),
+        getByLabel: (label: RegExp) => locator(String(label)),
+        waitFor: async () => {
+          if (checkbox && !values.length) throw new Error('element not visible');
+        },
+        check: async () => { if (!chosen.includes(values[0]!)) chosen.push(values[0]!); },
+        getAttribute: async () => values[0] ?? null,
+        count: async () => values.length,
+        nth: (index: number) => locator(`input[type="checkbox"][value="${values[index]}"]`),
+        click: async () => {
+          if (name === 'Create') state.created = true;
+          if (name === 'Revoke key') state.revoked = true;
+        },
+        fill: async () => {},
+        innerText: async () => (name === '[data-secret-once]' ? 'the-key' : 'API keys'),
+      };
+      return loc;
+    };
+    const page: any = {
+      goto: async () => ({ status: () => 200 }),
+      waitForLoadState: async () => {},
+      evaluate: async () => ({
+        status: 200,
+        body: { mcpTools: toolScopes.map((scope, index) => ({ name: `task_${index}`, scopes: [scope] })) },
+      }),
+      locator: (selector: string) => locator(selector),
+      getByRole: (role: string) => locator(role),
+    };
+    try {
+      const [result] = await runWalkSteps(
+        [WALK_STEPS.find((s) => s.id === '3')!],
+        { base, write: true, timeoutMs: 1_000, cookies: [], page, created: [], undo: [], expected: [], apiRequests: [] } as any,
+        { write: true },
+      );
+      return { result: result!, chosen: [...chosen].sort(), created: state.created };
+    } finally {
+      server.close();
+    }
+  }
+
+  it('gives the key the read scopes of the service, so its tools are listed, and no other scope', async () => {
+    const { result, chosen } = await runKeyStep(['task:job:read']);
+    expect(result).toEqual({ id: '3', title: expect.any(String), status: 'passed' });
+    expect(chosen).toEqual(['task:job:read', 'task:mcp:run', 'task:preferences:read']);
+  });
+
+  it('makes no key when a read scope of a tool cannot be chosen', async () => {
+    const { result, created } = await runKeyStep(['task:job:read', 'task:event:read']);
+    expect(result).toMatchObject({ status: 'missing', detail: expect.stringContaining('no scope task:event:read to choose') });
+    expect(created).toBe(false);
+  });
+
+  it('names the scopes of the key when it lists no tool', async () => {
+    const { result } = await runKeyStep(['task:job:write']);
+    expect(result).toMatchObject({ status: 'missing' });
+    expect(result.detail).toContain('no tools');
+    expect(result.detail).toContain('task:job:read');
+  });
+});
