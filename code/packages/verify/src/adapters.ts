@@ -1174,6 +1174,11 @@ function definesSessionStoreOrLifecycle(ts: typeof tsNamespace, sf: tsNamespace.
   return declaredLifecycleOps >= 2;
 }
 
+/** True when the file holds its own session store or session lifecycle (R02). */
+export function definesOwnSessionCode(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+  return definesSessionStoreOrLifecycle(ts, sf, collectAstFacts(ts, sf));
+}
+
 /** Own password hashing or session lifecycle, found by AST/behaviour whatever the file is named. */
 function findOwnAuthCode(
   ts: typeof tsNamespace,

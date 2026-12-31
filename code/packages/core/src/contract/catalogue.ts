@@ -489,7 +489,15 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       ],
     },
     appliesWhen: 'The service authenticates browser users with signed session cookies.',
-    replaces: ['iron-session', 'express-session', 'jose cookie signing', 'cookie parsing'],
+    replaces: [
+      'iron-session',
+      'express-session',
+      'jose cookie signing',
+      'cookie parsing',
+      'own session stores',
+      'own session revocation',
+      'sessions without createSqlSessionStore',
+    ],
     required: false,
   }),
   entry({

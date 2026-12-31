@@ -12,6 +12,8 @@ Services previously signed stateless cookies without server-side revocation (so 
 
 ### Core call that replaces it
 
+`af-verify --alignment` requires `createSqlSessionStore` of every service with sessions, and flags own session stores and own revocation. A Redis store may stand beside it, not replace it.
+
 Use `createSessionManager`, `createSqlSessionStore`, `createRedisSessionStore`, `createDbLocalUserStore`, `createLocalSessionAuthenticator`, `createSessionInfoHandler`, `createLoginCapabilitiesHandler`, `createLogoutHandler`, `parseCookies`, `getCookie`, `parseBearer` from `@agent-fabric/core/auth`, and `parseJsonBody` from `@agent-fabric/core/ops`:
 
 ```ts
