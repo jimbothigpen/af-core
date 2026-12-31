@@ -28,6 +28,11 @@
 
 - **Breaking** (`@agent-fabric/verify`): the new check `oidc-roles` runs by default and fails a service that uses OIDC and declares no role mapping. Declare `OIDC_ROLE_MAPPING` in the env example or compose file, or pass `access.roleMapping` to sign-in.
 - **Breaking** (`@agent-fabric/core`): while OIDC is enabled without a role mapping, `createReadyHandler` answers `200` with `status: 'degraded'` and the failed check `oidc_role_mapping`, so `af-verify --url` fails. Set `OIDC_ROLE_MAPPING`, or give the handler `oidcRoleMapping` when the service passes its own mapping to sign-in. Roles given at sign-in are unchanged.
+## 0.4.27 — 2026-12-31
+
+### Fixed
+
+- Template and verify require `playwright-core` exactly `1.60.0` to match shared Chromium browsers. The supplied check rejects another declared or installed version.
 
 ## 0.4.26 — 2026-12-31
 
