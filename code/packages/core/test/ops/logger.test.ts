@@ -568,6 +568,37 @@ describe('containsSecret and scanTextForSecrets', () => {
   });
 });
 
+  const strictRefused = [
+    'A'.repeat(64),
+    'Z'.repeat(40),
+    'af_live_',
+    'hvs.x',
+    'Bearer abc',
+    'PRIVATE KEY',
+  ];
+  for (const sample of strictRefused) {
+    expect(containsSecret(sample)).toBe(false);
+    expect(containsSecret(sample, { strict: true })).toBe(true);
+    const scan = scanTextForSecrets(sample, { strict: true });
+    expect(scan.hasSecrets).toBe(true);
+    expect(scan.redacted).toBe(redactText(sample, { strict: true }));
+  }
+
+  const strictAccepted = [
+    '7f8b6a1234567890abcdef1234567890abcdef1234',
+    '7f8b6a1234567890abcdef1234567890abcdef12345678',
+    '/var/tmp/af-worker/af-worker-5/scratch/run-20261231T163933Z-0d50bb59',
+    'C:\\Users\\developer\\projects\\some\\path',
+    'hello world',
+  ];
+  for (const sample of strictAccepted) {
+    expect(containsSecret(sample, { strict: true })).toBe(false);
+    const scan = scanTextForSecrets(sample, { strict: true });
+    expect(scan.hasSecrets).toBe(false);
+    expect(scan.redacted).toBe(sample);
+  }
+
+
 describe('stripInternalPaths', () => {
   it('aliases redactPaths to stripInternalPaths', () => {
     expect(redactPaths).toBe(stripInternalPaths);
