@@ -140,7 +140,7 @@ describe('core-602 template settings, assistant AuthGate, and single Settings na
 
     const navButtons = Array.from(container.querySelectorAll('nav[aria-label="Settings sections"] button'));
     expect(navButtons.map((button) => button.textContent?.replace('Locked', '').trim())).toEqual([
-      'General', 'Sign-in', 'Preferences', 'API keys', 'Providers', 'Models', 'Agents', 'MCP servers', 'Audit log',
+      'General', 'Sign-in', 'Preferences', 'API keys', 'Providers', 'Models', 'Agents', 'MCP servers', 'Infrastructure', 'Audit log',
     ]);
     act(() => navButtons[1]!.click());
     expect(container.textContent).toContain('Signed in as Alice Admin (admin)');
