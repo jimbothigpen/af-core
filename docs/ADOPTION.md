@@ -45,6 +45,9 @@ Adopt the shared modules in this order so each layer builds on the previous one:
    Adopt `SuiteShell`, theme, settings panels, tables, sign-in UI, `af-template` conventions, and `af-verify` checks.
 8. **Agent-to-Agent Interface (`@agent-fabric/core/a2a`)** — [docs/adoption/a2a.md](./adoption/a2a.md)
    Optional (for services with A2A, such as `af-task`, `af-msgs`, `af-rsch`): expose A2A v1.0.0 `/.well-known/agent-card.json` and `POST /api/a2a` with `createAgentCardHandler` and `createA2aHandler`.
+
+**Protocol addresses (`@agent-fabric/core/protocol`)** — [docs/adoption/protocol.md](./adoption/protocol.md)
+Services with an OpenAI-compatible or AG-UI interface serve `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}` with these handlers.
 9. **The walk (`af-verify --only walk`)** — [docs/adoption/walk.md](./adoption/walk.md)
    Go through a finished service in a real browser: every step names what is missing.
 

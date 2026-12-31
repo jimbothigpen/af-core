@@ -41,6 +41,7 @@
       "ui-table": "The service delegates tabular user display to UsersView in @agent-fabric/core/ui.",
       "ui-search": "The service delegates user list search/filtering to UsersView in @agent-fabric/core/ui.",
       "a2a-server": "The service exposes no Agent-to-Agent endpoint or Agent Card.",
+      "protocol-handlers": "The service serves no OpenAI-compatible or AG-UI endpoint.",
       "secret-encryption": "The service encrypts nothing itself; ConfigManager and the MCP server registry encrypt the saved keys."
     }
   }

@@ -148,6 +148,11 @@
       "import": "./dist/a2a/index.js",
       "default": "./dist/a2a/index.js"
     },
+    "./protocol": {
+      "types": "./dist/protocol/index.d.ts",
+      "import": "./dist/protocol/index.js",
+      "default": "./dist/protocol/index.js"
+    },
     "./styles": "./dist/styles.css",
     "./styles.css": "./dist/styles.css"
   },
