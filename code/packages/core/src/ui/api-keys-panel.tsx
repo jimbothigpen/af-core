@@ -20,8 +20,10 @@ import {
   FormField,
   Input,
   RequestState,
+  Select,
   Toolbar,
   type DataTableColumn,
+  type SelectOption,
 } from './primitives.js';
 import { readApiError } from './read-api-error.js';
 import { StatusPill } from './status-pill.js';
@@ -62,6 +64,14 @@ export interface ApiKeysApi {
   delete?(id: string): Promise<void>;
 }
 
+export type ApiKeyCreateField = {
+  name: string;
+  label: string;
+  defaultValue?: string;
+  required?: boolean;
+  placeholder?: string;
+} & ({ type: 'text' } | { type: 'select'; options: readonly SelectOption[] });
+
 export interface ApiKeysPanelProps {
   /** API client; defaults to {@link apiKeysApi} (`'/api/keys'`). */
   api?: ApiKeysApi;
@@ -71,6 +81,8 @@ export interface ApiKeysPanelProps {
   canManageAll?: boolean;
   /** Scope ids pre-selected when opening the create key form. */
   defaultScopes?: readonly string[];
+  createFields?: readonly ApiKeyCreateField[];
+  onCreated?: (created: CreateApiKeyResult, extraValues: Record<string, string>) => void | Promise<void>;
   className?: string;
 }
 
@@ -196,6 +208,8 @@ export function ApiKeysPanel({
   scopes = [],
   canManageAll = false,
   defaultScopes = [],
+  createFields = [],
+  onCreated,
   className,
 }: ApiKeysPanelProps): ReactNode {
   const baseId = useId();
@@ -216,6 +230,10 @@ export function ApiKeysPanel({
 
   const [showCreate, setShowCreate] = useState(false);
   const [keyName, setKeyName] = useState('');
+  const [extraValues, setExtraValues] = useState<Record<string, string>>({});
+  const initialExtraValues = (): Record<string, string> => Object.fromEntries(
+    createFields.map((field) => [field.name, field.defaultValue ?? '']),
+  );
   const [expiresAt, setExpiresAt] = useState('');
   const [rateLimitRpm, setRateLimitRpm] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<ApiKeyItem | null>(null);
@@ -295,6 +313,7 @@ export function ApiKeysPanel({
     setExpiresAt('');
     setRateLimitRpm('');
     setSelectedScopes([...defaultScopes]);
+    setExtraValues(initialExtraValues());
     setShowCreate(true);
   };
 
@@ -349,6 +368,16 @@ export function ApiKeysPanel({
       return;
     }
 
+    const submittedExtraValues = Object.fromEntries(createFields.map((field) => [
+      field.name, extraValues[field.name] ?? field.defaultValue ?? '',
+    ]));
+    for (const field of createFields) {
+      if (field.required && !submittedExtraValues[field.name]?.trim()) {
+        setActionError(`${field.label} is required.`);
+        return;
+      }
+    }
+
     creatingRef.current = true;
     setCreating(true);
     try {
@@ -364,11 +393,13 @@ export function ApiKeysPanel({
       setExpiresAt('');
       setRateLimitRpm('');
       setSelectedScopes([...defaultScopes]);
+      setExtraValues(initialExtraValues());
       const { key: _secret, ...createdItem } = result;
       loadSeqRef.current += 1;
       setRefreshing(false);
       hasLoadedRef.current = true;
       setKeys((prev) => [createdItem, ...prev]);
+      await onCreated?.(result, submittedExtraValues);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to create API key');
     } finally {
@@ -649,6 +680,30 @@ export function ApiKeysPanel({
                   onChange={(event) => setRateLimitRpm(event.target.value)}
                 />
               </FormField>
+              {createFields.map((field) => {
+                const props = {
+                  id: `${baseId}-extra-${field.name}`,
+                  name: field.name,
+                  value: extraValues[field.name] ?? field.defaultValue ?? '',
+                  required: field.required,
+                  disabled: creating,
+                };
+                return (
+                  <FormField key={field.name} label={field.label} htmlFor={props.id} required={field.required}>
+                    {field.type === 'select' ? (
+                      <Select {...props} onChange={(event) => setExtraValues((prev) => ({ ...prev, [field.name]: event.target.value }))}>
+                        <option value="">{field.placeholder ?? 'Select…'}</option>
+                        {field.options.map((option) => (
+                          <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>
+                        ))}
+                      </Select>
+                    ) : (
+                      <Input {...props} type="text" placeholder={field.placeholder}
+                        onChange={(event) => setExtraValues((prev) => ({ ...prev, [field.name]: event.target.value }))} />
+                    )}
+                  </FormField>
+                );
+              })}
             </div>
 
             {scopes.length > 0 ? (
