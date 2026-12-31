@@ -179,9 +179,9 @@ describe('ApiKeysPanel', () => {
   });
 
   it.each([
-    ['Error', new Error('SQLSTATE 23505 at db.internal.example token=INTERNAL_SECRET_MARKER')],
-    ['string', 'SQLSTATE 23505 at db.internal.example token=INTERNAL_SECRET_MARKER'],
-    ['object', { message: 'db.internal.example token=INTERNAL_SECRET_MARKER' }],
+    ['Error', new Error('SQLSTATE 23505 at db.internal-192.0.2.example token=INTERNAL_SECRET_MARKER')],
+    ['string', 'SQLSTATE 23505 at db.internal-192.0.2.example token=INTERNAL_SECRET_MARKER'],
+    ['object', { message: 'db.internal-192.0.2.example token=INTERNAL_SECRET_MARKER' }],
   ])('shows fixed text when onCreated rejects with a %s and keeps the created key', async (_kind, rejection) => {
     const api: ApiKeysApi = {
       list: vi.fn().mockResolvedValue([]),
