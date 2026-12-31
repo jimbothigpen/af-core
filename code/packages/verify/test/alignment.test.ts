@@ -1358,6 +1358,39 @@ describe('sessions: core session store and own revocation', () => {
     expect(found).toContain(`src/store.ts (${OWN_STORE})`);
   });
 
+  it('leaves alone a SessionStore that hands every call to the core store', () => {
+    const { report } = run({
+      'src/a.ts': `${stored}
+        const sessionStore: SessionStore = {
+          create: async (input) => (await sqlStore()).create(input),
+          revoke: async (...args) => (await sqlStore()).revoke(...args),
+          revokeSubject: async (...args) => (await sqlStore()).revokeSubject(...args),
+        };`,
+    });
+    expect(report.errors).toEqual([]);
+  });
+
+  it('leaves alone sessions that are not sign-in sessions', () => {
+    const { report } = run({
+      'src/a.ts': stored,
+      'src/search.ts': `export default class SessionManager {
+        static createSession() { return new SessionManager(); }
+        static getSession(id: string) { return sessions.get(id); }
+      }`,
+    });
+    expect(report.errors).toEqual([]);
+  });
+
+  it.each([
+    ['a store object', 'const sessionStore: SessionStore = { revoke: async (id) => map.delete(id) };'],
+    ['a store factory', 'export function createMemorySessionStore() { return { destroy(id: string) { map.delete(id); } }; }'],
+    ['hand-signed session cookies', `import { createHmac } from 'node:crypto';
+      export const cookie = (id: string) => \`session=\${createHmac('sha256', key).update(id).digest('hex')}; HttpOnly\`;`],
+  ])('flags %s', (_, code) => {
+    const { found } = run({ 'src/a.ts': stored, 'src/own.ts': code });
+    expect(found).toContain(`src/own.ts (${OWN_STORE})`);
+  });
+
   it('leaves alone code that hands revocation to core, browser code and tests', () => {
     const { report } = run({
       'src/a.ts': stored,
