@@ -142,18 +142,18 @@ const SKIP_DIRS = new Set([
   'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', 'scripts', 'test', 'tests', '__tests__', '__mocks__', 'e2e',
   '.venv', 'venv', '__pycache__',
 ]);
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
+export const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 const SKIP_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$|^(?:vitest|jest|playwright)\.config\./i;
 /** Test files and directories (including `*-test` / `*-tests`), matching `alignment.ts`. */
 const TEST_PATH_RE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
-const ENV_EXAMPLE_RE = /^\.?env(?:\.[\w-]+)*\.(?:example|sample|template)$|^\.env\.(?:example|sample|template)$/i;
-const YAML_EXT_RE = /\.ya?ml$/i;
+export const ENV_EXAMPLE_RE = /^\.?env(?:\.[\w-]+)*\.(?:example|sample|template)$|^\.env\.(?:example|sample|template)$/i;
+export const YAML_EXT_RE = /\.ya?ml$/i;
 const MD_EXT_RE = /\.md$/i;
 const OWN_IMAGE_ALLOWLIST = new Set(['node', 'app', 'web', 'server', 'worker']);
 
 /** Detect Docker Compose YAML files by top-level `services:` or `secrets:` structure. */
-function isComposeYaml(text: string): boolean {
+export function isComposeYaml(text: string): boolean {
   let hasServices = false;
   let hasSecrets = false;
   let inServices = false;
@@ -226,7 +226,7 @@ export async function loadCoreContract(dir: string): Promise<CoreContract> {
   return loaded as CoreContract;
 }
 
-function collectFiles(root: string, matches: (name: string) => boolean): string[] {
+export function collectFiles(root: string, matches: (name: string) => boolean): string[] {
   const found: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -640,7 +640,7 @@ interface Mention {
   line: number;
 }
 
-function envExampleMentions(text: string): Mention[] {
+export function envExampleMentions(text: string): Mention[] {
   return text.split(/\r?\n/).flatMap((line, index) => {
     const name = /^\s*#?\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=/.exec(line)?.[1];
     return name ? [{ name, line: index + 1 }] : [];
@@ -654,7 +654,7 @@ interface ComposeService {
 }
 
 /** Environment names of a compose file, read by indentation. */
-function composeMentions(text: string, serviceShort: string | undefined): Mention[] {
+export function composeMentions(text: string, serviceShort: string | undefined): Mention[] {
   const services: ComposeService[] = [];
   const shared: Mention[] = [];
   let section = '';
@@ -865,7 +865,7 @@ function errorResponses(sources: readonly Source[], lookup: Lookup): ContractIte
   return items;
 }
 
-function shortServiceName(dir: string, services: readonly string[]): string | undefined {
+export function shortServiceName(dir: string, services: readonly string[]): string | undefined {
   let raw = services[0];
   if (!raw) {
     try {
