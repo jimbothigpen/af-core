@@ -861,4 +861,85 @@ describe('ApiKeysPanel', () => {
     act(() => sortButton().click());
     expect(names()).toEqual(['never-a', 'never-c', 'used-late', 'used-early']);
   });
+
+  it('shows a copyable MCP client configuration by default', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      const api: ApiKeysApi = {
+        list: vi.fn().mockResolvedValue([]),
+        create: vi.fn(),
+        revoke: vi.fn(),
+      };
+
+      const container = mount(<ApiKeysPanel api={api} />);
+      await flushAsync();
+
+      expect(container.textContent).toContain('MCP Client Configuration');
+      const pre = container.querySelector('pre');
+      expect(pre).not.toBeNull();
+      expect(JSON.parse(pre!.textContent ?? '')).toEqual({
+        mcpServers: {
+          service: {
+            url: `${window.location.origin}/api/mcp`,
+            headers: { Authorization: 'Bearer YOUR_API_KEY' },
+          },
+        },
+      });
+
+      const copyButton = findButton(container, 'Copy JSON');
+      await act(async () => {
+        copyButton.click();
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledWith(pre!.textContent);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, 'clipboard', originalDescriptor);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it('uses the provided MCP server name and key placeholder', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(
+      <ApiKeysPanel api={api} mcp={{ serverName: 'af-rsch', keyPlaceholder: 'YOUR_RSCH_KEY' }} />,
+    );
+    await flushAsync();
+
+    expect(container.textContent).toContain('MCP Client Configuration');
+    const pre = container.querySelector('pre');
+    expect(JSON.parse(pre!.textContent ?? '')).toEqual({
+      mcpServers: {
+        'af-rsch': {
+          url: `${window.location.origin}/api/mcp`,
+          headers: { Authorization: 'Bearer YOUR_RSCH_KEY' },
+        },
+      },
+    });
+    expect(findButton(container, 'Copy JSON')).toBeTruthy();
+  });
+
+  it('hides the MCP client configuration when mcp is false', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} mcp={false} />);
+    await flushAsync();
+
+    expect(container.textContent).not.toContain('MCP Client Configuration');
+    expect(container.querySelector('pre')).toBeNull();
+    expect(Array.from(container.querySelectorAll('button')).map((button) => button.textContent?.trim())).not.toContain('Copy JSON');
+  });
 });
