@@ -120,6 +120,8 @@ export type {
   SettingsSection,
   SettingsSectionContext,
   StandardSettingsPart,
+  RequiredSettingsPart,
+  SettingsSectionException,
   StandardSettingsSectionsInput,
 } from './settings-page.js';
 

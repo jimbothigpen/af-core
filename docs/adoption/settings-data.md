@@ -107,8 +107,9 @@ export function settingsRoute(
 }
 
 // the settings page
-export function sections(settingsSchema: SettingsSchema, authentication: StandardSettingsSectionsInput['authentication']) {
-  return standardSettingsSections({ authentication, general: { schema: settingsSchema } });
+// `parts`: every other standard part, see interface.md
+export function sections(settingsSchema: SettingsSchema, parts: Omit<StandardSettingsSectionsInput, 'general'>) {
+  return standardSettingsSections({ ...parts, general: { schema: settingsSchema } });
 }
 ```
 

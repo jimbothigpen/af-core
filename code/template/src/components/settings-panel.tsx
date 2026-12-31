@@ -49,7 +49,10 @@ export function SettingsPanel({
     preferences: true,
     modelRoles: true,
     providers: true,
+    agents: true,
     mcpServers: true,
+    // Replace with `true` once the service serves `createInfraSettingsRoutes` at /api/infra-settings.
+    infrastructure: { unavailable: 'Infrastructure settings are not set up for this service.' },
     audit: { api: audit },
   });
 

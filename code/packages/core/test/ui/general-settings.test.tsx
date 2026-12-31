@@ -4,6 +4,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { defineSettings } from '../../src/config/schema.js';
 import { GeneralSettingsPanel, settingsApi, standardSettingsSections } from '../../src/ui/index.js';
+import { omittedParts } from './omitted-parts.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const roots: Root[] = [];
@@ -127,12 +128,12 @@ it('shows human-readable labels (from schema or key) with the key small below th
 
 it('adds a General section for admins only, and none without own settings', () => {
   const admin = { isAdmin: true } as never;
-  const ids = (input: Parameters<typeof standardSettingsSections>[0]) => standardSettingsSections(input).map((s) => s.id);
+  const ids = (input: Partial<Parameters<typeof standardSettingsSections>[0]> & Pick<Parameters<typeof standardSettingsSections>[0], 'authentication'>) => standardSettingsSections({ ...omittedParts, agents: true, ...input }).map((s) => s.id);
   expect(ids({ authentication: admin, general: { schema } })).toEqual(['general', 'auth', 'agents']);
   expect(ids({ authentication: admin })).toEqual(['auth', 'agents']);
   expect(ids({ authentication: admin, general: { schema: defineSettings({}) } })).toEqual(['auth', 'agents']);
   expect(ids({ authentication: { isAdmin: false } as never, general: { schema } })).toEqual(['auth']);
-  expect(standardSettingsSections({ authentication: admin, general: { unavailable: 'Off' } })[0]).toMatchObject({
+  expect(standardSettingsSections({ ...omittedParts, agents: true, authentication: admin, general: { unavailable: 'Off' } })[0]).toMatchObject({
     id: 'general', title: 'General', canEdit: false, lockedReason: 'Off',
   });
 });

@@ -861,18 +861,29 @@ Settings page:
 ```tsx
 import { standardSettingsSections } from '@agent-fabric/core/ui';
 
+const noSchedules = { exception: { reason: 'This service runs no agents.', approvedBy: 'operator, 2027-01-04' } };
+
 const sections = standardSettingsSections({
   authentication: { unavailable: 'Managed by the identity provider.' },
+  general: { unavailable: 'No settings yet.' },
+  preferences: true,
   apiKeys: { unavailable: 'API keys are not enabled.' },
+  providers: true,
+  modelRoles: true,
+  agents: noSchedules,
+  mcpServers: true,
+  infrastructure: true,
   audit: { unavailable: 'Audit log is not enabled for this service.' },
   own: [{ id: 'tickets', title: 'Tickets', render: () => <p>Ticket settings</p> }],
 });
 ```
 
-- Fixed ids, titles, and order: `auth` (Sign-in), `api-keys` (API keys), `models` (Models), `providers` (Providers), `agents` (Agents), `mcp-servers` (MCP servers), your `own` sections, then `audit` (Audit log). `agents` is there for admins without being passed.
+- Fixed ids, titles, and order: `general` (General), `auth` (Sign-in), `preferences` (Preferences), `api-keys` (API keys), `providers` (Providers), `models` (Models), `agents` (Agents), `mcp-servers` (MCP servers), `infrastructure` (Infrastructure), your `own` sections, then `audit` (Audit log).
+- Every standard part is required: `authentication`, `general`, `preferences`, `apiKeys`, `providers`, `modelRoles`, `agents`, `mcpServers`, `infrastructure`, `audit`. A missing one is a type error and throws.
+- To leave a section out, pass `{ exception: { reason, approvedBy } }` with an approved exception. `authentication` cannot be left out. `general` is also hidden when its schema has no keys.
 - The assistant is not a settings section. `ServiceShell` adds the menu entry "Assistant" (`/assistant`) for admins; the service adds that page (`export default () => <AuthGate><AssistantPage /></AuthGate>`) and serves `createAssistantRoutes` at `/api/assistant` and `createAgentDefinitionRoutes` at `/api/agents` (see `code/template/src/lib/assistant.ts`).
 - Pass `{ unavailable: 'reason' }` instead of props to keep the section visible but locked with that reason.
-- `models`, `providers`, `agents`, and `audit` are admin-only: they appear only when `authentication.isAdmin` is `true`.
+- `general`, `providers`, `models`, `agents`, `infrastructure`, and `audit` are admin-only: they appear only when `authentication.isAdmin` is `true`.
 
 ### What changes for users
 

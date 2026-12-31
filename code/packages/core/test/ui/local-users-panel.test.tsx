@@ -13,6 +13,7 @@ import {
   standardSettingsSections,
   type LocalUserListItem,
 } from '../../src/ui/index.js';
+import { omittedParts } from './omitted-parts.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
@@ -163,6 +164,8 @@ describe('LocalUsersPanel', () => {
 
   it('collapses secondary table columns on narrow viewports so Actions is not clipped inside SettingsPage', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
+      agents: true,
       authentication: {
         oidcEnabled: false,
         localEnabled: true,

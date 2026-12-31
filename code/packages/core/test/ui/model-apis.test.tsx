@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { modelRolesApi, providersApi, standardSettingsSections } from '../../src/ui/index.js';
+import { omittedParts } from './omitted-parts.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => vi.unstubAllGlobals());
@@ -27,7 +28,7 @@ if (url === '/api/providers') return Response.json([{ id: 'local', type: 'openai
 if (url === '/api/model-roles/test') return Response.json({ message: 'Local fake unavailable' }, { status: 503 });
 return Response.json({ definitions: [{ key: 'agent', name: 'Agent', category: 'chat', description: 'Runs agents.' }, { key: 'embedding', name: 'Embedding', category: 'retrieval', description: 'Search vectors.' }], roles: { agent: slot, embedding: { ...slot, source: 'env', envVar: 'AF_ROLE_EMBEDDING' } } });
 }));
-const sections = standardSettingsSections({ authentication: { localEnabled: true, oidcEnabled: false, isAdmin: true }, providers: true, modelRoles: true, own: [{ id: 'own', title: 'Own', render: () => null }], audit: { unavailable: 'Unavailable' } });
+const sections = standardSettingsSections({ ...omittedParts, agents: true, authentication: { localEnabled: true, oidcEnabled: false, isAdmin: true }, providers: true, modelRoles: true, own: [{ id: 'own', title: 'Own', render: () => null }], audit: { unavailable: 'Unavailable' } });
 expect(sections.map(s => s.id)).toEqual(['auth', 'providers', 'models', 'agents', 'own', 'audit']);
 const container = document.createElement('div');
 document.body.append(container);
