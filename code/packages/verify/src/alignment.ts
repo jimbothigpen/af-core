@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
+import { signsOwnSessionCookies } from './adapters.js';
 import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
 import { startArgs } from './walkStart.js';
@@ -760,8 +761,97 @@ function httpCallUrlText(node: ts.Node): string | undefined {
 
 const httpCalls = (pattern: RegExp): Detector => nodes((node) => pattern.test(httpCallUrlText(node) ?? ''));
 
+// ── sessions ───────────────────────────────────────────────────────────────
+
+const SESSION_STORE = 'createSqlSessionStore';
+/** Core exports that sign, read or hand out sessions; all of them need the session store. */
+const SESSION_MAKERS = new Set([
+  'createSessionManager', 'createSessionCookie', 'signSessionToken', 'verifySessionToken', 'createOidcHandlers',
+  'createLocalAuthHelpers', 'createLocalUserSession', 'createLocalSessionAuthenticator',
+]);
+
+const takesCore = (item: Imported, names: ReadonlySet<string>): boolean =>
+  item.module.startsWith('@agent-fabric/core') && item.name !== undefined && names.has(item.name);
+
+/** `createSessionManager({ … })` whose options visibly hold no store. */
+const managersWithoutStore = nodes((node) => {
+  const t = getTs();
+  if (!t.isCallExpression(node) || callee(node)?.split('.').pop() !== 'createSessionManager') return false;
+  const options = node.arguments[0];
+  return options !== undefined && t.isObjectLiteralExpression(options) &&
+    !options.properties.some((property) => t.isSpreadAssignment(property) || property.name?.getText() === 'store');
+});
+
+/** Sessions that do not live in core's SQL store: stateless ones, or a service that never takes the store. */
+function sessionsWithoutStore(scan: Scan, hasStore: boolean): number[] {
+  const stateless = managersWithoutStore(scan);
+  if (stateless.length > 0 || hasStore) return stateless;
+  return scan.imports.filter((item) => takesCore(item, SESSION_MAKERS)).map((item) => item.line);
+}
+
+const REVOKE_WORD = '(?:revo[kc]|deny_?list|black_?list|block_?list)';
+const SESSION_REVOCATION_RE = new RegExp(`${REVOKE_WORD}\\w*session|session\\w*${REVOKE_WORD}`, 'i');
+const REVOKED_LIST_RE = new RegExp(`(?=.*${REVOKE_WORD})(?=.*(?:session|token|jti))`, 'i');
+/** A call that hands the revocation on, to core or to a store (own stores are found separately). */
+const HANDS_ON_RE = /(?:^|\.)(?:revoke|revokeSubject|revokeLocalUserSession|destroy)$/;
+
+function handsOn(body: ts.Node): boolean {
+  let found = false;
+  walkNodes(body, (node) => {
+    found ||= HANDS_ON_RE.test(callee(node) ?? '');
+  });
+  return found;
+}
+
+/** Functions and classes that revoke sessions themselves, and own lists of revoked sessions or tokens. */
+const ownRevocation = nodes((node) => {
+  const t = getTs();
+  if (!t.isClassDeclaration(node) && !t.isFunctionDeclaration(node) && !t.isMethodDeclaration(node) &&
+    !t.isVariableDeclaration(node) && !t.isPropertyAssignment(node)) return false;
+  const name = node.name?.getText() ?? '';
+  // `onSessionRevoked` and the like only hear of a revocation.
+  if (/^on[A-Z]/.test(name)) return false;
+  if (t.isClassDeclaration(node)) return SESSION_REVOCATION_RE.test(name);
+  if (t.isFunctionDeclaration(node) || t.isMethodDeclaration(node)) {
+    return SESSION_REVOCATION_RE.test(name) && node.body !== undefined && !handsOn(node.body);
+  }
+  const value = node.initializer;
+  if (value === undefined) return false;
+  if (t.isArrowFunction(value) || t.isFunctionExpression(value)) return SESSION_REVOCATION_RE.test(name) && !handsOn(value.body);
+  return t.isNewExpression(value) && /^(?:Map|Set)$/.test(callee(value) ?? '') && REVOKED_LIST_RE.test(name);
+});
+
+const STORE_NAME_RE = /session_?store\b/i;
+
+/** Whether a node sits in something that says it is a session store, by name or type. */
+function inSessionStore(node: ts.Node): boolean {
+  const t = getTs();
+  for (let current = node.parent; current; current = current.parent) {
+    if (t.isClassLike(current) && current.heritageClauses?.some((clause) => STORE_NAME_RE.test(clause.getText()))) return true;
+    if (t.isSatisfiesExpression(current) && STORE_NAME_RE.test(current.type.getText())) return true;
+    if (t.isClassLike(current) || t.isFunctionLike(current) || t.isVariableDeclaration(current) || t.isPropertyAssignment(current)) {
+      const typed = t.isFunctionLike(current) || t.isVariableDeclaration(current) ? current.type?.getText() ?? '' : '';
+      if (STORE_NAME_RE.test(current.name?.getText() ?? '') || STORE_NAME_RE.test(typed)) return true;
+    }
+  }
+  return false;
+}
+
+/** `revoke` or `destroy` of a session store that does the work itself instead of handing it to another store. */
+const ownStoreMembers = nodes((node) => {
+  const t = getTs();
+  if (!t.isMethodDeclaration(node) && !t.isPropertyAssignment(node) && !t.isPropertyDeclaration(node)) return false;
+  if (!/^(?:revoke|destroy)/.test(node.name.getText())) return false;
+  const value = t.isMethodDeclaration(node) ? node : node.initializer;
+  if (!value || !(t.isMethodDeclaration(value) || t.isArrowFunction(value) || t.isFunctionExpression(value))) return false;
+  return value.body !== undefined && !handsOn(value.body) && inSessionStore(node);
+});
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
+  'own session stores': (scan) =>
+    signsOwnSessionCookies(getTs(), scan.source.ast) ? [1] : ownStoreMembers(scan),
+  'own session revocation': ownRevocation,
   'drizzle-kit migrate': nodes((node) => /\bdrizzle-kit\s+migrate\b/.test(execCommandText(node) ?? '')),
   pg_advisory_lock: sqlCalls(/pg_(?:try_)?advisory_/),
   'custom _migrations tables': sqlCalls(/\bCREATE\s+TABLE\b[^(]*migrat/i),
@@ -1180,10 +1270,15 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
     const codeFindings = own.flatMap((scan) => DETECTORS[text]!(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
     return [...pkgFindings, ...codeFindings];
   }
+  if (text === 'sessions without createSqlSessionStore') {
+    const hasStore = own.some(({ imports }) => imports.some((item) => takesCore(item, new Set([SESSION_STORE]))));
+    return own.flatMap((scan) => sessionsWithoutStore(scan, hasStore).slice(0, 1).map((line) => at(scan.source.file, line)));
+  }
   const detector = DETECTORS[text] ?? (PACKAGE_NAME_RE.test(text) ? packages([text]) : undefined);
   if (!detector) return undefined;
   // `safe-fetch` protects a server, so a fetch in the browser is no own version.
-  const browser = text === 'raw fetch()' ? browserFiles(context.scans, context.files) : new Set<string>();
+  // A browser button that asks the server to revoke is no own revocation either.
+  const browser = text === 'raw fetch()' || text === 'own session revocation' ? browserFiles(context.scans, context.files) : new Set<string>();
   // One finding per file and text is enough to act on.
   const readers = ENV_READER_TEXTS.has(text) ? context.readers : new Set<string>();
   return own.filter(({ source }) => !browser.has(source.file) && !readers.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));

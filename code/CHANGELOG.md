@@ -9,6 +9,11 @@
 ### Changed
 
 - **Breaking** (`@agent-fabric/verify`): rule 9 accepts those four addresses and fails a route there that does not use the matching handler of `@agent-fabric/core/protocol`. A service with its own implementation moves to the handler or declares a `rule-9` exception. (`49cc6efe`)
+## 0.4.27 — 2026-12-31
+
+### Changed
+
+- **Breaking for `af-verify --alignment`** (`@agent-fabric/verify`, `@agent-fabric/core`): entry `sessions` now requires core's SQL session store. A service that signs, reads or hands out sessions without `createSqlSessionStore` fails, as does a `createSessionManager({ … })` call with no `store`, its own session store, or its own session revocation (revoke/denylist functions and revoked-token lists). Replace them with `createSessionManager({ store: createSqlSessionStore(db) })`, or add an approved `sessions` exception naming the files.
 
 ## 0.4.26 — 2026-12-31
 
