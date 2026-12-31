@@ -8,6 +8,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `ApiKeysPanel` shows a copyable MCP client configuration (`{ "mcpServers": { "<serverName>": { "url": "<origin>/api/mcp", "headers": { "Authorization": "Bearer <placeholder>" } } } }`) by default; `mcp={{ serverName, keyPlaceholder }}` customizes it (defaults `service` and `YOUR_API_KEY`), and `mcp={false}` hides it. A service with its own snippet removes it, or passes `mcp={false}` without an MCP endpoint.
+
 - **Non-breaking** (`@agent-fabric/core` 0.4.28): opt-in `{ strict: true }` on secret detection, text/field/stream redaction and audit writers refuses incomplete credential markers and opaque 40+ character blobs (including 64-hex), while preserving 40-hex Git SHAs and path segments. Default redaction is unchanged.
 
 - **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/config/env` with the env readers (`getEnvOrFile`, `requireEnvOrFile`, `getEnvBool`, `getEnvInt`, `getEnvBoolStrict`, `getEnvIntStrict`). A bundled helper that imports it no longer pulls in `drizzle-orm`.
