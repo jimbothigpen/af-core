@@ -1,12 +1,6 @@
 import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
   mkdtempSync,
-  readdirSync,
-  readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   loadBootstrapConfig,
   resolveBootstrapPath,
-  saveBootstrapConfig,
   type BootstrapConfig,
   type BootstrapConfigOptions,
 } from '../../src/config/index.js';
@@ -71,13 +64,13 @@ describe('bootstrap config', () => {
       expect(loadBootstrapConfig({ path: filePath })).toEqual({});
     });
 
-    it('reads back saved JSON configuration', () => {
+    it('reads a JSON configuration', () => {
       const filePath = join(tempDir, 'bootstrap.json');
       const payload: BootstrapConfig = {
         adminToken: 'secret-token',
         nested: { enabled: true, retries: 3 },
       };
-      saveBootstrapConfig(payload, { path: filePath });
+      writeFileSync(filePath, JSON.stringify(payload));
 
       expect(loadBootstrapConfig({ path: filePath })).toEqual(payload);
     });
@@ -98,63 +91,6 @@ describe('bootstrap config', () => {
       expect(() => loadBootstrapConfig({ path: filePath })).toThrow(
         /expected a JSON object/,
       );
-    });
-  });
-
-  describe('saveBootstrapConfig', () => {
-    it('creates parent directory with 0o700 and writes file with 0o600 mode', () => {
-      const parentDir = join(tempDir, 'nested', 'config');
-      const filePath = join(parentDir, 'bootstrap.json');
-
-      saveBootstrapConfig({ apiKey: 'k_test_123' }, { path: filePath });
-
-      expect(existsSync(filePath)).toBe(true);
-      const dirMode = statSync(parentDir).mode & 0o777;
-      const fileMode = statSync(filePath).mode & 0o777;
-      expect(dirMode).toBe(0o700);
-      expect(fileMode).toBe(0o600);
-
-      const raw = readFileSync(filePath, 'utf8');
-      expect(JSON.parse(raw)).toEqual({ apiKey: 'k_test_123' });
-    });
-
-    it('writes atomically on overwrite without leaving temp files', () => {
-      const filePath = join(tempDir, 'bootstrap.json');
-      saveBootstrapConfig({ step: 1 }, { path: filePath });
-      saveBootstrapConfig({ step: 2, active: true }, { path: filePath });
-
-      expect(loadBootstrapConfig({ path: filePath })).toEqual({
-        step: 2,
-        active: true,
-      });
-      expect(statSync(filePath).mode & 0o777).toBe(0o600);
-
-      const entries = readdirSync(tempDir);
-      expect(entries).toEqual(['bootstrap.json']);
-    });
-
-    it('preserves the mode of a pre-existing parent directory', () => {
-      const parentDir = join(tempDir, 'existing-config');
-      mkdirSync(parentDir, { recursive: true });
-      chmodSync(parentDir, 0o755);
-      const filePath = join(parentDir, 'bootstrap.json');
-
-      saveBootstrapConfig({ apiKey: 'k_test_123' }, { path: filePath });
-
-      expect(statSync(parentDir).mode & 0o777).toBe(0o755);
-      expect(statSync(filePath).mode & 0o777).toBe(0o600);
-    });
-
-    it('sets 0o700 on a newly created directory while leaving its parent untouched', () => {
-      chmodSync(tempDir, 0o750);
-      const dir = join(tempDir, 'created-config');
-      const filePath = join(dir, 'bootstrap.json');
-
-      saveBootstrapConfig({ apiKey: 'k_test_123' }, { path: filePath });
-
-      expect(statSync(tempDir).mode & 0o777).toBe(0o750);
-      expect(statSync(dir).mode & 0o777).toBe(0o700);
-      expect(statSync(filePath).mode & 0o777).toBe(0o600);
     });
   });
 });

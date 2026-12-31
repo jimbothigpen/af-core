@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,8 @@ beforeAll(() => {
   tempDir = mkdtempSync(join(tmpdir(), 'af-template-infra-'));
   process.env.DATA_DIR = tempDir;
   process.env.AUTH_SESSION_SECRET = 'test-session-secret-0123456789abcdef';
+  process.env.APP_ENCRYPTION_KEY = 'c3'.repeat(32);
+  process.env.AF_BOOTSTRAP_PATH = join(tempDir, 'bootstrap.json');
 });
 
 afterAll(() => {
@@ -19,7 +21,7 @@ afterAll(() => {
 });
 
 describe('template infrastructure settings route', () => {
-  it('shows health to an admin, tests the connection in use and saves nothing', async () => {
+  it('shows health to an admin, tests a connection and saves Redis in the database', async () => {
     vi.stubEnv('REDIS_URL', '');
     vi.stubEnv('LOCAL_ADMIN_USERNAME', 'breakglass-admin');
     vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', await hashPassword('admin-password-123', { ...DEFAULT_SCRYPT_PARAMS, N: 1024 }));
@@ -42,23 +44,27 @@ describe('template infrastructure settings route', () => {
     const read = await GET(new Request(BASE, { headers }));
     expect(read.status).toBe(200);
     expect(await read.json()).toMatchObject({
-      locked: true,
+      locked: false,
       readOnly: ['database'],
-      config: { database: { backend: 'sqlite' } },
+      config: { database: { backend: 'sqlite' }, redis: { backend: 'memory', url: '' } },
       status: { database: { ok: true }, redis: { message: 'Not configured' }, storage: { message: 'Not used' } },
     });
 
-    const write = await PATCH(new Request(BASE, { method: 'PATCH', headers, body: '{}' }));
-    expect(write.status).toBe(403);
-
     const tried = async (body: unknown) =>
       (await test(new Request(`${BASE}/test`, { method: 'POST', headers, body: JSON.stringify(body) }))).json();
-    expect(await tried({ target: 'redis' })).toMatchObject({ ok: false });
+    expect(await tried({ target: 'redis' })).toMatchObject({ ok: true });
     expect(await tried({ target: 's3' })).toMatchObject({ ok: false });
-    expect(await tried({ target: 'redis', config: { url: 'redis://elsewhere' } })).toMatchObject({
-      ok: false,
-      error: 'Only the configured connection can be tested',
-    });
     expect(await tried({ target: 'postgres' })).toMatchObject({ ok: false, error: 'PostgreSQL is not configured' });
+
+    const write = await PATCH(new Request(BASE, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ redis: { backend: 'standalone', url: 'redis://cache.example.test:6379' } }),
+    }));
+    expect(write.status).toBe(200);
+    const { handleInfraRequest, savedRedisConfig } = await import('../src/lib/infra');
+    expect(handleInfraRequest).toBeTypeOf('function');
+    expect(await savedRedisConfig()).toMatchObject({ backend: 'standalone', url: 'redis://cache.example.test:6379' });
+    expect(readdirSync(tempDir)).not.toContain('bootstrap.json');
   });
 });

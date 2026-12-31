@@ -2,7 +2,7 @@
   "alignment": {
     "noPlace": {
       "db-errors": "The service delegates database error normalization in MCP responses to core handlers and has no service-specific database error classifier.",
-      "bootstrap-config": "The service reads startup settings from its environment and uses ConfigManager for database-backed settings; it does not read or write a bootstrap config file.",
+      "bootstrap-config": "The service reads startup settings from its environment and uses ConfigManager for database-backed settings; it does not read a bootstrap config file itself (createDbInfraStore imports one) and never writes one.",
       "route-table": "The service uses Next.js App Router routing and delegates shared HTTP handlers to core/models rather than maintaining its own Web Standard request route table.",
       "background-jobs": "The service defines no cancellable background jobs or periodic interval tasks of its own; event-log pruning is managed by core.",
       "ui-oauth-consent": "The service supports user sign-in but does not act as an OAuth authorization server or ask users to approve OAuth clients.",

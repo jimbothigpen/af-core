@@ -1,5 +1,5 @@
 import { createLocalLoginHandler, throttleLocalLoginAsync } from '@agent-fabric/core/auth';
-import { createRateLimiter, createRedisClientFromEnv, type AsyncRateLimiter } from '@agent-fabric/core/cache';
+import { createRateLimiter, createRedisClient, resolveRedisConfig, type AsyncRateLimiter } from '@agent-fabric/core/cache';
 import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
 import { apiError } from '@agent-fabric/core/ops';
 import {
@@ -9,24 +9,28 @@ import {
   isLocalLoginEnabled,
 } from '@/lib/auth';
 import { recordAudit } from '@/lib/audit';
+import { savedRedisConfig } from '@/lib/infra';
 import { config, log } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 
-let loginLimiter: AsyncRateLimiter | undefined;
+let loginLimiter: Promise<AsyncRateLimiter> | undefined;
 
-function getLoginLimiter(): AsyncRateLimiter {
-  if (!loginLimiter) {
-    const client = createRedisClientFromEnv(process.env, {
-      log: (message) => log.warn(message),
-    });
-    loginLimiter = createRateLimiter({
-      client,
-      keyPrefix: 'af:template:login:rl:',
-      log: (message) => log.warn(message),
-    });
-  }
-  return loginLimiter;
+async function createLoginLimiter(): Promise<AsyncRateLimiter> {
+  // Unreadable saved settings must not lock the admin out of correcting them.
+  const redis = await savedRedisConfig().catch(() => {
+    log.warn('saved Redis settings cannot be read; using the environment');
+    return resolveRedisConfig(process.env);
+  });
+  return createRateLimiter({
+    client: createRedisClient(redis, { log: (message) => log.warn(message) }),
+    keyPrefix: 'af:template:login:rl:',
+    log: (message) => log.warn(message),
+  });
+}
+
+function getLoginLimiter(): Promise<AsyncRateLimiter> {
+  return (loginLimiter ??= createLoginLimiter());
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -38,10 +42,10 @@ export async function POST(request: Request): Promise<Response> {
   const handler = createLocalLoginHandler({
     sessions: await getStoredSessionManager(),
     publicUrl: readCoreEnv('PUBLIC_URL') ?? config.publicUrl,
-    throttle: (req, username) =>
+    throttle: async (req, username) =>
       throttleLocalLoginAsync(req, {
         username,
-        limiter: getLoginLimiter(),
+        limiter: await getLoginLimiter(),
       }),
     verify: async ({ username, password, tenantId }) => {
       const store = await getLocalUserStore();

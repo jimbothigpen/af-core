@@ -35,9 +35,9 @@ const handler = createOpenApiHandler({
     ...(
       [
         ['GET', '/api/infra-settings', 'getInfraSettings', 'Infrastructure settings and health (admin)'],
-        ['PATCH', '/api/infra-settings', 'updateInfraSettings', 'Change infrastructure settings (locked)'],
-        ['POST', '/api/infra-settings', 'replaceInfraSettings', 'Change infrastructure settings (locked)'],
-        ['POST', '/api/infra-settings/test', 'testInfraConnection', 'Test a configured connection'],
+        ['PATCH', '/api/infra-settings', 'updateInfraSettings', 'Change saved infrastructure settings (admin)'],
+        ['POST', '/api/infra-settings', 'replaceInfraSettings', 'Change saved infrastructure settings (admin)'],
+        ['POST', '/api/infra-settings/test', 'testInfraConnection', 'Test a connection'],
       ] as const
     ).map(([method, path, operationId, summary]) => ({
       method,

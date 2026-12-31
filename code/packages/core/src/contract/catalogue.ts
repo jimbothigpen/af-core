@@ -292,7 +292,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'config',
     title: 'API to read and change the settings of a service',
     exports: {
-      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createInfraSettingsRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
+      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createDbInfraStore', 'createInfraSettingsRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
     },
     appliesWhen: 'The service lets admins change its own settings at runtime.',
     replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms', 'custom /api/infra-settings routes'],
@@ -365,12 +365,12 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'bootstrap-config',
     area: 'config',
-    title: 'Bootstrap config file loading and saving',
+    title: 'Reading a bootstrap config file of an earlier release',
     exports: {
-      '@agent-fabric/core/config': ['loadBootstrapConfig', 'resolveBootstrapPath', 'saveBootstrapConfig'],
+      '@agent-fabric/core/config': ['loadBootstrapConfig', 'resolveBootstrapPath'],
     },
-    appliesWhen: 'The service reads or writes a bootstrap config file before the database is available.',
-    replaces: ['custom bootstrap config file readers and writers'],
+    appliesWhen: 'The service reads an existing bootstrap config file itself; createDbInfraStore already imports it. Nothing writes one.',
+    replaces: ['custom bootstrap config file readers and writers', 'saved settings in a file or on a volume'],
     required: false,
   }),
 
