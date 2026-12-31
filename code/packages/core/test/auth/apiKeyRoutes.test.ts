@@ -167,7 +167,7 @@ describe('apiKeyRoutes', () => {
       expect((await page('?q=no-such-key')).body).toEqual({ items: [], nextCursor: null });
       const tooLong = await page(`?q=${'a'.repeat(201)}`);
       expect(tooLong.status).toBe(400);
-      expect(tooLong.body.error).toBe('invalid_q');
+      expect(tooLong.body.error).toBe('invalid_request');
     });
 
     it('keeps a cursor valid when its key is revoked between pages', async () => {

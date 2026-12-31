@@ -11,6 +11,7 @@
 import { paginateList } from '../contract/http.js';
 import { serviceRightCovers } from '../contract/rights.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
+import { PublicError } from '../ops/errors.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
 import { normalizeTenantId, type Actor } from './actor.js';
@@ -27,6 +28,9 @@ import { isPlainObject } from './util.js';
 
 const MS_PER_DAY = 86_400_000;
 const MAX_NAME_LENGTH = 200;
+const DEFAULT_LIST_LIMIT = 50;
+const MAX_LIST_LIMIT = 200;
+const MAX_QUERY_LENGTH = 200;
 const MAX_SCOPE_LENGTH = 200;
 const MAX_SCOPES_COUNT = 200;
 const MAX_EXPIRES_DAYS = 36_500;
@@ -433,9 +437,48 @@ async function formatResponse(
   return jsonResponse(payload, status, NO_STORE_HEADERS);
 }
 
+/** `limit` for `paginateList`: the default when absent, capped at the maximum. Bad values pass through to be refused there. */
+function boundedListParams(searchParams: URLSearchParams): URLSearchParams {
+  const bounded = new URLSearchParams(searchParams);
+  const raw = bounded.get('limit')?.trim();
+  if (!raw) bounded.set('limit', String(DEFAULT_LIST_LIMIT));
+  else if (/^\d+$/.test(raw) && Number(raw) > MAX_LIST_LIMIT) bounded.set('limit', String(MAX_LIST_LIMIT));
+  return bounded;
+}
+
+/**
+ * The keys a list query selects. The key the `cursor` points at stays in even
+ * when it no longer matches (revoked or expired since the previous page), so
+ * that paging can continue after it; it is never part of the returned page.
+ */
+function selectListRecords(
+  records: readonly PublicApiKeyRecord[],
+  searchParams: URLSearchParams,
+  now: Date,
+): PublicApiKeyRecord[] {
+  const query = (searchParams.get('q') ?? '').trim();
+  if (query.length > MAX_QUERY_LENGTH) {
+    throw new PublicError(400, 'invalid_request', `q must be at most ${MAX_QUERY_LENGTH} characters`);
+  }
+  const needle = query.toLowerCase();
+  const includeInactive = searchParams.get('include') === 'inactive';
+  const cursor = searchParams.get('cursor')?.trim();
+  const after = cursor ? Buffer.from(cursor, 'base64url').toString('utf8') : undefined;
+
+  return records.filter(
+    (record) =>
+      record.id === after ||
+      ((includeInactive ||
+        (!record.revokedAt && (!record.expiresAt || record.expiresAt.getTime() > now.getTime()))) &&
+        (record.name.toLowerCase().includes(needle) || record.keyPrefix.toLowerCase().includes(needle))),
+  );
+}
+
 /**
  * `GET <basePath>` — lists API keys visible to the caller in their tenant.
- * Optional `limit` and `cursor` page the list; without `limit` it is complete.
+ * Revoked and expired keys are left out unless `include=inactive`; `q` searches
+ * name and prefix (case-insensitive). `limit` (default 50, at most 200) and
+ * `cursor` page the matches.
  */
 export async function handleListApiKeys(
   request: Request,
@@ -457,12 +500,14 @@ export async function handleListApiKeys(
     }
 
     const records = await store.list();
-    const items = records
+    const visible = records
       .filter((record) => normalizeTenantId(record.tenantId) === tenantId)
-      .filter((record) => manageAll || isOwnKey(record, actor.subject))
-      .map(toApiKeyRouteItem);
+      .filter((record) => manageAll || isOwnKey(record, actor.subject));
 
-    const page = paginateList(items, new URL(request.url).searchParams);
+    const { searchParams } = new URL(request.url);
+    const now = options.now?.() ?? new Date();
+    const items = selectListRecords(visible, searchParams, now).map(toApiKeyRouteItem);
+    const page = paginateList(items, boundedListParams(searchParams));
     const response = await formatResponse(options, page, { action: 'list', actor, tenantId }, 200);
     response.headers.set('x-api-key-permanent-delete', String(typeof store.delete === 'function'));
     return response;
