@@ -200,4 +200,28 @@ secretAccessKey: '********',
 expect(container.querySelector('[data-infra-test="postgres"]')?.textContent).toContain('Connected');
 expect(container.querySelector('[data-infra-test="redis"]')?.textContent).toContain('unreachable');
 });
+
+it('shows no database card when the server hides it', async () => {
+const { database: _database, ...config } = snapshot.config;
+const api = makeApi({ get: vi.fn(async () => ({ ...snapshot, config, hidden: ['database'] })) });
+const { container } = await mount(api);
+
+expect(container.querySelector('[data-infra-status="database"]')).toBeNull();
+expect(container.querySelector('[data-test-target="postgres"]')).toBeNull();
+expect(input(container, 'redis.url').disabled).toBe(false);
+});
+
+it('shows a read-only database card with a test and leaves it out of a save', async () => {
+const api = makeApi({
+get: vi.fn(async () => ({ ...snapshot, config: { ...snapshot.config, dbBackend: 'postgres' }, readOnly: ['database'] })),
+});
+const { container } = await mount(api);
+
+expect(input(container, 'database.poolSize').disabled).toBe(true);
+expect(input(container, 'redis.url').disabled).toBe(false);
+await act(async () => container.querySelector<HTMLButtonElement>('[data-test-target="postgres"]')!.click());
+expect(api.test).toHaveBeenCalledWith('postgres', expect.anything());
+await click(container, 'Save infrastructure');
+expect(Object.keys(vi.mocked(api.update).mock.calls[0]![0])).toEqual(['redis', 's3']);
+});
 });
