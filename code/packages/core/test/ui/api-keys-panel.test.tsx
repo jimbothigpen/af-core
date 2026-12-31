@@ -108,6 +108,43 @@ const SAMPLE_KEYS: ApiKeyItem[] = [
 ];
 
 describe('ApiKeysPanel', () => {
+  it('passes extra create fields to onCreated and resets them on reopening', async () => {
+    const created = { ...SAMPLE_KEYS[0]!, key: 'secret' };
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue(created),
+      revoke: vi.fn(),
+    };
+    const onCreated = vi.fn();
+    const container = mount(<ApiKeysPanel api={api} onCreated={onCreated} createFields={[
+      { type: 'select', name: 'endpoint', label: 'Endpoint', required: true, defaultValue: 'one', options: [
+        { value: 'one', label: 'One' }, { value: 'two', label: 'Two' },
+      ] },
+      { type: 'text', name: 'note', label: 'Note', placeholder: 'Binding note', defaultValue: 'initial' },
+    ]} />);
+    await flushAsync();
+    act(() => findButton(container, 'Create key').click());
+    const endpoint = container.querySelector<HTMLSelectElement>('select[name="endpoint"]');
+    const note = container.querySelector<HTMLInputElement>('input[name="note"]');
+    expect(endpoint?.value).toBe('one');
+    expect(endpoint?.required).toBe(true);
+    expect(note?.placeholder).toBe('Binding note');
+    act(() => {
+      endpoint!.value = 'two';
+      endpoint!.dispatchEvent(new Event('change', { bubbles: true }));
+      setInputValue(note!, 'custom');
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Bound key');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onCreated).toHaveBeenCalledWith(created, { endpoint: 'two', note: 'custom' });
+    act(() => findButton(document.body, 'Done').click());
+    act(() => findButton(container, 'Create key').click());
+    expect(container.querySelector<HTMLSelectElement>('select[name="endpoint"]')?.value).toBe('one');
+    expect(container.querySelector<HTMLInputElement>('input[name="note"]')?.value).toBe('initial');
+  });
+
   it('create shows the key once in SecretOnceDialog and removes it when closed', async () => {
     const api: ApiKeysApi = {
       list: vi.fn().mockResolvedValue([]),
