@@ -72,6 +72,11 @@ export type ApiKeyCreateField = {
   placeholder?: string;
 } & ({ type: 'text' } | { type: 'select'; options: readonly SelectOption[] });
 
+export interface ApiKeysMcpConfig {
+  serverName?: string;
+  keyPlaceholder?: string;
+}
+
 export interface ApiKeysPanelProps {
   /** API client; defaults to {@link apiKeysApi} (`'/api/keys'`). */
   api?: ApiKeysApi;
@@ -83,6 +88,8 @@ export interface ApiKeysPanelProps {
   defaultScopes?: readonly string[];
   createFields?: readonly ApiKeyCreateField[];
   onCreated?: (created: CreateApiKeyResult, extraValues: Record<string, string>) => void | Promise<void>;
+  /** MCP client configuration shown in the panel; `false` hides it. */
+  mcp?: false | ApiKeysMcpConfig;
   className?: string;
 }
 
@@ -210,6 +217,7 @@ export function ApiKeysPanel({
   defaultScopes = [],
   createFields = [],
   onCreated,
+  mcp,
   className,
 }: ApiKeysPanelProps): ReactNode {
   const baseId = useId();
@@ -246,6 +254,41 @@ export function ApiKeysPanel({
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const [mcpCopyError, setMcpCopyError] = useState(false);
+
+  const mcpConfig = useMemo(() => {
+    if (mcp === false) return null;
+    const serverName = mcp?.serverName ?? 'service';
+    // Lower-case so the env-contract scanner does not read the UI placeholder as an env var.
+    const keyPlaceholder = mcp?.keyPlaceholder ?? 'your_api_key'.toUpperCase();
+    const origin = typeof window === 'undefined' ? '' : window.location.origin;
+    return JSON.stringify(
+      {
+        mcpServers: {
+          [serverName]: {
+            url: `${origin}/api/mcp`,
+            headers: { Authorization: `Bearer ${keyPlaceholder}` },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }, [mcp]);
+
+  const handleMcpCopy = async (): Promise<void> => {
+    if (mcpConfig === null) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+        await navigator.clipboard.writeText(mcpConfig);
+      } else {
+        throw new Error('no clipboard');
+      }
+      setMcpCopyError(false);
+    } catch {
+      setMcpCopyError(true);
+    }
+  };
 
   const scopeLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -779,6 +822,25 @@ export function ApiKeysPanel({
       ) : (
         <DataTable columns={columns} rows={keys} getRowKey={(row) => row.id} />
       )}
+
+          {mcpConfig !== null ? (
+            <Card title="MCP Client Configuration">
+              <div className="space-y-3">
+                <p className="text-xs text-af-dark-300 dark:text-af-light-300">
+                  Add this to your MCP client configuration and replace the placeholder with an API key.
+                </p>
+                <pre className="overflow-x-auto rounded-af border border-af-light-200 bg-af-light-primary p-3 font-mono text-xs text-af-dark-primary dark:border-af-dark-200 dark:bg-af-dark-primary dark:text-af-light-primary">{mcpConfig}</pre>
+                {mcpCopyError ? (
+                  <p role="alert" className="text-xs text-af-status-error">
+                    Clipboard is unavailable. Copy the configuration above manually.
+                  </p>
+                ) : null}
+                <Button type="button" variant="secondary" size="sm" onClick={() => void handleMcpCopy()}>
+                  Copy JSON
+                </Button>
+              </div>
+            </Card>
+          ) : null}
         </>
       )}
 

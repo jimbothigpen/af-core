@@ -221,6 +221,7 @@ export type {
   ApiKeyItem,
   ApiKeyScopeOption,
   ApiKeysApi,
+  ApiKeysMcpConfig,
   ApiKeysPanelProps,
   CreateApiKeyInput,
   CreateApiKeyResult,

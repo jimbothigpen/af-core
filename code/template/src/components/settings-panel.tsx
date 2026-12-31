@@ -45,7 +45,7 @@ export function SettingsPanel({
       currentUserId: user?.id,
       currentUserLabel: label ? `Signed in as ${label} (${user?.role})` : undefined,
     },
-    apiKeys: { canManageAll: user?.role === 'admin', scopes },
+    apiKeys: { canManageAll: user?.role === 'admin', scopes, mcp: { serverName: service } },
     preferences: true,
     modelRoles: true,
     providers: true,
