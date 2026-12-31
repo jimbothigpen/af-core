@@ -87,6 +87,103 @@ describe('apiKeyRoutes', () => {
     };
   }
 
+  describe('list paging and search with 250 keys', () => {
+    const admin = createActor({ subject: user1Id, tenantId: 'acme', authMethod: 'oidc' });
+    type Page = { items: { id: string; name: string }[]; nextCursor: string | null; error?: string };
+
+    // 250 keys: key-000..key-249. Every fifth is revoked, the next one expired.
+    async function seed() {
+      const { router, store } = setup({ actor: admin, canManageAll: true });
+      const ids: string[] = [];
+      for (let i = 0; i < 250; i += 1) {
+        const { record } = await store.create({
+          name: `key-${String(i).padStart(3, '0')}`,
+          scopes: [],
+          createdBy: user1Id,
+          ...(i % 5 === 1 ? { expiresAt: new Date(Date.now() - 60_000) } : {}),
+        });
+        if (i % 5 === 0) await store.revoke(record.id);
+        ids.push(record.id);
+      }
+      const page = async (query = '') => {
+        const res = await router(jsonReq(`/api/keys${query}`, 'GET'));
+        return { status: res.status, body: (await res.json()) as Page };
+      };
+      const walk = async (query: string) => {
+        const names: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const next: Awaited<ReturnType<typeof page>> = await page(
+            `?${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+          );
+          expect(next.status).toBe(200);
+          names.push(...next.body.items.map((item) => item.name));
+          cursor = next.body.nextCursor;
+        } while (cursor);
+        return names;
+      };
+      return { router, store, ids, page, walk };
+    }
+
+    it('returns 50 keys by default and never more than 200', async () => {
+      const { page } = await seed();
+      for (const query of ['', '?limit=', '?include=inactive']) {
+        const { body } = await page(query);
+        expect(body.items).toHaveLength(50);
+        expect(body.nextCursor).not.toBeNull();
+      }
+      for (const limit of ['200', '201', '100000', '99999999999999999999']) {
+        expect((await page(`?include=inactive&limit=${limit}`)).body.items).toHaveLength(200);
+      }
+      for (const limit of ['0', 'x', '-1']) {
+        const bad = await page(`?limit=${limit}`);
+        expect(bad.status).toBe(400);
+        expect(bad.body.error).toBe('invalid_limit');
+      }
+    });
+
+    it('leaves out revoked and expired keys unless include=inactive', async () => {
+      const { walk } = await seed();
+      const live = await walk('limit=200');
+      expect(live).toHaveLength(150);
+      expect(live.filter((name) => Number(name.slice(4)) % 5 < 2)).toEqual([]);
+      const all = await walk('limit=200&include=inactive');
+      expect(new Set(all).size).toBe(250);
+    });
+
+    it('searches name and prefix case-insensitively before paging', async () => {
+      const { page, walk, store } = await seed();
+      // key-100..key-199 holds 60 live keys.
+      const found = await walk('q=KEY-1&limit=7');
+      expect(found).toHaveLength(60);
+      expect(found.every((name) => name.startsWith('key-1'))).toBe(true);
+      expect((await page('?q=KEY-1')).body.items).toHaveLength(50);
+      expect((await walk('q=key-1&include=inactive'))).toHaveLength(100);
+
+      const target = (await store.list()).find((record) => record.name === 'key-007')!;
+      const byPrefix = await page(`?q=${encodeURIComponent(target.keyPrefix.toUpperCase())}`);
+      expect(byPrefix.body.items.map((item) => item.id)).toContain(target.id);
+
+      expect((await page('?q=no-such-key')).body).toEqual({ items: [], nextCursor: null });
+      const tooLong = await page(`?q=${'a'.repeat(201)}`);
+      expect(tooLong.status).toBe(400);
+      expect(tooLong.body.error).toBe('invalid_q');
+    });
+
+    it('keeps a cursor valid when its key is revoked between pages', async () => {
+      const { page, store } = await seed();
+      const expected = (await page('?limit=20')).body.items.map((item) => item.name);
+      const first = await page('?limit=10');
+      await store.revoke(first.body.items.at(-1)!.id);
+      const second = await page(`?limit=10&cursor=${encodeURIComponent(first.body.nextCursor!)}`);
+      expect(second.status).toBe(200);
+      expect(second.body.items.map((item) => item.name)).toEqual(expected.slice(10));
+      const bad = await page('?cursor=nope');
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toBe('invalid_cursor');
+    });
+  });
+
   it('requires authentication (401) on all endpoints', async () => {
     const { router } = setup({ actor: null });
 
