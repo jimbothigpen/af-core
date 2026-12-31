@@ -60,6 +60,7 @@ function namesInSource(): Set<string> {
     'TASK_STATE_REJECTED',
     'TASK_STATE_SUBMITTED',
     'TASK_STATE_WORKING',
+    'RUN_ERROR',
   ]);
   const patterns = [
     /['"`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)['"`]/g,

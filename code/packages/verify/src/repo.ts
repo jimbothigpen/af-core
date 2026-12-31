@@ -8,7 +8,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { complete, names, parseExceptions, type Exception } from './alignment.js';
 import type { CheckFn, CheckResult } from './exec.js';
@@ -54,6 +54,13 @@ const CORE_ADDRESSES = new Set(['assistant', 'audit', 'auth', 'capabilities', 'h
 const ALIASES: Record<string, string> = {
   'api-keys': 'keys', api_keys: 'keys', apikeys: 'keys', 'audit-log': 'audit', 'audit-logs': 'audit',
   healthz: 'health', readyz: 'ready',
+};
+/** Protocol addresses core owns, and the handler of `@agent-fabric/core/protocol` each is served by. */
+const PROTOCOL_ADDRESSES: Record<string, string> = {
+  'v1/chat/completions': 'createChatCompletionsHandler',
+  'v1/models': 'createModelsHandler',
+  'ag-ui': 'createAgUiHandler',
+  'ag-ui/[]': 'createAgUiHandler',
 };
 const ALIAS_RE = new RegExp(`(?<![\\w.-])/api/(${Object.keys(ALIASES).join('|')})(?![\\w-])`);
 const SKIPPED_DIRS = new Set(['.git', '.next', '.venv', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', 'venv', '__pycache__']);
@@ -225,6 +232,40 @@ function addressProblem(segments: readonly string[]): { present: string; wanted:
   return { present, wanted: '/api/<things>/{id} with plural nouns' };
 }
 
+/** Source file behind a local import of `from` (`./x`, or `@/x` below `src/` or the root). */
+function localImport(dir: string, from: string, specifier: string): string | undefined {
+  let bases: string[];
+  if (specifier.startsWith('.')) bases = [join(dirname(from), specifier)];
+  else if (specifier.startsWith('@/')) bases = [join('src', specifier.slice(2)), specifier.slice(2)];
+  else return undefined;
+  for (const base of bases) {
+    const stem = base.replace(/\.[cm]?jsx?$/, '');
+    for (const candidate of [base, ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js'].map((end) => stem + end)]) {
+      if (SOURCE_EXTENSIONS.has(extname(candidate)) && read(dir, candidate) !== undefined) return candidate;
+    }
+  }
+  return undefined;
+}
+
+/** Whether the route, or a local module it imports, takes `handler` from `@agent-fabric/core/protocol`. */
+function usesCoreHandler(dir: string, route: string, handler: string): boolean {
+  const imported = new RegExp(`^[ \\t]*(?:import|export)\\s*\\{[^}]*\\b${handler}\\b[^}]*\\}\\s*from\\s*['"]@agent-fabric/core/protocol['"]`, 'm');
+  const seen = new Set([route]);
+  const queue = [route];
+  for (const file of queue) {
+    const text = (read(dir, file) ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    if (imported.test(text)) return true;
+    for (const match of text.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)) {
+      const next = localImport(dir, file, match[1]!);
+      if (next && !seen.has(next)) {
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return false;
+}
+
 function checkAddresses(dir: string, add: Add): void {
   for (const file of files(dir)) {
     if (!SOURCE_EXTENSIONS.has(extname(file)) || TEST_PATH_RE.test(file)) continue;
@@ -232,8 +273,16 @@ function checkAddresses(dir: string, add: Add): void {
     if (route) {
       const segments = (route[1] ?? route[2] ?? '').split('/')
         .filter((segment) => segment && segment !== 'index' && !/^(\(.*\)|@.*)$/.test(segment));
-      const problem = addressProblem(segments);
-      if (problem) add(9, file, problem.present, problem.wanted);
+      const address = segments.map((segment) => (/^\[[^.\]]+\]$/.test(segment) ? '[]' : segment)).join('/');
+      if (Object.hasOwn(PROTOCOL_ADDRESSES, address)) {
+        const handler = PROTOCOL_ADDRESSES[address]!;
+        if (!usesCoreHandler(dir, file, handler)) {
+          add(9, file, `own /api/${segments.join('/').replace('[', '{').replace(']', '}')}`, `${handler} of @agent-fabric/core/protocol`);
+        }
+      } else {
+        const problem = addressProblem(segments);
+        if (problem) add(9, file, problem.present, problem.wanted);
+      }
     }
     readFileSync(join(dir, file), 'utf8').split('\n').forEach((line, i) => {
       const alias = ALIAS_RE.exec(line)?.[1];

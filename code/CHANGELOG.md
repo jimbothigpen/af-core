@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/protocol` with `createChatCompletionsHandler`, `createModelsHandler` and `createAgUiHandler` for `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}`; the service supplies the model or agent callback. (`49cc6efe`)
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): rule 9 accepts those four addresses and fails a route there that does not use the matching handler of `@agent-fabric/core/protocol`. A service with its own implementation moves to the handler or declares a `rule-9` exception. (`49cc6efe`)
+
 ## 0.4.26 — 2026-12-31
 
 ### Added

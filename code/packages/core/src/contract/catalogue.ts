@@ -1480,6 +1480,19 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
 
+  // ── protocol ──────────────────────────────────────────────────────────────
+  entry({
+    id: 'protocol-handlers',
+    area: 'protocol',
+    title: 'OpenAI-compatible chat and model list, and AG-UI, at the core-owned addresses',
+    exports: {
+      '@agent-fabric/core/protocol': ['createAgUiHandler', 'createChatCompletionsHandler', 'createModelsHandler'],
+    },
+    appliesWhen: 'The service serves /api/v1/chat/completions, /api/v1/models, /api/ag-ui or /api/ag-ui/{mode}.',
+    replaces: ['own routes for POST /api/v1/chat/completions', 'GET /api/v1/models', 'GET/POST /api/ag-ui and /api/ag-ui/{mode}', 'hand-rolled OpenAI and AG-UI SSE framing'],
+    required: false,
+  }),
+
   // ── ui / next / tailwind / icons ──────────────────────────────────────────
   entry({
     id: 'ui-shell',
