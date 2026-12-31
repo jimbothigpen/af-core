@@ -601,6 +601,30 @@ async function lookAt(
   }
 }
 
+/**
+ * Ticks the rights of the key of step 3 and answers them: `<service>:mcp:run`,
+ * `<service>:preferences:read` and every other `<service>:…:read` the form offers.
+ * A read right that an MCP tool names and the form does not offer fails the step.
+ */
+async function chooseKeyScopes(page: Page, panel: Locator): Promise<string[]> {
+  const checkboxes = (match = '') => panel.locator(`input[type="checkbox"]${match}`);
+  const run = await appear(checkboxes('[value$=":mcp:run"]'), 'no scope :mcp:run to choose');
+  await appear(checkboxes('[value$=":preferences:read"]'), 'no scope :preferences:read to choose');
+  const service = (await run.getAttribute('value'))!.slice(0, -':mcp:run'.length);
+  const reads = (right: string) => right.startsWith(`${service}:`) && right.endsWith(':read');
+  const offered: string[] = [];
+  for (let index = 0, count = await checkboxes().count(); index < count; index += 1) {
+    offered.push((await checkboxes().nth(index).getAttribute('value')) ?? '');
+  }
+  const { body } = await api(page, '/api/capabilities');
+  const asked = ((body?.mcpTools ?? []) as { scopes?: string[] }[]).flatMap((tool) => tool.scopes ?? []);
+  const scopes = [...new Set([`${service}:mcp:run`, ...offered.filter(reads), ...asked.filter(reads)])];
+  for (const right of scopes) {
+    await (await appear(checkboxes(`[value="${right}"]`), `no scope ${right} to choose, but an MCP tool needs it`)).check();
+  }
+  return scopes;
+}
+
 // --- The steps ----------------------------------------------------------------
 
 export const WALK_STEPS: readonly WalkStep[] = [
@@ -659,9 +683,7 @@ export const WALK_STEPS: readonly WalkStep[] = [
       const name = `walk-${random()}`;
       await click(button(panel, 'Create key'), 'API keys has no Create key button');
       await fill(field(panel, 'Key name'), name, 'the key form has no name');
-      for (const right of [':mcp:run', ':preferences:read']) {
-        await (await appear(panel.locator(`input[type="checkbox"][value$="${right}"]`), `no scope ${right} to choose`)).check();
-      }
+      const scopes = await chooseKeyScopes(page, panel);
       await click(button(panel, 'Create'), 'the key cannot be created');
       const secret = await appear(page.locator('[data-secret-once]'), 'the new key is not shown');
       const key = (await secret.innerText()).trim();
@@ -682,7 +704,8 @@ export const WALK_STEPS: readonly WalkStep[] = [
       const tools = (listed.body as any)?.result?.tools as
         | { name: string; annotations?: { readOnlyHint?: boolean }; inputSchema?: { required?: string[] } }[]
         | undefined;
-      need(listed.status === 200 && tools?.length, `MCP tools/list with the key answers ${listed.status}`);
+      need(listed.status === 200, `MCP tools/list with the key answers ${listed.status}`);
+      need(tools?.length, `MCP tools/list with the key answers no tools; the key holds ${scopes.join(', ')}`);
       const tool = tools.find((item) => item.annotations?.readOnlyHint);
       need(tool, 'MCP offers no read-only tool to call');
       const args = Object.fromEntries((tool.inputSchema?.required ?? []).map((argument) => [argument, 'walk']));

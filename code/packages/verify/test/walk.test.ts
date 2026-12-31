@@ -528,7 +528,8 @@ describe('walk step 3 key scopes', () => {
         },
         check: async () => { if (!chosen.includes(values[0]!)) chosen.push(values[0]!); },
         getAttribute: async () => values[0] ?? null,
-        evaluateAll: async (read: (nodes: { value: string }[]) => unknown) => read(values.map((value) => ({ value }))),
+        count: async () => values.length,
+        nth: (index: number) => locator(`input[type="checkbox"][value="${values[index]}"]`),
         click: async () => {
           if (name === 'Create') state.created = true;
           if (name === 'Revoke key') state.revoked = true;

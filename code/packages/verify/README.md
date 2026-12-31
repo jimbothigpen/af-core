@@ -67,6 +67,8 @@ For services that run a second standalone process in an image without `node_modu
 
 The browser walk notes every `/api/` request and ends with the result `api`: each is described in `/api/openapi.json` and accepts an API key (sign-in, sign-out and the own password need none). The key check sends the requests again with an empty body, so against `--url` it runs only with `--write`.
 
+The API key of step 3 holds `<service>:mcp:run`, `<service>:preferences:read` and every other `<service>:…:read` right the key form offers, so that MCP `tools/list` shows the read tools. It gets no write, delete, approve or admin right. The step fails before it makes the key when an MCP tool in `/api/capabilities` names a `<service>:…:read` right that the form does not offer; when the key lists no tools, the failure names the rights it holds.
+
 `af-verify --only walk --api --local <dir>` walks over the API alone: the service starts with `UI_ENABLED=false`, the walk signs in once, makes an API key and uses only that key. No browser is needed.
 
 ## License
