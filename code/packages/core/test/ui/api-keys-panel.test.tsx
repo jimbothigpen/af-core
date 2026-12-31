@@ -999,6 +999,11 @@ describe('ApiKeysPanel paging, search and inactive keys', () => {
     expect(list).toHaveBeenLastCalledWith({ q: 'bet', includeInactive: false });
     expect(rowNames(container)).toEqual(['Beta']);
     expect(window.location.search).toBe('');
+
+    act(() => setInputValue(searchInput(container), 'bet '));
+    await waitForDebounce();
+    expect(searchInput(container).value).toBe('bet ');
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it('asks for revoked and expired keys only after the control is switched on', async () => {
@@ -1071,6 +1076,35 @@ describe('ApiKeysPanel paging, search and inactive keys', () => {
 
     expect(list).toHaveBeenLastCalledWith({ q: 'gam', includeInactive: false });
     expect(rowNames(container)).toEqual(['Gamma']);
+  });
+
+  it('hides, finds and reveals keys through the real routes', async () => {
+    const temp = await temporaryDb('sqlite', { migrations: [...coreMigrations, ...apiKeysMigrations] });
+    try {
+      const store = createDbApiKeyStore(temp.client, { service: 'test' });
+      const actor: Actor = { subject: 'u1', authMethod: 'oidc', tenantId: 'default', roles: ['admin'] };
+      const handler = createApiKeyRoutes({ store, authenticate: () => actor, csrf: false, canManageAll: true });
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) =>
+        handler(new Request(`http://localhost${input}`, init)));
+      const client = apiKeysApi();
+      await client.create({ name: 'Alpha', scopes: [] });
+      const beta = await client.create({ name: 'Beta', scopes: [] });
+      await client.revoke(beta.id);
+
+      const container = mount(<ApiKeysPanel />);
+      await flushAsync();
+      expect(rowNames(container)).toEqual(['Alpha']);
+
+      act(() => inactiveToggle(container).click());
+      await flushAsync();
+      expect(rowNames(container)).toHaveLength(2);
+
+      act(() => setInputValue(searchInput(container), 'bet'));
+      await waitForDebounce();
+      expect(rowNames(container)).toEqual(['Beta']);
+    } finally {
+      await temp.cleanup();
+    }
   });
 
   it('keeps an array-returning list() working, without search, toggle or Load more', async () => {

@@ -219,8 +219,11 @@ export { ApiKeysApiError, ApiKeysPanel, apiKeysApi } from './api-keys-panel.js';
 export type {
   ApiKeyCreateField,
   ApiKeyItem,
+  ApiKeyListPage,
+  ApiKeyListQuery,
   ApiKeyScopeOption,
   ApiKeysApi,
+  ApiKeysHttpApi,
   ApiKeysMcpConfig,
   ApiKeysPanelProps,
   CreateApiKeyInput,
