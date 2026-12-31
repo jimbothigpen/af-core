@@ -48,7 +48,7 @@
 ### 2.1 `@agent-fabric/core/db`
 - **Dual-Backend Drizzle Client (`createDbClient`):**
   - Primary: PostgreSQL (`pg.Pool` + optional read replica `DATABASE_READ_URL`, `drizzle-orm/node-postgres`).
-  - Standalone fallback: SQLite (`better-sqlite3` at `${DATA_DIR}/data/db.sqlite`, WAL mode, `foreign_keys = ON`, `busy_timeout = 5000`). Never initialized when `DB_BACKEND=postgres` or `DATABASE_URL` is set.
+  - Development and tests only, refused with `NODE_ENV=production`: SQLite (`better-sqlite3` at `${DATA_DIR}/data/db.sqlite`, WAL mode, `foreign_keys = ON`, `busy_timeout = 5000`). Never initialized when `DB_BACKEND=postgres` or `DATABASE_URL` is set.
 - **Advisory-Locked Boot Migrations (`runAdvisoryMigrations`):**
   - Invoked from Next.js `src/instrumentation.ts` (`register()` when `NEXT_RUNTIME === 'nodejs'`).
   - Uses `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and a `ran_migrations` table on SQLite.
@@ -172,7 +172,7 @@
 - `createCache` (Redis-backed JSON cache with `af:` prefix), Redis client/config (`REDIS_URL`, `REDIS_SENTINELS`, `REDIS_ENABLE_CLIENT_KEY_PREFIX`), distributed locks (`lock.ts`), and `createRateLimiter` (Redis-backed or in-memory fallback).
 
 ### 2.12 `@agent-fabric/core/storage`
-- `createBlobStorage` selects `S3StorageProvider` when `S3_ENABLED=true` (throwing when `S3_ENDPOINT` or `S3_BUCKET` is missing unless `onIncompleteS3: 'local'`) or `LocalStorageProvider` (`${DATA_DIR}/data/blobs` with path-traversal guards). `resolveS3StorageConfig` and `testS3Config` resolve and probe S3 configuration.
+- `createBlobStorage` selects `S3StorageProvider` when `S3_ENABLED=true` (throwing when `S3_ENDPOINT` or `S3_BUCKET` is missing unless `onIncompleteS3: 'local'`) or `LocalStorageProvider` (`${DATA_DIR}/data/blobs` with path-traversal guards; development and tests only, every use is refused with `NODE_ENV=production`). `resolveS3StorageConfig` and `testS3Config` resolve and probe S3 configuration.
 
 ### 2.13 `@agent-fabric/core/otel`
 - Fail-open OTLP/HTTP JSON span export (`exportSpansFailOpen`, `withTelemetrySpan`, `getTelemetryConfig`, `newTraceId`, `newSpanId`) configured via `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`, with automatic sensitive-attribute redaction.

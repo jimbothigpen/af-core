@@ -58,8 +58,9 @@ function bool(description: string, extra: Extra = {}) {
 const entries = {
   // Application and build
   NODE_ENV: str('Node environment; production turns on the strict checks'),
+  AF_TEST_ALLOW_LOCAL_STATE: bool('Tests only: allows SQLite and local blob storage with NODE_ENV=production; warned at start and reported by /api/ready. Never set it in a deployment', { default: false }),
   PUBLIC_URL: str('Public base URL of the service'),
-  DATA_DIR: str('Directory below which SQLite and local files are stored (default: working directory)'),
+  DATA_DIR: str('Development and tests only: directory below which SQLite and local files are stored (default: working directory)'),
   AF_BOOTSTRAP_PATH: str('Path of a bootstrap.json from an earlier release, read once to import it into the database and never written; overrides XDG_CONFIG_HOME and HOME'),
   HOME: str('Only locates an old .config/agent-fabric/bootstrap.json to import when AF_BOOTSTRAP_PATH and XDG_CONFIG_HOME are unset (default: os.homedir()); nothing is written there'),
   XDG_CONFIG_HOME: str('Only locates an old agent-fabric/bootstrap.json to import when AF_BOOTSTRAP_PATH is unset; overrides HOME/.config'),

@@ -435,6 +435,8 @@ describe('template local auth, session revocation, and local-users router', () =
     const { register } = await import('../src/instrumentation');
 
     vi.stubEnv('NODE_ENV', 'production');
+    // Production behaviour on SQLite.
+    vi.stubEnv('AF_TEST_ALLOW_LOCAL_STATE', 'true');
     vi.stubEnv('AUTH_SESSION_SECRET', '');
     vi.stubEnv('AUTH_SESSION_SECRET_FILE', '');
 

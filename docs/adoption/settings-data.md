@@ -326,7 +326,7 @@ export async function openDatabase(env: NodeJS.ProcessEnv = process.env) {
 | --- | --- | --- | --- |
 | `resolveBackend` | `backend`, `DB_BACKEND`, `DB_BACKEND_FILE` | `'postgres'` if URL/parts set, else `'sqlite'` | Accepts `'postgres' \| 'postgresql' \| 'pg' \| 'sqlite'`; URL/parts + `sqlite` throws |
 | `createDbClient` | `databaseUrl`, `DATABASE_URL`, `readUrl`, `DATABASE_READ_URL` | — | PostgreSQL primary and optional read-replica URLs (supports `*_FILE`) |
-| `createDbClient` | `sqlitePath`, `dataDir`, `DATA_DIR` | `${DATA_DIR}/data/db.sqlite` | Falls back to `process.cwd()/data/db.sqlite`; `':memory:'` stays in memory |
+| `createDbClient` | `sqlitePath`, `dataDir`, `DATA_DIR` | `${DATA_DIR}/data/db.sqlite` | Development and tests only (refused with `NODE_ENV=production`, see [upgrade](upgrade-no-persistent-disk.md)). Falls back to `process.cwd()/data/db.sqlite`; `':memory:'` stays in memory |
 | `createDbClient` | `host`/`DB_HOST`, `port`/`DB_PORT`, `database`/`DB_NAME`, `user`/`DB_USER`, `password`/`DB_PASSWORD` | — | Used only when no `DATABASE_URL` is set (supports `*_FILE`); combining with URL throws |
 | `createDbClient` | `pool.max` / `DB_POOL_MAX` | `10` | `poolMax` kept for backwards compatibility |
 | `createDbClient` | `pool.connectTimeoutMs` / `DB_CONNECT_TIMEOUT_MS` | `10_000` | PostgreSQL connection timeout in ms |

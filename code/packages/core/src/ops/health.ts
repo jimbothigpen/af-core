@@ -1,3 +1,4 @@
+import { isLocalStateTestSwitchSet } from '../config/localState.js';
 import { oidcRoleMappingProblem } from '../auth/roleMappingCheck.js';
 import { errorMessage } from './error-message.js';
 import { jsonResponse } from './response.js';
@@ -69,6 +70,8 @@ export interface ReadyPayload {
   service: string;
   checks: Record<string, ReadyCheckResult>;
   timestamp: string;
+  /** Present while `AF_TEST_ALLOW_LOCAL_STATE` (tests only) is set. */
+  testLocalStateAllowed?: true;
 }
 
 export interface ReadyHandlerOptions {
@@ -81,7 +84,7 @@ export interface ReadyHandlerOptions {
   now?: () => Date;
   /** Failure detail policy; defaults to `'redacted'`. */
   errorDetail?: ReadyErrorDetail;
-  /** Environment the OIDC settings are read from; defaults to `process.env`. */
+  /** Environment the OIDC settings and the local-state test switch are read from; defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
   /** Group-to-role mapping of a service that passes its own to sign-in instead of `OIDC_ROLE_MAPPING`. */
   oidcRoleMapping?: Record<string, string> | string;
@@ -242,6 +245,7 @@ export function createReadyHandler(options: ReadyHandlerOptions): (request?: Req
       service,
       checks: checkResults,
       timestamp: now().toISOString(),
+      ...(isLocalStateTestSwitchSet(options.env ?? process.env) ? { testLocalStateAllowed: true as const } : {}),
     };
     return jsonResponse(payload, hasCriticalFailure ? 503 : 200);
   };

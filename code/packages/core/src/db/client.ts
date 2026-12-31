@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ConnectionOptions } from 'node:tls';
 import { getEnvInt, getEnvOrFile } from '../config/env.js';
+import { assertLocalStateAllowed } from '../config/localState.js';
 import { assertHaTopology } from './topology.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -21,9 +22,9 @@ import type {
  *
  * PostgreSQL is the primary backend and is selected whenever `DATABASE_URL` is
  * present (inline or via `DATABASE_URL_FILE`) or `DB_BACKEND=postgres`. Only
- * when neither is configured does the standalone SQLite fallback activate, so
- * a hosted deployment never opens — or even imports — the native SQLite
- * driver.
+ * when neither is configured does the standalone SQLite fallback activate, for
+ * development and tests; with `NODE_ENV=production` it is refused. A PostgreSQL
+ * deployment never opens — or even imports — the native SQLite driver.
  */
 
 export type DbBackend = 'postgres' | 'sqlite';
@@ -206,6 +207,17 @@ export function resolveSqlitePath(env: NodeJS.ProcessEnv = process.env, options:
   }
   const dataDir = options.dataDir ?? getEnvOrFile('DATA_DIR', env) ?? process.cwd();
   return resolve(/* turbopackIgnore: true */ join(dataDir, 'data', 'db.sqlite'));
+}
+
+const NO_SQLITE = 'The database would be SQLite because DATABASE_URL is not set. Set DATABASE_URL to a PostgreSQL database.';
+
+/**
+ * Start check for a service with a database: throws in production when the
+ * settings select SQLite, so the service does not start on local disk.
+ * `createDbClient` refuses it too.
+ */
+export function assertProductionDatabase(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV === 'production' && resolveBackend(env) === 'sqlite') assertLocalStateAllowed(env, NO_SQLITE);
 }
 
 function parsePort(raw: string | number | undefined, source: string): number | undefined {
@@ -501,6 +513,7 @@ export async function createDbClient<
   if (options.assertHa !== false) {
     assertHaTopology({ backend, env });
   }
+  if (backend === 'sqlite') assertLocalStateAllowed(env, NO_SQLITE);
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
 }
 

@@ -19,6 +19,15 @@ interface Package {
   engines?: { node?: string };
 }
 
+describe('no persistent disk', () => {
+  it('declares no volume and no data directory for the service', () => {
+    expect(read('Dockerfile')).not.toMatch(/^\s*VOLUME\b|DATA_DIR|\/data\b/m);
+    expect(read('compose.yaml')).not.toContain('af_template_data');
+    expect(read('compose.yaml')).toContain('af_template_pg:/var/lib/postgresql/data');
+    expect(read('.env.example')).not.toMatch(/^DATA_DIR=/m);
+  });
+});
+
 describe('repository files', () => {
   it.each([
     'test', 'entrypoint.sh', 'af-verify.json', 'compose.yaml', '.env.example', '.dockerignore', '.gitignore',

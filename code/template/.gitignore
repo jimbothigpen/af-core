@@ -6,3 +6,4 @@ public/icon.svg
 public/manifest.json
 .env*.local
 .env
+data/
