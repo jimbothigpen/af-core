@@ -106,6 +106,8 @@ export {
   type InfraTestResult,
 } from './infraSettingsRoutes.js';
 
+export type { InfraConfig, InfraSection, InfraStore, InfraStoreOptions } from './infraSettingsStore.js';
+
 export {
   loadBootstrapConfig,
   resolveBootstrapPath,

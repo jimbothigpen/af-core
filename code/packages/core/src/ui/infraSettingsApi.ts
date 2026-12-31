@@ -10,6 +10,10 @@ export interface InfraSettingsSnapshot {
   status?: InfraStatus;
   locked?: boolean;
   restartRequired?: boolean;
+  /** Sections the server keeps to itself (`database` in production). */
+  hidden?: string[];
+  /** Sections that are shown and tested but not saved. */
+  readOnly?: string[];
 }
 
 export interface InfraSettingsApi {

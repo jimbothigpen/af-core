@@ -4,10 +4,12 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `createInfraSettingsRoutes` takes a `store` and does the masking, allowed values, secret rules, health checks and connection tests itself, so a service drops its own glue. No disk is needed. See [infra-settings](../docs/adoption/infra-settings.md).
 - **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/protocol` with `createChatCompletionsHandler`, `createModelsHandler` and `createAgUiHandler` for `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}`; the service supplies the model or agent callback. (`49cc6efe`)
 
 ### Changed
 
+- **Breaking** (`@agent-fabric/core`): `/api/infra-settings` no longer saves database settings (`database`, `postgres`, `dbBackend`: `400`). With `NODE_ENV=production` it neither returns nor tests them and the settings page shows no database card; otherwise the card is read-only and tests the configured connection. `INFRA_CONFIG_LOCKED` now also locks with `1`, `yes` and `on`, and any other value than a boolean is an error. Set the database in the environment.
 - **Breaking** (`@agent-fabric/verify`): the new check `settings-sections` runs by default and fails a service with a web interface that lacks a standard settings section or the API route behind it. A locked `unavailable` placeholder, an exception only in the source and `alignment.noPlace` do not excuse it. Add the section and route, or an approved exception (`settingsSections.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
 - **Non-breaking** (`af-template`): serves `/api/infra-settings` (read and test; saving is locked) and shows the Infrastructure section.
 - **Breaking** (`@agent-fabric/verify`): rule 9 accepts those four addresses and fails a route there that does not use the matching handler of `@agent-fabric/core/protocol`. A service with its own implementation moves to the handler or declares a `rule-9` exception. (`49cc6efe`)

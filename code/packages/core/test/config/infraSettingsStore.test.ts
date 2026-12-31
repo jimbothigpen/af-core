@@ -241,6 +241,13 @@ describe('default checks and tests', () => {
     expect(query).toHaveBeenCalledWith('SELECT 1');
   });
 
+  it('tests the database through the client of the service', async () => {
+    const query = vi.fn(async () => ({ rows: [] }));
+    const context = setup({ testers: undefined, database: () => ({ backend: 'postgres', pool: { query } }) as never });
+    expect((await context.test('postgres')).body.ok).toBe(true);
+    expect(query).toHaveBeenCalledWith('SELECT 1');
+  });
+
   it('accepts the memory backend of Redis', async () => {
     const context = defaults({ redis: { backend: 'memory', url: '' } });
     expect((await context.test('redis')).body.ok).toBe(true);
@@ -248,6 +255,7 @@ describe('default checks and tests', () => {
 
   it('fails a connection nobody answers, without its address or password', async () => {
     const context = defaults({
+      dbBackend: 'postgres',
       redis: { backend: 'standalone', url: 'redis://:pw-redis@127.0.0.1:1' },
       postgres: { url: '', host: '127.0.0.1', port: 1, user: 'u', password: 'pw-db', database: 'd', sslMode: 'disable' },
     });
