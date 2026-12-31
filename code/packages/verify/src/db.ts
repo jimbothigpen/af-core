@@ -88,7 +88,11 @@ const CORE_TABLES = new Set([
   'af_event_webhook_deliveries',
   'af_idempotency',
   'ran_migrations',
+  '_af_convert_meta',
 ]);
+for (const table of [...CORE_TABLES]) {
+  if (table !== '_af_convert_meta' && table !== 'ran_migrations') CORE_TABLES.add(`${table}_before_core`);
+}
 
 const SNAKE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const DATE_SUFFIX = /_at$/;
