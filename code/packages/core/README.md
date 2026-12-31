@@ -59,6 +59,8 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 - `@agent-fabric/core/secrets` — `SecretStore` (`createSecretStore`, `LocalSecretStore`, `OpenBaoSecretStore` with KV v2 CAS and AppRole support).
 - `@agent-fabric/core/secrets/token` — zero-dependency (`node:crypto` only) HMAC token signing and constant-time verification (`signHmacToken`, `verifyHmacToken`, `signPayload`, `verifyPayload`, `timingSafeEqualString`); the module can be bundled without core's dependencies.
 
+Audit helpers given a raw Drizzle handle (not a `DbClient`, which carries its own `backend`) detect SQLite when the handle has an `all()` method, then fall back to a `dialect` constructor name containing `sqlite`; anything else is PostgreSQL. The `all()` check keeps detection working when a production build minifies the dialect class name. The optional `backendOverride` argument (`'postgres' | 'sqlite'`) forces a backend.
+
 ## Blob Storage Streaming
 
 Both built-in providers implement `putObjectStream(key, stream, contentType?, options?)`
@@ -316,6 +318,8 @@ support:
 - resilient `onAudit` (audit hook failures are logged without failing the tool response)
 - `maxOutputChars` (default `24_000`, minimum `MIN_OUTPUT_BUDGET_CHARS = 200`) applied to tool results, error messages, and descriptions
 
+`createMcpHandler` and `createLazyMcpGatewayHandler` return an `McpHandler`: `(request) => Promise<Response>` plus `close(): Promise<void>`. `close()` clears the webhook resume timers (no new round starts) and resolves when a running resume round has ended; call it before closing the database. It is idempotent, the handler still serves requests afterwards, and it resolves immediately without `eventOptions.webhooks` (or with `resume: false`). It has no timeout of its own: each subscription resume is limited to 30 s, but a round over many subscriptions can take longer. Resume-round failures are logged, not thrown, so `close()` does not reject on them.
+
 `createMcpHandler` and `createLazyMcpGatewayHandler` apply the `publicError` rule when
 `authenticate` throws: a `PublicError` keeps its status; other errors are logged
 and return `503 authentication_unavailable` with `Retry-After: 5`. Returning `null`
@@ -485,6 +489,8 @@ const oidc = createOidcHandlers({
 ### Local authentication and API keys
 
 `ApiKeysPanel` includes `Created` and sortable `Last used` columns (`Never` when unused), plus a Requests per minute number field (empty uses the service default) and a limit column. A revoked key offers Delete with confirmation when `api.delete` is available. Custom clients omit that optional function when unsupported. The default `apiKeysApi` reads `X-Api-Key-Permanent-Delete` from the list response and hides Delete when the store lacks support.
+
+`ApiKeysPanel` also accepts `createFields?: readonly ApiKeyCreateField[]` (type exported from `@agent-fabric/core/ui`) for service-specific fields in the create-key form. A field has `name` (the key in the values record; also the input `name`), `label`, optional `defaultValue` (initial value, restored after each create or form reopen), `required`, `placeholder`, and either `type: 'text'` or `type: 'select'` with `options: readonly SelectOption[]` (a leading empty choice shows `placeholder`, default `Select…`). A `required` field that is empty after trimming blocks creation with the error `<label> is required.` and nothing is sent. `onCreated?(created, extraValues)` runs after a successful `api.create`, receiving the `CreateApiKeyResult` (including the one-time `key`) and a `Record<string, string>` with one string per field (untrimmed; unset fields give `defaultValue` or `''`). The values are not sent to `api.create`; the service must store them itself. When `onCreated` runs, the panel has already shown the secret and listed the key. If the callback throws or rejects, the panel error shows its message (fallback `Failed to create API key`) although the key exists, so make the callback safe to retry.
 
 `DELETE <basePath>/:id?permanent=true` permanently removes an already revoked key with the same tenant/ownership, `canManageAll`, and CSRF checks as revoke. Active keys return 409; missing optional `store.delete` returns 404. Success returns `{ id, deleted: true }` and emits `api_key.delete`. `createDbApiKeyStore` implements `delete(id)` with an atomic revoked-only, tenant-scoped delete; custom stores may omit it.
 

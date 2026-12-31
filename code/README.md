@@ -57,6 +57,28 @@ never imported or opened in PostgreSQL mode. `runAdvisoryMigrations()` takes a
 `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and an immediate transaction plus a
 `ran_migrations` table of applied migrations on SQLite, so it is safe to call from every replica on boot.
 
+Audit stores built from a raw Drizzle handle detect SQLite by the handle's `all()` method, falling back to
+the dialect constructor name, so detection still works when a production build minifies class names.
+Anything else is treated as PostgreSQL; pass the backend override to force one.
+
+## MCP handler shutdown and API key fields
+
+`createMcpHandler` / `createLazyMcpGatewayHandler` return an `McpHandler` with `close(): Promise<void>`.
+It clears the webhook resume timers (no new rounds start) and resolves once a running resume round ends.
+Call it before closing the database. It is idempotent and the handler keeps serving requests afterwards.
+There is no timeout on `close()` itself: each subscription takeover in a round is limited to 30 s, but a
+round over many subscriptions can take longer. Without `eventOptions.webhooks` it resolves immediately.
+
+`ApiKeysPanel` (`@agent-fabric/core/ui`) takes `createFields?: readonly ApiKeyCreateField[]` to add fields
+to the create-key form. A field has `name`, `label`, optional `defaultValue`, `required`, `placeholder`, and
+either `type: 'text'` or `type: 'select'` with `options` (`SelectOption[]`; the empty choice shows
+`placeholder` or `Select…`). `required` fields that are blank (after trimming) block creation with
+`<label> is required.`. `onCreated(created, extraValues)` runs after the key is created, with the
+`CreateApiKeyResult` (including the one-time `key`) and a `Record<string, string>` keyed by `name`. The
+values are not sent to `api.create`; the service stores them itself. The panel has already shown the secret and
+listed the key when `onCreated` runs; if the callback throws or rejects, its message appears as the panel
+error (fallback `Failed to create API key`), but the key still exists, so make the callback safe to retry.
+
 ## `af-template`
 
 Reference Next.js service (`node:26.14.0-slim`, `USER node`, `PORT=3000`, `HOSTNAME=0.0.0.0`,
@@ -86,6 +108,10 @@ Runs `tsc --noEmit`, `eslint`, `npm test`, `npm run build`, the public-repo scru
 `tool-prefix` note, and (when `--url` is given) the HTTP/MCP contract checks. `--checks adapters` opts into the
 consolidation adapter rule (adapter-path files must be ≤50-line `@agent-fabric/core`
 adapters); it is opt-in until the service swaps land. Exits non-zero if any check fails.
+
+HTTP and API coverage probes treat a `text/event-stream` response as status-and-headers only: the body is
+cancelled unread, so never-ending streams (e.g. `/api/events`) cannot hit the probe timeout. MCP `POST`
+calls (the contract MCP path and `AF_VERIFY_MCP_TOKEN` checks) still read the stream to get the JSON-RPC answer.
 
 ## Public-repo scrub
 
