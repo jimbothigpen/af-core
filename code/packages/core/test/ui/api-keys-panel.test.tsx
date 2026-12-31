@@ -108,6 +108,75 @@ const SAMPLE_KEYS: ApiKeyItem[] = [
 ];
 
 describe('ApiKeysPanel', () => {
+  it('passes extra create fields to onCreated and resets them on reopening', async () => {
+    const created = { ...SAMPLE_KEYS[0]!, key: 'secret' };
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue(created),
+      revoke: vi.fn(),
+    };
+    const onCreated = vi.fn();
+    const container = mount(<ApiKeysPanel api={api} onCreated={onCreated} createFields={[
+      { type: 'select', name: 'endpoint', label: 'Endpoint', required: true, defaultValue: 'one', options: [
+        { value: 'one', label: 'One' }, { value: 'two', label: 'Two' },
+      ] },
+      { type: 'text', name: 'note', label: 'Note', placeholder: 'Binding note', defaultValue: 'initial' },
+    ]} />);
+    await flushAsync();
+    act(() => findButton(container, 'Create key').click());
+    const endpoint = container.querySelector<HTMLSelectElement>('select[name="endpoint"]');
+    const note = container.querySelector<HTMLInputElement>('input[name="note"]');
+    expect(endpoint?.value).toBe('one');
+    expect(endpoint?.required).toBe(true);
+    expect(note?.placeholder).toBe('Binding note');
+    act(() => {
+      endpoint!.value = 'two';
+      endpoint!.dispatchEvent(new Event('change', { bubbles: true }));
+      setInputValue(note!, 'custom');
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Bound key');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onCreated).toHaveBeenCalledWith(created, { endpoint: 'two', note: 'custom' });
+    act(() => findButton(document.body, 'Done').click());
+    act(() => findButton(container, 'Create key').click());
+    expect(container.querySelector<HTMLSelectElement>('select[name="endpoint"]')?.value).toBe('one');
+    expect(container.querySelector<HTMLInputElement>('input[name="note"]')?.value).toBe('initial');
+  });
+
+  it('validates required extras, resets cancelled values, and reports async callback errors without losing the key', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({ ...SAMPLE_KEYS[0]!, key: 'retained-secret' }),
+      revoke: vi.fn(),
+    };
+    const onCreated = vi.fn().mockRejectedValue(new Error('Endpoint binding failed'));
+    const container = mount(<ApiKeysPanel api={api} onCreated={onCreated} createFields={[
+      { type: 'text', name: 'endpoint', label: 'Endpoint', required: true },
+    ]} />);
+    await flushAsync();
+    act(() => findButton(container, 'Create key').click());
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="endpoint"]')!, 'discarded'));
+    act(() => findButton(container, 'Cancel').click());
+    act(() => findButton(container, 'Create key').click());
+    expect(container.querySelector<HTMLInputElement>('input[name="endpoint"]')?.value).toBe('');
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Bound key'));
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(api.create).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Endpoint is required.');
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="endpoint"]')!, 'inbox'));
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ key: 'retained-secret' }), { endpoint: 'inbox' });
+    expect(container.textContent).toContain('Endpoint binding failed');
+    expect(container.querySelector('form')).toBeNull();
+    expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('retained-secret');
+  });
+
   it('create shows the key once in SecretOnceDialog and removes it when closed', async () => {
     const api: ApiKeysApi = {
       list: vi.fn().mockResolvedValue([]),

@@ -215,6 +215,7 @@ export type {
 
 export { ApiKeysApiError, ApiKeysPanel, apiKeysApi } from './api-keys-panel.js';
 export type {
+  ApiKeyCreateField,
   ApiKeyItem,
   ApiKeyScopeOption,
   ApiKeysApi,
