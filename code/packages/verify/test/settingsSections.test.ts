@@ -163,7 +163,7 @@ describe('settings-sections', () => {
   });
 
   it('counts an optional catch-all below the address', () => {
-    const files = complete(PARTS, ROUTES.filter((route) => route !== 'agents'));
+    const files: Record<string, string> = complete(PARTS, ROUTES.filter((route) => route !== 'agents'));
     files['src/app/api/agents/[[...key]]/route.ts'] = 'export const GET = () => new Response();\n';
     expect(errors(files)).toBe('');
   });

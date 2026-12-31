@@ -20,7 +20,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 ### Options
 
 - `--url <base-url>` — Run live HTTP/MCP contract checks against a running service (`/api/health`, `/api/ready`, `/api/mcp`).
-- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `oidc-roles`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
+- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `oidc-roles`, `settings-sections`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
 - `--checks <names>` — Enable opt-in checks (`adapters`, `shell`, `alignment`, `db`, `walk`).
 - `--alignment` — Check `@agent-fabric/core/contract` capability alignment (uses `af-verify.json` `alignment` answers).
@@ -40,6 +40,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - **`tool-prefix`** — Looks for `createMcpHandler({ … })` calls without `toolPrefix` and prints a note naming each one. It never fails the gate.
 - **`supplied`** — For a service that depends on `@agent-fabric/core`. Fails on the service's own font load (`next/font`, `@font-face`, `@fontsource`, Google Fonts, `fontClassName`), on a `version` given to `ServiceShell` or `createHealthHandler`, on a `'use client'` file that renders `ServiceShell`, and on `@agent-fabric/verify` or `@agent-fabric/models` installed or declared at another version than `@agent-fabric/core`. A repair on the same core keeps the same versions. Test files are not read.
 - **`oidc-roles`** — Runs by default. Fails a service that signs users in with OpenID Connect (`OIDC_ISSUER` or `OIDC_CLIENT_ID` in an env example, compose file or env table, or a call of `createOidcRoutes`/`createOidcHandlers`) and declares no role mapping: neither `OIDC_ROLE_MAPPING` in one of those files nor a `roleMapping` in its sources. README files and tests do not count. With `--url`, it also fails when `/api/ready` reports `oidc_role_mapping`, i.e. the deployed mapping is empty; `http` then fails too, because the service answers `degraded`.
+- **`settings-sections`** — Runs by default. For a service that depends on `@agent-fabric/core` and has a web interface (a `next` dependency or an import of `@agent-fabric/core/ui`): fails when a standard settings section or the route behind it is missing. See [Settings sections](#settings-sections).
 - **`ui`** — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Strict by default (`--strict-ui`, `--strict-ui-tokens`, `--strict-adapters`); allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason, approvedBy }`).
 - **`contract`** — Verifies settings names, error answers, `"use server"` prohibition, and (with `--url`) HTTP/MCP contract against `@agent-fabric/core` (`--strict-contract`, enabled by default). Exceptions go in `af-verify.json` under `contract.exceptions`.
 - **`repo`** — Verifies repository files against the `af-template` service standard (`--strict-repo`, enabled by default). Rule 9 accepts the core-owned `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}` only for routes that take the handler from `@agent-fabric/core/protocol`, directly or through a local module. Rule 11 requires the template `.github/workflows/ci.yml` unchanged; extra `.yml`/`.yaml` workflows beside it are allowed. Exceptions go in `af-verify.json` under `repo.exceptions`.
@@ -61,6 +62,39 @@ For services that run a second standalone process in an image without `node_modu
 ```
 
 `af-verify` verifies that `entry` and its transitive imports load only Node built-ins (excluding `node:module`) and service-local files, that `env` is reachable from `entry`, and that `env` exports `envContract` as an object literal of the environment variable names it reads so the process passes `env-read`, `env-docs`, `env-readers`, and `env-contract`.
+
+## Settings sections
+
+| Id | Part of `standardSettingsSections` | Route |
+| --- | --- | --- |
+| `authentication` | `authentication` | none of its own |
+| `general` | `general` | `/api/settings` |
+| `preferences` | `preferences` | `/api/user/preferences` |
+| `apiKeys` | `apiKeys` | `/api/keys` |
+| `providers` | `providers` | `/api/providers` |
+| `modelRoles` | `modelRoles` | `/api/model-roles` |
+| `agents` | `agents` | `/api/agents` |
+| `mcpServers` | `mcpServers` | `/api/mcp-servers` |
+| `infrastructure` | `infrastructure` | `/api/infra-settings` |
+| `audit` | `audit` | `/api/audit` |
+| `localUsers` | | `/api/auth/local-users` |
+| `signOn` | | `/api/auth/oidc/login`, `callback`, `logout` |
+
+A section is missing when its part is not passed, is only `{ unavailable }`, or is `{ exception }` in the source. A part that is unavailable only on a condition counts. The check reads the object literal given to `standardSettingsSections`, including spreads of constants in the same file; write the parts there. A route is served by a Next route file at that address, by a catch-all above it that reaches core's route factory, or by the `walk.start` program.
+
+Only an approved exception leaves something out; `alignment.noPlace` does not. One exception covers the section and the route of its id:
+
+```json
+{
+  "settingsSections": {
+    "exceptions": [
+      { "id": "infrastructure", "reason": "why this service has none", "approvedBy": "who approved it, and when" }
+    ]
+  }
+}
+```
+
+An exception for something that is not missing fails.
 
 ## Walk
 
