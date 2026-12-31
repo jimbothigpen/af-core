@@ -1480,6 +1480,43 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     required: false,
   }),
 
+  // ── protocol ────────────────────────────────────────────────────────────────
+  entry({
+    id: 'openai-protocol',
+    area: 'protocol',
+    title: 'OpenAI-compatible chat completions and model listing handlers',
+    exports: {
+      '@agent-fabric/core/protocol': [
+        'createChatCompletionsHandler',
+        'createModelsHandler',
+      ],
+    },
+    appliesWhen: 'The service exposes OpenAI-compatible `POST /api/v1/chat/completions` or `GET /api/v1/models` endpoints.',
+    replaces: [
+      'src/app/api/v1/chat/completions',
+      'src/app/api/v1/models',
+      'custom OpenAI-compatible chat handlers',
+    ],
+    required: false,
+  }),
+  entry({
+    id: 'agui-protocol',
+    area: 'protocol',
+    title: 'AG-UI v1.0 discovery and run handlers',
+    exports: {
+      '@agent-fabric/core/protocol': [
+        'createAgUiHandler',
+      ],
+    },
+    appliesWhen: 'The service exposes AG-UI `GET/POST /api/ag-ui` or preset `GET/POST /api/ag-ui/<mode>` endpoints.',
+    replaces: [
+      'src/app/api/ag-ui',
+      "src/app/api/ag-ui/[mode]",
+      'custom AG-UI handlers',
+    ],
+    required: false,
+  }),
+
   // ── ui / next / tailwind / icons ──────────────────────────────────────────
   entry({
     id: 'ui-shell',

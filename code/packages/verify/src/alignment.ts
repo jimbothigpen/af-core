@@ -947,6 +947,18 @@ const ROUTES: Readonly<Record<string, RouteSpec>> = {
     kind: 'api',
     pattern: /^\/\.well-known\/oauth-protected-resource(?:\/|$)/,
   },
+  'createChatCompletionsHandler': {
+    kind: 'api',
+    pattern: /^\/api\/v1\/chat\/completions\/?$/,
+  },
+  'createModelsHandler': {
+    kind: 'api',
+    pattern: /^\/api\/v1\/models\/?$/,
+  },
+  'createAgUiHandler': {
+    kind: 'api',
+    pattern: /^\/api\/ag-ui(?:\/[^/]+)?\/?$/,
+  },
   'custom /settings pages': {
     kind: 'page',
     pattern: /^\/settings(?:\/|$)/,

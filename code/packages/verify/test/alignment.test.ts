@@ -938,6 +938,102 @@ describe('OpenAI-compatible server and client', () => {
   });
 });
 
+describe('core-owned protocol routes', () => {
+  const protocols = [
+    ['chat-completions', 'createChatCompletionsHandler', 'createChatCompletionsHandler', '/api/v1/chat/completions'],
+    ['models', 'createModelsHandler', 'createModelsHandler', '/api/v1/models'],
+    ['ag-ui', 'createAgUiHandler', 'createAgUiHandler', '/api/ag-ui'],
+    ['ag-ui-mode', 'createAgUiHandler', 'createAgUiHandler', '/api/ag-ui/[mode]'],
+  ] as const;
+  const protocolEntry = (id: string, name: string, replaces: string): CatalogueEntry => entry(id, {
+    area: 'protocol', exports: { '@agent-fabric/core/protocol': [name] }, replaces: [replaces],
+  });
+
+  it.each(protocols)('detects an own %s Next route', (id, name, replaces, path) => {
+    const file = `src/app${path}/route.ts`;
+    const report = checkAlignment(service({ [file]: `export const POST = () => Response.json({});` }), [protocolEntry(id, name, replaces)]);
+    expect(report.entries[0]!.state).toBe('own');
+    expect(report.entries[0]!.own).toEqual([{ replaces, file, line: 1 }]);
+    expect(report.entries[0]!.notSearched).toEqual([]);
+    expect(report.errors).toHaveLength(1);
+  });
+
+  it.each(protocols)('detects %s Pages routes and App route groups', (id, name, replaces, path) => {
+    const pages = `src/pages${path}.ts`;
+    const grouped = `src/app/(protocol)${path}/route.ts`;
+    const report = checkAlignment(service({
+      [pages]: `export default function handler() { return Response.json({}); }`,
+      [grouped]: `export const POST = () => Response.json({});`,
+    }), [protocolEntry(id, name, replaces)]);
+    expect(report.entries[0]!.own.map((found) => found.file).sort()).toEqual([grouped, pages].sort());
+  });
+
+  it('does not match neighboring endpoints', () => {
+    const report = checkAlignment(service({
+      'src/app/api/v1/models/search/route.ts': `export const GET = () => Response.json({});`,
+      'src/app/api/v1/chat/completions-extra/route.ts': `export const POST = () => Response.json({});`,
+      'src/app/api/ag-ui-extra/route.ts': `export const POST = () => Response.json({});`,
+      'src/app/api/ag-ui/mode/config/route.ts': `export const GET = () => Response.json({});`,
+    }), protocols.slice(0, 3).map(([id, name, replaces]) => protocolEntry(id, name, replaces)));
+    expect(report.entries.every((item) => item.own.length === 0 && item.notSearched.length === 0)).toBe(true);
+  });
+
+  it.each(protocols)('accepts %s delegation through a local module', (id, name, replaces, path) => {
+    const report = checkAlignment(service({
+      [`src/app${path}/route.ts`]: `export { handler as POST } from '@/lib/protocol';`,
+      'src/lib/protocol.ts': `import { ${name} as create } from '@agent-fabric/core/protocol'; export const handler = create({});`,
+    }), [protocolEntry(id, name, replaces)]);
+    expect(report.entries[0]!.state).toBe('used');
+    expect(report.entries[0]!.own).toEqual([]);
+    expect(report.errors).toEqual([]);
+  });
+
+  it.each(protocols)('detects %s registrations without treating requests or declarations as routes', (id, name, replaces, path) => {
+    const report = checkAlignment(service({
+      'src/server.ts': `app.post('${path}', (req, res) => res.json({}));`,
+      'src/client.ts': `fetch('${path}'); axios.post('${path}', {}); http.get('${path}', callback);`,
+      'src/openapi.ts': `export const paths = { '${path}': { post: {} } }; route('post', '${path}', {});`,
+      'test/server.test.ts': `app.post('${path}', handler);`,
+      'scripts/server.ts': `app.post('${path}', handler);`,
+    }), [protocolEntry(id, name, replaces)]);
+    expect(report.entries[0]!.own.map((found) => found.file)).toEqual(['src/server.ts']);
+    expect(report.entries[0]!.notSearched).toEqual([]);
+  });
+
+  it('does not let another protocol handler hide an own route', () => {
+    const [id, name, replaces] = protocols[0];
+    const report = checkAlignment(service({
+      'src/app/api/v1/chat/completions/route.ts': `import { createModelsHandler } from '@agent-fabric/core/protocol'; export const POST = () => Response.json({});`,
+    }), [protocolEntry(id, name, replaces)]);
+    expect(report.entries[0]!.state).toBe('own');
+  });
+
+  it('keeps an own route an error when core is used elsewhere and requires a scoped exception', () => {
+    const [id, name, replaces, path] = protocols[0];
+    const file = `src/app${path}/route.ts`;
+    const files = {
+      [file]: `export const POST = () => Response.json({});`,
+      'src/protocol.ts': `import { ${name} } from '@agent-fabric/core/protocol'; export const handler = ${name}({});`,
+    };
+    const item = protocolEntry(id, name, replaces);
+    expect(checkAlignment(service(files), [item]).entries[0]!.state).toBe('own');
+    const report = checkAlignment(service({ ...files, ...config({ exceptions: [{ id, ...approved, files: [file] }] }) }), [item]);
+    expect(report.entries[0]!.state).toBe('excepted');
+    expect(report.errors).toEqual([]);
+  });
+
+  it.each(protocols.slice(0, 3))('accepts the installed catalogue entry for %s', (_id, name) => {
+    const item = catalogue.find((candidate) => candidate.exports['@agent-fabric/core/protocol']?.includes(name));
+    expect(item).toBeDefined();
+    const report = checkAlignment(service({
+      'src/protocol.ts': `import { ${name} } from '@agent-fabric/core/protocol'; export const handler = ${name}({});`,
+    }), [item!]);
+    expect(report.entries[0]!.state).toBe('used');
+    expect(report.entries[0]!.notSearched).toEqual([]);
+    expect(report.errors).toEqual([]);
+  });
+});
+
 describe('rights and audit contract used through core', () => {
   const rights = catalogue.find((item) => item.id === 'rights-and-audit-contract')!;
 
