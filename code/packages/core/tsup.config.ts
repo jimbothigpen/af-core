@@ -48,6 +48,7 @@ export default defineConfig([
     entry: {
       'db/index': 'src/db/index.ts',
       'config/index': 'src/config/index.ts',
+      'config/env': 'src/config/envSubpath.ts',
       'config/schema': 'src/config/schema.ts',
       'next/config': 'src/next/config.ts',
       'contract/index': 'src/contract/index.ts',
