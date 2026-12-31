@@ -76,8 +76,9 @@ either `type: 'text'` or `type: 'select'` with `options` (`SelectOption[]`; the 
 `<label> is required.`. `onCreated(created, extraValues)` runs after the key is created, with the
 `CreateApiKeyResult` (including the one-time `key`) and a `Record<string, string>` keyed by `name`. The
 values are not sent to `api.create`; the service stores them itself. The panel has already shown the secret and
-listed the key when `onCreated` runs; if the callback throws or rejects, its message appears as the panel
-error (fallback `Failed to create API key`), but the key still exists, so make the callback safe to retry.
+listed the key when `onCreated` runs; if the callback throws or rejects, the panel shows the fixed text
+`Key created, but follow-up failed.` and neither shows nor logs the callback error. The key still exists,
+so make the callback safe to retry and report its errors inside the callback if you need them.
 
 ## `af-template`
 

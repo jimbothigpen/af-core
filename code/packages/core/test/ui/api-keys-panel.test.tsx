@@ -172,9 +172,39 @@ describe('ApiKeysPanel', () => {
       container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ key: 'retained-secret' }), { endpoint: 'inbox' });
-    expect(container.textContent).toContain('Endpoint binding failed');
+    expect(container.textContent).toContain('Key created, but follow-up failed.');
+    expect(document.body.textContent).not.toContain('Endpoint binding failed');
     expect(container.querySelector('form')).toBeNull();
     expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('retained-secret');
+  });
+
+  it.each([
+    ['Error', new Error('SQLSTATE 23505 at db.internal.example token=INTERNAL_SECRET_MARKER')],
+    ['string', 'SQLSTATE 23505 at db.internal.example token=INTERNAL_SECRET_MARKER'],
+    ['object', { message: 'db.internal.example token=INTERNAL_SECRET_MARKER' }],
+  ])('shows fixed text when onCreated rejects with a %s and keeps the created key', async (_kind, rejection) => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({ ...SAMPLE_KEYS[0]!, key: 'retained-secret' }),
+      revoke: vi.fn(),
+    };
+    const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) => vi.spyOn(console, level));
+    const onCreated = vi.fn().mockRejectedValue(rejection);
+    const container = mount(<ApiKeysPanel api={api} onCreated={onCreated} />);
+    await flushAsync();
+    act(() => findButton(container, 'Create key').click());
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'CI Runner'));
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Key created, but follow-up failed.');
+    expect(document.body.innerHTML).not.toMatch(/INTERNAL_SECRET_MARKER|db\.internal|SQLSTATE|Failed to create/);
+    expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('retained-secret');
+    expect(container.querySelector('tbody')?.textContent).toContain('CI Runner');
+    for (const log of logs) expect(log).not.toHaveBeenCalled();
   });
 
   it('create shows the key once in SecretOnceDialog and removes it when closed', async () => {
