@@ -98,6 +98,16 @@ describe('image', () => {
     }
   });
 
+  it('checks liveness on /api/health and never readiness', () => {
+    const healthcheck = dockerfile.match(/^HEALTHCHECK\b[^\n]*/m)?.[0] ?? '';
+    expect(healthcheck).toMatch(/\/api\/health(?![\w/-])/);
+    expect(healthcheck).not.toMatch(/\/api\/ready(?![\w/-])/);
+    expect(healthcheck).toMatch(/--interval=\d+s\b/);
+    expect(healthcheck).toMatch(/--timeout=\d+s\b/);
+    expect(healthcheck).toMatch(/--start-period=\d+s\b/);
+    expect(healthcheck).toMatch(/--retries=\d+\b/);
+  });
+
   it('builds from the service directory alone', () => {
     expect(dockerfile).not.toMatch(/code\/|packages\/|--workspace/);
   });
