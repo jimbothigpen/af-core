@@ -1,3 +1,4 @@
+import { oidcRoleMappingProblem } from '../auth/roleMappingCheck.js';
 import { errorMessage } from './error-message.js';
 import { jsonResponse } from './response.js';
 import { CORE_VERSION, resolveVersion } from './version.js';
@@ -80,6 +81,10 @@ export interface ReadyHandlerOptions {
   now?: () => Date;
   /** Failure detail policy; defaults to `'redacted'`. */
   errorDetail?: ReadyErrorDetail;
+  /** Environment the OIDC settings are read from; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** Group-to-role mapping of a service that passes its own to sign-in instead of `OIDC_ROLE_MAPPING`. */
+  oidcRoleMapping?: Record<string, string> | string;
 }
 
 function toChecks(
@@ -192,8 +197,13 @@ export function createReadyHandler(options: ReadyHandlerOptions): (request?: Req
 
   return async function readyHandler(request?: Request): Promise<Response> {
     const withError = includeError(request);
+    // Added only while OIDC has no role mapping; never critical, so the service stays in rotation.
+    const problem = oidcRoleMappingProblem(options.env ?? process.env, options.oidcRoleMapping);
+    const all: ReadyCheck[] = problem === undefined
+      ? checks
+      : [...checks, { name: 'oidc_role_mapping', critical: false, check: () => { throw new Error(problem); } }];
     const results = await Promise.all(
-      checks.map(async (check): Promise<[string, ReadyCheckResult]> => {
+      all.map(async (check): Promise<[string, ReadyCheckResult]> => {
         const critical = check.critical !== false;
         const startedAt = Date.now();
         try {

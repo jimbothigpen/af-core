@@ -73,6 +73,14 @@ describe('oidc-roles check', () => {
     expect(code).toBe(1);
   });
 
+  it('runs in a service without package.json', async () => {
+    const dir = service({ '.env.example': ISSUER });
+    rmSync(join(dir, 'package.json'));
+    const { code, out } = await run([dir]);
+    expect(out).toContain('oidc-roles');
+    expect(code).toBe(1);
+  });
+
   it.each([
     ['error', 1],
     ['ok', 0],
