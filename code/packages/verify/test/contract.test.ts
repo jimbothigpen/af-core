@@ -297,6 +297,8 @@ interface Faults {
   badBody?: () => Response;
   errorForm?: 'message' | 'contract';
   tool?: Partial<McpToolDefinition>;
+  /** Complete tool list; replaces the default `xyz_echo` tool. */
+  tools?: McpToolDefinition[];
 }
 
 const TOKEN = 'token-for-tests';
@@ -313,7 +315,7 @@ function fakeService(faults: Faults = {}): { handle: (request: Request) => Promi
     errorForm: faults.errorForm ?? 'contract',
     authenticate: async (request) =>
       request.headers.get('authorization') === `Bearer ${TOKEN}` ? { subject: 'u', scopes: [], authMethod: 'api_key' } : null,
-    tools: [{
+    tools: faults.tools ?? [{
       name: 'xyz_echo',
       description: 'Returns the message.',
       inputSchema: z.object({ message: z.string() }).strict(),
@@ -571,6 +573,106 @@ describe('probes of a running service', () => {
     const result = await run(service(), { baseUrl: 'http://127.0.0.1:1' });
     expect(result.ok).toBe(false);
     expect(result.output).toContain('GET /api/health: no answer');
+  });
+});
+
+describe('federated MCP tools', () => {
+  const ownTool: McpToolDefinition = {
+    name: 'xyz_echo',
+    description: 'Returns the message.',
+    inputSchema: z.object({ message: z.string() }).strict(),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    handler: (args) => args,
+  } as McpToolDefinition;
+  // Both would fail lintTools, and the first is read-only and listed first.
+  const relayed = (calls: string[] = []): McpToolDefinition[] => [
+    {
+      name: 'wiki_get_page',
+      description: '',
+      inputSchema: z.object({ slug: z.string() }).strict(),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+      handler: (args) => (calls.push('wiki_get_page'), args),
+    } as McpToolDefinition,
+    {
+      name: 'msgs_send',
+      description: '',
+      inputSchema: z.object({}).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+      handler: (args) => args,
+    } as McpToolDefinition,
+  ];
+  const federatedConfig = (federatedTools: unknown): string => JSON.stringify({ contract: { federatedTools } });
+  const prefixes = [
+    { prefix: 'wiki_', reason: 'relays the wiki service tools' },
+    { prefix: 'msgs_', reason: 'relays the msgs service tools' },
+  ];
+
+  it('skips listed prefixes, counts them as not checked and probes refusal on an own tool', async () => {
+    const calls: string[] = [];
+    const own: McpToolDefinition = {
+      ...ownTool,
+      handler: (args) => (calls.push('xyz_echo'), args),
+    } as McpToolDefinition;
+    const { result } = await probe(
+      { tools: [...relayed(calls), own] },
+      { 'af-verify.json': federatedConfig(prefixes) },
+    );
+    expect(result.output, result.output).not.toContain('FAIL');
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual(['xyz_echo']);
+    expect(row(result.output, 'mcp-tools')).toEqual([1, 0, 0]);
+    expect(row(result.output, 'mcp-refusal')).toEqual([1, 0, 0]);
+    expect(result.output).toContain('not checked: 2 federated MCP tool(s) not linted: wiki_get_page, msgs_send');
+  });
+
+  it('still fails a misnamed tool that is not federated', async () => {
+    const misnamed: McpToolDefinition = {
+      name: 'wrong_echo',
+      description: 'Returns the message.',
+      inputSchema: z.object({ message: z.string() }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      handler: (args) => args,
+    } as McpToolDefinition;
+    const { result } = await probe(
+      { tools: [...relayed(), ownTool, misnamed] },
+      { 'af-verify.json': federatedConfig(prefixes) },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('FAIL mcp-tools wrong_echo: name: name it "xyz_<object or verb>"');
+    expect(result.output).not.toContain('FAIL mcp-tools wiki_get_page');
+    expect(result.output).not.toContain('FAIL mcp-tools msgs_send');
+    expect(row(result.output, 'mcp-tools')).toEqual([1, 1, 0]);
+    expect(result.output).toContain('not checked: 2 federated MCP tool(s) not linted');
+  });
+
+  it('does not use a federated read-only tool for the refusal probe', async () => {
+    const ownNotReadOnly: McpToolDefinition = {
+      ...ownTool,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    } as McpToolDefinition;
+    const { result } = await probe(
+      { tools: [...relayed(), ownNotReadOnly] },
+      { 'af-verify.json': federatedConfig(prefixes) },
+    );
+    expect(result.output, result.output).not.toContain('FAIL');
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain('no own tool is marked read-only');
+    expect(row(result.output, 'mcp-refusal')).toEqual([null, null, null]);
+  });
+
+  it('needs a prefix, a reason, and refuses the own prefix or a malformed prefix', async () => {
+    const cases: Array<[unknown, string]> = [
+      [{ contract: { federatedTools: { prefix: 'wiki_', reason: 'x' } } }, 'contract.federatedTools must be a list'],
+      [federatedConfig([{ prefix: 'wiki_' }]), 'requires a non-empty reason'],
+      [federatedConfig([{ reason: 'relays wiki' }]), 'requires a non-empty prefix'],
+      [federatedConfig([{ prefix: 'xyz_', reason: 'own tools' }]), 'is the service\'s own prefix'],
+      [federatedConfig([{ prefix: 'wiki', reason: 'relays wiki' }]), 'must be a lower-case tool prefix ending in "_"'],
+    ];
+    for (const [config, message] of cases) {
+      const { result } = await probe({ tools: [ownTool] }, { 'af-verify.json': typeof config === 'string' ? config : JSON.stringify(config) });
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(message);
+    }
   });
 });
 
