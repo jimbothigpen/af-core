@@ -314,6 +314,12 @@ export interface McpHandlerOptions {
 
 export interface McpHandler {
   (request: Request): Promise<Response>;
+  /**
+   * Stops the webhook resume timers and resolves when a running resume round has
+   * ended. Call it before closing the database. Safe to call more than once;
+   * requests are still served afterwards.
+   */
+  close(): Promise<void>;
 }
 
 interface EngineTool extends LazyMcpCatalogTool {
@@ -1097,7 +1103,7 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions, callLint?: CallLint)
     return server;
   }, { maxSubscriptions: options.maxSubscriptions, maxBodyBytes: options.maxBodyBytes });
 
-  const mcpHandler: McpHandler = async function mcpHandler(request: Request): Promise<Response> {
+  const handleRequest = async function mcpHandler(request: Request): Promise<Response> {
     if (!isMcpEnabled(options.enabled)) {
       return apiError(404, 'mcp_disabled', 'MCP endpoint is disabled');
     }
@@ -1174,6 +1180,9 @@ function makeGatewayHandler(options: LazyMcpGatewayOptions, callLint?: CallLint)
       return await mapError(error, request);
     }
   };
+  const mcpHandler: McpHandler = Object.assign(handleRequest, {
+    close: async (): Promise<void> => eventsController?.close(),
+  });
   eventsController?.startWebhookResume(mcpHandler, () => isMcpEnabled(options.enabled));
   return mcpHandler;
 }
