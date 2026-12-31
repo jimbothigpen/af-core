@@ -278,6 +278,14 @@ test('dist /ops PublicError is recognized across dist /auth entrypoint in create
   assert.deepEqual(await cbRes.json(), { error: 'taken', message: 'Name taken' });
 });
 
+test('template and verify pin playwright-core to the shared browser version', () => {
+  const codeDir = path.dirname(here);
+  const template = JSON.parse(fs.readFileSync(path.join(codeDir, 'template/package.json'), 'utf8'));
+  const verify = JSON.parse(fs.readFileSync(path.join(codeDir, 'packages/verify/package.json'), 'utf8'));
+  assert.equal(template.devDependencies['playwright-core'], '1.60.0');
+  assert.equal(verify.peerDependencies['playwright-core'], '1.60.0');
+});
+
 test('verify pins @agent-fabric/core to the workspace version with no nested lockfile copy', () => {
   const codeDir = path.dirname(here);
   const verifyPkg = JSON.parse(fs.readFileSync(path.join(codeDir, 'packages/verify/package.json'), 'utf8'));
