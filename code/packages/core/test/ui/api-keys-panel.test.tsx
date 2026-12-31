@@ -179,9 +179,9 @@ describe('ApiKeysPanel', () => {
   });
 
   it.each([
-    ['Error', new Error('SQLSTATE 23505 at db.internal-192.0.2.example token=INTERNAL_SECRET_MARKER')],
-    ['string', 'SQLSTATE 23505 at db.internal-192.0.2.example token=INTERNAL_SECRET_MARKER'],
-    ['object', { message: 'db.internal-192.0.2.example token=INTERNAL_SECRET_MARKER' }],
+    ['Error', new Error('SQLSTATE 23505 at INTERNAL_HOST_MARKER token=INTERNAL_SECRET_MARKER')],
+    ['string', 'SQLSTATE 23505 at INTERNAL_HOST_MARKER token=INTERNAL_SECRET_MARKER'],
+    ['object', { message: 'INTERNAL_HOST_MARKER token=INTERNAL_SECRET_MARKER' }],
   ])('shows fixed text when onCreated rejects with a %s and keeps the created key', async (_kind, rejection) => {
     const api: ApiKeysApi = {
       list: vi.fn().mockResolvedValue([]),
@@ -201,7 +201,7 @@ describe('ApiKeysPanel', () => {
 
     expect(onCreated).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('Key created, but follow-up failed.');
-    expect(document.body.innerHTML).not.toMatch(/INTERNAL_SECRET_MARKER|db\.internal|SQLSTATE|Failed to create/);
+    expect(document.body.innerHTML).not.toMatch(/INTERNAL_SECRET_MARKER|INTERNAL_HOST_MARKER|SQLSTATE|Failed to create/);
     expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('retained-secret');
     expect(container.querySelector('tbody')?.textContent).toContain('CI Runner');
     for (const log of logs) expect(log).not.toHaveBeenCalled();
