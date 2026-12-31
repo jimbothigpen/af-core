@@ -4,11 +4,10 @@ One script does in a real browser what a finished service must be able to do. Wh
 
 ## Run it
 
-The walk needs `playwright-core` and its Chromium, which `@agent-fabric/verify` does not install:
+The walk needs `playwright-core@1.60.0` (which `@agent-fabric/verify` does not install) and uses the host Chromium:
 
 ```bash
-npm install --no-save playwright-core
-npx playwright-core install chromium
+npm install --no-save playwright-core@1.60.0
 ```
 
 Against the built service in a directory, with an empty database and a restart:

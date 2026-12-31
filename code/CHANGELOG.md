@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Non-breaking** (`af-template`, `@agent-fabric/verify`): pin `playwright-core` to exact `"1.60.0"` in `af-template` and `shared-versions.json` (enforced by `af-verify`), and remove `playwright-core install` instructions from `docs/adoption/walk.md` (`41cf0188-421c-4fca-9f43-dfc00a8dfbea`).
+
 ## 0.4.25 — 2026-12-30
 
 ### Added

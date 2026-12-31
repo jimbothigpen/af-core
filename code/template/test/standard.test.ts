@@ -56,7 +56,7 @@ describe('package.json', () => {
       'shared-versions.json',
     );
     expect(Object.keys(shared.packages).sort()).toEqual(['eslint', 'next', 'react', 'tailwindcss', 'typescript', 'vitest']);
-    expect(Object.keys(shared.optionalPackages).sort()).toEqual(['drizzle-orm', 'pg', 'zod']);
+    expect(Object.keys(shared.optionalPackages).sort()).toEqual(['drizzle-orm', 'pg', 'playwright-core', 'zod']);
     const declared = { ...pkg.devDependencies, ...pkg.dependencies };
     for (const [name, range] of Object.entries({ ...shared.packages, ...shared.optionalPackages })) {
       expect(declared[name], name).toBe(range);
