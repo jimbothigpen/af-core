@@ -24,8 +24,21 @@ export interface HttpCheckOptions {
   timeoutMs?: number;
 }
 
-async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Promise<{ status: number; headers: Headers; body: unknown }> {
+/**
+ * An event stream may never end, so its body is cancelled unread and only status
+ * and headers count. `readEventStream` is for MCP calls, whose stream ends with the answer.
+ */
+async function fetchJson(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  { readEventStream = false } = {},
+): Promise<{ status: number; headers: Headers; body: unknown }> {
   const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  if (!readEventStream && response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+    await response.body?.cancel();
+    return { status: response.status, headers: response.headers, body: undefined };
+  }
   const text = await response.text();
   let body: unknown = text;
   try {
@@ -108,7 +121,7 @@ export function httpCheck(options: HttpCheckOptions): CheckFn {
 
       if (options.mcpToken) {
         const auth = { authorization: `Bearer ${options.mcpToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
-        const init = await fetchJson(`${base}/api/mcp`, { method: 'POST', headers: auth, body: initializeBody }, timeoutMs);
+        const init = await fetchJson(`${base}/api/mcp`, { method: 'POST', headers: auth, body: initializeBody }, timeoutMs, { readEventStream: true });
         expect('mcp.auth.initialize', init.status === 200, `expected 200, got ${init.status}`);
         const initialized = rpcResult(init.body);
         expect('mcp.auth.initialize.result', initialized !== undefined, 'expected JSON-RPC result without error');
@@ -116,6 +129,7 @@ export function httpCheck(options: HttpCheckOptions): CheckFn {
           `${base}/api/mcp`,
           { method: 'POST', headers: auth, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) },
           timeoutMs,
+          { readEventStream: true },
         );
         expect('mcp.auth.tools', list.status === 200, `expected 200, got ${list.status}`);
         const tools = rpcResult(list.body);
@@ -128,6 +142,7 @@ export function httpCheck(options: HttpCheckOptions): CheckFn {
             `${base}/api/mcp`,
             { method: 'POST', headers: auth, body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'skill://index.json' } }) },
             timeoutMs,
+            { readEventStream: true },
           );
           expect('mcp.auth.skills', index.status === 200, `expected 200, got ${index.status}`);
           const contents = rpcResult(index.body)?.contents;
@@ -392,7 +407,9 @@ export async function contractProbes(
       if (method !== 'GET') headers.origin = origin;
     }
     try {
-      const answer = await fetchJson(`${base}${path}`, { method, headers, body: init.body, redirect: 'manual' }, timeoutMs);
+      const answer = await fetchJson(`${base}${path}`, { method, headers, body: init.body, redirect: 'manual' }, timeoutMs, {
+        readEventStream: method === 'POST' && path === contract.httpContract.mcp?.path,
+      });
       return { status: answer.status, body: eventBody(answer.body) };
     } catch (error) {
       const cause = error instanceof Error && error.cause instanceof Error ? ` (${error.cause.message})` : '';
