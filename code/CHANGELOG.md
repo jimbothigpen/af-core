@@ -8,6 +8,8 @@
 
 ### Added
 
+- **Breaking** (`@agent-fabric/core` 0.4.28): `ApiKeysPanel` has a search field, a "Show revoked and expired" control (off by default) and "Load more". `ApiKeysApi.list()` gets `{ q, cursor, includeInactive }` and may return `{ items, nextCursor }`; a `list()` that takes no argument and returns an array works as before, without these controls. Code that calls `list()` on a value typed `ApiKeysApi` must now handle both shapes (`apiKeysApi().list()` without an argument still returns an array).
+
 - **Non-breaking** (`@agent-fabric/core`): `ApiKeysPanel` shows a copyable MCP client configuration (`{ "mcpServers": { "<serverName>": { "url": "<origin>/api/mcp", "headers": { "Authorization": "Bearer <placeholder>" } } } }`) by default; `mcp={{ serverName, keyPlaceholder }}` customizes it (defaults `service` and `YOUR_API_KEY`), and `mcp={false}` hides it. A service with its own snippet removes it, or passes `mcp={false}` without an MCP endpoint.
 
 - **Non-breaking** (`@agent-fabric/core` 0.4.28): opt-in `{ strict: true }` on secret detection, text/field/stream redaction and audit writers refuses incomplete credential markers and opaque 40+ character blobs (including 64-hex), while preserving 40-hex Git SHAs and path segments. Default redaction is unchanged.
@@ -19,7 +21,7 @@
 
 ### Changed
 
-- **Breaking** (`@agent-fabric/core` 0.4.28): `GET /api/keys` returns 50 keys by default (was all) and at most 200, and leaves out revoked and expired keys unless `include=inactive`; new `q` searches name and prefix. Read further pages with `nextCursor`. `ApiKeysPanel` reads only the first page of live keys, so it no longer lists (or offers to permanently delete) revoked or expired keys after a reload.
+- **Breaking** (`@agent-fabric/core` 0.4.28): `GET /api/keys` returns 50 keys by default (was all) and at most 200, and leaves out revoked and expired keys unless `include=inactive`; new `q` searches name and prefix. Read further pages with `nextCursor`. `ApiKeysPanel` leaves revoked and expired keys out after a reload unless "Show revoked and expired" is on.
 - **Breaking** (`@agent-fabric/core`): with `NODE_ENV=production`, SQLite is refused (`createDbClient` names `DATABASE_URL`) and local blob storage is refused at first use (the error names the S3 setting). SQLite and local blobs stay for development and tests. New `assertProductionDatabase()` in `@agent-fabric/core/db` for the start check. Upgrade checklist per service (`NODE_ENV=production`, PostgreSQL, S3 where it stores blobs): [no persistent disk](../docs/adoption/upgrade-no-persistent-disk.md).
 - **Breaking** (`@agent-fabric/verify`): the new check `local-state` runs by default and fails on a `VOLUME` line in a service Dockerfile, and when a Dockerfile, compose file, service spec or env example sets `AF_TEST_ALLOW_LOCAL_STATE`.
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): new test-only setting `AF_TEST_ALLOW_LOCAL_STATE` allows SQLite and local blobs in production mode; the service warns at start and `/api/ready` reports `testLocalStateAllowed`. `af-verify` walks set it.
