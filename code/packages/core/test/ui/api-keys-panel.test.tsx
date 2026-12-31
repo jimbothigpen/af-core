@@ -943,3 +943,144 @@ describe('ApiKeysPanel', () => {
     expect(Array.from(container.querySelectorAll('button')).map((button) => button.textContent?.trim())).not.toContain('Copy JSON');
   });
 });
+
+async function waitForDebounce(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+}
+
+const searchInput = (root: ParentNode): HTMLInputElement =>
+  root.querySelector<HTMLInputElement>('input[type="search"]')!;
+
+const inactiveToggle = (root: ParentNode): HTMLInputElement => {
+  const label = Array.from(root.querySelectorAll('label')).find(
+    (el) => el.textContent?.trim() === 'Show revoked and expired',
+  );
+  if (!label) throw new Error('Show revoked and expired control not found');
+  return label.querySelector('input')!;
+};
+
+const rowNames = (root: ParentNode): (string | null | undefined)[] =>
+  Array.from(root.querySelectorAll('tbody tr')).map((row) => row.querySelector('td div div')?.textContent);
+
+const key = (id: string, name: string): ApiKeyItem => ({ ...SAMPLE_KEYS[0]!, id, name });
+
+describe('ApiKeysPanel paging, search and inactive keys', () => {
+  it('apiKeysApi sends q, cursor and include=inactive and returns the page', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(
+      JSON.stringify({ items: [SAMPLE_KEYS[0]], nextCursor: 'next' }),
+      { headers: { 'content-type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = apiKeysApi('/custom/keys');
+
+    const page = await client.list({ q: 'a b', cursor: 'c1', includeInactive: true });
+    expect(page).toEqual({ items: [SAMPLE_KEYS[0]], nextCursor: 'next' });
+    expect(fetchMock.mock.calls[0]![0]).toBe('/custom/keys?q=a+b&cursor=c1&include=inactive');
+
+    await client.list({ q: '', includeInactive: false });
+    expect(fetchMock.mock.calls[1]![0]).toBe('/custom/keys');
+  });
+
+  it('searches after a debounce', async () => {
+    const list = vi.fn().mockImplementation(async (query?: { q?: string }) => ({
+      items: query?.q ? [key('b', 'Beta')] : [key('a', 'Alpha'), key('b', 'Beta')],
+      nextCursor: null,
+    }));
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    act(() => setInputValue(searchInput(container), 'bet'));
+    expect(list).toHaveBeenCalledTimes(1);
+    await waitForDebounce();
+
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith({ q: 'bet', includeInactive: false });
+    expect(rowNames(container)).toEqual(['Beta']);
+    expect(window.location.search).toBe('');
+  });
+
+  it('asks for revoked and expired keys only after the control is switched on', async () => {
+    const list = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    expect(list).toHaveBeenLastCalledWith({ includeInactive: false });
+    expect(inactiveToggle(container).checked).toBe(false);
+    expect(container.textContent).toContain('No active API keys');
+
+    act(() => inactiveToggle(container).click());
+    await flushAsync();
+
+    expect(list).toHaveBeenLastCalledWith({ includeInactive: true });
+    expect(container.textContent).toContain('No API keys yet');
+  });
+
+  it('appends the next page on Load more until there is no nextCursor', async () => {
+    const list = vi.fn()
+      .mockResolvedValueOnce({ items: [key('a', 'Alpha')], nextCursor: 'c1' })
+      .mockRejectedValueOnce(new Error('page failed'))
+      .mockResolvedValueOnce({ items: [key('b', 'Beta')], nextCursor: null });
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    await act(async () => findButton(container, 'Load more').click());
+    expect(container.textContent).toContain('page failed');
+    expect(rowNames(container)).toEqual(['Alpha']);
+
+    await act(async () => findButton(container, 'Load more').click());
+    expect(list).toHaveBeenLastCalledWith({ cursor: 'c1', includeInactive: false });
+    expect(rowNames(container)).toEqual(['Alpha', 'Beta']);
+    expect(container.textContent).not.toContain('page failed');
+    expect(() => findButton(container, 'Load more')).toThrow();
+  });
+
+  it('drops a pending next page when the search changes', async () => {
+    let resolveMore!: (page: unknown) => void;
+    const list = vi.fn()
+      .mockResolvedValueOnce({ items: [key('a', 'Alpha')], nextCursor: 'c1' })
+      .mockReturnValueOnce(new Promise((resolve) => { resolveMore = resolve; }))
+      .mockResolvedValueOnce({ items: [key('g', 'Gamma')], nextCursor: 'c2' });
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    act(() => findButton(container, 'Load more').click());
+    act(() => setInputValue(searchInput(container), 'gam'));
+    await waitForDebounce();
+    await act(async () => resolveMore({ items: [key('b', 'Beta')], nextCursor: null }));
+
+    expect(rowNames(container)).toEqual(['Gamma']);
+    expect(findButton(container, 'Load more').disabled).toBe(false);
+  });
+
+  it('reloads the current search when a revoke overtakes it', async () => {
+    const list = vi.fn()
+      .mockResolvedValueOnce({ items: [key('a', 'Alpha')], nextCursor: null })
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce({ items: [key('g', 'Gamma')], nextCursor: null });
+    const revoke = vi.fn().mockResolvedValue(undefined);
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke }} />);
+    await flushAsync();
+
+    act(() => setInputValue(searchInput(container), 'gam'));
+    await waitForDebounce();
+    act(() => findButton(container, 'Revoke').click());
+    await act(async () => findButton(document.body, 'Revoke key').click());
+    await flushAsync();
+
+    expect(list).toHaveBeenLastCalledWith({ q: 'gam', includeInactive: false });
+    expect(rowNames(container)).toEqual(['Gamma']);
+  });
+
+  it('keeps an array-returning list() working, without search, toggle or Load more', async () => {
+    const list = vi.fn(async (): Promise<readonly ApiKeyItem[]> => SAMPLE_KEYS);
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    expect(rowNames(container)).toHaveLength(3);
+    expect(searchInput(container)).toBeNull();
+    expect(container.textContent).not.toContain('Show revoked and expired');
+    expect(() => findButton(container, 'Load more')).toThrow();
+  });
+});
