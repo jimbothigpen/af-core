@@ -171,7 +171,13 @@ export function InfrastructurePanel({ api, className }: InfrastructurePanelProps
     setSaveError(null);
     setSaved(false);
     try {
-      const next = await client.update(clone(draft));
+      const patch = clone(draft);
+      // The server refuses these; `database` also stands for its backend choice.
+      for (const name of [...(snapshot?.readOnly ?? []), ...(snapshot?.hidden ?? [])]) {
+        delete patch[name];
+        if (name === 'database') delete patch.dbBackend;
+      }
+      const next = await client.update(patch);
       setSnapshot((current) => ({ ...current, ...next }));
       setDraft(clone(next.config));
       if (next.locked !== undefined) setLocked(next.locked);
@@ -225,7 +231,8 @@ export function InfrastructurePanel({ api, className }: InfrastructurePanelProps
 
       <RequestState loading={loading} error={loadError} onRetry={() => void load()}>
         <form onSubmit={(event) => void save(event)} className="space-y-4">
-          {GROUPS.map((group) => {
+          {GROUPS.filter((group) => !snapshot?.hidden?.includes(group.key)).map((group) => {
+            const readOnly = snapshot?.readOnly?.includes(group.key) === true;
             const fields = collectFields(snapshot?.config[group.key]);
             const view = statusView(isRecord(status) ? status[group.statusKey] : undefined);
             const testState = tests[group.target] ?? {};
@@ -271,6 +278,11 @@ export function InfrastructurePanel({ api, className }: InfrastructurePanelProps
                   </div>
                 }
               >
+                {readOnly ? (
+                  <p className="mb-3 text-xs text-af-dark-300 dark:text-af-light-300">
+                    Set by the environment; it cannot be changed here.
+                  </p>
+                ) : null}
                 {fields.length === 0 ? (
                   <p className="text-sm text-af-dark-300 dark:text-af-light-300">
                     No settings reported for this connection.
@@ -285,7 +297,7 @@ export function InfrastructurePanel({ api, className }: InfrastructurePanelProps
                           type={field.secret ? 'password' : 'text'}
                           autoComplete="off"
                           value={String(getAtPath(draft[group.key], field.path) ?? '')}
-                          disabled={locked || saving}
+                          disabled={locked || saving || readOnly}
                           onChange={(event) => updateField(group, field, event.target.value)}
                         />
                       </FormField>

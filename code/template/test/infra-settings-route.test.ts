@@ -41,7 +41,12 @@ describe('template infrastructure settings route', () => {
 
     const read = await GET(new Request(BASE, { headers }));
     expect(read.status).toBe(200);
-    expect(await read.json()).toMatchObject({ locked: true, status: { database: { ok: true } } });
+    expect(await read.json()).toMatchObject({
+      locked: true,
+      readOnly: ['database'],
+      config: { database: { backend: 'sqlite' } },
+      status: { database: { ok: true }, redis: { message: 'Not configured' }, storage: { message: 'Not used' } },
+    });
 
     const write = await PATCH(new Request(BASE, { method: 'PATCH', headers, body: '{}' }));
     expect(write.status).toBe(403);
@@ -54,5 +59,6 @@ describe('template infrastructure settings route', () => {
       ok: false,
       error: 'Only the configured connection can be tested',
     });
+    expect(await tried({ target: 'postgres' })).toMatchObject({ ok: false, error: 'PostgreSQL is not configured' });
   });
 });
