@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.27 — 2026-12-31
+
+### Fixed
+
+- Template and verify require `playwright-core` exactly `1.60.0` to match shared Chromium browsers. The supplied check rejects another declared or installed version.
+
 ## 0.4.26 — 2026-12-31
 
 ### Added
