@@ -52,7 +52,7 @@ The service is not restarted, so step 5 reports "not checked".
 |---|---|---|
 | 1 | Creates an admin account for itself, signs in, signs out, signs in. | `/login`, Settings > Sign-in |
 | 2 | Changes its own password; the old one is refused. | Settings > Sign-in |
-| 3 | Makes an API key with `…:mcp:run` and `…:preferences:read`, lists and calls a read-only MCP tool and reads `/api/user/preferences` with it, revokes it; both answer 401. | Settings > API keys |
+| 3 | Makes an API key with `<service>:mcp:run`, `<service>:preferences:read` and every other `<service>:…:read` scope the key form offers (no write, delete, approve or admin scope; it fails before making the key when an MCP tool names a read scope the form lacks), lists and calls a read-only MCP tool and reads `/api/user/preferences` with it, revokes it; both answer 401. | Settings > API keys |
 | 4 | Adds the fake provider, chooses a model for `agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`, saves, tests each. | Settings > Providers, Models |
 | 5 | Changes a setting of the service, restarts, reads it again. | Settings > General |
 | 6 | Adds an MCP server and tests it. | Settings > MCP servers |

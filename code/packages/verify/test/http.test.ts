@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { httpCheck } from '../src/http.js';
+import { checkApiRequestsCoverage, contractProbes, httpCheck } from '../src/http.js';
 import type { RunCommandOptions } from '../src/exec.js';
 
 const runOptions: RunCommandOptions = { cwd: process.cwd(), timeoutMs: 10_000, verbose: false };
@@ -155,5 +155,68 @@ describe('af-verify http contract', () => {
     const result = await httpCheck({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 500 })(runOptions);
     expect(result.ok).toBe(false);
     expect(result.output).toContain('FAIL http');
+  });
+});
+describe('af-verify event-stream responses', () => {
+  it('judges a never-ending event stream by its status and closes it', async () => {
+    const { createServer } = await import('node:http');
+    let streamClosed: () => void = () => {};
+    const closed = new Promise<void>((resolve) => {
+      streamClosed = resolve;
+    });
+    const server = createServer((req, res) => {
+      if (req.url === '/api/openapi.json') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ paths: { '/api/events': { get: {} } } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {}\n\n');
+      res.on('close', streamClosed);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    const items = await checkApiRequestsCoverage({
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: 'test-key',
+      requests: [{ method: 'GET', path: '/api/events' }],
+      timeoutMs: 2_000,
+    });
+
+    expect(items).toEqual([{ rule: 'api-coverage', subject: 'GET /api/events' }]);
+    await closed;
+  });
+
+  it('still reads an MCP answer sent as an event stream', async () => {
+    const baseUrl = await startServer(async (request) => {
+      if (new URL(request.url).pathname !== '/api/mcp') return Response.json({});
+      const text = await request.text();
+      if (!text.includes('"tools/list"')) return new Response(null, { status: 405 });
+      return new Response(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'x_get' }] } })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    const route = (path: string) => ({ path, methods: {} });
+    const contract = {
+      httpContract: {
+        health: route('/api/health'),
+        authCapabilities: route('/api/auth/capabilities'),
+        keys: route('/api/keys'),
+        session: route('/api/auth/session'),
+        mcp: route('/api/mcp'),
+      },
+      errorCodes: {},
+      lintTools: () => [],
+    } as unknown as Parameters<typeof contractProbes>[0];
+
+    const { items } = await contractProbes(contract, { baseUrl, mcpToken: 'test-token' });
+
+    expect(items).toContainEqual({ rule: 'mcp-tools', subject: 'x_get' });
   });
 });

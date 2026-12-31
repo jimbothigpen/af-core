@@ -108,6 +108,105 @@ const SAMPLE_KEYS: ApiKeyItem[] = [
 ];
 
 describe('ApiKeysPanel', () => {
+  it('passes extra create fields to onCreated and resets them on reopening', async () => {
+    const created = { ...SAMPLE_KEYS[0]!, key: 'secret' };
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue(created),
+      revoke: vi.fn(),
+    };
+    const onCreated = vi.fn();
+    const container = mount(<ApiKeysPanel api={api} onCreated={onCreated} createFields={[
+      { type: 'select', name: 'endpoint', label: 'Endpoint', required: true, defaultValue: 'one', options: [
+        { value: 'one', label: 'One' }, { value: 'two', label: 'Two' },
+      ] },
+      { type: 'text', name: 'note', label: 'Note', placeholder: 'Binding note', defaultValue: 'initial' },
+    ]} />);
+    await flushAsync();
+    act(() => findButton(container, 'Create key').click());
+    const endpoint = container.querySelector<HTMLSelectElement>('select[name="endpoint"]');
+    const note = container.querySelector<HTMLInputElement>('input[name="note"]');
+    expect(endpoint?.value).toBe('one');
+    expect(endpoint?.required).toBe(true);
+    expect(note?.placeholder).toBe('Binding note');
+    act(() => {
+      endpoint!.value = 'two';
+      endpoint!.dispatchEvent(new Event('change', { bubbles: true }));
+      setInputValue(note!, 'custom');
+      setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Bound key');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onCreated).toHaveBeenCalledWith(created, { endpoint: 'two', note: 'custom' });
+    act(() => findButton(document.body, 'Done').click());
+    act(() => findButton(container, 'Create key').click());
+    expect(container.querySelector<HTMLSelectElement>('select[name="endpoint"]')?.value).toBe('one');
+    expect(container.querySelector<HTMLInputElement>('input[name="note"]')?.value).toBe('initial');
+  });
+
+  it('validates required extras, resets cancelled values, and reports async callback errors without losing the key', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({ ...SAMPLE_KEYS[0]!, key: 'retained-secret' }),
+      revoke: vi.fn(),
+    };
+    const onCreated = vi.fn().mockRejectedValue(new Error('Endpoint binding failed'));
+    const container = mount(<ApiKeysPanel api={api} onCreated={onCreated} createFields={[
+      { type: 'text', name: 'endpoint', label: 'Endpoint', required: true },
+    ]} />);
+    await flushAsync();
+    act(() => findButton(container, 'Create key').click());
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="endpoint"]')!, 'discarded'));
+    act(() => findButton(container, 'Cancel').click());
+    act(() => findButton(container, 'Create key').click());
+    expect(container.querySelector<HTMLInputElement>('input[name="endpoint"]')?.value).toBe('');
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'Bound key'));
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(api.create).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Endpoint is required.');
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="endpoint"]')!, 'inbox'));
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ key: 'retained-secret' }), { endpoint: 'inbox' });
+    expect(container.textContent).toContain('Key created, but follow-up failed.');
+    expect(document.body.textContent).not.toContain('Endpoint binding failed');
+    expect(container.querySelector('form')).toBeNull();
+    expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('retained-secret');
+  });
+
+  it.each([
+    ['Error', new Error('SQLSTATE 23505 at INTERNAL_HOST_MARKER token=INTERNAL_SECRET_MARKER')],
+    ['string', 'SQLSTATE 23505 at INTERNAL_HOST_MARKER token=INTERNAL_SECRET_MARKER'],
+    ['object', { message: 'INTERNAL_HOST_MARKER token=INTERNAL_SECRET_MARKER' }],
+  ])('shows fixed text when onCreated rejects with a %s and keeps the created key', async (_kind, rejection) => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({ ...SAMPLE_KEYS[0]!, key: 'retained-secret' }),
+      revoke: vi.fn(),
+    };
+    const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) => vi.spyOn(console, level));
+    const onCreated = vi.fn().mockRejectedValue(rejection);
+    const container = mount(<ApiKeysPanel api={api} onCreated={onCreated} />);
+    await flushAsync();
+    act(() => findButton(container, 'Create key').click());
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[name="name"]')!, 'CI Runner'));
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Key created, but follow-up failed.');
+    expect(document.body.innerHTML).not.toMatch(/INTERNAL_SECRET_MARKER|INTERNAL_HOST_MARKER|SQLSTATE|Failed to create/);
+    expect(document.body.querySelector('[data-secret-once="true"]')?.textContent).toBe('retained-secret');
+    expect(container.querySelector('tbody')?.textContent).toContain('CI Runner');
+    for (const log of logs) expect(log).not.toHaveBeenCalled();
+  });
+
   it('create shows the key once in SecretOnceDialog and removes it when closed', async () => {
     const api: ApiKeysApi = {
       list: vi.fn().mockResolvedValue([]),

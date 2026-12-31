@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `ApiKeysPanel` accepts `createFields` (text or select fields, type `ApiKeyCreateField`, exported from `@agent-fabric/core/ui`) and an `onCreated(created, extraValues)` callback that receives the created key and the entered values. (`6b1d8725`)
+- **Non-breaking** (`@agent-fabric/core`): `McpHandler` returned by `createMcpHandler` and `createLazyMcpGatewayHandler` has `close()`, which stops the webhook resume timers and waits for a running resume round. (`847fd5c4`)
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): the API key of walk step 3 also holds the service's read scopes (`<service>:…:read`), so services whose MCP tools need them no longer answer `tools/list` with no tools. No write, delete, approve or admin scope is added. The step fails before making the key when a tool's read scope cannot be chosen.
+- **Non-breaking** (`@agent-fabric/core`): when `ApiKeysPanel`'s `onCreated` callback throws or rejects, the panel shows `Key created, but follow-up failed.` instead of the callback's error message; the created key, one-time secret and list entry remain.
+- **Non-breaking** (`@agent-fabric/verify`): API coverage probes no longer time out on endpoints that return a never-ending `text/event-stream`; the stream is cancelled unread and only status and headers are checked. MCP `POST` probes still read the stream. (`ddd9f1b4`)
+- **Non-breaking** (`@agent-fabric/core`): SQLite audit stores detect raw Drizzle handles when a production build minifies the dialect constructor name. (`0eba271a`)
+
 ## 0.4.25 — 2026-12-30
 
 ### Added

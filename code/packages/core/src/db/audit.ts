@@ -192,6 +192,7 @@ function isAuditStore(target: unknown): target is AuditStore {
 
 function detectBackend(db: DrizzleAuditDb, override?: DbBackend): DbBackend {
   if (override) return override;
+  if (typeof (db as { all?: unknown }).all === 'function') return 'sqlite';
   const dialectName = (db as { dialect?: { constructor?: { name?: string } } }).dialect?.constructor?.name ?? '';
   return /sqlite/i.test(dialectName) ? 'sqlite' : 'postgres';
 }
