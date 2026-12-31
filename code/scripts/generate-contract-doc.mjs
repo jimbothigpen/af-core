@@ -92,6 +92,26 @@ export function generateContractDoc(contract) {
     );
   }
 
+  out.push(
+    '',
+    '## Standard Settings Sections (`standardSettingsSections`)',
+    '',
+    'Every part below is required. Pass its props (or `true` where accepted), or `{ unavailable: reason }` for a locked section. Only `{ exception: { reason, approvedBy } }`, naming an approved exception, leaves a section out. A missing part is a type error and throws.',
+    '',
+    '| Part | Section | Admins only | `true` accepted |',
+    '| --- | --- | --- | --- |',
+    '| `general` | `general` (hidden when the schema has no keys) | yes | no |',
+    '| `authentication` | `auth` (cannot be left out) | no | no |',
+    '| `preferences` | `preferences` | no | yes |',
+    '| `apiKeys` | `api-keys` | no | no |',
+    '| `providers` | `providers` | yes | yes |',
+    '| `modelRoles` | `models` | yes | yes |',
+    '| `agents` | `agents` | yes | yes |',
+    '| `mcpServers` | `mcp-servers` | no | yes |',
+    '| `infrastructure` | `infrastructure` | yes | yes |',
+    '| `audit` | `audit` | yes | no |',
+  );
+
   out.push('', '## Capability Catalogue (`catalogue`)', '', '| Id | Area | Title | Required | Applies when | Exports | Replaces | Included in |', '| --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const item of catalogue) {
     const exportsText = Object.entries(item.exports)

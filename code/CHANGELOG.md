@@ -14,6 +14,10 @@
 ### Changed
 
 - **Breaking for `af-verify --alignment`** (`@agent-fabric/verify`, `@agent-fabric/core`): entry `sessions` now requires core's SQL session store. A service that signs, reads or hands out sessions without `createSqlSessionStore` fails, as does a `createSessionManager({ … })` call with no `store`, its own session store, or its own session revocation (revoke/denylist functions and revoked-token lists). Replace them with `createSessionManager({ store: createSqlSessionStore(db) })`, or add an approved `sessions` exception naming the files.
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): `standardSettingsSections` requires every standard part (`authentication`, `general`, `preferences`, `apiKeys`, `providers`, `modelRoles`, `agents`, `mcpServers`, `infrastructure`, `audit`) and throws when one is missing; `agents` no longer defaults to `true`. Only `{ exception: { reason, approvedBy } }` leaves a section out. See [upgrade-0.4.26-to-0.4.27](../docs/adoption/upgrade-0.4.26-to-0.4.27.md).
+- **Non-breaking** (`af-template`): the settings page passes `agents: true` and shows Infrastructure as a locked section.
 
 ## 0.4.26 — 2026-12-31
 

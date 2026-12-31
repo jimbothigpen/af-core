@@ -41,23 +41,83 @@ export interface SettingsSection {
 /** A standard settings part, or a locked placeholder with the reason it is unavailable. */
 export type StandardSettingsPart<P> = P | { unavailable: string };
 
+/** An approved exception: the standard section is left out. */
+export interface SettingsSectionException {
+  exception: {
+    /** Why this service has no such section. */
+    reason: string;
+    /** Who approved leaving it out, and when. */
+    approvedBy: string;
+  };
+}
+
+/** A standard settings part that can only be left out by naming an approved exception. */
+export type RequiredSettingsPart<P> = StandardSettingsPart<P> | SettingsSectionException;
+
 export interface StandardSettingsSectionsInput {
+  /** Cannot be left out: it also says whether the user is an admin. */
   authentication: StandardSettingsPart<AuthenticationSectionProps>;
-  /** The service's own settings; left out when its schema has no keys. Admins only. */
-  general?: StandardSettingsPart<GeneralSettingsPanelProps>;
-  apiKeys?: StandardSettingsPart<ApiKeysPanelProps>;
-  audit?: StandardSettingsPart<AuditPanelProps<AuditListItem>>;
-  modelRoles?: true | StandardSettingsPart<ModelRolesPanelProps>;
-  providers?: true | StandardSettingsPart<ProvidersPanelProps>;
+  /** The service's own settings; hidden when its schema has no keys. Admins only. */
+  general: RequiredSettingsPart<GeneralSettingsPanelProps>;
+  apiKeys: RequiredSettingsPart<ApiKeysPanelProps>;
+  /** Admins only. */
+  audit: RequiredSettingsPart<AuditPanelProps<AuditListItem>>;
+  /** Admins only. */
+  modelRoles: true | RequiredSettingsPart<ModelRolesPanelProps>;
+  /** Admins only. */
+  providers: true | RequiredSettingsPart<ProvidersPanelProps>;
   /** `true` uses the addresses of `createMcpServerRoutes`. */
-  mcpServers?: true | StandardSettingsPart<McpServersPanelProps>;
-infrastructure?: true | StandardSettingsPart<InfrastructurePanelProps>;
-  /** Built-in agents; shown to admins without being passed, at `/api/agents`. */
-  agents?: StandardSettingsPart<AgentsPanelProps> | true;
+  mcpServers: true | RequiredSettingsPart<McpServersPanelProps>;
+  /** `true` uses `/api/infra-settings`. Admins only. */
+  infrastructure: true | RequiredSettingsPart<InfrastructurePanelProps>;
+  /** Built-in agents; `true` uses `/api/agents`. Admins only. */
+  agents: true | RequiredSettingsPart<AgentsPanelProps>;
   /** The signed-in user's own preferences; `true` uses `/api/user/preferences`. */
-  preferences?: StandardSettingsPart<PreferencesPanelProps> | true;
+  preferences: true | RequiredSettingsPart<PreferencesPanelProps>;
   /** Service-specific sections, rendered before the audit log. */
   own?: readonly SettingsSection[];
+}
+
+const STANDARD_PARTS = [
+  'authentication',
+  'general',
+  'preferences',
+  'apiKeys',
+  'providers',
+  'modelRoles',
+  'agents',
+  'mcpServers',
+  'infrastructure',
+  'audit',
+] as const;
+
+function isException(part: unknown): part is SettingsSectionException {
+  return typeof part === 'object' && part !== null && 'exception' in part;
+}
+
+function isNonBlank(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/** Throws for input that would drop a standard section without saying so. */
+function assertStandardParts(input: StandardSettingsSectionsInput): void {
+  for (const name of STANDARD_PARTS) {
+    const part: unknown = input[name];
+    if (!part) {
+      throw new Error(
+        `standardSettingsSections: "${name}" is missing. Pass its props (or true where accepted), ` +
+          '{ unavailable: reason }, or { exception: { reason, approvedBy } } for an approved exception.',
+      );
+    }
+    if (!isException(part)) continue;
+    if (name === 'authentication') {
+      throw new Error('standardSettingsSections: "authentication" cannot be left out.');
+    }
+    const exception = part.exception as Partial<SettingsSectionException['exception']> | null | undefined;
+    if (!isNonBlank(exception?.reason) || !isNonBlank(exception?.approvedBy)) {
+      throw new Error(`standardSettingsSections: "${name}" exception needs a non-empty reason and approvedBy.`);
+    }
+  }
 }
 
 function unavailableReason(part: unknown): string | undefined {
@@ -69,10 +129,10 @@ function unavailableReason(part: unknown): string | undefined {
 function standardSection<P extends object>(
   id: string,
   title: string,
-  part: StandardSettingsPart<P> | undefined,
+  part: RequiredSettingsPart<P> | undefined,
   render: (props: P) => ReactNode,
 ): SettingsSection | null {
-  if (!part) return null;
+  if (!part || isException(part)) return null;
   const reason = unavailableReason(part);
   if (reason !== undefined) {
     return { id, title, canEdit: false, lockedReason: reason, render: () => null };
@@ -81,30 +141,35 @@ function standardSection<P extends object>(
 }
 
 /**
- * Builds the fixed suite settings sections in suite order. Parts that are not
- * passed are left out; a part passed as `{ unavailable: reason }` is rendered
- * locked with that reason. Admin-only sections are left out unless
- * `authentication.isAdmin` is true.
+ * Builds the fixed suite settings sections in suite order. Every standard part
+ * is required: a part passed as `{ unavailable: reason }` is rendered locked
+ * with that reason, and only `{ exception: { reason, approvedBy } }` leaves a
+ * section out. Throws when a part is missing. Admin-only sections are left out
+ * unless `authentication.isAdmin` is true.
  */
-export function standardSettingsSections({
-  authentication,
-  general,
-  apiKeys,
-  audit,
-  modelRoles,
-  providers,
-  mcpServers,
-  infrastructure,
-  preferences,
-  agents = true,
-  own = [],
-}: StandardSettingsSectionsInput): SettingsSection[] {
+export function standardSettingsSections(input: StandardSettingsSectionsInput): SettingsSection[] {
+  assertStandardParts(input);
+  const {
+    authentication,
+    general,
+    apiKeys,
+    audit,
+    modelRoles,
+    providers,
+    mcpServers,
+    infrastructure,
+    preferences,
+    agents,
+    own = [],
+  } = input;
   const isAdmin =
     unavailableReason(authentication) === undefined &&
     (authentication as AuthenticationSectionProps).isAdmin === true;
 
   const hasGeneral =
-    isAdmin && general !== undefined && (unavailableReason(general) !== undefined || (general as GeneralSettingsPanelProps).schema.keys.length > 0);
+    isAdmin &&
+    !isException(general) &&
+    (unavailableReason(general) !== undefined || (general as GeneralSettingsPanelProps).schema.keys.length > 0);
 
   const sections: (SettingsSection | null)[] = [
     standardSection<GeneralSettingsPanelProps>('general', 'General', hasGeneral ? general : undefined, (props) => (

@@ -336,6 +336,23 @@ A page's search field must send its text to the API, not filter only rows alread
 - Common verbs: `read`, `write`, `create`, `created`, `update`, `updated`, `delete`, `deleted`, `run`, `approve`, `reject`, `revoke`, `revoked`, `call`, `login`, `logout`, `reset`, `password_reset`, `password_changed`.
 - Excluded from auditing: reads of `health`, `readiness`, `ready`, `page`, `pages`, and `heartbeat`, `heartbeats`.
 
+## Standard Settings Sections (`standardSettingsSections`)
+
+Every part below is required. Pass its props (or `true` where accepted), or `{ unavailable: reason }` for a locked section. Only `{ exception: { reason, approvedBy } }`, naming an approved exception, leaves a section out. A missing part is a type error and throws.
+
+| Part | Section | Admins only | `true` accepted |
+| --- | --- | --- | --- |
+| `general` | `general` (hidden when the schema has no keys) | yes | no |
+| `authentication` | `auth` (cannot be left out) | no | no |
+| `preferences` | `preferences` | no | yes |
+| `apiKeys` | `api-keys` | no | no |
+| `providers` | `providers` | yes | yes |
+| `modelRoles` | `models` | yes | yes |
+| `agents` | `agents` | yes | yes |
+| `mcpServers` | `mcp-servers` | no | yes |
+| `infrastructure` | `infrastructure` | yes | yes |
+| `audit` | `audit` | yes | no |
+
 ## Capability Catalogue (`catalogue`)
 
 | Id | Area | Title | Required | Applies when | Exports | Replaces | Included in |
