@@ -408,7 +408,7 @@ describe('createReranker with a /rerank endpoint', () => {
     expect(httpErr.reason).toBe('HTTP 502');
 
     const netErr = await createReranker(
-      endpoint('Reranker network error: connect ECONNREFUSED 10.0.0.1:8080'),
+      endpoint('Reranker network error: connect ECONNREFUSED 192.0.2.1:8080'),
     ).rerank({ query: QUERY, documents: docs(4) });
     expect(netErr.reason).toBe('failed');
   });
