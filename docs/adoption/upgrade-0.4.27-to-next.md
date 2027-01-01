@@ -307,7 +307,10 @@ When the Node service is in a subfolder of a mixed-language repository (for exam
 
 ```bash
 npx af-verify --repo-root . web
+npx af-verify --alignment --repo-root . web
 ```
+
+With `--repo-root`, `--alignment` (and `model-roles`, `agent-surfaces` and `settings-sections`) reads `af-verify.json` from the code root (`web/af-verify.json`), not the repository root; only `repo` falls back to `<repo-root>/af-verify.json` when `<code-root>/af-verify.json` is absent.
 
 A mixed-language service gets the Node rules for its Node component and the applicable rules for its non-Node component. A Dockerfile at a repository root without `package.json` (for example a Go or Rust build) is judged as that component's image: its `FROM` images, `USER`, `EXPOSE` port and `HEALTHCHECK` need not match the Node template, while the three OCI labels are still required. A Node stage in it still uses the template's Node image. A Dockerfile of the Node service in the code root keeps every Node rule, including `FROM`, `USER node`, `EXPOSE 3000` and `HEALTHCHECK` on `/api/health`.
 

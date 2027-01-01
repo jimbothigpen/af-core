@@ -1463,6 +1463,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['hand-written agent definition registries and /api/agents routes'],
     required: false,
     everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'settings-agent',
@@ -1490,6 +1491,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
     required: false,
     everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'data-agent',
