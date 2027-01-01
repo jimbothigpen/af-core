@@ -120,3 +120,24 @@ it('detects own work or marks not-applicable for mcp-* group (8 ids)', () => {
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for ai, models, agent-run-files group (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['ai-client', { 'src/ai.ts': 'import OpenAI from "openai"; export const c = new OpenAI();' }],
+    ['ai-fallback', { 'src/ai.ts': 'export async function run(models: string[]) { for (const m of models) { try { return await complete(m); } catch {} } }' }],
+    ['embeddings', { 'src/emb.ts': 'export async function embed(u: string) { return fetch(u + "/v1/embeddings"); }' }],
+    ['reranking', { 'src/rr.ts': 'export async function rr(u: string) { return fetch(u + "/rerank"); }' }],
+    ['text-chunking', { 'src/chunk.ts': 'import { encoding_for_model } from "js-tiktoken"; void encoding_for_model;' }],
+    ['model-slot-runner', { 'src/slot.ts': 'export function resolveGatewayEndpoint() { return null; }' }],
+    ['pii-guard', { 'src/pii.ts': 'export function redactPii(s: string) { return s.replace(/\\S+@\\S+/, "[EMAIL]"); }' }],
+    ['agent-run-files', { 'src/run.ts': 'export const f = "brief.json";' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});

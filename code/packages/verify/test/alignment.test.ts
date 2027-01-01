@@ -166,7 +166,10 @@ describe('an import the file never reads', () => {
       'src/pii.ts': `import { scrubPii } from '@agent-fabric/models/pii-guard';\nexport const scrub = 0;`,
     });
     const report = checkAlignment(dir, entries());
-    for (const id of picked) expect(state(report, id), id).toBe('unanswered');
+    for (const id of picked) {
+      const entry = catalogue.find((item) => item.id === id)!;
+      expect(state(report, id), id).toBe(entry.everyService ? 'unanswered' : 'not-applicable');
+    }
   });
 
   it('is a use when the file reads it', () => {
@@ -1142,7 +1145,7 @@ describe('rights and audit contract used through core', () => {
   it('does not count another createServiceAgents as a use of ai-fallback', () => {
     const dir = service({ 'src/x.ts': "import { createServiceAgents } from './own';\ncreateServiceAgents();" });
     const report = checkAlignment(dir, [catalogue.find((item) => item.id === 'ai-fallback')!]);
-    expect(state(report, 'ai-fallback')).toBe('unanswered');
+    expect(state(report, 'ai-fallback')).toBe('not-applicable');
   });
 
   it('is answered in af-template', () => {

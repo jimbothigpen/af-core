@@ -1149,6 +1149,23 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /(?:poll|subscribe).*event|event.*(?:poll|subscribe)/i.test(surroundingFunction(node)) &&
     callee(node) === 'setInterval'),
   'ad-hoc cursor files': strings(/(?:event|mcp)[_-]?cursor\.(?:json|txt)\b/i),
+  'custom model fallback loops': nodes((node) =>
+    getTs().isForOfStatement(node) &&
+    /model|target|provider/i.test(node.expression.getText()) &&
+    /try\s*\{/.test(node.statement.getText()) &&
+    /(?:complete|generate|chat|invoke|callModel|fetch)/i.test(node.statement.getText())),
+  'custom embedding batch loops': httpCalls(/\/embeddings\b/),
+  'custom role fallback runners': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:runRole|resolveRoleSlot|fallbackRunner)$/i.test(node.name?.text ?? '')),
+  'custom gateway endpoint resolvers': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:resolveGatewayEndpoint|buildEndpointResolver)$/i.test(node.name?.text ?? '')),
+  'custom regex PII redactors': nodes((node) =>
+    /(?:pii|redact|scrub)/i.test(surroundingFunction(node)) &&
+    /\.replace\s*\(/.test(node.getText()) &&
+    /\[(?:EMAIL|SSN|PHONE|REDACTED)/.test(node.getText())),
+  'custom run-folder JSON schemas': strings(/\b(?:brief|proxy|token)\.json\b/i),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1178,6 +1195,14 @@ const WORK_RULE_IDS = new Set<string>([
   'mcp-skills',
   'mcp-events-emit',
   'mcp-events-subscribe',
+  'ai-client',
+  'ai-fallback',
+  'embeddings',
+  'reranking',
+  'text-chunking',
+  'model-slot-runner',
+  'pii-guard',
+  'agent-run-files',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */
