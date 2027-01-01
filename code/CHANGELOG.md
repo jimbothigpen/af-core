@@ -1,19 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.4.27 — 2027-01-01
 
 ### Removed
 
-- **Breaking** (`@agent-fabric/core` 0.4.28): local API keys revoked or expired more than 7 days ago are deleted automatically and permanently, including ones that are already that old at upgrade. A process that calls `createDbApiKeyStore` purges a minute later and then hourly; `purgeDeadApiKeys(client)` runs it at once. Each deletion writes an `api_key.purge` audit entry (key id, name, owner) in the same transaction; without it the key is kept. Rows with an `af_live_` prefix are never purged. New audit entries whose actor is a key id carry `detail.keyHolder` (name, owner). Existing audit rows are not changed, and refresh tokens are not affected.
+- **Breaking** (`@agent-fabric/core` 0.4.27): local API keys revoked or expired more than 7 days ago are deleted automatically and permanently, including ones that are already that old at upgrade. A process that calls `createDbApiKeyStore` purges a minute later and then hourly; `purgeDeadApiKeys(client)` runs it at once. Each deletion writes an `api_key.purge` audit entry (key id, name, owner) in the same transaction; without it the key is kept. Rows with an `af_live_` prefix are never purged. New audit entries whose actor is a key id carry `detail.keyHolder` (name, owner). Existing audit rows are not changed, and refresh tokens are not affected.
 
 ### Added
 
-- **Breaking** (`@agent-fabric/core` 0.4.28): `ApiKeysPanel` has a search field, a "Show revoked and expired" control (off by default) and "Load more". `ApiKeysApi.list()` gets `{ q, cursor, includeInactive }` and may return `{ items, nextCursor }`; a `list()` that takes no argument and returns an array works as before, without these controls. Code that calls `list()` on a value typed `ApiKeysApi` must now handle both shapes (`apiKeysApi().list()` without an argument still returns an array).
-
+- **Breaking** (`@agent-fabric/core` 0.4.27): `ApiKeysPanel` has a search field, a "Show revoked and expired" control (off by default) and "Load more". `ApiKeysApi.list()` gets `{ q, cursor, includeInactive }` and may return `{ items, nextCursor }`; a `list()` that takes no argument and returns an array works as before, without these controls. Code that calls `list()` on a value typed `ApiKeysApi` must now handle both shapes (`apiKeysApi().list()` without an argument still returns an array).
 - **Non-breaking** (`@agent-fabric/core`): `ApiKeysPanel` shows a copyable MCP client configuration (`{ "mcpServers": { "<serverName>": { "url": "<origin>/api/mcp", "headers": { "Authorization": "Bearer <placeholder>" } } } }`) by default; `mcp={{ serverName, keyPlaceholder }}` customizes it (defaults `service` and `YOUR_API_KEY`), and `mcp={false}` hides it. A service with its own snippet removes it, or passes `mcp={false}` without an MCP endpoint.
-
-- **Non-breaking** (`@agent-fabric/core` 0.4.28): opt-in `{ strict: true }` on secret detection, text/field/stream redaction and audit writers refuses incomplete credential markers and opaque 40+ character blobs (including 64-hex), while preserving 40-hex Git SHAs and path segments. Default redaction is unchanged.
-
+- **Non-breaking** (`@agent-fabric/core` 0.4.27): opt-in `{ strict: true }` on secret detection, text/field/stream redaction and audit writers refuses incomplete credential markers and opaque 40+ character blobs (including 64-hex), while preserving 40-hex Git SHAs and path segments. Default redaction is unchanged.
 - **Non-breaking** (`@agent-fabric/core`): new subpath `@agent-fabric/core/config/env` with the env readers (`getEnvOrFile`, `requireEnvOrFile`, `getEnvBool`, `getEnvInt`, `getEnvBoolStrict`, `getEnvIntStrict`). A bundled helper that imports it no longer pulls in `drizzle-orm`.
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --strict-contract` takes `contract.federatedTools` in `af-verify.json`: a list of `{ prefix, reason }` for MCP tools relayed from other services. Matching tools are not linted and are reported as not checked with their count; misnamed own tools still fail, the service's own prefix is refused, and the unknown-field refusal probe uses an own tool only.
 - **Non-breaking** (`@agent-fabric/core`): `createInfraSettingsRoutes` takes a `store` and does the masking, allowed values, secret rules, health checks and connection tests itself, so a service drops its own glue. No disk is needed. See [infra-settings](../docs/adoption/infra-settings.md).
@@ -21,7 +18,7 @@
 
 ### Changed
 
-- **Breaking** (`@agent-fabric/core` 0.4.28): `GET /api/keys` returns 50 keys by default (was all) and at most 200, and leaves out revoked and expired keys unless `include=inactive`; new `q` searches name and prefix. Read further pages with `nextCursor`. `ApiKeysPanel` leaves revoked and expired keys out after a reload unless "Show revoked and expired" is on.
+- **Breaking** (`@agent-fabric/core` 0.4.27): `GET /api/keys` returns 50 keys by default (was all) and at most 200, and leaves out revoked and expired keys unless `include=inactive`; new `q` searches name and prefix. Read further pages with `nextCursor`. `ApiKeysPanel` leaves revoked and expired keys out after a reload unless "Show revoked and expired" is on.
 - **Breaking** (`@agent-fabric/core`): with `NODE_ENV=production`, SQLite is refused (`createDbClient` names `DATABASE_URL`) and local blob storage is refused at first use (the error names the S3 setting). SQLite and local blobs stay for development and tests. New `assertProductionDatabase()` in `@agent-fabric/core/db` for the start check. Upgrade checklist per service (`NODE_ENV=production`, PostgreSQL, S3 where it stores blobs): [no persistent disk](../docs/adoption/upgrade-no-persistent-disk.md).
 - **Breaking** (`@agent-fabric/verify`): the new check `local-state` runs by default and fails on a `VOLUME` line in a service Dockerfile, and when a Dockerfile, compose file, service spec or env example sets `AF_TEST_ALLOW_LOCAL_STATE`.
 - **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): new test-only setting `AF_TEST_ALLOW_LOCAL_STATE` allows SQLite and local blobs in production mode; the service warns at start and `/api/ready` reports `testLocalStateAllowed`. `af-verify` walks set it.
@@ -32,20 +29,11 @@
 - **Breaking** (`@agent-fabric/verify`): the new check `settings-sections` runs by default and fails a service with a web interface that lacks a standard settings section or the API route behind it. A locked `unavailable` placeholder, an exception only in the source and `alignment.noPlace` do not excuse it. Add the section and route, or an approved exception (`settingsSections.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
 - **Non-breaking** (`af-template`): serves `/api/infra-settings` and shows the Infrastructure section; Redis settings are saved in the database and apply after a restart.
 - **Breaking** (`@agent-fabric/verify`): rule 9 accepts those four addresses and fails a route there that does not use the matching handler of `@agent-fabric/core/protocol`. A service with its own implementation moves to the handler or declares a `rule-9` exception. (`49cc6efe`)
-## 0.4.27 — 2026-12-31
-
-### Changed
-
 - **Breaking for `af-verify --alignment`** (`@agent-fabric/verify`, `@agent-fabric/core`): entry `sessions` now requires core's SQL session store. A service that signs, reads or hands out sessions without `createSqlSessionStore` fails, as does a `createSessionManager({ … })` call with no `store`, its own session store, or its own session revocation (revoke/denylist functions and revoked-token lists). Replace them with `createSessionManager({ store: createSqlSessionStore(db) })`, or add an approved `sessions` exception naming the files.
-### Changed
-
 - **Breaking** (`@agent-fabric/core`): `standardSettingsSections` requires every standard part (`authentication`, `general`, `preferences`, `apiKeys`, `providers`, `modelRoles`, `agents`, `mcpServers`, `infrastructure`, `audit`) and throws when one is missing; `agents` no longer defaults to `true`. Only `{ exception: { reason, approvedBy } }` leaves a section out. See [upgrade-0.4.26-to-0.4.27](../docs/adoption/upgrade-0.4.26-to-0.4.27.md).
 - **Non-breaking** (`af-template`): the settings page passes `agents: true` and shows Infrastructure as a locked section.
-### Changed
-
 - **Breaking** (`@agent-fabric/verify`): the new check `oidc-roles` runs by default and fails a service that uses OIDC and declares no role mapping. Declare `OIDC_ROLE_MAPPING` in the env example or compose file, or pass `access.roleMapping` to sign-in.
 - **Breaking** (`@agent-fabric/core`): while OIDC is enabled without a role mapping, `createReadyHandler` answers `200` with `status: 'degraded'` and the failed check `oidc_role_mapping`, so `af-verify --url` fails. Set `OIDC_ROLE_MAPPING`, or give the handler `oidcRoleMapping` when the service passes its own mapping to sign-in. Roles given at sign-in are unchanged.
-## 0.4.27 — 2026-12-31
 
 ### Fixed
 
