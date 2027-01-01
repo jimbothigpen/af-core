@@ -24,6 +24,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Changed
 
+- **Non-breaking** (`@agent-fabric/verify`): `agent-surfaces` and repository rule 9 follow agents cached in a lazily assigned variable. Alignment accepts tuple-based method/path documentation mapped into route objects, while still reporting custom model requests.
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback`: its agents call the model of the role `agent` through `createFallbackLLM`, over the saved targets a model can be built for. Remove an `alignment.noPlace` entry for `ai-fallback`.
 - **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` counts an import as a use only when the file reads the imported name; an import the file never reads is dead code and answers nothing.
 - **Non-breaking** (`@agent-fabric/verify`, `@agent-fabric/core`): `af-verify --alignment` counts `db-pagination` as used when a service mounts core's API key or audit routes, and `webhook-delivery` as used when a service configures `createMcpHandler` event webhooks (`eventOptions.webhooks`). Neither needs an import or a sender of its own.

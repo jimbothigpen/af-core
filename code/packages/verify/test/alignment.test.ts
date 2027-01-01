@@ -1085,7 +1085,9 @@ describe('OpenAI-compatible server and client', () => {
       'src/tuple-fetch.ts': `export const requests = [['GET', fetch('/api/v1/models')]];`,
       'src/mapped-fetch.ts': `export const requests = ([['GET', '/api/v1/models']] as const).map(([method, path]) => fetch(path, { method }));`,
       'src/tuple-request.ts': `send(['GET', '/api/v1/models']);`,
-    })).toEqual(['src/mapped-fetch.ts', 'src/routes-fetch.ts', 'src/tuple-fetch.ts', 'src/tuple-request.ts']);
+      'src/mapped-request.ts': `send(([['GET', '/api/v1/models']] as const).map(([method, path]) => ({ method, path })));`,
+      'src/mapper-effect.ts': `export const routes = [['GET', '/api/v1/models']].map(([method, path]) => ({ method, path: fetch(path) }));`,
+    })).toEqual(['src/mapped-fetch.ts', 'src/mapped-request.ts', 'src/mapper-effect.ts', 'src/routes-fetch.ts', 'src/tuple-fetch.ts', 'src/tuple-request.ts']);
   });
 
   it('takes a call of /v1/models as discovery', () => {

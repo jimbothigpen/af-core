@@ -436,7 +436,20 @@ export function usesCoreHandler(dir: string, route: string, core: CoreHandler): 
     let outer = node;
     while (t.isBindingElement(outer)) outer = outer.parent.parent;
     return contains(node, wanted, seen) ||
-      (outer !== node && t.isVariableDeclaration(outer) && !!outer.initializer && contains(outer.initializer, wanted, seen));
+      (outer !== node && t.isVariableDeclaration(outer) && !!outer.initializer && contains(outer.initializer, wanted, seen)) ||
+      (t.isVariableDeclaration(outer) && t.isIdentifier(outer.name) && assignedValue(outer, wanted, seen));
+  }
+
+  function assignedValue(declared: ts.VariableDeclaration, wanted: Wanted, seen: Set<ts.Node>): boolean {
+    const visit = (node: ts.Node): boolean => {
+      if (t.isBinaryExpression(node) && t.isIdentifier(node.left) &&
+        (node.operatorToken.kind === t.SyntaxKind.EqualsToken ||
+          node.operatorToken.kind === t.SyntaxKind.QuestionQuestionEqualsToken ||
+          node.operatorToken.kind === t.SyntaxKind.BarBarEqualsToken) &&
+        declaration(lookup(node.left)) === declared && contains(node.right, wanted, seen)) return true;
+      return node.forEachChild((child) => visit(child) || undefined) ?? false;
+    };
+    return visit(declared.getSourceFile());
   }
 
   function contains(node: ts.Node, wanted: Wanted, seen: Set<ts.Node>): boolean {
