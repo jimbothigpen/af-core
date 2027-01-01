@@ -5,9 +5,9 @@
  * A service declares its tools and knowledge; the rest is wired here.
  */
 
+import type { AgentModelRoles } from './piiRun.js';
 import type { A2aHandler } from '../a2a/types.js';
 import { createOpenAiClient, OpenAiChatModel } from '../ai/client.js';
-import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { defineModelRoles, type StandardModelRoleKey } from '../ai/standardRoles.js';
 import { normalizeTenantId, type Actor } from '../auth/actor.js';
 import type { AuditEntryInput, AuditStore } from '../auth/audit.js';
@@ -25,6 +25,7 @@ import type { AssistantRouteAction } from './assistantRoutes.js';
 import { createDataAgent, dataAgentDefinition } from './dataAgent.js';
 import type { DataAgentRouteAction } from './dataAgentRoutes.js';
 import { createAgentDefinitionRoutes, type AgentDefinitionRouteAction } from './definitionRoutes.js';
+import { createGatewayRerankEndpoint } from './knowledgeRerank.js';
 import type { ServiceA2aOptions } from './serviceA2a.js';
 import { createServiceProtocols } from './serviceProtocols.js';
 import { SETTINGS_AGENT_DEFINITION } from './settingsAgent.js';
@@ -43,6 +44,15 @@ export interface ServiceAgentsRateLimit {
   /** Defaults to an in-memory limiter, which counts per process. */
   limiter?: AsyncRateLimiter;
 }
+
+/**
+ * Model roles of a service that has its own. `getSlot` says whether `pii_guard`
+ * has a model and `resolveReranker` gives the `/rerank` model of `reranker`;
+ * without them personal data would reach the model unnoticed and knowledge
+ * would stay unranked, so both are required.
+ */
+export type ServiceAgentsModelRoles = AgentModelRoles &
+  Required<Pick<AgentModelRoles, 'getSlot' | 'resolveReranker'>>;
 
 export interface ServiceAgentsOptions {
   /** Service name, with or without `af-`; tool rights use the short name, e.g. `wiki:data:read`. */
@@ -74,7 +84,7 @@ export interface ServiceAgentsOptions {
    * is reached with `OPENAI_BASE_URL` / `OPENAI_API_KEY`; a saved target that
    * names a provider is skipped.
    */
-  modelRoles?: Pick<RoleCatalogue<string>, 'resolveRole'>;
+  modelRoles?: ServiceAgentsModelRoles;
   env?: NodeJS.ProcessEnv;
   /**
    * Public base URL named in the A2A agent card. Defaults to `PUBLIC_URL`, else
@@ -130,11 +140,19 @@ function savedModelRoles(service: string, db: DbClient, env: NodeJS.ProcessEnv) 
   });
   return {
     load: () => saved.load(),
-    resolveRole: (role: string) =>
-      roles.resolveRole(role as StandardModelRoleKey, {
+    getSlot: (role: string) => roles.getSlot(role as StandardModelRoleKey),
+    resolveRole: (role: string) => {
+      if (role === 'reranker') return undefined;
+      return roles.resolveRole(role as StandardModelRoleKey, {
         createModel: (target) =>
           target.providerId ? undefined : new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey),
-      }),
+      });
+    },
+    resolveReranker: () => {
+      const slot = roles.getSlot('reranker');
+      if (!slot.enabled || slot.error || slot.targets.length === 0) return undefined;
+      return createGatewayRerankEndpoint(slot.targets, env);
+    },
   };
 }
 
@@ -160,7 +178,8 @@ function modelCallLimit(service: string, options: ServiceAgentsRateLimit) {
 
 /**
  * Mounts the settings agent and the data agent of a service. Throws at once
- * (`DataAgentToolError`) for a tool the data agent may not have.
+ * (`DataAgentToolError`) for a tool the data agent may not have, and
+ * (`TypeError`) for `modelRoles` without `getSlot` or `resolveReranker`.
  */
 export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgents {
   const { tools, knowledge, db, audit, onError, mcpServers } = options;
@@ -168,6 +187,14 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
   const { schema, manager } = options.settings;
   const { authorize, csrf } = options.auth;
   const env = options.env ?? process.env;
+  for (const name of ['getSlot', 'resolveReranker'] as const) {
+    if (options.modelRoles && typeof options.modelRoles[name] !== 'function') {
+      throw new TypeError(
+        `createServiceAgents option "modelRoles.${name}" is required: without it the role ` +
+          `${name === 'getSlot' ? 'pii_guard' : 'reranker'} is not applied`,
+      );
+    }
+  }
   const saved = options.modelRoles ? undefined : savedModelRoles(options.service, db, env);
   const modelRoles = options.modelRoles ?? saved!;
 

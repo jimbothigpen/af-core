@@ -114,3 +114,12 @@ export type { EmbedOptions, EmbedResult, Embedder } from './embeddings.js';
 
 export { getTokenCount, splitText } from './text.js';
 export { computeSimilarity } from './similarity.js';
+
+export {
+  PII_GUARD_SYSTEM_PROMPT,
+  PiiUnavailableError,
+  createPiiRestorer,
+  parsePiiGuardReply,
+  piiRestoreMapping,
+} from './piiRestore.js';
+export type { PiiGuardReply, PiiRestorer, PiiStreamRestorer } from './piiRestore.js';

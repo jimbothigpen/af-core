@@ -12,9 +12,9 @@
  * with an audit row. Decisions are recorded in `af_agent_decisions`.
  */
 
+import type { AgentModelRoles } from './piiRun.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
 import { writeAuditLog, type AuditEntryInput, type AuditStore } from '../auth/audit.js';
 import { assertCsrf, type CsrfConfig } from '../auth/csrf.js';
@@ -66,7 +66,7 @@ export interface AssistantRoutesOptions {
   db: DbClient;
   schema: SettingsSchema;
   manager: ConfigManager;
-  modelRoles: Pick<RoleCatalogue<string>, 'resolveRole'>;
+  modelRoles: AgentModelRoles;
   authorize: AssistantAuthorize;
   audit: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
   modelRole?: string;

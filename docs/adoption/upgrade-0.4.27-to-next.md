@@ -78,15 +78,40 @@ Without the `modelRoles` option, `createServiceAgents` reads that role from the 
 
 The agents call the role through `createFallbackLLM`: when a model call fails or passes the `timeoutMs` of its target, the same call goes to the next saved target. Only the model call is repeated, so a tool that already ran does not run again. To use this, save more than one target for the role, for example `AF_WIKI_ROLE_AGENT='first-model, second-model'`. With your own `modelRoles`, return the model of `roles.resolveRole` (a catalogue of `defineModelRoles`), which holds all targets; a model built from the first target alone has no fallback.
 
-`af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback`. Remove an `alignment.noPlace` entry for it.
+`af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback` and `reranking`. Remove an `alignment.noPlace` entry for either.
 
-A service with the Providers section saves such targets, so it passes `modelRoles`, an object with `resolveRole(role)`. As in `code/template/src/lib/models.ts`:
+When the `reranker` role has a `/rerank` model (from saved settings, `AF_<SERVICE>_ROLE_RERANKER`, or `modelRoles.resolveReranker`), the data agent ranks `knowledge` entries against the caller's message with `createReranker` before passing them to the model. A chat model on `reranker` is never called, and any failure or timeout falls back to the original order.
+
+A service with the Providers section saves such targets, so it passes `modelRoles`, an object with three functions, all required:
+
+- `getSlot(role)`: the saved setting of the role, from `roles.getSlot`. It says whether `pii_guard` has a model.
+- `resolveRole(role)`: the chat model of `agent` and `pii_guard`.
+- `resolveReranker()`: the `/rerank` model of `reranker`, or `undefined` when it has none.
+
+Without `getSlot` or `resolveReranker`, TypeScript rejects the option and `createServiceAgents` throws a `TypeError` at start: the agents would otherwise send personal data to the model although `pii_guard` has one, and leave `knowledge` unranked.
+
+As in `code/template/src/lib/models.ts` and `assistant.ts`:
 
 1. Create a `ConfigManager` on `createDbConfigStore(db)` with encryption for the provider keys (`APP_ENCRYPTION_KEY`).
 2. Create a `ModelRegistry` on `createConfigManagerProviderStore(manager)`, and the roles with `defineModelRoles(service, { env, settings: manager })` from `@agent-fabric/core/ai`.
 3. Serve `/api/providers` with `createProviderRoutes`, and `/api/model-roles` and `/api/model-roles/test` with `createModelRoleRoutes` (`@agent-fabric/models`).
-4. Pass a `resolveRole` that calls `roles.resolveRole` and builds the model of the saved provider (`toChatModel`).
+4. Pass a `resolveRole` that calls `roles.resolveRole` and builds the model of the saved provider (`toChatModel`), and a `resolveReranker` that gives a `RerankerClient` (`@agent-fabric/models`) for the targets of the saved providers (`createGatewayEndpointResolver`).
 5. Before each request, load what was saved since the last one: `manager.load()`, `registry.reload()`, `roles.invalidate()`.
+
+```ts
+import type { ServiceAgentsOptions } from '@agent-fabric/core/agent';
+import type { ChatModel, RerankEndpoint, RoleCatalogue, RoleSlotTarget, StandardModelRoleKey } from '@agent-fabric/core/ai';
+
+declare const roles: RoleCatalogue<StandardModelRoleKey>; // step 2
+declare const createModel: (target: RoleSlotTarget) => ChatModel | undefined; // step 4
+declare const reranker: () => RerankEndpoint | undefined; // step 4
+
+export const modelRoles: ServiceAgentsOptions['modelRoles'] = {
+  getSlot: (role) => roles.getSlot(role as StandardModelRoleKey),
+  resolveRole: (role) => roles.resolveRole(role as StandardModelRoleKey, { createModel }),
+  resolveReranker: reranker,
+};
+```
 
 The settings page has the `providers`, `modelRoles` and `agents` parts of `standardSettingsSections`, as [0.4.27](./upgrade-0.4.26-to-0.4.27.md) requires.
 
@@ -356,6 +381,47 @@ These still throw `PiiUnavailableError` unless the slot has `failOpen: true`:
 
 If your service relied on the error to stop unchecked text while no model is chosen, check before the call that `roles.getSlot('pii_guard').targets` is not empty, and refuse the text yourself.
 
+## Personal data: the model sees placeholders, tools get the real values
+
+**Agents of core.** Nothing to change for `createServiceAgents`, or for the settings and data agents with roles from `defineModelRoles` / `defineRoleCatalogue`: when `pii_guard` has a model they use it. Expect one guard call for each different message and tool result of a run. The agent's own system prompt and tool definitions are not sent to the guard. If you pass your own `modelRoles` with only `resolveRole`, there is no guard; add `getSlot`.
+
+**Your own `createAgentRunner`.** Pass the guard, and stop scrubbing inside your `ChatModel`:
+
+```ts
+import { createAgentRunner, piiGuardFromRoles, type AgentModelRoles, type AgentRunnerConfig } from '@agent-fabric/core/agent';
+
+declare const config: AgentRunnerConfig;
+declare const roles: AgentModelRoles;
+
+createAgentRunner({ ...config, piiGuard: () => piiGuardFromRoles(roles) });
+```
+
+**A service that calls `scrubPii` itself.** Its placeholders are only as good as the way back. Restore every text that leaves the model, before a tool runs or a person reads it:
+
+```ts
+import { createPiiRestorer } from '@agent-fabric/core/ai';
+import type { ChatModel, ChatToolCall } from '@agent-fabric/core/ai';
+import { scrubPii, type ModelSlotRunner } from '@agent-fabric/models';
+
+declare const input: string;
+declare const runner: ModelSlotRunner;
+declare const model: ChatModel;
+declare const toolCall: ChatToolCall;
+
+const scrubbed = await scrubPii(input, runner);
+const answer = await model.complete({ messages: [{ role: 'user', content: scrubbed.text }] });
+const restorer = createPiiRestorer(scrubbed.mapping ?? {});
+restorer.restore(answer.content ?? '');    // a whole reply
+restorer.restoreJson(toolCall.arguments);  // tool arguments (JSON text)
+const stream = restorer.stream();          // a streamed reply: push(chunk) …, then flush()
+```
+
+- Keep `mapping` in memory for the one request. Never store or log it. A spread copy of the result (`{ ...scrubbed }`) does not have it.
+- Each call numbers its placeholders from 1. Do not merge the mappings of several calls: use `piiGuard` of `createAgentRunner` for a conversation.
+- `mapping` is empty when the values cannot be found: the guard changed other words, or two placeholders have nothing between them. A placeholder that stands for two values, or that your text already held, is left out. Check that no placeholder is left before a write.
+
+**Holding an action for confirmation.** Restore the arguments first and hold them as your service holds any action. Do not hold the mapping.
+
 ## Breaking: reranking uses rerank models only
 
 `createReranker` takes one `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). It no longer ranks with a chat model.
@@ -372,3 +438,46 @@ If your service relied on the error to stop unchecked text while no model is cho
 1. Run the type check: it names the calls that pass a chat model.
 2. Pass `new RerankerClient({ baseUrl, apiKey, model })` for the target of the `reranker` role instead.
 3. In the model settings, choose a rerank model for the `reranker` role.
+
+## Replacing a service's own text redaction
+
+Optional. A service that keeps its own redaction function because core removes
+ordinary ids (for example 48-hex reservation ids) can use `keepIds`:
+
+```ts
+import { redactText } from '@agent-fabric/core/ops';
+
+export function before(value: string): string {
+  if (/:\/\/|\bBearer\s|(?:password|token|api[_-]?key)\s*[:=]/i.test(value)) return '[redacted]';
+  return value;
+}
+
+export function after(value: string): string {
+  return redactText(value, { keepIds: true });
+}
+```
+
+`redactSensitiveFields(data, { keepIds: true })` does the same for a whole object
+and also redacts by field name, and `createLogger(name, { keepIds: true })` for
+log records.
+
+With `keepIds`:
+
+- Every `Bearer` value is removed, whatever its length and the case of the word,
+  also in `x Bearer abc` and `x-Bearer abc`. Prose is affected too: `Bearer token`
+  becomes `Bearer [REDACTED]`.
+- HTTP `Basic` credentials are removed, also in `x-Basic ...`. Because "basic" is
+  an ordinary word, a value counts only if it is the base64 of `user:password`,
+  or if `Authorization:` or `Proxy-Authorization:` stands before it. Other text
+  after "basic" stays, so a malformed or cut-off credential without that header
+  can stay too.
+- PEM private keys, URL passwords, `x-api-key:` headers, `"password":"..."` and
+  `password=`, `token=`, `secret=`, `api_key=` are removed.
+- Nothing is removed for its length or prefix, and `strict` is ignored. A bare
+  key or JSON web token that nothing around it names as a secret stays, so do not
+  use `keepIds` on text that can hold one.
+
+Compare this with what your function did before you delete it. Core replaces only
+the secret, not the whole value, so a URL without a password stays. A value
+labelled with a colon in plain text (`password: abc`, `token: abc`) is not
+removed. If your function must catch these, keep that check next to the call.

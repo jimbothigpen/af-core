@@ -700,5 +700,84 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(doc.paths['/api/data-agent/actions/{id}/confirm']?.post).toBeTruthy();
       expect(doc.paths['/api/data-agent/actions/{id}/reject']?.post).toBeTruthy();
     });
+
+    it('ranks knowledge entries with the reranker role and falls back on chat model or failure', async () => {
+      let seenMessages: RecordedModelRequest['messages'] = [];
+      const modelServer = await startFakeModelServer((req) => {
+        seenMessages = req.messages;
+        return { content: 'ok' };
+      });
+      try {
+        const knowledge = [
+          { name: 'docA', description: 'A', body: 'Body A' },
+          { name: 'docB', description: 'B', body: 'Body B' },
+        ];
+        const chatModel = new OpenAiChatModel(
+          createOpenAiClient({ baseUrl: modelServer.baseUrl, apiKey: 'test' }),
+          'fake-model',
+        );
+        let fail = false;
+        const rerankEndpoint = {
+          async rerank(request: { query: string; documents: readonly string[] }) {
+            if (fail) throw new Error('PROVIDER-SECRET 192.0.2.5');
+            return {
+              results: request.documents.map((document, index) => ({ index, document, score: index })).reverse(),
+              skipped: false,
+              failOpen: false,
+            };
+          },
+        };
+        const makeRoutes = (rerankerValue: unknown) =>
+          createDataAgentRoutes({
+            db: client,
+            service: 'wiki',
+            tools: [],
+            knowledge,
+            modelRoles: {
+              resolveRole: (role) => (role === 'reranker' ? (rerankerValue as never) : chatModel),
+            },
+            authorize: () => createActor({ subject: 'u1', roles: ['admin'] }),
+            audit: () => undefined,
+            csrf: false,
+          });
+
+        const ask = (routes: ReturnType<typeof createDataAgentRoutes>) =>
+          routes(
+            new Request(`${BASE_URL}/chat`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ input: 'Find B' }),
+            }),
+          );
+
+        const res1 = await ask(makeRoutes(rerankEndpoint));
+        expect(res1.status).toBe(200);
+        for await (const _ of parseSse(res1.body!)) {
+          // drain
+        }
+        const sys1 = String(seenMessages.find((m) => m.role === 'system')?.content ?? '');
+        expect(sys1.indexOf('## docB')).toBeLessThan(sys1.indexOf('## docA'));
+
+        fail = true;
+        const res2 = await ask(makeRoutes(rerankEndpoint));
+        expect(res2.status).toBe(200);
+        for await (const _ of parseSse(res2.body!)) {
+          // drain
+        }
+        const sys2 = String(seenMessages.find((m) => m.role === 'system')?.content ?? '');
+        expect(sys2.indexOf('## docA')).toBeLessThan(sys2.indexOf('## docB'));
+
+        // Never a chat model.
+        const res3 = await ask(makeRoutes(chatModel));
+        expect(res3.status).toBe(200);
+        for await (const _ of parseSse(res3.body!)) {
+          // drain
+        }
+        const sys3 = String(seenMessages.find((m) => m.role === 'system')?.content ?? '');
+        expect(sys3.indexOf('## docA')).toBeLessThan(sys3.indexOf('## docB'));
+      } finally {
+        await modelServer.close();
+      }
+    });
   });
 }

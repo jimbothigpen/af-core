@@ -6,6 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import {
+  createOpenAiClient,
+  defineModelRoles,
+  OpenAiChatModel,
+  type RerankEndpoint,
+  type RoleSlotTarget,
+  type StandardModelRoleKey,
+} from '../../src/ai/index.js';
 import { A2aError, A2A_JSONRPC_ERROR_CODES } from '../../src/a2a/index.js';
 import {
   createServiceAgents,
@@ -32,12 +40,26 @@ interface ModelRequest {
   tools?: Array<{ function: { name: string } }>;
 }
 
+interface RerankRequestBody {
+  model?: string;
+  query: string;
+  documents: string[];
+}
+
+/** Roles of a service whose `pii_guard` and `reranker` have no model. */
+const noExtraRoles = {
+  getSlot: () => ({ enabled: true, targets: [], failOpen: false }),
+  resolveReranker: () => undefined,
+};
+
 describe('createServiceAgents', () => {
   let db: DbClient;
   let manager: ConfigManager;
   let server: Server;
   let env: NodeJS.ProcessEnv;
   let requests: ModelRequest[];
+  let rerankRequests: RerankRequestBody[];
+  let rerankFailure: number | 'hang' | undefined;
   let calls: Array<{ name: string; args: unknown }>;
   let deleted: string[];
   let audited: string[];
@@ -56,6 +78,8 @@ describe('createServiceAgents', () => {
     manager = new ConfigManager({ store: createDbConfigStore(db), schema, env: {} });
     await manager.load();
     requests = [];
+    rerankRequests = [];
+    rerankFailure = undefined;
     calls = [];
     deleted = [];
     audited = [];
@@ -65,6 +89,26 @@ describe('createServiceAgents', () => {
       let text = '';
       req.on('data', (chunk) => (text += String(chunk)));
       req.on('end', () => {
+        if (req.url?.endsWith('/rerank')) {
+          const body = JSON.parse(text) as RerankRequestBody;
+          rerankRequests.push(body);
+          if (rerankFailure === 'hang') return;
+          if (rerankFailure !== undefined) {
+            res.writeHead(rerankFailure, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'RERANK-SECRET at 192.0.2.9' } }));
+            return;
+          }
+          res.setHeader('content-type', 'application/json');
+          res.end(
+            JSON.stringify({
+              results: body.documents.map((_, index) => ({
+                index: body.documents.length - 1 - index,
+                relevance_score: (body.documents.length - index) / body.documents.length,
+              })),
+            }),
+          );
+          return;
+        }
         const body = JSON.parse(text) as ModelRequest;
         requests.push(body);
         const failed = failure(body);
@@ -72,6 +116,30 @@ describe('createServiceAgents', () => {
         if (failed !== undefined) {
           res.writeHead(failed, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: { message: 'PROVIDER-SECRET at 192.0.2.7' } }));
+          return;
+        }
+        if (body.model === 'guard-model') {
+          const original = String(body.messages.at(-1)!.content);
+          const redactedText = original.replace(/[\w.-]+@example\.com/g, '[EMAIL_1]');
+          res.setHeader('content-type', 'application/json');
+          res.end(
+            JSON.stringify({
+              id: 'g',
+              object: 'chat.completion',
+              created: 0,
+              model: body.model,
+              choices: [
+                {
+                  index: 0,
+                  finish_reason: 'stop',
+                  message: {
+                    role: 'assistant',
+                    content: JSON.stringify({ hadPii: redactedText !== original, redactedText, entityTypes: ['EMAIL'] }),
+                  },
+                },
+              ],
+            }),
+          );
           return;
         }
         const step = body.messages.filter((message) => message.role === 'tool').length;
@@ -273,6 +341,38 @@ describe('createServiceAgents', () => {
     expect(rows).toEqual([{ input: 'old' }, { input: 'new' }]);
   });
 
+  it('shows the model placeholders and holds a pending action with the real values', async () => {
+    const jane = 'jane.doe@example.com';
+    env.AF_WIKI_ROLE_PII_GUARD = 'guard-model';
+    const { assistant, chatCompletions } = createServiceAgents(options());
+    calls = [{ name: 'delete_page', args: { id: '[EMAIL_1]' } }];
+    const data = await events(
+      await assistant(send('/api/assistant/chat', 'user', { input: `Delete the page of ${jane}` })),
+    );
+    const sent = requests.filter((request) => request.model !== 'guard-model');
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(sent)).not.toContain(jane);
+    expect(JSON.stringify(sent)).toContain('[EMAIL_1]');
+    expect(JSON.stringify(data)).not.toContain('[EMAIL_1]');
+    const pending = data.find((event) => event.type === 'pending_action')!;
+    // The held action is the action itself: nothing of the mapping is stored with it.
+    const rows = (db as Extract<DbClient, { backend: 'sqlite' }>).sqlite.prepare('SELECT * FROM af_agent_decisions').all();
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toContain('[EMAIL_1]');
+    const confirmed = await assistant(send(`/api/assistant/actions/${String(pending.id)}/confirm`, 'user'));
+    expect(confirmed.status).toBe(200);
+    expect(deleted).toEqual([jane]);
+
+    requests = [];
+    const completion = await chatCompletions(
+      send('/api/v1/chat/completions', 'user', { messages: [{ role: 'user', content: `Delete the page of ${jane}` }] }),
+    );
+    const text = await completion.text();
+    expect(text).toContain(jane);
+    expect(text).not.toContain('[EMAIL_1]');
+    expect(JSON.stringify(requests.filter((request) => request.model !== 'guard-model'))).not.toContain(jane);
+  });
+
   it('uses the model saved for the role over the environment', async () => {
     const { assistant } = createServiceAgents(options());
     await new ConfigManager({ store: createDbConfigStore(db), env: {} }).set(
@@ -313,6 +413,7 @@ describe('createServiceAgents', () => {
     const { assistant } = createServiceAgents(
       options({
         modelRoles: {
+          ...noExtraRoles,
           resolveRole: (role) => {
             roles.push(role);
             return undefined;
@@ -1030,6 +1131,223 @@ describe('createServiceAgents', () => {
     it.each([0, -1, 1.5, Number.NaN])('refuses a limit or window of %s', (value) => {
       expect(() => createServiceAgents(options({ rateLimit: { limit: value } }))).toThrow(/rateLimit\.limit/);
       expect(() => createServiceAgents(options({ rateLimit: { windowMs: value } }))).toThrow(/rateLimit\.windowMs/);
+    });
+  });
+
+  describe('knowledge reranking with the reranker role', () => {
+    const knowledge = [
+      { name: 'alpha', description: 'Alpha guide', body: 'ALPHA-BODY' },
+      { name: 'beta', description: 'Beta guide', body: 'BETA-BODY' },
+      { name: 'gamma', description: 'Gamma guide', body: 'GAMMA-BODY' },
+    ] as const;
+
+    const systemPromptOf = (index = 0): string =>
+      String(requests[index]!.messages.find((message) => message.role === 'system')?.content ?? '');
+
+    const skillPositions = (prompt: string): [number, number, number] => [
+      prompt.indexOf('## alpha'),
+      prompt.indexOf('## beta'),
+      prompt.indexOf('## gamma'),
+    ];
+
+    it('ranks knowledge entries against the message when AF_<SERVICE>_ROLE_RERANKER is set', async () => {
+      env = { ...env, AF_WIKI_ROLE_RERANKER: 'rerank-model' };
+      const { assistant, chatCompletions } = createServiceAgents(options({ knowledge }));
+      const response = await assistant(send('/api/assistant/chat', 'user', { input: 'Tell me about gamma' }));
+      expect(response.status).toBe(200);
+      await events(response);
+      expect(rerankRequests).toHaveLength(1);
+      expect(rerankRequests[0]).toMatchObject({ model: 'rerank-model', query: 'Tell me about gamma' });
+      const [a, b, g] = skillPositions(systemPromptOf(0));
+      expect(g).toBeGreaterThan(-1);
+      expect(g).toBeLessThan(b);
+      expect(b).toBeLessThan(a);
+
+      // Also works through the protocol handlers (with usageMeter wrapping).
+      requests = [];
+      rerankRequests = [];
+      const cc = await chatCompletions(
+        send('/api/v1/chat/completions', 'user', {
+          model: 'fake-model',
+          messages: [{ role: 'user', content: 'Protocol gamma question' }],
+        }),
+      );
+      expect(cc.status).toBe(200);
+      expect(rerankRequests).toHaveLength(1);
+      const [a2, b2, g2] = skillPositions(systemPromptOf(0));
+      expect(g2).toBeLessThan(b2);
+      expect(b2).toBeLessThan(a2);
+    });
+
+    it('reads saved ai.roles.reranker before env', async () => {
+      env = { ...env, AF_WIKI_ROLE_RERANKER: 'env-rerank' };
+      await new ConfigManager({ store: createDbConfigStore(db), env: {} }).set(
+        'ai.roles.reranker',
+        JSON.stringify({ enabled: true, targets: [{ modelKey: 'saved-rerank' }], failOpen: true }),
+      );
+      const { assistant } = createServiceAgents(options({ knowledge }));
+      const response = await assistant(send('/api/assistant/chat', 'user', { input: 'Saved reranker' }));
+      expect(response.status).toBe(200);
+      await events(response);
+      expect(rerankRequests).toHaveLength(1);
+      expect(rerankRequests[0]!.model).toBe('saved-rerank');
+      const [a, b, g] = skillPositions(systemPromptOf(0));
+      expect(g).toBeLessThan(b);
+      expect(b).toBeLessThan(a);
+    });
+
+    it('keeps the original order and calls no reranker when no reranker model is set or fewer than 2 entries', async () => {
+      const noModel = createServiceAgents(options({ knowledge }));
+      const res1 = await noModel.assistant(send('/api/assistant/chat', 'user', { input: 'Hello' }));
+      expect(res1.status).toBe(200);
+      await events(res1);
+      expect(rerankRequests).toEqual([]);
+      const [a, b, g] = skillPositions(systemPromptOf(0));
+      expect(a).toBeLessThan(b);
+      expect(b).toBeLessThan(g);
+
+      requests = [];
+      env = { ...env, AF_WIKI_ROLE_RERANKER: 'rerank-model' };
+      const oneEntry = createServiceAgents(options({ knowledge: [knowledge[0]] }));
+      const res2 = await oneEntry.assistant(send('/api/assistant/chat', 'user', { input: 'Hello' }));
+      expect(res2.status).toBe(200);
+      await events(res2);
+      expect(rerankRequests).toEqual([]);
+    });
+
+    it('never asks a chat model to rank when reranker resolves to a chat model', async () => {
+      const chatRerankerCalls: unknown[] = [];
+      const fakeChatReranker = {
+        model: 'chat-as-reranker',
+        async complete(req: unknown) {
+          chatRerankerCalls.push(req);
+          return { model: 'chat-as-reranker', content: 'nope', toolCalls: [], finishReason: 'stop' };
+        },
+      };
+      const fakeAgent = {
+        model: 'fake-agent',
+        async complete(req: ModelRequest) {
+          requests.push(req);
+          return { model: 'fake-agent', content: 'Done.', toolCalls: [], finishReason: 'stop' };
+        },
+      };
+      const { assistant } = createServiceAgents(
+        options({
+          knowledge,
+          modelRoles: {
+            ...noExtraRoles,
+            resolveRole: (role) => (role === 'reranker' ? fakeChatReranker : fakeAgent),
+            resolveReranker: () => fakeChatReranker as never,
+          },
+        }),
+      );
+      const res = await assistant(send('/api/assistant/chat', 'user', { input: 'Hello' }));
+      expect(res.status).toBe(200);
+      await events(res);
+      expect(chatRerankerCalls).toEqual([]);
+      const [a, b, g] = skillPositions(systemPromptOf(0));
+      expect(a).toBeLessThan(b);
+      expect(b).toBeLessThan(g);
+    });
+
+    it('falls back to original order without leaking provider error text when reranker fails or times out', async () => {
+      env = { ...env, AF_WIKI_ROLE_RERANKER: 'rerank-model' };
+      rerankFailure = 500;
+      const { assistant } = createServiceAgents(options({ knowledge }));
+      const res = await assistant(send('/api/assistant/chat', 'user', { input: 'Hello' }));
+      expect(res.status).toBe(200);
+      const body = JSON.stringify(await events(res));
+      expect(body).toContain('Done.');
+      expect(body).not.toContain('RERANK-SECRET');
+      expect(body).not.toContain('192.0.2.9');
+      const [a, b, g] = skillPositions(systemPromptOf(0));
+      expect(a).toBeLessThan(b);
+      expect(b).toBeLessThan(g);
+
+      requests = [];
+      rerankRequests = [];
+      rerankFailure = 'hang';
+      await new ConfigManager({ store: createDbConfigStore(db), env: {} }).set(
+        'ai.roles.reranker',
+        JSON.stringify({ enabled: true, targets: [{ modelKey: 'slow-rerank', timeoutMs: 30 }], failOpen: true }),
+      );
+      const resSlow = await assistant(send('/api/assistant/chat', 'user', { input: 'Hello slow' }));
+      expect(resSlow.status).toBe(200);
+      const bodySlow = JSON.stringify(await events(resSlow));
+      expect(bodySlow).toContain('Done.');
+      const [a2, b2, g2] = skillPositions(systemPromptOf(0));
+      expect(a2).toBeLessThan(b2);
+      expect(b2).toBeLessThan(g2);
+    });
+  });
+
+  describe("a service's own model roles (upgrade guide step 4)", () => {
+    const knowledge = [
+      { name: 'alpha', description: 'Alpha guide', body: 'ALPHA-BODY' },
+      { name: 'beta', description: 'Beta guide', body: 'BETA-BODY' },
+    ] as const;
+
+    /** The pattern of the guide: a catalogue on the saved settings, and the service builds the models. */
+    function guideModelRoles() {
+      const roles = defineModelRoles('af-wiki', { env, settings: new ConfigManager({ store: createDbConfigStore(db), env: {} }) });
+      const model = (target: RoleSlotTarget) => new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey);
+      return {
+        getSlot: (role: string) => roles.getSlot(role as StandardModelRoleKey),
+        resolveRole: (role: string) => roles.resolveRole(role as StandardModelRoleKey, { createModel: model }),
+        resolveReranker: (): RerankEndpoint | undefined => {
+          const slot = roles.getSlot('reranker');
+          const target = slot.enabled ? slot.targets[0] : undefined;
+          if (!target) return undefined;
+          return {
+            rerank: async ({ query, documents }) => {
+              rerankRequests.push({ model: target.modelKey, query, documents: [...documents] });
+              const results = documents.map((document, index) => ({ index, document, score: index })).reverse();
+              return { results, reranked: true, skipped: false, failOpen: false };
+            },
+          };
+        },
+      };
+    }
+
+    it('shows the model placeholders when the role pii_guard has a model', async () => {
+      env.AF_WIKI_ROLE_PII_GUARD = 'guard-model';
+      const { assistant } = createServiceAgents(options({ modelRoles: guideModelRoles() }));
+      await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Write to jane.doe@example.com' })));
+      const sent = requests.filter((request) => request.model !== 'guard-model');
+      expect(sent.length).toBeGreaterThan(0);
+      expect(JSON.stringify(sent)).toContain('[EMAIL_1]');
+      expect(JSON.stringify(sent)).not.toContain('jane.doe@example.com');
+    });
+
+    it('ranks the knowledge when the role reranker has a model', async () => {
+      env.AF_WIKI_ROLE_RERANKER = 'rerank-model';
+      const { assistant } = createServiceAgents(options({ knowledge, modelRoles: guideModelRoles() }));
+      await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Tell me about beta' })));
+      expect(rerankRequests).toHaveLength(1);
+      const prompt = String(requests[0]!.messages.find((message) => message.role === 'system')?.content);
+      expect(prompt.indexOf('## beta')).toBeGreaterThan(-1);
+      expect(prompt.indexOf('## beta')).toBeLessThan(prompt.indexOf('## alpha'));
+    });
+
+    it('stays unguarded and unranked when neither role has a model', async () => {
+      const { assistant } = createServiceAgents(options({ knowledge, modelRoles: guideModelRoles() }));
+      await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Write to jane.doe@example.com' })));
+      expect(requests).toHaveLength(1);
+      expect(JSON.stringify(requests[0])).toContain('jane.doe@example.com');
+      expect(rerankRequests).toEqual([]);
+    });
+
+    it.each(['getSlot', 'resolveReranker'] as const)('refuses at start model roles without %s', (missing) => {
+      const modelRoles = { ...guideModelRoles(), [missing]: undefined };
+      expect(() => createServiceAgents(options({ modelRoles: modelRoles as never }))).toThrow(
+        new RegExp(`"modelRoles\\.${missing}"`),
+      );
+    });
+
+    it('is a type error to pass only resolveRole', () => {
+      // @ts-expect-error getSlot and resolveReranker are required
+      const modelRoles: ServiceAgentsOptions['modelRoles'] = { resolveRole: () => undefined };
+      expect(() => createServiceAgents(options({ modelRoles }))).toThrow(TypeError);
     });
   });
 });

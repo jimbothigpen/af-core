@@ -1142,7 +1142,7 @@ describe('rights and audit contract used through core', () => {
     expect(state(report, rights.id)).toBe('used');
   });
 
-  it.each(['a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse', 'ai-fallback'])(
+  it.each(['a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse', 'ai-fallback', 'reranking'])(
     'counts createServiceAgents as a use of %s', (id) => {
       const dir = service({ 'src/x.ts': "import { createServiceAgents } from '@agent-fabric/core/agent';\ncreateServiceAgents({} as never);" });
       const report = checkAlignment(dir, [catalogue.find((item) => item.id === id)!]);
@@ -1739,5 +1739,29 @@ describe('webhook-delivery: createMcpHandler event webhooks count as use', () =>
       'src/send.ts': `import { createHmac } from 'node:crypto';\nexport async function sendWebhook(url: string, body: string) {\n  const signature = createHmac('sha256', 'k').update(body).digest('hex');\n  await fetch(url, { method: 'POST', body, headers: { 'x-signature': signature } });\n}`,
     });
     expect(state(report, 'webhook-delivery')).toBe('own');
+  });
+});
+
+describe('a regex that redacts text is not actor handling', () => {
+  const actor = entry('rbac-actor', { replaces: ['Authorization: Bearer parsing'] });
+  const actorState = (source: string) => state(checkAlignment(service({ 'src/tools.ts': source }), [actor]), 'rbac-actor');
+
+  it('is no own actor handling when the regex only redacts', () => {
+    for (const source of [
+      'export function out(value: string) { if (typeof value === "string" && /:\\/\\/|\\bBearer\\s|token=/i.test(value)) return "[redacted]"; return value; }',
+      'export const out = (value: string) => (/Bearer\\s/i.test(value) ? "***" : value);',
+      'export const out = (value: string) => value.replace(/Bearer\\s+\\S+/gi, "Bearer [REDACTED]");',
+      'const REDACTED = "x";\nconst BEARER = /Bearer\\s+\\S+/gi;\nexport const out = (value: string) => value.replaceAll(BEARER, REDACTED);',
+    ]) expect(actorState(source), source).toBe('unanswered');
+  });
+
+  it('still reports a regex that reads the caller', () => {
+    for (const source of [
+      'export const token = (header: string) => header.replace(/^Bearer\\s+/i, "");',
+      'export const token = (header: string) => /^Bearer\\s+(.+)$/i.exec(header)?.[1];',
+      'export function check(header: string) { if (!/^Bearer\\s/.test(header)) return "[redacted]"; return header; }',
+      'export function check(header: string) { if (/^Bearer\\s/.test(header)) return login(header); return null; }',
+      'const BEARER = /Bearer\\s+/;\nexport const a = (v: string) => v.replace(BEARER, "[redacted]");\nexport const b = (v: string) => v.replace(BEARER, "");',
+    ]) expect(actorState(source), source).toBe('own');
   });
 });

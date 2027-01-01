@@ -25,5 +25,10 @@ describe('template tailwind CSS build', () => {
     ]).process(inputCss, { from: cssPath });
 
     expect(result.css).toContain('.md\\:hidden');
+    expect(result.css).toContain('.space-y-3');
+    expect(result.css).toContain('.space-y-2');
+    expect(result.css).toContain('.gap-2');
+    expect(result.css).toContain('.gap-3');
+    expect(result.css).toContain('.rounded-af');
   });
 });
