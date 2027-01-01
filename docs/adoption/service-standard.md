@@ -94,6 +94,7 @@ API first: every action and setting has a described address that accepts an API 
 - Rule 1 also compares `eslint.config.mjs` with the template's.
 - Rule 4 reads `Dockerfile`: the final stage and the stages it starts from.
 - A service needs no persistent disk: the default `af-verify` check `local-state` fails on a `VOLUME` line in any of its Dockerfiles. See [no persistent disk](upgrade-no-persistent-disk.md).
+- Every service that depends on core offers every standard model role in settings, web interface or not, even when it has no use for it: the default `af-verify` check `model-roles` fails when one is not declared. `defineModelRoles` always includes them; `defineRoleCatalogue` and `defineServiceRoles` lists must name all of them, or an approved exception goes into `af-verify.json` under `modelRoles.exceptions`.
 - Rule 9 reads the addresses of Next.js routes (accepting `/api/a2a` and `/api/user/preferences` as core-owned routes). It also finds other names for core's addresses (such as `/api/api-keys` or `/api/healthz`) written in source files; tests are not read. Plural nouns are judged by spelling, and only in Next.js routes.
 - A service without `package.json` is in another language: rules 2 and 3, the `.mjs` configuration files and the Node image of rule 4 are not checked (rule 12).
 

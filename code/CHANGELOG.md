@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): the new default check `model-roles` fails every service that depends on `@agent-fabric/core`, web interface or not, when a standard model role (`agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`) is not declared in its settings; `unused` is never a reason. `defineModelRoles` always includes them; a `defineRoleCatalogue` or `defineServiceRoles` list must name every standard role or spread `STANDARD_MODEL_ROLES`. Add the roles, or an approved exception (`modelRoles.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
+
 ## 0.4.27 — 2027-01-01
 
 ### Removed

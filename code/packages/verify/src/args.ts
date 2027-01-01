@@ -24,7 +24,7 @@ export interface CliOptions {
   api: boolean;
   /** With `--only walk`: name under which the walked service reaches this machine. */
   fakeHost?: string;
-  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,local-state,adapters,http,mcp-events`. */
+  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,model-roles,local-state,adapters,http,mcp-events`. */
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
   only?: Set<string>;
@@ -63,7 +63,7 @@ export interface CliOptions {
   help: boolean;
 }
 
-export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'supplied', 'oidc-roles', 'settings-sections', 'local-state', 'http', 'mcp-events'] as const;
+export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'supplied', 'oidc-roles', 'settings-sections', 'model-roles', 'local-state', 'http', 'mcp-events'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
 export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo', 'db', 'walk'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
@@ -336,7 +336,7 @@ export function usage(): string {
     '  --api                  With --only walk --local: walk over the API alone (UI_ENABLED=false, no browser).',
     '  --write                With --only walk --url: also run the steps that leave something behind.',
     '  --fake-host <name>     With --only walk: name under which the service reaches this machine.',
-    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,local-state,http,mcp-events,ui,contract,repo).',
+    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,model-roles,local-state,http,mcp-events,ui,contract,repo).',
     '  --only <names>         Only run these checks (overrides --skip).',
     '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo, db, walk).',
     '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning (default).',

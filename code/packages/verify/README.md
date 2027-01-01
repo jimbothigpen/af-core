@@ -20,7 +20,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 ### Options
 
 - `--url <base-url>` — Run live HTTP/MCP contract checks against a running service (`/api/health`, `/api/ready`, `/api/mcp`).
-- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `oidc-roles`, `settings-sections`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
+- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `oidc-roles`, `settings-sections`, `model-roles`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
 - `--checks <names>` — Enable opt-in checks (`adapters`, `shell`, `alignment`, `db`, `walk`).
 - `--alignment` — Check `@agent-fabric/core/contract` capability alignment (uses `af-verify.json` `alignment` answers).
@@ -42,6 +42,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - **`oidc-roles`** — Runs by default. Fails a service that signs users in with OpenID Connect (`OIDC_ISSUER` or `OIDC_CLIENT_ID` in an env example, compose file or env table, or a call of `createOidcRoutes`/`createOidcHandlers`) and declares no role mapping: neither `OIDC_ROLE_MAPPING` in one of those files nor a `roleMapping` in its sources. README files and tests do not count. With `--url`, it also fails when `/api/ready` reports `oidc_role_mapping`, i.e. the deployed mapping is empty; `http` then fails too, because the service answers `degraded`.
 - **`settings-sections`** — Runs by default. For a service that depends on `@agent-fabric/core` and has a web interface (a `next` dependency or an import of `@agent-fabric/core/ui`): fails when a standard settings section or the route behind it is missing. See [Settings sections](#settings-sections).
 - **`local-state`** — Runs by default. Fails on a `VOLUME` line in a Dockerfile, and when a Dockerfile, compose file, service spec (YAML, JSON, TOML, HCL) or env example sets `AF_TEST_ALLOW_LOCAL_STATE`. Test directories and `.github` are not read. No exceptions. See [no persistent disk](../../../docs/adoption/upgrade-no-persistent-disk.md).
+- **`model-roles`** — Runs by default. For every service that depends on `@agent-fabric/core`, with a web interface or not, fails when a standard model role is not declared in its settings: `agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`. Every service on core offers every standard model role, even when it has no use for one; `unused` is never a reason. `defineModelRoles(service, { own })` always includes them; a `defineRoleCatalogue` or `defineServiceRoles` list is read and must name every standard role (or spread `STANDARD_MODEL_ROLES`). Test files are not read. Add a missing role, or an approved exception (`modelRoles.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`. See [Model roles](#model-roles).
 - **`ui`** — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Strict by default (`--strict-ui`, `--strict-ui-tokens`, `--strict-adapters`); allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason, approvedBy }`).
 - **`contract`** — Verifies settings names, error answers, `"use server"` prohibition, and (with `--url`) HTTP/MCP contract against `@agent-fabric/core` (`--strict-contract`, enabled by default). Exceptions go in `af-verify.json` under `contract.exceptions`. A gateway that relays MCP tools of other services lists their prefixes in `af-verify.json` under `contract.federatedTools` (`{ prefix, reason }`, e.g. `"wiki_"`); matching tools are not linted, the report counts them as not checked, and the unknown-field refusal probe uses an own tool only. The service's own prefix is refused, and misnamed own tools still fail.
 - **`repo`** — Verifies repository files against the `af-template` service standard (`--strict-repo`, enabled by default). Rule 9 accepts the core-owned `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}` only for routes that take the handler from `@agent-fabric/core/protocol`, directly or through a local module. Rule 11 requires the template `.github/workflows/ci.yml` unchanged; extra `.yml`/`.yaml` workflows beside it are allowed. Exceptions go in `af-verify.json` under `repo.exceptions`.
@@ -96,6 +97,28 @@ Only an approved exception leaves something out; `alignment.noPlace` does not. O
 ```
 
 An exception for something that is not missing fails.
+
+## Model roles
+
+Every service that depends on `@agent-fabric/core` offers every standard model role in settings, web interface or not, even when it has no use for it. The standard roles are `agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr` and `pii_guard` (the keys of `STANDARD_MODEL_ROLES` in `@agent-fabric/core/ai`).
+
+- `defineModelRoles(service, { own })` always includes them, so a service that calls it passes.
+- `defineRoleCatalogue` and `defineServiceRoles` do not. Their role list is read from the source (including spreads of constants in the same file and a spread of `STANDARD_MODEL_ROLES`) and every standard key must be there.
+- Tests are not read; a role list only in a test does not count.
+
+Only an approved exception leaves a role out:
+
+```json
+{
+"modelRoles": {
+"exceptions": [
+{ "id": "reranker", "reason": "why this service declares none", "approvedBy": "who approved it, and when" }
+]
+}
+}
+```
+
+An exception for a role that is declared, or for an unknown id, fails.
 
 ## Walk
 
