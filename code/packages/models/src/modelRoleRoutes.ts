@@ -181,6 +181,26 @@ async function tryTarget(options: ModelRoleRoutesOptions, attempt: Attempt): Pro
   // Other provider types speak through their own adapter in the registry.
   const adapter = provider && (provider.type !== 'openai' || !provider.config?.baseURL) ? provider : undefined;
 
+  // By key, before the category: a reranker is never tried with a chat call.
+  if (role === 'reranker') {
+    const { baseURL, headers } = endpoint();
+    const reranker = new RerankerClient({
+      baseUrl: baseURL,
+      model: target.modelKey,
+      headers,
+      timeoutMs,
+      skipThreshold: 0,
+      signal,
+      fetch: attempt.fetch,
+    });
+    const result = await reranker.rerank({
+      query: 'What colour is the sky?',
+      documents: ['The sky is blue.', 'Bread is baked in an oven.'],
+    });
+    if (result.failOpen) throw new TestFailure('The model server sent an unusable answer');
+    return;
+  }
+
   if (category === 'chat') {
     const content = 'Reply with the single word OK.';
     if (adapter) {
@@ -206,25 +226,6 @@ async function tryTarget(options: ModelRoleRoutesOptions, attempt: Attempt): Pro
         .embeddings;
     }
     if (!vectors[0]?.length) throw new TestFailure('The model server sent an unusable answer');
-    return;
-  }
-
-  if (role === 'reranker') {
-    const { baseURL, headers } = endpoint();
-    const reranker = new RerankerClient({
-      baseUrl: baseURL,
-      model: target.modelKey,
-      headers,
-      timeoutMs,
-      skipThreshold: 0,
-      signal,
-      fetch: attempt.fetch,
-    });
-    const result = await reranker.rerank({
-      query: 'What colour is the sky?',
-      documents: ['The sky is blue.', 'Bread is baked in an oven.'],
-    });
-    if (result.failOpen) throw new TestFailure('The model server sent an unusable answer');
     return;
   }
 

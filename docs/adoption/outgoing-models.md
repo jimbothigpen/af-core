@@ -207,18 +207,20 @@ import {
   createEmbedder,
   createReranker,
   defineRoleCatalogue,
+  type RerankEndpoint,
   type RoleSettingsStore,
 } from '@agent-fabric/core/ai';
 
 export async function runModelPipeline(
   settings: RoleSettingsStore,
   embeddingModelId: string,
+  // A /rerank model, for example RerankerClient from @agent-fabric/models.
+  rerankModel: RerankEndpoint,
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const ai = createAiClient({ env, maxRetries: 0 });
   const roles = defineRoleCatalogue('af-example', [
     { key: 'assistant', name: 'Assistant', category: 'chat', description: 'Status summaries' },
-    { key: 'reranker', name: 'Reranker', category: 'chat', description: 'Document relevance' },
   ], {
     env,
     settings,
@@ -227,9 +229,8 @@ export async function runModelPipeline(
   });
 
   const llm = roles.resolveRole('assistant');
-  const rerankModel = roles.resolveRole('reranker');
-  if (!llm || !rerankModel) {
-    throw new Error('Required assistant or reranker role is disabled or unconfigured');
+  if (!llm) {
+    throw new Error('Required assistant role is disabled or unconfigured');
   }
 
   const completion = await llm.complete({

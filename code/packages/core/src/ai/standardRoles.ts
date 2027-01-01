@@ -46,7 +46,7 @@ export const STANDARD_MODEL_ROLES: readonly Readonly<RoleCatalogueEntry<Standard
   role('agent', 'chat', 'Agent', 'The model of the agents inside the service.'),
   role('utility', 'chat', 'Utility', 'Short side tasks.'),
   role('embedding', 'retrieval', 'Embedding', 'Turns text into vectors for search.'),
-  role('reranker', 'retrieval', 'Reranker', 'Orders search results by relevance.', true),
+  role('reranker', 'retrieval', 'Reranker', 'Orders search results by relevance. Takes a rerank model.', true),
   role('decision', 'decision', 'Decision', 'Small, quick yes/no and choice questions.', true),
   role('stt', 'speech', 'Speech to text', 'Transcribes audio.'),
   role('tts', 'speech', 'Text to speech', 'Reads text aloud.'),

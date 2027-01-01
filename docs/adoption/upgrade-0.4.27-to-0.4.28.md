@@ -11,6 +11,19 @@ These still throw `PiiUnavailableError` unless the slot has `failOpen: true`:
 
 If your service relied on the error to stop unchecked text while no model is chosen, check before the call that `roles.getSlot('pii_guard').targets` is not empty, and refuse the text yourself.
 
-## Breaking: `createReranker` takes one model
+## Breaking: reranking uses rerank models only
 
-The unpublished second argument (a chat model asked when `/rerank` fails) is gone. Pass the form that matches the model of the `reranker` role: a `/rerank` model (for example `RerankerClient`) or a chat model. A failed rerank keeps the input order with `failOpen: true` and a `reason`.
+`createReranker` takes one `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). It no longer ranks with a chat model.
+
+| Before | Now |
+| --- | --- |
+| `createReranker(chatModel)` ranked with a chat prompt | a type error; without types, the input order with `failOpen: true`, `reason: 'unsupported_model'` |
+| `reranker.model` was that chat model | removed |
+| `options.model` accepted a chat model | takes a `/rerank` model only |
+| `reason: 'truncated'` for a cut-off chat reply | no longer given |
+
+## Steps
+
+1. Run the type check: it names the calls that pass a chat model.
+2. Pass `new RerankerClient({ baseUrl, apiKey, model })` for the target of the `reranker` role instead.
+3. In the model settings, choose a rerank model for the `reranker` role.
