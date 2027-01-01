@@ -163,12 +163,13 @@
   },
   "files": [
     "dist",
+    "docs/adoption",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs && node scripts/write-address-ranges.mjs",
+    "build": "npm run clean && tsup && node scripts/add-use-client.mjs && node scripts/copy-styles.mjs && node scripts/copy-docs.mjs && node scripts/write-address-ranges.mjs",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

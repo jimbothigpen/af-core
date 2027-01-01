@@ -10,6 +10,8 @@ export const SERVICE_MODES = ['auto', 'next', 'single-package', 'non-next'] as c
 export interface CliOptions {
   /** Service directory to verify (defaults to `process.cwd()`). */
   dir: string;
+/** Repository root for the repo check when the code root is a subfolder (defaults to `dir`). */
+repoRoot?: string;
   /** Running service base URL for the HTTP contract checks. */
   url?: string;
   /** Cookie file for authenticated browser checks (`--checks shell`) and the contract probes. */
@@ -24,7 +26,7 @@ export interface CliOptions {
   api: boolean;
   /** With `--only walk`: name under which the walked service reaches this machine. */
   fakeHost?: string;
-  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,local-state,adapters,http,mcp-events`. */
+  /** Checks to skip, comma-separated: `tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,model-roles,local-state,adapters,http,mcp-events`. */
   skip: Set<string>;
   /** Only run these checks (comma-separated; overrides `--skip`). */
   only?: Set<string>;
@@ -63,7 +65,7 @@ export interface CliOptions {
   help: boolean;
 }
 
-export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'supplied', 'oidc-roles', 'settings-sections', 'local-state', 'http', 'mcp-events'] as const;
+export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'supplied', 'oidc-roles', 'settings-sections', 'model-roles', 'local-state', 'http', 'mcp-events'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
 export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo', 'db', 'walk'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
@@ -272,6 +274,12 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         if (res.value !== undefined) options.scrubDirs.push(res.value);
         break;
       }
+      case '--repo-root': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.repoRoot = res.value;
+        break;
+      }
       case '--timeout': {
         const res = takeOptionValue(argv, i, arg, errors, true);
         i = res.nextIndex;
@@ -336,7 +344,7 @@ export function usage(): string {
     '  --api                  With --only walk --local: walk over the API alone (UI_ENABLED=false, no browser).',
     '  --write                With --only walk --url: also run the steps that leave something behind.',
     '  --fake-host <name>     With --only walk: name under which the service reaches this machine.',
-    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,local-state,http,mcp-events,ui,contract,repo).',
+    '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,model-roles,local-state,http,mcp-events,ui,contract,repo).',
     '  --only <names>         Only run these checks (overrides --skip).',
     '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo, db, walk).',
     '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning (default).',
@@ -349,6 +357,7 @@ export function usage(): string {
     '  --db-file <file>       SQLite database file (relative to serviceDir); excludes --db-url-file.',
     '  --report               Print the contract table: rule, kept, broken, excepted (implies --strict-contract).',
     '  --strict-repo          Check the repository files against the service standard (rules 1-4, 9, 11; default).',
+    '  --repo-root <dir>      Repository root for repository files and CI when <serviceDir> is a subfolder (mixed-language).',
     '  --alignment            Answer every entry of core\'s catalogue: used, own version, no place (af-verify.json).',
     '  --report <file>        With --alignment: write the report as JSON.',
     '  --report-compare <files>  Print saved --report outputs of several services side by side.',

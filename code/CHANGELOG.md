@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createReranker` also takes a `/rerank` model (new type `RerankEndpoint`; `RerankerClient` of `@agent-fabric/models` is one) and, as second argument, a chat model that is asked when `/rerank` cannot rerank. A model with neither method now gives `failOpen: true` with `reason: 'unsupported_model'` (was a skip with `no_model`).
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --repo-root <dir>` lets a mixed-language repository keep repository files and CI at the repository root while the Node service and its code rules live in a subfolder such as `web/`. Single-root services behave as before.
+- **Non-breaking** (`@agent-fabric/core`): the published package contains the adoption and upgrade guides; read them in `node_modules/@agent-fabric/core/docs/adoption/`.
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): the new default check `model-roles` fails every service that depends on `@agent-fabric/core` (including `peerDependencies`), web interface or not, when a standard model role (`agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`) is not declared in its settings; `unused` is never a reason. `defineModelRoles` always includes them; a `defineRoleCatalogue` list must name every standard role or spread `[...STANDARD_MODEL_ROLES]`, and a `defineServiceRoles` list must name every standard role or pass `STANDARD_MODEL_ROLES.map((r) => r.key)`. Add the roles, or an approved exception (`modelRoles.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
+- **Breaking** (`@agent-fabric/verify`): `local-state` now also fails when `.env`, `.env.*`, `*.sh`, `.github/workflows/*`, a compose `environment:` list entry (block, inline or anchored), or a `-e`/`--env`/`--env=` container run flag sets or passes through `AF_TEST_ALLOW_LOCAL_STATE`, and no longer fails on files or grep guards that only mention the name.
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): a revoked key row with an `af_live_` prefix, which blocks a central key, can no longer be permanently deleted: `DELETE /api/keys/:id?permanent=true` answers `409` `conflict` ("This entry blocks a central key and cannot be deleted") and the database store's `delete` returns `false`. Before, the deletion let the central key work again while af-keys reported it active. Other revoked keys are deleted as before.
+- **Non-breaking** (`@agent-fabric/verify`): with `--repo-root`, `scrub` and `local-state` scan both the repository root and service directory (including a nested Git repository or submodule), and rule 11 accepts the CI workflow only at the repository root.
+- **Non-breaking** (`@agent-fabric/core`): `createReranker` strips server bodies and network error text from endpoint `reason` values and thrown endpoint or chat errors, returning a fixed reason or the HTTP status only.
+- **Non-breaking** (`@agent-fabric/core`): an empty `REDIS_PASSWORD` or `REDIS_SENTINEL_PASSWORD` is read as unset, so login keeps denying when that Redis is down instead of counting per process. A standalone Redis setting with only a `port` is accepted as localhost on that port, by the settings save and test and by the guarded cache; clearing a saved host or URL without a replacement address is refused with `400` even if a port remains.
+
 ## 0.4.27 — 2027-01-01
 
 ### Removed

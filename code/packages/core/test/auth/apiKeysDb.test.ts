@@ -404,6 +404,21 @@ it('does not store the plain key in the database', async () => {
         const remaining = await store.list();
         expect(remaining.map((record) => record.id)).toEqual([active.record.id]);
       });
+
+      it('does not delete a revoked row with a central-key prefix', async () => {
+        const store = createDbApiKeyStore(client, { tenantId: 'acme', service: 'svc' });
+        const made = await store.create({ name: 'central-block' });
+        const values = ['af_live_blockedc', made.record.id];
+        if (client.backend === 'postgres') {
+          await client.pool.query('UPDATE api_keys SET key_prefix = $1 WHERE id = $2', values);
+        } else {
+          client.sqlite.prepare('UPDATE api_keys SET key_prefix = ? WHERE id = ?').run(...values);
+        }
+        await store.revoke(made.record.id);
+
+        expect(await store.delete?.(made.record.id)).toBe(false);
+        expect((await store.list()).map((record) => record.id)).toEqual([made.record.id]);
+      });
     },
   );
 }

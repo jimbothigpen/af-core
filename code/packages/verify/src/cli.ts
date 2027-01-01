@@ -5,7 +5,8 @@
  * Runs the standard gate against a service directory:
  *   tsc --noEmit · eslint · tests · build · public-repo scrub · MCP tool prefix ·
  *   what core supplies (font, shown version, package versions) ·
- *   standard settings sections and their routes · HTTP/MCP contract
+ *   standard settings sections and their routes · the standard model roles ·
+*   HTTP/MCP contract
  *
  * Opt-in: adapters, ui, shell, contract (`--strict-contract`),
  * alignment (`--alignment`) and repo (`--strict-repo`).
@@ -24,6 +25,7 @@ import { mcpEventsCheck } from './mcpEvents.js';
 import { scrubCheck } from './scrub.js';
 import { checkLocalState, localStateCheck } from './localState.js';
 import { settingsSectionsCheck } from './settingsSections.js';
+import { modelRolesCheck } from './modelRoles.js';
 import { oidcRolesCheck, scanOidcRoles } from './oidcRoles.js';
 import { suppliedCheck } from './supplied.js';
 import { toolPrefixCheck } from './toolPrefix.js';
@@ -74,12 +76,18 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
     checks.push({ name: 'build', check: commandCheck('build', ['npm', 'run', 'build', '--silent']) });
   }
 
-  checks.push({ name: 'scrub', check: scrubCheck([dir, ...options.scrubDirs]) });
+  const repoRoot = options.repoRoot === undefined ? undefined : resolve(options.repoRoot);
+  const scrubDirs = repoRoot === undefined || repoRoot === resolve(dir)
+    ? [dir, ...options.scrubDirs]
+    : [dir, repoRoot, ...options.scrubDirs];
+
+  checks.push({ name: 'scrub', check: scrubCheck(scrubDirs) });
   checks.push({ name: 'tool-prefix', check: toolPrefixCheck(dir) });
   checks.push({ name: 'supplied', check: suppliedCheck(dir) });
   checks.push({ name: 'oidc-roles', check: oidcRolesCheck(dir, { baseUrl: options.url }) });
   checks.push({ name: 'settings-sections', check: settingsSectionsCheck(dir) });
-  checks.push({ name: 'local-state', check: localStateCheck(dir) });
+checks.push({ name: 'model-roles', check: modelRolesCheck(dir) });
+  checks.push({ name: 'local-state', check: localStateCheck(dir, { repoRoot }) });
   // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
     checks.push({
@@ -159,7 +167,10 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
     options.only?.has('repo') ||
     (options.strictRepo && !options.only && !options.skip.has('repo'))
   ) {
-    checks.push({ name: 'repo', check: repoCheck(dir) });
+    checks.push({
+      name: 'repo',
+      check: repoCheck(dir, { repoRoot: options.repoRoot === undefined ? undefined : resolve(options.repoRoot) }),
+    });
   }
 
   if (
@@ -302,9 +313,10 @@ export async function main(argv: readonly string[]): Promise<number> {
     const readsFiles = new Set([...wanted].filter((name) => allowed.has(name)));
     // `oidc-roles` and `local-state` run by default, so they alone have something to check only in a
     // service that uses OIDC or has a Dockerfile, compose file or spec.
+    const repoRoot = options.repoRoot === undefined ? undefined : resolve(options.repoRoot);
     const nothing = !options.only && existsSync(options.dir) && [...readsFiles].every((name) =>
       (name === 'oidc-roles' && !scanOidcRoles(options.dir).oidc) ||
-      (name === 'local-state' && checkLocalState(options.dir).files === 0));
+      (name === 'local-state' && checkLocalState(options.dir, { repoRoot }).files === 0));
     if (existsSync(options.dir) && readsFiles.size > 0 && !nothing) wanted = readsFiles;
     else {
       process.stderr.write(`af-verify: no package.json in ${options.dir}\n`);

@@ -55,6 +55,9 @@ export interface ApiKeyCreateRouteItem extends ApiKeyRouteItem {
   key: string;
 }
 
+/** A row with this prefix holds local state of a central key, not a key of this service. */
+const CENTRAL_KEY_PREFIX = 'af_live_';
+
 /** Answer of a permanent delete: the key is gone for good. */
 export interface ApiKeyDeleteRouteItem {
   id: string;
@@ -656,8 +659,8 @@ export async function handleRevokeApiKey(
 
 /**
  * `DELETE <basePath>/:id?permanent=true` — removes an already revoked key for
- * good (or any tenant key if `canManageAll`). An active key answers 409; a store
- * without a `delete` function answers 404.
+ * good (or any tenant key if `canManageAll`). An active key answers 409, and so
+ * does a row with an `af_live_` prefix, because it blocks a central key; a store without a `delete` function answers 404.
  */
 export async function handleDeleteApiKey(
   request: Request,
@@ -689,6 +692,13 @@ export async function handleDeleteApiKey(
     if (existing.revokedAt === null) {
       return jsonResponse(
         { error: 'conflict', message: 'Only a revoked API key can be deleted' },
+        409,
+        NO_STORE_HEADERS,
+      );
+    }
+    if (existing.keyPrefix.startsWith(CENTRAL_KEY_PREFIX)) {
+      return jsonResponse(
+        { error: 'conflict', message: 'This entry blocks a central key and cannot be deleted' },
         409,
         NO_STORE_HEADERS,
       );

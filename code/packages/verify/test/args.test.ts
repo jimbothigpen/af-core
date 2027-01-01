@@ -27,6 +27,14 @@ describe('af-verify args', () => {
     expect(options.dir).toBe('./svc');
   });
 
+  it('parses --repo-root separately from the service directory', () => {
+    const { options, errors } = parseArgs(['--repo-root', '/repo', '/repo/web']);
+    expect(errors).toEqual([]);
+    expect(options.repoRoot).toBe('/repo');
+    expect(options.dir).toBe('/repo/web');
+    expect(parseArgs(['--repo-root']).errors).toContain('--repo-root requires a value');
+  });
+
   it('parses --url, --skip, --only, --scrub-dir and --timeout', () => {
     const { options, errors } = parseArgs([
       '--url', 'http://localhost:3000',

@@ -151,6 +151,9 @@ function parseScopes(stored: unknown): string[] {
   return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === 'string') : [];
 }
 
+/** A row with this prefix holds local state of a central key, not a key of this service. */
+const CENTRAL_KEY_PREFIX = 'af_live_';
+
 const UUID = /^[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}$/i;
 
 function toPublicRecord(row: ApiKeyRow): PublicApiKeyRecord {
@@ -327,7 +330,12 @@ export function createDbApiKeyStore(
       if (!id || !isId(id)) return false;
       const rows = await withWriteLock(client, () => db
         .delete(table)
-        .where(and(eq(table.tenantId, tenant), eq(table.id, id), isNotNull(table.revokedAt)))
+        .where(and(
+          eq(table.tenantId, tenant),
+          eq(table.id, id),
+          isNotNull(table.revokedAt),
+          sql`substr(${table.keyPrefix}, 1, 8) <> ${CENTRAL_KEY_PREFIX}`,
+        ))
         .returning({ id: table.id }));
       return rows.length > 0;
     },

@@ -38,6 +38,10 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 `@agent-fabric/core` depends on `better-sqlite3` for its SQLite backend for development and tests (`@agent-fabric/core/db`). With `NODE_ENV=production`, SQLite and local blob storage are refused: see the [upgrade checklist](../../../docs/adoption/upgrade-no-persistent-disk.md). Minimal/slim Debian or Alpine Docker builds installing from npm or source must include `python3`, `make`, and `g++` (for `node-gyp`) in the build/deps image stage.
 
+## Adoption and Upgrade Guides
+
+The published package carries the adoption and upgrade guides of its own version in `node_modules/@agent-fabric/core/docs/adoption/`. Start with the `upgrade-*.md` files when you raise the version.
+
 ## Subpath Exports
 
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL; SQLite for development and tests), `assertProductionDatabase` (start check that refuses SQLite in production), `createDbSingleton`, `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
@@ -255,6 +259,20 @@ package is not there. This applies to the proxies of `af-agnt` and `af-orch`:
 `secret-encryption` covers the whole service. Drop the exception only when no
 file of the service, the proxy included, has its own `timingSafeEqual` or
 `createCipheriv`/`createDecipheriv` code. These helpers do not encrypt.
+
+## Reranking
+
+`createReranker` from `@agent-fabric/core/ai` takes a chat model or a `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). When the `reranker` role may name either kind, pass both forms of the same model; the chat model is asked when `/rerank` cannot rerank:
+
+```ts
+const reranker = createReranker(
+  new RerankerClient({ baseUrl, apiKey, model }),
+  new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey }), model),
+);
+const { results, failOpen, reason } = await reranker.rerank({ query, documents });
+```
+
+With a chat model in that role, every call first makes one refused `/rerank` request. Reranking is fail-open: when no model can rerank, `results` keep the input order, `failOpen` is `true` and `reason` says why. Check `failOpen` and log or report it. Scores from `/rerank` are those of the server and can lie outside `[0, 1]`.
 
 ## Agent Streaming
 

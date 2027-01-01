@@ -83,7 +83,8 @@ function resolveOptionsRedisConfig(
 function isConfigEnabled(cfg: RedisConnectionConfig): boolean {
   if (cfg.backend === 'memory') return false;
   if (cfg.backend === 'sentinel') return Boolean(cfg.sentinelHosts?.trim());
-  return Boolean(cfg.url?.trim() || cfg.host?.trim());
+  // A port alone means localhost, as in `buildRedisOptions`.
+  return Boolean(cfg.url?.trim() || cfg.host?.trim() || cfg.port);
 }
 
 function escapeGlob(value: string): string {

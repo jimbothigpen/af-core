@@ -4,7 +4,9 @@ import {
   MAX_RERANK_DOC_CHARS,
   MAX_RERANK_DOCS,
   RERANK_SKIP_THRESHOLD,
+  RERANK_TIMEOUT_MS,
   createReranker,
+  type RerankEndpoint,
 } from '../../src/ai/reranker.js';
 import type { ChatCompletionResult, ChatModel, ChatRequest } from '../../src/ai/client.js';
 import { getTokenCount } from '../../src/ai/text.js';
@@ -165,7 +167,7 @@ describe('createReranker', () => {
     const result = await reranker.rerank({ query: QUERY, documents: docs(5) });
     expect(result.failOpen).toBe(true);
     expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3, 4]);
-    expect(result.reason).toContain('gpu exploded');
+    expect(result.reason).toBe('failed');
   });
 
   it('fails open on timeout', async () => {
@@ -176,7 +178,7 @@ describe('createReranker', () => {
     const reranker = createReranker(hanging as never);
     const result = await reranker.rerank({ query: QUERY, documents: docs(5), timeoutMs: 10 });
     expect(result.failOpen).toBe(true);
-    expect(result.reason).toContain('timed out');
+    expect(result.reason).toBe('timed_out');
   });
 
   it('preserves document ids', async () => {
@@ -355,5 +357,106 @@ describe('createReranker', () => {
         expect(res.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
       }
     });
+  });
+});
+describe('createReranker with a /rerank endpoint', () => {
+  type Call = Parameters<RerankEndpoint['rerank']>;
+
+  /** An endpoint that puts the last document first, or fails open with `reason`. */
+  function endpoint(reason?: string, calls: Call[] = []): RerankEndpoint {
+    return {
+      async rerank(request, options) {
+        calls.push([request, options]);
+        const items = request.documents.map((document, index) => ({ index, document, score: index }));
+        if (reason !== undefined) return { results: items, skipped: false, failOpen: true, reason };
+        return { results: items.reverse(), skipped: false, failOpen: false };
+      },
+    };
+  }
+
+  const chatScores = completion({
+    content: JSON.stringify({ scores: [{ index: 2, score: 0.9 }, { index: 1, score: 0.5 }] }),
+  });
+
+  it('reorders, keeps ids and sends only the capped documents', async () => {
+    const calls: Call[] = [];
+    const result = await createReranker(endpoint(undefined, calls)).rerank({
+      query: QUERY,
+      documents: ['aaaa', 'bbbb', 'cccc', 'dddd', 'eeee'],
+      documentIds: ['a', 'b', 'c', 'd', 'e'],
+      maxDocs: 4,
+      maxDocChars: 2,
+    });
+    expect(result).toMatchObject({ reranked: true, skipped: false, failOpen: false });
+    expect(result.results.map((r) => r.id)).toEqual(['d', 'c', 'b', 'a', 'e']);
+    expect(result.results.map((r) => r.document)).toEqual(['dddd', 'cccc', 'bbbb', 'aaaa', 'eeee']);
+    expect(calls[0]![0]).toEqual({ query: QUERY, documents: ['aa', 'bb', 'cc', 'dd'] });
+    expect(calls[0]![1]).toMatchObject({ maxDocs: 4, maxDocChars: 2, skipThreshold: 0, timeoutMs: RERANK_TIMEOUT_MS });
+  });
+
+  it('reports a failed endpoint and keeps the input order', async () => {
+    const result = await createReranker(endpoint('HTTP 404')).rerank({ query: QUERY, documents: docs(4) });
+    expect(result).toMatchObject({ reranked: false, failOpen: true, reason: 'HTTP 404' });
+    expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+    expect(result.results.map((r) => r.score)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('strips server body and network error text from endpoint reason, keeping HTTP status only', async () => {
+    const httpErr = await createReranker(
+      endpoint('HTTP 502 Bad Gateway: {"error":"internal stack trace"}'),
+    ).rerank({ query: QUERY, documents: docs(4) });
+    expect(httpErr.reason).toBe('HTTP 502');
+
+    const netErr = await createReranker(
+      endpoint('Reranker network error: connect ECONNREFUSED 192.0.2.1:8080'),
+    ).rerank({ query: QUERY, documents: docs(4) });
+    expect(netErr.reason).toBe('failed');
+  });
+
+  it.each([
+  ['connect ECONNREFUSED redis.example.test:8080; private server text', 'failed'],
+  ['HTTP 502 Bad Gateway: private server text at redis.example.test', 'HTTP 502'],
+])('sanitizes a thrown custom endpoint error: %s', async (message, reason) => {
+  const throwing: RerankEndpoint = { async rerank() { throw new Error(message); } };
+  const result = await createReranker(throwing).rerank({ query: QUERY, documents: docs(4) });
+  expect(result).toMatchObject({ failOpen: true, reranked: false, reason });
+  expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+});
+
+it('sanitizes a thrown chat fallback error', async () => {
+  const model = new FakeChatModel('chat', [new Error('private server text at redis.example.test')]);
+  const result = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
+  expect(model.requests).toHaveLength(1);
+  expect(result).toMatchObject({ failOpen: true, reason: 'failed' });
+  expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+});
+
+it('asks the chat model when the endpoint cannot rerank', async () => {
+    const model = new FakeChatModel('chat', [chatScores]);
+    const result = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
+    expect(result).toMatchObject({ reranked: true, failOpen: false });
+    expect(result.results.map((r) => r.index)).toEqual([2, 1, 0, 3]);
+  });
+
+  it('does not ask the chat model when the endpoint reorders or is busy', async () => {
+    const model = new FakeChatModel('chat', [chatScores]);
+    await createReranker(endpoint(), model).rerank({ query: QUERY, documents: docs(4) });
+    const busy = await createReranker(endpoint('busy'), model).rerank({ query: QUERY, documents: docs(4) });
+    expect(busy).toMatchObject({ failOpen: true, reason: 'busy' });
+    expect(model.requests).toHaveLength(0);
+  });
+
+  it('reports a model that can neither rerank nor chat', async () => {
+    const model = new FakeChatModel('embedding-only', [completion({ content: 'no' })]);
+    const both = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
+    expect(both).toMatchObject({ reranked: false, failOpen: true, reason: 'failed' });
+    expect(both.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+
+    const none = await createReranker({ model: 'x' } as unknown as RerankEndpoint).rerank({
+      query: QUERY,
+      documents: docs(4),
+    });
+    expect(none).toMatchObject({ reranked: false, skipped: false, failOpen: true, reason: 'unsupported_model' });
+    expect(none.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
   });
 });
