@@ -6,6 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import {
+  createOpenAiClient,
+  defineModelRoles,
+  OpenAiChatModel,
+  type RerankEndpoint,
+  type RoleSlotTarget,
+  type StandardModelRoleKey,
+} from '../../src/ai/index.js';
 import { A2aError, A2A_JSONRPC_ERROR_CODES } from '../../src/a2a/index.js';
 import {
   createServiceAgents,
@@ -1261,6 +1269,76 @@ describe('createServiceAgents', () => {
       const [a2, b2, g2] = skillPositions(systemPromptOf(0));
       expect(a2).toBeLessThan(b2);
       expect(b2).toBeLessThan(g2);
+    });
+  });
+
+  describe("a service's own model roles (upgrade guide step 4)", () => {
+    const knowledge = [
+      { name: 'alpha', description: 'Alpha guide', body: 'ALPHA-BODY' },
+      { name: 'beta', description: 'Beta guide', body: 'BETA-BODY' },
+    ] as const;
+
+    /** The pattern of the guide: a catalogue on the saved settings, and the service builds the models. */
+    function guideModelRoles() {
+      const roles = defineModelRoles('af-wiki', { env, settings: new ConfigManager({ store: createDbConfigStore(db), env: {} }) });
+      const model = (target: RoleSlotTarget) => new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey);
+      return {
+        getSlot: (role: string) => roles.getSlot(role as StandardModelRoleKey),
+        resolveRole: (role: string) => roles.resolveRole(role as StandardModelRoleKey, { createModel: model }),
+        resolveReranker: (): RerankEndpoint | undefined => {
+          const slot = roles.getSlot('reranker');
+          const target = slot.enabled ? slot.targets[0] : undefined;
+          if (!target) return undefined;
+          return {
+            rerank: async ({ query, documents }) => {
+              rerankRequests.push({ model: target.modelKey, query, documents: [...documents] });
+              const results = documents.map((document, index) => ({ index, document, score: index })).reverse();
+              return { results, reranked: true, skipped: false, failOpen: false };
+            },
+          };
+        },
+      };
+    }
+
+    it('shows the model placeholders when the role pii_guard has a model', async () => {
+      env.AF_WIKI_ROLE_PII_GUARD = 'guard-model';
+      const { assistant } = createServiceAgents(options({ modelRoles: guideModelRoles() }));
+      await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Write to jane.doe@example.com' })));
+      const sent = requests.filter((request) => request.model !== 'guard-model');
+      expect(sent.length).toBeGreaterThan(0);
+      expect(JSON.stringify(sent)).toContain('[EMAIL_1]');
+      expect(JSON.stringify(sent)).not.toContain('jane.doe@example.com');
+    });
+
+    it('ranks the knowledge when the role reranker has a model', async () => {
+      env.AF_WIKI_ROLE_RERANKER = 'rerank-model';
+      const { assistant } = createServiceAgents(options({ knowledge, modelRoles: guideModelRoles() }));
+      await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Tell me about beta' })));
+      expect(rerankRequests).toHaveLength(1);
+      const prompt = String(requests[0]!.messages.find((message) => message.role === 'system')?.content);
+      expect(prompt.indexOf('## beta')).toBeGreaterThan(-1);
+      expect(prompt.indexOf('## beta')).toBeLessThan(prompt.indexOf('## alpha'));
+    });
+
+    it('stays unguarded and unranked when neither role has a model', async () => {
+      const { assistant } = createServiceAgents(options({ knowledge, modelRoles: guideModelRoles() }));
+      await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Write to jane.doe@example.com' })));
+      expect(requests).toHaveLength(1);
+      expect(JSON.stringify(requests[0])).toContain('jane.doe@example.com');
+      expect(rerankRequests).toEqual([]);
+    });
+
+    it.each(['getSlot', 'resolveReranker'] as const)('refuses at start model roles without %s', (missing) => {
+      const modelRoles = { ...guideModelRoles(), [missing]: undefined };
+      expect(() => createServiceAgents(options({ modelRoles: modelRoles as never }))).toThrow(
+        new RegExp(`"modelRoles\\.${missing}"`),
+      );
+    });
+
+    it('is a type error to pass only resolveRole', () => {
+      // @ts-expect-error getSlot and resolveReranker are required
+      const modelRoles: ServiceAgentsOptions['modelRoles'] = { resolveRole: () => undefined };
+      expect(() => createServiceAgents(options({ modelRoles }))).toThrow(TypeError);
     });
   });
 });
