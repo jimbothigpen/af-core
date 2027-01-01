@@ -29,6 +29,8 @@ describe('createServiceAgents', () => {
   let calls: Array<{ name: string; args: unknown }>;
   let deleted: string[];
   let audited: string[];
+  /** What the model answers instead: an HTTP status, or no answer at all. */
+  let failure: (request: ModelRequest) => number | 'hang' | undefined;
 
   beforeEach(async () => {
     db = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
@@ -39,6 +41,7 @@ describe('createServiceAgents', () => {
     calls = [];
     deleted = [];
     audited = [];
+    failure = () => undefined;
     // An OpenAI-compatible model on this host: it plays the scripted tool calls, then answers.
     server = createServer((req, res) => {
       let text = '';
@@ -46,6 +49,13 @@ describe('createServiceAgents', () => {
       req.on('end', () => {
         const body = JSON.parse(text) as ModelRequest;
         requests.push(body);
+        const failed = failure(body);
+        if (failed === 'hang') return;
+        if (failed !== undefined) {
+          res.writeHead(failed, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'PROVIDER-SECRET at 192.0.2.7' } }));
+          return;
+        }
         const step = body.messages.filter((message) => message.role === 'tool').length;
         const call = calls[step];
         res.setHeader('content-type', 'application/json');
@@ -311,6 +321,96 @@ describe('createServiceAgents', () => {
       ['list_settings', 'read_setting', 'propose_config_diff'],
       ['read_usage'],
     ]);
+  });
+
+  describe('fallback over the saved targets of the agent role', () => {
+    let reads: number;
+
+    const save = (targets: Array<{ modelKey: string; timeoutMs?: number }>) =>
+      new ConfigManager({ store: createDbConfigStore(db), env: {} }).set(
+        'ai.roles.agent',
+        JSON.stringify({ enabled: true, targets, failOpen: false }),
+      );
+    const readPage = () =>
+      options({
+        tools: [
+          tool('read_page', 'wiki:data:read', () => {
+            reads += 1;
+            return { text: 'PAGE-TEXT' };
+          }),
+        ],
+      });
+    const asked = () => requests.map((request) => request.model);
+
+    beforeEach(async () => {
+      reads = 0;
+      await save([{ modelKey: 'first-model' }, { modelKey: 'second-model' }]);
+    });
+
+    it('answers both agents from the second target when the first fails', async () => {
+      const { assistant } = createServiceAgents(options());
+      failure = (request) => (request.model === 'first-model' ? 500 : undefined);
+      for (const [user, input] of [
+        ['user', 'Hello'],
+        ['admin', 'Set search.limit to 50'],
+      ] as const) {
+        requests = [];
+        const answer = await events(await assistant(send('/api/assistant/chat', user, { input })));
+        expect(JSON.stringify(answer)).toContain('Done.');
+        expect(asked()).toEqual(['first-model', 'second-model']);
+      }
+    });
+
+    it.each([429, 500, 503, 'hang'] as const)(
+      'does not run a tool again when the call after it moves to the second target (%s)',
+      async (kind) => {
+        if (kind === 'hang') {
+          await save([{ modelKey: 'first-model', timeoutMs: 500 }, { modelKey: 'second-model' }]);
+        }
+        const { assistant } = createServiceAgents(readPage());
+        calls = [{ name: 'read_page', args: { id: 'p1' } }];
+        failure = (request) =>
+          request.model === 'first-model' && request.messages.some((message) => message.role === 'tool')
+            ? kind
+            : undefined;
+        const answer = await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Read page p1' })));
+        expect(JSON.stringify(answer)).toContain('Done.');
+        expect(asked()).toEqual(['first-model', 'first-model', 'second-model']);
+        expect(JSON.stringify(requests[2]!.messages)).toContain('PAGE-TEXT');
+        expect(reads).toBe(1);
+      },
+    );
+
+    it('still asks for confirmation when the second target calls a delete', async () => {
+      const { assistant } = createServiceAgents(options());
+      calls = [{ name: 'delete_page', args: { id: 'p1' } }];
+      failure = (request) => (request.model === 'first-model' ? 503 : undefined);
+      const answer = await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Delete page p1' })));
+      expect(answer.some((event) => event.type === 'pending_action')).toBe(true);
+      expect(deleted).toEqual([]);
+    });
+
+    it('passes no provider text on, and runs no tool again, when every target fails', async () => {
+      const { assistant, chatCompletions, agui, a2a } = createServiceAgents(readPage());
+      calls = [{ name: 'read_page', args: { id: 'p1' } }];
+      failure = (request) => (request.messages.some((message) => message.role === 'tool') ? 429 : undefined);
+      const addresses: Array<[(request: Request) => Promise<Response> | Response, string, unknown]> = [
+        [assistant, '/api/assistant/chat', { input: 'Read page p1' }],
+        [chatCompletions, '/api/v1/chat/completions', { model: 'm', messages: [{ role: 'user', content: 'Read page p1' }] }],
+        [chatCompletions, '/api/v1/chat/completions', { model: 'm', stream: true, messages: [{ role: 'user', content: 'Read page p1' }] }],
+        [agui, '/api/ag-ui', { threadId: 't1', runId: 'r1', messages: [{ id: 'u1', role: 'user', content: 'Read page p1' }] }],
+        [a2a, '/api/a2a', { jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'Read page p1' }] } } }],
+      ];
+      for (const [handler, path, body] of addresses) {
+        requests = [];
+        reads = 0;
+        const text = await (await handler(send(path, 'user', body))).text();
+        expect(text).toContain('Internal error');
+        expect(text).not.toMatch(/PROVIDER-SECRET|192\.0\.2\.7/);
+        expect(asked()).toEqual(['first-model', 'first-model', 'second-model']);
+        expect(reads).toBe(1);
+      }
+    });
   });
 
   describe('protocol and A2A addresses', () => {
