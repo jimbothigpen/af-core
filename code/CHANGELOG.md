@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **Breaking** (`@agent-fabric/core`): `AssistantPage` is the one Assistant for every signed-in person, no longer only for administrators, and shows pending data actions with Confirm and Reject. Mount `createAssistantEntryRoutes` at its `basePath`; with only `createAssistantRoutes`, people who may not configure get a refusal when they send a message.
+
 ### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createAssistantEntryRoutes` serves one Assistant: a message about settings from a person who may configure goes to the settings agent, every other message to the data agent. The choice uses the person's own message only (English settings words or a full setting key).
 
 - **Non-breaking** (`@agent-fabric/core`): data agent HTTP handlers and router (`createDataAgentHandlers`, `createDataAgentRoutes`) stream chat over SSE and confirm/reject database-backed pending delete or destructive-write actions. Actions belong to the requesting actor and tenant, expire after 15 minutes, and require current rights again at confirmation. Atomic decision consumption prevents duplicate execution, including concurrent confirmations; failed executions remain consumed. Includes CSRF checks, decision audit entries, PostgreSQL/SQLite support using `af_agent_decisions`, and `buildDataAgentOpenApiRoutes`.
 

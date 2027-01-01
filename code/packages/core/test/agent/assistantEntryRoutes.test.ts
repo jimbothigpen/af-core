@@ -54,8 +54,8 @@ describe('createAssistantEntryRoutes', () => {
   /** Plays the scripted tool calls, one per step, then answers. */
   const model = {
     model: 'fake-model',
-    async complete(request: { messages: ChatMessage[]; tools?: Array<{ function: { name: string } }> }) {
-      offered.push((request.tools ?? []).map((tool) => tool.function.name));
+    async complete(request: { messages: ChatMessage[]; tools?: Array<{ name: string }> }) {
+      offered.push((request.tools ?? []).map((tool) => tool.name));
       seen.push([...request.messages]);
       const step = request.messages.filter((message) => message.role === 'tool').length;
       const call = calls[step];

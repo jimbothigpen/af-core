@@ -335,6 +335,27 @@ without reopening consumed actions. CSRF checks apply by default; configure
 `csrf` consistently with service authentication. Decisions use the same 90-day
 retention default as the settings assistant (`retentionDays` overrides it).
 
+### One Assistant
+
+`createAssistantEntryRoutes({ settings, data, basePath? })` puts one address
+(default `/api/assistant`) in front of both agents; `settings` and `data` take the
+options of `createAssistantRoutes` and `createDataAgentRoutes`. It serves
+`POST /chat`, `POST /proposals/{id}/apply|reject` and
+`POST /actions/{id}/confirm|reject`. `AssistantPage` uses these addresses, so a
+service that shows the page mounts this router.
+
+The agent is chosen once per message from the person's own `input`, never from
+history, stored values or tool results. A message goes to the settings agent when
+it contains "setting(s)", "config", "configure" or "configuration", or names a
+setting by its full key, and `settings.authorize` returns a person who may
+configure the service. Every other message, including a settings question from
+someone who may not configure, goes to the data agent, which has no settings
+tool. The words are English; a settings request phrased without them goes to the
+data agent, so the person has to name the settings.
+
+For OpenAPI, combine `buildAssistantOpenApiRoutes()` with the `actions` routes of
+`buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' })`.
+
 ### MCP Client
 
 `createMcpClient` negotiates legacy and modern MCP protocols with outbound safeguards; see the [MCP client adoption guide](../../../docs/adoption/mcp.md#2-mcp-client) for setup, defaults, retries, pagination, and errors.
@@ -457,7 +478,7 @@ The template authenticates central keys with `afKeys: getEnvAfKeysClient()` on
 - Infrastructure: `InfrastructurePanel({ api?, className? })` displays database, Redis and object storage health, edits the returned `config.database`, `config.redis` and `config.s3` fields, and tests `postgres`, `redis` and `s3` independently. `infraSettingsApi(basePath = '/api/infra-settings')` supplies `get()`, `update(patch)` and `test(target, config?)` over `GET`, `PATCH` and `POST /test` from `createInfraSettingsRoutes`. Unchanged masked secrets stay `********` in save and test payloads; the server must interpret them as “keep stored secret”. The database card is left out when the server answers `hidden: ['database']`, and is read-only with its test for `readOnly: ['database']`. Saves show the restart notice and are disabled when `locked` or `infra_config_locked` / `INFRA_CONFIG_LOCKED` is reported; connection tests remain available. Enable the admin-only standard section with `standardSettingsSections({ authentication, infrastructure: true })`, or pass `{ infrastructure: { api } }` for a custom client.
 - Local users & UI panels: `LocalUsersPanel` requires `localEnabled`, `isAdmin`, and `canChangeOwnPassword`, and distinguishes `no-access`, `error`, and `empty` states; `AuthenticationSection` wraps authentication settings; `ApiKeysPanel` / `apiKeysApi` provide API key listing (`{ items }`, `prefix`), creation (`{ key, ...item }`, once-shown secret), and revocation; `AuditPanel` / `auditApi` provide tenant-scoped audit log listing with actor/action/time filters and cursor pagination; `ProvidersPanel` manages shared model providers and chat/embedding models using `SettingsSchema` fields with unchanged-secret omission; `McpServersPanel` manages external MCP servers, connection tests, tool selection, and write-only auth headers (`mcpServersApi` over `createMcpServerRoutes`, see `docs/adoption/mcp.md`); `ModelRolesPanel({ api, categoryLabels })` provides category-grouped per-role AI model configuration (`provider::model, model`), enabled/fail-open switches, env provenance badges, and per-role tests (`api.save(roles, { changed })` reports only modified role keys and reloads after save); `<AuthGate sessionUrl="/api/auth/session" capabilitiesUrl="/api/auth/capabilities" loginPath="/login">` gates protected pages (`useSession()` exposes `{ user, loading, error, capabilities, refresh }`) and `LoginScreen` reads `return_to` via `safeReturnPath`.
 - Assistant chat: `AssistantChat` sends the last 20 messages (`historyLimit`, default `20`), aborts active requests on unmount, and appends `text_delta` parts using `readAgentSse`.
-- Schema-driven settings & assistant: `FieldRenderer` renders forms from `defineSettings` (`string`, `number`/`int`, `boolean`, `choice`, `secret`, `json`/`document`, optional `onTest`); clearing a field emits `null` (meaning delete the setting so its default applies). `ConfigManager.setIfUnchanged(key, expectedBefore, nextValue, options?)` uses atomic `ConfigStore.compareAndSet` and throws `ConfigConflictError` (`409`, `'config_conflict'`) when changed (using `updatedAt` marks for secret rows). `AssistantPage` (`/assistant`) shows the settings agent's chat and its proposals as cards over `createAssistantRoutes`; `AgentsPanel` / `agentsApi` are the Agents settings section over `createAgentDefinitionRoutes`.
+- Schema-driven settings & assistant: `FieldRenderer` renders forms from `defineSettings` (`string`, `number`/`int`, `boolean`, `choice`, `secret`, `json`/`document`, optional `onTest`); clearing a field emits `null` (meaning delete the setting so its default applies). `ConfigManager.setIfUnchanged(key, expectedBefore, nextValue, options?)` uses atomic `ConfigStore.compareAndSet` and throws `ConfigConflictError` (`409`, `'config_conflict'`) when changed (using `updatedAt` marks for secret rows). `AssistantPage` (`/assistant`) shows one chat over `createAssistantEntryRoutes`, with settings proposals (Apply/Reject) and pending data actions (Confirm/Reject) as cards; `AgentsPanel` / `agentsApi` are the Agents settings section over `createAgentDefinitionRoutes`.
 - Page frame & labels: `SuiteShell` owns the single Settings entry (shown by default at `/settings`), provides a small-screen account menu (`Settings`, `ThemeToggleButton`, `Sign out`), matches `'/'` only on `'/'` and other paths by longest `href` prefix, loads optional `version`/`build` from `/api/health` (or `health`), and uses `userLabel(session)`. Next.js services should pass `usePathname()` as `currentPath` to avoid SSR/client hydration mismatches; when omitted, `SuiteShell` reads `window.location.pathname` in an effect. `AppShell` no longer accepts the deprecated `header`, `sidebarHeader`, `sidebarFooter`, or `topbar` slots.
 - Generative widgets: `isGenerativeWidget`, `parseGenerativeWidgets`, `GenerativeWidgetRegistry` (`createGenerativeWidgetRegistry`, `getDefaultGenerativeWidgetRegistry`), and `GenerativeWidgetView` validate and render structured `card`, `table`, `chart`, `form`, and `confirm` widgets. `parseGenerativeWidgets` preserves widget order and replaces invalid entries with `{ kind: 'invalid' }` placeholders so `GenerativeWidgetView` renders an `Invalid widget payload.` notice in place alongside valid widgets. Payload limits reject `card` widgets with more than `50` actions, `table` widgets with more than `50` columns or `200` rows, `chart` widgets with more than `200` data points, and `form` widgets with more than `50` fields.
 

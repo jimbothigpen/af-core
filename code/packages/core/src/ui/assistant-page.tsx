@@ -1,8 +1,9 @@
 /**
- * The "Assistant" page of every service (`@agent-fabric/core/ui`): the chat of
- * the settings agent plus its proposals as cards. Uses the addresses of
- * `createAssistantRoutes`; the page never calls a model itself and never writes a
- * setting without the person pressing "Apply".
+ * The "Assistant" page of every service (`@agent-fabric/core/ui`): one chat, with
+ * settings proposals and pending data actions as cards. Uses the addresses of
+ * `createAssistantEntryRoutes`; the page never calls a model itself, never writes
+ * a setting without the person pressing "Apply" and never runs a pending action
+ * without "Confirm".
  */
 
 'use client';
@@ -12,12 +13,11 @@ import type { ReactNode } from 'react';
 import type { SettingsAgentDiff } from '../agent/settingsAgent.js';
 import { AssistantChat, type AssistantChatTransport } from './assistant-chat.js';
 import { cx } from './cx.js';
-import { isAdminSession } from './is-admin.js';
 import { Button } from './primitives.js';
 import { readApiError } from './read-api-error.js';
 
 export interface AssistantPageProps {
-  /** Where `createAssistantRoutes` is served. Defaults to `/api/assistant`. */
+  /** Where `createAssistantEntryRoutes` is served. Defaults to `/api/assistant`. */
   basePath?: string;
   /** Defaults to `/api/auth/session`. */
   sessionUrl?: string;
@@ -32,11 +32,27 @@ interface Proposal {
   diffs: SettingsAgentDiff[];
 }
 
+interface PendingAction {
+  id: string;
+  tool: string;
+  args: unknown;
+}
+
 type CardState = 'pending' | 'applied' | 'rejected' | 'expired' | 'failed';
 
 function isProposal(value: unknown): value is Proposal {
   const record = value as { type?: unknown; id?: unknown; diffs?: unknown } | null;
   return record?.type === undefined && typeof record?.id === 'string' && Array.isArray(record.diffs);
+}
+
+function isPendingAction(value: unknown): value is PendingAction {
+  const record = value as { type?: unknown; id?: unknown; tool?: unknown } | null;
+  return record?.type === 'pending_action' && typeof record.id === 'string' && typeof record.tool === 'string';
+}
+
+function isSignedIn(session: unknown): boolean {
+  const record = session as { authenticated?: unknown; user?: unknown } | null;
+  return record?.authenticated !== false && typeof record?.user === 'object' && record.user !== null;
 }
 
 function DiffValue({ side, value }: { side: 'before' | 'after'; value: string | null }): ReactNode {
@@ -124,6 +140,81 @@ function ProposalCard({ proposal, basePath }: { proposal: Proposal; basePath: st
   );
 }
 
+function ActionCard({ action, basePath }: { action: PendingAction; basePath: string }): ReactNode {
+  const [state, setState] = useState<CardState>('pending');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const decide = async (decision: 'confirm' | 'reject'): Promise<void> => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const response = await fetch(`${basePath}/actions/${encodeURIComponent(action.id)}/${decision}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { accept: 'application/json' },
+      });
+      if (response.ok) {
+        if (decision === 'reject') {
+          setState('rejected');
+          setMessage('Rejected. Nothing was run.');
+        } else {
+          const body = (await response.json().catch(() => null)) as { ok?: unknown; error?: unknown } | null;
+          if (body?.ok === true) {
+            setState('applied');
+            setMessage('Done.');
+          } else {
+            // The confirmation is used up, so there is no second try.
+            setState('failed');
+            setMessage(typeof body?.error === 'string' ? `Failed: ${body.error}` : 'The result is unknown.');
+          }
+        }
+      } else if (response.status === 410) {
+        setState('expired');
+        setMessage('Expired. Nothing was run.');
+      } else {
+        // A server fault may pass, so the buttons stay; a refusal is final.
+        if (response.status < 500 && response.status !== 429) setState('failed');
+        setMessage(await readApiError(response));
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <article
+      data-pending-action={action.id}
+      data-state={state}
+      className="min-w-0 space-y-2 rounded-af border border-af-light-200 p-3 text-sm dark:border-af-dark-200"
+    >
+      <h3 className="break-words font-semibold">
+        Confirm this action: <span className="break-all font-mono">{action.tool}</span>
+      </h3>
+      <pre className="min-w-0 whitespace-pre-wrap break-all font-mono text-xs">
+        {JSON.stringify(action.args, null, 2)}
+      </pre>
+      {state === 'pending' ? (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="danger" disabled={busy} onClick={() => void decide('confirm')}>
+            Confirm
+          </Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void decide('reject')}>
+            Reject
+          </Button>
+        </div>
+      ) : null}
+      {message ? (
+        <p role="status" className="break-words text-xs">
+          {message}
+        </p>
+      ) : null}
+    </article>
+  );
+}
+
 export function AssistantPage({
   basePath = '/api/assistant',
   sessionUrl = '/api/auth/session',
@@ -131,7 +222,8 @@ export function AssistantPage({
   className,
 }: AssistantPageProps = {}): ReactNode {
   const base = basePath.replace(/\/+$/, '');
-  const [admin, setAdmin] = useState<boolean | null>(null);
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
+  const [actions, setActions] = useState<PendingAction[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [noModel, setNoModel] = useState(false);
 
@@ -141,11 +233,11 @@ export function AssistantPage({
       let next = false;
       try {
         const response = await fetch(sessionUrl, { credentials: 'same-origin', headers: { accept: 'application/json' } });
-        next = response.ok && isAdminSession(await response.json());
+        next = response.ok && isSignedIn(await response.json());
       } catch {
         // Without a session reply nobody is shown the chat.
       }
-      if (current) setAdmin(next);
+      if (current) setSignedIn(next);
     })();
     return () => {
       current = false;
@@ -173,8 +265,8 @@ export function AssistantPage({
     throw new Error(await readApiError(response));
   };
 
-  if (admin === null) return <p className="text-sm">Loading…</p>;
-  if (!admin) return <p className="text-sm">Only administrators can use the assistant.</p>;
+  if (signedIn === null) return <p className="text-sm">Loading…</p>;
+  if (!signedIn) return <p className="text-sm">Sign in to use the assistant.</p>;
 
   return (
     <div data-component="assistant-page" className={cx('flex h-[75dvh] min-h-[24rem] min-w-0 flex-col gap-3', className)}>
@@ -188,14 +280,18 @@ export function AssistantPage({
       ) : null}
       <AssistantChat
         className="min-w-0 flex-1"
-        greeting="Ask about the settings of this service, or say what should change. Nothing changes until you press Apply."
+        greeting="Ask about your data or the settings of this service. A deletion waits until you press Confirm, a settings change until you press Apply."
         transport={transport}
         onEvent={(event: unknown) => {
           if (isProposal(event)) setProposals((current) => [...current, event]);
+          if (isPendingAction(event)) setActions((current) => [...current, event]);
         }}
       >
         {proposals.map((proposal) => (
           <ProposalCard key={proposal.id} proposal={proposal} basePath={base} />
+        ))}
+        {actions.map((action) => (
+          <ActionCard key={action.id} action={action} basePath={base} />
         ))}
       </AssistantChat>
     </div>

@@ -124,6 +124,9 @@ export type {
   DataAgentRoutesOptions,
 } from './dataAgentRoutes.js';
 
+export { createAssistantEntryRoutes } from './assistantEntryRoutes.js';
+export type { AssistantEntryRoutesOptions } from './assistantEntryRoutes.js';
+
 export {
   SSE_HEADERS,
   createSseResponse,

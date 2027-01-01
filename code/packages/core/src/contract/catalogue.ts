@@ -1476,7 +1476,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'data-agent',
     area: 'agent',
-    title: 'Built-in data agent with rights-gated tools and delete confirmation',
+    title: 'Built-in data agent with rights-gated tools, delete confirmation and one Assistant entry',
     exports: {
       '@agent-fabric/core/agent': [
         'DATA_AGENT_DEFINITION',
@@ -1488,6 +1488,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'DataAgentToolError',
         'actorCoversRight',
         'buildDataAgentOpenApiRoutes',
+        'createAssistantEntryRoutes',
         'createDataAgent',
         'createDataAgentHandlers',
         'createDataAgentRoutes',
@@ -1495,7 +1496,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       ],
     },
     appliesWhen:
-      'The service gives its signed-in users a built-in data agent working with its own tools, limited to their rights and asking before deleting.',
+      'The service gives its signed-in users a built-in data agent working with its own tools, limited to their rights and asking before deleting, behind the same Assistant as the settings agent.',
     replaces: ['per-service assistant chat loops with hand-rolled rights checks'],
     required: false,
   }),
