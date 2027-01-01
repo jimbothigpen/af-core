@@ -81,6 +81,8 @@ export interface DataAgentRoutesOptions {
   basePath?: string;
   csrf?: CsrfConfig | false;
   maxBodyBytes?: number;
+  /** Called with the caller just before a model runs; a thrown `PublicError` (e.g. `429`) is the answer. */
+  beforeModelCall?: (actor: Actor) => Promise<void> | void;
   actionTtlMs?: number;
   /** Overrides the saved `agent.decisions.retentionDays`. Without it and `agentSettings`, nothing is pruned. */
   retentionDays?: number;
@@ -388,6 +390,8 @@ export async function handleDataAgentChat(
       tenantId,
       onError: (error) => report(options, error, 'chat'),
     });
+
+    await options.beforeModelCall?.(actor);
 
     let agentStream;
     try {

@@ -428,6 +428,16 @@ The same call returns the protocol and A2A handlers, answered by the Assistant:
   A2A get only the one message. System messages and client tools are ignored.
 - The agent card names `publicUrl`, else `PUBLIC_URL`, else the origin of the
   request (then sent with `no-store`).
+
+Messages that reach a model are limited per actor (tenant and subject): 30 a
+minute, counted together over the Assistant chat, chat completions, AG-UI and
+A2A. Over the limit the answer is `429` (`rate_limited`) with `Retry-After`.
+Confirming or rejecting, `models` and the agent card are not counted. Change it
+with `rateLimit: { limit, windowMs, limiter }`, or turn it off with
+`rateLimit: false`. The default limiter counts in one process; with several
+instances pass `createRateLimiter({ client: redis })`. Routes mounted directly
+(`createAssistantRoutes`, `createDataAgentRoutes`) have no limit unless given
+`beforeModelCall`.
 - These handlers take no rate limit or audit hook of their own. A service that
   needs them builds the handlers of `/protocol` and `/a2a` itself.
 

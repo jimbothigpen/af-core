@@ -9,10 +9,11 @@ import type { A2aHandler } from '../a2a/types.js';
 import { createOpenAiClient, OpenAiChatModel } from '../ai/client.js';
 import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { defineModelRoles, type StandardModelRoleKey } from '../ai/standardRoles.js';
-import type { Actor } from '../auth/actor.js';
+import { normalizeTenantId, type Actor } from '../auth/actor.js';
 import type { AuditEntryInput, AuditStore } from '../auth/audit.js';
 import type { CsrfConfig } from '../auth/csrf.js';
-import { apiError } from '../ops/errors.js';
+import { createRateLimiter, type AsyncRateLimiter } from '../cache/rateLimit.js';
+import { apiError, PublicError } from '../ops/errors.js';
 import { ConfigManager } from '../config/manager.js';
 import { createDbConfigStore } from '../config/dbStore.js';
 import type { SettingsSchema } from '../config/schema.js';
@@ -28,6 +29,18 @@ import { SETTINGS_AGENT_DEFINITION } from './settingsAgent.js';
 import type { AgentSkill, AgentTool } from './types.js';
 
 export type ServiceAgentsAction = AssistantRouteAction | DataAgentRouteAction | AgentDefinitionRouteAction;
+
+const DEFAULT_RATE_LIMIT = 30;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+
+export interface ServiceAgentsRateLimit {
+  /** Messages per actor and window; default 30. */
+  limit?: number;
+  /** Default 60000. */
+  windowMs?: number;
+  /** Defaults to an in-memory limiter, which counts per process. */
+  limiter?: AsyncRateLimiter;
+}
 
 export interface ServiceAgentsOptions {
   /** Service name, with or without `af-`; tool rights use the short name, e.g. `wiki:data:read`. */
@@ -60,6 +73,12 @@ export interface ServiceAgentsOptions {
    * the origin of the card request (served uncached then).
    */
   publicUrl?: string;
+  /**
+   * Limit of the messages that reach a model, per actor, over the Assistant,
+   * chat completions, AG-UI and A2A together; over it the answer is `429`.
+   * `false` turns it off.
+   */
+  rateLimit?: ServiceAgentsRateLimit | false;
   onError?: (error: unknown, context: { step: ServiceAgentsAction }) => void;
 }
 
@@ -100,6 +119,26 @@ function savedModelRoles(service: string, db: DbClient, env: NodeJS.ProcessEnv) 
   };
 }
 
+/** Throws `429` once an actor is over the limit. */
+function modelCallLimit(service: string, options: ServiceAgentsRateLimit) {
+  const { limit = DEFAULT_RATE_LIMIT, windowMs = DEFAULT_RATE_LIMIT_WINDOW_MS } = options;
+  for (const [name, value] of Object.entries({ limit, windowMs })) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new TypeError(`createServiceAgents option "rateLimit.${name}" must be a positive integer`);
+    }
+  }
+  const limiter = options.limiter ?? createRateLimiter();
+  return async (actor: Actor): Promise<void> => {
+    const key = `agents:${service}:${normalizeTenantId(actor.tenantId)}:${actor.subject ?? 'admin'}`;
+    const decision = await limiter.check(key, { limit, windowMs });
+    if (!decision.allowed) {
+      throw new PublicError(429, 'rate_limited', 'Too many requests', {
+        retryAfter: decision.info?.retryAfter ?? Math.ceil(windowMs / 1000),
+      });
+    }
+  };
+}
+
 /**
  * Mounts the settings agent and the data agent of a service. Throws at once
  * (`DataAgentToolError`) for a tool the data agent may not have.
@@ -116,12 +155,18 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
   // Checks the tools now, not at the first message.
   createDataAgent({ service, tools, actor: {}, modelRoles });
 
+  const beforeModelCall =
+    options.rateLimit === false ? undefined : modelCallLimit(service, options.rateLimit ?? {});
+
   const shared = { db, modelRoles, authorize, audit, csrf, service, onError };
   const entryOptions = {
     settings: { ...shared, schema, manager, env },
     data: { ...shared, tools, knowledge, agentSettings: manager },
   };
-  const entry = createAssistantEntryRoutes(entryOptions);
+  const entry = createAssistantEntryRoutes({
+    settings: { ...entryOptions.settings, beforeModelCall },
+    data: { ...entryOptions.data, beforeModelCall },
+  });
 
   const protocols = createServiceProtocols({
     service,
@@ -130,10 +175,11 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
     publicUrl: options.publicUrl,
     env,
     onError,
-    chat: async (actor, request, history) => {
+    beforeModelCall,
+    chat: async (actor, request, history, counted) => {
       await saved?.load();
       // The caller is already authorised; the agents check rights and CSRF again.
-      const as = { authorize: () => actor };
+      const as = { authorize: () => actor, beforeModelCall: counted ? undefined : beforeModelCall };
       return createAssistantEntryChat({
         settings: { ...entryOptions.settings, ...as },
         data: { ...entryOptions.data, ...as },

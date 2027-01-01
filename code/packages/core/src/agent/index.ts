@@ -128,7 +128,12 @@ export { createAssistantEntryRoutes } from './assistantEntryRoutes.js';
 export type { AssistantEntryRoutesOptions } from './assistantEntryRoutes.js';
 
 export { createServiceAgents } from './serviceAgents.js';
-export type { ServiceAgents, ServiceAgentsAction, ServiceAgentsOptions } from './serviceAgents.js';
+export type {
+  ServiceAgents,
+  ServiceAgentsAction,
+  ServiceAgentsOptions,
+  ServiceAgentsRateLimit,
+} from './serviceAgents.js';
 
 export {
   SSE_HEADERS,

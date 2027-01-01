@@ -531,8 +531,6 @@ describe('createServiceAgents', () => {
                 keys.push(key);
                 return limiter.check(key, opts);
               },
-              peek: (key, opts) => limiter.peek(key, opts),
-              reset: (key) => limiter.reset(key),
             },
           },
         }),
