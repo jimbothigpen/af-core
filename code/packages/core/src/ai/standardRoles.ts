@@ -51,7 +51,7 @@ export const STANDARD_MODEL_ROLES: readonly Readonly<RoleCatalogueEntry<Standard
   role('stt', 'speech', 'Speech to text', 'Transcribes audio.'),
   role('tts', 'speech', 'Text to speech', 'Reads text aloud.'),
   role('ocr', 'document', 'OCR', 'Reads text from images and scanned documents.'),
-  // Fail-closed on purpose: without this model no text may go out unchecked.
+  // Optional: with no model, text passes through. A configured guard that fails blocks the text.
   role('pii_guard', 'document', 'PII guard', 'Checks text for personal data before it goes out.'),
 ]);
 

@@ -17,7 +17,7 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 - `@agent-fabric/models/providers` — Provider adapters (`OpenAIProvider`, `AnthropicProvider`, `GeminiProvider`, `GroqProvider`, `OllamaProvider`, `LMStudioProvider`, `LemonadeProvider`, `TransformersProvider`), `createProviderInstance`, and `getModelProvidersUIConfigSection`.
 - `@agent-fabric/models/registry` — `ModelRegistry` and `createInMemoryRegistryCache` for provider management and model discovery.
 - `@agent-fabric/models/specialists` — `extractTextWithOcr`, `synthesizeSpeech`, `transcribeAudio`, `transcribeAudioWithStt`, and `sanitizeSpeechText`.
-- `@agent-fabric/models/pii-guard` — `scrubPii` outbound query redaction with strict response validation (`hadPii` boolean; when `hadPii` is true, a non-empty `redactedText` that differs from the input). It fails closed by default: an enabled `piiGuard` role slot with no usable target or with every target failed throws `PiiUnavailableError`. Set `failOpen: true` on the slot to return the input unredacted with `degraded: true` instead. A disabled slot returns the input unchanged.
+- `@agent-fabric/models/pii-guard` — `scrubPii` outbound query redaction with strict response validation (`hadPii` boolean; when `hadPii` is true, a non-empty `redactedText` that differs from the input). The `pii_guard` role is optional: a disabled slot, or a slot with no targets, returns the input unchanged. A configured guard fails closed by default: when every target fails or has no usable endpoint, it throws `PiiUnavailableError`. A saved role setting that cannot be read (`slot.error`) throws too. Set `failOpen: true` on the slot to return the input unredacted with `degraded: true` instead.
 
 ## Core AI Adapters
 

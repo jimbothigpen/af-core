@@ -269,7 +269,7 @@ Every service has the same nine roles and can add its own. Declare them with `de
 | `stt` | `speech` | no | Speech to text |
 | `tts` | `speech` | no | Text to speech |
 | `ocr` | `document` | no | Text from images and scans |
-| `pii_guard` | `document` | no | Check for personal data. Without it no text goes out unchecked |
+| `pii_guard` | `document` | no | Check for personal data. Optional: with no model, text passes through unchecked; a configured guard that fails blocks it |
 
 ```ts
 import {
