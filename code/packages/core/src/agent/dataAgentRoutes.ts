@@ -23,7 +23,11 @@ import { apiError } from '../ops/errors.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
-import { DEFAULT_AGENT_DECISION_RETENTION_DAYS, pruneAgentDecisions } from './assistantRoutes.js';
+import {
+  AGENT_DECISION_RETENTION_SETTING_KEY,
+  DEFAULT_AGENT_DECISION_RETENTION_DAYS,
+  pruneAgentDecisions,
+} from './assistantRoutes.js';
 import {
   createBuiltInAgentRegistry,
   type AgentDefinitionSettingsStore,
@@ -76,6 +80,7 @@ export interface DataAgentRoutesOptions {
   csrf?: CsrfConfig | false;
   maxBodyBytes?: number;
   actionTtlMs?: number;
+  /** Overrides the saved `agent.decisions.retentionDays`. Without it and `agentSettings`, nothing is pruned. */
   retentionDays?: number;
   now?: () => Date;
   onError?: (error: unknown, context: { step: DataAgentRouteAction }) => void;
@@ -191,6 +196,22 @@ async function savedAgentState(options: DataAgentRoutesOptions): Promise<BuiltIn
     agents: [DATA_AGENT_DEFINITION],
     ...(options.agentSettings ? { settings: options.agentSettings } : {}),
   }).getState(DATA_AGENT_KEY);
+}
+
+/**
+ * Deletes old decision rows. The period is the `retentionDays` option, else the
+ * saved `agent.decisions.retentionDays` (90 when none is saved). Nothing is
+ * deleted when the saved value cannot be read or is not a positive number.
+ */
+async function pruneDecisions(options: DataAgentRoutesOptions, now: () => Date): Promise<void> {
+  let retentionDays = options.retentionDays;
+  if (retentionDays === undefined) {
+    if (!options.agentSettings) return;
+    await options.agentSettings.load?.();
+    const raw = options.agentSettings.get(AGENT_DECISION_RETENTION_SETTING_KEY);
+    retentionDays = raw === undefined ? DEFAULT_AGENT_DECISION_RETENTION_DAYS : Number(raw);
+  }
+  await pruneAgentDecisions(options.db, { retentionDays, now });
 }
 
 const disabled = (): Response =>
@@ -447,10 +468,7 @@ export async function handleDataAgentChat(
               }),
             };
           }
-          await pruneAgentDecisions(options.db, {
-            retentionDays: options.retentionDays ?? DEFAULT_AGENT_DECISION_RETENTION_DAYS,
-            now: nowFn,
-          }).catch(() => undefined);
+          await pruneDecisions(options, nowFn).catch((error: unknown) => report(options, error, 'chat'));
         }
         yield { event: event.type, data: JSON.stringify(event) };
       }

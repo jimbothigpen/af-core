@@ -162,7 +162,12 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     function setup(
       baseUrl: string,
       tools: AgentTool[],
-      opts: { configured?: boolean; now?: () => Date; csrf?: DataAgentRoutesOptions['csrf'] } = {},
+      opts: {
+        configured?: boolean;
+        now?: () => Date;
+        csrf?: DataAgentRoutesOptions['csrf'];
+        agentSettings?: DataAgentRoutesOptions['agentSettings'];
+      } = {},
     ) {
       const roles = defineModelRoles('wiki', {
         env: opts.configured === false ? {} : { AF_WIKI_ROLE_AGENT: 'fake::fake-model' },
@@ -182,6 +187,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         audit: (entry) => void audit.push(entry),
         ...(opts.now ? { now: opts.now } : {}),
         ...(opts.csrf !== undefined ? { csrf: opts.csrf } : {}),
+        ...(opts.agentSettings ? { agentSettings: opts.agentSettings } : {}),
         onError: () => undefined,
       });
       return { route };
@@ -482,6 +488,79 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(body.error).toBe('no_model_for_role');
       expect(server.requests).toHaveLength(0);
       expect(await queryDecisionRows(client)).toHaveLength(0);
+    });
+
+    /** Whether the model has answered the current chat of {@link oldRowSurvives}. */
+    let modelAnswered = false;
+
+    /** Makes one decision row aged `ageDays`, chats again and returns whether the old row is still there. */
+    async function oldRowSurvives(
+      ageDays: number,
+      agentSettings?: DataAgentRoutesOptions['agentSettings'],
+    ): Promise<boolean> {
+      const server = await startFakeModelServer(() => {
+        modelAnswered = true;
+        return { content: 'Done.' };
+      });
+      closers.push(server.close);
+      let time = Date.now() - ageDays * 24 * 60 * 60 * 1000;
+      const { route } = setup(server.baseUrl, [deletePageTool([])], {
+        now: () => new Date(time),
+        ...(agentSettings ? { agentSettings } : {}),
+      });
+      modelAnswered = false;
+      await readSseEvents(await route(post('/chat', 'alice', { input: 'old' })));
+      time = Date.now();
+      modelAnswered = false;
+      await readSseEvents(await route(post('/chat', 'alice', { input: 'new' })));
+      const inputs = (await queryDecisionRows(client)).map((row) => row.input);
+      expect(inputs).toContain('new');
+      return inputs.includes('old');
+    }
+
+    const savedRetention = (value: string | undefined): DataAgentRoutesOptions['agentSettings'] => ({
+      get: (key) => (key === 'agent.decisions.retentionDays' ? value : undefined),
+    });
+
+    it('keeps decision rows for the saved retention period', async () => {
+      expect(await oldRowSurvives(120, savedRetention('365'))).toBe(true);
+    });
+
+    it('prunes decision rows older than the saved retention period', async () => {
+      expect(await oldRowSurvives(40, savedRetention('30'))).toBe(false);
+    });
+
+    it('prunes after 90 days when the settings are read and no retention is saved', async () => {
+      expect(await oldRowSurvives(120, savedRetention(undefined))).toBe(false);
+    });
+
+    it('deletes nothing when reading the saved retention fails', async () => {
+      const unreadable: DataAgentRoutesOptions['agentSettings'] = {
+        get: (key) => {
+          if (key === 'agent.decisions.retentionDays') throw new Error('unreadable');
+          return undefined;
+        },
+      };
+      expect(await oldRowSurvives(120, unreadable)).toBe(true);
+    });
+
+    it('deletes nothing when the settings cannot be loaded for pruning', async () => {
+      const failing: DataAgentRoutesOptions['agentSettings'] = {
+        get: () => undefined,
+        // Loading works until the model has answered, so only the load before pruning fails.
+        load: async () => {
+          if (modelAnswered) throw new Error('database down');
+        },
+      };
+      expect(await oldRowSurvives(120, failing)).toBe(true);
+    });
+
+    it('deletes nothing when the saved retention is not a number', async () => {
+      expect(await oldRowSurvives(120, savedRetention('a year'))).toBe(true);
+    });
+
+    it('deletes nothing when there is no settings store to read the retention from', async () => {
+      expect(await oldRowSurvives(120)).toBe(true);
     });
 
     it('documents all data agent endpoints in OpenAPI with bearerAuth and cookieAuth', () => {

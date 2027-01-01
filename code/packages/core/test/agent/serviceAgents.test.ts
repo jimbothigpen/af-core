@@ -175,6 +175,19 @@ describe('createServiceAgents', () => {
     expect((await agents(send('/api/agents', null, undefined, 'GET'))).status).toBe(401);
   });
 
+  it('keeps data agent decisions for the saved retention period', async () => {
+    const { assistant } = createServiceAgents(options());
+    await manager.set('agent.decisions.retentionDays', '365');
+    const ask = async (input: string) =>
+      events(await assistant(send('/api/assistant/chat', 'user', { input })));
+    await ask('old');
+    if (db.backend !== 'sqlite') throw new Error('expected sqlite');
+    db.sqlite.prepare('UPDATE af_agent_decisions SET created_at = ?').run(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    await ask('new');
+    const rows = db.sqlite.prepare('SELECT input FROM af_agent_decisions ORDER BY created_at').all();
+    expect(rows).toEqual([{ input: 'old' }, { input: 'new' }]);
+  });
+
   it('uses the model saved for the role over the environment', async () => {
     const { assistant } = createServiceAgents(options());
     await new ConfigManager({ store: createDbConfigStore(db), env: {} }).set(
