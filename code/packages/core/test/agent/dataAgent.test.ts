@@ -231,6 +231,50 @@ describe('createDataAgent construction', () => {
     expect(() => build(dataTool({ name: 'list_keys', right: 'keys:data:read' }))).not.toThrow();
   });
 
+  it('accepts only read tools for every name of the af-keys service', () => {
+    for (const service of ['keys', 'af-keys', 'af_keys', 'AF-Keys', 'afkeys']) {
+      const build = (tool: AgentTool) => () =>
+        createDataAgent({
+          service,
+          actor: { subject: 'alice', scopes: ['*'] },
+          modelRoles: unusedModelRoles,
+          tools: [tool],
+        });
+      for (const right of [
+        `${service}:grants:write`,
+        `${service}:api-keys:write`,
+        `${service}:tokens:write`,
+        `${service}:roles:write`,
+        `${service}:data:delete`,
+        `${service}:data:run`,
+        `${service}:data:approve`,
+      ]) {
+        expect(build(dataTool({ name: 'change', right })), right).toThrow(/only read tools/i);
+      }
+      const destructive = dataTool({ name: 'purge', right: `${service}:data:read`, destructive: true });
+      expect(build(destructive), service).toThrow(/only read tools/i);
+      expect(build(dataTool({ name: 'list_grants', right: `${service}:grants:read` })), service).not.toThrow();
+    }
+  });
+
+  it('refuses a right in the settings area for every service', () => {
+    for (const service of ['wiki', 'keys']) {
+      for (const verb of ['read', 'write']) {
+        const right = `${service}:settings:${verb}`;
+        expect(
+          () =>
+            createDataAgent({
+              service,
+              actor: { subject: 'alice', scopes: ['*'] },
+              modelRoles: unusedModelRoles,
+              tools: [dataTool({ name: 'forbidden', right })],
+            }),
+          right,
+        ).toThrow(/settings, keys or rights/i);
+      }
+    }
+  });
+
   it('throws 409 NoModelForRoleError when no model is configured for the role', async () => {
     const agent = createDataAgent({
       service: 'wiki',
