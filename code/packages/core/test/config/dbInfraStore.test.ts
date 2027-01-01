@@ -223,6 +223,72 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(readFileSync(file, 'utf8')).toBe(content);
     });
 
+    it('refuses to save over an unreadable bootstrap.json while another read runs', async () => {
+      writeFileSync(file, '{ not json');
+      let calls = 0;
+      let release!: () => void;
+      let reached!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const started = new Promise<void>((resolve) => (reached = resolve));
+      let concurrent: Promise<unknown> | undefined;
+      // Call 2 is save() after its own read: start a second read there and hold it inside its import.
+      const store: ReturnType<typeof create> = create({
+        onImportError: () => {},
+        environment: async () => {
+          const call = ++calls;
+          if (call === 2) {
+            concurrent = store.saved();
+            await started;
+          }
+          if (call === 3) {
+            reached();
+            await held;
+          }
+          return fromEnv();
+        },
+      });
+      try {
+        await expect(store.save({ redis: { ...fromEnv().redis, db: 9 } })).rejects.toThrow(/bootstrap\.json/);
+        expect(await rows()).toEqual([]);
+      } finally {
+        release();
+        await concurrent;
+      }
+    });
+
+    const patchRedis = (store: ReturnType<typeof create>) =>
+      createInfraSettingsRoutes({
+        authorize: () => createActor({ subject: 'root', roles: ['admin'] }),
+        audit: () => {},
+        env: {},
+        csrf: false,
+        store,
+      })(new Request('https://app.test/api/infra-settings', { method: 'PATCH', body: JSON.stringify({ redis: { db: 9 } }) }));
+
+    it('answers a save over an unreadable bootstrap.json with a 400 that names the cause', async () => {
+      writeFileSync(file, '{"redis":{"password":"super-secret-value"}');
+      const response = await patchRedis(create({ onImportError: () => {} }));
+      expect(response.status).toBe(400);
+      const body = await response.text();
+      expect(body).toContain('bootstrap.json');
+      expect(body).toContain('invalid JSON');
+      expect(body).not.toContain('super-secret-value');
+      expect(body).not.toContain(dir);
+      expect(await rows()).toEqual([]);
+    });
+
+    it('answers a save with values to import and no APP_ENCRYPTION_KEY with a 400 that names the key', async () => {
+      writeFileSync(file, JSON.stringify({ redis: { password: 'super-secret-value' } }));
+      const response = await patchRedis(create({ env: { AF_BOOTSTRAP_PATH: file }, onImportError: () => {} }));
+      expect(response.status).toBe(400);
+      const body = await response.text();
+      expect(body).toContain('APP_ENCRYPTION_KEY');
+      expect(body).toContain('bootstrap.json');
+      expect(body).not.toContain('super-secret-value');
+      expect(body).not.toContain(dir);
+      expect(await rows()).toEqual([]);
+    });
+
     it('saves normally when bootstrap.json is missing', async () => {
       expect(readdirSync(dir)).toEqual([]);
       await create().save({ redis: { ...fromEnv().redis, db: 3 } });
