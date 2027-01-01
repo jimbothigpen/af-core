@@ -17,7 +17,7 @@
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs, usage, ALL_CHECK_NAMES } from './args.js';
 import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
 import { httpCheck } from './http.js';
@@ -76,13 +76,25 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
     checks.push({ name: 'build', check: commandCheck('build', ['npm', 'run', 'build', '--silent']) });
   }
 
-  checks.push({ name: 'scrub', check: scrubCheck([dir, ...options.scrubDirs]) });
+  const repoRoot = options.repoRoot === undefined ? undefined : resolve(options.repoRoot);
+  const absDir = resolve(dir);
+  const dirInRepoRoot = repoRoot !== undefined && repoRoot !== absDir && (() => {
+    const rel = relative(repoRoot, absDir);
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  })();
+  const scrubDirs = repoRoot === undefined || repoRoot === absDir
+    ? [dir, ...options.scrubDirs]
+    : dirInRepoRoot
+      ? [repoRoot, ...options.scrubDirs]
+      : [dir, repoRoot, ...options.scrubDirs];
+
+  checks.push({ name: 'scrub', check: scrubCheck(scrubDirs) });
   checks.push({ name: 'tool-prefix', check: toolPrefixCheck(dir) });
   checks.push({ name: 'supplied', check: suppliedCheck(dir) });
   checks.push({ name: 'oidc-roles', check: oidcRolesCheck(dir, { baseUrl: options.url }) });
   checks.push({ name: 'settings-sections', check: settingsSectionsCheck(dir) });
 checks.push({ name: 'model-roles', check: modelRolesCheck(dir) });
-  checks.push({ name: 'local-state', check: localStateCheck(dir) });
+  checks.push({ name: 'local-state', check: localStateCheck(dir, { repoRoot }) });
   // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
     checks.push({
@@ -308,9 +320,10 @@ export async function main(argv: readonly string[]): Promise<number> {
     const readsFiles = new Set([...wanted].filter((name) => allowed.has(name)));
     // `oidc-roles` and `local-state` run by default, so they alone have something to check only in a
     // service that uses OIDC or has a Dockerfile, compose file or spec.
+    const repoRoot = options.repoRoot === undefined ? undefined : resolve(options.repoRoot);
     const nothing = !options.only && existsSync(options.dir) && [...readsFiles].every((name) =>
       (name === 'oidc-roles' && !scanOidcRoles(options.dir).oidc) ||
-      (name === 'local-state' && checkLocalState(options.dir).files === 0));
+      (name === 'local-state' && checkLocalState(options.dir, { repoRoot }).files === 0));
     if (existsSync(options.dir) && readsFiles.size > 0 && !nothing) wanted = readsFiles;
     else {
       process.stderr.write(`af-verify: no package.json in ${options.dir}\n`);

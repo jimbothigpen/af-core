@@ -401,6 +401,18 @@ describe('createReranker with a /rerank endpoint', () => {
     expect(result.results.map((r) => r.score)).toEqual([0, 0, 0, 0]);
   });
 
+  it('strips server body and network error text from endpoint reason, keeping HTTP status only', async () => {
+    const httpErr = await createReranker(
+      endpoint('HTTP 502 Bad Gateway: {"error":"internal stack trace"}'),
+    ).rerank({ query: QUERY, documents: docs(4) });
+    expect(httpErr.reason).toBe('HTTP 502');
+
+    const netErr = await createReranker(
+      endpoint('Reranker network error: connect ECONNREFUSED 10.0.0.1:8080'),
+    ).rerank({ query: QUERY, documents: docs(4) });
+    expect(netErr.reason).toBe('failed');
+  });
+
   it('asks the chat model when the endpoint cannot rerank', async () => {
     const model = new FakeChatModel('chat', [chatScores]);
     const result = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });

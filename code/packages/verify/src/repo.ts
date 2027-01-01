@@ -309,10 +309,8 @@ function checkAddresses(dir: string, add: Add): void {
   }
 }
 
-function checkWorkflows(repoRoot: string, dir: string, add: Add): void {
-  const roots = repoRoot === dir ? [dir] : [repoRoot, dir];
-  const root = roots.find((candidate) => read(candidate, WORKFLOW) !== undefined);
-  const workflow = root === undefined ? undefined : read(root, WORKFLOW);
+function checkWorkflows(repoRoot: string, add: Add): void {
+  const workflow = read(repoRoot, WORKFLOW);
   if (workflow !== standardFile(WORKFLOW)) {
     add(11, WORKFLOW, workflow === undefined ? 'missing' : 'differs from the template', 'the template\'s file unchanged');
   }
@@ -362,7 +360,7 @@ export function checkRepo(dir: string, options: RepoOptions = {}): RepoReport {
   if (manifest) checkPackage(manifest, add);
   checkImage(dir, repoRoot, manifest !== undefined, add);
   checkAddresses(dir, add);
-  checkWorkflows(repoRoot, dir, add);
+  checkWorkflows(repoRoot, add);
 
   const exceptions = loadExceptions(dir, repoRoot, errors);
   const covered = new Set<RepoFinding>();

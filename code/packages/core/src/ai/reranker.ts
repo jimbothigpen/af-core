@@ -265,13 +265,32 @@ interface RankInput {
   signal: AbortSignal;
 }
 
+const SAFE_REASONS = new Set([
+  'too_few_candidates',
+  'no_model',
+  'busy',
+  'failed',
+  'truncated',
+  'unsupported_model',
+  'aborted',
+]);
+
+function sanitizeReason(raw?: string): string {
+  if (!raw) return 'failed';
+  if (SAFE_REASONS.has(raw)) return raw;
+  const http = /^HTTP\s+(\d{3})\b/i.exec(raw.trim());
+  if (http) return `HTTP ${http[1]}`;
+  if (/\btimed?\s*out\b/i.test(raw)) return 'timed_out';
+  return 'failed';
+}
+
 async function rankWithEndpoint(endpoint: RerankEndpoint, input: RankInput): Promise<Ranking> {
   const { query, documents, maxDocChars, timeoutMs, signal } = input;
   const result = await endpoint.rerank(
     { query, documents },
     { signal, timeoutMs, maxDocs: documents.length, maxDocChars, skipThreshold: 0 },
   );
-  if (result.failOpen || result.skipped) return { reason: result.reason ?? 'failed' };
+  if (result.failOpen || result.skipped) return { reason: sanitizeReason(result.reason) };
   return { order: result.results.map(({ index, score }) => ({ index, score })) };
 }
 
@@ -407,7 +426,7 @@ export function createReranker(
             reranked: false,
             skipped: false,
             failOpen: true,
-            reason: ranking.reason,
+            reason: sanitizeReason(ranking.reason),
           };
         }
         const ranked = ranking.order.map(({ index, score }) => ({ ...original[index]!, score }));

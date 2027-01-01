@@ -38,14 +38,18 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Whether the service depends on core; a web interface is not needed. */
-function applies(files: readonly string[], dir: string): boolean {
+function applies(files: readonly string[], dir: string, errors: string[]): boolean {
 const declared = new Set(files
 .filter((file) => basename(file) === 'package.json' && !TEST_PATH_RE.test(file))
 .flatMap((file) => {
+const raw = readFileSync(join(dir, file), 'utf8');
 try {
-const manifest = JSON.parse(readFileSync(join(dir, file), 'utf8')) as Record<string, object | undefined> | null;
-return Object.keys({ ...manifest?.devDependencies, ...manifest?.dependencies });
-} catch {
+const manifest = JSON.parse(raw) as Record<string, object | undefined> | null;
+return Object.keys({ ...manifest?.devDependencies, ...manifest?.dependencies, ...manifest?.peerDependencies });
+} catch (error) {
+if (raw.includes(CORE)) {
+errors.push(`invalid ${file}: ${error instanceof Error ? error.message : String(error)}`);
+}
 return [];
 }
 }));
@@ -93,12 +97,44 @@ if (t.isStringLiteral(key) || t.isNoSubstitutionTemplateLiteral(key)) declared.k
 }
 }
 
+function isStandardRolesMap(node: ts.Expression): boolean {
+const t = getTs();
+if (!t.isCallExpression(node) || !t.isPropertyAccessExpression(node.expression)) return false;
+if (node.expression.name.text !== 'map') return false;
+const target = unwrap(node.expression.expression);
+if (!t.isIdentifier(target) || target.text !== STANDARD_LIST || node.arguments.length === 0) return false;
+const cb = unwrap(node.arguments[0]!);
+if (!t.isArrowFunction(cb) && !t.isFunctionExpression(cb)) return false;
+if (cb.parameters.length === 0) return false;
+const param = cb.parameters[0]!.name;
+let returned: ts.Expression | undefined;
+if (t.isBlock(cb.body)) {
+const ret = cb.body.statements.find((s): s is ts.ReturnStatement => t.isReturnStatement(s));
+returned = ret?.expression ? unwrap(ret.expression) : undefined;
+} else {
+returned = unwrap(cb.body);
+}
+if (!returned) return false;
+if (t.isIdentifier(param)) {
+return t.isPropertyAccessExpression(returned) && t.isIdentifier(returned.expression)
+&& returned.expression.text === param.text && returned.name.text === 'key';
+}
+if (t.isObjectBindingPattern(param)) {
+return t.isIdentifier(returned) && returned.text === 'key';
+}
+return false;
+}
+
 /** What the array argument of a role builder gives, following spreads of constants of the same file. */
 function readList(expression: ts.Expression, declared: Declared, seen = new Set<ts.Node>()): void {
 const t = getTs();
 const node = unwrap(expression);
 if (seen.has(node)) return;
 seen.add(node);
+if (isStandardRolesMap(node)) {
+declared.standard = true;
+return;
+}
 if (t.isIdentifier(node)) {
 const value = constant(node);
 if (value) readList(value, declared, seen);
@@ -116,10 +152,10 @@ addDefinition(element, declared);
 }
 }
 
-/** What the running source declares: with `defineModelRoles`, the standard roles come along. */
-function declaredRoles(running: readonly Scan[]): Declared {
+/** What the running source declares per builder call: each list is evaluated on its own. */
+function declaredRoles(running: readonly Scan[]): Declared[] {
 const t = getTs();
-const declared: Declared = { keys: new Set(), standard: false };
+const lists: Declared[] = [];
 for (const { source, imports } of running) {
 if (!imports.some((item) => item.module.startsWith(CORE))) continue;
 // A renamed import keeps the local name.
@@ -134,13 +170,16 @@ if (!t.isCallExpression(node) || node.arguments.length === 0) return;
 const callee = node.expression;
 const name = t.isPropertyAccessExpression(callee) ? callee.name.text : t.isIdentifier(callee) ? callee.text : '';
 const builder = renamed.get(name) ?? name;
-if (builder === BUILDER) declared.standard = true;
-else if ((CATALOGUE_BUILDERS as readonly string[]).includes(builder) && node.arguments.length > 1) {
+if (builder === BUILDER) {
+lists.push({ keys: new Set(), standard: true });
+} else if ((CATALOGUE_BUILDERS as readonly string[]).includes(builder) && node.arguments.length > 1) {
+const declared: Declared = { keys: new Set(), standard: false };
 readList(node.arguments[1]!, declared);
+lists.push(declared);
 }
 });
 }
-return declared;
+return lists;
 }
 
 /** The approved exceptions of af-verify.json, by id. */
@@ -184,21 +223,26 @@ return approved;
 const WHY =
 'every service that depends on @agent-fabric/core offers every standard model role in settings, ' +
 'web interface or not, even when it has no use for it. Declare them all with defineModelRoles ' +
-'(it always includes the standard roles), pass them to defineRoleCatalogue or defineServiceRoles';
+'(it always includes the standard roles), pass [...STANDARD_MODEL_ROLES] to defineRoleCatalogue, ' +
+'or pass STANDARD_MODEL_ROLES.map((r) => r.key) to defineServiceRoles';
 
 /** What is wrong; empty for a service that declares every standard role, or does not depend on core. */
 export function checkModelRoles(dir: string): string[] {
 const files = collectFiles(dir);
 const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
 const running = scans.filter(({ source }) => !TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file));
-if (!applies(files, dir)) return [];
-
 const errors: string[] = [];
+if (!applies(files, dir, errors)) return errors;
+
 const approved = loadExceptions(dir, errors);
-const declared = declaredRoles(running);
+const lists = declaredRoles(running);
 const how = (id: string): string =>
 `or add an approved exception "${id}" to modelRoles.exceptions in af-verify.json (reason, approvedBy)`;
-const lacking = declared.standard ? [] : STANDARD.filter((key) => !declared.keys.has(key));
+const lacking = lists.length === 0
+? [...STANDARD]
+: lists
+.map((declared) => (declared.standard ? [] : STANDARD.filter((key) => !declared.keys.has(key))))
+.reduce((best, cur) => (cur.length < best.length ? cur : best));
 
 for (const key of lacking) {
 if (approved.has(key)) continue;
