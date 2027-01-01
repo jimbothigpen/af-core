@@ -21,16 +21,51 @@ import {
 } from '@agent-fabric/core/db';
 import { createOpenApiDocument } from '@agent-fabric/core/ops';
 import {
+  BaseModelProvider,
   MODEL_KINDS,
   ModelRegistry,
   buildProviderOpenApiRoutes,
   createConfigManagerProviderStore,
   createProviderRoutes,
+  type ProviderConstructor,
+  type UIConfigField,
 } from '../src/index.js';
 
 const ENCRYPTION_KEY = 'a'.repeat(64);
 const SECRET_API_KEY = 'test-super-secret-test-key-123456';
 const SECOND_API_KEY = 'test-updated-secret-test-key-789012';
+const SECRET_REFERENCE = 'bao:secret/providers/openai#apiKey';
+const OTHER_ORIGIN = 'http://192.0.2.10:8000/v1';
+
+class PasscodeProvider extends BaseModelProvider<Record<string, any>> {
+  async getDefaultModels() {
+    return { chat: [], embedding: [] };
+  }
+  async getModelList() {
+    return { chat: [], embedding: [] };
+  }
+  async loadChatModel(): Promise<never> {
+    throw new Error('not used');
+  }
+  async loadEmbeddingModel(): Promise<never> {
+    throw new Error('not used');
+  }
+  static override parseAndValidate(raw: any) {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error('Invalid config provided. Expected object');
+    }
+    return { ...raw };
+  }
+  static override getProviderConfigFields(): UIConfigField[] {
+    return [
+      { type: 'string', name: 'Base URL', key: 'baseURL', required: true, description: '', scope: 'server' },
+      { type: 'password', name: 'Passcode', key: 'passcode', required: false, description: '', scope: 'server' },
+    ];
+  }
+  static override getProviderMetadata() {
+    return { key: 'passcode', name: 'Passcode' };
+  }
+}
 
 function createInMemoryPubSub(): {
   hookFor: () => RedisInvalidationHook;
@@ -174,6 +209,7 @@ describe('providerRoutes', () => {
           authMethod: 'oidc',
         }),
         service?: string,
+        providerTypes?: Record<string, ProviderConstructor<any>>,
       ) {
         let currentActor: Actor | null = initialActor;
         const store = createDbConfigStore(client);
@@ -186,9 +222,13 @@ describe('providerRoutes', () => {
         await configManager.load();
         await configManager.subscribe();
 
-        const providerStore = createConfigManagerProviderStore(configManager);
+        const providerStore = createConfigManagerProviderStore(
+          configManager,
+          providerTypes ? { providers: providerTypes } : undefined,
+        );
         const registry = new ModelRegistry({
           ...providerStore,
+          ...(providerTypes ? { providers: providerTypes } : {}),
           onError: () => {},
         });
         const unsubscribe = configManager.onChange(() => {
@@ -218,6 +258,17 @@ describe('providerRoutes', () => {
             configManager.unsubscribe();
           },
         };
+      }
+
+      type TestInstance = Awaited<ReturnType<typeof setupInstance>>;
+
+      async function storedProviderConfig(inst: TestInstance, id: string): Promise<Record<string, unknown>> {
+        const doc = await inst.configManager.getFreshDocument<{
+          providers: Array<{ id: string; config: Record<string, unknown> }>;
+        }>('models.providers');
+        const provider = doc?.providers.find((p) => p.id === id);
+        expect(provider).toBeDefined();
+        return provider!.config;
       }
 
       it('enforces admin right (403) and authentication (401) on all six handlers', async () => {
@@ -514,6 +565,272 @@ describe('providerRoutes', () => {
           const auditSerialized = JSON.stringify(inst.audit.rows);
           expect(auditSerialized).not.toContain(SECRET_API_KEY);
           expect(auditSerialized).not.toContain(SECOND_API_KEY);
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('keeps a stored plain apiKey when the update omits it or sends an empty string', async () => {
+        const inst = await setupInstance();
+        try {
+          const createdRes = await inst.router(
+            jsonReq('/api/providers', 'POST', {
+              type: 'openai',
+              name: 'Keep Plain Key',
+              config: { apiKey: SECRET_API_KEY, baseURL: fakeBaseUrl },
+            }),
+          );
+          expect(createdRes.status).toBe(201);
+          const created = (await createdRes.json()) as { id: string };
+
+          for (const config of [
+            { baseURL: fakeBaseUrl },
+            { apiKey: '', baseURL: fakeBaseUrl },
+          ]) {
+            const res = await inst.router(jsonReq(`/api/providers/${created.id}`, 'PATCH', { config }));
+            expect(res.status).toBe(200);
+            expect(((await res.json()) as { config: Record<string, unknown> }).config.apiKey).toBe(REDACTED);
+            expect((await storedProviderConfig(inst, created.id)).apiKey).toBe(SECRET_API_KEY);
+          }
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('keeps a stored secret reference when the update omits it or sends an empty string', async () => {
+        const inst = await setupInstance();
+        try {
+          const createdRes = await inst.router(
+            jsonReq('/api/providers', 'POST', {
+              type: 'openai',
+              name: 'Keep Secret Reference',
+              config: { apiKey: SECRET_REFERENCE, baseURL: fakeBaseUrl },
+            }),
+          );
+          expect(createdRes.status).toBe(201);
+          const created = (await createdRes.json()) as { id: string };
+
+          for (const config of [
+            { baseURL: fakeBaseUrl },
+            { apiKey: '', baseURL: fakeBaseUrl },
+          ]) {
+            const res = await inst.router(jsonReq(`/api/providers/${created.id}`, 'PATCH', { config }));
+            expect(res.status).toBe(200);
+            expect(((await res.json()) as { config: Record<string, unknown> }).config.apiKey).toBe(REDACTED);
+            expect((await storedProviderConfig(inst, created.id)).apiKey).toBe(SECRET_REFERENCE);
+          }
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('clears a secret only with JSON null, applying registry secret fields beyond apiKey', async () => {
+        const inst = await setupInstance(createInMemoryPubSub(), undefined, undefined, {
+          passcode: PasscodeProvider,
+        });
+        try {
+          const baseURL = 'http://192.0.2.10:8000/v1';
+          const createdRes = await inst.router(
+            jsonReq('/api/providers', 'POST', {
+              type: 'passcode',
+              name: 'Passcode Provider',
+              config: { passcode: 'passcode-secret-1', baseURL },
+            }),
+          );
+          expect(createdRes.status).toBe(201);
+          const created = (await createdRes.json()) as { id: string };
+
+          for (const config of [
+            { baseURL },
+            { passcode: '', baseURL },
+          ]) {
+            const res = await inst.router(jsonReq(`/api/providers/${created.id}`, 'PATCH', { config }));
+            expect(res.status).toBe(200);
+            expect((await storedProviderConfig(inst, created.id)).passcode).toBe('passcode-secret-1');
+          }
+
+          const cleared = await inst.router(
+            jsonReq(`/api/providers/${created.id}`, 'PATCH', {
+              config: { passcode: null, baseURL },
+            }),
+          );
+          expect(cleared.status).toBe(200);
+          const clearedConfig = await storedProviderConfig(inst, created.id);
+          expect(clearedConfig.passcode).toBeUndefined();
+          expect('passcode' in clearedConfig).toBe(false);
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('keeps keyless providers working without a stored secret', async () => {
+        const inst = await setupInstance();
+        try {
+          const createdRes = await inst.router(
+            jsonReq('/api/providers', 'POST', {
+              type: 'openai',
+              name: 'Keyless OpenAI-Compatible',
+              config: { baseURL: fakeBaseUrl },
+            }),
+          );
+          expect(createdRes.status).toBe(201);
+          const created = (await createdRes.json()) as { id: string };
+          expect((await storedProviderConfig(inst, created.id)).apiKey).toBe('not-needed');
+
+          const patched = await inst.router(
+            jsonReq(`/api/providers/${created.id}`, 'PATCH', {
+              name: 'Keyless Renamed',
+              config: { baseURL: fakeBaseUrl },
+            }),
+          );
+          expect(patched.status).toBe(200);
+          expect((await storedProviderConfig(inst, created.id)).apiKey).toBe('not-needed');
+
+          const moved = await inst.router(
+            jsonReq(`/api/providers/${created.id}`, 'PATCH', {
+              config: { baseURL: OTHER_ORIGIN },
+            }),
+          );
+          expect(moved.status).toBe(200);
+          const movedConfig = await storedProviderConfig(inst, created.id);
+          expect(movedConfig.baseURL).toBe(OTHER_ORIGIN);
+          expect(movedConfig.apiKey).toBe('not-needed');
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('refuses to reuse a stored key on a new address unless the update clears it', async () => {
+        const inst = await setupInstance();
+        try {
+          const createdRes = await inst.router(
+            jsonReq('/api/providers', 'POST', {
+              type: 'openai',
+              name: 'Move Origin',
+              config: { apiKey: SECRET_API_KEY, baseURL: fakeBaseUrl },
+            }),
+          );
+          expect(createdRes.status).toBe(201);
+          const created = (await createdRes.json()) as { id: string };
+
+          for (const config of [
+            { baseURL: OTHER_ORIGIN },
+            { apiKey: '', baseURL: OTHER_ORIGIN },
+            { apiKey: REDACTED, baseURL: OTHER_ORIGIN },
+          ]) {
+            const res = await inst.router(jsonReq(`/api/providers/${created.id}`, 'PATCH', { config }));
+            expect(res.status).toBe(400);
+            expect(await res.json()).toMatchObject({
+              error: 'validation_error',
+              message: 'Enter "apiKey" again for a new address',
+            });
+          }
+          expect((await storedProviderConfig(inst, created.id))).toMatchObject({
+            apiKey: SECRET_API_KEY,
+            baseURL: fakeBaseUrl,
+          });
+
+          const cleared = await inst.router(
+            jsonReq(`/api/providers/${created.id}`, 'PATCH', {
+              config: { apiKey: null, baseURL: OTHER_ORIGIN },
+            }),
+          );
+          expect(cleared.status).toBe(200);
+          const clearedConfig = await storedProviderConfig(inst, created.id);
+          expect(clearedConfig.baseURL).toBe(OTHER_ORIGIN);
+          expect(clearedConfig.apiKey).toBe('not-needed');
+          expect(clearedConfig.apiKey).not.toBe(SECRET_API_KEY);
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('refuses to reuse a stored secret reference on a new address when the key is omitted', async () => {
+        const inst = await setupInstance();
+        try {
+          const createdRes = await inst.router(
+            jsonReq('/api/providers', 'POST', {
+              type: 'openai',
+              name: 'Move Secret Reference',
+              config: { apiKey: SECRET_REFERENCE, baseURL: fakeBaseUrl },
+            }),
+          );
+          expect(createdRes.status).toBe(201);
+          const created = (await createdRes.json()) as { id: string };
+
+          for (const config of [
+            { baseURL: OTHER_ORIGIN },
+            { apiKey: '', baseURL: OTHER_ORIGIN },
+          ]) {
+            const res = await inst.router(jsonReq(`/api/providers/${created.id}`, 'PATCH', { config }));
+            expect(res.status).toBe(400);
+            expect(await res.json()).toMatchObject({
+              error: 'validation_error',
+              message: 'Enter "apiKey" again for a new address',
+            });
+          }
+          expect((await inst.router(
+            jsonReq(`/api/providers/${created.id}`, 'PATCH', {
+              config: { baseURL: fakeBaseUrl },
+            }),
+          )).status).toBe(200);
+          expect((await storedProviderConfig(inst, created.id)).apiKey).toBe(SECRET_REFERENCE);
+        } finally {
+          inst.dispose();
+        }
+      });
+
+      it('applies the new-address rule and explicit clear to any registry secret field', async () => {
+        const inst = await setupInstance(createInMemoryPubSub(), undefined, undefined, {
+          passcode: PasscodeProvider,
+        });
+        try {
+          const firstURL = 'http://192.0.2.10:8000/v1';
+          const secondURL = 'http://192.0.2.11:8000/v1';
+          const createdRes = await inst.router(
+            jsonReq('/api/providers', 'POST', {
+              type: 'passcode',
+              name: 'Move Passcode',
+              config: { passcode: 'passcode-secret-2', baseURL: firstURL },
+            }),
+          );
+          expect(createdRes.status).toBe(201);
+          const created = (await createdRes.json()) as { id: string };
+
+          for (const config of [
+            { baseURL: secondURL },
+            { passcode: '', baseURL: secondURL },
+          ]) {
+            const res = await inst.router(jsonReq(`/api/providers/${created.id}`, 'PATCH', { config }));
+            expect(res.status).toBe(400);
+            expect(await res.json()).toMatchObject({
+              error: 'validation_error',
+              message: 'Enter "passcode" again for a new address',
+            });
+          }
+          expect((await storedProviderConfig(inst, created.id))).toMatchObject({
+            passcode: 'passcode-secret-2',
+            baseURL: firstURL,
+          });
+
+          const cleared = await inst.router(
+            jsonReq(`/api/providers/${created.id}`, 'PATCH', {
+              config: { passcode: null, baseURL: secondURL },
+            }),
+          );
+          expect(cleared.status).toBe(200);
+          const clearedConfig = await storedProviderConfig(inst, created.id);
+          expect(clearedConfig.baseURL).toBe(secondURL);
+          expect('passcode' in clearedConfig).toBe(false);
+
+          const keylessUpdate = await inst.router(
+            jsonReq(`/api/providers/${created.id}`, 'PATCH', {
+              name: 'Keyless Passcode',
+              config: { baseURL: firstURL },
+            }),
+          );
+          expect(keylessUpdate.status).toBe(200);
+          expect((await storedProviderConfig(inst, created.id)).baseURL).toBe(firstURL);
         } finally {
           inst.dispose();
         }
