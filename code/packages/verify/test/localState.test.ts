@@ -142,3 +142,18 @@ it('runs by default', async () => {
     expect(found({ [file]: content }).length).toBeGreaterThan(0);
   });
 });
+
+it.each([
+  ['split.sh', `#!/bin/sh\ndocker run --rm \\\n  -e ${FLAG} img\n`],
+  ['.github/workflows/split.yml', `jobs:\n  a:\n    steps:\n      - run: |\n          docker run --rm \\\n            -e ${FLAG} img\n`],
+  ['compose.sh', `docker compose -f a.yml run -e ${FLAG} app\n`],
+  ['compose-v1.sh', `docker-compose run -e ${FLAG} app\n`],
+  ['exec.sh', `docker exec -e ${FLAG} c sh\n`],
+  ['quoted.sh', `docker run -e "U=a?x=1&y=2" -e ${FLAG} img\n`],
+])('flags the pass-through in %s', (file, content) => {
+  expect(found({ [file]: content })).toHaveLength(1);
+});
+
+it('does not join a docker command with a later one', () => {
+  expect(found({ 'two.sh': `docker run img; grep -e ${FLAG} deploy/\n` })).toEqual([]);
+});
