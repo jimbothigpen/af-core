@@ -449,7 +449,7 @@ export function createReranker(
             reason: 'busy',
           };
         }
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = sanitizeReason(error instanceof Error ? error.message : String(error));
         return { results: original, reranked: false, skipped: false, failOpen: true, reason };
       }
     },

@@ -87,7 +87,19 @@ describe('local-state', () => {
     expect(found({ [file]: content })).toEqual([]);
   });
 
-  it('runs by default', async () => {
+  it.each<[string, string]>([
+  ['start.sh', `#!/bin/sh\ndocker run --env=${FLAG} my-image\n`],
+  ['compose.yaml', `services:\n  app:\n    environment: [${FLAG}]\n`],
+  ['compose.yaml', `services:\n  app:\n    environment: &shared\n      - ${FLAG}\n`],
+])('flags additional pass-through forms in %s: %s', (file, content) => {
+  expect(found({ [file]: content })).toHaveLength(1);
+});
+
+it('does not flag a grep guard that only searches for the switch', () => {
+  expect(found({ 'guard.sh': `#!/bin/sh\n! grep -r -e ${FLAG} deploy/\n` })).toEqual([]);
+});
+
+it('runs by default', async () => {
     const dir = service({ 'package.json': '{"name":"x","version":"1.0.0"}', Dockerfile: 'FROM x\nVOLUME /data\n' });
     let out = '';
     const write = process.stdout.write.bind(process.stdout);
