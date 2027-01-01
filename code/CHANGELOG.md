@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0.4.27-to-next.md).
+
 ### Changed
 
 - **Breaking** (`@agent-fabric/verify`): the new default check `agent-surfaces` fails a service with a web interface on core that does not serve the Assistant with the settings and data agents, `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` and the agent card with core's handlers (`createServiceAgents`, or the same handlers taken from core directly). Mount them, or add an operator-approved exception to `agentSurfaces.exceptions` in `af-verify.json`.
