@@ -11,6 +11,8 @@ import { act } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { createAssistantEntryRoutes } from '../../src/agent/assistantEntryRoutes.js';
 import { createAssistantRoutes } from '../../src/agent/assistantRoutes.js';
 import { defineModelRoles } from '../../src/ai/index.js';
 import type { ChatModel, ChatToolCall } from '../../src/agent/types.js';
@@ -251,12 +253,96 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(notice.querySelector('a')?.getAttribute('href')).toBe('/settings?section=models');
     });
 
-    it('offers no chat to a person who is not an admin', async () => {
+    it('offers the chat to a signed-in person who is not an admin', async () => {
       role = 'user';
       await serve([{ content: 'unused' }]);
       const page = mount(<AssistantPage />);
-      await waitFor(() => page.textContent?.includes('Only administrators'));
+      await waitFor(() => page.querySelector('textarea'));
+    });
+
+    it('offers no chat without a session', async () => {
+      vi.stubGlobal('fetch', async () => Response.json({ authenticated: false }));
+      const page = mount(<AssistantPage />);
+      await waitFor(() => page.textContent?.includes('Sign in'));
       expect(page.querySelector('textarea')).toBeNull();
+    });
+
+    /** The one entry in front of both agents, with a data tool that deletes. */
+    async function serveEntry(deleted: string[]): Promise<void> {
+      const model = await startFakeModel([
+        { content: '', toolCalls: [{ id: 'c1', name: 'delete_page', arguments: '{"id":"p1"}' }] },
+        { content: 'Waiting for you.' },
+      ]);
+      closeModel = model.close;
+      const shared = {
+        db,
+        modelRoles: { resolveRole: () => fakeChatModel(model.url) },
+        authorize: () => createActor({ subject: 'u1', roles: ['user'], scopes: ['svc:data:read', 'svc:data:delete'] }),
+        audit: () => undefined,
+        csrf: false as const,
+        now: () => now,
+      };
+      const route = createAssistantEntryRoutes({
+        settings: { ...shared, schema, manager, env: {}, service: 'svc' },
+        data: {
+          ...shared,
+          service: 'svc',
+          tools: [
+            {
+              name: 'delete_page',
+              description: 'Delete a page',
+              right: 'svc:data:delete',
+              inputSchema: z.object({ id: z.string() }),
+              execute: (args) => void deleted.push((args as { id: string }).id),
+            },
+          ],
+        },
+      });
+      vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
+        if (input === '/api/auth/session') {
+          return Response.json({ authenticated: true, user: { displayName: 'Uma', role: 'user' } });
+        }
+        const { signal: _signal, ...rest } = init;
+        return route(new Request(`http://svc.test${input}`, rest));
+      });
+    }
+
+    async function pendingDelete(deleted: string[]): Promise<Element> {
+      await serveEntry(deleted);
+      const page = mount(<AssistantPage />);
+      await ask(page, 'Delete page p1');
+      const pending = await waitFor(() => page.querySelector('[data-pending-action]'));
+      expect(pending.textContent).toContain('delete_page');
+      expect(pending.textContent).toContain('p1');
+      expect(deleted).toEqual([]);
+      return pending;
+    }
+
+    it('runs a pending delete when its card is confirmed', async () => {
+      const deleted: string[] = [];
+      const pending = await pendingDelete(deleted);
+      await click(pending, 'Confirm');
+      await waitFor(() => pending.getAttribute('data-state') === 'applied');
+      expect(deleted).toEqual(['p1']);
+      expect(button(pending, 'Confirm')).toBeUndefined();
+    });
+
+    it('runs nothing when the card of a pending delete is rejected', async () => {
+      const deleted: string[] = [];
+      const pending = await pendingDelete(deleted);
+      await click(pending, 'Reject');
+      await waitFor(() => pending.getAttribute('data-state') === 'rejected');
+      expect(deleted).toEqual([]);
+      expect(button(pending, 'Reject')).toBeUndefined();
+    });
+
+    it('says that a pending delete has expired', async () => {
+      const deleted: string[] = [];
+      const pending = await pendingDelete(deleted);
+      now = new Date(now.getTime() + 16 * 60 * 1000);
+      await click(pending, 'Confirm');
+      await waitFor(() => pending.getAttribute('data-state') === 'expired');
+      expect(deleted).toEqual([]);
     });
 
     it('fits a 390 px screen: long values wrap and nothing has a fixed width', async () => {
