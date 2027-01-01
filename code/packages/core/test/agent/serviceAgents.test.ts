@@ -242,4 +242,190 @@ describe('createServiceAgents', () => {
       ['read_usage'],
     ]);
   });
+
+  describe('protocol and A2A addresses', () => {
+    const remove = () => (calls = [{ name: 'delete_page', args: { id: 'p1' } }]);
+    const chatBody = (content: string, stream = false) => ({ model: 'm', stream, messages: [{ role: 'user', content }] });
+    const a2aBody = (text: string, method = 'SendMessage') => ({
+      jsonrpc: '2.0',
+      id: 1,
+      method,
+      params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text }] } },
+    });
+    const runBody = (content: string) => ({ threadId: 't1', runId: 'r1', messages: [{ id: 'u1', role: 'user', content }] });
+
+    /** The id of the pending delete, which only the Assistant confirms. */
+    async function confirm(assistant: (request: Request) => Promise<Response>, id: string) {
+      expect(deleted).toEqual([]);
+      const response = await assistant(send(`/api/assistant/actions/${id}/confirm`, 'user'));
+      expect(response.status).toBe(200);
+      expect(deleted).toEqual(['p1']);
+    }
+    const idIn = (text: string) => /\/api\/assistant\/actions\/([0-9a-f-]{36})\/confirm/.exec(text)![1]!;
+
+    const others: Record<string, Actor> = { nobody: createActor({ subject: 'nia', roles: ['user'] }) };
+    const withOthers = () =>
+      options({ auth: { authorize: (request) => users[request.headers.get('x-user') ?? ''] ?? others[request.headers.get('x-user') ?? ''] ?? null } });
+
+    it('answers chat completions and returns a delete as pending', async () => {
+      const { chatCompletions, assistant } = createServiceAgents(options());
+      const plain = await chatCompletions(send('/api/v1/chat/completions', 'user', chatBody('Hello')));
+      expect(plain.status).toBe(200);
+      expect(await plain.json()).toMatchObject({ choices: [{ message: { content: 'Done.' } }] });
+      expect(offered(0)).toEqual(['delete_page']);
+
+      remove();
+      const response = await chatCompletions(send('/api/v1/chat/completions', 'user', chatBody('Delete page p1')));
+      const body = (await response.json()) as { choices: Array<{ message: { content: string } }> };
+      const content = body.choices[0]!.message.content;
+      expect(content).toContain('delete_page');
+      await confirm(assistant, idIn(content));
+    });
+
+    it('streams chat completions with the pending delete', async () => {
+      const { chatCompletions, assistant } = createServiceAgents(options());
+      remove();
+      const response = await chatCompletions(send('/api/v1/chat/completions', 'user', chatBody('Delete page p1', true)));
+      expect(response.status).toBe(200);
+      let text = '';
+      for await (const frame of parseSse(response.body!)) {
+        if (frame.data === '[DONE]') continue;
+        text += (JSON.parse(frame.data) as { choices: Array<{ delta: { content?: string } }> }).choices[0]!.delta.content ?? '';
+      }
+      await confirm(assistant, idIn(text));
+    });
+
+    it('gives the model the earlier turns, and routes on the last message only', async () => {
+      const { chatCompletions } = createServiceAgents(options());
+      const response = await chatCompletions(
+        send('/api/v1/chat/completions', 'admin', {
+          messages: [
+            { role: 'user', content: 'Change a setting' },
+            { role: 'assistant', content: 'EARLIER-ANSWER' },
+            { role: 'user', content: 'Delete page p1' },
+          ],
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(offered(0)).toEqual(['delete_page']);
+      expect(JSON.stringify(requests[0]!.messages)).toContain('EARLIER-ANSWER');
+    });
+
+    it('lists the model', async () => {
+      const { models } = createServiceAgents(options());
+      const response = await models(send('/api/v1/models', 'user', undefined, 'GET'));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ data: [{ id: 'wiki-assistant', owned_by: 'af-wiki' }] });
+    });
+
+    it('runs AG-UI with the pending delete as an event', async () => {
+      const { agui, assistant } = createServiceAgents(options());
+      const discovery = await agui(send('/api/ag-ui', null, undefined, 'GET'));
+      expect(discovery.status).toBe(200);
+      expect(JSON.stringify(await discovery.json())).not.toContain('delete_page');
+
+      remove();
+      const response = await agui(send('/api/ag-ui', 'user', runBody('Delete page p1')));
+      expect(response.status).toBe(200);
+      const out: Array<{ type: string; name?: string; value?: { id: string; tool: string } }> = [];
+      for await (const frame of parseSse(response.body!)) out.push(JSON.parse(frame.data));
+      expect(out[0]!.type).toBe('RUN_STARTED');
+      expect(out.at(-1)!.type).toBe('RUN_FINISHED');
+      const pending = out.find((event) => event.type === 'CUSTOM' && event.name === 'pending_action')!;
+      expect(pending.value).toMatchObject({ tool: 'delete_page', args: { id: 'p1' } });
+      await confirm(assistant, pending.value!.id);
+    });
+
+    it.each(['SendMessage', 'SendStreamingMessage'])('answers A2A %s with the pending delete', async (method) => {
+      const { a2a, assistant } = createServiceAgents(options());
+      remove();
+      const response = await a2a(send('/api/a2a', 'user', a2aBody('Delete page p1', method)));
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      const rpc = JSON.parse(method === 'SendMessage' ? text : text.replace(/^data: /, '').trim()) as {
+        result: { message: { parts: Array<{ data?: { pendingActions: Array<{ id: string; tool: string }> } }> } };
+      };
+      const pending = rpc.result.message.parts.find((part) => part.data)!.data!.pendingActions;
+      expect(pending).toMatchObject([{ tool: 'delete_page', args: { id: 'p1' } }]);
+      await confirm(assistant, pending[0]!.id);
+    });
+
+    it('returns a settings change as a proposal that is not applied', async () => {
+      const { chatCompletions } = createServiceAgents(options());
+      calls = [{ name: 'propose_config_diff', args: { diffs: [{ key: 'search.limit', after: '50' }] } }];
+      const response = await chatCompletions(
+        send('/api/v1/chat/completions', 'admin', chatBody('Set search.limit to 50')),
+      );
+      expect(await response.text()).toMatch(/\/api\/assistant\/proposals\/[0-9a-f-]{36}\/apply/);
+      expect(manager.get('search.limit')).toBe(20);
+    });
+
+    it('serves the agent card without tool names', async () => {
+      const { agentCard } = createServiceAgents(options({ publicUrl: 'https://wiki.example/base/' }));
+      const response = await agentCard(send('/.well-known/agent-card.json', null, undefined, 'GET'));
+      expect(response.status).toBe(200);
+      const card = (await response.json()) as { supportedInterfaces: Array<{ url: string }> };
+      expect(card.supportedInterfaces[0]!.url).toBe('https://wiki.example/base/api/a2a');
+      expect(JSON.stringify(card)).not.toContain('delete_page');
+
+      const local = createServiceAgents(options()).agentCard;
+      const own = await local(send('/.well-known/agent-card.json', null, undefined, 'GET'));
+      expect(own.headers.get('cache-control')).toBe('no-store');
+      expect(JSON.stringify(await own.json())).toContain('http://svc.test/api/a2a');
+    });
+
+    it.each([
+      [null, 401],
+      ['nobody', 403],
+    ])('refuses the caller %s on every address', async (user, status) => {
+      const served = createServiceAgents(withOthers());
+      for (const response of [
+        await served.chatCompletions(send('/api/v1/chat/completions', user, chatBody('Delete page p1'))),
+        await served.chatCompletions(send('/api/v1/chat/completions', user, chatBody('Delete page p1', true))),
+        await served.models(send('/api/v1/models', user, undefined, 'GET')),
+        await served.agui(send('/api/ag-ui', user, runBody('Delete page p1'))),
+        await served.a2a(send('/api/a2a', user, a2aBody('Delete page p1'))),
+      ]) {
+        expect(response.status).toBe(status);
+      }
+      expect(requests).toEqual([]);
+    });
+
+    it('sends the Response of authorize as it is', async () => {
+      const served = createServiceAgents(
+        options({ auth: { authorize: () => new Response('slow down', { status: 429 }) } }),
+      );
+      expect((await served.models(send('/api/v1/models', 'user', undefined, 'GET'))).status).toBe(429);
+      expect((await served.a2a(send('/api/a2a', 'user', a2aBody('Hello')))).status).toBe(429);
+    });
+
+    it('refuses a cross-site browser request', async () => {
+      const served = createServiceAgents(withOthers());
+      const crossSite = (path: string, body: unknown) => {
+        const request = send(path, 'user', body);
+        const headers = new Headers(request.headers);
+        headers.set('cookie', 'session=1');
+        headers.set('origin', 'https://evil.example');
+        return new Request(request.url, { method: 'POST', headers, body: JSON.stringify(body) });
+      };
+      for (const response of [
+        await served.chatCompletions(crossSite('/api/v1/chat/completions', chatBody('Delete page p1'))),
+        await served.agui(crossSite('/api/ag-ui', runBody('Delete page p1'))),
+        await served.a2a(crossSite('/api/a2a', a2aBody('Delete page p1'))),
+      ]) {
+        expect(response.status).toBe(403);
+      }
+      expect(requests).toEqual([]);
+    });
+
+    it('passes on that the data agent is turned off', async () => {
+      const { agents, chatCompletions, a2a } = createServiceAgents(options());
+      expect((await agents(send('/api/agents/data', 'admin', { enabled: false }, 'PATCH'))).status).toBe(200);
+      const chat = await chatCompletions(send('/api/v1/chat/completions', 'user', chatBody('Hello')));
+      expect(chat.status).toBe(409);
+      expect(await chat.json()).toMatchObject({ error: 'agent_disabled' });
+      const rpc = await a2a(send('/api/a2a', 'user', a2aBody('Hello')));
+      expect(await rpc.json()).toMatchObject({ error: { data: { error: 'agent_disabled' } } });
+    });
+  });
 });
