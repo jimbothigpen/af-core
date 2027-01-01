@@ -62,6 +62,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/verify`, `@agent-fabric/core`): `af-verify --only model-roles` now recognizes `STANDARD_MODEL_ROLES` passed directly (or via a local `const`) to `defineRoleCatalogue`, while real omissions (including a local `const` that omits roles) still fail; `af-verify --alignment` now counts `createServiceAgents` as a use of `agent-definitions` and `settings-agent`.
 - **Non-breaking** (`@agent-fabric/core`): with a model on the role `pii_guard`, the reranker got the person's message before it was masked. It now gets the message and the knowledge entries with the same placeholders as the model, from the same guard answer. When the guard fails and the role has no `failOpen`, nothing is sent to the reranker.
 - **Non-breaking** (`@agent-fabric/core`): `ProvidersPanel` now spaces provider cards, header action buttons, and nested model rows consistently with other core settings lists.
 - **Non-breaking** (`@agent-fabric/core`): only in Assistant runs that offer saved MCP tools, every local write (create and update included) now waits for the person's confirmation, like delete. Runs without an offered saved MCP tool keep ordinary writes immediate. Confirmation shows the tool and its arguments/target with secrets redacted; stored arguments remain intact for execution.
