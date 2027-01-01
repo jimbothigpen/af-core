@@ -313,14 +313,15 @@ export function createMcpServerRegistry(db: DbClient, options: McpServerRegistry
       const allowed = new Set(server.allowedTools);
       const permits = (name: string): boolean => allowed.size === 0 || allowed.has(name);
       return {
-        async listTools(params) {
-          const listed = await inner.listTools(params);
+        async listTools(params, listOptions) {
+          const listed = await inner.listTools(params, listOptions);
           return { ...listed, tools: listed.tools.filter((tool) => permits(tool.name)) };
         },
         async callTool(params, resultSchema, callOptions) {
           if (!permits(params.name)) throw new Error(`Tool "${params.name}" is not allowed for this server`);
           return inner.callTool(params, resultSchema, callOptions);
         },
+        close: async () => inner.close?.(),
       };
     },
 

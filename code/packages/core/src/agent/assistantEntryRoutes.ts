@@ -9,14 +9,17 @@
  * switch the agent.
  */
 
-import { createActor } from '../auth/actor.js';
+import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
+import { assertCsrf } from '../auth/csrf.js';
 import { isPlainObject } from '../auth/util.js';
 import { mayConfigureService } from '../contract/rights.js';
 import { DEFAULT_MAX_JSON_BYTES, readBodyWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
+import { MCP_TOOLS_INSTRUCTIONS, openAssistantMcpTools, whenBodyEnds } from './assistantMcp.js';
 import { createAssistantHandlers, type AssistantRoutesOptions } from './assistantRoutes.js';
 import { createDataAgentHandlers, handleDataAgentChat, type DataAgentRoutesOptions } from './dataAgentRoutes.js';
+import { actorCoversRight, DATA_AGENT_DEFINITION } from './dataAgent.js';
 import type { ChatMessage } from './types.js';
 
 const DEFAULT_BASE_PATH = '/api/assistant';
@@ -24,7 +27,10 @@ const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
 const SETTINGS_WORDS = /\b(settings?|config|configure[ds]?|configuring|configurations?)\b/i;
 
 export interface AssistantEntryRoutesOptions {
-  /** As for `createAssistantRoutes`; its `basePath` is not used. */
+  /**
+   * As for `createAssistantRoutes`; its `basePath` is not used. Its `mcpServers`
+   * serves both agents: the data agent needs `<service>:data:read` for them.
+   */
   settings: AssistantRoutesOptions;
   /** As for `createDataAgentRoutes`; its `basePath` is not used. */
   data: DataAgentRoutesOptions;
@@ -57,6 +63,78 @@ async function mayReachSettings(request: Request, options: AssistantRoutesOption
   return mayConfigureService(actor, options.service);
 }
 
+/** The person the data agent would answer; `null` when it refuses the request. */
+async function dataChatActor(request: Request, options: DataAgentRoutesOptions): Promise<Actor | null> {
+  const result = await options.authorize(request, 'chat');
+  if (result instanceof Response || !result) return null;
+  const actor = result === true ? createActor({ subject: 'admin', roles: ['admin'] }) : result;
+  const { service } = options;
+  const right = options.requiredRight ?? `${service}:data:read`;
+  const person = { ...actor, tenantId: normalizeTenantId(actor.tenantId) };
+  if (!actorCoversRight(service, person, right)) return null;
+  if (options.csrf !== false) {
+    try {
+      assertCsrf(request, options.csrf ?? {});
+    } catch {
+      return null;
+    }
+  }
+  return actor;
+}
+
+/** The data agent's chat, with the tools of the person's MCP servers when a registry is given. */
+async function dataChat(
+  copy: () => Request,
+  input: string,
+  options: AssistantEntryRoutesOptions,
+  history: readonly ChatMessage[] | undefined,
+): Promise<Response> {
+  const { data } = options;
+  const registry = options.settings.mcpServers;
+  const actor = registry && input.trim() !== '' ? await dataChatActor(copy(), data) : null;
+  // Without a model the request is refused, so no server is called.
+  const hasModel = actor && data.modelRoles.resolveRole(data.modelRole ?? DATA_AGENT_DEFINITION.modelRole);
+  if (!registry || !actor || !hasModel) return handleDataAgentChat(copy(), data, history);
+
+  // The limit is asked here, before any server is called; the handler gets its answer.
+  try {
+    await data.beforeModelCall?.(actor);
+  } catch (error) {
+    const refuse = (): never => {
+      throw error;
+    };
+    return handleDataAgentChat(copy(), { ...data, beforeModelCall: refuse }, history);
+  }
+  const counted = { ...data, beforeModelCall: undefined };
+  const request = copy();
+  const mcp = await openAssistantMcpTools(registry, actor, {
+    signal: request.signal,
+    reserved: data.tools.map((tool) => tool.name.trim()),
+    onError: (error) => {
+      try {
+        data.onError?.(error, { step: 'chat' });
+      } catch {
+        // A failing onError hook must not alter the response.
+      }
+    },
+  });
+  if (mcp.tools.length === 0) {
+    mcp.close();
+    return handleDataAgentChat(request, counted, history);
+  }
+  const right = `${data.service}:data:read`;
+  const response = await handleDataAgentChat(
+    request,
+    {
+      ...counted,
+      tools: [...data.tools, ...mcp.tools.map((tool) => ({ ...tool, right }))],
+      additionalInstructions: [data.additionalInstructions, MCP_TOOLS_INSTRUCTIONS].filter(Boolean).join('\n\n'),
+    },
+    history,
+  );
+  return whenBodyEnds(response, mcp.close);
+}
+
 /**
  * The chat of the one Assistant. `history` holds earlier turns for the data agent;
  * the agent is chosen from the request's `input` alone.
@@ -83,7 +161,7 @@ export function createAssistantEntryChat(
         input !== null &&
         isSettingsRequest(input, options.settings.schema.keys) &&
         (await mayReachSettings(copy(), options.settings));
-      return toSettings ? await settings.chat(copy()) : await handleDataAgentChat(copy(), options.data, history);
+      return toSettings ? await settings.chat(copy()) : await dataChat(copy, input ?? '', options, history);
     } catch (error) {
       if (isPublicError(error)) {
         return apiError(error.status, error.code, error.message, { headers: NO_STORE_HEADERS });

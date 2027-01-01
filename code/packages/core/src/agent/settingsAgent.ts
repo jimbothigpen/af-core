@@ -95,6 +95,8 @@ export interface SettingsAgentOptions {
   tenantId?: string;
   logger?: Logger;
   onError?: AgentRunnerConfig['onError'];
+  /** Tools of external MCP servers (see `loadMcpTools`), beside the settings tools. */
+  mcpTools?: readonly AgentTool[];
 }
 
 function settingSource(
@@ -362,6 +364,7 @@ export function createSettingsAgent(options: SettingsAgentOptions): ResumableAge
       options.additionalInstructions,
     ),
     tools: [listSettingsTool, readSettingTool, proposeConfigDiffTool],
+    ...(options.mcpTools ? { mcpTools: options.mcpTools } : {}),
     maxSteps: options.maxSteps ?? 8,
     timeoutMs: options.timeoutMs ?? 60_000,
     ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),

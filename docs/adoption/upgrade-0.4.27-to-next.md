@@ -203,6 +203,33 @@ A service sets `UI_ENABLED=false`. `createUiGate` and `isUiEnabled` read `UI_ENA
 3. Ask for a delete: a card with Confirm and Reject appears, and nothing changes before Confirm.
 4. Call `GET /api/v1/models` with an API key that has `<service>:data:read`: it lists `<service>-assistant`.
 
+## Saved MCP servers in the Assistant
+
+A service that lets people save MCP servers (`createMcpServerRoutes`) passes the same registry to the Assistant. Nothing else is needed:
+
+```ts
+import { createAssistantRoutes, type AssistantRoutesOptions } from '@agent-fabric/core/agent';
+import type { DbClient } from '@agent-fabric/core/db';
+import { createMcpServerRegistry } from '@agent-fabric/core/mcp';
+
+declare const db: DbClient;
+declare const options: AssistantRoutesOptions; // what the service passes today
+
+export const assistant = createAssistantRoutes({ ...options, mcpServers: createMcpServerRegistry(db) });
+```
+
+With `createAssistantEntryRoutes`, set it in `settings.mcpServers`; the settings agent and the data agent both get the tools. **`createServiceAgents` does not take the registry yet**, so a service mounted with it has no MCP tools in its Assistant.
+
+For each chat message:
+
+- The servers are those of the signed-in person: their own and the shared ones of their groups (`groups` on the actor `authorize` returns). A server the person turned off is not used; a required one always is. The data agent uses them only for a caller with `<service>:data:read`.
+- **Only a tool its server declares read-only (`annotations.readOnlyHint: true`, without `destructiveHint: true`) is offered.** A call to a remote server cannot be held back for confirmation once sent, so a tool that may change data, or does not say, is left out. The declaration comes from the server: core cannot check it, so save only servers you trust.
+- Tools are named `mcp_<server>__<tool>`, at most 100 per message. Their descriptions and results go to the model as untrusted data. The model can put anything it has read into a call's arguments.
+- The saved address checks, auth value, tool list and time limit apply. Connecting and listing take at most 10 seconds per server. A server that fails is left out and reported to `onError`; the chat goes on.
+- Core does not subscribe to events of saved servers.
+
+`af-verify --alignment` counts a source file that mounts one of these routes and sets `mcpServers` as a use of `mcp-client`: remove an `alignment.noPlace` entry for it. Set `mcpServers` in the file that calls the core function.
+
 ## Provider updates keep stored keys
 
 `PATCH /api/providers/:id` no longer drops a stored secret just because `config` leaves it out. Every secret field the registry knows (including `apiKey`, secret references such as `bao:…`, and extra `password` fields of provider types) is kept when `config` omits it or sends `""`. The Providers settings form already sends only changed secrets and has a **Clear** button.
