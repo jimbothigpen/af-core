@@ -792,6 +792,9 @@ describe('everyService model settings entries', () => {
     }
   });
 
+  /** These tests inject every non-everyService id; af-keys-introspection holds only for af-keys. */
+  const asKeys = { 'package.json': JSON.stringify({ name: 'af-keys' }) };
+
   it('passes when a small Node service imports all everyService model-settings entries', () => {
     const imports = EVERY_SERVICE_IDS.map((id, index) => {
       const item = catalogue.find((entry) => entry.id === id)!;
@@ -800,6 +803,7 @@ describe('everyService model settings entries', () => {
     }).join('\n');
     const dir = service({
       'src/models.ts': imports,
+      ...asKeys,
       ...config({ noPlace: otherNonEvery(), exceptions: requiredExceptions() }),
     });
     const report = checkAlignment(dir, catalogue, undefined, nonEveryIds());
@@ -834,6 +838,7 @@ describe('everyService model settings entries', () => {
 
   it('accepts an approved exception for an everyService entry in a Node service', () => {
     const dir = service({
+      ...asKeys,
       ...config({
         noPlace: otherNonEvery(),
         exceptions: [
@@ -851,7 +856,7 @@ describe('everyService model settings entries', () => {
 
   it('allows noPlace for everyService entries in a Go or Python service without package.json', () => {
     const dir = tempDir({
-      'go.mod': 'module example.com/af-go-svc\n',
+      'go.mod': 'module example.com/af-keys\n',
       'main.go': 'package main\nfunc main() {}\n',
       ...config({
         noPlace: {
@@ -867,6 +872,7 @@ describe('everyService model settings entries', () => {
 
   it('accepts alignment.noPlace with a reason for model-specialists and models-rerank on a Node service without those features', () => {
     const dir = service({
+      ...asKeys,
       ...config({
         noPlace: {
           ...otherNonEvery(),
@@ -1057,9 +1063,12 @@ describe('rights and audit contract used through core', () => {
       alignment: { noPlace: Record<string, string> };
     };
     const noPlace = Object.keys(configured.alignment.noPlace);
-    expect(report.errors).toHaveLength(noPlace.length);
+    // The template is no authorization server, so its ui-oauth-consent answer holds.
+    expect(state(report, 'ui-oauth-consent')).toBe('no-place');
+    const refused = noPlace.filter((id) => id !== 'ui-oauth-consent');
+    expect(report.errors).toHaveLength(refused.length);
     const text = report.errors.join('\n');
-    for (const id of noPlace) expect(text).toContain(`noPlace "${id}" is not on the reviewed allow-list`);
+    for (const id of refused) expect(text).toContain(`noPlace "${id}" is not on the reviewed allow-list`);
   });
 });
 

@@ -4,7 +4,7 @@
  * Each entry gets one state: used (imported), own version (something of its
  * `replaces` is in the service; needs an exception the operator approved), no
  * place (a reason in `af-verify.json`, only for an id on core's reviewed
- * allow-list, which is empty by default) or, for Go and Python code, same rules.
+ * allow-list and only under that id's condition) or, for Go and Python code, same rules.
  * Anything else is an error, so an entry a newer core adds has to be answered.
  *
  * The catalogue is taken from the `@agent-fabric/core` the service has
@@ -19,7 +19,7 @@ import type * as ts from 'typescript';
 import { signsOwnSessionCookies } from './adapters.js';
 import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
-import { NO_PLACE_ALLOW } from './noPlaceAllow.js';
+import { NO_PLACE_ALLOW, NO_PLACE_CONDITIONS, type NoPlaceFacts } from './noPlaceAllow.js';
 import { startArgs } from './walkStart.js';
 
 /** One entry of `catalogue` in `@agent-fabric/core/contract`. */
@@ -1502,7 +1502,7 @@ function sameRulesProblem(dir: string, file: string): string | undefined {
 
 // ── judging ────────────────────────────────────────────────────────────────
 
-function serviceName(dir: string): string {
+function declaredName(dir: string): string | undefined {
   const read = (file: string): string => {
     try {
       return readFileSync(join(dir, file), 'utf8');
@@ -1518,8 +1518,46 @@ function serviceName(dir: string): string {
   }
   return name ??
     /^module\s+(?:\S*\/)?(\S+)/m.exec(read('go.mod'))?.[1] ??
-    /^name\s*=\s*["']([^"']+)["']/m.exec(read('pyproject.toml'))?.[1] ??
-    basename(resolve(dir));
+    /^name\s*=\s*["']([^"']+)["']/m.exec(read('pyproject.toml'))?.[1];
+}
+
+const serviceName = (dir: string): string => declaredName(dir) ?? basename(resolve(dir));
+
+// ── OAuth authorization server ─────────────────────────────────────────────
+
+/** Metadata (RFC 8414, OpenID Connect discovery) and the authorize and token endpoints. */
+const AUTHORIZATION_SERVER_PATH =
+  '\\/(?:\\.well-known\\/(?:oauth-authorization-server|openid-configuration)|(?:api\\/(?:v\\d+\\/)?)?oauth2?\\/(?:authorize|token))(?![\\w-])';
+const AUTHORIZATION_SERVER_PATH_RE = new RegExp(`^${AUTHORIZATION_SERVER_PATH}`);
+/** Go and Python are not parsed: a quoted path, with or without its method. Not a whole URL or a path joined onto one. */
+const AUTHORIZATION_SERVER_TEXT_RE = new RegExp(`(?<!\\+\\s*)["'\`](?:[A-Z]+ )?${AUTHORIZATION_SERVER_PATH}`);
+const OTHER_TEST_FILE_RE = /(?:_test\.(?:go|py)|(?:^|\/)test_[^/]*\.py)$/;
+
+/** The path is served here: declared, compared with a request path, or rewritten from. */
+function servesPath(node: ts.Node): boolean {
+  const t = getTs();
+  if (!AUTHORIZATION_SERVER_PATH_RE.test(literalText(node) ?? '')) return false;
+  const parent = node.parent;
+  return declaresRoute(node) || comparedWith(parent).includes(node as ts.Expression) ||
+    (t.isPropertyAssignment(parent) && parent.initializer === node && parent.name.getText() === 'source');
+}
+
+/** The first place where the service serves an authorization server endpoint. */
+function authorizationServer(dir: string, scans: readonly Scan[], files: readonly string[]): NoPlaceFacts['authorizationServer'] {
+  const running = (file: string): boolean => !TEST_PATH_RE.test(file) && !SCRIPT_PATH_RE.test(file);
+  const route: RouteSpec = { kind: 'api', pattern: AUTHORIZATION_SERVER_PATH_RE };
+  for (const scan of scans.filter(({ source }) => running(source.file))) {
+    const lines = matchingRouteLines(scan, route);
+    walkNodes(scan.source.ast, (node) => {
+      if (servesPath(node)) lines.push(scan.source.ast.getLineAndCharacterOfPosition(node.getStart()).line + 1);
+    });
+    if (lines.length > 0) return { file: scan.source.file, line: lines[0]! };
+  }
+  for (const file of files.filter((path) => SAME_RULES_EXTENSIONS.has(extname(path)) && running(path) && !OTHER_TEST_FILE_RE.test(path))) {
+    const index = readFileSync(join(dir, file), 'utf8').split('\n').findIndex((line) => AUTHORIZATION_SERVER_TEXT_RE.test(line));
+    if (index >= 0) return { file, line: index + 1 };
+  }
+  return undefined;
 }
 
 /** One state per catalogue entry, and what is wrong. */
@@ -1547,6 +1585,7 @@ export function checkAlignment(
   }
 
   const signOn = signOnRoutes(dir, scans, files, errors);
+  const facts: NoPlaceFacts = { declaredName: declaredName(dir), authorizationServer: authorizationServer(dir, scans, files) };
 
   const entries = catalogue.map((entry): AlignmentItem => {
     const used = scans
@@ -1565,7 +1604,8 @@ export function checkAlignment(
     }
 
     const noPlace = answers.noPlace.get(entry.id);
-    const noPlaceAllowed = noPlace !== undefined && allowNoPlace.has(entry.id);
+    const refusal = NO_PLACE_CONDITIONS[entry.id]?.(facts);
+    const noPlaceAllowed = noPlace !== undefined && allowNoPlace.has(entry.id) && refusal === undefined;
     const exception = answers.exceptions.get(entry.id);
     let sameRules = answers.sameRules.get(entry.id);
     if (sameRules) {
@@ -1587,7 +1627,10 @@ export function checkAlignment(
       if (mustHave) errors.push(`noPlace "${entry.id}" is a required entry; use it, or add an approved exception`);
       else if (used.length > 0) errors.push(`noPlace "${entry.id}" is in use (${used[0]}); remove it`);
       else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
-      else if (!noPlaceAllowed) errors.push(`noPlace "${entry.id}" is not on the reviewed allow-list; use the core part, or add an approved exception`);
+      else if (!noPlaceAllowed) {
+        const why = allowNoPlace.has(entry.id) ? refusal : 'is not on the reviewed allow-list';
+        errors.push(`noPlace "${entry.id}" ${why}; use the core part, or add an approved exception`);
+      }
     }
 
     // Missing sign-on routes are answered under the entry that brings the handlers.

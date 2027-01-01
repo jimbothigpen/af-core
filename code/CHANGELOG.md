@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` refuses every `alignment.noPlace` entry unless its id is on core's reviewed allow-list, which is empty. Every `af-` service has a place for every entry (chat, model lists, agents, A2A, reranker, speech, OCR), so a service uses core's part for the entry or adds an approved exception (`id`, `reason`, `coreLacks`, `approvedBy`, `files`) in `alignment.exceptions` in `af-verify.json` instead.
+- **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` refuses every `alignment.noPlace` entry unless its id is on core's reviewed allow-list and the id's condition holds. The list has two ids: `af-keys-introspection`, only for the service `af-keys`, and `ui-oauth-consent`, only for a service that is not an OAuth authorization server (it serves no authorization server metadata, `/oauth/authorize` or `/oauth/token`). Every other entry has a place in every `af-` service (chat, model lists, agents, A2A, reranker, speech, OCR), so a service uses core's part for the entry or adds an approved exception (`id`, `reason`, `coreLacks`, `approvedBy`, `files`) in `alignment.exceptions` in `af-verify.json` instead.
 
 ## 0.4.27 — 2027-01-01
 
