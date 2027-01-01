@@ -2,22 +2,22 @@
 
 ## Unreleased
 
-### Changed
-
-- **Breaking** (`@agent-fabric/verify`): the new default check `model-roles` fails every service that depends on `@agent-fabric/core`, web interface or not, when a standard model role (`agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`) is not declared in its settings; `unused` is never a reason. `defineModelRoles` always includes them; a `defineRoleCatalogue` or `defineServiceRoles` list must name every standard role or spread `STANDARD_MODEL_ROLES`. Add the roles, or an approved exception (`modelRoles.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`): `createReranker` also takes a `/rerank` model (new type `RerankEndpoint`; `RerankerClient` of `@agent-fabric/models` is one) and, as second argument, a chat model that is asked when `/rerank` cannot rerank. A model with neither method now gives `failOpen: true` with `reason: 'unsupported_model'` (was a skip with `no_model`).
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --repo-root <dir>` lets a mixed-language repository keep repository files and CI at the repository root while the Node service and its code rules live in a subfolder such as `web/`. Single-root services behave as before.
+- **Non-breaking** (`@agent-fabric/core`): the published package contains the adoption and upgrade guides; read them in `node_modules/@agent-fabric/core/docs/adoption/`.
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): the new default check `model-roles` fails every service that depends on `@agent-fabric/core` (including `peerDependencies`), web interface or not, when a standard model role (`agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`) is not declared in its settings; `unused` is never a reason. `defineModelRoles` always includes them; a `defineRoleCatalogue` list must name every standard role or spread `[...STANDARD_MODEL_ROLES]`, and a `defineServiceRoles` list must name every standard role or pass `STANDARD_MODEL_ROLES.map((r) => r.key)`. Add the roles, or an approved exception (`modelRoles.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
+- **Breaking** (`@agent-fabric/verify`): `local-state` now also fails when `.env`, `.env.*`, `*.sh`, `.github/workflows/*`, a compose `environment:` list entry (`- AF_TEST_ALLOW_LOCAL_STATE`), or a `-e`/`--env` run flag sets or passes through `AF_TEST_ALLOW_LOCAL_STATE`, and no longer fails on files that only mention the name.
+
 ### Fixed
 
 - **Non-breaking** (`@agent-fabric/core`): a revoked key row with an `af_live_` prefix, which blocks a central key, can no longer be permanently deleted: `DELETE /api/keys/:id?permanent=true` answers `409` `conflict` ("This entry blocks a central key and cannot be deleted") and the database store's `delete` returns `false`. Before, the deletion let the central key work again while af-keys reported it active. Other revoked keys are deleted as before.
-- **Breaking** (`@agent-fabric/verify`): `local-state` now also fails when `.env`, `.env.*`, `*.sh` or `.github/workflows/*` sets `AF_TEST_ALLOW_LOCAL_STATE`, and no longer fails on files that only mention the name.
-### Added
-
-- **Non-breaking** (`@agent-fabric/verify`): `af-verify --repo-root <dir>` lets a mixed-language repository keep repository files and CI at the repository root while the Node service and its code rules live in a subfolder such as `web/`. Single-root services behave as before.
-### Added
-
-- **Non-breaking** (`@agent-fabric/core`): the published package contains the adoption and upgrade guides; read them in `node_modules/@agent-fabric/core/docs/adoption/`.
+- **Non-breaking** (`@agent-fabric/verify`): with `--repo-root`, `scrub` and `local-state` also scan the repository root, and rule 11 accepts the CI workflow only at the repository root.
+- **Non-breaking** (`@agent-fabric/core`): `createReranker` strips server bodies and network error text from endpoint `reason` values, keeping the HTTP status only.
 
 ## 0.4.27 — 2027-01-01
 

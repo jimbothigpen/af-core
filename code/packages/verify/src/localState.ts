@@ -1,7 +1,7 @@
 /** A service needs no persistent disk, and no deployment file sets the test switch that allows one. */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import type { CheckFn, CheckResult } from './exec.js';
 
 const NAME = 'AF_TEST_ALLOW_LOCAL_STATE(?:_FILE)?';
@@ -15,6 +15,10 @@ const KEY_RE = new RegExp(`(?:^\\s*(?:-\\s+)?|(?<!\\$)\\{\\s*|,\\s*)(["']?)${NAM
 const ENTRY_RE = new RegExp(`(?:^\\s*(?:-\\s+)?|[{,]\\s*)["']?(?:name|key)["']?\\s*[:=]\\s*(["']?)${NAME}\\1\\s*(?=$|[,}\\]#])`);
 /** The old `ENV NAME value` form of a Dockerfile. */
 const ENV_SPACE_RE = new RegExp(`^\\s*(?:ONBUILD\\s+)?ENV\\s+["']?${NAME}["']?\\s+\\S`, 'i');
+/** `-e NAME` or `--env NAME` pass-through in a run line. */
+const ENV_FLAG_RE = new RegExp(`(?:^|\\s)(?:-e|--env)\\s+["']?${NAME}["']?(?=$|\\s|[;|&"'])`);
+/** Compose `environment:` list pass-through `- NAME`. */
+const COMPOSE_LIST_RE = new RegExp(`^\\s*-\\s+["']?${NAME}["']?\\s*$`);
 const SKIPPED_DIRS = new Set(['.git', '.next', '.venv', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', 'venv', '__pycache__']);
 const TEST_PATH_RE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]+$/;
 const DOCKERFILE_RE = /^(Dockerfile|Containerfile)([.-][\w.-]+)?$|\.(Dockerfile|Containerfile)$/i;
@@ -98,45 +102,68 @@ function withoutProse(lines: Line[]): Line[] {
   });
 }
 
-export function checkLocalState(dir: string): LocalStateReport {
+export interface LocalStateOptions {
+  repoRoot?: string;
+}
+
+export function checkLocalState(dir: string, options: LocalStateOptions = {}): LocalStateReport {
   const report: LocalStateReport = { files: 0, findings: [] };
-  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return report;
-  for (const file of files(dir)) {
-    const name = basename(file);
-    const docker = isDockerfile(file);
-    const env = ENV_RE.test(name);
-    const shell = SHELL_RE.test(name);
-    const spec = !env && SPEC_RE.test(name);
-    if ((!docker && !env && !shell && !spec) || TEST_PATH_RE.test(file)) continue;
-    if (GITHUB_RE.test(file) && !WORKFLOW_RE.test(file)) continue;
-    report.files += 1;
-    const content = readFileSync(join(dir, file), 'utf8');
-    const prose = spec && /\.(ya?ml|json)$/i.test(name);
-    const lines = docker ? instructions(content) : prose ? withoutProse(uncommented(content)) : uncommented(content);
-    const patterns = docker ? [ASSIGN_RE, ENV_SPACE_RE]
-      : shell ? [ASSIGN_RE]
-        : env ? [SPACED_ASSIGN_RE, KEY_RE]
-          : [prose ? ASSIGN_RE : SPACED_ASSIGN_RE, KEY_RE, ENTRY_RE];
-    for (const { line, text } of lines) {
-      if (docker && /^\s*(ONBUILD\s+)?VOLUME\b/i.test(text)) {
-        report.findings.push({ file, line, message: 'VOLUME: a service needs no persistent disk; remove it and keep data in PostgreSQL or S3' });
-      }
-      if (patterns.some((pattern) => pattern.test(text))) {
-        report.findings.push({ file, line, message: 'AF_TEST_ALLOW_LOCAL_STATE is for tests only; remove it' });
+  const roots = options.repoRoot && resolve(options.repoRoot) !== resolve(dir) ? [dir, options.repoRoot] : [dir];
+  const seen = new Set<string>();
+  for (const root of roots) {
+    if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
+    for (const file of files(root)) {
+      const full = resolve(root, file);
+      if (seen.has(full)) continue;
+      seen.add(full);
+      const name = basename(file);
+      const docker = isDockerfile(file);
+      const env = ENV_RE.test(name);
+      const shell = SHELL_RE.test(name);
+      const spec = !env && SPEC_RE.test(name);
+      if ((!docker && !env && !shell && !spec) || TEST_PATH_RE.test(file)) continue;
+      if (GITHUB_RE.test(file) && !WORKFLOW_RE.test(file)) continue;
+      report.files += 1;
+      const content = readFileSync(full, 'utf8');
+      const yaml = spec && /\.ya?ml$/i.test(name);
+      const prose = spec && /\.(ya?ml|json)$/i.test(name);
+      const lines = docker ? instructions(content) : prose ? withoutProse(uncommented(content)) : uncommented(content);
+      const patterns = docker ? [ASSIGN_RE, ENV_SPACE_RE, ENV_FLAG_RE]
+        : shell ? [ASSIGN_RE, ENV_FLAG_RE]
+          : env ? [SPACED_ASSIGN_RE, KEY_RE]
+            : [prose ? ASSIGN_RE : SPACED_ASSIGN_RE, KEY_RE, ENTRY_RE, ENV_FLAG_RE];
+      let envColumn: number | undefined;
+      for (const { line, text } of lines) {
+        if (docker && /^\s*(ONBUILD\s+)?VOLUME\b/i.test(text)) {
+          report.findings.push({ file, line, message: 'VOLUME: a service needs no persistent disk; remove it and keep data in PostgreSQL or S3' });
+        }
+        let passThrough = false;
+        if (yaml) {
+          if (envColumn !== undefined && text.trim()) {
+            const indent = text.search(/\S/);
+            if (indent < envColumn || (indent === envColumn && !/^\s*-/.test(text))) envColumn = undefined;
+            else if (COMPOSE_LIST_RE.test(text)) passThrough = true;
+          }
+          const envHeader = /^(\s*)environment\s*:\s*$/.exec(text);
+          if (envHeader) envColumn = envHeader[1]!.length;
+        }
+        if (passThrough || patterns.some((pattern) => pattern.test(text))) {
+          report.findings.push({ file, line, message: 'AF_TEST_ALLOW_LOCAL_STATE is for tests only; remove it' });
+        }
       }
     }
   }
   return report;
 }
 
-export function localStateCheck(dir: string): CheckFn {
+export function localStateCheck(dir: string, options: LocalStateOptions = {}): CheckFn {
   return async (): Promise<CheckResult> => {
     const started = Date.now();
     const result = (ok: boolean, detail: string | undefined, output: string): CheckResult => ({
       name: 'local-state', ok, detail, output, durationMs: Date.now() - started,
     });
     try {
-      const { findings } = checkLocalState(dir);
+      const { findings } = checkLocalState(dir, options);
       const output = findings.map((f) => `FAIL ${f.file}:${f.line}: ${f.message}`).join('\n');
       return result(findings.length === 0, findings.length ? `${findings.length} finding(s)` : undefined, output);
     } catch (error) {
