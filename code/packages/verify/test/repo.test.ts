@@ -283,6 +283,43 @@ export async function handle(address: 'models' | 'agentCard', request: Request) 
   });
 
   it.each([
+    ['nullish assignment', 'built ??= buildAgents();'],
+    ['guarded assignment', 'if (!built) built = buildAgents();'],
+  ])('accepts agents held by a let with %s', (_, assignment) => {
+    const dir = service();
+    put(dir, 'src/lib/agents.ts', `${agentsImport}
+async function buildAgents() { return { agents: createServiceAgents({}) }; }
+let built;
+export async function handle(address, request) {
+  ${assignment}
+  const { agents } = await built;
+  return agents[address](request);
+}
+`);
+    put(dir, models, "import { handle } from '@/lib/agents';\nexport const GET = (r) => handle('models', r);\n");
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+
+  it.each([
+    ['shadowed assignment', '{ let built; built ??= buildAgents(); }', 'return agents.models(request);'],
+    ['unused agents', 'built ??= buildAgents();', 'return new Response();'],
+    ['different holder', 'other ??= buildAgents();', 'return agents.models(request);'],
+  ])('flags lazy agents with %s', (_, assignment, response) => {
+    const dir = service();
+    put(dir, models, `${agentsImport}
+async function buildAgents() { return { agents: createServiceAgents({}) }; }
+let built;
+let other;
+export async function GET(request) {
+  ${assignment}
+  const { agents } = await built;
+  ${response}
+}
+`);
+    expect(found(checkRepo(dir))).toEqual([`9 ${models}`]);
+  });
+
+  it.each([
     ['only imports createServiceAgents', `${agentsImport}export async function GET() {\n  return new Response();\n}\n`],
     ['only imports the protocol handler', "import { createModelsHandler } from '@agent-fabric/core/protocol';\nexport async function GET() {\n  return new Response();\n}\n"],
     ['creates the agents but answers itself', `${agentsImport}createServiceAgents({} as never);\nexport async function GET() {\n  return new Response();\n}\n`],

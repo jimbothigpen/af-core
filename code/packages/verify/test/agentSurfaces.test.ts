@@ -79,6 +79,35 @@ describe('agent-surfaces', () => {
     expect(errors(withAgents())).toBe('');
   });
 
+  const lazyLib = `import { createServiceAgents } from '@agent-fabric/core/agent';
+async function buildAgents(env) {
+  const manager = { load: async () => {} };
+  const agents = createServiceAgents({ env });
+  return { manager, agents };
+}
+let built;
+export async function handle(address, request, env) {
+  built ??= buildAgents(env);
+  const { manager, agents } = await built;
+  await manager.load();
+  return agents[address](request);
+}
+`;
+  it('passes agents held in a lazily assigned let', () => {
+    expect(errors({ ...withAgents(), 'src/lib/assistant.ts': lazyLib })).toBe('');
+  });
+
+  it('rejects a shadowed lazy holder and an unused lazy result', () => {
+    expect(ids({
+      ...withAgents(),
+      'src/lib/assistant.ts': lazyLib.replace('built ??= buildAgents(env);', '{ let built; built ??= buildAgents(env); }'),
+    })).toHaveLength(7);
+    expect(ids({
+      ...withAgents(),
+      'src/lib/assistant.ts': lazyLib.replace('return agents[address](request);', 'return new Response();'),
+    })).toHaveLength(7);
+  });
+
   it('passes a service that mounts the same handlers directly from core', () => {
     expect(errors(withCore())).toBe('');
   });
