@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`, `@agent-fabric/models`): a saved role setting whose `targets` is not a list, or is a non-empty list without a usable entry, now has `error` set on its slot, so `scrubPii` refuses with `PiiUnavailableError` (with the saved `failOpen: true` it returns the text with `degraded: true`); before, the text could pass unchecked as if no model was chosen. A `null` entry in the list is skipped and the valid targets are used; before, it made the whole setting unreadable. Other roles resolve as before apart from that. Save the role again to repair it.
 - **Non-breaking** (`@agent-fabric/core`): a revoked key row with an `af_live_` prefix, which blocks a central key, can no longer be permanently deleted: `DELETE /api/keys/:id?permanent=true` answers `409` `conflict` ("This entry blocks a central key and cannot be deleted") and the database store's `delete` returns `false`. Before, the deletion let the central key work again while af-keys reported it active. Other revoked keys are deleted as before.
 - **Non-breaking** (`@agent-fabric/verify`): with `--repo-root`, `scrub` and `local-state` scan both the repository root and service directory (including a nested Git repository or submodule), and rule 11 accepts the CI workflow only at the repository root.
 - **Non-breaking** (`@agent-fabric/core`): `createReranker` strips server bodies and network error text from endpoint `reason` values and thrown endpoint errors, returning a fixed reason or the HTTP status only.

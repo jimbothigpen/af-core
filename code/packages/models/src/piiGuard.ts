@@ -26,8 +26,8 @@ const PII_SYSTEM_PROMPT =
  * Masks PII from outbound queries using the configured `pii_guard` role.
  *
  * The role is optional: when it is disabled or names no model, the text is
- * returned unchanged. A saved role setting that cannot be read (`slot.error`),
- * and configured targets that all fail or have no usable endpoint, throw
+ * returned unchanged. A saved role setting, or saved targets, that cannot be read
+ * (`slot.error`), and configured targets that all fail or have no usable endpoint, throw
  * {@link PiiUnavailableError} unless the slot has `failOpen: true`.
  */
 export async function scrubPii(
@@ -40,7 +40,7 @@ export async function scrubPii(
 
   const runner = resolveSlotRunner(runnerOrContext);
   const slot = runner.getRoleSlot('pii_guard');
-  // An unreadable saved setting arrives as a disabled, empty slot with `error`.
+  // An unreadable saved setting or target list arrives as an empty slot with `error`.
   if (slot && 'error' in slot && slot.error) {
     if (slot.failOpen !== true) {
       throw new PiiUnavailableError();
