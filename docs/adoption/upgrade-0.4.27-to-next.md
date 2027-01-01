@@ -218,7 +218,7 @@ declare const options: AssistantRoutesOptions; // what the service passes today
 export const assistant = createAssistantRoutes({ ...options, mcpServers: createMcpServerRegistry(db) });
 ```
 
-With `createAssistantEntryRoutes`, set it in `settings.mcpServers`; the settings agent and the data agent both get the tools. **`createServiceAgents` does not take the registry yet**, so a service mounted with it has no MCP tools in its Assistant.
+With `createAssistantEntryRoutes`, set it in `settings.mcpServers`; the settings agent and the data agent both get the tools. `createServiceAgents` takes the same `mcpServers` option; its Assistant then offers the tools on every address it answers, including chat completions, AG-UI and A2A.
 
 For each chat message:
 

@@ -15,7 +15,6 @@
       "capability-catalogue": "The service does not inspect the core/models capability catalogue at runtime.",
       "in-memory-rate-limiter": "The service uses Redis-backed rate limiting via createRateLimiter and createMcpHandler.",
       "mcp-output-budget": "The service's example MCP tools return small fixed objects without structured output budgeting.",
-      "mcp-client": "The service only exposes an MCP server endpoint and does not call remote MCP servers.",
       "mcp-skills": "The service does not serve progressive-disclosure MCP skills.",
       "mcp-events-subscribe": "The service only publishes example.created MCP events and does not subscribe to remote MCP events.",
       "idempotency": "The service has no mutating HTTP routes requiring Idempotency-Key deduplication.",

@@ -6,8 +6,8 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Added
 
-- **Non-breaking** (`@agent-fabric/core`): new option `mcpServers` of `createAssistantRoutes` (in `createAssistantEntryRoutes`: `settings.mcpServers`). The Assistant offers the read-only tools of the MCP servers the signed-in person may use and has on; tools not declared read-only are not offered. `createServiceAgents` does not take it yet. `McpClient` has an optional `close()`, and its `listTools` takes an `AbortSignal`.
-- **Non-breaking** (`@agent-fabric/verify`): `--alignment` counts an Assistant mounted with `mcpServers` as a use of `mcp-client`.
+- **Non-breaking** (`@agent-fabric/core`): new option `mcpServers` of `createAssistantRoutes` (in `createAssistantEntryRoutes`: `settings.mcpServers`). The Assistant offers the read-only tools of the MCP servers the signed-in person may use and has on; tools not declared read-only are not offered. `createServiceAgents` takes the same option, and af-template passes its registry. `McpClient` has an optional `close()`, and its `listTools` takes an `AbortSignal`.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` counts an Assistant mounted with `mcpServers` (also through `createServiceAgents`) as a use of `mcp-client`.
 - **Non-breaking** (`@agent-fabric/core`): new type `RerankEndpoint`, a `/rerank` model; `RerankerClient` of `@agent-fabric/models` is one.
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --repo-root <dir>` lets a mixed-language repository keep repository files and CI at the repository root while the Node service and its code rules live in a subfolder such as `web/`. Single-root services behave as before.
 - **Non-breaking** (`@agent-fabric/core`): the published package contains the adoption and upgrade guides; read them in `node_modules/@agent-fabric/core/docs/adoption/`.

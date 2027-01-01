@@ -6,6 +6,7 @@
 
 import { createServiceAgents, type ServiceAgents } from '@agent-fabric/core/agent';
 import { createDbAuditStore } from '@agent-fabric/core/db';
+import { createMcpServerRegistry } from '@agent-fabric/core/mcp';
 import { adminCsrf, authorizeActor, getSettingsManager, lazy, logRouteError, unavailable } from './admin';
 import { exampleAgentTools, exampleKnowledge } from './examples';
 import { loadModels, resolveChatRole } from './models';
@@ -25,6 +26,7 @@ const getAgents = lazy(async (env) => {
     tools: exampleAgentTools,
     knowledge: exampleKnowledge,
     db,
+    mcpServers: createMcpServerRegistry(db, { env }),
     settings: { schema: settingsSchema, manager },
     auth: {
       authorize: async (request) => {

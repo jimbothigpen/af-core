@@ -1131,6 +1131,7 @@ const takes = (entry: CatalogueEntry, item: Imported): boolean =>
 /** Core's Assistant calls the saved servers with core's MCP client. */
 const ASSISTANT_MOUNTS = new Set([
   'createAssistantRoutes', 'createAssistantHandlers', 'createAssistantEntryRoutes', 'createAssistantEntryChat',
+  'createServiceAgents',
 ]);
 
 /** Where a file mounts core's Assistant and passes it the saved servers as `mcpServers`. */
