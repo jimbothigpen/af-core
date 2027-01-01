@@ -85,16 +85,27 @@ async function dataChatActor(request: Request, options: DataAgentRoutesOptions):
 /** The data agent's chat, with the tools of the person's MCP servers when a registry is given. */
 async function dataChat(
   copy: () => Request,
+  input: string,
   options: AssistantEntryRoutesOptions,
   history: readonly ChatMessage[] | undefined,
 ): Promise<Response> {
   const { data } = options;
   const registry = options.settings.mcpServers;
-  const actor = registry ? await dataChatActor(copy(), data) : null;
+  const actor = registry && input.trim() !== '' ? await dataChatActor(copy(), data) : null;
   // Without a model the request is refused, so no server is called.
   const hasModel = actor && data.modelRoles.resolveRole(data.modelRole ?? DATA_AGENT_DEFINITION.modelRole);
   if (!registry || !actor || !hasModel) return handleDataAgentChat(copy(), data, history);
 
+  // The limit is asked here, before any server is called; the handler gets its answer.
+  try {
+    await data.beforeModelCall?.(actor);
+  } catch (error) {
+    const refuse = (): never => {
+      throw error;
+    };
+    return handleDataAgentChat(copy(), { ...data, beforeModelCall: refuse }, history);
+  }
+  const counted = { ...data, beforeModelCall: undefined };
   const request = copy();
   const mcp = await openAssistantMcpTools(registry, actor, {
     signal: request.signal,
@@ -109,13 +120,13 @@ async function dataChat(
   });
   if (mcp.tools.length === 0) {
     mcp.close();
-    return handleDataAgentChat(request, data, history);
+    return handleDataAgentChat(request, counted, history);
   }
   const right = `${data.service}:data:read`;
   const response = await handleDataAgentChat(
     request,
     {
-      ...data,
+      ...counted,
       tools: [...data.tools, ...mcp.tools.map((tool) => ({ ...tool, right }))],
       additionalInstructions: [data.additionalInstructions, MCP_TOOLS_INSTRUCTIONS].filter(Boolean).join('\n\n'),
     },
@@ -150,7 +161,7 @@ export function createAssistantEntryChat(
         input !== null &&
         isSettingsRequest(input, options.settings.schema.keys) &&
         (await mayReachSettings(copy(), options.settings));
-      return toSettings ? await settings.chat(copy()) : await dataChat(copy, options, history);
+      return toSettings ? await settings.chat(copy()) : await dataChat(copy, input ?? '', options, history);
     } catch (error) {
       if (isPublicError(error)) {
         return apiError(error.status, error.code, error.message, { headers: NO_STORE_HEADERS });

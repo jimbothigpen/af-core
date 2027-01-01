@@ -340,6 +340,9 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
     const nowFn = options.now ?? (() => new Date());
     const safeInput = redactKnownSecrets(options.schema, options.manager, body.input.trim());
 
+    // Before any server is called: a refused message costs nothing.
+    await options.beforeModelCall?.(actor);
+
     // Without a model the request is refused below, so no server is called.
     if (options.mcpServers && options.modelRoles.resolveRole(options.modelRole ?? SETTINGS_AGENT_DEFINITION.modelRole)) {
       mcp = await openAssistantMcpTools(options.mcpServers, actor, {
@@ -365,8 +368,6 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
       tenantId,
       onError: options.onError as AgentRunnerConfig['onError'],
     });
-
-    await options.beforeModelCall?.(actor);
 
     // Check model availability before opening the SSE stream so 409 is returned as HTTP status.
     let agentStream;

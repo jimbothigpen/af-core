@@ -17,6 +17,7 @@ import {
   type McpServerUser,
   type NewMcpServer,
 } from '../../src/mcp/index.js';
+import { PublicError } from '../../src/ops/errors.js';
 import { temporaryDb, type TemporaryDb } from '../../src/testing/db.js';
 import { FakeChatModel, completion } from '../ai/fakes.js';
 
@@ -269,14 +270,26 @@ describe('Assistant with saved MCP servers', () => {
     expect(hits).toBe(0);
   });
 
+  const overLimit = () => {
+    throw new PublicError(429, 'rate_limited', 'Too many requests', { retryAfter: 7 });
+  };
+
+  it('calls no server for a message over the limit', async () => {
+    await registry.insert(server());
+    const response = await createAssistantRoutes(options({ beforeModelCall: overLimit }))(request('alice'));
+    expect(response.status).toBe(429);
+    expect(hits).toBe(0);
+  });
+
   describe('through the one Assistant entry', () => {
-    const entry = () =>
+    const entry = (beforeModelCall?: () => void) =>
       createAssistantEntryRoutes({
         settings: options(),
         data: {
           db: db.client,
           service: 'svc',
           tools: [],
+          ...(beforeModelCall ? { beforeModelCall } : {}),
           modelRoles: { resolveRole: () => model },
           authorize,
           audit: () => undefined,
@@ -304,6 +317,23 @@ describe('Assistant with saved MCP servers', () => {
       model.push(completion());
       await chat('alice', entry(), 'show the settings');
       expect(offered()).toEqual(['mcp_shared_search__fake_search']);
+    });
+
+    it('calls no server for a message over the limit and keeps the answer of the limit', async () => {
+      await registry.insert(server());
+      const response = await entry(overLimit)(request('carol'));
+      expect(response.status).toBe(429);
+      expect(response.headers.get('retry-after')).toBe('7');
+      expect(hits).toBe(0);
+    });
+
+    it('counts a message once against the limit', async () => {
+      await registry.insert(server());
+      let counted = 0;
+      model.push(completion());
+      await chat('carol', entry(() => void (counted += 1)));
+      expect(offered()).toEqual(['mcp_shared_search__fake_search']);
+      expect(counted).toBe(1);
     });
 
     it('calls no server for a caller the data agent refuses', async () => {
