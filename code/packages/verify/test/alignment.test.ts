@@ -824,9 +824,9 @@ describe('parts that ServiceDocument and ServiceShell bring along', () => {
       const report = checkAlignment(service({ 'src/layout.tsx': code }), picked);
       return ['ui-theme', 'suite-icons'].map((id) => state(report, id));
     };
-    expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';\nexport const doc = ServiceDocument;`)).toEqual(['used', 'unanswered']);
+    expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';\nexport const doc = ServiceDocument;`)).toEqual(['used', 'not-applicable']);
     expect(states(`import { ServiceShell } from '@agent-fabric/core/next';\nexport const shell = ServiceShell;`)).toEqual(['used', 'used']);
-    expect(states(`import { ServiceShell } from './shell';\nexport const shell = ServiceShell;`)).toEqual(['not-applicable', 'unanswered']);
+    expect(states(`import { ServiceShell } from './shell';\nexport const shell = ServiceShell;`)).toEqual(['not-applicable', 'not-applicable']);
   });
 });
 

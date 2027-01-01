@@ -162,3 +162,24 @@ it('detects own work or marks not-applicable for ui-* group 1 (8 ids)', () => {
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for ui group 2, config, testing (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['ui-search', { 'src/search.tsx': 'export function SearchBox() { const p = new URLSearchParams(); return <div data-q={p.toString()} />; }' }],
+    ['ui-dialog', { 'src/dlg.tsx': 'export function del() { return window.confirm("ok?"); }' }],
+    ['ui-activity-list', { 'src/act.tsx': 'export function ActivityFeed() { return <ul />; }' }],
+    ['tailwind-preset', { 'tailwind.config.mjs': 'export default { theme: { colors: { brand: "#000" } } };' }],
+    ['suite-icons', { 'src/manifest.ts': 'import { writeFile } from "node:fs/promises"; void writeFile("public/manifest.json", "{}");' }],
+    ['secret-encryption', { 'src/enc.ts': 'import { createCipheriv } from "node:crypto"; void createCipheriv;' }],
+    ['bootstrap-config', { 'src/boot.ts': 'export const file = "bootstrap.json";' }],
+    ['test-helpers', { 'test/oidc.test.ts': 'import { createServer } from "node:http"; createServer((req, res) => { if (req.url === "/.well-known/openid-configuration") res.end("{}"); });' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});

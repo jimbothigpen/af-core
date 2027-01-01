@@ -1190,6 +1190,36 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
     (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
     /^(?:Toast|Toaster|ToastProvider)$/i.test(node.name?.getText() ?? '')),
+  'custom debounced search inputs': nodes((node) =>
+    /search/i.test(surroundingFunction(node)) && callee(node) === 'setTimeout'),
+  'ad-hoc URLSearchParams search state': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isNewExpression(node) &&
+    callee(node) === 'URLSearchParams'),
+  'custom activity feeds': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:ActivityFeed|ActivityList)$/i.test(node.name?.getText() ?? '')),
+  'custom event timeline components': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:EventTimeline|Timeline)$/i.test(node.name?.getText() ?? '')),
+  'custom manifest.json / favicon generators': nodes((node) =>
+    /manifest\.json|favicon\.ico/i.test(stringText(node) ?? '') &&
+    /(?:writeFile|Response\.json)/.test(node.getSourceFile().text)),
+  'custom bootstrap config file readers and writers': nodes((node) =>
+    /(?:bootstrap|infra).*config/i.test(surroundingFunction(node)) &&
+    /(?:readFile|writeFile)/.test(callee(node) ?? '')),
+  'saved settings in a file or on a volume': strings(/\b(?:bootstrap|settings)\.json\b/i),
+  'hand-rolled mock OIDC servers': nodes((node) =>
+    TEST_PATH_RE.test(node.getSourceFile().fileName) &&
+    /(?:^|\.)createServer$/.test(callee(node) ?? '') &&
+    /\.well-known\/openid-configuration/.test(node.getText())),
+  'ad-hoc SQLite temp file setup': nodes((node) =>
+    TEST_PATH_RE.test(node.getSourceFile().fileName) &&
+    /^(?:mkdtempSync|tmpdir)$/.test(callee(node) ?? '') &&
+    /['"`][^'"`]*\.(?:sqlite3?|db)['"`]|new\s+Database\s*\(/.test(node.getSourceFile().text) &&
+    !node.getSourceFile().text.includes('@agent-fabric/core/testing')),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1235,6 +1265,14 @@ const WORK_RULE_IDS = new Set<string>([
   'ui-table',
   'ui-form',
   'ui-toast',
+  'ui-search',
+  'ui-dialog',
+  'ui-activity-list',
+  'tailwind-preset',
+  'suite-icons',
+  'secret-encryption',
+  'bootstrap-config',
+  'test-helpers',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */
