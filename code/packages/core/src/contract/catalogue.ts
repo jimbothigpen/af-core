@@ -22,6 +22,7 @@ export interface CatalogueEntry {
   readonly required: boolean;
   /** `true` when every service must have this capability (noPlace refused; only an approved exception counts). */
   readonly everyService?: boolean;
+  readonly workRule?: string;
   /** Exports of other entries that bring this one along: a service that uses one of them uses this entry. */
   readonly includedIn?: readonly string[];
 }
@@ -71,6 +72,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service stores rows in PostgreSQL or SQLite.',
     replaces: ['pg', 'Pool', 'better-sqlite3', 'drizzle-orm/node-postgres', 'drizzle-orm/better-sqlite3', 'globalThis database client singleton'],
     required: false,
+    workRule: 'db-client',
   }),
   entry({
     id: 'db-migrations',
@@ -98,6 +100,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service runs SQL schema migrations in PostgreSQL or SQLite.',
     replaces: ['drizzle-kit migrate', 'pg_advisory_lock', 'custom _migrations tables'],
     required: false,
+    workRule: 'db-migrations',
   }),
   entry({
     id: 'db-table-shape',
@@ -138,6 +141,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service defines or inspects core SQL tables across PostgreSQL and SQLite.',
     replaces: ['hand-written pgTable / sqliteTable copies', 'ad-hoc dialect value mappers'],
     required: false,
+    workRule: 'db-table-shape',
   }),
   entry({
     id: 'db-transactions',
@@ -149,6 +153,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service executes multi-statement SQL transactions or serialized SQLite writes.',
     replaces: ['BEGIN / COMMIT / ROLLBACK', 'client.query("BEGIN")', 'async-mutex around sqlite'],
     required: false,
+    workRule: 'db-transactions',
   }),
   entry({
     id: 'db-tenancy',
@@ -160,6 +165,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service isolates database rows by tenant in PostgreSQL.',
     replaces: ['SET LOCAL app.tenant_id', 'x-tenant-id header parsing'],
     required: false,
+    workRule: 'db-tenancy',
   }),
   entry({
     id: 'db-topology',
@@ -171,6 +177,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service checks whether its database and cache backend support multiple replicas.',
     replaces: ['custom HA startup checks', 'SQLite replica guard'],
     required: false,
+    workRule: 'db-topology',
   }),
   entry({
     id: 'db-errors',
@@ -182,6 +189,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service writes database errors to logs, MCP results or A2A responses.',
     replaces: ['error.message of a pg or SQLite error in a response', 'custom SQL or connection-string scrubbing'],
     required: false,
+    workRule: 'db-errors',
   }),
   entry({
     id: 'db-pagination',
@@ -193,6 +201,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves cursor-paginated lists from SQL.',
     replaces: ['OFFSET/LIMIT pagination', 'custom base64 JSON cursor helpers'],
     required: false,
+    workRule: 'db-pagination',
     // Core's own paged lists: API keys and the audit log.
     includedIn: [
       'createApiKeyHandlers',
@@ -219,6 +228,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service filters SQL rows by a user-typed search string across one or more text columns.',
     replaces: ['LIKE/ILIKE string concatenation', 'lower(column) LIKE filters', 'custom search-term tokenizers'],
     required: false,
+    workRule: 'db-text-filter',
   }),
   entry({
     id: 'db-full-text-search',
@@ -234,6 +244,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service needs ranked full-text search with excerpts over a PostgreSQL or SQLite table.',
     replaces: ['hand-written tsvector columns and GIN indexes', 'custom SQLite FTS5 tables and triggers', 'ts_rank/bm25 query builders'],
     required: false,
+    workRule: 'db-full-text-search',
   }),
   entry({
     id: 'audit-record',
@@ -259,6 +270,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service records or queries security and mutation audit events.',
     replaces: ['custom audit_logs inserts', 'ad-hoc mutation logging', 'hand-written cross-tenant audit queries'],
     required: false,
+    workRule: 'audit-record',
   }),
 
   // ── config ────────────────────────────────────────────────────────────────
@@ -289,7 +301,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service reads boolean, integer, or _FILE-backed environment variables.',
     replaces: ['process.env parsing', 'parseInt(process.env.X)', 'fs.readFileSync(process.env.*_FILE)'],
-    required: true,
+    required: false,
+    workRule: 'env-readers',
   }),
   entry({
     id: 'settings-schema',
@@ -301,7 +314,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service declares runtime configuration settings with defaults and types.',
     replaces: ['zod env/settings schemas without UI metadata', 'plain settings objects'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -313,7 +326,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service lets admins change its own settings at runtime.',
     replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms', 'custom /api/infra-settings routes'],
-    required: false,
+    required: true,
+    everyService: true,
   }),
   entry({
     id: 'settings-store',
@@ -334,7 +348,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service persists and hot-reloads runtime settings in the database.',
     replaces: ['custom app_config queries', 'hand-rolled config caching and Redis invalidation'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -360,6 +374,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service encrypts or decrypts secrets stored in config or database rows.',
     replaces: ['node:crypto createCipheriv/createDecipheriv', 'timingSafeEqual wrappers'],
     required: false,
+    workRule: 'secret-encryption',
   }),
   entry({
     id: 'secret-validation',
@@ -377,7 +392,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service validates required secret environment variables at startup.',
     replaces: ['custom secret length checks', 'placeholder secret checks'],
-    required: true,
+    required: false,
+    workRule: 'secret-validation',
   }),
   entry({
     id: 'bootstrap-config',
@@ -389,6 +405,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service reads an existing bootstrap config file itself; createDbInfraStore already imports it. Nothing writes one.',
     replaces: ['custom bootstrap config file readers and writers', 'saved settings in a file or on a volume'],
     required: false,
+    workRule: 'bootstrap-config',
     includedIn: ['createDbInfraStore'],
   }),
 
@@ -402,7 +419,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service declares its environment variables and generates .env.example.',
     replaces: ['hand-maintained .env.example', 'untyped process.env access'],
-    required: true,
+    required: false,
+    workRule: 'env-contract',
   }),
   entry({
     id: 'http-contract',
@@ -413,7 +431,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes HTTP API endpoints.',
     replaces: ['custom 404 JSON responses', 'custom list pagination envelopes'],
-    required: true,
+    required: false,
+    workRule: 'http-contract',
   }),
   entry({
     id: 'mcp-contract',
@@ -425,6 +444,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes MCP tools.',
     replaces: ['ad-hoc MCP tool naming and schema checks'],
     required: false,
+    workRule: 'mcp-contract',
   }),
   entry({
     id: 'error-codes',
@@ -435,7 +455,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service returns structured error codes.',
     replaces: ['per-service error code enums', 'string literal error codes'],
-    required: true,
+    required: false,
+    workRule: 'error-codes',
   }),
   entry({
     id: 'capability-catalogue',
@@ -447,6 +468,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service or verification tooling inspects the complete list of core and models capabilities.',
     replaces: ['manual spreadsheets or ad-hoc core feature inventories'],
     required: false,
+    workRule: 'capability-catalogue',
   }),
   entry({
     id: 'rights-and-audit-contract',
@@ -457,7 +479,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service defines rights or writes audit actions.',
     replaces: ['custom right verbs', 'hand-coded audit exclusion lists'],
-    required: true,
+    required: false,
+    workRule: 'rights-and-audit-contract',
     includedIn: ['authenticateActor', 'createAuditRecorder'],
   }),
 
@@ -480,7 +503,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service resolves its authentication mode, proxy trust, public URL, or client IP.',
     replaces: ['AUTH_MODE env checks', 'x-forwarded-for parsing', 'x-forwarded-host/PUBLIC_URL resolution'],
-    required: true,
+    required: false,
+    workRule: 'auth-mode',
   }),
   entry({
     id: 'sessions',
@@ -517,6 +541,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       'sessions without createSqlSessionStore',
     ],
     required: false,
+    workRule: 'sessions',
   }),
   entry({
     id: 'local-users',
@@ -574,6 +599,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service supports local username/password login or local user administration.',
     replaces: ['bcrypt', 'argon2', 'custom /api/auth/login and /api/local-users routes'],
     required: false,
+    workRule: 'local-users',
   }),
   entry({
     id: 'oidc-sso',
@@ -604,6 +630,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service supports OIDC single sign-on.',
     replaces: ['openid-client', 'jose jwtVerify for OIDC', 'next-auth'],
     required: false,
+    workRule: 'oidc-sso',
   }),
   entry({
     id: 'api-keys',
@@ -633,6 +660,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service issues or authenticates scoped API keys.',
     replaces: ['custom API key tables', 'crypto.randomBytes key generation', 'custom Bearer key middleware'],
     required: false,
+    workRule: 'api-keys',
   }),
   entry({
     id: 'af-keys-introspection',
@@ -652,6 +680,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service validates bearer tokens via af-keys introspection.',
     replaces: ['direct fetch to af-keys /introspect', 'custom introspection TTL caches'],
     required: false,
+    workRule: 'af-keys-introspection',
   }),
   entry({
     id: 'rbac-actor',
@@ -672,6 +701,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service maps authenticated claims or keys to suite roles and actors.',
     replaces: ['Authorization: Bearer parsing', 'ad-hoc group-to-role mapping'],
     required: false,
+    workRule: 'rbac-actor',
   }),
   entry({
     id: 'csrf-guard',
@@ -683,6 +713,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service accepts state-changing browser requests authenticated by cookies.',
     replaces: ['custom Origin/Referer checks', 'csurf'],
     required: false,
+    workRule: 'csrf-guard',
   }),
   entry({
     id: 'auth-audit-routes',
@@ -694,6 +725,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes HTTP routes for listing audit logs.',
     replaces: ['custom /api/audit GET handlers'],
     required: false,
+    workRule: 'auth-audit-routes',
   }),
   entry({
     id: 'in-memory-rate-limiter',
@@ -705,6 +737,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service rate-limits requests in-process without Redis.',
     replaces: ['rate-limiter-flexible (memory)', 'Map<string, number[]> rate limiters'],
     required: false,
+    workRule: 'in-memory-rate-limiter',
     includedIn: ['createRateLimiter'],
   }),
 
@@ -727,6 +760,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service hosts an MCP server endpoint.',
     replaces: ['raw @modelcontextprotocol/server wiring', 'custom scope checks'],
     required: false,
+    workRule: 'mcp-server',
   }),
   entry({
     id: 'mcp-output-budget',
@@ -744,6 +778,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service returns structured JSON from MCP tools.',
     replaces: ['JSON.stringify truncation', 'unbounded tool responses'],
     required: false,
+    workRule: 'mcp-output-budget',
   }),
   entry({
     id: 'mcp-client',
@@ -762,6 +797,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service calls remote MCP servers.',
     replaces: ['raw @modelcontextprotocol/client wiring', 'custom JSON-RPC fetch'],
     required: false,
+    workRule: 'mcp-client',
   }),
   entry({
     id: 'mcp-server-registry',
@@ -782,6 +818,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'Users or admins of the service add external MCP servers that its sessions call.',
     replaces: ['own mcp_client_servers table', 'own /api/mcp-servers routes', 'hand-written JSON-RPC calls to MCP servers'],
     required: false,
+    workRule: 'mcp-server-registry',
   }),
   entry({
     id: 'mcp-prm',
@@ -800,6 +837,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service advertises OAuth Protected Resource Metadata for its MCP endpoint.',
     replaces: ['custom /.well-known/oauth-protected-resource handlers', 'WWW-Authenticate header formatting'],
     required: false,
+    workRule: 'mcp-prm',
   }),
   entry({
     id: 'mcp-skills',
@@ -827,6 +865,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves progressive-disclosure MCP skills.',
     replaces: ['custom skill:// resource handlers', 'gray-matter frontmatter parsing'],
     required: false,
+    workRule: 'mcp-skills',
   }),
   entry({
     id: 'mcp-events-emit',
@@ -853,6 +892,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service emits SEP-3415 MCP events or delivers event webhooks.',
     replaces: ['custom outbox tables', 'custom event polling/webhook dispatchers'],
     required: false,
+    workRule: 'mcp-events-emit',
   }),
   entry({
     id: 'mcp-events-subscribe',
@@ -872,6 +912,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service subscribes to MCP events from another service.',
     replaces: ['custom event polling loops', 'ad-hoc cursor files'],
     required: false,
+    workRule: 'mcp-events-subscribe',
   }),
 
   // ── ops ───────────────────────────────────────────────────────────────────
@@ -884,7 +925,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service formats HTTP JSON responses and public errors.',
     replaces: ['NextResponse.json error wrappers', 'custom AppError classes'],
-    required: true,
+    required: false,
+    workRule: 'public-errors',
   }),
   entry({
     id: 'health-checks',
@@ -895,7 +937,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes /health and /ready endpoints.',
     replaces: ['custom /health and /ready route handlers', 'package.json version readers'],
-    required: true,
+    required: false,
+    workRule: 'health-checks',
   }),
   entry({
     id: 'sigterm-drain',
@@ -906,7 +949,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The Node.js HTTP service handles SIGTERM during rolling replacement.',
     replaces: ['custom SIGTERM diagnostics_channel connection drainers'],
-    required: true,
+    required: false,
+    workRule: 'sigterm-drain',
   }),
   entry({
     id: 'structured-logging',
@@ -930,7 +974,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service emits structured logs with secret redaction.',
     replaces: ['pino', 'winston', 'console.log JSON wrappers'],
-    required: true,
+    required: false,
+    workRule: 'structured-logging',
   }),
   entry({
     id: 'security-headers',
@@ -941,7 +986,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service sets standard HTTP security headers.',
     replaces: ['helmet', 'custom CSP and HSTS header maps'],
-    required: true,
+    required: false,
+    workRule: 'security-headers',
   }),
   entry({
     id: 'next-config',
@@ -953,6 +999,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service is built with Next.js.',
     replaces: ['hand-written next.config.mjs defaults and security header rules'],
     required: false,
+    workRule: 'next-config',
   }),
   entry({
     id: 'body-limit',
@@ -971,6 +1018,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service parses HTTP JSON request bodies.',
     replaces: ['request.json()', 'raw-body', 'unbounded body reads'],
     required: false,
+    workRule: 'body-limit',
   }),
   entry({
     id: 'ui-gate',
@@ -982,6 +1030,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves a web UI that can be disabled via UI_ENABLED.',
     replaces: ['custom AF_UI_ENABLED middleware checks'],
     required: false,
+    workRule: 'ui-gate',
   }),
   entry({
     id: 'capabilities-endpoint',
@@ -993,6 +1042,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes a /api/capabilities discovery endpoint.',
     replaces: ['custom /api/capabilities handlers'],
     required: false,
+    workRule: 'capabilities-endpoint',
   }),
   entry({
     id: 'openapi-spec',
@@ -1012,6 +1062,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service publishes an OpenAPI specification.',
     replaces: ['@asteasolutions/zod-to-openapi', 'hand-written openapi.json'],
     required: false,
+    workRule: 'openapi-spec',
   }),
   entry({
     id: 'route-table',
@@ -1023,6 +1074,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service routes Web Standard requests to its own HTTP handlers.',
     replaces: ['hand-written pathname matching', 'custom request validation wrappers'],
     required: false,
+    workRule: 'route-table',
   }),
   entry({
     id: 'idempotency',
@@ -1039,6 +1091,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service supports Idempotency-Key deduplication on mutating HTTP routes.',
     replaces: ['custom idempotency_keys tables', 'Redis SETNX request dedupe'],
     required: false,
+    workRule: 'idempotency',
   }),
   entry({
     id: 'background-jobs',
@@ -1050,6 +1103,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service runs in-process background jobs or periodic interval tasks with cancellation.',
     replaces: ['custom setInterval task loops', 'ad-hoc in-memory job queues'],
     required: false,
+    workRule: 'background-jobs',
   }),
 
   // ── net ───────────────────────────────────────────────────────────────────
@@ -1080,6 +1134,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service makes outbound HTTP requests to external or user-supplied URLs.',
     replaces: ['raw fetch()', 'axios', 'got', 'ipaddr.js SSRF checks'],
     required: false,
+    workRule: 'safe-fetch',
   }),
   entry({
     id: 'webhook-delivery',
@@ -1091,6 +1146,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service delivers outbound signed webhook POST requests, with its own calls or through createMcpHandler event webhooks.',
     replaces: ['custom webhook fetch + HMAC signing'],
     required: false,
+    workRule: 'webhook-delivery',
   }),
 
   // ── cache ─────────────────────────────────────────────────────────────────
@@ -1115,6 +1171,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service connects to Redis.',
     replaces: ['new Redis(process.env.REDIS_URL)', 'ioredis', 'redis'],
     required: false,
+    workRule: 'redis-client',
   }),
   entry({
     id: 'redis-cache',
@@ -1132,6 +1189,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service caches JSON values in Redis.',
     replaces: ['redis.get / redis.setex wrappers', 'keyv'],
     required: false,
+    workRule: 'redis-cache',
   }),
   entry({
     id: 'distributed-lock',
@@ -1143,6 +1201,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service coordinates exclusive work across replicas with a distributed lock.',
     replaces: ['redlock', 'SET key val NX PX Lua unlock scripts'],
     required: false,
+    workRule: 'distributed-lock',
   }),
   entry({
     id: 'distributed-rate-limit',
@@ -1154,6 +1213,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service enforces rate limits across replicas using Redis.',
     replaces: ['rate-limiter-flexible (Redis)', '@upstash/ratelimit', 'custom Redis INCR/EXPIRE'],
     required: false,
+    workRule: 'distributed-rate-limit',
   }),
   entry({
     id: 'redis-pubsub',
@@ -1165,6 +1225,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service publishes or subscribes to Redis pub/sub channels.',
     replaces: ['ioredis duplicate().subscribe()', 'custom pub/sub JSON wrappers'],
     required: false,
+    workRule: 'redis-pubsub',
   }),
 
   // ── storage ───────────────────────────────────────────────────────────────
@@ -1184,6 +1245,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service stores or retrieves binary files or blobs.',
     replaces: ['@aws-sdk/client-s3 direct wiring', 'fs/promises file upload stores'],
     required: false,
+    workRule: 'blob-storage',
   }),
 
   // ── otel ──────────────────────────────────────────────────────────────────
@@ -1203,6 +1265,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service emits OpenTelemetry trace spans.',
     replaces: ['@opentelemetry/sdk-node', 'custom OTLP fetch exporters'],
     required: false,
+    workRule: 'telemetry-traces',
   }),
 
   // ── secrets ───────────────────────────────────────────────────────────────
@@ -1236,6 +1299,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service stores or resolves externalized secrets via OpenBao or SQL.',
     replaces: ['node-vault', 'custom OpenBao HTTP clients', 'ad-hoc secret tables'],
     required: false,
+    workRule: 'secret-store',
   }),
 
   entry({
@@ -1261,6 +1325,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service or standalone proxy signs or verifies HMAC tokens or payloads.',
     replaces: ['ad-hoc crypto.createHmac / timingSafeEqual token helpers'],
     required: false,
+    workRule: 'secret-token',
   }),
 
   // ── ai ────────────────────────────────────────────────────────────────────
@@ -1286,6 +1351,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service calls an OpenAI-compatible chat or embedding endpoint.',
     replaces: ['new OpenAI()', 'custom /v1/models discovery', 'manual SSE [DONE] checks'],
     required: false,
+    workRule: 'ai-client',
   }),
   entry({
     id: 'ai-roles',
@@ -1309,7 +1375,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service binds logical AI roles to configured model targets.',
     replaces: ['per-service model env vars', 'custom role-to-model config parsers'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -1341,6 +1407,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service fails over across multiple LLM targets with Retry-After cooldowns.',
     replaces: ['p-retry', 'opossum', 'custom model fallback loops'],
     required: false,
+    workRule: 'ai-fallback',
   }),
   entry({
     id: 'embeddings',
@@ -1352,6 +1419,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service computes vector embeddings or cosine similarity.',
     replaces: ['custom embedding batch loops', 'custom cosine similarity functions'],
     required: false,
+    workRule: 'embeddings',
   }),
   entry({
     id: 'reranking',
@@ -1369,6 +1437,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service reranks retrieved documents.',
     replaces: ['custom /rerank fetch wrappers'],
     required: false,
+    workRule: 'reranking',
     includedIn: ['rerankDocuments'],
   }),
   entry({
@@ -1381,6 +1450,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service counts tokens or splits text into chunks.',
     replaces: ['js-tiktoken direct wiring', 'langchain text splitters'],
     required: false,
+    workRule: 'text-chunking',
   }),
 
   // ── agent ─────────────────────────────────────────────────────────────────
@@ -1399,7 +1469,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service runs an autonomous tool-calling LLM agent loop.',
     replaces: ['custom tool-calling while loops', '@langchain/langgraph'],
-    required: false,
+    required: true,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
   entry({
@@ -1418,7 +1489,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service streams agent events over Server-Sent Events.',
     replaces: ['eventsource-parser', 'custom ReadableStream SSE encoders'],
-    required: false,
+    required: true,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
   entry({
@@ -1438,6 +1510,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service reads or writes agent run-folder brief, proxy, or token files.',
     replaces: ['custom run-folder JSON schemas'],
     required: false,
+    workRule: 'agent-run-files',
   }),
   entry({
     id: 'agent-definitions',
@@ -1458,7 +1531,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes built-in agents that admins can toggle or customize with additional instructions.',
     replaces: ['hand-written agent definition registries and /api/agents routes'],
-    required: false,
+    required: true,
+    everyService: true,
   }),
   entry({
     id: 'settings-agent',
@@ -1484,7 +1558,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes the admin settings assistant chat and proposal apply/reject endpoints.',
     replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
-    required: false,
+    required: true,
+    everyService: true,
   }),
   entry({
     id: 'data-agent',
@@ -1512,7 +1587,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen:
       'The service gives its signed-in users a built-in data agent working with its own tools, limited to their rights and asking before deleting, behind the same Assistant as the settings agent, also over chat completions, AG-UI and A2A.',
     replaces: ['per-service assistant chat loops with hand-rolled rights checks'],
-    required: false,
+    required: true,
+    everyService: true,
   }),
 
   // ── a2a ───────────────────────────────────────────────────────────────────
@@ -1537,7 +1613,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
     replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
-    required: false,
+    required: true,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
 
@@ -1551,7 +1628,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service serves /api/v1/chat/completions, /api/v1/models, /api/ag-ui or /api/ag-ui/{mode}.',
     replaces: ['own routes for POST /api/v1/chat/completions', 'GET /api/v1/models', 'GET/POST /api/ag-ui and /api/ag-ui/{mode}', 'hand-rolled OpenAI and AG-UI SSE framing'],
-    required: false,
+    required: true,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
 
@@ -1582,6 +1660,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders a web UI.',
     replaces: ['custom app navigation sidebars', 'custom Next.js layout shells'],
     required: false,
+    workRule: 'ui-shell',
   }),
   entry({
     id: 'user-preferences',
@@ -1599,6 +1678,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'Signed-in users set anything for themselves.',
     replaces: ['own user settings tables', 'personalization fields', 'theme or language kept in the browser only'],
     required: false,
+    workRule: 'user-preferences',
   }),
   entry({
     id: 'ui-theme',
@@ -1610,6 +1690,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders a web UI with light and dark theme support.',
     replaces: ['next-themes', 'custom localStorage theme providers'],
     required: false,
+    workRule: 'ui-theme',
     includedIn: ['ServiceDocument', 'ServiceShell'],
   }),
   entry({
@@ -1622,6 +1703,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders a web UI with user authentication.',
     replaces: ['custom login forms', 'custom /api/auth/session React hooks'],
     required: false,
+    workRule: 'ui-auth',
   }),
   entry({
     id: 'ui-oauth-consent',
@@ -1633,6 +1715,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service asks a signed-in user to approve or deny an OAuth client.',
     replaces: ['custom OAuth consent pages'],
     required: false,
+    workRule: 'ui-oauth-consent',
   }),
   entry({
     id: 'ui-primitives',
@@ -1656,6 +1739,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders a web UI.',
     replaces: ['custom Button/Input/Card/Tabs components', 'shadcn/ui duplicates'],
     required: false,
+    workRule: 'ui-primitives',
   }),
   entry({
     id: 'ui-table',
@@ -1667,6 +1751,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service UI displays tabular data.',
     replaces: ['custom HTML tables', '@tanstack/react-table wrappers'],
     required: false,
+    workRule: 'ui-table',
   }),
   entry({
     id: 'ui-form',
@@ -1678,6 +1763,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service UI renders forms or schema-driven settings fields.',
     replaces: ['custom form field wrappers', 'ad-hoc settings input renderers'],
     required: false,
+    workRule: 'ui-form',
   }),
   entry({
     id: 'ui-toast',
@@ -1689,6 +1775,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service UI confirms actions or reports errors in passing.',
     replaces: ['custom toast components', 'toast notification libraries'],
     required: false,
+    workRule: 'ui-toast',
     includedIn: ['ServiceDocument'],
   }),
   entry({
@@ -1704,6 +1791,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service UI lets users search or filter a list by typed text.',
     replaces: ['custom debounced search inputs', 'ad-hoc URLSearchParams search state'],
     required: false,
+    workRule: 'ui-search',
   }),
   entry({
     id: 'ui-dialog',
@@ -1715,6 +1803,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service UI displays modal, confirmation, or one-time secret dialogs.',
     replaces: ['custom modal/dialog components', 'window.confirm'],
     required: false,
+    workRule: 'ui-dialog',
   }),
   entry({
     id: 'ui-settings-page',
@@ -1746,7 +1835,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service UI provides an administration or settings page.',
     replaces: ['custom /settings pages', 'custom API key, audit, and user management UIs', 'custom infrastructure settings section (infrastructure)'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -1773,7 +1862,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service has a UI: the Assistant page and the Agents settings section.',
     replaces: ['custom assistant chat panels', 'custom config diff proposal UIs', 'own settings assistants'],
-    required: false,
+    required: true,
+    everyService: true,
   }),
   entry({
     id: 'ui-activity-list',
@@ -1785,6 +1875,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service UI displays a chronological feed of recent events or activity.',
     replaces: ['custom activity feeds', 'custom event timeline components'],
     required: false,
+    workRule: 'ui-activity-list',
   }),
   entry({
     id: 'tailwind-preset',
@@ -1807,6 +1898,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses Tailwind CSS for its web UI.',
     replaces: ['custom tailwind.config colors and font tokens'],
     required: false,
+    workRule: 'tailwind-preset',
   }),
   entry({
     id: 'suite-icons',
@@ -1843,6 +1935,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service renders suite branding, navigation icons, or PWA metadata.',
     replaces: ['hand-drawn service SVGs', 'custom manifest.json / favicon generators'],
     required: false,
+    workRule: 'suite-icons',
     includedIn: ['ServiceShell'],
   }),
 
@@ -1857,6 +1950,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service writes integration tests against a database, af-keys, or OIDC.',
     replaces: ['hand-rolled mock OIDC servers', 'ad-hoc SQLite temp file setup'],
     required: false,
+    workRule: 'test-helpers',
   }),
 
   // ── models ────────────────────────────────────────────────────────────────
@@ -1934,7 +2028,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service instantiates or configures multi-provider LLM or embedding adapters.',
     replaces: ['@anthropic-ai/sdk', '@google/generative-ai', 'ollama', 'groq-sdk', 'ai (Vercel AI SDK)'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -1947,7 +2041,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service lists, caches, or resolves configured models across providers.',
     replaces: ['custom model catalogue tables and caches'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -1971,7 +2065,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes /api/providers endpoints backed by ModelRegistry and ConfigManager.',
     replaces: ['per-service /api/providers route handlers and ConfigManager adapters'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -1994,6 +2088,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service routes model calls by role with circuit breaking and gateway resolution.',
     replaces: ['custom role fallback runners', 'custom gateway endpoint resolvers'],
     required: false,
+    workRule: 'model-slot-runner',
   }),
   entry({
     id: 'model-role-routes',
@@ -2004,7 +2099,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service lets an administrator or API client configure its model roles.',
     replaces: ['own /api/model-roles handlers', 'own per-role model connection tests'],
-    required: false,
+    required: true,
     everyService: true,
   }),
   entry({
@@ -2028,6 +2123,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses @agent-fabric/models for document reranking or SystemOne classification.',
     replaces: ['custom rerank HTTP clients', 'custom fast-classifier LLM wrappers'],
     required: false,
+    workRule: 'models-rerank',
   }),
   entry({
     id: 'model-specialists',
@@ -2051,7 +2147,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service performs OCR, speech-to-text, or text-to-speech.',
     replaces: ['custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers'],
-    required: false,
+    required: true,
+    everyService: true,
   }),
   entry({
     id: 'pii-guard',
@@ -2064,6 +2161,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service scrubs personally identifiable information from text before model or storage use.',
     replaces: ['custom regex PII redactors', 'presidio clients'],
     required: false,
+    workRule: 'pii-guard',
   }),
 ]);
 
