@@ -167,7 +167,7 @@ describe('createReranker', () => {
     const result = await reranker.rerank({ query: QUERY, documents: docs(5) });
     expect(result.failOpen).toBe(true);
     expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3, 4]);
-    expect(result.reason).toContain('gpu exploded');
+    expect(result.reason).toBe('failed');
   });
 
   it('fails open on timeout', async () => {
@@ -178,7 +178,7 @@ describe('createReranker', () => {
     const reranker = createReranker(hanging as never);
     const result = await reranker.rerank({ query: QUERY, documents: docs(5), timeoutMs: 10 });
     expect(result.failOpen).toBe(true);
-    expect(result.reason).toContain('timed out');
+    expect(result.reason).toBe('timed_out');
   });
 
   it('preserves document ids', async () => {
@@ -408,12 +408,30 @@ describe('createReranker with a /rerank endpoint', () => {
     expect(httpErr.reason).toBe('HTTP 502');
 
     const netErr = await createReranker(
-      endpoint('Reranker network error: connect ECONNREFUSED 10.0.0.1:8080'),
+      endpoint('Reranker network error: connect ECONNREFUSED 192.0.2.1:8080'),
     ).rerank({ query: QUERY, documents: docs(4) });
     expect(netErr.reason).toBe('failed');
   });
 
-  it('asks the chat model when the endpoint cannot rerank', async () => {
+  it.each([
+  ['connect ECONNREFUSED redis.example.test:8080; private server text', 'failed'],
+  ['HTTP 502 Bad Gateway: private server text at redis.example.test', 'HTTP 502'],
+])('sanitizes a thrown custom endpoint error: %s', async (message, reason) => {
+  const throwing: RerankEndpoint = { async rerank() { throw new Error(message); } };
+  const result = await createReranker(throwing).rerank({ query: QUERY, documents: docs(4) });
+  expect(result).toMatchObject({ failOpen: true, reranked: false, reason });
+  expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+});
+
+it('sanitizes a thrown chat fallback error', async () => {
+  const model = new FakeChatModel('chat', [new Error('private server text at redis.example.test')]);
+  const result = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
+  expect(model.requests).toHaveLength(1);
+  expect(result).toMatchObject({ failOpen: true, reason: 'failed' });
+  expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+});
+
+it('asks the chat model when the endpoint cannot rerank', async () => {
     const model = new FakeChatModel('chat', [chatScores]);
     const result = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
     expect(result).toMatchObject({ reranked: true, failOpen: false });

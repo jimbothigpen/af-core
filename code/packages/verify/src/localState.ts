@@ -15,10 +15,11 @@ const KEY_RE = new RegExp(`(?:^\\s*(?:-\\s+)?|(?<!\\$)\\{\\s*|,\\s*)(["']?)${NAM
 const ENTRY_RE = new RegExp(`(?:^\\s*(?:-\\s+)?|[{,]\\s*)["']?(?:name|key)["']?\\s*[:=]\\s*(["']?)${NAME}\\1\\s*(?=$|[,}\\]#])`);
 /** The old `ENV NAME value` form of a Dockerfile. */
 const ENV_SPACE_RE = new RegExp(`^\\s*(?:ONBUILD\\s+)?ENV\\s+["']?${NAME}["']?\\s+\\S`, 'i');
-/** `-e NAME` or `--env NAME` pass-through in a run line. */
-const ENV_FLAG_RE = new RegExp(`(?:^|\\s)(?:-e|--env)\\s+["']?${NAME}["']?(?=$|\\s|[;|&"'])`);
+/** `-e NAME` or `--env NAME` pass-through in a run line; quoted arguments may hold `;`, `|` or `&`. */
+const ENV_FLAG_RE = new RegExp(`\\b(?:docker|podman)(?:(?:-|\\s+)compose(?:\\s+-{1,2}[\\w-]+(?:[=\\s][^\\s;|&-][^\\s;|&]*)?)*)?\\s+(?:container\\s+)?(?:run|create|exec)\\b(?:"[^"\\n]*"|'[^'\\n]*'|[^;|&\\n"'])*?\\s(?:-e\\s+|--env(?:\\s+|=))["']?${NAME}["']?(?=$|\\s|[;|&"'])`);
 /** Compose `environment:` list pass-through `- NAME`. */
 const COMPOSE_LIST_RE = new RegExp(`^\\s*-\\s+["']?${NAME}["']?\\s*$`);
+const COMPOSE_INLINE_RE = new RegExp(`^\\s*environment\\s*:\\s*(?:&[\\w-]+\\s+)?\\[[^\\]]*(?<![\\w])${NAME}(?![\\w])[^\\]]*\\]`);
 const SKIPPED_DIRS = new Set(['.git', '.next', '.venv', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', 'venv', '__pycache__']);
 const TEST_PATH_RE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]+$/;
 const DOCKERFILE_RE = /^(Dockerfile|Containerfile)([.-][\w.-]+)?$|\.(Dockerfile|Containerfile)$/i;
@@ -86,6 +87,19 @@ const uncommented = (text: string): Line[] =>
     // A trailing `# …` outside quotes.
     .map(({ line, text }) => ({ line, text: text.replace(/^((?:"[^"]*"|'[^']*'|[^"'#]|(?<!\s)#)*)\s#.*$/, '$1') }));
 
+/** Joins a command split with a trailing `\\`, keeping the line it starts on. */
+function joined(lines: Line[]): Line[] {
+  const result: Line[] = [];
+  let open = false;
+  for (const { line, text } of lines) {
+    const part = text.replace(/\\\s*$/, '');
+    if (open) result[result.length - 1]!.text += ` ${part}`;
+    else result.push({ line, text: part });
+    open = part !== text;
+  }
+  return result;
+}
+
 /** YAML and JSON lines without the text of descriptions, including its continuation lines. */
 function withoutProse(lines: Line[]): Line[] {
   let column: number | undefined;
@@ -127,7 +141,7 @@ export function checkLocalState(dir: string, options: LocalStateOptions = {}): L
       const content = readFileSync(full, 'utf8');
       const yaml = spec && /\.ya?ml$/i.test(name);
       const prose = spec && /\.(ya?ml|json)$/i.test(name);
-      const lines = docker ? instructions(content) : prose ? withoutProse(uncommented(content)) : uncommented(content);
+      const lines = docker ? instructions(content) : prose ? withoutProse(joined(uncommented(content))) : joined(uncommented(content));
       const patterns = docker ? [ASSIGN_RE, ENV_SPACE_RE, ENV_FLAG_RE]
         : shell ? [ASSIGN_RE, ENV_FLAG_RE]
           : env ? [SPACED_ASSIGN_RE, KEY_RE]
@@ -144,7 +158,8 @@ export function checkLocalState(dir: string, options: LocalStateOptions = {}): L
             if (indent < envColumn || (indent === envColumn && !/^\s*-/.test(text))) envColumn = undefined;
             else if (COMPOSE_LIST_RE.test(text)) passThrough = true;
           }
-          const envHeader = /^(\s*)environment\s*:\s*$/.exec(text);
+          passThrough ||= COMPOSE_INLINE_RE.test(text);
+          const envHeader = /^(\s*)environment\s*:\s*(?:&[\w-]+\s*)?$/.exec(text);
           if (envHeader) envColumn = envHeader[1]!.length;
         }
         if (passThrough || patterns.some((pattern) => pattern.test(text))) {

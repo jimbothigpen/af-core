@@ -57,7 +57,24 @@ function setup(options: Partial<InfraSettingsRoutesOptions> = {}, saved: () => I
 }
 
 describe('createInfraSettingsRoutes over a store', () => {
-  it('masks every secret and names the database section `database`, read-only', async () => {
+  it.each(['host', 'url'])('refuses clearing a saved standalone %s even with a remaining port', async (field) => {
+  const saved = (): InfraConfig => ({ redis: {
+    backend: 'standalone', host: '', url: '', port: 6379,
+    [field]: field === 'host' ? 'redis.example.test' : 'redis://redis.example.test:6379',
+  } });
+  const context = setup({}, saved, () => ({}));
+  expect((await context.patch({ redis: { [field]: '' } })).status).toBe(400);
+  expect(context.save).not.toHaveBeenCalled();
+});
+
+it('accepts a standalone save that has only ever had a port', async () => {
+  const saved = (): InfraConfig => ({ redis: { backend: 'standalone', port: 6379 } });
+  const context = setup({}, saved, () => ({}));
+  expect((await context.patch({ redis: { port: 6380 } })).status).toBe(200);
+  expect(context.save).toHaveBeenCalledWith({ redis: { backend: 'standalone', port: 6380 } });
+});
+
+it('masks every secret and names the database section `database`, read-only', async () => {
     const { call } = setup();
     const read = await call('GET');
     expect(read.status).toBe(200);

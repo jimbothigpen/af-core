@@ -17,7 +17,7 @@
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs, usage, ALL_CHECK_NAMES } from './args.js';
 import { commandCheck, type CheckFn, type CheckResult, type RunCommandOptions } from './exec.js';
 import { httpCheck } from './http.js';
@@ -78,16 +78,9 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   }
 
   const repoRoot = options.repoRoot === undefined ? undefined : resolve(options.repoRoot);
-  const absDir = resolve(dir);
-  const dirInRepoRoot = repoRoot !== undefined && repoRoot !== absDir && (() => {
-    const rel = relative(repoRoot, absDir);
-    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
-  })();
-  const scrubDirs = repoRoot === undefined || repoRoot === absDir
+  const scrubDirs = repoRoot === undefined || repoRoot === resolve(dir)
     ? [dir, ...options.scrubDirs]
-    : dirInRepoRoot
-      ? [repoRoot, ...options.scrubDirs]
-      : [dir, repoRoot, ...options.scrubDirs];
+    : [dir, repoRoot, ...options.scrubDirs];
 
   checks.push({ name: 'scrub', check: scrubCheck(scrubDirs) });
   checks.push({ name: 'tool-prefix', check: toolPrefixCheck(dir) });
