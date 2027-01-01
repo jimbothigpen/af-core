@@ -8,6 +8,9 @@
 ### Added
 
 - **Non-breaking** (`@agent-fabric/core`): `createReranker` also takes a `/rerank` model (new type `RerankEndpoint`; `RerankerClient` of `@agent-fabric/models` is one) and, as second argument, a chat model that is asked when `/rerank` cannot rerank. A model with neither method now gives `failOpen: true` with `reason: 'unsupported_model'` (was a skip with `no_model`).
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): a revoked key row with an `af_live_` prefix, which blocks a central key, can no longer be permanently deleted: `DELETE /api/keys/:id?permanent=true` answers `409` `conflict` ("This entry blocks a central key and cannot be deleted") and the database store's `delete` returns `false`. Before, the deletion let the central key work again while af-keys reported it active. Other revoked keys are deleted as before.
 
 ## 0.4.27 — 2027-01-01
 

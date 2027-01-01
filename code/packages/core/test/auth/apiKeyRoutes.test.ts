@@ -3,7 +3,9 @@ import {
   createActor,
   createApiKeyRoutes,
   createDbApiKeyStore,
+  authenticateApiKey,
   createInMemoryAuditStore,
+  hashApiKey,
   type Actor,
   type ApiKeyRoutesOptions,
 } from '../../src/auth/index.js';
@@ -573,6 +575,33 @@ describe('apiKeyRoutes', () => {
 
     // Gone for good.
     expect((await router(jsonReq(`/api/keys/${created.id}?permanent=true`, 'DELETE'))).status).toBe(404);
+  });
+
+  it('refuses to permanently delete a revoked central-key row, so the central key stays blocked', async () => {
+    const actor = createActor({ subject: user1Id, tenantId: 'acme' });
+    const { router, store, audit } = setup({ actor, tenantId: 'acme' });
+    const token = 'af_live_blockedcentralkey';
+    const made = await store.create({ name: 'central-block', createdBy: user1Id });
+    client.sqlite
+      .prepare('UPDATE api_keys SET key_hash = ?, key_prefix = ? WHERE id = ?')
+      .run(hashApiKey(token), token.slice(0, 16), made.record.id);
+    await store.revoke(made.record.id);
+
+    const res = await router(jsonReq(`/api/keys/${made.record.id}?permanent=true`, 'DELETE'));
+
+    expect(res.status).toBe(409);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({
+      error: 'conflict',
+      message: 'This entry blocks a central key and cannot be deleted',
+    });
+    expect((await store.list()).map((k) => k.id)).toEqual([made.record.id]);
+    expect(audit.rows.filter((r) => r.action === 'api_key.delete')).toHaveLength(0);
+    const result = await authenticateApiKey(
+      new Request('http://localhost/', { headers: { authorization: `Bearer ${token}` } }),
+      { service: 'svc', store, resolveAfKey: async () => ({ active: true, subject: 'central', grants: ['x'] }) },
+    );
+    expect(result).toMatchObject({ ok: false, code: 'revoked' });
   });
 
   it('answers 404 for a permanent delete when the store has no delete function', async () => {
