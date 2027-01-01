@@ -99,3 +99,24 @@ it('detects own work or marks not-applicable for redis, locks, net, storage grou
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for mcp-* group (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['mcp-server', { 'src/mcp.ts': 'export function checkMcpScope(scopes: string[]) { return scopes.includes("read"); }' }],
+    ['mcp-output-budget', { 'src/mcp.ts': 'export function fmt(x: unknown) { return JSON.stringify(x).slice(0, 1000); }' }],
+    ['mcp-client', { 'src/mcp.ts': 'import { Client } from "@modelcontextprotocol/sdk/client/index.js"; void Client;' }],
+    ['mcp-server-registry', { 'src/app/api/mcp-servers/route.ts': 'export async function GET() { return Response.json([]); }' }],
+    ['mcp-prm', { 'src/app/.well-known/oauth-protected-resource/route.ts': 'export async function GET() { return Response.json({}); }' }],
+    ['mcp-skills', { 'src/skills.ts': 'import matter from "gray-matter"; void matter;' }],
+    ['mcp-events-emit', { 'src/outbox.ts': 'export const tbl = "outbox_events";' }],
+    ['mcp-events-subscribe', { 'src/sub.ts': 'export function pollEvents() { setInterval(() => {}, 1000); }' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});

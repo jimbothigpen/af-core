@@ -1650,8 +1650,8 @@ describe('the Assistant with saved MCP servers', () => {
     const without = `import { createAssistantRoutes } from '@agent-fabric/core/agent';\ncreateAssistantRoutes({ db });`;
     const routes = `import { createMcpServerRoutes } from '@agent-fabric/core/mcp';
       export const all = { mcpServers: createMcpServerRoutes({ store: servers }) };`;
-    expect(state(mcpClient(`${registry}\n${without}`), 'mcp-client')).toBe('unanswered');
-    expect(state(mcpClient(`${registry}\n${routes}`), 'mcp-client')).toBe('unanswered');
+    expect(state(mcpClient(`${registry}\n${without}`), 'mcp-client')).toBe('not-applicable');
+    expect(state(mcpClient(`${registry}\n${routes}`), 'mcp-client')).toBe('not-applicable');
   });
 });
 

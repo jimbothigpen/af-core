@@ -1126,6 +1126,29 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'fs/promises file upload stores': nodes((node) =>
     /(?:upload|blob|file)/i.test(surroundingFunction(node)) &&
     /(?:^|\.)writeFile$/.test(callee(node) ?? '')),
+  'custom scope checks': nodes((node) =>
+    /(?:mcp|tool)/i.test(surroundingFunction(node)) &&
+    getTs().isCallExpression(node) &&
+    /\.(?:includes|has)$/.test(callee(node) ?? '') &&
+    /scope/i.test(node.getText())),
+  'JSON.stringify truncation': nodes((node) =>
+    getTs().isCallExpression(node) &&
+    /\.slice$/.test(callee(node) ?? '') &&
+    /JSON\.stringify\s*\(/.test(node.expression.getText())),
+  'unbounded tool responses': nodes((node) =>
+    getTs().isObjectLiteralExpression(node) &&
+    /content\s*:\s*\[\s*\{\s*type\s*:\s*['"]text['"]/.test(node.getText()) &&
+    !/budget|truncat|maxBytes/i.test(node.getSourceFile().text)),
+  'own mcp_client_servers table': strings(/\bmcp_client_servers\b/i),
+  'hand-written JSON-RPC calls to MCP servers': strings(/\btools\/(?:list|call)\b/),
+  'custom outbox tables': strings(/\b(?:outbox_events|mcp_outbox|event_outbox)\b/i),
+  'custom event polling/webhook dispatchers': nodes((node) =>
+    /(?:outbox|dispatchEvents|pollEvents)/i.test(surroundingFunction(node)) &&
+    /^(?:setInterval|fetch)$/.test(callee(node) ?? '')),
+  'custom event polling loops': nodes((node) =>
+    /(?:poll|subscribe).*event|event.*(?:poll|subscribe)/i.test(surroundingFunction(node)) &&
+    callee(node) === 'setInterval'),
+  'ad-hoc cursor files': strings(/(?:event|mcp)[_-]?cursor\.(?:json|txt)\b/i),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1147,6 +1170,14 @@ const WORK_RULE_IDS = new Set<string>([
   'safe-fetch',
   'webhook-delivery',
   'blob-storage',
+  'mcp-server',
+  'mcp-output-budget',
+  'mcp-client',
+  'mcp-server-registry',
+  'mcp-prm',
+  'mcp-skills',
+  'mcp-events-emit',
+  'mcp-events-subscribe',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */
@@ -1200,6 +1231,10 @@ const ROUTES: Readonly<Record<string, RouteSpec>> = {
   'custom /.well-known/oauth-protected-resource handlers': {
     kind: 'api',
     pattern: /^\/\.well-known\/oauth-protected-resource(?:\/|$)/,
+  },
+  'own /api/mcp-servers routes': {
+    kind: 'api',
+    pattern: /^\/(?:api\/(?:v\d+\/)?)?mcp-servers(?:\/|$)/,
   },
   'custom /settings pages': {
     kind: 'page',
