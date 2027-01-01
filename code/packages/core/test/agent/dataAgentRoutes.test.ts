@@ -350,6 +350,20 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(deleted).toEqual(['p1']);
     });
 
+    it('refuses a confirmation by an actor without a subject', async () => {
+      users.anonymous = { subject: '', scopes: ['wiki:data:read', 'wiki:data:delete'] };
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
+      const { id } = await proposeDelete(route, deleted, 'anonymous');
+
+      const confirmRes = await route(post(`/actions/${id}/confirm`, 'anonymous'));
+
+      expect(confirmRes.status).toBe(403);
+      expect(deleted).toEqual([]);
+      expect((await queryDecisionRows(client))[0]!.status).toBe('pending');
+    });
+
     it('refuses an expired pending action after 15 minutes', async () => {
       let currentMs = 1_700_000_000_000;
       const server = await deleteServer();
