@@ -58,6 +58,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): `ProvidersPanel` now spaces provider cards, header action buttons, and nested model rows consistently with other core settings lists.
 - **Non-breaking** (`@agent-fabric/core`): only in Assistant runs that offer saved MCP tools, every local write (create and update included) now waits for the person's confirmation, like delete. Runs without an offered saved MCP tool keep ordinary writes immediate. Confirmation shows the tool and its arguments/target with secrets redacted; stored arguments remain intact for execution.
 - **Non-breaking** (`@agent-fabric/core`): the data agent routes refuse confirmation and rejection by an actor without a `subject` (`403`), answer an `error` event instead of the model's reply when a delete's arguments are cut off, unreadable or too long, and record the redacted tool arguments in the audit entry of a confirmed action. The preparation error no longer claims nothing changed: an earlier ordinary write in the run may already have executed.
 - **Non-breaking** (`@agent-fabric/core`): the data agent prunes `af_agent_decisions` by the saved `agent.decisions.retentionDays` instead of always after 90 days, and deletes nothing when that setting cannot be read or is not a positive number. Routes mounted with `createDataAgentRoutes` without `agentSettings` or `retentionDays` no longer prune; pass one of them.

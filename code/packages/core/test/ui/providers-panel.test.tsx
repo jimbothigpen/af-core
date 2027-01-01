@@ -221,3 +221,34 @@ it('names the address field baseURL, as the provider adapters read it', async ()
   await click('Add provider', host);
   expect(document.querySelector('dialog [name="baseURL"]')).toBeTruthy();
 });
+
+it('spaces provider cards, header actions, and model rows like other core settings lists', async () => {
+  const host = await mount(<ProvidersPanel api={apiFor()} types={types} />);
+  const list = host.querySelector('ul');
+  expect(list?.className).toContain('space-y-3');
+
+  const card = host.querySelector<HTMLLIElement>('li[data-provider="p1"]');
+  expect(card?.className).toContain('space-y-3');
+  expect(card?.className).toContain('rounded-af');
+  expect(card?.className).toContain('border');
+  expect(card?.className).toContain('p-4');
+
+  const header = card?.firstElementChild as HTMLElement | null;
+  expect(header?.className).toContain('flex');
+  expect(header?.className).toContain('justify-between');
+  expect(header?.className).toContain('gap-3');
+
+  const actions = header?.querySelector('div');
+  expect(actions?.className).toContain('flex');
+  expect(actions?.className).toContain('gap-2');
+
+  const modelsList = card?.querySelector('ul');
+  expect(modelsList?.className).toContain('space-y-2');
+
+  const modelRow = modelsList?.querySelector('li');
+  expect(modelRow?.className).toContain('flex');
+  expect(modelRow?.className).toContain('justify-between');
+  expect(modelRow?.className).toContain('gap-2');
+  expect(modelRow?.className).toContain('px-3');
+  expect(modelRow?.className).toContain('py-2');
+});
