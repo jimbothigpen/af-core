@@ -19,6 +19,22 @@ describe('strict secret detection and redaction', () => {
     }
   });
 
+  it('finds a long opaque token at the end of a sentence', () => {
+    const token = 'Z'.repeat(45);
+    expect(containsSecret(`secret leaked: ${token}.`, { strict: true })).toBe(true);
+    expect(redactText(`secret leaked: ${token}.`, { strict: true })).toBe(`secret leaked: ${REDACTED}.`);
+  });
+
+  it('keeps a SHA-1 and a path with an extension accepted before a full stop', () => {
+    const sha = 'a94c88a5f1fa8649e5e65170db3a39bc3a751cd2';
+    const path = '/home/user/' + 'x'.repeat(50) + '/file.txt';
+    const name = 'x'.repeat(50) + '.txt';
+    for (const text of [`commit ${sha}.`, `${path}.`, name]) {
+      expect(containsSecret(text, { strict: true })).toBe(false);
+      expect(redactText(text, { strict: true })).toBe(text);
+    }
+  });
+
   it('opts audit rows, nested details and extended columns into strict redaction', async () => {
     const input = { action: 'driver.reject', summary: 'af_live_', ip: 'hvs.x', detail: { note: 'Z'.repeat(40) } };
     const row = buildAuditLogRow(input, undefined, { strict: true });
