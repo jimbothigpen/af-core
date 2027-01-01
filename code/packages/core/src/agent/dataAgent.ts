@@ -3,8 +3,8 @@
  *
  * A service gives the agent its own tools with `createDataAgent`. The agent
  * offers the model only the tools the signed-in actor's rights cover, and it
- * never has a tool for settings, keys or rights. A tool that changes or
- * deletes data is not run on the model's call: the run comes back with a
+ * never has a tool for settings, keys or rights; for af-keys it accepts only
+ * read tools. A tool that changes or deletes data is not run on the model's call: the run comes back with a
  * pending action that the same actor confirms explicitly.
  */
 
@@ -55,7 +55,7 @@ export const DATA_AGENT_DEFINITION: BuiltInAgentDefinition = defineBuiltInAgent(
 });
 
 /** Right areas the data agent never accepts: settings, keys, rights or admin. */
-const DENIED_RIGHT_AREAS = new Set(['config', 'keys', 'rights', 'admin']);
+const DENIED_RIGHT_AREAS = new Set(['config', 'settings', 'keys', 'rights', 'admin']);
 const SETTINGS_TOOL_NAMES = new Set<string>(SETTINGS_AGENT_TOOLS);
 
 /** Thrown when a tool handed to {@link createDataAgent} cannot be used by the data agent. */
@@ -213,6 +213,12 @@ function parseToolRight(name: string, right: string): DataAgentToolRight {
   return { service, area, verb: verb as RightVerb };
 }
 
+/** Whether `service` names af-keys, however it is prefixed, cased or separated. */
+function isKeysService(service: string): boolean {
+  const name = service.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return name === 'keys' || name === 'afkeys';
+}
+
 interface PreparedTool {
   tool: AgentTool;
   name: string;
@@ -245,6 +251,11 @@ function prepareTool(service: string, tool: AgentTool): PreparedTool {
   }
   const pending = tool.destructive === true || parsed.verb === 'delete';
   const mutating = tool.destructive === true || parsed.verb !== 'read';
+  if (mutating && isKeysService(service)) {
+    throw new DataAgentToolError(
+      `Data agent tool ${JSON.stringify(name)} changes or deletes data; the data agent of af-keys accepts only read tools (right ${JSON.stringify(right)})`,
+    );
+  }
   if (mutating && tool.readOnly === true) {
     throw new DataAgentToolError(
       `Data agent tool ${JSON.stringify(name)} changes or deletes data and cannot be marked readOnly`,
