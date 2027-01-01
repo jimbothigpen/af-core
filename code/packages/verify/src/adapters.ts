@@ -1154,14 +1154,16 @@ function definesSessionStoreOrLifecycle(ts: typeof tsNamespace, sf: tsNamespace.
   if (found) return true;
 
   // Broader session-lifecycle check: skip if the file already delegates to core's session primitives.
-  if (
-    facts.coreImportedSymbols.has('createSessionManager') ||
-    facts.coreImportedSymbols.has('createSqlSessionStore') ||
-    facts.coreImportedSymbols.has('createRedisSessionStore')
-  ) {
-    return false;
-  }
+  if (usesCoreSessions(facts)) return false;
+  return signsOwnCookies(facts) || declaredLifecycleOps >= 2;
+}
 
+const usesCoreSessions = (facts: AstFacts): boolean =>
+  ['createSessionManager', 'createSqlSessionStore', 'createRedisSessionStore']
+    .some((name) => facts.coreImportedSymbols.has(name));
+
+/** Signed session cookies made here: a signing call beside session cookie attributes. */
+function signsOwnCookies(facts: AstFacts): boolean {
   const signsOrVerifies =
     facts.cryptoCalls.has('createHmac') ||
     facts.importedModules.has('jose') ||
@@ -1169,9 +1171,13 @@ function definesSessionStoreOrLifecycle(ts: typeof tsNamespace, sf: tsNamespace.
   const hasSessionCookieString =
     facts.stringValues.some((s) => /\bsession(?:_?id|_?token)?=/i.test(s) || /\bset-cookie\b/i.test(s)) &&
     facts.stringValues.some((s) => /\bhttponly\b/i.test(s) || /\bsamesite=/i.test(s));
-  if (signsOrVerifies && hasSessionCookieString) return true;
+  return signsOrVerifies && hasSessionCookieString;
+}
 
-  return declaredLifecycleOps >= 2;
+/** True when the file signs its own session cookies and takes none of core's session parts. */
+export function signsOwnSessionCookies(ts: typeof tsNamespace, sf: tsNamespace.SourceFile): boolean {
+  const facts = collectAstFacts(ts, sf);
+  return !usesCoreSessions(facts) && signsOwnCookies(facts);
 }
 
 /** Own password hashing or session lifecycle, found by AST/behaviour whatever the file is named. */

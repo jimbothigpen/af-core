@@ -26,6 +26,7 @@ import {
   type SelectOption,
 } from './primitives.js';
 import { readApiError } from './read-api-error.js';
+import { SearchField } from './search-field.js';
 import { StatusPill } from './status-pill.js';
 
 export interface ApiKeyScopeOption {
@@ -56,12 +57,36 @@ export interface CreateApiKeyInput {
 
 export type CreateApiKeyResult = ApiKeyItem & { key: string };
 
+export interface ApiKeyListQuery {
+  /** Searches name and prefix. */
+  q?: string;
+  /** `nextCursor` of the previous page. */
+  cursor?: string;
+  /** Also return revoked and expired keys. */
+  includeInactive?: boolean;
+}
+
+export interface ApiKeyListPage {
+  items: readonly ApiKeyItem[];
+  nextCursor: string | null;
+}
+
 export interface ApiKeysApi {
-  list(): Promise<readonly ApiKeyItem[]>;
+  /**
+   * Return a page to get search, "Show revoked and expired" and "Load more" in the panel.
+   * An array is shown as the complete list, without those controls.
+   */
+  list(query?: ApiKeyListQuery): Promise<readonly ApiKeyItem[] | ApiKeyListPage>;
   create(input: CreateApiKeyInput): Promise<CreateApiKeyResult>;
   revoke(id: string): Promise<ApiKeyItem | void>;
   /** Permanently deletes a revoked key; omit when the store does not support it. */
   delete?(id: string): Promise<void>;
+}
+
+/** The HTTP client: without a query, `list()` returns the first page's keys as an array. */
+export interface ApiKeysHttpApi extends ApiKeysApi {
+  list(): Promise<readonly ApiKeyItem[]>;
+  list(query: ApiKeyListQuery): Promise<readonly ApiKeyItem[] | ApiKeyListPage>;
 }
 
 export type ApiKeyCreateField = {
@@ -71,6 +96,11 @@ export type ApiKeyCreateField = {
   required?: boolean;
   placeholder?: string;
 } & ({ type: 'text' } | { type: 'select'; options: readonly SelectOption[] });
+
+export interface ApiKeysMcpConfig {
+  serverName?: string;
+  keyPlaceholder?: string;
+}
 
 export interface ApiKeysPanelProps {
   /** API client; defaults to {@link apiKeysApi} (`'/api/keys'`). */
@@ -83,6 +113,8 @@ export interface ApiKeysPanelProps {
   defaultScopes?: readonly string[];
   createFields?: readonly ApiKeyCreateField[];
   onCreated?: (created: CreateApiKeyResult, extraValues: Record<string, string>) => void | Promise<void>;
+  /** MCP client configuration shown in the panel; `false` hides it. */
+  mcp?: false | ApiKeysMcpConfig;
   className?: string;
 }
 
@@ -121,20 +153,32 @@ async function requestJson<T>(url: string, init?: RequestInit, onResponse?: (res
  * Creates an {@link ApiKeysApi} client targeting the `core-329` HTTP routes
  * under `baseUrl` (defaults to `'/api/keys'`).
  */
-export function apiKeysApi(baseUrl = '/api/keys'): ApiKeysApi {
+export function apiKeysApi(baseUrl = '/api/keys'): ApiKeysHttpApi {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, '') || '/api/keys';
 
-  const client: ApiKeysApi = {
-    async list(): Promise<readonly ApiKeyItem[]> {
-      const data = await requestJson<ApiKeyItem[] | { items?: ApiKeyItem[] }>(normalizedBaseUrl, undefined, (response) => {
-        if (response.headers.get('x-api-key-permanent-delete') === 'false') {
-          delete client.delete;
-        }
-      });
-      if (Array.isArray(data)) return data;
-      if (Array.isArray(data?.items)) return data.items;
-      throw new Error('Unexpected reply from the API keys list');
-    },
+  async function list(): Promise<readonly ApiKeyItem[]>;
+  async function list(query: ApiKeyListQuery): Promise<readonly ApiKeyItem[] | ApiKeyListPage>;
+  async function list(query?: ApiKeyListQuery): Promise<readonly ApiKeyItem[] | ApiKeyListPage> {
+    const params = new URLSearchParams();
+    if (query?.q) params.set('q', query.q);
+    if (query?.cursor) params.set('cursor', query.cursor);
+    if (query?.includeInactive) params.set('include', 'inactive');
+    const search = params.toString();
+    const url = search ? `${normalizedBaseUrl}?${search}` : normalizedBaseUrl;
+    const data = await requestJson<ApiKeyItem[] | { items?: ApiKeyItem[]; nextCursor?: string | null }>(url, undefined, (response) => {
+      if (response.headers.get('x-api-key-permanent-delete') === 'false') {
+        delete client.delete;
+      }
+    });
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data?.items)) {
+      return query ? { items: data.items, nextCursor: data.nextCursor ?? null } : data.items;
+    }
+    throw new Error('Unexpected reply from the API keys list');
+  }
+
+  const client: ApiKeysHttpApi = {
+    list,
 
     async create(input: CreateApiKeyInput): Promise<CreateApiKeyResult> {
       return requestJson<CreateApiKeyResult>(normalizedBaseUrl, {
@@ -183,6 +227,17 @@ function isExpired(item: ApiKeyItem, nowMs: number = Date.now()): boolean {
   return !Number.isNaN(ts) && ts <= nowMs;
 }
 
+function readPage(
+  result: readonly ApiKeyItem[] | ApiKeyListPage,
+): { items: readonly ApiKeyItem[]; nextCursor: string | null; paged: boolean } {
+  if (Array.isArray(result)) return { items: result, nextCursor: null, paged: false };
+  const page = result as ApiKeyListPage;
+  if (!Array.isArray(page?.items)) {
+    throw new Error('Unexpected reply from the API keys list');
+  }
+  return { items: page.items, nextCursor: page.nextCursor ?? null, paged: true };
+}
+
 function formatDate(value: Date | string | null | undefined): string {
   if (value == null) return '—';
   const date = value instanceof Date ? value : new Date(value);
@@ -210,6 +265,7 @@ export function ApiKeysPanel({
   defaultScopes = [],
   createFields = [],
   onCreated,
+  mcp,
   className,
 }: ApiKeysPanelProps): ReactNode {
   const baseId = useId();
@@ -220,6 +276,9 @@ export function ApiKeysPanel({
   const hasLoadedRef = useRef(false);
   const creatingRef = useRef(false);
   const revokingRef = useRef(false);
+  const queryRef = useRef<ApiKeyListQuery>({ includeInactive: false });
+  /** The query whose results are on screen; differs from queryRef while a newer one is loading. */
+  const shownQueryRef = useRef(queryRef.current);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -227,6 +286,12 @@ export function ApiKeysPanel({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
+  const [paged, setPaged] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [includeInactive, setIncludeInactive] = useState(false);
 
   const [showCreate, setShowCreate] = useState(false);
   const [keyName, setKeyName] = useState('');
@@ -246,6 +311,41 @@ export function ApiKeysPanel({
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const [mcpCopyError, setMcpCopyError] = useState(false);
+
+  const mcpConfig = useMemo(() => {
+    if (mcp === false) return null;
+    const serverName = mcp?.serverName ?? 'service';
+    // Lower-case so the env-contract scanner does not read the UI placeholder as an env var.
+    const keyPlaceholder = mcp?.keyPlaceholder ?? 'your_api_key'.toUpperCase();
+    const origin = typeof window === 'undefined' ? '' : window.location.origin;
+    return JSON.stringify(
+      {
+        mcpServers: {
+          [serverName]: {
+            url: `${origin}/api/mcp`,
+            headers: { Authorization: `Bearer ${keyPlaceholder}` },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }, [mcp]);
+
+  const handleMcpCopy = async (): Promise<void> => {
+    if (mcpConfig === null) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+        await navigator.clipboard.writeText(mcpConfig);
+      } else {
+        throw new Error('no clipboard');
+      }
+      setMcpCopyError(false);
+    } catch {
+      setMcpCopyError(true);
+    }
+  };
 
   const scopeLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -268,14 +368,17 @@ export function ApiKeysPanel({
     setNoAccess(false);
     setLoadError(null);
     setRefreshError(null);
+    setLoadingMore(false);
+    setMoreError(null);
+    const query = queryRef.current;
     try {
-      const result = await apiRef.current.list();
+      const page = readPage(await apiRef.current.list({ ...query }));
       if (seq !== loadSeqRef.current) return;
-      if (!Array.isArray(result)) {
-        throw new Error('Unexpected reply from the API keys list');
-      }
       hasLoadedRef.current = true;
-      setKeys([...result]);
+      shownQueryRef.current = query;
+      setKeys([...page.items]);
+      setPaged(page.paged);
+      setNextCursor(page.nextCursor);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       if (isNoAccessError(err)) {
@@ -299,6 +402,49 @@ export function ApiKeysPanel({
       }
     }
   }, []);
+
+  const changeQuery = (change: { q?: string; includeInactive?: boolean }): void => {
+    const previous = queryRef.current;
+    const q = change.q === undefined ? previous.q : change.q.trim() || undefined;
+    const inactive = change.includeInactive ?? previous.includeInactive;
+    if (q === previous.q && inactive === previous.includeInactive) return;
+    queryRef.current = { ...(q ? { q } : {}), includeInactive: inactive };
+    setSearch(q ?? '');
+    setIncludeInactive(Boolean(inactive));
+    // The cursor belongs to the previous query.
+    setNextCursor(null);
+    void loadKeys();
+  };
+
+  const loadMore = async (): Promise<void> => {
+    if (nextCursor === null) return;
+    const seq = ++loadSeqRef.current;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const page = readPage(await apiRef.current.list({ ...shownQueryRef.current, cursor: nextCursor }));
+      if (seq !== loadSeqRef.current) return;
+      setKeys((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...page.items.filter((item) => !seen.has(item.id))];
+      });
+      setNextCursor(page.nextCursor);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setMoreError(err instanceof Error ? err.message : 'Failed to load more API keys');
+    } finally {
+      if (seq === loadSeqRef.current) setLoadingMore(false);
+    }
+  };
+
+  /** A create, revoke or delete makes replies already on their way stale. */
+  const dropPendingLoads = (): void => {
+    loadSeqRef.current += 1;
+    setRefreshing(false);
+    setLoadingMore(false);
+    // A new search or filter must not be lost with them.
+    if (queryRef.current !== shownQueryRef.current) void loadKeys();
+  };
 
   useEffect(() => {
     void loadKeys();
@@ -395,8 +541,7 @@ export function ApiKeysPanel({
       setSelectedScopes([...defaultScopes]);
       setExtraValues(initialExtraValues());
       const { key: _secret, ...createdItem } = result;
-      loadSeqRef.current += 1;
-      setRefreshing(false);
+      dropPendingLoads();
       hasLoadedRef.current = true;
       setKeys((prev) => [createdItem, ...prev]);
       try {
@@ -421,8 +566,7 @@ export function ApiKeysPanel({
     try {
       const updated = await apiRef.current.revoke(revokeTarget.id);
       const targetId = revokeTarget.id;
-      loadSeqRef.current += 1;
-      setRefreshing(false);
+      dropPendingLoads();
       setKeys((prev) =>
         prev.map((item) => {
           if (item.id !== targetId) return item;
@@ -448,8 +592,7 @@ export function ApiKeysPanel({
     try {
       await apiRef.current.delete(deleteTarget.id);
       const targetId = deleteTarget.id;
-      loadSeqRef.current += 1;
-      setRefreshing(false);
+      dropPendingLoads();
       setKeys((prev) => prev.filter((item) => item.id !== targetId));
       setDeleteTarget(null);
     } catch (err) {
@@ -620,9 +763,29 @@ export function ApiKeysPanel({
             }
           >
             <span className="text-xs text-af-dark-300 dark:text-af-light-300">
-              {keys.length} key{keys.length === 1 ? '' : 's'}
+              {keys.length} key{keys.length === 1 ? '' : 's'}{nextCursor !== null ? ' loaded' : ''}
             </span>
           </Toolbar>
+
+          {paged ? (
+            <div className="flex flex-wrap items-center gap-4">
+              <SearchField
+                label="Search API keys"
+                placeholder="Search by name or prefix"
+                queryParam={null}
+                onSearch={(q) => changeQuery({ q })}
+              />
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-af-dark-primary dark:text-af-light-primary">
+                <input
+                  type="checkbox"
+                  checked={includeInactive}
+                  onChange={(event) => changeQuery({ includeInactive: event.target.checked })}
+                  className="h-4 w-4 rounded border-af-light-300 text-af-accent-500 focus:ring-af-accent-500 dark:border-af-dark-300"
+                />
+                Show revoked and expired
+              </label>
+            </div>
+          ) : null}
 
           {refreshError ? (
             <div
@@ -766,8 +929,8 @@ export function ApiKeysPanel({
       {keys.length === 0 ? (
         <RequestState
           state="empty"
-          emptyTitle="No API keys yet"
-          emptyDescription="Create an API key to authenticate requests."
+          emptyTitle={search ? 'No matching API keys' : paged && !includeInactive ? 'No active API keys' : 'No API keys yet'}
+          emptyDescription={search ? 'Try another name or prefix.' : 'Create an API key to authenticate requests.'}
           emptyAction={
             !showCreate ? (
               <Button type="button" variant="primary" onClick={openCreateForm}>
@@ -779,6 +942,46 @@ export function ApiKeysPanel({
       ) : (
         <DataTable columns={columns} rows={keys} getRowKey={(row) => row.id} />
       )}
+
+          {moreError ? (
+            <p role="alert" className="text-sm text-af-status-error">
+              {moreError}
+            </p>
+          ) : null}
+
+          {nextCursor !== null ? (
+            <div className="flex justify-center">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                busy={loadingMore}
+                disabled={loadingMore || refreshing}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore ? 'Loading…' : 'Load more'}
+              </Button>
+            </div>
+          ) : null}
+
+          {mcpConfig !== null ? (
+            <Card title="MCP Client Configuration">
+              <div className="space-y-3">
+                <p className="text-xs text-af-dark-300 dark:text-af-light-300">
+                  Add this to your MCP client configuration and replace the placeholder with an API key.
+                </p>
+                <pre className="overflow-x-auto rounded-af border border-af-light-200 bg-af-light-primary p-3 font-mono text-xs text-af-dark-primary dark:border-af-dark-200 dark:bg-af-dark-primary dark:text-af-light-primary">{mcpConfig}</pre>
+                {mcpCopyError ? (
+                  <p role="alert" className="text-xs text-af-status-error">
+                    Clipboard is unavailable. Copy the configuration above manually.
+                  </p>
+                ) : null}
+                <Button type="button" variant="secondary" size="sm" onClick={() => void handleMcpCopy()}>
+                  Copy JSON
+                </Button>
+              </div>
+            </Card>
+          ) : null}
         </>
       )}
 

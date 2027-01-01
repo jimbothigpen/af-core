@@ -13,14 +13,14 @@ npm test
 npm run verify
 ```
 
-For development, copy `.env.example` to `.env`. `DATA_DIR` defaults to `/data`, so point it to a writable directory:
+For development, copy `.env.example` to `.env`. Without `DATABASE_URL` the service uses SQLite under `data/`:
 
 ```bash
 cp .env.example .env
-DATA_DIR=./.data npm run dev
+npm run dev
 ```
 
-For production (`NODE_ENV=production`), `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, the image runs the standalone server through `entrypoint.sh`, which also reads `*_FILE` secrets.
+For production (`NODE_ENV=production`), PostgreSQL through `DATABASE_URL` is required: the service needs no persistent disk and does not start on SQLite. `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, the image runs the standalone server through `entrypoint.sh`, which also reads `*_FILE` secrets.
 
 ## Run With Compose
 
@@ -39,7 +39,7 @@ The template supports local username/password sign-in (`LOCAL_LOGIN_ENABLED`, `L
 - Set `OIDC_ENABLED=true`, `OIDC_ISSUER`, and `OIDC_CLIENT_ID` (plus `OIDC_CLIENT_SECRET` for confidential clients). OIDC is only reported enabled when `OIDC_ENABLED=true` **and** both `OIDC_ISSUER` and `OIDC_CLIENT_ID` are configured; otherwise a startup warning is logged.
 - Register `<PUBLIC_URL>/api/auth/oidc/callback` as the redirect URI at your OIDC provider. In production (`NODE_ENV=production`), `PUBLIC_URL` has no `http://localhost` default: when `PUBLIC_URL` is unset, the template logs one startup warning, returns `503` on OIDC login/callback routes, and defaults session cookies to `Secure` unless `AF_TEMPLATE_AUTH_COOKIE_SECURE=false` is set (for example, when serving plain HTTP behind a local proxy).
 - The SSO button opens `GET /api/auth/oidc/login`; `return_to` accepts a safe local return path. Failed or refused OIDC sign-ins redirect to `/login?error=<code>`, where `/login` renders a fixed message per error code.
-- Configure `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, and `OIDC_DEFAULT_ROLE` (e.g. `OIDC_DEFAULT_ROLE=user`) for your provider.
+- Configure `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ROLE_MAPPING`, `OIDC_ALLOWED_GROUPS`, and `OIDC_DEFAULT_ROLE` (e.g. `OIDC_DEFAULT_ROLE=user`) for your provider. Without `OIDC_ROLE_MAPPING` everyone who signs in gets the default role, and `/api/ready` answers `degraded` with the check `oidc_role_mapping`.
 - Sessions are persisted in the configured SQL database (`af-template` uses opaque session IDs in the signed session cookie). `POST /api/auth/logout` and `POST /api/auth/oidc/logout` enforce same-origin CSRF checks and revoke the active session. `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required in production.
 - `/api/mcp` uses the shared tenant-scoped database API key adapter (`createDbApiKeyStore`) by default; `setApiKeyStore` remains available for test overrides. `apiKeysMigrations` runs once per process during `migrate()`.
 
@@ -54,6 +54,8 @@ Admins change everything under `/settings`; nothing has to be configured before 
 The addresses are `/api/providers`, `/api/model-roles`, `/api/settings` and `/api/mcp-servers` (see `/api/openapi.json`). They take a signed-in admin or an API key with `template:admin` or `template:config:write`; a signed-in user may also manage their own MCP servers. Call the chosen models through `getModelHelpers()` in `src/lib/models.ts`.
 
 Saved keys are encrypted with `APP_ENCRYPTION_KEY`, which production needs before a key can be saved.
+
+Redis settings saved on the settings page are kept in the database, also encrypted with `APP_ENCRYPTION_KEY`, override the environment and apply after a restart. The database is set by the environment only.
 
 ## Pages & Navigation
 

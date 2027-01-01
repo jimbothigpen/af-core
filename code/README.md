@@ -52,7 +52,9 @@ npm test
 
 `createDbClient()` selects PostgreSQL whenever `DATABASE_URL` (or `DATABASE_URL_FILE`) is
 set or `DB_BACKEND=postgres`; otherwise it opens the standalone SQLite database at
-`${DATA_DIR}/data/db.sqlite` (WAL, `foreign_keys=ON`, `busy_timeout=5000`). SQLite is
+`${DATA_DIR}/data/db.sqlite` (WAL, `foreign_keys=ON`, `busy_timeout=5000`). SQLite is for
+development and tests: with `NODE_ENV=production` it is refused (see the
+[upgrade checklist](../docs/adoption/upgrade-no-persistent-disk.md)). SQLite is
 never imported or opened in PostgreSQL mode. `runAdvisoryMigrations()` takes a
 `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and an immediate transaction plus a
 `ran_migrations` table of applied migrations on SQLite, so it is safe to call from every replica on boot.

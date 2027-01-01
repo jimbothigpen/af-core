@@ -12,6 +12,8 @@ Services previously signed stateless cookies without server-side revocation (so 
 
 ### Core call that replaces it
 
+`af-verify --alignment` requires `createSqlSessionStore` of every service with sessions, and flags own session stores and own revocation. A Redis store may stand beside it, not replace it.
+
 Use `createSessionManager`, `createSqlSessionStore`, `createRedisSessionStore`, `createDbLocalUserStore`, `createLocalSessionAuthenticator`, `createSessionInfoHandler`, `createLoginCapabilitiesHandler`, `createLogoutHandler`, `parseCookies`, `getCookie`, `parseBearer` from `@agent-fabric/core/auth`, and `parseJsonBody` from `@agent-fabric/core/ops`:
 
 ```ts
@@ -488,6 +490,7 @@ export function setupApiKeys(
 
 Integration details:
 
+- `GET /api/keys` lists live keys only, 50 at a time. `limit` raises this to at most 200, `cursor` (from `nextCursor`) fetches the next page, `q` (at most 200 characters, else `400 invalid_request`) searches name and prefix ignoring case, and `include=inactive` adds revoked and expired keys. Keep `q` and `include` the same while paging.
 - Pass `tenantId` explicitly to `createDbApiKeyStore` to scope authentication reads and last-used writes. Without it, create/list/revoke use `'default'`, but `findByHash` and `touchLastUsed` are not tenant-filtered.
 - The example's `actor: result` is an API-key authentication result, not an `Actor`: it has optional singular `role`/`subject`, not `roles`. Construct an `Actor` explicitly when needed; local-key roles require derivation. Route-created keys default `userId` to `null` and record `createdBy`, but local-key authentication uses `subject`/`userId`, not `createdBy`, so subject may be absent.
 - `apiKeyAuthToMcp` returns an MCP authentication value/rejection, not an HTTP response; MCP routes apply its status and `Retry-After`. Success uses `scopes`, not additive local `grants`, and does not forward role/groups.

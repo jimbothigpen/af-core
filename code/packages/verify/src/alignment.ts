@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
+import { signsOwnSessionCookies } from './adapters.js';
 import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
 import { startArgs } from './walkStart.js';
@@ -76,8 +77,8 @@ export interface AlignmentCheckOptions {
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.venv', 'venv', '__pycache__']);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 /** Code that is not the running service. It counts as use only for `TEST_AREA` and `SCRIPT_AREAS`. */
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
-const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
+export const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
+export const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
 const TEST_AREA = 'testing';
 /** Areas whose parts are meant for build scripts too. */
 const SCRIPT_AREAS = new Set(['ui', TEST_AREA]);
@@ -87,13 +88,13 @@ const require = createRequire(import.meta.url);
 let typescript: typeof ts | undefined;
 const getTs = (): typeof ts => (typescript ??= require('typescript') as typeof ts);
 
-interface Source {
+export interface Source {
   file: string;
   text: string;
   ast: ts.SourceFile;
 }
 
-function collectFiles(root: string): string[] {
+export function collectFiles(root: string): string[] {
   const found: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -109,7 +110,7 @@ function collectFiles(root: string): string[] {
   return found.sort();
 }
 
-function parseSources(dir: string, files: readonly string[]): Source[] {
+export function parseSources(dir: string, files: readonly string[]): Source[] {
   const t = getTs();
   return files
     .filter((file) => SOURCE_EXTENSIONS.has(extname(file)) && !/\.d\.[cm]?ts$/.test(file))
@@ -120,7 +121,7 @@ function parseSources(dir: string, files: readonly string[]): Source[] {
     });
 }
 
-function walkNodes(node: ts.Node, visit: (node: ts.Node) => void): void {
+export function walkNodes(node: ts.Node, visit: (node: ts.Node) => void): void {
   visit(node);
   node.forEachChild((child) => walkNodes(child, visit));
 }
@@ -134,7 +135,7 @@ function literalText(node: ts.Node | undefined): string | undefined {
 
 // ── imports ────────────────────────────────────────────────────────────────
 
-interface Imported {
+export interface Imported {
   module: string;
   /** `undefined` when only the module is known to be loaded. */
   name?: string;
@@ -177,7 +178,7 @@ function membersOf(binding: ts.BindingName, scope: ts.Node): Array<{ name: strin
 }
 
 /** Runtime imports of one file; type-only imports load nothing. */
-function importsOf({ ast }: Source): Imported[] {
+export function importsOf({ ast }: Source): Imported[] {
   const t = getTs();
   const found: Imported[] = [];
   walkNodes(ast, (node) => {
@@ -229,7 +230,7 @@ function importsOf({ ast }: Source): Imported[] {
 
 // ── own versions ───────────────────────────────────────────────────────────
 
-interface Scan {
+export interface Scan {
   source: Source;
   imports: Imported[];
 }
@@ -760,8 +761,97 @@ function httpCallUrlText(node: ts.Node): string | undefined {
 
 const httpCalls = (pattern: RegExp): Detector => nodes((node) => pattern.test(httpCallUrlText(node) ?? ''));
 
+// ── sessions ───────────────────────────────────────────────────────────────
+
+const SESSION_STORE = 'createSqlSessionStore';
+/** Core exports that sign, read or hand out sessions; all of them need the session store. */
+const SESSION_MAKERS = new Set([
+  'createSessionManager', 'createSessionCookie', 'signSessionToken', 'verifySessionToken', 'createOidcHandlers',
+  'createLocalAuthHelpers', 'createLocalUserSession', 'createLocalSessionAuthenticator',
+]);
+
+const takesCore = (item: Imported, names: ReadonlySet<string>): boolean =>
+  item.module.startsWith('@agent-fabric/core') && item.name !== undefined && names.has(item.name);
+
+/** `createSessionManager({ … })` whose options visibly hold no store. */
+const managersWithoutStore = nodes((node) => {
+  const t = getTs();
+  if (!t.isCallExpression(node) || callee(node)?.split('.').pop() !== 'createSessionManager') return false;
+  const options = node.arguments[0];
+  return options !== undefined && t.isObjectLiteralExpression(options) &&
+    !options.properties.some((property) => t.isSpreadAssignment(property) || property.name?.getText() === 'store');
+});
+
+/** Sessions that do not live in core's SQL store: stateless ones, or a service that never takes the store. */
+function sessionsWithoutStore(scan: Scan, hasStore: boolean): number[] {
+  const stateless = managersWithoutStore(scan);
+  if (stateless.length > 0 || hasStore) return stateless;
+  return scan.imports.filter((item) => takesCore(item, SESSION_MAKERS)).map((item) => item.line);
+}
+
+const REVOKE_WORD = '(?:revo[kc]|deny_?list|black_?list|block_?list)';
+const SESSION_REVOCATION_RE = new RegExp(`${REVOKE_WORD}\\w*session|session\\w*${REVOKE_WORD}`, 'i');
+const REVOKED_LIST_RE = new RegExp(`(?=.*${REVOKE_WORD})(?=.*(?:session|token|jti))`, 'i');
+/** A call that hands the revocation on, to core or to a store (own stores are found separately). */
+const HANDS_ON_RE = /(?:^|\.)(?:revoke|revokeSubject|revokeLocalUserSession|destroy)$/;
+
+function handsOn(body: ts.Node): boolean {
+  let found = false;
+  walkNodes(body, (node) => {
+    found ||= HANDS_ON_RE.test(callee(node) ?? '');
+  });
+  return found;
+}
+
+/** Functions and classes that revoke sessions themselves, and own lists of revoked sessions or tokens. */
+const ownRevocation = nodes((node) => {
+  const t = getTs();
+  if (!t.isClassDeclaration(node) && !t.isFunctionDeclaration(node) && !t.isMethodDeclaration(node) &&
+    !t.isVariableDeclaration(node) && !t.isPropertyAssignment(node)) return false;
+  const name = node.name?.getText() ?? '';
+  // `onSessionRevoked` and the like only hear of a revocation.
+  if (/^on[A-Z]/.test(name)) return false;
+  if (t.isClassDeclaration(node)) return SESSION_REVOCATION_RE.test(name);
+  if (t.isFunctionDeclaration(node) || t.isMethodDeclaration(node)) {
+    return SESSION_REVOCATION_RE.test(name) && node.body !== undefined && !handsOn(node.body);
+  }
+  const value = node.initializer;
+  if (value === undefined) return false;
+  if (t.isArrowFunction(value) || t.isFunctionExpression(value)) return SESSION_REVOCATION_RE.test(name) && !handsOn(value.body);
+  return t.isNewExpression(value) && /^(?:Map|Set)$/.test(callee(value) ?? '') && REVOKED_LIST_RE.test(name);
+});
+
+const STORE_NAME_RE = /session_?store\b/i;
+
+/** Whether a node sits in something that says it is a session store, by name or type. */
+function inSessionStore(node: ts.Node): boolean {
+  const t = getTs();
+  for (let current = node.parent; current; current = current.parent) {
+    if (t.isClassLike(current) && current.heritageClauses?.some((clause) => STORE_NAME_RE.test(clause.getText()))) return true;
+    if (t.isSatisfiesExpression(current) && STORE_NAME_RE.test(current.type.getText())) return true;
+    if (t.isClassLike(current) || t.isFunctionLike(current) || t.isVariableDeclaration(current) || t.isPropertyAssignment(current)) {
+      const typed = t.isFunctionLike(current) || t.isVariableDeclaration(current) ? current.type?.getText() ?? '' : '';
+      if (STORE_NAME_RE.test(current.name?.getText() ?? '') || STORE_NAME_RE.test(typed)) return true;
+    }
+  }
+  return false;
+}
+
+/** `revoke` or `destroy` of a session store that does the work itself instead of handing it to another store. */
+const ownStoreMembers = nodes((node) => {
+  const t = getTs();
+  if (!t.isMethodDeclaration(node) && !t.isPropertyAssignment(node) && !t.isPropertyDeclaration(node)) return false;
+  if (!/^(?:revoke|destroy)/.test(node.name.getText())) return false;
+  const value = t.isMethodDeclaration(node) ? node : node.initializer;
+  if (!value || !(t.isMethodDeclaration(value) || t.isArrowFunction(value) || t.isFunctionExpression(value))) return false;
+  return value.body !== undefined && !handsOn(value.body) && inSessionStore(node);
+});
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
+  'own session stores': (scan) =>
+    signsOwnSessionCookies(getTs(), scan.source.ast) ? [1] : ownStoreMembers(scan),
+  'own session revocation': ownRevocation,
   'drizzle-kit migrate': nodes((node) => /\bdrizzle-kit\s+migrate\b/.test(execCommandText(node) ?? '')),
   pg_advisory_lock: sqlCalls(/pg_(?:try_)?advisory_/),
   'custom _migrations tables': sqlCalls(/\bCREATE\s+TABLE\b[^(]*migrat/i),
@@ -1180,10 +1270,15 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
     const codeFindings = own.flatMap((scan) => DETECTORS[text]!(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
     return [...pkgFindings, ...codeFindings];
   }
+  if (text === 'sessions without createSqlSessionStore') {
+    const hasStore = own.some(({ imports }) => imports.some((item) => takesCore(item, new Set([SESSION_STORE]))));
+    return own.flatMap((scan) => sessionsWithoutStore(scan, hasStore).slice(0, 1).map((line) => at(scan.source.file, line)));
+  }
   const detector = DETECTORS[text] ?? (PACKAGE_NAME_RE.test(text) ? packages([text]) : undefined);
   if (!detector) return undefined;
   // `safe-fetch` protects a server, so a fetch in the browser is no own version.
-  const browser = text === 'raw fetch()' ? browserFiles(context.scans, context.files) : new Set<string>();
+  // A browser button that asks the server to revoke is no own revocation either.
+  const browser = text === 'raw fetch()' || text === 'own session revocation' ? browserFiles(context.scans, context.files) : new Set<string>();
   // One finding per file and text is enough to act on.
   const readers = ENV_READER_TEXTS.has(text) ? context.readers : new Set<string>();
   return own.filter(({ source }) => !browser.has(source.file) && !readers.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
@@ -1197,8 +1292,13 @@ const HANDLERS = 'createOidcHandlers';
 
 const makesHandlers = (item: Imported): boolean => item.name === HANDLERS && item.module.startsWith('@agent-fabric/core');
 
-/** Whether a Next route file answers `address`; a catch-all does when it reaches the handlers. */
-function routeFileAnswers(scan: Scan, address: string, scans: readonly Scan[], files: ReadonlySet<string>): boolean {
+/**
+ * Whether a Next route file answers `address`. A file for that very address does;
+ * a catch-all above it does when it reaches what `makes` names.
+ */
+export function routeFileAnswers(
+  scan: Scan, address: string, scans: readonly Scan[], files: ReadonlySet<string>, makes: (item: Imported) => boolean,
+): boolean {
   const { file } = scan.source;
   const route = /^(?:src\/)?(?:app\/(.*\/)?route|pages\/(.*))\.[cm]?[jt]sx?$/.exec(file.slice(packageRoot(file, files).length));
   if (!route) return false;
@@ -1207,15 +1307,17 @@ function routeFileAnswers(scan: Scan, address: string, scans: readonly Scan[], f
   const wanted = address.slice(1).split('/');
   const rest = segments.findIndex((segment) => /^\[\[?\.\.\./.test(segment));
   const matches = (segment: string, i: number): boolean => segment === wanted[i] || /^\[[^.]/.test(segment);
-  if (rest < 0 && segments.length === wanted.length && segments.every((segment, i) => segment === wanted[i])) return true;
+  const literal = rest < 0 ? segments : segments.slice(0, rest);
+  if (literal.length === wanted.length && literal.every((segment, i) => segment === wanted[i]) &&
+    (rest < 0 || segments[rest]!.startsWith('[['))) return true;
   const catchAll = rest < 0
     ? segments.length === wanted.length && segments.every(matches)
     : segments.slice(0, rest).every(matches) && (rest < wanted.length || segments[rest]!.startsWith('[['));
-  return catchAll && reached(scan, scans).some((next) => next.imports.some(makesHandlers));
+  return catchAll && reached(scan, scans).some((next) => next.imports.some(makes));
 }
 
 /** A file and what it imports locally. */
-function reached(start: Scan, scans: readonly Scan[]): Scan[] {
+export function reached(start: Scan, scans: readonly Scan[]): Scan[] {
   const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));
   const known = new Set(byFile.keys());
   const seen = new Set<Scan>([start]);
@@ -1232,7 +1334,7 @@ function reached(start: Scan, scans: readonly Scan[]): Scan[] {
  * The addresses a program's source answers: texts and patterns that are a path.
  * A full URL or a redirect address says where to go, not what is answered.
  */
-function programPaths(scans: readonly Scan[]): string[] {
+export function programPaths(scans: readonly Scan[]): string[] {
   const t = getTs();
   const paths: string[] = [];
   for (const { source } of scans) {
@@ -1249,10 +1351,10 @@ function programPaths(scans: readonly Scan[]): string[] {
 }
 
 /** A prefix or pattern that takes every address below sign-on. */
-const BELOW_SIGN_ON_RE = /^\/api\/auth(?:\/oidc\/(?:$|\*|:|\(|\.\*)|\/\*)/;
+export const BELOW_SIGN_ON_RE = /^\/api\/auth(?:\/oidc\/(?:$|\*|:|\(|\.\*)|\/\*)/;
 
 /** The scan of `walk.start` of af-verify.json, when the service has its own start program. */
-function startProgram(dir: string, scans: readonly Scan[], errors: string[]): Scan | undefined {
+export function startProgram(dir: string, scans: readonly Scan[], errors: string[]): Scan | undefined {
   try {
     const config = JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as { walk?: { start?: unknown } } | null;
     if (config?.walk?.start === undefined) return undefined;
@@ -1280,7 +1382,7 @@ function signOnRoutes(dir: string, scans: readonly Scan[], files: readonly strin
   const start = startProgram(dir, scans, errors);
   const paths = start ? programPaths(reached(start, scans)) : [];
   const missing = SIGN_ON_ROUTES.filter((address) =>
-    !running.some((scan) => routeFileAnswers(scan, address, scans, known)) &&
+    !running.some((scan) => routeFileAnswers(scan, address, scans, known, makesHandlers)) &&
     !paths.some((path) => path.replace(/\/?(?:\?.*)?$/, '') === address || BELOW_SIGN_ON_RE.test(path)));
   return { places, missing };
 }

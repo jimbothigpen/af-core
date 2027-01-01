@@ -125,7 +125,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         }
       });
 
-      it.skipIf(backend !== 'sqlite')('keeps concurrent writes after another request rolls back', async () => {
+      if (backend === 'sqlite') it('keeps concurrent writes after another request rolls back', async () => {
   const store = createDbApiKeyStore(client, { service: 'svc' });
   const existing = await store.create({ name: 'existing' });
   let started!: () => void;

@@ -6,8 +6,9 @@
  * redaction used by the structured logger so secrets never reach the table.
  */
 
-import { redactSensitiveFields, redactText } from '../ops/logger.js';
+import { redactSensitiveFields, redactText, type SecretDetectionOptions } from '../ops/logger.js';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from './actor.js';
+import { withKeyHolder } from './keyHolders.js';
 
 export interface AuditEntryInput {
   actor?: string | null;
@@ -49,14 +50,14 @@ export interface AuditExtraColumns {
   detailJson: string | null;
 }
 
-export interface WriteAuditLogOptions {
+export interface WriteAuditLogOptions extends SecretDetectionOptions {
   store: AuditStore;
   now?: () => Date;
 }
 
-function redactOptional(value: string | null | undefined): string | null {
+function redactOptional(value: string | null | undefined, options: SecretDetectionOptions): string | null {
   if (value === undefined || value === null || value === '') return null;
-  return redactText(value);
+  return redactText(value, options);
 }
 
 function mergeContextDetail(detail: unknown, ip: string | null, userAgent: string | null): unknown {
@@ -83,10 +84,10 @@ function inputDetail(input: AuditEntryInput): unknown {
   return input.detail !== undefined ? input.detail : input.details;
 }
 
-function serializeDetail(detail: unknown): string | null {
+function serializeDetail(detail: unknown, options: SecretDetectionOptions): string | null {
   if (detail === undefined || detail === null) return null;
-  const redacted = redactSensitiveFields(detail);
-  if (typeof redacted === 'string') return redactText(redacted);
+  const redacted = redactSensitiveFields(detail, options);
+  if (typeof redacted === 'string') return redactText(redacted, options);
   try {
     return JSON.stringify(redacted);
   } catch {
@@ -95,22 +96,22 @@ function serializeDetail(detail: unknown): string | null {
 }
 
 /** Builds the redacted row without persisting it (useful for assertions). */
-export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () => new Date()): AuditLogRow {
+export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () => new Date(), options: SecretDetectionOptions = {}): AuditLogRow {
   if (!input.action || input.action.trim() === '') {
     throw new Error('writeAuditLog requires a non-empty action');
   }
-  const ip = redactOptional(input.ip);
-  const userAgent = redactOptional(input.userAgent);
-  const mergedDetail = mergeContextDetail(inputDetail(input), ip, userAgent);
+  const ip = redactOptional(input.ip, options);
+  const userAgent = redactOptional(input.userAgent, options);
+  const mergedDetail = mergeContextDetail(withKeyHolder(inputDetail(input), input.actor), ip, userAgent);
 
   return {
-    actor: redactOptional(input.actor),
-    authMethod: redactOptional(input.authMethod),
-    resourceType: redactOptional(input.resourceType),
-    resourceId: redactOptional(input.resourceId),
+    actor: redactOptional(input.actor, options),
+    authMethod: redactOptional(input.authMethod, options),
+    resourceType: redactOptional(input.resourceType, options),
+    resourceId: redactOptional(input.resourceId, options),
     action: input.action.trim(),
-    summary: redactOptional(input.summary),
-    detail: serializeDetail(mergedDetail),
+    summary: redactOptional(input.summary, options),
+    detail: serializeDetail(mergedDetail, options),
     tenantId: normalizeTenantId(input.tenantId ?? DEFAULT_TENANT_ID),
     createdAt: now(),
   };
@@ -118,12 +119,12 @@ export function buildAuditLogRow(input: AuditEntryInput, now: () => Date = () =>
 
 /** Writes one redacted audit row through the supplied store. */
 export async function writeAuditLog(input: AuditEntryInput, options: WriteAuditLogOptions): Promise<AuditLogRow> {
-  const row = buildAuditLogRow(input, options.now);
-  const rawDetail = inputDetail(input);
-  const detail = serializeDetail(rawDetail);
+  const row = buildAuditLogRow(input, options.now, options);
+  const rawDetail = withKeyHolder(inputDetail(input), input.actor);
+  const detail = serializeDetail(rawDetail, options);
   await options.store.insert(row, {
-    ip: redactOptional(input.ip),
-    userAgent: redactOptional(input.userAgent),
+    ip: redactOptional(input.ip, options),
+    userAgent: redactOptional(input.userAgent, options),
     detailJson: typeof rawDetail === 'string' ? JSON.stringify(detail) : detail,
   });
   return row;

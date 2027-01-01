@@ -8,7 +8,7 @@
 ---
 
 ## 2. Suite-Wide Non-Negotiable Principles
-1. **PostgreSQL Primary + Optional Standalone SQLite:** `@agent-fabric/core/db` uses PostgreSQL (`pg` + Drizzle + advisory-locked migrations) as primary, while retaining optional zero-config SQLite for public standalone self-hosters (never touched when `DB_BACKEND=postgres` or `DATABASE_URL` is set).
+1. **PostgreSQL in Production, No Persistent Disk:** `@agent-fabric/core/db` uses PostgreSQL (`pg` + Drizzle + advisory-locked migrations) as primary and requires it with `NODE_ENV=production`; zero-config SQLite stays for development and tests (never touched when `DB_BACKEND=postgres` or `DATABASE_URL` is set).
 2. **Provider-Agnostic AI Client:** `@agent-fabric/core/ai` supports any standard OpenAI-compatible provider/model configured by users/admins (zero lock-in to any single gateway or scheduler), with configurable shared-GPU safety defaults (reranker/embedding batch & timeout caps, `Retry-After` backpressure) and per-service role subsets.
 3. **Central + Local Auth & Auditability:** `@agent-fabric/core/auth` supports OIDC, local admin bootstrap, service-local `<svc>_live_*` keys, optional `af-keys` (`af_live_*`) token introspection (defaulting `grantMode` to `'intersect'`; `'additive'` requires opt-in; central kill-switch wins), AES-256-GCM encryption, and unified `audit_logs`.
 4. **Standards-Compliant MCP (`SEP-2640` & `SEP-3415`):** `@agent-fabric/core/mcp` enforces Streamable HTTP Bearer auth, Zod `.strict()` schemas, `readOnlyHint`/`destructiveHint` annotations, compact JSON, output budgets, `SEP-2640` (`io.modelcontextprotocol/skills`) progressive-disclosure `skill://` resources, and `SEP-3415` event streams and webhooks.

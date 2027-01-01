@@ -21,7 +21,6 @@ export function getDb(): Promise<DbClient> {
     backend: config.dbBackend,
     databaseUrl: config.databaseUrl,
     readUrl: config.databaseReadUrl,
-    dataDir: config.dataDir,
   }).catch((error) => {
     dbPromise = undefined;
     throw error;

@@ -29,6 +29,31 @@ function service(files: Record<string, string>, installed: Record<string, string
 
 const found = (dir: string): string[] => checkSupplied(dir).map((finding) => `${finding.file}: ${finding.message}`);
 
+describe('supplied: playwright-core', () => {
+  it.each(['>=1.40.0', '^1.60.0', '1.59.0', '1.61.0'])('rejects declared %s', (version) => {
+    const findings = found(service({}, {}, {
+      ...MANIFEST, devDependencies: { 'playwright-core': version },
+    }));
+    expect(findings.join('\n')).toContain('playwright-core');
+    expect(findings.join('\n')).toContain('1.60.0');
+  });
+
+  it.each(['1.59.0', '1.61.0'])('rejects installed %s even with a correct declaration', (version) => {
+    const findings = found(service({
+      'node_modules/playwright-core/package.json': JSON.stringify({ version }),
+    }, {}, { ...MANIFEST, devDependencies: { 'playwright-core': '1.60.0' } }));
+    expect(findings.join('\n')).toContain(`playwright-core ${version}`);
+    expect(findings.join('\n')).toContain('1.60.0');
+  });
+
+  it('accepts exactly 1.60.0 and leaves services without playwright-core alone', () => {
+    expect(found(service({}))).toEqual([]);
+    expect(found(service({
+      'node_modules/playwright-core/package.json': '{"version":"1.60.0"}',
+    }, {}, { ...MANIFEST, devDependencies: { 'playwright-core': '1.60.0' } }))).toEqual([]);
+  });
+});
+
 describe('supplied: font', () => {
   it.each([
     ['next/font/google', 'src/app/layout.tsx', "import { Montserrat } from 'next/font/google';\n"],

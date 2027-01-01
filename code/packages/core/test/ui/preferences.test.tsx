@@ -10,6 +10,7 @@ import {
   ThemeToggleButton,
   standardSettingsSections,
 } from '../../src/ui/index.js';
+import { omittedParts } from './omitted-parts.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
@@ -143,6 +144,8 @@ describe('PreferencesPanel', () => {
 
   it('is the section "Preferences" of the settings page', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
+      agents: true,
       authentication: { unavailable: 'none' },
       preferences: true,
     });

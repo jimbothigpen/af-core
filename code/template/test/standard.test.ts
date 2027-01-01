@@ -19,6 +19,15 @@ interface Package {
   engines?: { node?: string };
 }
 
+describe('no persistent disk', () => {
+  it('declares no volume and no data directory for the service', () => {
+    expect(read('Dockerfile')).not.toMatch(/^\s*VOLUME\b|DATA_DIR|\/data\b/m);
+    expect(read('compose.yaml')).not.toContain('af_template_data');
+    expect(read('compose.yaml')).toContain('af_template_pg:/var/lib/postgresql/data');
+    expect(read('.env.example')).not.toMatch(/^DATA_DIR=/m);
+  });
+});
+
 describe('repository files', () => {
   it.each([
     'test', 'entrypoint.sh', 'af-verify.json', 'compose.yaml', '.env.example', '.dockerignore', '.gitignore',
@@ -87,6 +96,22 @@ describe('image', () => {
     for (const label of ['version', 'revision', 'source']) {
       expect(dockerfile).toContain(`org.opencontainers.image.${label}=`);
     }
+  });
+
+  it('checks liveness on /api/health and never readiness', () => {
+    const start = dockerfile.search(/^HEALTHCHECK\b/m);
+    expect(start).toBeGreaterThanOrEqual(0);
+    let healthcheck = '';
+    for (const line of dockerfile.slice(start).split('\n')) {
+      healthcheck += `${line}\n`;
+      if (!line.trimEnd().endsWith('\\')) break;
+    }
+    expect(healthcheck).toMatch(/\/api\/health(?![\w/-])/);
+    expect(healthcheck).not.toMatch(/\/api\/ready(?![\w/-])/);
+    expect(healthcheck).toMatch(/--interval=\d+s\b/);
+    expect(healthcheck).toMatch(/--timeout=\d+s\b/);
+    expect(healthcheck).toMatch(/--start-period=\d+s\b/);
+    expect(healthcheck).toMatch(/--retries=\d+\b/);
   });
 
   it('builds from the service directory alone', () => {

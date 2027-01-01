@@ -120,6 +120,8 @@ export type {
   SettingsSection,
   SettingsSectionContext,
   StandardSettingsPart,
+  RequiredSettingsPart,
+  SettingsSectionException,
   StandardSettingsSectionsInput,
 } from './settings-page.js';
 
@@ -217,8 +219,12 @@ export { ApiKeysApiError, ApiKeysPanel, apiKeysApi } from './api-keys-panel.js';
 export type {
   ApiKeyCreateField,
   ApiKeyItem,
+  ApiKeyListPage,
+  ApiKeyListQuery,
   ApiKeyScopeOption,
   ApiKeysApi,
+  ApiKeysHttpApi,
+  ApiKeysMcpConfig,
   ApiKeysPanelProps,
   CreateApiKeyInput,
   CreateApiKeyResult,

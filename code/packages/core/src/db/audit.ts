@@ -12,8 +12,9 @@ import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
+import { withKeyHolder } from '../auth/keyHolders.js';
 import { isAuditExcluded } from '../contract/audit.js';
-import { redactText } from '../ops/logger.js';
+import { redactText, type SecretDetectionOptions } from '../ops/logger.js';
 import {
   buildAuditLogRow,
   createAuditWriter,
@@ -77,7 +78,7 @@ export interface DbAuditStoreOptions {
   idFactory?: () => string;
 }
 
-export interface MutationAuditOptions extends DbAuditStoreOptions {
+export interface MutationAuditOptions extends DbAuditStoreOptions, SecretDetectionOptions {
   /** Clock override forwarded to {@link writeAuditLog}. */
   now?: () => Date;
 }
@@ -313,18 +314,18 @@ function resolveWriteLockClient(
  */
 export function buildAuditRow(
   input: MutationAuditInput,
-  options: Pick<MutationAuditOptions, 'idFactory' | 'now'> = {},
+  options: Pick<MutationAuditOptions, 'idFactory' | 'now' | 'strict'> = {},
 ): BuiltAuditRow {
   const entry = toAuditEntryInput(input);
-  const row = buildAuditLogRow(entry, options.now);
+  const row = buildAuditLogRow(entry, options.now, options);
   // Without ip and userAgent, `detail` is serialized unmerged, as the `detail_data` column stores it.
-  const { detail } = buildAuditLogRow({ action: entry.action, detail: entry.detail });
+  const { detail } = buildAuditLogRow({ action: entry.action, actor: entry.actor, detail: entry.detail }, options.now, options);
   return {
     id: (options.idFactory ?? randomUUID)(),
     ...row,
-    ip: entry.ip ? redactText(entry.ip) : null,
-    userAgent: entry.userAgent ? redactText(entry.userAgent) : null,
-    detailData: typeof entry.detail === 'string' || detail === null ? detail : (JSON.parse(detail) as unknown),
+    ip: entry.ip ? redactText(entry.ip, options) : null,
+    userAgent: entry.userAgent ? redactText(entry.userAgent, options) : null,
+    detailData: typeof withKeyHolder(entry.detail, entry.actor) === 'string' || detail === null ? detail : (JSON.parse(detail) as unknown),
   };
 }
 
@@ -366,7 +367,7 @@ export function createDbAuditStore(target: DbAuditTarget, options: DbAuditStoreO
   };
 }
 
-export interface AuditRecorderOptions {
+export interface AuditRecorderOptions extends SecretDetectionOptions {
   /** Opens the database (run migrations here); called for every entry. */
   target: () => DbAuditTarget | Promise<DbAuditTarget>;
   /** Called when a write fails. Defaults to a console warning naming the action. */
@@ -380,7 +381,7 @@ export interface AuditRecorderOptions {
 export function createAuditRecorder(options: AuditRecorderOptions): (entry: AuditEntryInput) => Promise<void> {
   return async (entry) => {
     try {
-      await writeAuditLog(entry, { store: createDbAuditStore(await options.target()) });
+      await writeAuditLog(entry, { strict: options.strict, store: createDbAuditStore(await options.target()) });
     } catch (error) {
       try {
         if (options.onError) options.onError(error, entry);
@@ -403,10 +404,10 @@ export async function writeMutationAudit(
 ): Promise<AuditLogRow> {
   const entry = toAuditEntryInput(input);
   if (isAuditExcluded(entry.action, entry.resourceType)) {
-    return buildAuditLogRow(entry, options.now);
+    return buildAuditLogRow(entry, options.now, options);
   }
   const store = isAuditStore(target) ? target : createDbAuditStore(target, options);
-  return writeAuditLog(entry, { store, now: options.now });
+  return writeAuditLog(entry, { store, now: options.now, strict: options.strict });
 }
 
 /**
@@ -420,9 +421,9 @@ export function createMutationAuditor(
   return (input) => {
     const entry = toAuditEntryInput(input);
     if (isAuditExcluded(entry.action, entry.resourceType)) {
-      return Promise.resolve(buildAuditLogRow(entry, options.now));
+      return Promise.resolve(buildAuditLogRow(entry, options.now, options));
     }
-    return writeAuditLog(entry, { store, now: options.now });
+    return writeAuditLog(entry, { store, now: options.now, strict: options.strict });
   };
 }
 

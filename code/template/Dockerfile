@@ -7,10 +7,8 @@ FROM node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da07
 ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
-    DATA_DIR=/data \
     NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
-RUN mkdir -p /data && chown node:node /data
 
 # --- deps ---------------------------------------------------------------
 # better-sqlite3 has no prebuild for node 26 and compiles from source.
@@ -42,7 +40,6 @@ COPY --chown=node:node entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 USER node
 EXPOSE 3000
-VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["/entrypoint.sh"]

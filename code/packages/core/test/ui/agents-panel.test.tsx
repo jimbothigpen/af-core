@@ -14,6 +14,7 @@ import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/
 import { standardSettingsSections } from '../../src/ui/settings-page.js';
 import { AgentsPanel } from '../../src/ui/agents-panel.js';
 import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
+import { omittedParts } from './omitted-parts.js';
 
 const roots: Array<{ root: Root; container: HTMLElement }> = [];
 
@@ -41,17 +42,17 @@ const authentication = (isAdmin: boolean) => ({ localEnabled: true, oidcEnabled:
 
 describe('standardSettingsSections: Agents', () => {
   it('has the section for admins without any code of the service', () => {
-    const sections = standardSettingsSections({ authentication: authentication(true) });
+    const sections = standardSettingsSections({ ...omittedParts, agents: true, authentication: authentication(true) });
     expect(sections.map((section) => section.title)).toEqual(['Sign-in', 'Agents']);
   });
 
   it('leaves it out for others', () => {
-    const sections = standardSettingsSections({ authentication: authentication(false) });
+    const sections = standardSettingsSections({ ...omittedParts, agents: true, authentication: authentication(false) });
     expect(sections.map((section) => section.id)).toEqual(['auth']);
   });
 
   it('has no Assistant section: the assistant has its own page', () => {
-    const sections = standardSettingsSections({ authentication: authentication(true) });
+    const sections = standardSettingsSections({ ...omittedParts, agents: true, authentication: authentication(true) });
     expect(sections.map((section) => section.id)).not.toContain('assistant');
   });
 });

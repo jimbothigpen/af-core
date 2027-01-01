@@ -435,6 +435,8 @@ describe('template local auth, session revocation, and local-users router', () =
     const { register } = await import('../src/instrumentation');
 
     vi.stubEnv('NODE_ENV', 'production');
+    // Production behaviour on SQLite.
+    vi.stubEnv('AF_TEST_ALLOW_LOCAL_STATE', 'true');
     vi.stubEnv('AUTH_SESSION_SECRET', '');
     vi.stubEnv('AUTH_SESSION_SECRET_FILE', '');
 
@@ -455,9 +457,11 @@ describe('template local auth, session revocation, and local-users router', () =
     await expect(register()).resolves.toBeUndefined();
 
     vi.stubEnv('AUTH_SESSION_SECRET', 'test-session-secret-0123456789abcdef');
-    const ready = await getReady();
-    expect(ready.status).toBe(200);
-    expect(await ready.json()).toMatchObject({ status: 'ready' });
+    await vi.waitFor(async () => {
+      const ready = await getReady();
+      expect(ready.status).toBe(200);
+      expect(await ready.json()).toMatchObject({ status: 'ready' });
+    });
   });
 
   it('CORE-030: reports configured OIDC sign-in on auth capabilities only when issuer and clientId are set', async () => {

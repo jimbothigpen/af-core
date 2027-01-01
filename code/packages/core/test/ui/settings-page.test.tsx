@@ -15,6 +15,7 @@ import {
   type ProvidersPanelApi,
   type SettingsSection,
 } from '../../src/ui/index.js';
+import { omittedParts } from './omitted-parts.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
@@ -216,7 +217,9 @@ function standardAuth(isAdmin: boolean): AuthenticationSectionProps {
 describe('standardSettingsSections', () => {
   it('returns every section with fixed ids, titles and order', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
       authentication: standardAuth(true),
+      agents: true,
       apiKeys: { scopes: [] },
       modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
       providers: { api: {} as ProvidersPanelApi, types: [] },
@@ -250,10 +253,12 @@ describe('standardSettingsSections', () => {
     ]);
   });
 
-  it('leaves out parts that are not passed', () => {
+  it('leaves out parts that name an approved exception', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
       authentication: standardAuth(true),
       apiKeys: { scopes: [] },
+      agents: true,
     });
 
     expect(sections.map((section) => section.id)).toEqual(['auth', 'api-keys', 'agents']);
@@ -262,6 +267,7 @@ describe('standardSettingsSections', () => {
   it('shows an unavailable part locked with its reason', () => {
     const reason = 'Model roles are not configured for this service.';
     const sections = standardSettingsSections({
+      ...omittedParts,
       authentication: standardAuth(true),
       modelRoles: { unavailable: reason },
     });
@@ -280,6 +286,7 @@ describe('standardSettingsSections', () => {
 
   it('leaves out admin-only sections for non-admin viewers', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
       authentication: standardAuth(false),
       apiKeys: { scopes: [] },
       modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
@@ -300,6 +307,7 @@ describe('standardSettingsSections', () => {
 
   it('treats an unavailable authentication part as non-admin', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
       authentication: { unavailable: 'Sign-in is not configured.' },
       modelRoles: { api: {} as ModelRolesApi, categoryLabels: {} },
       providers: { api: {} as ProvidersPanelApi, types: [] },
@@ -312,7 +320,7 @@ describe('standardSettingsSections', () => {
 
 describe('standardSettingsSections infrastructure', () => {
   it('takes `true` to use the default InfrastructurePanel API', () => {
-    const sections = standardSettingsSections({ authentication: standardAuth(true), infrastructure: true });
+    const sections = standardSettingsSections({ ...omittedParts, authentication: standardAuth(true), infrastructure: true });
     const section = sections.find((entry) => entry.id === 'infrastructure')!;
     expect(section.title).toBe('Infrastructure');
     const element = section.render({ canEdit: true }) as { props: { api?: unknown }; type: { name: string } };
@@ -322,6 +330,7 @@ describe('standardSettingsSections infrastructure', () => {
 
   it('keeps an unavailable infrastructure section locked for admins', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
       authentication: standardAuth(true),
       infrastructure: { unavailable: 'Managed externally.' },
     });
@@ -335,6 +344,7 @@ describe('standardSettingsSections infrastructure', () => {
 describe('standardSettingsSections mcpServers', () => {
   it('takes `true` for the panel over core\'s own addresses', () => {
     const sections = standardSettingsSections({
+      ...omittedParts,
       authentication: { unavailable: 'none' },
       mcpServers: true,
     });

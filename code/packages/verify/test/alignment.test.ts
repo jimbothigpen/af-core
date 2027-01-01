@@ -1266,3 +1266,147 @@ export const config = {
     expect(state(report, 'security-headers')).toBe('used');
   });
 });
+
+describe('sessions: core session store and own revocation', () => {
+  const sessions = catalogue.find((item) => item.id === 'sessions')!;
+  const NO_STORE = 'sessions without createSqlSessionStore';
+  const OWN_STORE = 'own session stores';
+  const OWN_REVOCATION = 'own session revocation';
+  const stored = `
+    import { createSessionManager, createSqlSessionStore } from '@agent-fabric/core/auth';
+    export const manager = createSessionManager({ secret: 's', store: createSqlSessionStore(db) });`;
+
+  const run = (files: Record<string, string>, alignment: object = {}) => {
+    const report = checkAlignment(service({ ...files, ...config(alignment) }), [sessions]);
+    const item = report.entries[0]!;
+    return { report, item, found: item.own.map((found) => `${found.file} (${found.replaces})`).sort() };
+  };
+
+  it('flags signed tokens with an own revocation cache, as in af-fntn', () => {
+    const { report, item, found } = run({
+      'src/lib/auth/fntn-session.ts': `
+        import { createSessionManager, signSessionToken, verifySessionToken } from '@agent-fabric/core/auth';
+        import { createCache } from '@agent-fabric/core/cache';
+        const memoryRevokedTokens = new Map<string, number>();
+        export async function revokeSessionToken(token: string) { await cache.set(token, 1, 60); }
+        export async function isSessionTokenRevoked(token: string) { return memoryRevokedTokens.has(token); }
+        export const manager = createSessionManager({ service: 'af-xyz', secret });`,
+    });
+    expect(found).toEqual([
+      `src/lib/auth/fntn-session.ts (${OWN_REVOCATION})`,
+      `src/lib/auth/fntn-session.ts (${NO_STORE})`,
+    ]);
+    expect(item.state).toBe('own');
+    expect(report.errors.join('\n')).toContain('own version of "sessions"');
+  });
+
+  it('accepts core sessions kept in createSqlSessionStore', () => {
+    const { report, item } = run({
+      'src/lib/auth.ts': `${stored}
+        import { createLogoutHandler, revokeLocalUserSession } from '@agent-fabric/core/auth';
+        export const logout = createLogoutHandler({
+          sessionManager: manager,
+          revokeSession: { sessionManager: manager, store },
+          onRevokeError: (error: unknown) => log(error),
+        });`,
+    });
+    expect(report.errors).toEqual([]);
+    expect(item.state).toBe('used');
+  });
+
+  it.each([
+    ['createSessionManager', `createSessionManager({ secret })`],
+    ['signSessionToken', `signSessionToken({ sub }, { secret })`],
+    ['createOidcHandlers', `createOidcHandlers({ sessions })`],
+    ['createSessionCookie', `createSessionCookie({ sub }, { secret })`],
+  ])('requires createSqlSessionStore of a service that uses %s', (name, call) => {
+    const { found } = run({ 'src/a.ts': `import { ${name} } from '@agent-fabric/core/auth';\n${call};` });
+    expect(found).toEqual([`src/a.ts (${NO_STORE})`]);
+  });
+
+  it('does not take the Redis store alone as the session store', () => {
+    const { found } = run({
+      'src/a.ts': `import { createSessionManager, createRedisSessionStore } from '@agent-fabric/core/auth';
+        createSessionManager({ secret, store: createRedisSessionStore(redis) });`,
+    });
+    expect(found).toEqual([`src/a.ts (${NO_STORE})`]);
+  });
+
+  it('flags a session manager without a store beside one that has it', () => {
+    const { found } = run({
+      'src/a.ts': stored,
+      'src/b.ts': `import { createSessionManager } from '@agent-fabric/core/auth';\ncreateSessionManager({ secret });`,
+    });
+    expect(found).toEqual([`src/b.ts (${NO_STORE})`]);
+  });
+
+  it.each([
+    ['a revocation list class', 'export class SessionRevocationList { has(id: string) { return true; } }'],
+    ['a denylist function', 'export const denylistSession = async (id: string) => redis.set(id, 1);'],
+    ['a method', 'export const auth = { async revokeSession(id: string) { await redis.set(id, 1); } };'],
+    ['a set of revoked tokens', 'const revokedTokens = new Set<string>();'],
+  ])('flags %s beside the core store', (_, code) => {
+    const { found } = run({ 'src/a.ts': stored, 'src/revoked.ts': code });
+    expect(found).toEqual([`src/revoked.ts (${OWN_REVOCATION})`]);
+  });
+
+  it('flags an own session store', () => {
+    const { found } = run({
+      'src/a.ts': stored,
+      'src/store.ts': 'export class MemorySessionStore implements SessionStore { async revoke() { return true; } }',
+    });
+    expect(found).toContain(`src/store.ts (${OWN_STORE})`);
+  });
+
+  it('leaves alone a SessionStore that hands every call to the core store', () => {
+    const { report } = run({
+      'src/a.ts': `${stored}
+        const sessionStore: SessionStore = {
+          create: async (input) => (await sqlStore()).create(input),
+          revoke: async (...args) => (await sqlStore()).revoke(...args),
+          revokeSubject: async (...args) => (await sqlStore()).revokeSubject(...args),
+        };`,
+    });
+    expect(report.errors).toEqual([]);
+  });
+
+  it('leaves alone sessions that are not sign-in sessions', () => {
+    const { report } = run({
+      'src/a.ts': stored,
+      'src/search.ts': `export default class SessionManager {
+        static createSession() { return new SessionManager(); }
+        static getSession(id: string) { return sessions.get(id); }
+      }`,
+    });
+    expect(report.errors).toEqual([]);
+  });
+
+  it.each([
+    ['a store object', 'const sessionStore: SessionStore = { revoke: async (id) => map.delete(id) };'],
+    ['a store factory', 'export function createMemorySessionStore() { return { destroy(id: string) { map.delete(id); } }; }'],
+    ['hand-signed session cookies', `import { createHmac } from 'node:crypto';
+      export const cookie = (id: string) => \`session=\${createHmac('sha256', key).update(id).digest('hex')}; HttpOnly\`;`],
+  ])('flags %s', (_, code) => {
+    const { found } = run({ 'src/a.ts': stored, 'src/own.ts': code });
+    expect(found).toContain(`src/own.ts (${OWN_STORE})`);
+  });
+
+  it('leaves alone code that hands revocation to core, browser code and tests', () => {
+    const { report } = run({
+      'src/a.ts': stored,
+      'src/admin.ts': 'export async function revokeUserSessions(sub: string) { return store.revokeSubject(sub); }',
+      'src/panel.tsx': `'use client';\nexport const revokeSessions = () => fetch('/api/sessions', { method: 'DELETE' });`,
+      'test/a.test.ts': `import { createSessionManager } from '@agent-fabric/core/auth';
+        const revokedSessions = new Set(); createSessionManager({ secret });`,
+    });
+    expect(report.errors).toEqual([]);
+  });
+
+  it('does not take noPlace for own revocation, and takes an approved exception', () => {
+    const files = { 'src/revoked.ts': 'export async function revokeSession(id: string) { await redis.set(id, 1); }' };
+    expect(run(files, { noPlace: { sessions: 'no sign-in' } }).report.errors.join('\n')).toContain('has an own version');
+    const excepted = run(files, { exceptions: [{ id: 'sessions', ...approved, files: ['src/revoked.ts'] }] });
+    expect(excepted.report.errors).toEqual([]);
+    expect(excepted.item.state).toBe('excepted');
+  });
+});

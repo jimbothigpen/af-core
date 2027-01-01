@@ -109,6 +109,8 @@ Approved:
 
 - `app_config.value` keeps its name: the one column holds plain and encrypted values, told apart by `is_secret`.
 
+Core also owns `_af_convert_meta` and the default `<core-table>_before_core` converter backups. Strict database verification reports these as `core table, not compared`, without service exceptions. Existing backups stay untouched; custom backup names still need an approved exception.
+
 Awaiting operator approval:
 
 | File or table | Rule | Reason |
@@ -117,7 +119,6 @@ Awaiting operator approval:
 | `af_event_webhook_deliveries.event_id` | 3, `text`, no foreign key | The event may come from a service's own event log, and delivered rows outlive pruned events. |
 | `af_event_webhooks.key_id` | 3, `text`, no foreign key | The key may be a central key of another database. |
 | `af_idempotency.reply` | 6, `text` | The store takes and returns it as an opaque string. |
-| `_af_convert_meta` (made by `convertTable`) | 4, 5, 6 | A working table of `convertTable`: no `created_at` or `tenant_id`, and `meta_json`. |
 
 ---
 

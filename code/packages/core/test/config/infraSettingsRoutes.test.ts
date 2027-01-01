@@ -97,7 +97,7 @@ describe('createInfraSettingsRoutes', () => {
 
   it.each(['PATCH', 'POST'])('%s saves, audits names only and returns redacted config', async (method) => {
     const context = setup();
-    const body = { database: { password: 'new-password-value' } };
+    const body = { redis: { password: 'new-password-value' } };
     const response = await context.routes(send(method, body));
     expect(response.status).toBe(200);
     const text = await response.text();
@@ -141,7 +141,7 @@ describe('createInfraSettingsRoutes', () => {
     const response = await context.routes(send('POST', { target, config: { url: 'x' } }, `${BASE}/test`));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, latencyMs: 3 });
-    expect(context.testTarget).toHaveBeenCalledWith(target, { url: 'x' });
+    expect(context.testTarget).toHaveBeenCalledWith(target, target === 'postgres' ? undefined : { url: 'x' });
   });
 
   it.each([{}, { target: 'mysql' }, { target: 'redis', config: 'x' }])('rejects the test body %j', async (body) => {
@@ -191,5 +191,31 @@ describe('createInfraSettingsRoutes', () => {
     expect((await routes(send('GET', undefined, `${BASE}/test`))).status).toBe(405);
     const moved = setup({ basePath: '/admin/infra/' }).routes;
     expect((await moved(send('GET', undefined, 'https://app.test/admin/infra'))).status).toBe(200);
+  });
+
+  it('keeps database settings out of production: not returned, saved or tested', async () => {
+    const context = setup({ env: { NODE_ENV: 'production' } });
+    for (const response of [await context.routes(send('GET')), await context.routes(send('PATCH', { redis: {} }))]) {
+      const body = await response.json();
+      expect(response.status).toBe(200);
+      expect(body.config.database).toBeUndefined();
+      expect(body.hidden).toEqual(['database']);
+      expect(body.status?.database).toBeUndefined();
+    }
+    expect((await context.routes(send('PATCH', { database: {} }))).status).toBe(400);
+    expect((await context.routes(send('POST', { target: 'postgres' }, `${BASE}/test`))).status).toBe(400);
+    expect(context.saveConfig).toHaveBeenCalledTimes(1);
+    expect(context.testTarget).not.toHaveBeenCalled();
+  });
+
+  it('shows the database read-only outside production and tests the configured one', async () => {
+    const context = setup();
+    expect(await (await context.routes(send('GET'))).json()).toMatchObject({ readOnly: ['database'] });
+    for (const body of [{ database: {} }, { postgres: {} }, { dbBackend: 'sqlite' }]) {
+      expect((await context.routes(send('PATCH', body))).status).toBe(400);
+    }
+    expect(context.saveConfig).not.toHaveBeenCalled();
+    await context.routes(send('POST', { target: 'postgres', config: { url: 'x' } }, `${BASE}/test`));
+    expect(context.testTarget).toHaveBeenCalledWith('postgres', undefined);
   });
 });

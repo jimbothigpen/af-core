@@ -16,7 +16,7 @@ import { dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as ts from 'typescript';
 import type { CheckFn, CheckResult } from './exec.js';
-import { contractProbes, isRecord } from './http.js';
+import { contractProbes, isRecord, type FederatedToolPrefix } from './http.js';
 
 export const CONTRACT_RULES = [
   'env-read',
@@ -142,18 +142,18 @@ const SKIP_DIRS = new Set([
   'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', 'scripts', 'test', 'tests', '__tests__', '__mocks__', 'e2e',
   '.venv', 'venv', '__pycache__',
 ]);
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
+export const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 const SKIP_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$|^(?:vitest|jest|playwright)\.config\./i;
 /** Test files and directories (including `*-test` / `*-tests`), matching `alignment.ts`. */
 const TEST_PATH_RE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
-const ENV_EXAMPLE_RE = /^\.?env(?:\.[\w-]+)*\.(?:example|sample|template)$|^\.env\.(?:example|sample|template)$/i;
-const YAML_EXT_RE = /\.ya?ml$/i;
+export const ENV_EXAMPLE_RE = /^\.?env(?:\.[\w-]+)*\.(?:example|sample|template)$|^\.env\.(?:example|sample|template)$/i;
+export const YAML_EXT_RE = /\.ya?ml$/i;
 const MD_EXT_RE = /\.md$/i;
 const OWN_IMAGE_ALLOWLIST = new Set(['node', 'app', 'web', 'server', 'worker']);
 
 /** Detect Docker Compose YAML files by top-level `services:` or `secrets:` structure. */
-function isComposeYaml(text: string): boolean {
+export function isComposeYaml(text: string): boolean {
   let hasServices = false;
   let hasSecrets = false;
   let inServices = false;
@@ -226,7 +226,7 @@ export async function loadCoreContract(dir: string): Promise<CoreContract> {
   return loaded as CoreContract;
 }
 
-function collectFiles(root: string, matches: (name: string) => boolean): string[] {
+export function collectFiles(root: string, matches: (name: string) => boolean): string[] {
   const found: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -640,7 +640,7 @@ interface Mention {
   line: number;
 }
 
-function envExampleMentions(text: string): Mention[] {
+export function envExampleMentions(text: string): Mention[] {
   return text.split(/\r?\n/).flatMap((line, index) => {
     const name = /^\s*#?\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=/.exec(line)?.[1];
     return name ? [{ name, line: index + 1 }] : [];
@@ -654,7 +654,7 @@ interface ComposeService {
 }
 
 /** Environment names of a compose file, read by indentation. */
-function composeMentions(text: string, serviceShort: string | undefined): Mention[] {
+export function composeMentions(text: string, serviceShort: string | undefined): Mention[] {
   const services: ComposeService[] = [];
   const shared: Mention[] = [];
   let section = '';
@@ -865,7 +865,7 @@ function errorResponses(sources: readonly Source[], lookup: Lookup): ContractIte
   return items;
 }
 
-function shortServiceName(dir: string, services: readonly string[]): string | undefined {
+export function shortServiceName(dir: string, services: readonly string[]): string | undefined {
   let raw = services[0];
   if (!raw) {
     try {
@@ -1461,11 +1461,8 @@ function serverActionChecks(sources: readonly Source[]): ContractItem[] {
   return items;
 }
 
-/** Source-level contract checks (rules 1-3, 5-8, 10, 13). */
-export function contractSourceOutcome(dir: string, contract: CoreContract): ContractOutcome {
-  const sources = parseSources(dir);
-  const lookup = constants(sources);
-  const own = serviceEnvNames(sources, lookup);
+/** Names the source declares with `defineServiceEnv('af-…', …)`. */
+function declaredServices(sources: readonly Source[]): string[] {
   const t = getTs();
   const services: string[] = [];
   for (const { ast } of sources) {
@@ -1476,6 +1473,15 @@ export function contractSourceOutcome(dir: string, contract: CoreContract): Cont
       }
     });
   }
+  return services;
+}
+
+/** Source-level contract checks (rules 1-3, 5-8, 10, 13). */
+export function contractSourceOutcome(dir: string, contract: CoreContract): ContractOutcome {
+  const sources = parseSources(dir);
+  const lookup = constants(sources);
+  const own = serviceEnvNames(sources, lookup);
+  const services = declaredServices(sources);
   const names = naming(dir, contract, own.names, services);
   const processes = loadProcesses(dir);
   // A process's env reader is judged by its own contract; its names may be documented anywhere.
@@ -1549,12 +1555,58 @@ export function loadContractExceptions(dir: string): { exceptions: ContractExcep
   return { exceptions };
 }
 
+/**
+ * The `contract.federatedTools` list of `af-verify.json`: prefixes of tools this
+ * service relays from another service, each with a reason. Their tools are not
+ * linted as own tools. The service's own prefix is refused.
+ */
+export function loadFederatedTools(
+  dir: string,
+  serviceShort: string | undefined,
+): { federated: FederatedToolPrefix[]; error?: string } {
+  const path = join(dir, 'af-verify.json');
+  if (!existsSync(path)) return { federated: [] };
+  const fail = (message: string) => ({ federated: [], error: `invalid af-verify.json: ${message}` });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+  const list = (parsed as { contract?: { federatedTools?: unknown } } | null)?.contract?.federatedTools;
+  if (list === undefined) return { federated: [] };
+  if (!Array.isArray(list)) return fail('contract.federatedTools must be a list');
+
+  const text = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  const ownPrefix = serviceShort ? `${serviceShort}_` : undefined;
+  const federated: FederatedToolPrefix[] = [];
+  for (const [index, entry] of (list as unknown[]).entries()) {
+    const where = `contract.federatedTools[${index}]`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return fail(`${where} must be an object with prefix and reason`);
+    }
+    const record = entry as Record<string, unknown>;
+    const prefix = text(record.prefix);
+    if (!prefix) return fail(`${where} requires a non-empty prefix`);
+    const reason = text(record.reason);
+    if (!reason) return fail(`${where} requires a non-empty reason`);
+    if (!/^[a-z][a-z0-9_]*_$/.test(prefix)) {
+      return fail(`${where}: prefix "${prefix}" must be a lower-case tool prefix ending in "_" (e.g. "wiki_")`);
+    }
+    if (ownPrefix && prefix === ownPrefix) {
+      return fail(`${where}: prefix "${prefix}" is the service's own prefix`);
+    }
+    federated.push({ prefix, reason });
+  }
+  return { federated };
+}
+
 /** An entry with both `file` and `rule` holds only where both fit. */
 function covers(exception: ContractException, item: ContractItem): boolean {
   if (exception.file !== undefined && exception.file !== item.file) return false;
   return exception.rule === undefined || exception.rule === item.rule || exception.rule === `${item.rule}:${item.subject}`;
 }
-
 const location = (item: ContractItem): string =>
   item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : item.subject ?? '';
 
@@ -1743,6 +1795,8 @@ export function contractCheck(dir: string, options: ContractCheckOptions = {}): 
     try {
       const { exceptions, error } = loadContractExceptions(dir);
       if (error) return result(false, 'invalid exceptions', error);
+      const { federated, error: federatedError } = loadFederatedTools(dir, shortServiceName(dir, declaredServices(parseSources(dir))));
+      if (federatedError) return result(false, 'invalid federated tools', federatedError);
       const contract = await loadCoreContract(dir);
 
       const outcome = contractSourceOutcome(dir, contract);
@@ -1755,6 +1809,7 @@ export function contractCheck(dir: string, options: ContractCheckOptions = {}): 
           baseUrl: options.baseUrl,
           cookieFile: options.cookieFile,
           mcpToken: options.mcpToken,
+          federatedTools: federated,
           timeoutMs: options.timeoutMs,
         });
         outcome.items.push(...probes.items);

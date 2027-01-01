@@ -861,4 +861,260 @@ describe('ApiKeysPanel', () => {
     act(() => sortButton().click());
     expect(names()).toEqual(['never-a', 'never-c', 'used-late', 'used-early']);
   });
+
+  it('shows a copyable MCP client configuration by default', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      const api: ApiKeysApi = {
+        list: vi.fn().mockResolvedValue([]),
+        create: vi.fn(),
+        revoke: vi.fn(),
+      };
+
+      const container = mount(<ApiKeysPanel api={api} />);
+      await flushAsync();
+
+      expect(container.textContent).toContain('MCP Client Configuration');
+      const pre = container.querySelector('pre');
+      expect(pre).not.toBeNull();
+      expect(JSON.parse(pre!.textContent ?? '')).toEqual({
+        mcpServers: {
+          service: {
+            url: `${window.location.origin}/api/mcp`,
+            headers: { Authorization: 'Bearer YOUR_API_KEY' },
+          },
+        },
+      });
+
+      const copyButton = findButton(container, 'Copy JSON');
+      await act(async () => {
+        copyButton.click();
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledWith(pre!.textContent);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, 'clipboard', originalDescriptor);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it('uses the provided MCP server name and key placeholder', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(
+      <ApiKeysPanel api={api} mcp={{ serverName: 'af-rsch', keyPlaceholder: 'YOUR_RSCH_KEY' }} />,
+    );
+    await flushAsync();
+
+    expect(container.textContent).toContain('MCP Client Configuration');
+    const pre = container.querySelector('pre');
+    expect(JSON.parse(pre!.textContent ?? '')).toEqual({
+      mcpServers: {
+        'af-rsch': {
+          url: `${window.location.origin}/api/mcp`,
+          headers: { Authorization: 'Bearer YOUR_RSCH_KEY' },
+        },
+      },
+    });
+    expect(findButton(container, 'Copy JSON')).toBeTruthy();
+  });
+
+  it('hides the MCP client configuration when mcp is false', async () => {
+    const api: ApiKeysApi = {
+      list: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+      revoke: vi.fn(),
+    };
+
+    const container = mount(<ApiKeysPanel api={api} mcp={false} />);
+    await flushAsync();
+
+    expect(container.textContent).not.toContain('MCP Client Configuration');
+    expect(container.querySelector('pre')).toBeNull();
+    expect(Array.from(container.querySelectorAll('button')).map((button) => button.textContent?.trim())).not.toContain('Copy JSON');
+  });
+});
+
+async function waitForDebounce(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+}
+
+const searchInput = (root: ParentNode): HTMLInputElement =>
+  root.querySelector<HTMLInputElement>('input[type="search"]')!;
+
+const inactiveToggle = (root: ParentNode): HTMLInputElement => {
+  const label = Array.from(root.querySelectorAll('label')).find(
+    (el) => el.textContent?.trim() === 'Show revoked and expired',
+  );
+  if (!label) throw new Error('Show revoked and expired control not found');
+  return label.querySelector('input')!;
+};
+
+const rowNames = (root: ParentNode): (string | null | undefined)[] =>
+  Array.from(root.querySelectorAll('tbody tr')).map((row) => row.querySelector('td div div')?.textContent);
+
+const key = (id: string, name: string): ApiKeyItem => ({ ...SAMPLE_KEYS[0]!, id, name });
+
+describe('ApiKeysPanel paging, search and inactive keys', () => {
+  it('apiKeysApi sends q, cursor and include=inactive and returns the page', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(
+      JSON.stringify({ items: [SAMPLE_KEYS[0]], nextCursor: 'next' }),
+      { headers: { 'content-type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = apiKeysApi('/custom/keys');
+
+    const page = await client.list({ q: 'a b', cursor: 'c1', includeInactive: true });
+    expect(page).toEqual({ items: [SAMPLE_KEYS[0]], nextCursor: 'next' });
+    expect(fetchMock.mock.calls[0]![0]).toBe('/custom/keys?q=a+b&cursor=c1&include=inactive');
+
+    await client.list({ q: '', includeInactive: false });
+    expect(fetchMock.mock.calls[1]![0]).toBe('/custom/keys');
+  });
+
+  it('searches after a debounce', async () => {
+    const list = vi.fn().mockImplementation(async (query?: { q?: string }) => ({
+      items: query?.q ? [key('b', 'Beta')] : [key('a', 'Alpha'), key('b', 'Beta')],
+      nextCursor: null,
+    }));
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    act(() => setInputValue(searchInput(container), 'bet'));
+    expect(list).toHaveBeenCalledTimes(1);
+    await waitForDebounce();
+
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith({ q: 'bet', includeInactive: false });
+    expect(rowNames(container)).toEqual(['Beta']);
+    expect(window.location.search).toBe('');
+
+    act(() => setInputValue(searchInput(container), 'bet '));
+    await waitForDebounce();
+    expect(searchInput(container).value).toBe('bet ');
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for revoked and expired keys only after the control is switched on', async () => {
+    const list = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    expect(list).toHaveBeenLastCalledWith({ includeInactive: false });
+    expect(inactiveToggle(container).checked).toBe(false);
+    expect(container.textContent).toContain('No active API keys');
+
+    act(() => inactiveToggle(container).click());
+    await flushAsync();
+
+    expect(list).toHaveBeenLastCalledWith({ includeInactive: true });
+    expect(container.textContent).toContain('No API keys yet');
+  });
+
+  it('appends the next page on Load more until there is no nextCursor', async () => {
+    const list = vi.fn()
+      .mockResolvedValueOnce({ items: [key('a', 'Alpha')], nextCursor: 'c1' })
+      .mockRejectedValueOnce(new Error('page failed'))
+      .mockResolvedValueOnce({ items: [key('b', 'Beta')], nextCursor: null });
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    await act(async () => findButton(container, 'Load more').click());
+    expect(container.textContent).toContain('page failed');
+    expect(rowNames(container)).toEqual(['Alpha']);
+
+    await act(async () => findButton(container, 'Load more').click());
+    expect(list).toHaveBeenLastCalledWith({ cursor: 'c1', includeInactive: false });
+    expect(rowNames(container)).toEqual(['Alpha', 'Beta']);
+    expect(container.textContent).not.toContain('page failed');
+    expect(() => findButton(container, 'Load more')).toThrow();
+  });
+
+  it('drops a pending next page when the search changes', async () => {
+    let resolveMore!: (page: unknown) => void;
+    const list = vi.fn()
+      .mockResolvedValueOnce({ items: [key('a', 'Alpha')], nextCursor: 'c1' })
+      .mockReturnValueOnce(new Promise((resolve) => { resolveMore = resolve; }))
+      .mockResolvedValueOnce({ items: [key('g', 'Gamma')], nextCursor: 'c2' });
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    act(() => findButton(container, 'Load more').click());
+    act(() => setInputValue(searchInput(container), 'gam'));
+    await waitForDebounce();
+    await act(async () => resolveMore({ items: [key('b', 'Beta')], nextCursor: null }));
+
+    expect(rowNames(container)).toEqual(['Gamma']);
+    expect(findButton(container, 'Load more').disabled).toBe(false);
+  });
+
+  it('reloads the current search when a revoke overtakes it', async () => {
+    const list = vi.fn()
+      .mockResolvedValueOnce({ items: [key('a', 'Alpha')], nextCursor: null })
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce({ items: [key('g', 'Gamma')], nextCursor: null });
+    const revoke = vi.fn().mockResolvedValue(undefined);
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke }} />);
+    await flushAsync();
+
+    act(() => setInputValue(searchInput(container), 'gam'));
+    await waitForDebounce();
+    act(() => findButton(container, 'Revoke').click());
+    await act(async () => findButton(document.body, 'Revoke key').click());
+    await flushAsync();
+
+    expect(list).toHaveBeenLastCalledWith({ q: 'gam', includeInactive: false });
+    expect(rowNames(container)).toEqual(['Gamma']);
+  });
+
+  it('hides, finds and reveals keys through the real routes', async () => {
+    const temp = await temporaryDb('sqlite', { migrations: [...coreMigrations, ...apiKeysMigrations] });
+    try {
+      const store = createDbApiKeyStore(temp.client, { service: 'test' });
+      const actor: Actor = { subject: 'u1', authMethod: 'oidc', tenantId: 'default', roles: ['admin'] };
+      const handler = createApiKeyRoutes({ store, authenticate: () => actor, csrf: false, canManageAll: true });
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) =>
+        handler(new Request(`http://localhost${input}`, init)));
+      const client = apiKeysApi();
+      await client.create({ name: 'Alpha', scopes: [] });
+      const beta = await client.create({ name: 'Beta', scopes: [] });
+      await client.revoke(beta.id);
+
+      const container = mount(<ApiKeysPanel />);
+      await flushAsync();
+      expect(rowNames(container)).toEqual(['Alpha']);
+
+      act(() => inactiveToggle(container).click());
+      await flushAsync();
+      expect(rowNames(container)).toHaveLength(2);
+
+      act(() => setInputValue(searchInput(container), 'bet'));
+      await waitForDebounce();
+      expect(rowNames(container)).toEqual(['Beta']);
+    } finally {
+      await temp.cleanup();
+    }
+  });
+
+  it('keeps an array-returning list() working, without search, toggle or Load more', async () => {
+    const list = vi.fn(async (): Promise<readonly ApiKeyItem[]> => SAMPLE_KEYS);
+    const container = mount(<ApiKeysPanel api={{ list, create: vi.fn(), revoke: vi.fn() }} />);
+    await flushAsync();
+
+    expect(rowNames(container)).toHaveLength(3);
+    expect(searchInput(container)).toBeNull();
+    expect(container.textContent).not.toContain('Show revoked and expired');
+    expect(() => findButton(container, 'Load more')).toThrow();
+  });
 });

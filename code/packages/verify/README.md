@@ -20,7 +20,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 ### Options
 
 - `--url <base-url>` — Run live HTTP/MCP contract checks against a running service (`/api/health`, `/api/ready`, `/api/mcp`).
-- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
+- `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `oidc-roles`, `settings-sections`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
 - `--checks <names>` — Enable opt-in checks (`adapters`, `shell`, `alignment`, `db`, `walk`).
 - `--alignment` — Check `@agent-fabric/core/contract` capability alignment (uses `af-verify.json` `alignment` answers).
@@ -38,12 +38,15 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - **`tsc` / `eslint` / `test` / `build`** — Runs standard TypeScript, ESLint, unit test, and build scripts when present.
 - **`scrub`** — Scans tracked source, docs, and config (including `.pem`, `.key`, `.txt`, `.conf`, `.ini`, `.sql`, `.cfg`, `.properties`, and extensionless files, skipping files with a zero byte in the first 8 kB as binary) for internal domains, private LAN/CGNAT IPs, banned usernames, private paths, credentials (including generated `<name>_live_` and `whsec_` keys, PEM private key headers, and `user:password@` URLs with a real password and host), and non-public email addresses; fails when a folder is missing or unreadable.
 - **`tool-prefix`** — Looks for `createMcpHandler({ … })` calls without `toolPrefix` and prints a note naming each one. It never fails the gate.
-- **`supplied`** — For a service that depends on `@agent-fabric/core`. Fails on the service's own font load (`next/font`, `@font-face`, `@fontsource`, Google Fonts, `fontClassName`), on a `version` given to `ServiceShell` or `createHealthHandler`, on a `'use client'` file that renders `ServiceShell`, and on `@agent-fabric/verify` or `@agent-fabric/models` installed or declared at another version than `@agent-fabric/core`. A repair on the same core keeps the same versions. Test files are not read.
+- **`supplied`** — For a service that depends on `@agent-fabric/core`. Fails on the service's own font load (`next/font`, `@font-face`, `@fontsource`, Google Fonts, `fontClassName`), on a `version` given to `ServiceShell` or `createHealthHandler`, on a `'use client'` file that renders `ServiceShell`, and on `@agent-fabric/verify` or `@agent-fabric/models` installed or declared at another version than `@agent-fabric/core`. A repair on the same core keeps the same versions. If `playwright-core` is declared or installed, it must be exactly `1.60.0` to match the shared Chromium browsers. Test files are not read.
+- **`oidc-roles`** — Runs by default. Fails a service that signs users in with OpenID Connect (`OIDC_ISSUER` or `OIDC_CLIENT_ID` in an env example, compose file or env table, or a call of `createOidcRoutes`/`createOidcHandlers`) and declares no role mapping: neither `OIDC_ROLE_MAPPING` in one of those files nor a `roleMapping` in its sources. README files and tests do not count. With `--url`, it also fails when `/api/ready` reports `oidc_role_mapping`, i.e. the deployed mapping is empty; `http` then fails too, because the service answers `degraded`.
+- **`settings-sections`** — Runs by default. For a service that depends on `@agent-fabric/core` and has a web interface (a `next` dependency or an import of `@agent-fabric/core/ui`): fails when a standard settings section or the route behind it is missing. See [Settings sections](#settings-sections).
+- **`local-state`** — Runs by default. Fails on a `VOLUME` line in a Dockerfile, and when a Dockerfile, compose file, service spec (YAML, JSON, TOML, HCL) or env example sets `AF_TEST_ALLOW_LOCAL_STATE`. Test directories and `.github` are not read. No exceptions. See [no persistent disk](../../../docs/adoption/upgrade-no-persistent-disk.md).
 - **`ui`** — Verifies `<SuiteShell>` usage in root layout, guards against custom chrome or raw Tailwind token drift, and scans CSS files for own colours and global style overrides (`:root`, `html`, `body`, `*`, `--af-*`). Strict by default (`--strict-ui`, `--strict-ui-tokens`, `--strict-adapters`); allowed exceptions can be configured in `af-verify.json` under `ui.exceptions` (`{ file, reason, approvedBy }`).
-- **`contract`** — Verifies settings names, error answers, `"use server"` prohibition, and (with `--url`) HTTP/MCP contract against `@agent-fabric/core` (`--strict-contract`, enabled by default). Exceptions go in `af-verify.json` under `contract.exceptions`.
-- **`repo`** — Verifies repository files against the `af-template` service standard (`--strict-repo`, enabled by default). Rule 11 requires the template `.github/workflows/ci.yml` unchanged; extra `.yml`/`.yaml` workflows beside it are allowed. Exceptions go in `af-verify.json` under `repo.exceptions`.
+- **`contract`** — Verifies settings names, error answers, `"use server"` prohibition, and (with `--url`) HTTP/MCP contract against `@agent-fabric/core` (`--strict-contract`, enabled by default). Exceptions go in `af-verify.json` under `contract.exceptions`. A gateway that relays MCP tools of other services lists their prefixes in `af-verify.json` under `contract.federatedTools` (`{ prefix, reason }`, e.g. `"wiki_"`); matching tools are not linted, the report counts them as not checked, and the unknown-field refusal probe uses an own tool only. The service's own prefix is refused, and misnamed own tools still fail.
+- **`repo`** — Verifies repository files against the `af-template` service standard (`--strict-repo`, enabled by default). Rule 9 accepts the core-owned `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}` only for routes that take the handler from `@agent-fabric/core/protocol`, directly or through a local module. Rule 11 requires the template `.github/workflows/ci.yml` unchanged; extra `.yml`/`.yaml` workflows beside it are allowed. Exceptions go in `af-verify.json` under `repo.exceptions`.
 - **`adapters`** (opt-in) — Verifies adapter-path files use `@agent-fabric/core` imports, have every runtime export re-export or delegate to core, and stay within the 50-line and 20-statement adapter budgets (literal Next.js route segment config is allowed) using a TypeScript AST/scanner masker. It also reports, in any source file, own `scrypt` hashing (`node:crypto` or a scrypt package) and own session stores (a `SessionStore` implementation, or a `…SessionStore` class or factory that revokes or destroys): errors by default (`--strict-adapters`).
-- **`alignment`** (opt-in, `--alignment`) — Verifies every `@agent-fabric/core/contract` `catalogue` entry has an answer (`noPlace`, `exceptions`, `sameRules`) in `af-verify.json` under `alignment`. When a service imports `createOidcHandlers`, it also checks that `/api/auth/oidc/login`, `/api/auth/oidc/callback`, and `/api/auth/oidc/logout` are answered (as route files, a catch-all reaching `createOidcHandlers`, or in the source of `walk.start`) unless an approved `oidc-sso` exception in `alignment.exceptions` covers the file(s) using `createOidcHandlers`.
+- **`alignment`** (opt-in, `--alignment`) — Verifies every `@agent-fabric/core/contract` `catalogue` entry has an answer (`noPlace`, `exceptions`, `sameRules`) in `af-verify.json` under `alignment`. When a service imports `createOidcHandlers`, it also checks that `/api/auth/oidc/login`, `/api/auth/oidc/callback`, and `/api/auth/oidc/logout` are answered (as route files, a catch-all reaching `createOidcHandlers`, or in the source of `walk.start`) unless an approved `oidc-sso` exception in `alignment.exceptions` covers the file(s) using `createOidcHandlers`. For `sessions` it reports, as own versions: code that uses core's session functions without `createSqlSessionStore` (a Redis store alone does not count), a `createSessionManager({ … })` call with no `store`, own session stores (a store whose `revoke` or `destroy` does not hand on to another store, or hand-signed session cookies), and own revocation (functions or classes named for revoking or denylisting sessions that do not hand it to a store, and `Set`/`Map` lists of revoked sessions or tokens).
 - **`http`** — Verifies `/api/health`, `/api/ready`, `/api/mcp` (`405` on `GET`, `401` + `WWW-Authenticate: Bearer` on unauthenticated `POST`), and optional authenticated MCP calls via `AF_VERIFY_MCP_TOKEN`. Probes treat a `text/event-stream` response as status and headers only: the body is cancelled unread, so never-ending streams (e.g. `/api/events`) cannot hit the timeout. Authenticated MCP `POST` calls (`AF_VERIFY_MCP_TOKEN`) and the contract probe of the MCP path `POST` still read the stream for the JSON-RPC answer.
 - **`mcp-events`** — Verifies `/api/capabilities`, `server/discover`, legacy `initialize`, `thing.happened` event names, descriptions, `payloadSchema`, and `capabilities` vs `events/list` agreement when `--url` is supplied (passes when a service has no events). The key in `AF_VERIFY_MCP_TOKEN` needs the scopes of all events.
 
@@ -60,6 +63,39 @@ For services that run a second standalone process in an image without `node_modu
 ```
 
 `af-verify` verifies that `entry` and its transitive imports load only Node built-ins (excluding `node:module`) and service-local files, that `env` is reachable from `entry`, and that `env` exports `envContract` as an object literal of the environment variable names it reads so the process passes `env-read`, `env-docs`, `env-readers`, and `env-contract`.
+
+## Settings sections
+
+| Id | Part of `standardSettingsSections` | Route |
+| --- | --- | --- |
+| `authentication` | `authentication` | none of its own |
+| `general` | `general` | `/api/settings` |
+| `preferences` | `preferences` | `/api/user/preferences` |
+| `apiKeys` | `apiKeys` | `/api/keys` |
+| `providers` | `providers` | `/api/providers` |
+| `modelRoles` | `modelRoles` | `/api/model-roles` |
+| `agents` | `agents` | `/api/agents` |
+| `mcpServers` | `mcpServers` | `/api/mcp-servers` |
+| `infrastructure` | `infrastructure` | `/api/infra-settings` |
+| `audit` | `audit` | `/api/audit` |
+| `localUsers` | | `/api/auth/local-users` |
+| `signOn` | | `/api/auth/oidc/login`, `callback`, `logout` |
+
+A section is missing when its part is not passed, is only `{ unavailable }`, or is `{ exception }` in the source. A part that is unavailable only on a condition counts. The check reads the object literal given to `standardSettingsSections`, including spreads of constants in the same file; write the parts there. A route is served by a Next route file at that address, by a catch-all above it that reaches core's route factory, or by the `walk.start` program.
+
+Only an approved exception leaves something out; `alignment.noPlace` does not. One exception covers the section and the route of its id:
+
+```json
+{
+  "settingsSections": {
+    "exceptions": [
+      { "id": "infrastructure", "reason": "why this service has none", "approvedBy": "who approved it, and when" }
+    ]
+  }
+}
+```
+
+An exception for something that is not missing fails.
 
 ## Walk
 

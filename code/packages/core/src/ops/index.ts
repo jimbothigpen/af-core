@@ -61,6 +61,7 @@ export type {
   Logger,
   LoggerOptions,
   RedactingTransformOptions,
+  SecretDetectionOptions,
   SecretFinding,
   SecretKind,
   SecretScanResult,

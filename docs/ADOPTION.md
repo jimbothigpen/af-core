@@ -12,6 +12,7 @@ Follow the [service standard](./adoption/service-standard.md) for the thirteen n
 
 Adopt the shared modules in this order so each layer builds on the previous one:
 
+- **No persistent disk (breaking)**: PostgreSQL and S3 in production — [docs/adoption/upgrade-no-persistent-disk.md](./adoption/upgrade-no-persistent-disk.md)
 0. **Upgrading from 0.3 to 0.4** — [docs/adoption/upgrade-0.4.md](./adoption/upgrade-0.4.md)
    Every breaking change in `0.4.0` in the order a service developer meets it, from install through models.
    - **Upgrading from 0.4.5 to 0.4.6** — [docs/adoption/upgrade-0.4.5-to-0.4.6.md](./adoption/upgrade-0.4.5-to-0.4.6.md)
@@ -26,6 +27,8 @@ Adopt the shared modules in this order so each layer builds on the previous one:
      What a service changes from `0.4.9` to `0.4.10`.
    - **Upgrading from 0.4.10 to 0.4.11** — [docs/adoption/upgrade-0.4.10-to-0.4.11.md](./adoption/upgrade-0.4.10-to-0.4.11.md)
      What a service changes from `0.4.10` to `0.4.11`.
+   - **Upgrading from 0.4.26 to 0.4.27** — [docs/adoption/upgrade-0.4.26-to-0.4.27.md](./adoption/upgrade-0.4.26-to-0.4.27.md)
+     Every standard settings section is required (breaking).
 1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
    Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
    - **Database Schema Conventions** — [docs/adoption/database.md](./adoption/database.md)
@@ -45,6 +48,12 @@ Adopt the shared modules in this order so each layer builds on the previous one:
    Adopt `SuiteShell`, theme, settings panels, tables, sign-in UI, `af-template` conventions, and `af-verify` checks.
 8. **Agent-to-Agent Interface (`@agent-fabric/core/a2a`)** — [docs/adoption/a2a.md](./adoption/a2a.md)
    Optional (for services with A2A, such as `af-task`, `af-msgs`, `af-rsch`): expose A2A v1.0.0 `/.well-known/agent-card.json` and `POST /api/a2a` with `createAgentCardHandler` and `createA2aHandler`.
+
+**Infrastructure settings (`@agent-fabric/core/config`)** — [docs/adoption/infra-settings.md](./adoption/infra-settings.md)
+`/api/infra-settings` from core; saved settings live in the service database (`createDbInfraStore`), database settings come from the environment.
+
+**Protocol addresses (`@agent-fabric/core/protocol`)** — [docs/adoption/protocol.md](./adoption/protocol.md)
+Services with an OpenAI-compatible or AG-UI interface serve `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/ag-ui/{mode}` with these handlers.
 9. **The walk (`af-verify --only walk`)** — [docs/adoption/walk.md](./adoption/walk.md)
    Go through a finished service in a real browser: every step names what is missing.
 

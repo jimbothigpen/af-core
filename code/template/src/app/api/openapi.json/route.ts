@@ -32,6 +32,21 @@ const handler = createOpenApiHandler({
     ...buildModelRoleOpenApiRoutes(),
     ...buildSettingsOpenApiRoutes(),
     ...buildMcpServerOpenApiRoutes(),
+    ...(
+      [
+        ['GET', '/api/infra-settings', 'getInfraSettings', 'Infrastructure settings and health (admin)'],
+        ['PATCH', '/api/infra-settings', 'updateInfraSettings', 'Change saved infrastructure settings (admin)'],
+        ['POST', '/api/infra-settings', 'replaceInfraSettings', 'Change saved infrastructure settings (admin)'],
+        ['POST', '/api/infra-settings/test', 'testInfraConnection', 'Test a connection'],
+      ] as const
+    ).map(([method, path, operationId, summary]) => ({
+      method,
+      path,
+      operationId,
+      summary,
+      tags: ['Settings'],
+      responses: { 200: { description: 'OK' }, 401: { description: 'Unauthorized' }, 403: { description: 'Forbidden' } },
+    })),
     {
       method: 'GET',
       path: '/api/openapi.json',

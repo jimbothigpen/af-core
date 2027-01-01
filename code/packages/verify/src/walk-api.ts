@@ -498,6 +498,8 @@ export async function runWalkApi(options: WalkApiOptions): Promise<WalkApiResult
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         NODE_ENV: 'production',
+        // A walk is a test: SQLite and local blobs in its temporary DATA_DIR.
+        AF_TEST_ALLOW_LOCAL_STATE: 'true',
         PORT: String(port),
         HOSTNAME: '127.0.0.1',
         PUBLIC_URL: baseUrl,

@@ -58,6 +58,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/db': [
         'createDbClient',
+        'assertProductionDatabase',
         'createDbSingleton',
         'borrowDbClient',
         'findSslAddressParams',
@@ -269,6 +270,14 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'getEnvOrFile',
         'requireEnvOrFile',
       ],
+      '@agent-fabric/core/config/env': [
+        'getEnvBool',
+        'getEnvBoolStrict',
+        'getEnvInt',
+        'getEnvIntStrict',
+        'getEnvOrFile',
+        'requireEnvOrFile',
+      ],
     },
     appliesWhen: 'The service reads boolean, integer, or _FILE-backed environment variables.',
     replaces: ['process.env parsing', 'parseInt(process.env.X)', 'fs.readFileSync(process.env.*_FILE)'],
@@ -292,7 +301,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'config',
     title: 'API to read and change the settings of a service',
     exports: {
-      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createInfraSettingsRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
+      '@agent-fabric/core/config': ['applySettingsChanges', 'buildSettingsOpenApiRoutes', 'createDbInfraStore', 'createInfraSettingsRoutes', 'createSettingsHandlers', 'createSettingsRoutes'],
     },
     appliesWhen: 'The service lets admins change its own settings at runtime.',
     replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms', 'custom /api/infra-settings routes'],
@@ -365,12 +374,12 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'bootstrap-config',
     area: 'config',
-    title: 'Bootstrap config file loading and saving',
+    title: 'Reading a bootstrap config file of an earlier release',
     exports: {
-      '@agent-fabric/core/config': ['loadBootstrapConfig', 'resolveBootstrapPath', 'saveBootstrapConfig'],
+      '@agent-fabric/core/config': ['loadBootstrapConfig', 'resolveBootstrapPath'],
     },
-    appliesWhen: 'The service reads or writes a bootstrap config file before the database is available.',
-    replaces: ['custom bootstrap config file readers and writers'],
+    appliesWhen: 'The service reads an existing bootstrap config file itself; createDbInfraStore already imports it. Nothing writes one.',
+    replaces: ['custom bootstrap config file readers and writers', 'saved settings in a file or on a volume'],
     required: false,
   }),
 
@@ -489,7 +498,15 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       ],
     },
     appliesWhen: 'The service authenticates browser users with signed session cookies.',
-    replaces: ['iron-session', 'express-session', 'jose cookie signing', 'cookie parsing'],
+    replaces: [
+      'iron-session',
+      'express-session',
+      'jose cookie signing',
+      'cookie parsing',
+      'own session stores',
+      'own session revocation',
+      'sessions without createSqlSessionStore',
+    ],
     required: false,
   }),
   entry({
@@ -586,6 +603,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/auth': [
         'DEFAULT_API_KEY_HEADERS',
+        'DEAD_API_KEY_RETENTION_DAYS',
         'DEFAULT_KEY_PREFIX_LENGTH',
         'apiKeyAuthToMcp',
         'authenticateApiKey',
@@ -599,6 +617,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'handleListApiKeys',
         'handleRevokeApiKey',
         'hmacSha256',
+        'purgeDeadApiKeys',
         'sha256',
       ],
     },
@@ -1477,6 +1496,19 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     },
     appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
     replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
+    required: false,
+  }),
+
+  // ── protocol ──────────────────────────────────────────────────────────────
+  entry({
+    id: 'protocol-handlers',
+    area: 'protocol',
+    title: 'OpenAI-compatible chat and model list, and AG-UI, at the core-owned addresses',
+    exports: {
+      '@agent-fabric/core/protocol': ['createAgUiHandler', 'createChatCompletionsHandler', 'createModelsHandler'],
+    },
+    appliesWhen: 'The service serves /api/v1/chat/completions, /api/v1/models, /api/ag-ui or /api/ag-ui/{mode}.',
+    replaces: ['own routes for POST /api/v1/chat/completions', 'GET /api/v1/models', 'GET/POST /api/ag-ui and /api/ag-ui/{mode}', 'hand-rolled OpenAI and AG-UI SSE framing'],
     required: false,
   }),
 

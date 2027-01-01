@@ -41,7 +41,6 @@ export interface ServiceConfig {
   hostname: string;
   /** Public base URL (no trailing slash) used for cookies/OIDC redirects; undefined in production when `PUBLIC_URL` is unset. */
   publicUrl?: string;
-  dataDir: string;
   isProduction: boolean;
   /** True when infra-managed config must not be mutated from the UI. */
   infraConfigLocked: boolean;
@@ -93,7 +92,6 @@ export function loadServiceConfig(service = 'af-template', version = resolveVers
     port: getEnvInt('PORT', 3000),
     hostname: getEnvOrFile('HOSTNAME') ?? '0.0.0.0',
     publicUrl,
-    dataDir: getEnvOrFile('DATA_DIR') ?? '/data',
     isProduction,
     infraConfigLocked: getEnvBool('INFRA_CONFIG_LOCKED', false),
     dbBackend,

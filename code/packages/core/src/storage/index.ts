@@ -12,6 +12,7 @@ import {
   type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
+import { assertLocalStateAllowed } from '../config/localState.js';
 
 export interface BlobStorageHealth {
   backend: 'local' | 's3';
@@ -122,11 +123,21 @@ export function resolveS3StorageConfig(env: NodeJS.ProcessEnv = process.env): S3
 export class LocalStorageProvider implements BlobStorageProvider {
   readonly backend = 'local' as const;
   private readonly baseDir: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly missing: readonly string[];
 
-  constructor(baseDir?: string) {
+  /** `env` decides whether local storage may be used; `missing` names the S3 settings in the refusal. */
+  constructor(baseDir?: string, options: { env?: NodeJS.ProcessEnv; missing?: readonly string[] } = {}) {
+    this.env = options.env ?? process.env;
+    this.missing = options.missing ?? ['S3_ENABLED=true', 'S3_ENDPOINT', 'S3_BUCKET'];
     this.baseDir = path.resolve(
       baseDir || path.join(process.env.DATA_DIR || process.cwd(), 'data', 'blobs'),
     );
+  }
+
+  /** Refused in production at first use, so a service that stores no blobs still starts. */
+  private assertUsable(): void {
+    assertLocalStateAllowed(this.env, `Blobs would go to local storage. Set ${this.missing.join(', ')}.`);
   }
 
   /**
@@ -157,6 +168,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async putObject(key: string, body: Buffer): Promise<string> {
+    this.assertUsable();
     const target = this.resolvePath(key);
     const dir = path.dirname(target);
     fs.mkdirSync(dir, { recursive: true });
@@ -176,6 +188,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async getObject(key: string): Promise<Buffer | null> {
+    this.assertUsable();
     const target = this.resolvePath(key);
     try {
       return fs.readFileSync(target);
@@ -190,6 +203,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   async putObjectStream(key: string, stream: Readable): Promise<string> {
     let tmpPath: string | undefined;
     try {
+      this.assertUsable();
       const target = this.resolvePath(key);
       const dir = path.dirname(target);
       fs.mkdirSync(dir, { recursive: true });
@@ -211,6 +225,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async getObjectStream(key: string): Promise<Readable | null> {
+    this.assertUsable();
     const target = this.resolvePath(key);
     let fd: number;
     try {
@@ -239,6 +254,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async deleteObject(key: string): Promise<void> {
+    this.assertUsable();
     const target = this.resolvePath(key);
     try {
       fs.unlinkSync(target);
@@ -253,6 +269,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   async healthCheck(): Promise<BlobStorageHealth> {
     const start = Date.now();
     try {
+      this.assertUsable();
       fs.mkdirSync(this.baseDir, { recursive: true });
       return {
         backend: 'local',
@@ -415,7 +432,8 @@ export class S3StorageProvider implements BlobStorageProvider {
  * Instantiates an S3 provider when enabled and configured with an endpoint
  * and bucket. Throws when S3 is enabled without endpoint or bucket unless
  * `onIncompleteS3: 'local'` is passed, and returns {@link LocalStorageProvider}
- * when S3 is disabled (or on `'local'` fallback).
+ * when S3 is disabled (or on `'local'` fallback). With `NODE_ENV=production`
+ * that provider refuses every use, naming the S3 settings.
  */
 export function createBlobStorage(options: CreateBlobStorageOptions = {}): BlobStorageProvider {
   const cfg = options.s3 ?? resolveS3StorageConfig(options.env);
@@ -439,7 +457,12 @@ export function createBlobStorage(options: CreateBlobStorageOptions = {}): BlobS
   const localDir =
     options.localDir ??
     (options.env?.DATA_DIR ? path.join(options.env.DATA_DIR, 'data', 'blobs') : undefined);
-  return new LocalStorageProvider(localDir);
+  return new LocalStorageProvider(localDir, {
+    env: options.env,
+    missing: cfg.enabled
+      ? [...(cfg.endpoint.trim() ? [] : ['S3_ENDPOINT']), ...(cfg.bucket.trim() ? [] : ['S3_BUCKET'])]
+      : undefined,
+  });
 }
 
 /** Tests connectivity for a given S3 (or disabled/local) storage config. */

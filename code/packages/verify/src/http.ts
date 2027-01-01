@@ -303,8 +303,16 @@ export interface ContractProbeOptions {
   mcpToken?: string;
   /** Observed `/api/` requests (e.g. from a browser walk) to verify against OpenAPI and API-key auth. */
   apiRequests?: readonly ApiRequestRecord[];
+  /** Relayed tools of other services; matching tools are not linted. */
+  federatedTools?: readonly FederatedToolPrefix[];
   /** Per-request timeout. Default 10s. */
   timeoutMs?: number;
+}
+
+/** A tool prefix that belongs to another service, relayed by this one. */
+export interface FederatedToolPrefix {
+  prefix: string;
+  reason: string;
 }
 
 /** Larger than any body limit core sets by default (MCP: 4 MiB). */
@@ -588,18 +596,27 @@ export async function contractProbes(
       if (typeof cursor !== 'string') break;
     }
 
-    const findings = contract.lintTools(tools, service ?? 'unknown');
-    for (const tool of tools) {
+    const federatedTools = options.federatedTools ?? [];
+    const isFederated = (tool: Record<string, unknown>): boolean =>
+      federatedTools.some((entry) => String(tool.name).startsWith(entry.prefix));
+    const ownTools = tools.filter((tool) => !isFederated(tool));
+    const relayedTools = tools.filter(isFederated);
+
+    const findings = contract.lintTools(ownTools, service ?? 'unknown');
+    for (const tool of ownTools) {
       const name = String(tool.name);
       const own = findings.filter((finding) => finding.tool === name);
       if (own.length === 0) add('mcp-tools', name, name, undefined);
       for (const finding of own) add('mcp-tools', name, name, `${finding.rule}: ${finding.message}`);
     }
+    if (relayedTools.length > 0) {
+      notes.push(`${relayedTools.length} federated MCP tool(s) not linted: ${relayedTools.map((tool) => String(tool.name)).join(', ')}`);
+    }
 
     // A read-only tool with a field it does not know: refused, and harmless if it is not.
-    const readOnly = tools.find((tool) => isRecord(tool.annotations) && tool.annotations.readOnlyHint === true);
+    const readOnly = ownTools.find((tool) => isRecord(tool.annotations) && tool.annotations.readOnlyHint === true);
     if (!readOnly) {
-      notes.push('the refused MCP call (no tool is marked read-only)');
+      notes.push(`the refused MCP call (${relayedTools.length > 0 ? 'no own tool' : 'no tool'} is marked read-only)`);
       return;
     }
     const name = String(readOnly.name);

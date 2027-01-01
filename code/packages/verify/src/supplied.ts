@@ -111,6 +111,15 @@ function packageFindings(dir: string, declared: Record<string, string>): Supplie
       findings.push({ file: 'node_modules', message: `${name} ${version} differs from ${CORE} ${core}; install ${core}` });
     }
   }
+  const browserVersion = '1.60.0';
+  const browserRange = declared['playwright-core'];
+  if (browserRange !== undefined && browserRange !== browserVersion) {
+    findings.push({ file: 'package.json', message: `playwright-core ${browserRange} must be exactly ${browserVersion} to match the shared browsers` });
+  }
+  const browserInstalled = installedVersion(dir, 'playwright-core');
+  if (browserInstalled !== undefined && browserInstalled !== browserVersion) {
+    findings.push({ file: 'node_modules', message: `playwright-core ${browserInstalled} must be exactly ${browserVersion} to match the shared browsers` });
+  }
   return findings;
 }
 
