@@ -13,6 +13,7 @@ import { checkCsrf, type CsrfConfig } from '../auth/csrf.js';
 import { isPlainObject } from '../auth/util.js';
 import { getEnvOrFile } from '../config/env.js';
 import { mayConfigureService } from '../contract/rights.js';
+import { resolveVersion } from '../ops/version.js';
 import { PublicError } from '../ops/errors.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { createAgUiHandler, type AgUiEvent } from '../protocol/agui.js';
@@ -22,6 +23,7 @@ import type { ProtocolHandler } from '../protocol/shared.js';
 import { DATA_AGENT_DEFINITION, DATA_AGENT_VERSION, actorCoversRight } from './dataAgent.js';
 import { parseSse } from './sse.js';
 import type { ChatMessage } from './types.js';
+import { createUsageMeter } from './usageMeter.js';
 
 export interface ServiceProtocolsOptions {
   /** Short service name. */
@@ -29,6 +31,8 @@ export interface ServiceProtocolsOptions {
   authorize: (request: Request) => Promise<Actor | Response | boolean | null> | Actor | Response | boolean | null;
   csrf?: CsrfConfig | false;
   publicUrl?: string;
+  /** Version in the agent card. */
+  version?: string;
   env: NodeJS.ProcessEnv;
   /** The Assistant's chat for an actor who is already authorised. */
   chat: (
@@ -37,6 +41,8 @@ export interface ServiceProtocolsOptions {
     history: readonly ChatMessage[],
     /** The message is already counted against the limit. */
     counted: boolean,
+    /** Counts the turn's model calls. */
+    meter?: ReturnType<typeof createUsageMeter>,
   ) => Promise<Response>;
   /** Throws when the actor may not send another message now. */
   beforeModelCall?: (actor: Actor) => Promise<void>;
@@ -95,6 +101,12 @@ async function* textOf(source: AsyncIterable<Piece>): AsyncIterable<string> {
   for await (const piece of source) yield 'text' in piece ? piece.text : notice(piece.pending);
 }
 
+/** The service's version as its health address knows it; `1.0.0` when there is none. */
+function ownVersion(env: NodeJS.ProcessEnv): string {
+  const { version } = resolveVersion({ env });
+  return version === 'unknown' ? `${DATA_AGENT_VERSION}.0.0` : version;
+}
+
 /** The last user message of a `RunAgentInput` and the turns before it. */
 function agUiTurn(input: unknown): Turn & { threadId: string; runId: string } {
   const body = isPlainObject(input) ? input : {};
@@ -147,6 +159,7 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
     turn: Turn,
     signal: AbortSignal,
     counted = false,
+    meter?: ReturnType<typeof createUsageMeter>,
   ): Promise<AsyncIterable<Piece>> => {
     const headers = new Headers(request.headers);
     headers.delete('content-length');
@@ -159,7 +172,7 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
     });
     let response: Response;
     try {
-      response = await options.chat(actor, inner, turn.history, counted);
+      response = await options.chat(actor, inner, turn.history, counted, meter);
     } catch (error) {
       if (isPublicError(error)) throw error;
       onError?.(error, { step: 'chat' });
@@ -181,8 +194,9 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
     complete: async (input, { actor, request, signal }) => {
       let text = '';
       const turn = { input: input.followUp, history: input.history };
-      for await (const part of textOf(await ask(actor, request, turn, signal))) text += part;
-      return { text };
+      const meter = createUsageMeter();
+      for await (const part of textOf(await ask(actor, request, turn, signal, false, meter))) text += part;
+      return { text, usage: meter.total() };
     },
     stream: async (input, { actor, request, signal }) =>
       textOf(await ask(actor, request, { input: input.followUp, history: input.history }, signal)),
@@ -300,7 +314,7 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
       return createAgentCardHandler({
         name: `af-${service}`,
         description: DATA_AGENT_DEFINITION.description,
-        version: `${DATA_AGENT_VERSION}.0.0`,
+        version: options.version?.trim() || ownVersion(env),
         url: `${base}/api/a2a`,
         skills: [skill],
         // A URL taken from the request must not be cached for others.

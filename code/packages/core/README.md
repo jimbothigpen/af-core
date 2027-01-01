@@ -407,6 +407,9 @@ Without `modelRoles`, the role `agent` is read from the saved settings or
 `OPENAI_API_KEY` (`env`). A saved target that names a provider is skipped, so a
 service with saved providers (`@agent-fabric/models`) passes `modelRoles`.
 
+The agent card names `version`; without it the service's own version (`SERVICE_VERSION`,
+`BUILD_VERSION`, else `package.json`), else `1.0.0`.
+
 The same call returns the protocol and A2A handlers, answered by the Assistant:
 
 | Handler | Address |

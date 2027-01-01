@@ -121,7 +121,7 @@ export const agents = createServiceAgents({
 });
 ```
 
-Optional: `env`, `publicUrl` (the base URL in the agent card; else `PUBLIC_URL`, else the origin of the request), `rateLimit` and `onError`.
+Optional: `env`, `publicUrl` (the base URL in the agent card; else `PUBLIC_URL`, else the origin of the request), `version` (the version in the agent card; else `SERVICE_VERSION` or `BUILD_VERSION`, else the `version` of `package.json` in the working directory, else `1.0.0`), `rateLimit` and `onError`.
 
 Messages that reach a model are limited to 30 a minute per actor, over the Assistant, chat completions, AG-UI and A2A together; over the limit the answer is `429` with `Retry-After`. Change it with `rateLimit: { limit, windowMs, limiter }` or turn it off with `rateLimit: false`. The default limiter counts per process.
 

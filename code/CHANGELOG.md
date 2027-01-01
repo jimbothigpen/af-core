@@ -6,6 +6,10 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): new option `version` of `createServiceAgents` for the agent card. Without it the card names the service's own version (`SERVICE_VERSION`, `BUILD_VERSION`, else `package.json`) instead of always `1.0.0`.
+- **Non-breaking** (`@agent-fabric/core`): `/api/v1/chat/completions` `usage` of `createServiceAgents` is the model's own usage summed over the turn's model calls, estimated for a call whose provider reports none. `createChatCompletionsHandler` takes `usage` from `complete`, and without it estimates over all messages of the request, not only the last one.
+- **Non-breaking** (`@agent-fabric/core`): in the Assistant, AG-UI and chat completions, text written after a tool call starts after a blank line. `createAgentRunner` streams the model's text unchanged.
+
 - **Non-breaking** (`@agent-fabric/core`): new option `mcpServers` of `createAssistantRoutes` (in `createAssistantEntryRoutes`: `settings.mcpServers`). The Assistant offers the read-only tools of the MCP servers the signed-in person may use and has on; tools not declared read-only are not offered. `createServiceAgents` takes the same option, and af-template passes its registry. `McpClient` has an optional `close()`, and its `listTools` takes an `AbortSignal`.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` counts an Assistant mounted with `mcpServers` (also through `createServiceAgents`) as a use of `mcp-client`.
 - **Non-breaking** (`@agent-fabric/core`): new type `RerankEndpoint`, a `/rerank` model; `RerankerClient` of `@agent-fabric/models` is one.

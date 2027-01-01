@@ -43,6 +43,7 @@ import {
   type SettingsAgentDiff,
   type SettingsAgentProposal,
 } from './settingsAgent.js';
+import { paragraphsAroundTools } from './paragraphs.js';
 import { createSseResponse } from './sse.js';
 import type { AgentRunnerConfig } from './types.js';
 
@@ -384,6 +385,7 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
     const sseFrames = (async function* () {
       let latestProposal: StoredProposal | null = null;
       let hadError = false;
+      const paragraphs = paragraphsAroundTools();
 
       for await (const event of agentStream) {
         if (event.type === 'tool_result' && event.name === 'propose_config_diff' && event.ok && event.output) {
@@ -435,7 +437,7 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
             };
           }
         }
-        yield { event: event.type, data: JSON.stringify(event) };
+        yield { event: event.type, data: JSON.stringify(paragraphs(event)) };
       }
     })();
 

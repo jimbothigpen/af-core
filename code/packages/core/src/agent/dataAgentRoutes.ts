@@ -45,6 +45,7 @@ import {
   type DataAgentConfirmedAction,
 } from './dataAgent.js';
 import { NoModelForRoleError } from './settingsAgent.js';
+import { paragraphsAroundTools } from './paragraphs.js';
 import { createSseResponse, resolvePublicAgentError } from './sse.js';
 import type { AgentSkill, AgentTool, ChatMessage } from './types.js';
 
@@ -419,6 +420,7 @@ export async function handleDataAgentChat(
     const sseFrames = (async function* () {
       const pendingSpecs: PendingSpec[] = [];
       let hadError = false;
+      const paragraphs = paragraphsAroundTools();
 
       for await (const event of agentStream) {
         // The runner passes arguments it cannot parse through as the raw string.
@@ -494,7 +496,7 @@ export async function handleDataAgentChat(
           }
           await pruneDecisions(options, nowFn).catch((error: unknown) => report(options, error, 'chat'));
         }
-        yield { event: event.type, data: JSON.stringify(event) };
+        yield { event: event.type, data: JSON.stringify(paragraphs(event)) };
       }
     })();
 

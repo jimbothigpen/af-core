@@ -81,6 +81,11 @@ export interface ServiceAgentsOptions {
    */
   publicUrl?: string;
   /**
+   * Version named in the A2A agent card. Defaults to the service's own version
+   * (`SERVICE_VERSION`, `BUILD_VERSION`, else `package.json`), else `1.0.0`.
+   */
+  version?: string;
+  /**
    * Limit of the messages that reach a model, per actor, over the Assistant,
    * chat completions, AG-UI and A2A together; over it the answer is `429`.
    * `false` turns it off.
@@ -180,13 +185,18 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
     authorize: (request) => authorize(request, 'chat'),
     csrf,
     publicUrl: options.publicUrl,
+    version: options.version,
     env,
     onError,
     beforeModelCall,
-    chat: async (actor, request, history, counted) => {
+    chat: async (actor, request, history, counted, meter) => {
       await saved?.load();
       // The caller is already authorised; the agents check rights and CSRF again.
-      const as = { authorize: () => actor, beforeModelCall: counted ? undefined : beforeModelCall };
+      const as = {
+        authorize: () => actor,
+        beforeModelCall: counted ? undefined : beforeModelCall,
+        modelRoles: meter ? meter.wrap(modelRoles) : modelRoles,
+      };
       return createAssistantEntryChat({
         settings: { ...entryOptions.settings, ...as },
         data: { ...entryOptions.data, ...as },
