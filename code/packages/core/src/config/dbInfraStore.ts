@@ -58,13 +58,35 @@ function changes(name: Section, next: InfraSection, environment: InfraSection): 
   );
 }
 
+/** Formats an import failure for logs and errors without exposing file contents or secrets. */
+function describeImportError(error: unknown): string {
+  if (
+    error instanceof SyntaxError ||
+    (error instanceof Error &&
+      (error.cause instanceof SyntaxError || error.message.startsWith('Invalid bootstrap config JSON')))
+  ) {
+    return 'invalid JSON';
+  }
+  if (error instanceof Error && error.message.startsWith('Invalid bootstrap config')) {
+    return 'expected a JSON object';
+  }
+  if (error instanceof Error && error.name === 'EncryptionKeyError') {
+    return error.message;
+  }
+  if (typeof error === 'object' && error !== null && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+    return `read failed (${(error as { code: string }).code})`;
+  }
+  return error instanceof Error ? error.name : 'unknown error';
+}
+
 export function createDbInfraStore(options: DbInfraStoreOptions): Required<InfraStore> {
   const { database, environment, env = process.env, readBootstrap } = options;
   const onImportError =
     options.onImportError ??
-    // The error is not logged: a JSON error quotes the file, secrets included.
-    (() => console.warn('bootstrap.json could not be imported; saved settings are unchanged'));
+    // Log a sanitized cause: JSON errors can quote file contents, secrets included.
+    ((error) => console.warn(`bootstrap.json could not be imported (${describeImportError(error)}); saved settings are unchanged`));
   let imported = false;
+  let importError: unknown = null;
 
   const table = async () => createDbConfigStore(await database());
 
@@ -86,6 +108,7 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
   }
 
   async function importBootstrap(stored: Map<string, ConfigRow>): Promise<boolean> {
+    importError = null;
     const current = await environment();
     const added: ConfigRow[] = [];
     try {
@@ -101,6 +124,7 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
         added.push(encode(name, changes(name, { ...base, ...decryptSecretsInObject(found, { env }) }, base)));
       }
     } catch (error) {
+      importError = error;
       onImportError(error);
       return false;
     }
@@ -142,6 +166,11 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
     async save(patch) {
       const stored = await read();
       const current = await environment();
+      if (importError !== null && SECTIONS.some((name) => patch[name] && current[name] && !stored.has(rowKey(name)))) {
+        throw new Error(
+          `Cannot save infrastructure settings while bootstrap.json is unreadable (${describeImportError(importError)})`,
+        );
+      }
       // Fails here, before any write, when a saved value cannot be read.
       const merged = merge(current, stored);
       const next: [Entry, unknown][] = [];
