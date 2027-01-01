@@ -68,6 +68,17 @@ describe('createGuardedFetch', () => {
     expect(lookup).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['DELETE', 'OPTIONS', 'PUT', 'PATCH', 'POST'])('frames a %s request body', async (method) => {
+    const { url, fetch } = await serve(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.end(Buffer.concat(chunks));
+    });
+    const response = await fetch(url, { method, body: 'payload' });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('payload');
+  });
+
   it('delivers a webhook body to the second checked localhost address', async () => {
     const { url } = await serve(async (req, res) => {
       const chunks = [];

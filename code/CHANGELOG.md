@@ -38,6 +38,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): guarded fetch frames `DELETE` and `OPTIONS` request bodies (`Transfer-Encoding: chunked` without a `Content-Length`). Remove any workaround for this.
 - (`@agent-fabric/core`): `createDbInfraStore.save()` refuses with a clear error when `bootstrap.json` exists, cannot be read or decrypted, and the section being saved has no database value yet, logging the cause without secrets.
 - **Non-breaking** (`@agent-fabric/core` 0.4.27): that refusal also holds while other reads run (such as a health check), and `/api/infra-settings` answers it with `400 invalid_request` naming the cause (for example invalid JSON or a missing `APP_ENCRYPTION_KEY`) instead of `503`.
 - Template and verify require `playwright-core` exactly `1.60.0` to match shared Chromium browsers. The supplied check rejects another declared or installed version.
