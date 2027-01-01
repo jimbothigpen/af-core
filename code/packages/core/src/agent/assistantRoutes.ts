@@ -77,6 +77,8 @@ export interface AssistantRoutesOptions {
   basePath?: string;
   csrf?: CsrfConfig | false;
   maxBodyBytes?: number;
+  /** Called with the caller just before a model runs; a thrown `PublicError` (e.g. `429`) is the answer. */
+  beforeModelCall?: (actor: Actor) => Promise<void> | void;
   proposalTtlMs?: number;
   retentionDays?: number;
   now?: () => Date;
@@ -337,6 +339,8 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
       tenantId,
       onError: options.onError as AgentRunnerConfig['onError'],
     });
+
+    await options.beforeModelCall?.(actor);
 
     // Check model availability before opening the SSE stream so 409 is returned as HTTP status.
     let agentStream;

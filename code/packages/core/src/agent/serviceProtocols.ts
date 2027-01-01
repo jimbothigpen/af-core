@@ -31,7 +31,15 @@ export interface ServiceProtocolsOptions {
   publicUrl?: string;
   env: NodeJS.ProcessEnv;
   /** The Assistant's chat for an actor who is already authorised. */
-  chat: (actor: Actor, request: Request, history: readonly ChatMessage[]) => Promise<Response>;
+  chat: (
+    actor: Actor,
+    request: Request,
+    history: readonly ChatMessage[],
+    /** The message is already counted against the limit. */
+    counted: boolean,
+  ) => Promise<Response>;
+  /** Throws when the actor may not send another message now. */
+  beforeModelCall?: (actor: Actor) => Promise<void>;
   onError?: (error: unknown, context: { step: 'chat' }) => void;
 }
 
@@ -133,7 +141,13 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
   };
 
   /** Sends one message to the Assistant; throws the Assistant's refusal. */
-  const ask = async (actor: Actor, request: Request, turn: Turn, signal: AbortSignal): Promise<AsyncIterable<Piece>> => {
+  const ask = async (
+    actor: Actor,
+    request: Request,
+    turn: Turn,
+    signal: AbortSignal,
+    counted = false,
+  ): Promise<AsyncIterable<Piece>> => {
     const headers = new Headers(request.headers);
     headers.delete('content-length');
     headers.set('content-type', 'application/json');
@@ -145,7 +159,7 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
     });
     let response: Response;
     try {
-      response = await options.chat(actor, inner, turn.history);
+      response = await options.chat(actor, inner, turn.history, counted);
     } catch (error) {
       if (isPublicError(error)) throw error;
       onError?.(error, { step: 'chat' });
@@ -153,7 +167,10 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
     }
     if (!response.ok) {
       const refusal = (await response.json()) as { error: string; message?: string };
-      throw new PublicError(response.status, refusal.error, refusal.message ?? refusal.error);
+      const retryAfter = Number(response.headers.get('retry-after') ?? undefined);
+      throw new PublicError(response.status, refusal.error, refusal.message ?? refusal.error, {
+        ...(retryAfter > 0 ? { retryAfter } : {}),
+      });
     }
     return pieces(response.body!);
   };
@@ -225,7 +242,7 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
           let answer = '';
           const pending: Pending[] = [];
           try {
-            for await (const piece of await ask(actor, request, { input: text, history: [] }, signal)) {
+            for await (const piece of await ask(actor, request, { input: text, history: [] }, signal, true)) {
               if ('text' in piece) answer += piece.text;
               else {
                 pending.push(piece.pending);
@@ -247,7 +264,7 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
         },
       },
     ],
-    authorize: async (request) => {
+    authorize: async (request, { method }) => {
       const actor = await authenticate(request);
       if (!actor) return null;
       const refusal = actor instanceof Response
@@ -259,6 +276,8 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
       }
       const caller = actor as Actor;
       if (!mayUse(caller)) return { allow: false, status: 403, message: `Right ${right} required` };
+      // Counted here: a stream has answered `200` before the Assistant is asked.
+      if (method === 'SendMessage' || method === 'SendStreamingMessage') await options.beforeModelCall?.(caller);
       return {
         ...(caller.subject ? { subject: caller.subject } : {}),
         tenantId: normalizeTenantId(caller.tenantId),

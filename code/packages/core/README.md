@@ -393,9 +393,10 @@ const { assistant, agents, chatCompletions, models, agui, a2a, agentCard } = cre
 `assistant` serves `/api/assistant/*` (see One Assistant) and `agents` serves
 `GET /api/agents` and `PATCH /api/agents/{key}` for the agents `settings` and
 `data`. Run core migrations first. A tool the data agent may not have throws
-`DataAgentToolError` here. For af-keys a tool with a right in the `keys`,
-`rights` or `config` area is such a tool; the check rests on the right the tool
-declares, so a tool that creates keys or changes rights must declare it there.
+`DataAgentToolError` here. For af-keys core accepts only read tools, and every
+service is refused a right in the `config`, `settings`, `keys`, `rights` or
+`admin` area. The check rests on what the tool declares (`right`, `destructive`),
+so a tool declared as a read must change nothing.
 
 Turning the data agent off in Settings > Agents refuses its chat and confirm
 (`409 agent_disabled`); rejecting a pending action still works. Its saved
@@ -428,6 +429,16 @@ The same call returns the protocol and A2A handlers, answered by the Assistant:
   A2A get only the one message. System messages and client tools are ignored.
 - The agent card names `publicUrl`, else `PUBLIC_URL`, else the origin of the
   request (then sent with `no-store`).
+
+Messages that reach a model are limited per actor (tenant and subject): 30 a
+minute, counted together over the Assistant chat, chat completions, AG-UI and
+A2A. Over the limit the answer is `429` (`rate_limited`) with `Retry-After`.
+Confirming or rejecting, `models` and the agent card are not counted. Change it
+with `rateLimit: { limit, windowMs, limiter }`, or turn it off with
+`rateLimit: false`. The default limiter counts in one process; with several
+instances pass `createRateLimiter({ client: redis })`. Routes mounted directly
+(`createAssistantRoutes`, `createDataAgentRoutes`) have no limit unless given
+`beforeModelCall`.
 - These handlers take no rate limit or audit hook of their own. A service that
   needs them builds the handlers of `/protocol` and `/a2a` itself.
 
