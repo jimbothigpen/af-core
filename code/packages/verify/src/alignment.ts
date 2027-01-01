@@ -1128,6 +1128,24 @@ const takes = (entry: CatalogueEntry, item: Imported): boolean =>
   item.name !== undefined && ((entry.exports[item.module]?.includes(item.name) ?? false) ||
     (item.module.startsWith('@agent-fabric/core/') && (entry.includedIn?.includes(item.name) ?? false)));
 
+/** Core's Assistant calls the saved servers with core's MCP client. */
+const ASSISTANT_MOUNTS = new Set([
+  'createAssistantRoutes', 'createAssistantHandlers', 'createAssistantEntryRoutes', 'createAssistantEntryChat',
+]);
+
+/** Where a file mounts core's Assistant and passes it the saved servers as `mcpServers`. */
+function assistantWithServers(source: Source, imports: readonly Imported[]): number | undefined {
+  const t = getTs();
+  if (!imports.some((item) => item.module === '@agent-fabric/core/agent' && ASSISTANT_MOUNTS.has(item.name ?? ''))) return undefined;
+  let line: number | undefined;
+  walkNodes(source.ast, (node) => {
+    if ((t.isPropertyAssignment(node) || t.isShorthandPropertyAssignment(node)) && node.name.getText() === 'mcpServers') {
+      line ??= source.ast.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    }
+  });
+  return line;
+}
+
 function reachesEntry(start: Scan, { scans, files, entry }: Context): boolean {
   const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));
   const known = new Set(byFile.keys());
@@ -1543,8 +1561,11 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
       .filter(({ source }) =>
         (entry.area === TEST_AREA || !TEST_PATH_RE.test(source.file)) &&
         (SCRIPT_AREAS.has(entry.area) || !SCRIPT_PATH_RE.test(source.file)))
-      .flatMap(({ source, imports }) =>
-        imports.filter((item) => takes(entry, item)).slice(0, 1).map((item) => `${source.file}:${item.line}`));
+      .flatMap(({ source, imports }) => {
+        const line = imports.find((item) => takes(entry, item))?.line ??
+          (entry.id === 'mcp-client' ? assistantWithServers(source, imports) : undefined);
+        return line === undefined ? [] : [`${source.file}:${line}`];
+      });
 
     const own: AlignmentFinding[] = [];
     const notSearched: string[] = [];

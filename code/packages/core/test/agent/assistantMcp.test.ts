@@ -38,11 +38,11 @@ let hits = 0;
 let calls: string[] = [];
 
 beforeAll(async () => {
-  const tool = (name: string, annotations?: Record<string, boolean>, reply = 'ok') => ({
+  const tool = (name: string, annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean }, reply = 'ok') => ({
     name,
     description: `Tool ${name}`,
     inputSchema: z.strictObject({}),
-    ...(annotations ? { annotations } : {}),
+    annotations: annotations ?? {},
     handler: () => {
       calls.push(name);
       return reply;
@@ -180,7 +180,9 @@ describe('Assistant with saved MCP servers', () => {
     await registry.insert(server({ name: 'ONE!' }));
     model.push(completion());
     await chat('alice');
-    expect(offered()).toEqual(['mcp_one__fake_search', 'mcp_one_3__fake_search']);
+    // Servers saved in the same millisecond have no fixed order, so the numbers may go to either.
+    expect(new Set(offered()).size).toBe(2);
+    for (const name of offered()) expect(name).toMatch(/^mcp_one(_[23])?__fake_search$/);
   });
 
   it('resolves the servers of the signed-in person on every request', async () => {

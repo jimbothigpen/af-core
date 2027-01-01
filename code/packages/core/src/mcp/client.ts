@@ -182,12 +182,14 @@ export interface McpCallToolStreamOptions extends McpCallToolOptions {
 }
 
 export interface McpClient {
-  listTools(params?: Record<string, unknown>): Promise<{ tools: McpToolInfo[] }>;
+  listTools(params?: Record<string, unknown>, options?: McpRequestOptions): Promise<{ tools: McpToolInfo[] }>;
   callTool(
     params: McpCallToolParams,
     resultSchema?: unknown,
     options?: { signal?: AbortSignal },
   ): Promise<McpCallToolResult>;
+  /** Ends the session with the server, if one was opened. A later call opens a new one. */
+  close?(): Promise<void>;
 }
 
 /** The client made by `createMcpClient`: `McpClient` that can also stream a tool call. */
@@ -1010,6 +1012,16 @@ export function createMcpClient(options: McpClientOptions): McpLiveClient {
   }
 
   return {
+    async close() {
+      const current = connection;
+      connection = undefined;
+      const opened = await current?.catch(() => undefined);
+      if (!opened) return;
+      // A server may refuse to end a session.
+      await opened.transport.terminateSession().catch(() => {});
+      await opened.client.close().catch(() => {});
+    },
+
     async listTools(params?: Record<string, unknown>, { signal }: McpRequestOptions = {}) {
       return { tools: await listAll<McpToolInfo>('listTools', 'tools/list', 'tools', params, signal) };
     },

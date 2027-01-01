@@ -24,11 +24,13 @@ import type { SettingType, SettingsSchema } from '../config/schema.js';
 import { applySettingsChanges } from '../config/settingsRoutes.js';
 import { mayConfigureService } from '../contract/rights.js';
 import type { DbClient } from '../db/client.js';
+import type { McpServerRegistry } from '../mcp/serverRegistry.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
+import { MCP_TOOLS_INSTRUCTIONS, openAssistantMcpTools, whenBodyEnds, type AssistantMcpTools } from './assistantMcp.js';
 import { createBuiltInAgentRegistry } from './definitions.js';
 import {
   NoModelForRoleError,
@@ -74,6 +76,12 @@ export interface AssistantRoutesOptions {
    * `<service>:config:write` is enough, as is the admin right.
    */
   service?: string;
+  /**
+   * The saved MCP servers (`createMcpServerRegistry`). When given, each chat gets
+   * the tools of the servers the signed-in person may use and has on, as far as
+   * a server declares them read-only.
+   */
+  mcpServers?: McpServerRegistry;
   basePath?: string;
   csrf?: CsrfConfig | false;
   maxBodyBytes?: number;
@@ -302,6 +310,11 @@ function resolveRetentionDays(options: AssistantRoutesOptions): number {
 }
 
 async function handleChat(request: Request, options: AssistantRoutesOptions): Promise<Response> {
+  let mcp: AssistantMcpTools | undefined;
+  const refuse = (response: Response): Response => {
+    mcp?.close();
+    return response;
+  };
   try {
     const actor = await authorizeAdmin(request, options, 'chat');
     if (actor instanceof Response) return actor;
@@ -327,15 +340,28 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
     const nowFn = options.now ?? (() => new Date());
     const safeInput = redactKnownSecrets(options.schema, options.manager, body.input.trim());
 
+    // Without a model the request is refused below, so no server is called.
+    if (options.mcpServers && options.modelRoles.resolveRole(options.modelRole ?? SETTINGS_AGENT_DEFINITION.modelRole)) {
+      mcp = await openAssistantMcpTools(options.mcpServers, actor, {
+        signal: request.signal,
+        onError: (error) => report(options, error, 'chat'),
+      });
+    }
+
     const agent = createSettingsAgent({
       schema: options.schema,
       manager: options.manager,
       modelRoles: options.modelRoles,
       modelRole: options.modelRole,
       env: options.env,
-      additionalInstructions: [options.additionalInstructions, saved.additionalInstructions]
+      additionalInstructions: [
+        options.additionalInstructions,
+        saved.additionalInstructions,
+        mcp?.tools.length ? MCP_TOOLS_INSTRUCTIONS : '',
+      ]
         .filter(Boolean)
         .join('\n\n'),
+      ...(mcp?.tools.length ? { mcpTools: mcp.tools } : {}),
       tenantId,
       onError: options.onError as AgentRunnerConfig['onError'],
     });
@@ -348,7 +374,7 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
       agentStream = agent.stream(safeInput, { signal: request.signal });
     } catch (err) {
       if (err instanceof NoModelForRoleError || isPublicError(err)) {
-        return errorResponse(options, err, 'chat');
+        return refuse(errorResponse(options, err, 'chat'));
       }
       throw err;
     }
@@ -412,8 +438,10 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
       }
     })();
 
-    return createSseResponse(sseFrames, { signal: request.signal });
+    const response = createSseResponse(sseFrames, { signal: request.signal });
+    return mcp ? whenBodyEnds(response, mcp.close) : response;
   } catch (error) {
+    mcp?.close();
     if (error instanceof Error && error.message) {
       const resolved = isPublicError(error) ? error : null;
       if (resolved) return errorResponse(options, resolved, 'chat');
