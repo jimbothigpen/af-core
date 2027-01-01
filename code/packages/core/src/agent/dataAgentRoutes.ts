@@ -412,7 +412,7 @@ export async function handleDataAgentChat(
       options.tools.some((tool) => tool.name.trim() === name &&
         (tool.destructive === true || tool.right?.trim().endsWith(':delete')));
     const unreadableArguments = () => {
-      const message = 'The action could not be prepared: its arguments were cut off or unreadable. Nothing was changed.';
+      const message = 'The action could not be prepared: its arguments were cut off or unreadable.';
       report(options, new Error(message), 'chat');
       return { event: 'error', data: JSON.stringify({ type: 'error', error: message, finishReason: 'error' }) };
     };
