@@ -916,6 +916,33 @@ const ownStoreMembers = nodes((node) => {
   return value.body !== undefined && !handsOn(value.body) && inSessionStore(node);
 });
 
+/** True when a regex only blanks text: its matches are replaced by, or answered with, a redaction marker. */
+function redactsText(regex: ts.Node): boolean {
+  const t = getTs();
+  const marker = (node?: ts.Node) => /redact|\*{3}|\[(?:hidden|masked|filtered)\]/i.test(node?.getText() ?? '');
+  const redacts = (use: ts.Node): boolean => {
+    let parent = use.parent;
+    if (t.isCallExpression(parent) && parent.arguments[0] === use) {
+      return /\.replace(?:All)?$/.test(callee(parent) ?? '') && marker(parent.arguments[1]);
+    }
+    if (!t.isPropertyAccessExpression(parent) || parent.name.text !== 'test') return false;
+    // The call, then the `&&` / `||` chain it belongs to; a negated test does not count.
+    let condition: ts.Node = parent.parent;
+    for (parent = condition.parent; t.isBinaryExpression(parent) || t.isParenthesizedExpression(parent); parent = parent.parent) condition = parent;
+    if (t.isIfStatement(parent)) return marker(parent.thenStatement);
+    return t.isConditionalExpression(parent) && parent.condition === condition && marker(parent.whenTrue);
+  };
+  const declaration = regex.parent;
+  if (!t.isVariableDeclaration(declaration)) return redacts(regex);
+  const uses: ts.Node[] = [];
+  const visit = (node: ts.Node): void => {
+    if (t.isIdentifier(node) && node !== declaration.name && node.text === declaration.name.getText()) uses.push(node);
+    t.forEachChild(node, visit);
+  };
+  visit(regex.getSourceFile());
+  return uses.length > 0 && uses.every(redacts);
+}
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
@@ -978,7 +1005,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'cookie parsing': packages(['cookie', 'cookie-parser']),
   'Authorization: Bearer parsing': nodes((node) => {
     const t = getTs();
-    if (t.isRegularExpressionLiteral(node)) return /\^?Bearer(?:\\s|\s)/i.test(node.text);
+    if (t.isRegularExpressionLiteral(node)) return /\^?Bearer(?:\\s|\s)/i.test(node.text) && !redactsText(node);
     return /\.(?:startsWith|split|replace)$/.test(callee(node) ?? '') &&
       /^Bearer\s*$/i.test(literalText((node as ts.CallExpression).arguments[0]) ?? '');
   }),

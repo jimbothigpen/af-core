@@ -372,3 +372,41 @@ If your service relied on the error to stop unchecked text while no model is cho
 1. Run the type check: it names the calls that pass a chat model.
 2. Pass `new RerankerClient({ baseUrl, apiKey, model })` for the target of the `reranker` role instead.
 3. In the model settings, choose a rerank model for the `reranker` role.
+
+## Replacing a service's own text redaction
+
+Optional. A service that keeps its own redaction function because core removes
+ordinary ids (for example 48-hex reservation ids) can use `keepIds`:
+
+```ts
+import { redactText } from '@agent-fabric/core/ops';
+
+export function before(value: string): string {
+  if (/:\/\/|\bBearer\s|(?:password|token|api[_-]?key)\s*[:=]/i.test(value)) return '[redacted]';
+  return value;
+}
+
+export function after(value: string): string {
+  return redactText(value, { keepIds: true });
+}
+```
+
+`redactSensitiveFields(data, { keepIds: true })` does the same for a whole object
+and also redacts by field name, and `createLogger(name, { keepIds: true })` for
+log records.
+
+With `keepIds`:
+
+- Every `Bearer` value is removed, whatever its length and the case of the word,
+  also in `x Bearer abc` and `x-Bearer abc`. Prose is affected too: `Bearer token`
+  becomes `Bearer [REDACTED]`.
+- PEM private keys, URL passwords, `x-api-key:` headers, `"password":"..."` and
+  `password=`, `token=`, `secret=`, `api_key=` are removed.
+- Nothing is removed for its length or prefix, and `strict` is ignored. A bare
+  key or JSON web token that nothing around it names as a secret stays, so do not
+  use `keepIds` on text that can hold one.
+
+Compare this with what your function did before you delete it. Core replaces only
+the secret, not the whole value, so a URL without a password stays. A value
+labelled with a colon in plain text (`password: abc`, `token: abc`) is not
+removed. If your function must catch these, keep that check next to the call.
