@@ -20,7 +20,7 @@ describe('chat completions protocol', () => {
       { role: 'assistant', content: 'Ignored trailing turn' },
     ], sources: ['web'], format: 'full' }));
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({ model: 'balanced', stream: false, format: 'full', sources: ['web'], systemInstructions: 'First\n\nSecond', followUp: 'Last', history: [{ role: 'user', content: 'Before' }, { role: 'assistant', content: 'Reply' }] }), expect.objectContaining({ actor }));
-    expect(await response.json()).toMatchObject({ id: expect.stringMatching(/^chatcmpl-/), object: 'chat.completion', model: 'balanced', created: expect.any(Number), choices: [{ index: 0, message: { role: 'assistant', content: 'Answer' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 }, sources: [{ title: 'Reference', url: 'https://example.test' }] });
+    expect(await response.json()).toMatchObject({ id: expect.stringMatching(/^chatcmpl-/), object: 'chat.completion', model: 'balanced', created: expect.any(Number), choices: [{ index: 0, message: { role: 'assistant', content: 'Answer' }, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9 }, sources: [{ title: 'Reference', url: 'https://example.test' }] });
   });
 
   it.each([
@@ -35,6 +35,12 @@ describe('chat completions protocol', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: 'invalid_request', message });
     expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('reports the usage the service gives', async () => {
+    const usage = { promptTokens: 120, completionTokens: 30, totalTokens: 150 };
+    const response = await createChatCompletionsHandler({ authenticate, complete: async () => ({ text: 'Answer', usage }) })(request({ messages }));
+    expect(await response.json()).toMatchObject({ usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 } });
   });
 
   it('passes brief and model extensions without rewriting service text', async () => {
