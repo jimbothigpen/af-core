@@ -1349,6 +1349,7 @@ const WORK_RULE_IDS = new Set<string>([
   'rbac-actor',
   'csrf-guard',
   'auth-audit-routes',
+  'in-memory-rate-limiter',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */

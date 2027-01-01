@@ -246,3 +246,22 @@ it('detects own work or marks not-applicable for auth group (8 ids)', () => {
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for in-memory-rate-limiter and covers every catalogue id', () => {
+  const entry = part('in-memory-rate-limiter');
+  expect(checkAlignment(service(), [entry]).entries[0]!.state).toBe('not-applicable');
+  const report = checkAlignment(service({ 'src/rl.ts': 'import { RateLimiterMemory } from "rate-limiter-flexible"; void RateLimiterMemory;' }), [entry]);
+  expect(report.entries[0]!.state).toBe('own');
+  expect(report.errors.some((error) => error.includes('in-memory-rate-limiter'))).toBe(true);
+
+  const emptyReport = checkAlignment(service(), catalogue);
+  for (const item of emptyReport.entries) {
+    const cat = part(item.id);
+    if (cat.required || cat.everyService) {
+      expect(item.state, item.id).toBe('unanswered');
+    } else {
+      expect(item.state, item.id).toBe('not-applicable');
+    }
+  }
+});
