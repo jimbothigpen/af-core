@@ -1259,6 +1259,19 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'theme or language kept in the browser only': nodes((node) =>
     /(?:locale|language|lang|theme)/i.test(surroundingFunction(node)) &&
     /(?:^|\.)localStorage\.setItem$/.test(callee(node) ?? '')),
+  'custom API key tables': strings(/\bapi_keys\b/i),
+  'custom Bearer key middleware': nodes((node) =>
+    /(?:auth|bearer|apiKey)/i.test(surroundingFunction(node)) &&
+    /^Bearer\s*$/.test(stringText(node) ?? '')),
+  'custom introspection TTL caches': nodes((node) =>
+    /introspect/i.test(surroundingFunction(node)) &&
+    getTs().isNewExpression(node) &&
+    callee(node) === 'Map'),
+  'ad-hoc group-to-role mapping': nodes((node) =>
+    /(?:group|role).*map|map.*(?:group|role)/i.test(surroundingFunction(node)) &&
+    getTs().isIdentifier(node) &&
+    /^groups$/i.test(node.text)),
+  'custom Origin/Referer checks': headerContext(/^(?:origin|referer)$/i),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1328,6 +1341,14 @@ const WORK_RULE_IDS = new Set<string>([
   'secret-store',
   'secret-token',
   'user-preferences',
+  'sessions',
+  'local-users',
+  'oidc-sso',
+  'api-keys',
+  'af-keys-introspection',
+  'rbac-actor',
+  'csrf-guard',
+  'auth-audit-routes',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */

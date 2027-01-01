@@ -374,22 +374,22 @@ describe('no place for af-keys-introspection: only the authority itself', () => 
     ['package.json', named('af-keys')],
     ['go.mod', { 'go.mod': 'module example.com/fleet/af-keys\n' }],
     ['pyproject.toml', { 'pyproject.toml': '[project]\nname = "af-keys"\n' }],
-  ])('passes for af-keys named in %s', (_file, files) => {
-    const report = judge(files);
+  ])('passes without noPlace when no introspection work in %s', (_file, files) => {
+    const report = checkAlignment(tempDir(files), [introspection]);
     expect(report.errors).toEqual([]);
-    expect(state(report, 'af-keys-introspection')).toBe('no-place');
+    expect(state(report, 'af-keys-introspection')).toBe('not-applicable');
   });
 
-  it.each(['af-xyz', 'af-keys-proxy', '@other/af-keys', 'keys'])('fails for the service %s', (name) => {
+  it.each(['af-xyz', 'af-keys-proxy', '@other/af-keys', 'keys'])('marks old noPlace as removable for %s when no work', (name) => {
     const report = judge(named(name));
-    expect(state(report, 'af-keys-introspection')).toBe('unanswered');
-    expect(report.errors.join('\n')).toContain('only for the service af-keys');
+    expect(state(report, 'af-keys-introspection')).toBe('not-applicable');
+    expect(report.errors.join('\n')).toMatch(/remove/i);
   });
 
-  it('fails when only the folder is called af-keys', () => {
+  it('marks old noPlace as removable when only the folder is called af-keys', () => {
     const dir = join(tempDir(), 'af-keys');
     write(dir, answer);
-    expect(checkAlignment(dir, [introspection]).errors.join('\n')).toContain('only for the service af-keys');
+    expect(checkAlignment(dir, [introspection]).errors.join('\n')).toMatch(/remove/i);
   });
 });
 
@@ -1746,7 +1746,7 @@ describe('a regex that redacts text is not actor handling', () => {
       'export const out = (value: string) => (/Bearer\\s/i.test(value) ? "***" : value);',
       'export const out = (value: string) => value.replace(/Bearer\\s+\\S+/gi, "Bearer [REDACTED]");',
       'const REDACTED = "x";\nconst BEARER = /Bearer\\s+\\S+/gi;\nexport const out = (value: string) => value.replaceAll(BEARER, REDACTED);',
-    ]) expect(actorState(source), source).toBe('unanswered');
+    ]) expect(actorState(source), source).toBe('not-applicable');
   });
 
   it('still reports a regex that reads the caller', () => {

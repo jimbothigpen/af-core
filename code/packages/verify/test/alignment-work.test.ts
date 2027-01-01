@@ -225,3 +225,24 @@ it('detects own work or marks not-applicable for db-text-filter, audit, contract
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for auth group (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['sessions', { 'src/sess.ts': 'import { getIronSession } from "iron-session"; void getIronSession;' }],
+    ['local-users', { 'src/login.ts': 'import bcrypt from "bcrypt"; void bcrypt;' }],
+    ['oidc-sso', { 'src/oidc.ts': 'import { Issuer } from "openid-client"; void Issuer;' }],
+    ['api-keys', { 'src/keys.ts': 'export const sql = "SELECT * FROM api_keys";' }],
+    ['af-keys-introspection', { 'src/intro.ts': 'export function introspectCache() { return new Map(); }' }],
+    ['rbac-actor', { 'src/rbac.ts': 'export function mapGroupsToRoles(groups: string[]) { return groups; }' }],
+    ['csrf-guard', { 'src/csrf.ts': 'export function check(req: Request) { return req.headers.get("origin"); }' }],
+    ['auth-audit-routes', { 'src/app/api/audit/route.ts': 'export async function GET() { return Response.json([]); }' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});
