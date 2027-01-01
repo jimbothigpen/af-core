@@ -70,12 +70,14 @@ function savedModelRoles(service: string, db: DbClient, env: NodeJS.ProcessEnv) 
   const roles = defineModelRoles(service, {
     env,
     settings: saved,
-    createModel: (target) =>
-      target.providerId ? undefined : new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey),
   });
   return {
     load: () => saved.load(),
-    resolveRole: (role: string) => roles.resolveRole(role as StandardModelRoleKey),
+    resolveRole: (role: string) =>
+      roles.resolveRole(role as StandardModelRoleKey, {
+        createModel: (target) =>
+          target.providerId ? undefined : new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey),
+      }),
   };
 }
 
