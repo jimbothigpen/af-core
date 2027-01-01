@@ -8,6 +8,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `createServiceAgents({ service, tools, knowledge, db, settings, auth, audit })` mounts `/api/assistant` and `/api/agents` with the settings and data agents in one call. `createDataAgentRoutes` takes `agentSettings`, so a data agent turned off in Settings > Agents refuses chat and confirm and uses its saved additional instructions.
+
 - **Non-breaking** (`@agent-fabric/core`): `createAssistantEntryRoutes` serves one Assistant: a message about settings from a person who may configure goes to the settings agent, every other message to the data agent. The choice uses the person's own message only (English settings words or a full setting key).
 
 - **Non-breaking** (`@agent-fabric/core`): data agent HTTP handlers and router (`createDataAgentHandlers`, `createDataAgentRoutes`) stream chat over SSE and confirm/reject database-backed pending delete or destructive-write actions. Actions belong to the requesting actor and tenant, expire after 15 minutes, and require current rights again at confirmation. Atomic decision consumption prevents duplicate execution, including concurrent confirmations; failed executions remain consumed. Includes CSRF checks, decision audit entries, PostgreSQL/SQLite support using `af_agent_decisions`, and `buildDataAgentOpenApiRoutes`.

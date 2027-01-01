@@ -25,6 +25,12 @@ import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
 import { DEFAULT_AGENT_DECISION_RETENTION_DAYS, pruneAgentDecisions } from './assistantRoutes.js';
 import {
+  createBuiltInAgentRegistry,
+  type AgentDefinitionSettingsStore,
+  type BuiltInAgentState,
+} from './definitions.js';
+import {
+  DATA_AGENT_DEFINITION,
   DATA_AGENT_KEY,
   DATA_AGENT_VERSION,
   actorCoversRight,
@@ -59,6 +65,11 @@ export interface DataAgentRoutesOptions {
   modelRole?: string;
   knowledge?: readonly AgentSkill[];
   additionalInstructions?: string;
+  /**
+   * Store behind Settings > Agents. When given, a data agent turned off there
+   * refuses chat and confirm, and its saved additional instructions are used.
+   */
+  agentSettings?: AgentDefinitionSettingsStore;
   /** Defaults to `<service>:data:read`. */
   requiredRight?: string;
   basePath?: string;
@@ -172,6 +183,20 @@ function toolRightMap(tools: readonly AgentTool[]): Map<string, string> {
   }
   return map;
 }
+
+/** What an admin saved for the data agent in Settings > Agents. */
+async function savedAgentState(options: DataAgentRoutesOptions): Promise<BuiltInAgentState> {
+  await options.agentSettings?.load?.();
+  return createBuiltInAgentRegistry({
+    agents: [DATA_AGENT_DEFINITION],
+    ...(options.agentSettings ? { settings: options.agentSettings } : {}),
+  }).getState(DATA_AGENT_KEY);
+}
+
+const disabled = (): Response =>
+  apiError(409, 'agent_disabled', 'The data agent is turned off. Turn it on in Settings > Agents.', {
+    headers: NO_STORE_HEADERS,
+  });
 
 async function insertDecision(
   db: DbClient,
@@ -318,6 +343,12 @@ async function handleChat(request: Request, options: DataAgentRoutesOptions): Pr
     const safeInput = body.input.trim();
     const nowFn = options.now ?? (() => new Date());
 
+    const saved = await savedAgentState(options);
+    if (!saved.enabled) return disabled();
+    const additionalInstructions = [options.additionalInstructions, saved.additionalInstructions]
+      .filter(Boolean)
+      .join('\n\n');
+
     const agent = createDataAgent({
       service,
       tools: options.tools,
@@ -325,7 +356,7 @@ async function handleChat(request: Request, options: DataAgentRoutesOptions): Pr
       actor: toDataAgentActor(actor, tenantId),
       modelRoles: options.modelRoles,
       ...(options.modelRole ? { modelRole: options.modelRole } : {}),
-      ...(options.additionalInstructions ? { additionalInstructions: options.additionalInstructions } : {}),
+      ...(additionalInstructions ? { additionalInstructions } : {}),
       tenantId,
       onError: (error) => report(options, error, 'chat'),
     });
@@ -499,6 +530,7 @@ async function handleConfirm(request: Request, id: string, options: DataAgentRou
     const loaded = await loadOwnedPendingAction(request, id, options, 'confirm');
     if (loaded instanceof Response) return loaded;
     const { actor, row, action } = loaded;
+    if (!(await savedAgentState(options)).enabled) return disabled();
     const now = (options.now ?? (() => new Date()))();
     const tenantId = normalizeTenantId(actor.tenantId);
     const requiredRight = options.requiredRight ?? `${options.service}:data:read`;
@@ -668,7 +700,7 @@ export function buildDataAgentOpenApiRoutes(options: DataAgentOpenApiOptions = {
           contentType: 'text/event-stream',
           schema: z.string(),
         },
-        ...refusals(...common, [400, 'Bad Request'], [409, 'No model configured for role']),
+        ...refusals(...common, [400, 'Bad Request'], [409, 'No model configured for role, or the agent is turned off']),
       },
     },
     {

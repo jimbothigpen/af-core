@@ -1476,7 +1476,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'data-agent',
     area: 'agent',
-    title: 'Built-in data agent with rights-gated tools, delete confirmation and one Assistant entry',
+    title: 'Built-in data agent with rights-gated tools, delete confirmation, one Assistant entry and one-call mounting',
     exports: {
       '@agent-fabric/core/agent': [
         'DATA_AGENT_DEFINITION',
@@ -1492,6 +1492,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'createDataAgent',
         'createDataAgentHandlers',
         'createDataAgentRoutes',
+        'createServiceAgents',
         'dataAgentDefinition',
       ],
     },

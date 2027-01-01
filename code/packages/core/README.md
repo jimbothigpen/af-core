@@ -356,6 +356,39 @@ data agent, so the person has to name the settings.
 For OpenAPI, combine `buildAssistantOpenApiRoutes()` with the `actions` routes of
 `buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' })`.
 
+### Both agents in one call
+
+`createServiceAgents` wires the settings agent and the data agent. Beyond its db,
+settings, auth and audit objects a service declares only `tools` and `knowledge`:
+
+```ts
+const { assistant, agents } = createServiceAgents({
+  service: 'af-wiki', // tool rights use the short name, `wiki:data:read`
+  tools,
+  knowledge,
+  db,
+  settings: { schema: settingsSchema, manager },
+  auth: { authorize, csrf },
+  audit: createDbAuditStore(db),
+});
+```
+
+`assistant` serves `/api/assistant/*` (see One Assistant) and `agents` serves
+`GET /api/agents` and `PATCH /api/agents/{key}` for the agents `settings` and
+`data`. Run core migrations first. A tool the data agent may not have throws
+`DataAgentToolError` here. For af-keys a tool with a right in the `keys`,
+`rights` or `config` area is such a tool; the check rests on the right the tool
+declares, so a tool that creates keys or changes rights must declare it there.
+
+Turning the data agent off in Settings > Agents refuses its chat and confirm
+(`409 agent_disabled`); rejecting a pending action still works. Its saved
+additional instructions are used.
+
+Without `modelRoles`, the role `agent` is read from the saved settings or
+`AF_<SERVICE>_ROLE_AGENT` (saved settings in `db` first), and the model is reached with `OPENAI_BASE_URL` and
+`OPENAI_API_KEY` (`env`). A saved target that names a provider is skipped, so a
+service with saved providers (`@agent-fabric/models`) passes `modelRoles`.
+
 ### MCP Client
 
 `createMcpClient` negotiates legacy and modern MCP protocols with outbound safeguards; see the [MCP client adoption guide](../../../docs/adoption/mcp.md#2-mcp-client) for setup, defaults, retries, pagination, and errors.

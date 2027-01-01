@@ -113,7 +113,7 @@ describe('createServiceAgents', () => {
         return { ok: true };
       }),
     ],
-    knowledge: [{ name: 'pages', description: 'About pages', instructions: 'PAGES-KNOWLEDGE' }],
+    knowledge: [{ name: 'pages', description: 'About pages', body: 'PAGES-KNOWLEDGE' }],
     db,
     settings: { schema, manager },
     auth: {
@@ -173,6 +173,16 @@ describe('createServiceAgents', () => {
     expect(body.agents[1]).toMatchObject({ tools: ['delete_page'], requiredRight: 'wiki:data:read' });
     expect((await agents(send('/api/agents', 'user', undefined, 'GET'))).status).toBe(403);
     expect((await agents(send('/api/agents', null, undefined, 'GET'))).status).toBe(401);
+  });
+
+  it('uses the model saved for the role over the environment', async () => {
+    const { assistant } = createServiceAgents(options());
+    await new ConfigManager({ store: createDbConfigStore(db), env: {} }).set(
+      'ai.roles.agent',
+      JSON.stringify({ enabled: true, targets: [{ modelKey: 'saved-model' }], failOpen: false }),
+    );
+    await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Hello' })));
+    expect(requests[0]!.model).toBe('saved-model');
   });
 
   it('applies what an admin saved for the data agent', async () => {
