@@ -15,7 +15,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { CheckFn, CheckResult } from './exec.js';
@@ -23,7 +22,7 @@ import { checkApiRequestsCoverage, type ApiRequestRecord } from './http.js';
 import type { WalkApiOptions, WalkApiResult } from './walk-api.js';
 import { FAKE_CHAT_MODEL, FAKE_TOOL_NAME, startFakeServer, type FakeServer } from './walkFake.js';
 import { parseCookieFile } from './shell.js';
-import { NOT_READY, startArgs, watchOutput } from './walkStart.js';
+import { freePort, localBase, localServiceEnv, NOT_READY, startArgs, stopService, watchOutput } from './walkStart.js';
 
 export { startFakeServer } from './walkFake.js';
 
@@ -1033,17 +1032,6 @@ interface LocalService {
   stop(): Promise<void>;
 }
 
-function freePort(): Promise<number> {
-  return new Promise((done, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => done(port));
-    });
-  });
-}
-
 export async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<LocalService> {
   // Loaded here, so that the other commands of the built CLI need no core.
   const { hashPassword } = await import('@agent-fabric/core/auth');
@@ -1051,23 +1039,11 @@ export async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<L
   const port = await freePort();
   const args = startArgs(root, port);
   if (!existsSync(join(root, '.next'))) throw new Error(`no build in ${root}: run npm run build first`);
-  const base = `http://127.0.0.1:${port}`;
+  const base = localBase(port);
   const dataDir = mkdtempSync(join(tmpdir(), 'af-walk-'));
   const operator = { username: 'walk-operator', password: newPassword() };
-  // Only what the service needs, so that no real model or provider of this shell is reached.
   const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    HOME: process.env.HOME,
-    NODE_ENV: 'production',
-    // A walk is a test: SQLite and local blobs in its temporary DATA_DIR.
-    AF_TEST_ALLOW_LOCAL_STATE: 'true',
-    PORT: String(port),
-    HOSTNAME: '127.0.0.1',
-    PUBLIC_URL: base,
-    AF_TEMPLATE_AUTH_COOKIE_SECURE: 'false',
-    AUTH_SESSION_SECRET: randomBytes(32).toString('hex'),
-    APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
-    DATA_DIR: dataDir,
+    ...localServiceEnv(port, dataDir),
     // The fake server is on this machine; list it for a service that blocks private addresses.
     OUTBOUND_ALLOWED_HOSTS: fakeHost,
     LOCAL_ADMIN_USERNAME: operator.username,
@@ -1095,15 +1071,7 @@ export async function startLocal(dir: string, fakeHost = '127.0.0.1'): Promise<L
     const reason = started.exitCode !== null ? `exited with code ${started.exitCode}` : last ? `HTTP ${last}` : 'no answer';
     throw await notReady(reason);
   };
-  const halt = async () => {
-    const running = child;
-    if (!running || running.exitCode !== null || running.signalCode !== null) return;
-    const exited = new Promise<void>((done) => running.once('exit', () => done()));
-    running.kill('SIGTERM');
-    const timer = setTimeout(() => running.kill('SIGKILL'), 5_000);
-    await exited;
-    clearTimeout(timer);
-  };
+  const halt = () => stopService(child);
   // A walk that runs out of time must not leave the service running.
   const kill = () => child?.kill('SIGKILL');
   process.once('exit', kill);
