@@ -58,19 +58,24 @@ const ALIASES: Record<string, string> = {
   healthz: 'health', readyz: 'ready',
 };
 /** Where core's handler of a protocol address comes from. */
-interface CoreHandler {
-  /** The export of `@agent-fabric/core/protocol`. */
-  handler: string;
+export interface CoreHandler {
+  /** The subpath of core that has the handlers. */
+  module: string;
+  /** The exports of it that answer the address. */
+  handlers: readonly string[];
   /** The property of the result of `createServiceAgents`, when it serves the address. */
   agent?: string;
 }
 
+const protocol = (handler: string, agent?: string): CoreHandler =>
+  ({ module: '@agent-fabric/core/protocol', handlers: [handler], ...(agent ? { agent } : {}) });
+
 /** Protocol addresses core owns. */
 const PROTOCOL_ADDRESSES: Record<string, CoreHandler> = {
-  'v1/chat/completions': { handler: 'createChatCompletionsHandler', agent: 'chatCompletions' },
-  'v1/models': { handler: 'createModelsHandler', agent: 'models' },
-  'ag-ui': { handler: 'createAgUiHandler', agent: 'agui' },
-  'ag-ui/[]': { handler: 'createAgUiHandler' },
+  'v1/chat/completions': protocol('createChatCompletionsHandler', 'chatCompletions'),
+  'v1/models': protocol('createModelsHandler', 'models'),
+  'ag-ui': protocol('createAgUiHandler', 'agui'),
+  'ag-ui/[]': protocol('createAgUiHandler'),
 };
 /** Exports of a route file that answer a request; `default` is the pages router. */
 const REQUEST_EXPORTS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'default']);
@@ -267,11 +272,11 @@ type Wanted = 'handler' | 'agents';
 
 /**
  * Whether what the route exports uses core's handler: one of
- * `@agent-fabric/core/protocol`, or the address of the result of
+ * `core.module`, or the address of the result of
  * `createServiceAgents`, directly or through local modules. Importing either
  * without using it does not count. Every exported request method has to.
  */
-function usesCoreHandler(dir: string, route: string, core: CoreHandler): boolean {
+export function usesCoreHandler(dir: string, route: string, core: CoreHandler): boolean {
   const t = require('typescript') as typeof ts;
   const parsed = new Map<string, ts.SourceFile | undefined>();
   const parse = (file: string): ts.SourceFile | undefined => {
@@ -383,7 +388,7 @@ function usesCoreHandler(dir: string, route: string, core: CoreHandler): boolean
   function reaches(target: Target, wanted: Wanted, seen: Set<ts.Node>): boolean {
     if (!('node' in target)) {
       if (wanted === 'agents' && target.module === '@agent-fabric/core/agent') return target.name === 'createServiceAgents';
-      if (wanted === 'handler' && target.module === '@agent-fabric/core/protocol') return target.name === core.handler;
+      if (wanted === 'handler' && target.module === core.module) return core.handlers.includes(target.name);
     }
     const node = declaration(target);
     if (!node || seen.has(node)) return false;
@@ -459,7 +464,7 @@ function checkAddresses(dir: string, add: Add): void {
       if (Object.hasOwn(PROTOCOL_ADDRESSES, address)) {
         const core = PROTOCOL_ADDRESSES[address]!;
         if (!usesCoreHandler(dir, file, core)) {
-          add(9, file, `own /api/${segments.join('/').replace('[', '{').replace(']', '}')}`, `${core.handler} of @agent-fabric/core/protocol`);
+          add(9, file, `own /api/${segments.join('/').replace('[', '{').replace(']', '}')}`, `${core.handlers.join(' or ')} of ${core.module}`);
         }
       } else {
         const problem = addressProblem(segments);

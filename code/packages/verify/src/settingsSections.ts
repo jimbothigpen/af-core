@@ -56,11 +56,11 @@ const ROUTES: readonly Route[] = [
 
 const IDS: ReadonlySet<string> = new Set<string>([...SECTIONS, ...ROUTES.map((item) => item.id)]);
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
+export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Whether the service depends on core and has a web interface. */
-function applies(dir: string, files: readonly string[], scans: readonly Scan[]): boolean {
+export function applies(dir: string, files: readonly string[], scans: readonly Scan[]): boolean {
   const declared = new Set(files
     .filter((file) => basename(file) === 'package.json' && !TEST_PATH_RE.test(file))
     .flatMap((file) => {
@@ -195,8 +195,8 @@ function missingRoutes(dir: string, scans: readonly Scan[], running: readonly Sc
   });
 }
 
-/** The approved exceptions of af-verify.json, by id. */
-function loadExceptions(dir: string, errors: string[]): Set<string> {
+/** The approved exceptions of `<key>.exceptions` in af-verify.json, by id. */
+export function loadExceptions(dir: string, key: string, ids: ReadonlySet<string>, errors: string[]): Set<string> {
   const approved = new Set<string>();
   const fail = (message: string): void => {
     errors.push(`af-verify.json: ${message}`);
@@ -210,25 +210,25 @@ function loadExceptions(dir: string, errors: string[]): Set<string> {
     errors.push(`invalid af-verify.json: ${error instanceof Error ? error.message : String(error)}`);
     return approved;
   }
-  const section = isObject(parsed) ? parsed.settingsSections : undefined;
+  const section = isObject(parsed) ? parsed[key] : undefined;
   if (section === undefined) return approved;
-  if (!isObject(section) || !Array.isArray(section.exceptions ?? []) || Object.keys(section).some((key) => key !== 'exceptions')) {
-    fail('settingsSections must be an object with a list "exceptions"');
+  if (!isObject(section) || !Array.isArray(section.exceptions ?? []) || Object.keys(section).some((name) => name !== 'exceptions')) {
+    fail(`${key} must be an object with a list "exceptions"`);
     return approved;
   }
   const seen = new Set<string>();
   for (const entry of (section.exceptions ?? []) as unknown[]) {
     const id = isObject(entry) && typeof entry.id === 'string' ? entry.id.trim() : '';
     if (!isObject(entry) || !id) {
-      fail('every settingsSections.exceptions entry needs an id');
+      fail(`every ${key}.exceptions entry needs an id`);
       continue;
     }
-    if (!IDS.has(id)) fail(`unknown id "${id}" in settingsSections.exceptions (${[...IDS].join(', ')})`);
+    if (!ids.has(id)) fail(`unknown id "${id}" in ${key}.exceptions (${[...ids].join(', ')})`);
     if (seen.has(id)) fail(`exception "${id}" is listed twice`);
     seen.add(id);
     const missing = ['reason', 'approvedBy'].filter((field) => typeof entry[field] !== 'string' || !(entry[field] as string).trim());
     if (missing.length > 0) fail(`exception "${id}" requires ${missing.join(', ')}`);
-    else if (IDS.has(id)) approved.add(id);
+    else if (ids.has(id)) approved.add(id);
   }
   return approved;
 }
@@ -247,7 +247,7 @@ export function checkSettingsSections(dir: string): string[] {
   if (!applies(dir, files, running)) return [];
 
   const errors: string[] = [];
-  const approved = loadExceptions(dir, errors);
+  const approved = loadExceptions(dir, 'settingsSections', IDS, errors);
   const parts = givenParts(running);
   const lacking = SECTIONS.filter((name) => parts.get(name) !== 'section');
   const unserved = missingRoutes(dir, scans, running, files, errors);

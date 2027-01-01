@@ -151,7 +151,7 @@ export const serve = (path: string, r: Request) => {
   if (path === '/.well-known/agent-card.json') return agents.agentCard(r);
 };
 `;
-    const start = { 'af-verify.json': JSON.stringify({ walk: { start: 'node server.ts' } }) };
+    const start = { 'af-verify.json': JSON.stringify({ walk: { start: ['node', 'server.ts'] } }) };
     expect(errors({ ...start, 'server.ts': server })).toBe('');
     expect(ids({ ...start, 'server.ts': server.replace(/.*agents\.models.*\n/, '') })).toEqual(['models']);
     expect(ids({ ...start, 'server.ts': server.replace('return agents.models(r)', 'return undefined') })).toEqual(['models']);

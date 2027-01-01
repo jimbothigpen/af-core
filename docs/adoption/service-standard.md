@@ -86,6 +86,36 @@ API first: every action and setting has a described address that accepts an API 
 - Web-framework server actions (`"use server"`) are not an API and are forbidden.
 - Setting `UI_ENABLED=false` switches off the web interface while keeping `/api/*` and `/.well-known/*` active.
 
+## Agents and protocol addresses
+
+Every service serves, with core's handlers:
+
+| id | Address | `createServiceAgents` | Taken from core directly |
+| --- | --- | --- | --- |
+| `settingsAgent` | `/api/assistant/*` | `assistant` | `createAssistantEntryRoutes`, `createAssistantRoutes` or `createAssistantHandlers` (`core/agent`) |
+| `dataAgent` | `/api/assistant/*` | `assistant` | `createAssistantEntryRoutes`, `createDataAgentRoutes` or `createDataAgentHandlers` (`core/agent`) |
+| `chatCompletions` | `/api/v1/chat/completions` | `chatCompletions` | `createChatCompletionsHandler` (`core/protocol`) |
+| `models` | `/api/v1/models` | `models` | `createModelsHandler` (`core/protocol`) |
+| `agui` | `/api/ag-ui` | `agui` | `createAgUiHandler` (`core/protocol`) |
+| `a2a` | `/api/a2a` | `a2a` | `createA2aHandler` (`core/a2a`) |
+| `agentCard` | `/.well-known/agent-card.json` | `agentCard` | `createAgentCardHandler` (`core/a2a`) |
+
+The default `af-verify` check `agent-surfaces` fails a service that lacks one. It applies to the same services as `settings-sections`: those that depend on core and have a web interface. An import is not enough: the Next route file that answers the address has to use the handler in every request method it exports, directly or through local modules. With an own start program (`walk.start`), the program has to name the address and call the handler, or take it from `createServiceAgents`. The check reads source only. It does not look for the Assistant page, for `/api/assistant/actions/*` or `/api/assistant/proposals/*`, or for `/api/ag-ui/{mode}`.
+
+Only an exception approved by the operator leaves one out; `alignment.noPlace` does not. An exception for something that is not missing fails.
+
+```json
+{
+  "agentSurfaces": {
+    "exceptions": [
+      { "id": "agui", "reason": "why this service has none", "approvedBy": "who approved it, and when" }
+    ]
+  }
+}
+```
+
+In af-keys no agent tool may create keys or change rights. Core's data agent refuses a tool whose right is in the `config`, `keys`, `rights` or `admin` area. It judges the right only, so af-keys must not give a tool that creates keys or changes rights a right of another area. `agent-surfaces` does not check the tools.
+
 ## Check
 
 `af-verify --strict-repo <serviceDir>` names each place that breaks rules 1 to 4, 9 and 11, with the rule number, file, present and wanted value. It reads files only; the template files it compares with are packed into `@agent-fabric/verify` at build.

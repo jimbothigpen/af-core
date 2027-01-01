@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **Breaking** (`@agent-fabric/verify`): the new default check `agent-surfaces` fails a service with a web interface on core that does not serve the Assistant with the settings and data agents, `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` and the agent card with core's handlers (`createServiceAgents`, or the same handlers taken from core directly). Mount them, or add an operator-approved exception to `agentSurfaces.exceptions` in `af-verify.json`.
 - **Breaking** (`@agent-fabric/verify`): rule 9 accepts `/api/v1/chat/completions`, `/api/v1/models` and `/api/ag-ui` served by `createServiceAgents`, directly or through a local module. A protocol route that imports a core handler without using it, or answers one of its request methods itself, is now reported.
 - **Non-breaking** (`@agent-fabric/core`): in the capability catalogue, `createServiceAgents` counts as a use of `a2a-server`, `protocol-handlers`, `agent-runner` and `agent-sse`, so `af-verify --alignment` no longer asks for an answer to them.
 - **Non-breaking** (`@agent-fabric/core`): `ServiceShell` shows the Assistant link to every signed-in person, no longer only to administrators. A service without `createAssistantEntryRoutes` or `createServiceAgents` behind `/assistant` then shows people who may not configure a page that refuses their messages.
