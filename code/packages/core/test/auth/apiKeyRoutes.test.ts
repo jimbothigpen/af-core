@@ -591,7 +591,10 @@ describe('apiKeyRoutes', () => {
 
     expect(res.status).toBe(409);
     expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.json()).toMatchObject({ error: 'central_key_block' });
+    expect(await res.json()).toEqual({
+      error: 'conflict',
+      message: 'This entry blocks a central key and cannot be deleted',
+    });
     expect((await store.list()).map((k) => k.id)).toEqual([made.record.id]);
     expect(audit.rows.filter((r) => r.action === 'api_key.delete')).toHaveLength(0);
     const result = await authenticateApiKey(
