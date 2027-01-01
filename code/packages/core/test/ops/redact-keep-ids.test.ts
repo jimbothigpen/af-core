@@ -4,6 +4,7 @@ import { containsSecret, createLogger, redactSensitiveFields, redactText, REDACT
 const keep = { keepIds: true };
 const id = 'a1'.repeat(24);
 const prefixed = ['sk', 'reservation2026A'].join('-');
+const b64 = (text: string) => Buffer.from(text).toString('base64');
 
 describe('keepIds redaction', () => {
   it('removes Bearer values of any length, also embedded ones, in any case', () => {
@@ -24,6 +25,42 @@ describe('keepIds redaction', () => {
     for (const [input, output] of cases) {
       expect(redactText(input, keep), input).toBe(output);
       expect(redactText(output, keep), output).toBe(output);
+    }
+  });
+
+  it('removes Basic credentials of any length, also embedded ones, in any case', () => {
+    const pair = b64('user:pw');
+    const shortest = b64(':');
+    const cases: Array<[string, string]> = [
+      [`Basic ${shortest}`, `Basic ${REDACTED}`],
+      [`x Basic ${pair}`, `x Basic ${REDACTED}`],
+      [`x-Basic ${pair}`, `x-Basic ${REDACTED}`],
+      [`bASIC \t ${pair}`, `bASIC ${REDACTED}`],
+      [`sent Basic ${b64('a:b')}.`, `sent Basic ${REDACTED}.`],
+      [`Basic ${b64('user:pw').replace(/=+$/, '')}, retry`, `Basic ${REDACTED}, retry`],
+      [`Basic "${pair}"`, `Basic "${REDACTED}"`],
+      [`Basic Basic ${pair}`, `Basic ${REDACTED}`],
+      // Named by the header, so removed whatever it holds.
+      ['Authorization: Basic abc', `Authorization: Basic ${REDACTED}`],
+      ['{"proxy-authorization":"Basic abc"}', `{"proxy-authorization":"Basic ${REDACTED}"}`],
+    ];
+    for (const [input, output] of cases) {
+      expect(redactText(input, keep), input).toBe(output);
+      expect(redactText(output, keep), output).toBe(output);
+      expect(containsSecret(input, keep), input).toBe(true);
+    }
+    expect(redactSensitiveFields({ note: `Basic ${pair}` }, keep)).toEqual({ note: `Basic ${REDACTED}` });
+    expect(redactText(`Basic ${pair}`)).toBe(`Basic ${pair}`);
+  });
+
+  it('leaves the word basic in prose alone', () => {
+    for (const text of [
+      'Basic usage of the basic settings',
+      'a basic understanding, a basic configuration and basic internationalization',
+      'BASIC authentication is not supported; use basic rules: none',
+      'basic 2026 plan with basic test-case ids',
+    ]) {
+      expect(redactText(text, keep)).toBe(text);
     }
   });
 
