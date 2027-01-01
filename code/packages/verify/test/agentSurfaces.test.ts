@@ -195,6 +195,6 @@ export const serve = (path: string, r: Request) => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const dir = service({});
-    expect(await main([dir, '--only', 'agent-surfaces'])).not.
+    expect(await main([dir, '--only', 'agent-surfaces'])).toBe(1);
   });
 });
