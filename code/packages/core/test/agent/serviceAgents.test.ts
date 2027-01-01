@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createServiceAgents, parseSse, type AgentTool, type ServiceAgentsOptions } from '../../src/agent/index.js';
 import { createActor, type Actor } from '../../src/auth/index.js';
+import { createRateLimiter } from '../../src/cache/index.js';
 import { ConfigManager, createDbConfigStore, defineSettings } from '../../src/config/index.js';
 import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
 
@@ -440,6 +441,109 @@ describe('createServiceAgents', () => {
       expect(await chat.json()).toMatchObject({ error: 'agent_disabled' });
       const rpc = await a2a(send('/api/a2a', 'user', a2aBody('Hello')));
       expect(await rpc.json()).toMatchObject({ error: { data: { error: 'agent_disabled' } } });
+    });
+  });
+
+  describe('rate limit of the model-calling addresses', () => {
+    type Served = ReturnType<typeof createServiceAgents>;
+    const message = (method: string) => ({
+      jsonrpc: '2.0',
+      id: 1,
+      method,
+      params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'Hello' }] } },
+    });
+    const messages = [{ id: 'u1', role: 'user', content: 'Hello' }];
+    const addresses: Array<[string, (served: Served, user: string) => Promise<Response>]> = [
+      ['the Assistant (data agent)', (s, user) => s.assistant(send('/api/assistant/chat', user, { input: 'Hello' }))],
+      ['chat completions', (s, user) => s.chatCompletions(send('/api/v1/chat/completions', user, { messages }))],
+      [
+        'streamed chat completions',
+        (s, user) => s.chatCompletions(send('/api/v1/chat/completions', user, { stream: true, messages })),
+      ],
+      ['AG-UI', (s, user) => s.agui(send('/api/ag-ui', user, { threadId: 't1', runId: 'r1', messages }))],
+      ['A2A SendMessage', (s, user) => s.a2a(send('/api/a2a', user, message('SendMessage')))],
+      ['A2A SendStreamingMessage', (s, user) => s.a2a(send('/api/a2a', user, message('SendStreamingMessage')))],
+    ];
+
+    async function answered(response: Response) {
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+
+    async function limited(response: Response) {
+      expect(response.status).toBe(429);
+      expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect(await response.text()).toContain('rate_limited');
+    }
+
+    it.each(addresses)('answers 429 over the limit at %s, per actor', async (_name, call) => {
+      const served = createServiceAgents(options({ rateLimit: { limit: 2 } }));
+      await answered(await call(served, 'user'));
+      await answered(await call(served, 'user'));
+      const asked = requests.length;
+      await limited(await call(served, 'user'));
+      expect(requests.length).toBe(asked);
+      await answered(await call(served, 'admin'));
+    });
+
+    it('counts all addresses together, and the settings agent too', async () => {
+      const served = createServiceAgents(options({ rateLimit: { limit: addresses.length + 1 } }));
+      for (const [, call] of addresses) await answered(await call(served, 'admin'));
+      const settings = () => served.assistant(send('/api/assistant/chat', 'admin', { input: 'Show the settings' }));
+      await answered(await settings());
+      await limited(await settings());
+      for (const [, call] of addresses) await limited(await call(served, 'admin'));
+    });
+
+    it('allows 30 messages a minute by default', async () => {
+      const { chatCompletions } = createServiceAgents(options());
+      const call = () => chatCompletions(send('/api/v1/chat/completions', 'user', { messages }));
+      for (let i = 0; i < 30; i += 1) await answered(await call());
+      await limited(await call());
+    });
+
+    it('does not count what calls no model', async () => {
+      const served = createServiceAgents(options({ rateLimit: { limit: 1 } }));
+      for (let i = 0; i < 3; i += 1) {
+        await answered(await served.models(send('/api/v1/models', 'user', undefined, 'GET')));
+        await answered(await served.agui(send('/api/ag-ui', 'user', undefined, 'GET')));
+        expect((await served.assistant(send('/api/assistant/chat', 'user', {}))).status).toBe(400);
+      }
+      calls = [{ name: 'delete_page', args: { id: 'p1' } }];
+      const out = await events(await served.assistant(send('/api/assistant/chat', 'user', { input: 'Delete page p1' })));
+      const pending = out.find((event) => event.type === 'pending_action')!;
+      await answered(await served.assistant(send(`/api/assistant/actions/${String(pending.id)}/confirm`, 'user')));
+      expect(deleted).toEqual(['p1']);
+    });
+
+    it('can be turned off, or use the service\'s own limiter', async () => {
+      const off = createServiceAgents(options({ rateLimit: false }));
+      for (let i = 0; i < 31; i += 1) {
+        await answered(await off.assistant(send('/api/assistant/chat', 'user', { input: 'Hello' })));
+      }
+      const keys: string[] = [];
+      const limiter = createRateLimiter();
+      const own = createServiceAgents(
+        options({
+          rateLimit: {
+            limiter: {
+              check: (key, opts) => {
+                keys.push(key);
+                return limiter.check(key, opts);
+              },
+              peek: (key, opts) => limiter.peek(key, opts),
+              reset: (key) => limiter.reset(key),
+            },
+          },
+        }),
+      );
+      await answered(await own.assistant(send('/api/assistant/chat', 'user', { input: 'Hello' })));
+      expect(keys).toEqual(['agents:wiki:default:uma']);
+    });
+
+    it.each([0, -1, 1.5, Number.NaN])('refuses a limit or window of %s', (value) => {
+      expect(() => createServiceAgents(options({ rateLimit: { limit: value } }))).toThrow(/rateLimit\.limit/);
+      expect(() => createServiceAgents(options({ rateLimit: { windowMs: value } }))).toThrow(/rateLimit\.windowMs/);
     });
   });
 });
