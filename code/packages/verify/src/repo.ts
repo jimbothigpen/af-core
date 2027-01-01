@@ -93,6 +93,12 @@ const ALIAS_RE = new RegExp(`(?<![\\w.-])/api/(${Object.keys(ALIASES).join('|')}
 const SKIPPED_DIRS = new Set(['.git', '.next', '.venv', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', 'venv', '__pycache__']);
 const SOURCE_EXTENSIONS = new Set(['.cjs', '.go', '.js', '.jsx', '.mjs', '.py', '.rs', '.sh', '.ts', '.tsx']);
 const TEST_PATH_RE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]+$|_test\.go$|(^|\/)test_[^/]+\.py$/;
+/** Manifest files of a non-Node component at a repository root. */
+const NON_NODE_MANIFESTS = [
+  'go.mod', 'go.work', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'pom.xml',
+  'build.gradle', 'build.gradle.kts', 'Gemfile', 'composer.json',
+];
+const NODE_IMAGE_RE = /^(?:docker\.io\/library\/)?node(?::|@|\/)/i;
 
 /** The template files packed at build; in this repository's sources, the template itself. */
 function standardFile(file: string): string {
@@ -214,12 +220,22 @@ function stages(dockerfile: string): { from: string; alias?: string; body: Instr
   return result;
 }
 
+/** Whether the Dockerfile at `root` belongs to a Node service and gets the Node image layout. */
+function nodeLayoutApplies(root: string, hasNodeManifest: boolean): boolean {
+  if (read(root, 'package.json') !== undefined) return true;
+  if (!hasNodeManifest) return false;
+  return !NON_NODE_MANIFESTS.some((file) => read(root, file) !== undefined);
+}
+
 function checkImage(dir: string, repoRoot: string, node: boolean, add: Add): void {
   const differs = (present: string, wanted: string): void => add(4, 'Dockerfile', present, wanted);
-  const dockerfile = read(dir, 'Dockerfile') ?? (repoRoot === dir ? undefined : read(repoRoot, 'Dockerfile'));
+  const own = read(dir, 'Dockerfile');
+  const dockerfile = own ?? (repoRoot === dir ? undefined : read(repoRoot, 'Dockerfile'));
   if (dockerfile === undefined) return differs('missing', 'Dockerfile');
+  const root = own !== undefined ? dir : repoRoot;
   const all = stages(dockerfile);
   const image = stages(standardFile('Dockerfile'))[0]!.from;
+  const nodeLayout = nodeLayoutApplies(root, node);
 
   // The final image holds what its own stage and the stages it starts from set.
   const chain: Instruction[] = [];
@@ -229,21 +245,26 @@ function checkImage(dir: string, repoRoot: string, node: boolean, add: Add): voi
     chain.unshift(...stage.body);
     index = all.slice(0, index).findLastIndex((earlier) => earlier.alias === stage.from.toLowerCase());
   }
-  if (node) {
-    const aliases = new Set(all.flatMap((stage) => stage.alias ?? []));
-    const others = new Set(all.map((stage) => stage.from).filter((from) => from !== 'scratch' && !aliases.has(from.toLowerCase())));
+  const aliases = new Set(all.flatMap((stage) => stage.alias ?? []));
+  const others = new Set(all.map((stage) => stage.from).filter((from) => from !== 'scratch' && !aliases.has(from.toLowerCase())));
+  if (nodeLayout) {
     for (const from of others) if (from !== image) differs(`FROM ${from}`, `FROM ${image}`);
+  } else {
+    // Another language's component keeps its own base images; a Node stage still uses the template's.
+    for (const from of others) if (NODE_IMAGE_RE.test(from) && from !== image) differs(`FROM ${from}`, `FROM ${image}`);
   }
-  const last = (name: string): string | undefined => chain.findLast((step) => step.name === name)?.args;
-  const user = last('USER');
-  if (user !== 'node' && user !== 'node:node') differs(user ? `USER ${user}` : 'no USER', 'USER node');
-  const ports = chain.filter((step) => step.name === 'EXPOSE').flatMap((step) => step.args.split(/\s+/));
-  if (!ports.some((port) => port === '3000' || port === '3000/tcp')) {
-    differs(ports.length ? `EXPOSE ${ports.join(' ')}` : 'no EXPOSE', 'EXPOSE 3000');
-  }
-  const health = last('HEALTHCHECK');
-  if (!health || !/\/api\/health(?![\w/-])/.test(health)) {
-    differs(health ? `HEALTHCHECK ${health}` : 'no HEALTHCHECK', 'HEALTHCHECK on /api/health');
+  if (nodeLayout) {
+    const last = (name: string): string | undefined => chain.findLast((step) => step.name === name)?.args;
+    const user = last('USER');
+    if (user !== 'node' && user !== 'node:node') differs(user ? `USER ${user}` : 'no USER', 'USER node');
+    const ports = chain.filter((step) => step.name === 'EXPOSE').flatMap((step) => step.args.split(/\s+/));
+    if (!ports.some((port) => port === '3000' || port === '3000/tcp')) {
+      differs(ports.length ? `EXPOSE ${ports.join(' ')}` : 'no EXPOSE', 'EXPOSE 3000');
+    }
+    const health = last('HEALTHCHECK');
+    if (!health || !/\/api\/health(?![\w/-])/.test(health)) {
+      differs(health ? `HEALTHCHECK ${health}` : 'no HEALTHCHECK', 'HEALTHCHECK on /api/health');
+    }
   }
   const labels = new Set(chain.filter((step) => step.name === 'LABEL').flatMap((step) =>
     [...step.args.matchAll(/"?([\w.-]+)"?(?:=|\s+)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+)/g)]
@@ -498,8 +519,14 @@ function checkAddresses(dir: string, add: Add): void {
 
 function checkWorkflows(repoRoot: string, add: Add): void {
   const workflow = read(repoRoot, WORKFLOW);
+  if (workflow === undefined) {
+    add(11, WORKFLOW, 'missing', 'the template\'s file unchanged');
+    return;
+  }
+  // The template runs npm at the repository root; a non-Node root keeps its own CI workflow.
+  if (read(repoRoot, 'package.json') === undefined) return;
   if (workflow !== standardFile(WORKFLOW)) {
-    add(11, WORKFLOW, workflow === undefined ? 'missing' : 'differs from the template', 'the template\'s file unchanged');
+    add(11, WORKFLOW, 'differs from the template', 'the template\'s file unchanged');
   }
 }
 

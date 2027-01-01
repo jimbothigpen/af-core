@@ -72,7 +72,7 @@ Use core's logger. Emit one JSON line per event with service, version, and reque
 
 ## 11. CI
 
-Keep `.github/workflows/ci.yml` from the template unchanged. Extra `.yml`/`.yaml` workflows beside it (for example `release.yml`) are allowed without a rule-11 exception; changing or removing `ci.yml` needs one.
+Keep `.github/workflows/ci.yml` from the template unchanged when the repository root is a Node service (has `package.json`). A repository root without `package.json` must have `.github/workflows/ci.yml`, but its content may differ from the template, which runs `npm` at that root. Extra `.yml`/`.yaml` workflows beside it (for example `release.yml`) are allowed without a rule-11 exception; changing or removing `ci.yml` needs one when the template applies.
 
 ## 12. Other languages and headless services
 
@@ -126,7 +126,7 @@ In af-keys no agent tool may create keys or change rights. Core's data agent ref
 - A service needs no persistent disk: the default `af-verify` check `local-state` fails on a `VOLUME` line in any of its Dockerfiles. See [no persistent disk](upgrade-no-persistent-disk.md).
 - Every service that depends on core offers every standard model role in settings, web interface or not, even when it has no use for it: the default `af-verify` check `model-roles` fails when one is not declared. `defineModelRoles` always includes them; `defineRoleCatalogue` and `defineServiceRoles` lists must name all of them, or an approved exception goes into `af-verify.json` under `modelRoles.exceptions`.
 - Rule 9 reads the addresses of Next.js routes (accepting `/api/a2a` and `/api/user/preferences` as core-owned routes). It also finds other names for core's addresses (such as `/api/api-keys` or `/api/healthz`) written in source files; tests are not read. Plural nouns are judged by spelling, and only in Next.js routes.
-- A service without `package.json` is in another language: rules 2 and 3, the `.mjs` configuration files and the Node image of rule 4 are not checked (rule 12).
+- A service without `package.json` is in another language: rules 2 and 3, the `.mjs` configuration files and the Node image layout of rule 4 (`FROM` the Node image, `USER node`, `EXPOSE 3000` and `HEALTHCHECK` on `/api/health`; the OCI labels still apply) are not checked (rule 12). In a mixed-language repository with `--repo-root`, a Dockerfile at a non-Node repository root gets the same treatment, while a Node stage in it still uses the template's Node image and a Dockerfile of the Node service in the code root keeps all Node rules.
 
 An exception approved by the operator goes into `af-verify.json`, in the form of the alignment exceptions. The id is `rule-<n>`; `files` lists paths or `dir/*` and covers only findings of that rule in those files. A path without a finding is an error.
 
