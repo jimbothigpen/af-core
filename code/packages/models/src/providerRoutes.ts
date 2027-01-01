@@ -189,6 +189,7 @@ function redactProviderConfig(
 function originOf(value: unknown): string | null {
   if (typeof value !== 'string' || !URL.canParse(value)) return null;
   const url = new URL(value);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   return `${url.protocol}//${url.host}`;
 }
 
@@ -196,8 +197,23 @@ function originOf(value: unknown): string | null {
 function changesAddress(
   incoming: Record<string, unknown>,
   existing: Record<string, unknown>,
+  secretKeys: ReadonlySet<string>,
 ): boolean {
-  return Object.keys({ ...existing, ...incoming }).some((key) => originOf(incoming[key]) !== originOf(existing[key]));
+  const keys = new Set([...Object.keys(existing), ...Object.keys(incoming)]);
+  for (const key of keys) {
+    if (isSecretConfigKey(key, secretKeys)) continue;
+    if (originOf(incoming[key]) !== originOf(existing[key])) return true;
+  }
+  return false;
+}
+
+function hasStoredSecretValue(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== '';
+}
+
+/** A real stored key; the placeholder for a provider without a key is not one. */
+function isStoredKeyValue(value: unknown): boolean {
+  return hasStoredSecretValue(value) && value !== 'not-needed';
 }
 
 function resolveRedactedConfigValues(
@@ -206,19 +222,44 @@ function resolveRedactedConfigValues(
   secretKeys: ReadonlySet<string>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...incoming };
-  const moved = changesAddress(incoming, existing);
-  for (const [key, value] of Object.entries(incoming)) {
-    if (isSecretConfigKey(key, secretKeys) && value === REDACTED) {
+  const moved = changesAddress(incoming, existing, secretKeys);
+  const candidateKeys = new Set<string>(secretKeys);
+  for (const key of [...Object.keys(existing), ...Object.keys(incoming)]) {
+    if (isSecretConfigKey(key, secretKeys)) candidateKeys.add(key);
+  }
+  for (const key of candidateKeys) {
+    const hasIncoming = Object.hasOwn(incoming, key);
+    const value = hasIncoming ? incoming[key] : undefined;
+    const existingValue = existing[key];
+
+    // JSON null is the explicit clear action: the key is removed from the config.
+    if (hasIncoming && value === null) {
+      delete out[key];
+      continue;
+    }
+
+    // An omitted or empty key keeps the stored value.
+    if (!hasIncoming || value === '') {
+      if (!hasStoredSecretValue(existingValue)) continue;
+      // A stored key goes only to the origin it was entered for.
+      if (moved && isStoredKeyValue(existingValue)) {
+        throw new PublicError(400, 'validation_error', `Enter "${key}" again for a new address`);
+      }
+      out[key] = existingValue;
+      continue;
+    }
+
+    if (value === REDACTED) {
       // A stored key goes only to the origin it was entered for.
       if (moved) throw new PublicError(400, 'validation_error', `Enter "${key}" again for a new address`);
-      if (typeof existing[key] !== 'string' || existing[key] === '') {
+      if (typeof existingValue !== 'string' || existingValue === '') {
         throw new PublicError(
           400,
           'validation_error',
           `Cannot preserve redacted secret for "${key}" without an existing value`,
         );
       }
-      out[key] = existing[key];
+      out[key] = existingValue;
     }
   }
   return out;
