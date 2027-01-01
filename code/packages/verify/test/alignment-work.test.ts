@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { catalogue } from '../../core/src/contract/catalogue.js';
+import { catalogue } from '@agent-fabric/core/contract';
 import { checkAlignment } from '../src/alignment.js';
 
 const dirs: string[] = [];
