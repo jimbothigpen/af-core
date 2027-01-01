@@ -1598,3 +1598,82 @@ describe('sessions: core session store and own revocation', () => {
     expect(excepted.item.state).toBe('excepted');
   });
 });
+
+const shipped = (id: string): CatalogueEntry => catalogue.find((item) => item.id === id)!;
+
+describe('db-pagination: core list routes count as use', () => {
+  const pagination = shipped('db-pagination');
+  const run = (source: string): AlignmentReport => checkAlignment(service({ 'src/routes.ts': source }), [pagination]);
+
+  it.each(['createApiKeyRoutes', 'createApiKeyHandlers', 'handleListApiKeys', 'createAuditRoutes', 'handleListAudit'])(
+    'is used when %s is mounted',
+    (name) => {
+      const report = run(`import { ${name} } from '@agent-fabric/core/auth';\nexport const GET = ${name}({} as never);`);
+      expect(report.errors).toEqual([]);
+      expect(state(report, 'db-pagination')).toBe('used');
+    },
+  );
+
+  it('does not count an import that mounts nothing', () => {
+    const report = run(`
+      import { createApiKeyRoutes } from '@agent-fabric/core/auth';
+      import type { createAuditRoutes } from '@agent-fabric/core/auth';
+      import '@agent-fabric/core/auth';
+    `);
+    expect(state(report, 'db-pagination')).toBe('unanswered');
+  });
+});
+
+describe('webhook-delivery: createMcpHandler event webhooks count as use', () => {
+  const delivery = shipped('webhook-delivery');
+  const run = (files: Record<string, string>): AlignmentReport => checkAlignment(service(files), [delivery]);
+  const from = `import { createMcpHandler } from '@agent-fabric/core/mcp';\n`;
+  const hooks = '{ store, isStillAllowed: () => true }';
+
+  it.each([
+    ['inline options', `${from}createMcpHandler({ eventOptions: { webhooks: ${hooks} } });`],
+    ['an aliased import', `import { createMcpHandler as mcp } from '@agent-fabric/core/mcp';\nmcp({ eventOptions: { webhooks: ${hooks} } });`],
+    ['a namespace import', `import * as mcp from '@agent-fabric/core/mcp';\nmcp.createMcpHandler({ eventOptions: { webhooks: ${hooks} } });`],
+    ['options held in constants', `${from}const webhooks = ${hooks};\nconst eventOptions = { webhooks };\nconst options = { name: 'x', eventOptions };\ncreateMcpHandler(options);`],
+    ['a conditional spread', `${from}createMcpHandler({ ...(store ? { eventOptions: { webhooks: ${hooks} } } : {}) });`],
+    ['a conditional value', `${from}createMcpHandler({ eventOptions: { webhooks: store ? ${hooks} : undefined } });`],
+    ['a local function', `${from}function eventOptions() { return { webhooks: ${hooks} }; }\ncreateMcpHandler({ eventOptions: eventOptions() });`],
+  ])('is used with %s', (_label, source) => {
+    const report = run({ 'src/mcp.ts': source });
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'webhook-delivery')).toBe('used');
+    expect(report.entries[0]!.used).toEqual([expect.stringMatching(/^src\/mcp\.ts:\d+$/)]);
+  });
+
+  it('follows options imported from another file of the service', () => {
+    const report = run({
+      'src/events.ts': `export const eventOptions = { webhooks: ${hooks} };`,
+      'src/app/api/mcp/route.ts': `${from}import { eventOptions as events } from '@/events';\ncreateMcpHandler({ eventOptions: events });`,
+    });
+    expect(state(report, 'webhook-delivery')).toBe('used');
+  });
+
+  it.each([
+    ['no eventOptions', `${from}createMcpHandler({ name: 'x' });`],
+    ['eventOptions without webhooks', `${from}createMcpHandler({ eventOptions: { heartbeatMs: 1000 } });`],
+    ['webhooks set to undefined', `${from}createMcpHandler({ eventOptions: { webhooks: undefined } });`],
+    ['webhooks overwritten by a later property', `${from}const base = { eventOptions: { webhooks: ${hooks} } };\ncreateMcpHandler({ ...base, eventOptions: {} });`],
+    ['an import that configures nothing', `${from}export const eventOptions = { webhooks: ${hooks} };`],
+    ['another createMcpHandler', `import { createMcpHandler } from '@modelcontextprotocol/server';\ncreateMcpHandler({ eventOptions: { webhooks: ${hooks} } });`],
+  ])('is unanswered with %s', (_label, source) => {
+    expect(state(run({ 'src/mcp.ts': source }), 'webhook-delivery')).toBe('unanswered');
+  });
+
+  it('does not count a test file', () => {
+    const report = run({ 'test/mcp.test.ts': `${from}createMcpHandler({ eventOptions: { webhooks: ${hooks} } });` });
+    expect(state(report, 'webhook-delivery')).toBe('unanswered');
+  });
+
+  it('still flags a sender of the service beside the configuration', () => {
+    const report = run({
+      'src/mcp.ts': `${from}createMcpHandler({ eventOptions: { webhooks: ${hooks} } });`,
+      'src/send.ts': `import { createHmac } from 'node:crypto';\nexport async function sendWebhook(url: string, body: string) {\n  const signature = createHmac('sha256', 'k').update(body).digest('hex');\n  await fetch(url, { method: 'POST', body, headers: { 'x-signature': signature } });\n}`,
+    });
+    expect(state(report, 'webhook-delivery')).toBe('own');
+  });
+});
