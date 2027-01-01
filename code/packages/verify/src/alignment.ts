@@ -1109,15 +1109,46 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'hand-written tsvector columns and GIN indexes': strings(/\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery)\b|\bUSING\s+GIN\b/i),
   'custom SQLite FTS5 tables and triggers': strings(/\bUSING\s+fts5\b|\bfts5\s*\(/i),
   'ts_rank/bm25 query builders': strings(/\b(?:ts_rank(?:_cd)?|bm25)\s*\(/i),
+  'hand-written pgTable / sqliteTable copies': (scan) => {
+    const pg = calls(/^pgTable$/)(scan);
+    const sqlite = calls(/^sqliteTable$/)(scan);
+    return pg.length > 0 && sqlite.length > 0 ? [pg[0]!] : [];
+  },
+  'ad-hoc dialect value mappers': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:booleanToInt|intToBoolean|isoTextToTimestamp|toBoolean|toJsonText)$/i.test(node.name?.text ?? '')),
+  'custom HA startup checks': strings(/\bpg_is_in_recovery\b/i),
+  'SQLite replica guard': strings(/\b(?:replica|read[_-]?only).*sqlite|sqlite.*(?:replica|read[_-]?only)/i),
+  'error.message of a pg or SQLite error in a response': strings(/\b(?:SQLITE_(?:CONSTRAINT|BUSY|ERROR)|23505|23503|duplicate key value violates unique constraint)\b/i),
+  'custom SQL or connection-string scrubbing': strings(/postgres(?:ql)?:\/\/[^'"\s]+@|sqlite:\/\/\//i),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
 const WORK_RULE_IDS = new Set<string>([
+  'db-client',
+  'db-migrations',
+  'db-table-shape',
+  'db-transactions',
+  'db-tenancy',
+  'db-topology',
+  'db-errors',
+  'db-pagination',
   'db-full-text-search',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */
-const WORK_DETECTORS: Readonly<Record<string, (context: Context) => AlignmentFinding[]>> = {};
+const WORK_DETECTORS: Readonly<Record<string, (context: Context) => AlignmentFinding[]>> = {
+  'db-pagination': ({ scans }) =>
+    scans
+      .filter(({ source }) => !TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file))
+      .flatMap((scan) => {
+        const lines = nodes((node) =>
+          /cursor/i.test(surroundingFunction(node)) &&
+          /(?:Buffer\.from|toString)\s*\(/.test(node.getText()) &&
+          /base64/i.test(node.getText()))(scan);
+        return lines.length > 0 ? [{ replaces: 'custom base64 JSON cursor helpers', file: scan.source.file, line: lines[0]! }] : [];
+      }),
+};
 
 const hasWorkRule = (id: string): boolean => WORK_RULE_IDS.has(id) || id in WORK_DETECTORS;
 

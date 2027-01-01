@@ -1676,7 +1676,7 @@ describe('db-pagination: core list routes count as use', () => {
       import type { createAuditRoutes } from '@agent-fabric/core/auth';
       import '@agent-fabric/core/auth';
     `);
-    expect(state(report, 'db-pagination')).toBe('unanswered');
+    expect(state(report, 'db-pagination')).toBe('not-applicable');
   });
 });
 

@@ -59,3 +59,23 @@ it('always asks for embedded agents, chat, A2A, models and settings including he
     expect(checkAlignment(service(), [entry]).entries[0]!.state, id).toBe('unanswered');
   }
 });
+
+it('detects own work or marks not-applicable for db-* group (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['db-client', { 'src/db.ts': 'import { Pool } from "pg"; export const p = new Pool();' }],
+    ['db-migrations', { 'src/migrate.ts': 'await db.query("SELECT pg_advisory_lock(1)");' }],
+    ['db-table-shape', { 'src/schema.ts': 'const a = pgTable("x", {}); const b = sqliteTable("x", {});' }],
+    ['db-transactions', { 'src/tx.ts': 'import Database from "better-sqlite3"; import { Mutex } from "async-mutex"; void [Database, Mutex];' }],
+    ['db-tenancy', { 'src/tenant.ts': 'await db.query("SET LOCAL app.tenant_id = $1", [id]);' }],
+    ['db-topology', { 'src/ha.ts': 'await db.query("SELECT pg_is_in_recovery()");' }],
+    ['db-errors', { 'src/err.ts': 'if (err.code === "23505") return Response.json({ error: "dup" }, { status: 409 });' }],
+    ['db-pagination', { 'src/page.ts': 'export function encodeCursor(v: unknown) { return Buffer.from(JSON.stringify(v)).toString("base64"); }' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});
