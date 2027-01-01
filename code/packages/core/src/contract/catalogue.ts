@@ -969,7 +969,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/ops': ['UiDisabledError', 'assertUiEnabled', 'createUiGate', 'isApiOrSystemPath', 'isUiEnabled'],
     },
-    appliesWhen: 'The service serves a web UI that can be disabled via AF_UI_ENABLED.',
+    appliesWhen: 'The service serves a web UI that can be disabled via UI_ENABLED.',
     replaces: ['custom AF_UI_ENABLED middleware checks'],
     required: false,
   }),

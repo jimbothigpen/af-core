@@ -1,6 +1,6 @@
 # Upgrading from 0.4.27 to the next release
 
-The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents.
+The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role, and `local-state` is stricter; both are Breaking (see step 9).
 
 The example is `code/template`: `src/lib/assistant.ts`, `src/lib/examples.ts`, `src/lib/models.ts` and the routes under `src/app`.
 
@@ -33,11 +33,11 @@ The role `admin` covers every right. Core does not give signed-in people data ri
 `createServiceAgents` throws `DataAgentToolError` for:
 
 - a tool without a `right`, or with a right of another service;
-- a right in the `config`, `keys`, `rights` or `admin` area;
+- a right in the `config`, `settings`, `keys`, `rights` or `admin` area;
 - the tool names `list_settings`, `read_setting` and `propose_config_diff`;
 - a write or delete tool marked `readOnly`.
 
-In af-keys no tool may create keys or change rights. Core judges the declared right only.
+In af-keys core accepts only read tools: a tool whose right verb is not `read`, or that is marked `destructive`, throws `DataAgentToolError`. Core judges what the tool declares (`right`, `destructive`), not what `execute` does, so a tool declared as a read must change nothing.
 
 ```ts
 import type { AgentSkill, AgentTool } from '@agent-fabric/core/agent';
@@ -117,7 +117,9 @@ export const agents = createServiceAgents({
 });
 ```
 
-Optional: `env`, `publicUrl` (the base URL in the agent card; else `PUBLIC_URL`, else the origin of the request) and `onError`.
+Optional: `env`, `publicUrl` (the base URL in the agent card; else `PUBLIC_URL`, else the origin of the request), `rateLimit` and `onError`.
+
+Messages that reach a model are limited to 30 a minute per actor, over the Assistant, chat completions, AG-UI and A2A together; over the limit the answer is `429` with `Retry-After`. Change it with `rateLimit: { limit, windowMs, limiter }` or turn it off with `rateLimit: false`. The default limiter counts per process.
 
 Each property of the result is a handler taking a `Request`. In Next.js, each route file exports the methods below and calls the handler:
 
@@ -133,7 +135,7 @@ Each property of the result is a handler taking a `Request`. In Next.js, each ro
 
 Every exported request method of a protocol route has to use the handler. Remove the service's own code at these addresses. `createServiceAgents` does not serve `/api/ag-ui/{mode}`; keep `createAgUiHandler` for it.
 
-The protocol and A2A addresses answer with the caller's rights. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They have no rate limit or audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](../../code/packages/core/README.md#both-agents-in-one-call).
+The protocol and A2A addresses answer with the caller's rights. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They share the rate limit above. They have no audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](../../code/packages/core/README.md#both-agents-in-one-call).
 
 ## 6. Show the Assistant to everyone
 
@@ -159,15 +161,40 @@ To leave an address out, get the operator's approval and add it to `agentSurface
 
 ```bash
 npx af-verify .
-npx af-verify --only agent-surfaces,settings-sections,local-state,repo .
+npx af-verify --only agent-surfaces,settings-sections,model-roles,local-state,repo .
+```
+
+When the Node service is in a subfolder of a mixed-language repository (for example `web/`), give the code root as the directory and the repository root with `--repo-root`:
+
+```bash
+npx af-verify --repo-root . web
 ```
 
 | Check | Since 0.4.27 | What fails |
 | --- | --- | --- |
 | `agent-surfaces` | new, runs by default | a service with a web interface on core that does not serve one of the addresses in step 5 with core's handlers. See the [service standard](./service-standard.md#agents-and-protocol-addresses). |
 | `repo`, rule 9 (`--strict-repo`) | stricter | a protocol route that imports a core handler without using it, or answers one of its request methods itself. Handlers of `createServiceAgents` are accepted, directly or through a local module. |
-| `settings-sections`, `modelRoles` | unchanged | a missing Models section or `/api/model-roles` route. There is no separate check named `model-roles`. |
-| `local-state` | unchanged | a `VOLUME` line in a Dockerfile, or `AF_TEST_ALLOW_LOCAL_STATE` in a Dockerfile, compose file, service spec or env example. See [no persistent disk](./upgrade-no-persistent-disk.md). |
+| `settings-sections`, `modelRoles` | unchanged | a missing Models section or `/api/model-roles` route. |
+| `model-roles` | **Breaking**: new, runs by default | a standard model role that is not declared. See below. |
+| `local-state` | **Breaking**: stricter | a `VOLUME` line in a Dockerfile, or a file that sets or passes through `AF_TEST_ALLOW_LOCAL_STATE`. See below. |
+
+### Breaking: `model-roles` requires every standard model role
+
+Every service that depends on `@agent-fabric/core` (also in `peerDependencies`), with a web interface or not, declares all standard model roles in its settings: `agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr` and `pii_guard`. This holds for a role the service has no use for; `unused` is never a reason.
+
+- `defineModelRoles(service, { own })` always includes them.
+- A `defineRoleCatalogue` list names every standard role or spreads `[...STANDARD_MODEL_ROLES]`.
+- A `defineServiceRoles` list names every standard role or passes `STANDARD_MODEL_ROLES.map((r) => r.key)`.
+
+To leave a role out, get the operator's approval and add it to `modelRoles.exceptions` (`id`, `reason`, `approvedBy`) in `af-verify.json`.
+
+### Breaking: `local-state` reads more files
+
+The check now also fails when one of these sets or passes through `AF_TEST_ALLOW_LOCAL_STATE` (or `_FILE`): `.env`, `.env.*`, `*.sh`, `.github/workflows/`, a compose `environment:` list entry, or a container run flag (`-e`, `--env`). Remove the setting; there are no exceptions. A file or `grep` guard that only mentions the name no longer fails. With `--repo-root`, `local-state` and `scrub` scan the repository root too. See [no persistent disk](./upgrade-no-persistent-disk.md).
+
+### Switching off the web interface
+
+A service sets `UI_ENABLED=false`. `createUiGate` and `isUiEnabled` read `UI_ENABLED`, not `AF_UI_ENABLED`: rename a setting of that name, and replace own checks of it with core's gate.
 
 ## 10. Try it
 

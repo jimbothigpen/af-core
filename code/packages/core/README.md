@@ -393,9 +393,10 @@ const { assistant, agents, chatCompletions, models, agui, a2a, agentCard } = cre
 `assistant` serves `/api/assistant/*` (see One Assistant) and `agents` serves
 `GET /api/agents` and `PATCH /api/agents/{key}` for the agents `settings` and
 `data`. Run core migrations first. A tool the data agent may not have throws
-`DataAgentToolError` here. For af-keys a tool with a right in the `keys`,
-`rights` or `config` area is such a tool; the check rests on the right the tool
-declares, so a tool that creates keys or changes rights must declare it there.
+`DataAgentToolError` here. For af-keys core accepts only read tools, and every
+service is refused a right in the `config`, `settings`, `keys`, `rights` or
+`admin` area. The check rests on what the tool declares (`right`, `destructive`),
+so a tool declared as a read must change nothing.
 
 Turning the data agent off in Settings > Agents refuses its chat and confirm
 (`409 agent_disabled`); rejecting a pending action still works. Its saved
