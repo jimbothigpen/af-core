@@ -79,6 +79,21 @@ describe('agent-surfaces', () => {
     expect(errors(withAgents())).toBe('');
   });
 
+  it('passes a service with its own A2A skills and methods, whose route also answers GET', () => {
+    const lib = `import { A2aError } from '@agent-fabric/core/a2a';
+import { createServiceAgents } from '@agent-fabric/core/agent';
+const agents = createServiceAgents({
+  a2a: {
+    skills: [{ id: 'add-task', right: 'x:tasks:write', handler: () => 'added' }],
+    methods: { GetTask: { right: 'x:tasks:read', handler: () => { throw new A2aError(-32001, 'No such task'); } } },
+  },
+});
+export const handle = (address: keyof typeof agents, request: Request) => agents[address](request);
+`;
+    const route = mounted('a2a') + "export const GET = (request: Request) => handle('a2a', request);\n";
+    expect(errors({ ...withAgents(), 'src/lib/assistant.ts': lib, [file('a2a')]: route })).toBe('');
+  });
+
   it('passes a service that mounts the same handlers directly from core', () => {
     expect(errors(withCore())).toBe('');
   });

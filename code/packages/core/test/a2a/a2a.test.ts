@@ -587,4 +587,37 @@ describe('@agent-fabric/core/a2a', () => {
     expect(auditsCancel).toHaveLength(1);
     expect(auditsCancel[0]).toMatchObject({ ok: true, action: 'a2a.task.subscribe' });
   });
+
+  it('dispatches the methods of a service and refuses core method names', async () => {
+    const skills = createExampleSkills();
+    const authorize = () => ({ subject: 'uma', tenantId: 'acme' });
+    const handler = createA2aHandler({
+      skills,
+      authorize,
+      methods: { 'tasks/get': (params, context) => ({ params, tenant: context.tenantId }), 'tasks/none': () => undefined },
+    });
+    const call = (method: string) =>
+      handler(
+        new Request('https://example.test/api/a2a', {
+          method: 'POST',
+          body: JSON.stringify({ jsonrpc: '2.0', id: 7, method, params: { id: 't1' } }),
+        }),
+      ).then((response) => response.json());
+
+    expect(await call('tasks/get')).toEqual({ jsonrpc: '2.0', id: 7, result: { params: { id: 't1' }, tenant: 'acme' } });
+    expect(await call('tasks/none')).toEqual({ jsonrpc: '2.0', id: 7, result: null });
+    expect(await call('toString')).toMatchObject({ error: { code: A2A_JSONRPC_ERROR_CODES.METHOD_NOT_FOUND } });
+
+    for (const name of ['SendMessage', 'SendStreamingMessage', 'SubscribeToTask']) {
+      expect(() => createA2aHandler({ skills, authorize, methods: { [name]: () => null } })).toThrow(name);
+    }
+    expect(() =>
+      createA2aHandler({
+        skills,
+        authorize,
+        methods: { GetTask: () => null },
+        tasks: { getTask: () => { throw new Error('unused'); } },
+      }),
+    ).toThrow('GetTask');
+  });
 });
