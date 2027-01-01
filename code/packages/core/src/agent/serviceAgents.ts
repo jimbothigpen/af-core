@@ -25,6 +25,7 @@ import type { AssistantRouteAction } from './assistantRoutes.js';
 import { createDataAgent, dataAgentDefinition } from './dataAgent.js';
 import type { DataAgentRouteAction } from './dataAgentRoutes.js';
 import { createAgentDefinitionRoutes, type AgentDefinitionRouteAction } from './definitionRoutes.js';
+import { createGatewayRerankEndpoint } from './knowledgeRerank.js';
 import type { ServiceA2aOptions } from './serviceA2a.js';
 import { createServiceProtocols } from './serviceProtocols.js';
 import { SETTINGS_AGENT_DEFINITION } from './settingsAgent.js';
@@ -131,11 +132,18 @@ function savedModelRoles(service: string, db: DbClient, env: NodeJS.ProcessEnv) 
   return {
     load: () => saved.load(),
     getSlot: (role: string) => roles.getSlot(role as StandardModelRoleKey),
-    resolveRole: (role: string) =>
-      roles.resolveRole(role as StandardModelRoleKey, {
+    resolveRole: (role: string) => {
+      if (role === 'reranker') return undefined;
+      return roles.resolveRole(role as StandardModelRoleKey, {
         createModel: (target) =>
           target.providerId ? undefined : new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey),
-      }),
+      });
+    },
+    resolveReranker: () => {
+      const slot = roles.getSlot('reranker');
+      if (!slot.enabled || slot.error || slot.targets.length === 0) return undefined;
+      return createGatewayRerankEndpoint(slot.targets, env);
+    },
   };
 }
 

@@ -45,6 +45,7 @@ import {
   type DataAgentConfirmedAction,
 } from './dataAgent.js';
 import { NoModelForRoleError } from './settingsAgent.js';
+import { rankKnowledgeEntries } from './knowledgeRerank.js';
 import { paragraphsAroundTools } from './paragraphs.js';
 import { toToolActor } from './runner.js';
 import { createSseResponse, resolvePublicAgentError } from './sse.js';
@@ -381,10 +382,18 @@ export async function handleDataAgentChat(
       .filter(Boolean)
       .join('\n\n');
 
+    await options.beforeModelCall?.(actor);
+
+    const modelRole = options.modelRole ?? DATA_AGENT_DEFINITION.modelRole;
+    const knowledge =
+      options.knowledge && options.knowledge.length >= 2 && options.modelRoles.resolveRole(modelRole)
+        ? await rankKnowledgeEntries(options.knowledge, safeInput, options.modelRoles, request.signal)
+        : options.knowledge;
+
     const agent = createDataAgent({
       service,
       tools: options.tools,
-      ...(options.knowledge ? { knowledge: options.knowledge } : {}),
+      ...(knowledge ? { knowledge } : {}),
       actor: toDataAgentActor(actor, tenantId),
       modelRoles: options.modelRoles,
       ...(options.modelRole ? { modelRole: options.modelRole } : {}),
@@ -392,8 +401,6 @@ export async function handleDataAgentChat(
       tenantId,
       onError: (error) => report(options, error, 'chat'),
     });
-
-    await options.beforeModelCall?.(actor);
 
     let agentStream;
     try {
