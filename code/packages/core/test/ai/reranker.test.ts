@@ -6,6 +6,7 @@ import {
   RERANK_SKIP_THRESHOLD,
   RERANK_TIMEOUT_MS,
   createReranker,
+  type Reranker,
   type RerankEndpoint,
 } from '../../src/ai/reranker.js';
 import type { ChatCompletionResult, ChatModel, ChatRequest } from '../../src/ai/client.js';
@@ -423,35 +424,31 @@ describe('createReranker with a /rerank endpoint', () => {
   expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
 });
 
-it('sanitizes a thrown chat fallback error', async () => {
-  const model = new FakeChatModel('chat', [new Error('private server text at redis.example.test')]);
-  const result = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
-  expect(model.requests).toHaveLength(1);
-  expect(result).toMatchObject({ failOpen: true, reason: 'failed' });
-  expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
-});
+  it('takes one model: a failed /rerank keeps the input order and asks no other model', async () => {
+    const other = new FakeChatModel('chat', [chatScores]);
+    const withExtra = createReranker as (...args: unknown[]) => Reranker;
+    const result = await withExtra(endpoint('HTTP 404'), other).rerank({ query: QUERY, documents: docs(4) });
+    expect(other.requests).toHaveLength(0);
+    expect(result).toMatchObject({ reranked: false, failOpen: true, reason: 'HTTP 404' });
+    expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+  });
 
-it('asks the chat model when the endpoint cannot rerank', async () => {
+  it('reorders with a chat model as the one argument', async () => {
     const model = new FakeChatModel('chat', [chatScores]);
-    const result = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
+    const result = await createReranker(model).rerank({ query: QUERY, documents: docs(4) });
+    expect(model.requests).toHaveLength(1);
     expect(result).toMatchObject({ reranked: true, failOpen: false });
     expect(result.results.map((r) => r.index)).toEqual([2, 1, 0, 3]);
   });
 
-  it('does not ask the chat model when the endpoint reorders or is busy', async () => {
-    const model = new FakeChatModel('chat', [chatScores]);
-    await createReranker(endpoint(), model).rerank({ query: QUERY, documents: docs(4) });
-    const busy = await createReranker(endpoint('busy'), model).rerank({ query: QUERY, documents: docs(4) });
-    expect(busy).toMatchObject({ failOpen: true, reason: 'busy' });
-    expect(model.requests).toHaveLength(0);
+  it('keeps the input order and reports a reason when the chat model fails', async () => {
+    const model = new FakeChatModel('chat', [new Error('private server text at redis.example.test')]);
+    const result = await createReranker(model).rerank({ query: QUERY, documents: docs(4) });
+    expect(result).toMatchObject({ reranked: false, failOpen: true, reason: 'failed' });
+    expect(result.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
   });
 
   it('reports a model that can neither rerank nor chat', async () => {
-    const model = new FakeChatModel('embedding-only', [completion({ content: 'no' })]);
-    const both = await createReranker(endpoint('HTTP 404'), model).rerank({ query: QUERY, documents: docs(4) });
-    expect(both).toMatchObject({ reranked: false, failOpen: true, reason: 'failed' });
-    expect(both.results.map((r) => r.index)).toEqual([0, 1, 2, 3]);
-
     const none = await createReranker({ model: 'x' } as unknown as RerankEndpoint).rerank({
       query: QUERY,
       documents: docs(4),
