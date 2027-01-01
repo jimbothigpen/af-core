@@ -11,6 +11,7 @@ import {
   type EncryptionOptions,
 } from './crypto.js';
 import type { SettingsSchema } from './schema.js';
+import { redactDbError } from '../db/errors.js';
 
 /**
  * Runtime configuration manager.
@@ -688,7 +689,7 @@ export class ConfigManager {
         if (this.activeBackgroundReload === reload) {
           this.activeBackgroundReload = null;
         }
-        console.warn('ConfigManager background reload failed; scheduling retry', err);
+        console.warn('ConfigManager background reload failed; scheduling retry', redactDbError(err));
         if (!this.subscribed || this.subscribeGeneration !== generation) return;
         this.scheduleRetry(generation);
       },

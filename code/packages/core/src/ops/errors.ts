@@ -329,7 +329,7 @@ export function publicError(
 
   const requestId = options?.requestId || randomUUID();
   const logger = options?.logger ?? getDefaultErrorLogger();
-  logger.error(options?.logMessage ?? 'Unhandled error', {
+  logger.error(redactSensitiveFields(options?.logMessage ?? 'Unhandled error'), {
     requestId,
     error: redactSensitiveFields(err),
   });

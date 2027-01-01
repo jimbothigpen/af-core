@@ -16,6 +16,7 @@ import type {
   TransactionClient,
   WithTransactionOptions,
 } from './transaction.js';
+import { redactDbError } from './errors.js';
 
 /**
  * Dual-backend database client.
@@ -409,7 +410,7 @@ async function createPgClient<TSchema extends ServiceSchema>(
   const handlePoolError =
     options.onPoolError ??
     ((error: Error, role: 'primary' | 'read') => {
-      console.warn(`[db] ${role} pool error: ${error.message}`);
+      console.warn(`[db] ${role} pool error: ${redactDbError(error)}`);
     });
 
   const pool = new pg.Pool({ ...address, ...poolSettings });
@@ -610,7 +611,7 @@ export function createDbSingleton<
     try {
       await opened?.close();
     } catch (error) {
-      console.warn(`[db] close failed: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[db] close failed: ${redactDbError(error)}`);
     }
   }
 

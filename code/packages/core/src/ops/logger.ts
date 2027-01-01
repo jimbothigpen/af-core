@@ -455,10 +455,33 @@ export function createRedactingTransform(options: RedactingTransformOptions = {}
 }
 
 /**
+ * A failed query's message carries the SQL and, on the following lines, its
+ * parameters. Parameters may hold line breaks, so nothing after the marker is
+ * kept, stack frames included.
+ */
+const FAILED_QUERY = /Failed query:[\s\S]*/;
+
+function redactString(text: string, options: SecretDetectionOptions): string {
+  return redactText(text.replace(FAILED_QUERY, `Failed query: ${REDACTED}`), options);
+}
+
+/**
+ * The shape of a query error such as Drizzle's. Never `instanceof`: a bundled
+ * app can hold several copies of the class.
+ */
+function isQueryShape(value: unknown): value is object {
+  if (typeof value !== 'object' || value === null) return false;
+  const { query, params } = value as { query?: unknown; params?: unknown };
+  return typeof query === 'string' && Array.isArray(params);
+}
+
+/**
  * Deeply redacts sensitive keys and secret-looking values.
  *
  * Handles cycles (`'[Circular]'`), `BigInt` values, `Error` instances, `Date`s,
- * and plain arrays/objects. The input is never mutated.
+ * and plain arrays/objects. The input is never mutated. The SQL and parameters
+ * of a failed query are removed: text from `Failed query:` on, and the `query`
+ * and `params` of any object that has a string `query` and an array `params`.
  */
 export function redactSensitiveFields<T>(input: T, optionsOrSeen: SecretDetectionOptions | WeakSet<object> = {}, seen: WeakSet<object> = new WeakSet()): T {
   const options = optionsOrSeen instanceof WeakSet ? {} : optionsOrSeen;
@@ -467,14 +490,14 @@ export function redactSensitiveFields<T>(input: T, optionsOrSeen: SecretDetectio
     return String(input) as unknown as T;
   }
   if (typeof input === 'string') {
-    return looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactText(input, options) as unknown as T);
+    return looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactString(input, options) as unknown as T);
   }
   if (input instanceof Date) return input;
   if (input instanceof Error) {
     return {
       name: input.name,
-      message: redactText(input.message, options),
-      ...(input.stack ? { stack: redactText(input.stack, options) } : {}),
+      message: redactString(input.message, options),
+      ...(input.stack ? { stack: redactString(input.stack, options) } : {}),
     } as unknown as T;
   }
   if (Array.isArray(input)) {
@@ -484,12 +507,13 @@ export function redactSensitiveFields<T>(input: T, optionsOrSeen: SecretDetectio
     seen.delete(input);
     return out as unknown as T;
   }
-  if (isPlainObject(input)) {
+  const queryShape = isQueryShape(input);
+  if (queryShape || isPlainObject(input)) {
     if (seen.has(input)) return '[Circular]' as unknown as T;
     seen.add(input);
     const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(input)) {
-      out[key] = isSensitiveKey(key) ? REDACTED : redactSensitiveFields(value, options, seen);
+    for (const [key, value] of Object.entries(input as object)) {
+      out[key] = isSensitiveKey(key) || (queryShape && (key === 'query' || key === 'params')) ? REDACTED : redactSensitiveFields(value, options, seen);
     }
     seen.delete(input);
     return out as T;
