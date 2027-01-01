@@ -3,7 +3,8 @@
  *
  * Each entry gets one state: used (imported), own version (something of its
  * `replaces` is in the service; needs an exception the operator approved), no
- * place (a reason in `af-verify.json`) or, for Go and Python code, same rules.
+ * place (a reason in `af-verify.json`, only for an id on core's reviewed
+ * allow-list, which is empty by default) or, for Go and Python code, same rules.
  * Anything else is an error, so an entry a newer core adds has to be answered.
  *
  * The catalogue is taken from the `@agent-fabric/core` the service has
@@ -18,6 +19,7 @@ import type * as ts from 'typescript';
 import { signsOwnSessionCookies } from './adapters.js';
 import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
+import { NO_PLACE_ALLOW } from './noPlaceAllow.js';
 import { startArgs } from './walkStart.js';
 
 /** One entry of `catalogue` in `@agent-fabric/core/contract`. */
@@ -72,6 +74,8 @@ export interface AlignmentReport {
 export interface AlignmentCheckOptions {
   /** Write the report as JSON to this file. */
   reportFile?: string;
+  /** Ids that may be answered with `alignment.noPlace`. Defaults to core's reviewed list. */
+  noPlaceAllow?: readonly string[];
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.venv', 'venv', '__pycache__']);
@@ -1519,7 +1523,13 @@ function serviceName(dir: string): string {
 }
 
 /** One state per catalogue entry, and what is wrong. */
-export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[], coreVersion?: string): AlignmentReport {
+export function checkAlignment(
+  dir: string,
+  catalogue: readonly CatalogueEntry[],
+  coreVersion?: string,
+  noPlaceAllow: readonly string[] = NO_PLACE_ALLOW,
+): AlignmentReport {
+  const allowNoPlace = new Set(noPlaceAllow);
   const files = collectFiles(dir);
   const hasPackageJson = files.includes('package.json');
   const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
@@ -1555,6 +1565,7 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     }
 
     const noPlace = answers.noPlace.get(entry.id);
+    const noPlaceAllowed = noPlace !== undefined && allowNoPlace.has(entry.id);
     const exception = answers.exceptions.get(entry.id);
     let sameRules = answers.sameRules.get(entry.id);
     if (sameRules) {
@@ -1576,6 +1587,7 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
       if (mustHave) errors.push(`noPlace "${entry.id}" is a required entry; use it, or add an approved exception`);
       else if (used.length > 0) errors.push(`noPlace "${entry.id}" is in use (${used[0]}); remove it`);
       else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
+      else if (!noPlaceAllowed) errors.push(`noPlace "${entry.id}" is not on the reviewed allow-list; use the core part, or add an approved exception`);
     }
 
     // Missing sign-on routes are answered under the entry that brings the handlers.
@@ -1610,7 +1622,10 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     }
     if (used.length > 0) return item('used');
     if (sameRules) return item('same-rules');
-    if (noPlace && !mustHave && !exception) return item('no-place', { reason: noPlace });
+    if (noPlace !== undefined && !mustHave && !exception) {
+      if (noPlaceAllowed) return item('no-place', { reason: noPlace });
+      return item('unanswered');
+    }
     const how = mustHave ? 'required: use it, or add an approved exception' : 'use it, or give alignment.noPlace a reason';
     errors.push(`unanswered "${entry.id}": ${how}. Applies when: ${entry.appliesWhen}`);
     return item('unanswered');
@@ -1718,7 +1733,7 @@ export function alignmentCheck(dir: string, options: AlignmentCheckOptions = {})
     });
     try {
       const { catalogue, version } = await loadCatalogue(dir);
-      const report = checkAlignment(dir, catalogue, version);
+      const report = checkAlignment(dir, catalogue, version, options.noPlaceAllow);
       if (options.reportFile) {
         mkdirSync(dirname(resolve(options.reportFile)), { recursive: true });
         writeFileSync(options.reportFile, `${JSON.stringify(report, null, 2)}\n`);

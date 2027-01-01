@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalogue } from '@agent-fabric/core/contract';
 import { parseArgs } from '../src/args.js';
 import { main } from '../src/cli.js';
+import { NO_PLACE_ALLOW } from '../src/noPlaceAllow.js';
 import {
   alignmentCheck,
   checkAlignment,
@@ -253,9 +254,6 @@ describe('state no place', () => {
     const report = checkAlignment(service(), [client]);
     expect(state(report, 'client')).toBe('unanswered');
     expect(report.errors[0]).toContain('The service needs client.');
-    const answered = checkAlignment(service(config({ noPlace: { client: 'stores no rows' } })), [client]);
-    expect(state(answered, 'client')).toBe('no-place');
-    expect(answered.errors).toEqual([]);
   });
 
   it('is not allowed for required entries, which an approved exception can answer', () => {
@@ -268,8 +266,8 @@ describe('state no place', () => {
 
   it('is asked again for an entry added by a newer core', () => {
     const dir = service(config({ noPlace: { client: 'stores no rows' } }));
-    expect(checkAlignment(dir, [client]).errors).toEqual([]);
-    const report = checkAlignment(dir, [client, entry('added')]);
+    expect(checkAlignment(dir, [client], undefined, ['client']).errors).toEqual([]);
+    const report = checkAlignment(dir, [client, entry('added')], undefined, ['client']);
     expect(report.errors).toHaveLength(1);
     expect(report.errors[0]).toContain('added');
   });
@@ -287,6 +285,10 @@ describe('no place needs a reviewed allow-list', () => {
     const report = checkAlignment(service(config({ noPlace: { client: 'stores no rows' } })), [client], undefined, ['client']);
     expect(state(report, 'client')).toBe('no-place');
     expect(report.errors).toEqual([]);
+  });
+
+  it('ships an empty allow-list', () => {
+    expect(NO_PLACE_ALLOW).toEqual([]);
   });
 });
 
@@ -329,7 +331,7 @@ describe('services in Go or Python', () => {
 
   it('answers with own code that keeps the rules', () => {
     const dir = tempDir({ 'go.mod': 'module example.test/af-schd\n', 'server/health.go': 'package server\n', ...answers });
-    const report = checkAlignment(dir, [client, health]);
+    const report = checkAlignment(dir, [client, health], undefined, ['client']);
     expect(report.errors).toEqual([]);
     expect(state(report, 'health')).toBe('same-rules');
     expect(report.service).toBe('af-schd');
@@ -528,11 +530,12 @@ describe('command line', () => {
     symlinkSync(corePackage, join(dir, 'node_modules/@agent-fabric/core'), 'dir');
     const unanswered = checkAlignment(dir, catalogue);
     expect(unanswered.errors).toHaveLength(catalogue.length);
+    const noPlace = catalogue.filter((item) => !item.required && !item.everyService).map((item) => item.id);
     write(dir, config({
-      noPlace: Object.fromEntries(catalogue.filter((item) => !item.required && !item.everyService).map((item) => [item.id, 'test fixture'])),
+      noPlace: Object.fromEntries(noPlace.map((id) => [id, 'test fixture'])),
       exceptions: catalogue.filter((item) => item.required || item.everyService).map((item) => ({ id: item.id, ...approved })),
     }));
-    const result = await alignmentCheck(dir)(runOptions);
+    const result = await alignmentCheck(dir, { noPlaceAllow: noPlace })(runOptions);
     expect(result.output).not.toContain('FAIL');
     expect(result.ok).toBe(true);
   });
@@ -555,7 +558,7 @@ describe('command line', () => {
       'src/client.ts': 'export async function load() { const response = await fetch("/api/x"); return response.json(); }',
       'test/route.test.ts': 'export async function check(req: Request) { return req.json(); }',
     });
-    const report = checkAlignment(dir, [bodyLimit]);
+    const report = checkAlignment(dir, [bodyLimit], undefined, ['body-limit']);
     expect(state(report, 'body-limit')).toBe('no-place');
     expect(report.errors).toEqual([]);
   });
@@ -699,6 +702,11 @@ describe('everyService model settings entries', () => {
         .map((item) => [item.id, 'not needed in this small service']),
     );
 
+  const nonEveryIds = (): string[] =>
+    catalogue
+      .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id as (typeof EVERY_SERVICE_IDS)[number]))
+      .map((item) => item.id);
+
   const requiredExceptions = () =>
     catalogue.filter((item) => item.required).map((item) => ({ id: item.id, ...approved }));
 
@@ -720,7 +728,7 @@ describe('everyService model settings entries', () => {
       'src/models.ts': imports,
       ...config({ noPlace: otherNonEvery(), exceptions: requiredExceptions() }),
     });
-    const report = checkAlignment(dir, catalogue);
+    const report = checkAlignment(dir, catalogue, undefined, nonEveryIds());
     expect(report.errors).toEqual([]);
     for (const id of EVERY_SERVICE_IDS) {
       expect(state(report, id)).toBe('used');
@@ -760,7 +768,7 @@ describe('everyService model settings entries', () => {
         ],
       }),
     });
-    const report = checkAlignment(dir, catalogue);
+    const report = checkAlignment(dir, catalogue, undefined, nonEveryIds());
     expect(report.errors).toEqual([]);
     for (const id of EVERY_SERVICE_IDS) {
       expect(state(report, id)).toBe('excepted');
@@ -779,7 +787,7 @@ describe('everyService model settings entries', () => {
         sameRules: Object.fromEntries(catalogue.filter((item) => item.required).map((item) => [item.id, 'main.go'])),
       }),
     });
-    const report = checkAlignment(dir, catalogue);
+    const report = checkAlignment(dir, catalogue, undefined, [...nonEveryIds(), ...EVERY_SERVICE_IDS]);
     expect(report.errors).toEqual([]);
   });
 
@@ -797,7 +805,7 @@ describe('everyService model settings entries', () => {
         ],
       }),
     });
-    const report = checkAlignment(dir, catalogue);
+    const report = checkAlignment(dir, catalogue, undefined, nonEveryIds());
     expect(report.errors).toEqual([]);
     expect(state(report, 'model-specialists')).toBe('no-place');
     expect(state(report, 'models-rerank')).toBe('no-place');
@@ -818,7 +826,8 @@ describe('sign-on routes', () => {
     'src/server.ts': `import { oidc } from './lib/auth.ts';\n${server}`,
     ...lib,
   });
-  const run = (files: Record<string, string>) => checkAlignment(service(files), [oidcEntry]);
+  const run = (files: Record<string, string>, noPlaceAllow?: readonly string[]) =>
+    checkAlignment(service(files), [oidcEntry], undefined, noPlaceAllow);
   const missing = (report: AlignmentReport): string[] =>
     report.errors.map((error) => /no sign-on route (\S+)/.exec(error)?.[1] ?? error);
   const all = ['/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/logout'];
@@ -845,7 +854,7 @@ describe('sign-on routes', () => {
       'src/app/api/auth/login/route.ts': 'export const POST = () => new Response();',
       ...config({ noPlace: { oidc: 'local sign-in only' } }),
     };
-    expect(run(files).errors).toEqual([]);
+    expect(run(files, ['oidc']).errors).toEqual([]);
   });
 
   it('reads the addresses of a service with its own start program', () => {
@@ -967,9 +976,16 @@ describe('rights and audit contract used through core', () => {
   });
 
   it('is answered in af-template', () => {
-    const report = checkAlignment(fileURLToPath(new URL('../../../template', import.meta.url)), catalogue);
+    const dir = fileURLToPath(new URL('../../../template', import.meta.url));
+    const report = checkAlignment(dir, catalogue);
     expect(state(report, rights.id)).toBe('used');
-    expect(report.errors).toEqual([]);
+    const configured = JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as {
+      alignment: { noPlace: Record<string, string> };
+    };
+    const noPlace = Object.keys(configured.alignment.noPlace);
+    expect(report.errors).toHaveLength(noPlace.length);
+    const text = report.errors.join('\n');
+    for (const id of noPlace) expect(text).toContain(`noPlace "${id}" is not on the reviewed allow-list`);
   });
 });
 

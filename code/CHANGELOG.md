@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` refuses every `alignment.noPlace` entry unless its id is on core's reviewed allow-list, which is empty. Every `af-` service has a place for every entry (chat, model lists, agents, A2A, reranker, speech, OCR), so a service uses core's part for the entry or adds an approved exception (`id`, `reason`, `coreLacks`, `approvedBy`, `files`) in `alignment.exceptions` in `af-verify.json` instead.
+
 ## 0.4.27 — 2027-01-01
 
 ### Removed
