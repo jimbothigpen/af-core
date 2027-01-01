@@ -308,7 +308,7 @@ function applyRedactions(text: string, findings?: SecretFinding[]): string {
  * and labelled secrets (`password=`, `token=`, `secret=`, `api_key=`).
  */
 const STRICT_MARKERS = /(?<![A-Za-z0-9_-])(?:af_live_[A-Za-z0-9_-]*|hv[sbr]\.[A-Za-z0-9_-]*|(?:gh[pousr]_|github_pat_|whsec_|glpat-|sk-|pk-|xox[a-z]-|xapp-|npm_|hf_)[A-Za-z0-9_-]*|enc:v[12]:[A-Za-z0-9+/=_:-]*|Bearer(?:[ \t]+[A-Za-z0-9._~+/=-]+)?|PRIVATE[ \t]+KEY)(?![A-Za-z0-9_-])/gi;
-const STRICT_BLOB = /(?<![A-Za-z0-9_.\\/+=-])[A-Za-z0-9_+=-]{40,}(?![A-Za-z0-9_.\\/+=-])/g;
+const STRICT_BLOB = /(?<![A-Za-z0-9_.\\/+=-])[A-Za-z0-9_+=-]{40,}(?!\.?[A-Za-z0-9_\\/+=-])/g;
 
 function applyStrictRedactions(text: string, findings?: SecretFinding[]): string {
   return text.replace(STRICT_MARKERS, (value, index: number) => {
