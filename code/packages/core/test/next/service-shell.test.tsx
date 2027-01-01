@@ -420,8 +420,13 @@ describe('ServiceShell assistant entry (core-976)', () => {
     expect(container.querySelector('a[href="/assistant"]')).not.toBeNull();
   });
 
-  it('adds nothing for others', () => {
-    for (const session of [{ user: { displayName: 'Bo', role: 'user' } }, null]) {
+  it('adds "Assistant" for every other signed-in person', () => {
+    const container = shell({ user: { displayName: 'Bo', role: 'user' } });
+    expect(container.querySelectorAll('nav a[href="/assistant"]').length).toBe(2);
+  });
+
+  it('adds nothing without a signed-in person', () => {
+    for (const session of [null, { authenticated: false, user: { displayName: 'Bo' } }]) {
       expect(shell(session).querySelector('a[href="/assistant"]')).toBeNull();
     }
   });
