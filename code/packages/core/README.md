@@ -362,7 +362,7 @@ For OpenAPI, combine `buildAssistantOpenApiRoutes()` with the `actions` routes o
 settings, auth and audit objects a service declares only `tools` and `knowledge`:
 
 ```ts
-const { assistant, agents } = createServiceAgents({
+const { assistant, agents, chatCompletions, models, agui, a2a, agentCard } = createServiceAgents({
   service: 'af-wiki', // tool rights use the short name, `wiki:data:read`
   tools,
   knowledge,
@@ -388,6 +388,31 @@ Without `modelRoles`, the role `agent` is read from the saved settings or
 `AF_<SERVICE>_ROLE_AGENT` (saved settings in `db` first), and the model is reached with `OPENAI_BASE_URL` and
 `OPENAI_API_KEY` (`env`). A saved target that names a provider is skipped, so a
 service with saved providers (`@agent-fabric/models`) passes `modelRoles`.
+
+The same call returns the protocol and A2A handlers, answered by the Assistant:
+
+| Handler | Address |
+| --- | --- |
+| `chatCompletions` | `POST /api/v1/chat/completions` |
+| `models` | `GET /api/v1/models` (one model, `<service>-assistant`) |
+| `agui` | `GET`, `POST /api/ag-ui` (no presets) |
+| `a2a` | `POST /api/a2a` (one skill, `assistant`) |
+| `agentCard` | `GET /.well-known/agent-card.json` (public) |
+
+- `authorize` is called with the action `chat` and the caller's rights apply.
+  Without `<service>:data:read` or the right to configure, the answer is `403`.
+  A browser request is checked for CSRF as at the Assistant.
+- A delete or a settings change is not run. The answer names it and the Assistant
+  address that confirms it (`POST /api/assistant/actions/{id}/confirm`, or
+  `/proposals/{id}/apply`), for the same person. AG-UI also sends it as a `CUSTOM`
+  event `pending_action`, A2A as a data part `{ pendingActions }`.
+- Chat completions and AG-UI give the data agent the earlier user and assistant
+  turns; the agent is chosen from the last user message. The settings agent and
+  A2A get only the one message. System messages and client tools are ignored.
+- The agent card names `publicUrl`, else `PUBLIC_URL`, else the origin of the
+  request (then sent with `no-store`).
+- These handlers take no rate limit or audit hook of their own. A service that
+  needs them builds the handlers of `/protocol` and `/a2a` itself.
 
 ### MCP Client
 

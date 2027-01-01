@@ -1,9 +1,11 @@
 /**
  * Both built-in agents of a service in one call (`@agent-fabric/core/agent`):
- * the one Assistant (`/api/assistant`) and the agent definitions (`/api/agents`).
+ * the one Assistant (`/api/assistant`), the agent definitions (`/api/agents`) and
+ * the protocol and A2A addresses that are backed by the Assistant.
  * A service declares its tools and knowledge; the rest is wired here.
  */
 
+import type { A2aHandler } from '../a2a/types.js';
 import { createOpenAiClient, OpenAiChatModel } from '../ai/client.js';
 import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { defineModelRoles, type StandardModelRoleKey } from '../ai/standardRoles.js';
@@ -15,11 +17,13 @@ import { ConfigManager } from '../config/manager.js';
 import { createDbConfigStore } from '../config/dbStore.js';
 import type { SettingsSchema } from '../config/schema.js';
 import type { DbClient } from '../db/client.js';
-import { createAssistantEntryRoutes } from './assistantEntryRoutes.js';
+import type { ProtocolHandler } from '../protocol/shared.js';
+import { createAssistantEntryChat, createAssistantEntryRoutes } from './assistantEntryRoutes.js';
 import type { AssistantRouteAction } from './assistantRoutes.js';
 import { createDataAgent, dataAgentDefinition } from './dataAgent.js';
 import type { DataAgentRouteAction } from './dataAgentRoutes.js';
 import { createAgentDefinitionRoutes, type AgentDefinitionRouteAction } from './definitionRoutes.js';
+import { createServiceProtocols } from './serviceProtocols.js';
 import { SETTINGS_AGENT_DEFINITION } from './settingsAgent.js';
 import type { AgentSkill, AgentTool } from './types.js';
 
@@ -51,6 +55,11 @@ export interface ServiceAgentsOptions {
    */
   modelRoles?: Pick<RoleCatalogue<string>, 'resolveRole'>;
   env?: NodeJS.ProcessEnv;
+  /**
+   * Public base URL named in the A2A agent card. Defaults to `PUBLIC_URL`, else
+   * the origin of the card request (served uncached then).
+   */
+  publicUrl?: string;
   onError?: (error: unknown, context: { step: ServiceAgentsAction }) => void;
 }
 
@@ -59,6 +68,16 @@ export interface ServiceAgents {
   assistant: (request: Request) => Promise<Response>;
   /** Serves `/api/agents` and `/api/agents/{key}`. */
   agents: (request: Request) => Promise<Response>;
+  /** Serves `POST /api/v1/chat/completions`. */
+  chatCompletions: ProtocolHandler;
+  /** Serves `GET /api/v1/models`. */
+  models: ProtocolHandler;
+  /** Serves `GET` and `POST /api/ag-ui`. */
+  agui: ProtocolHandler;
+  /** Serves `POST /api/a2a`. */
+  a2a: A2aHandler;
+  /** Serves `GET /.well-known/agent-card.json`. */
+  agentCard: A2aHandler;
 }
 
 /**
@@ -98,9 +117,28 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
   createDataAgent({ service, tools, actor: {}, modelRoles });
 
   const shared = { db, modelRoles, authorize, audit, csrf, service, onError };
-  const entry = createAssistantEntryRoutes({
+  const entryOptions = {
     settings: { ...shared, schema, manager, env },
     data: { ...shared, tools, knowledge, agentSettings: manager },
+  };
+  const entry = createAssistantEntryRoutes(entryOptions);
+
+  const protocols = createServiceProtocols({
+    service,
+    authorize: (request) => authorize(request, 'chat'),
+    csrf,
+    publicUrl: options.publicUrl,
+    env,
+    onError,
+    chat: async (actor, request, history) => {
+      await saved?.load();
+      // The caller is already authorised; the agents check rights and CSRF again.
+      const as = { authorize: () => actor };
+      return createAssistantEntryChat({
+        settings: { ...entryOptions.settings, ...as },
+        data: { ...entryOptions.data, ...as },
+      })(request, history);
+    },
   });
 
   return {
@@ -124,5 +162,6 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
       csrf,
       onError,
     }),
+    ...protocols,
   };
 }

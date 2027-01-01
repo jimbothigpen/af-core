@@ -16,7 +16,8 @@ import { DEFAULT_MAX_JSON_BYTES, readBodyWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { createAssistantHandlers, type AssistantRoutesOptions } from './assistantRoutes.js';
-import { createDataAgentHandlers, type DataAgentRoutesOptions } from './dataAgentRoutes.js';
+import { createDataAgentHandlers, handleDataAgentChat, type DataAgentRoutesOptions } from './dataAgentRoutes.js';
+import type { ChatMessage } from './types.js';
 
 const DEFAULT_BASE_PATH = '/api/assistant';
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
@@ -57,23 +58,19 @@ async function mayReachSettings(request: Request, options: AssistantRoutesOption
 }
 
 /**
- * Web-Standard router for the one Assistant: `POST {basePath}/chat`, settings
- * proposals under `/proposals/{id}/apply|reject` and data actions under
- * `/actions/{id}/confirm|reject`. Each agent keeps its own authorisation, CSRF
- * check and rights.
+ * The chat of the one Assistant. `history` holds earlier turns for the data agent;
+ * the agent is chosen from the request's `input` alone.
  */
-export function createAssistantEntryRoutes(
+export function createAssistantEntryChat(
   options: AssistantEntryRoutesOptions,
-): (request: Request) => Promise<Response> {
-  const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, '');
+): (request: Request, history?: readonly ChatMessage[]) => Promise<Response> {
   const settings = createAssistantHandlers(options.settings);
-  const data = createDataAgentHandlers(options.data);
   const maxBytes = Math.max(
     options.settings.maxBodyBytes ?? DEFAULT_MAX_JSON_BYTES,
     options.data.maxBodyBytes ?? DEFAULT_MAX_JSON_BYTES,
   );
 
-  const chat = async (request: Request): Promise<Response> => {
+  return async (request, history) => {
     try {
       // The body can be read once, so the chosen handler gets a copy of the request.
       const bytes = await readBodyWithLimit(request, { maxBytes });
@@ -86,7 +83,7 @@ export function createAssistantEntryRoutes(
         input !== null &&
         isSettingsRequest(input, options.settings.schema.keys) &&
         (await mayReachSettings(copy(), options.settings));
-      return toSettings ? await settings.chat(copy()) : await data.chat(copy());
+      return toSettings ? await settings.chat(copy()) : await handleDataAgentChat(copy(), options.data, history);
     } catch (error) {
       if (isPublicError(error)) {
         return apiError(error.status, error.code, error.message, { headers: NO_STORE_HEADERS });
@@ -95,7 +92,21 @@ export function createAssistantEntryRoutes(
       return apiError(503, 'service_unavailable', 'Assistant service unavailable', { headers: NO_STORE_HEADERS });
     }
   };
+}
 
+/**
+ * Web-Standard router for the one Assistant: `POST {basePath}/chat`, settings
+ * proposals under `/proposals/{id}/apply|reject` and data actions under
+ * `/actions/{id}/confirm|reject`. Each agent keeps its own authorisation, CSRF
+ * check and rights.
+ */
+export function createAssistantEntryRoutes(
+  options: AssistantEntryRoutesOptions,
+): (request: Request) => Promise<Response> {
+  const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, '');
+  const settings = createAssistantHandlers(options.settings);
+  const data = createDataAgentHandlers(options.data);
+  const chat = createAssistantEntryChat(options);
   const decisions = {
     proposals: { apply: settings.applyProposal, reject: settings.rejectProposal },
     actions: { confirm: data.confirmAction, reject: data.rejectAction },

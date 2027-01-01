@@ -8,6 +8,8 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `createServiceAgents` also returns `chatCompletions`, `models`, `agui`, `a2a` and `agentCard`, answered by the Assistant with the caller's rights. A delete or settings change comes back pending and is confirmed only at the Assistant. New option `publicUrl` for the agent card.
+
 - **Non-breaking** (`@agent-fabric/core`): `createServiceAgents({ service, tools, knowledge, db, settings, auth, audit })` mounts `/api/assistant` and `/api/agents` with the settings and data agents in one call. `createDataAgentRoutes` takes `agentSettings`, so a data agent turned off in Settings > Agents refuses chat and confirm and uses its saved additional instructions.
 
 - **Non-breaking** (`@agent-fabric/core`): `createAssistantEntryRoutes` serves one Assistant: a message about settings from a person who may configure goes to the settings agent, every other message to the data agent. The choice uses the person's own message only (English settings words or a full setting key).

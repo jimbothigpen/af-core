@@ -147,6 +147,7 @@ const coreCodes = {
   data_agent_action_invalid: { status: 409, meaning: 'The pending data agent action no longer matches the tool input' },
   data_agent_tool_unavailable: { status: 409, meaning: 'The tool of the pending data agent action is no longer available' },
   data_agent_action_expired: { status: 410, meaning: 'The pending data agent action has expired' },
+  agent_error: { status: 502, meaning: 'The agent failed while it answered a protocol or A2A call' },
   agent_disabled: { status: 409, meaning: 'The agent is turned off in the settings' },
   proposal_expired: { status: 410, meaning: 'The assistant proposal has expired' },
   proposal_already_decided: { status: 409, meaning: 'The assistant proposal has already been applied or rejected' },

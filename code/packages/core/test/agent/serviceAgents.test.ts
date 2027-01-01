@@ -244,6 +244,7 @@ describe('createServiceAgents', () => {
   });
 
   describe('protocol and A2A addresses', () => {
+    const dataOf = (text: string) => [...text.matchAll(/^data: (.*)$/gm)].map((match) => match[1]!);
     const remove = () => (calls = [{ name: 'delete_page', args: { id: 'p1' } }]);
     const chatBody = (content: string, stream = false) => ({ model: 'm', stream, messages: [{ role: 'user', content }] });
     const a2aBody = (text: string, method = 'SendMessage') => ({
@@ -288,9 +289,9 @@ describe('createServiceAgents', () => {
       const response = await chatCompletions(send('/api/v1/chat/completions', 'user', chatBody('Delete page p1', true)));
       expect(response.status).toBe(200);
       let text = '';
-      for await (const frame of parseSse(response.body!)) {
-        if (frame.data === '[DONE]') continue;
-        text += (JSON.parse(frame.data) as { choices: Array<{ delta: { content?: string } }> }).choices[0]!.delta.content ?? '';
+      for (const data of dataOf(await response.text())) {
+        if (data === '[DONE]') continue;
+        text += (JSON.parse(data) as { choices: Array<{ delta: { content?: string } }> }).choices[0]!.delta.content ?? '';
       }
       await confirm(assistant, idIn(text));
     });
@@ -328,7 +329,7 @@ describe('createServiceAgents', () => {
       const response = await agui(send('/api/ag-ui', 'user', runBody('Delete page p1')));
       expect(response.status).toBe(200);
       const out: Array<{ type: string; name?: string; value?: { id: string; tool: string } }> = [];
-      for await (const frame of parseSse(response.body!)) out.push(JSON.parse(frame.data));
+      for (const data of dataOf(await response.text())) out.push(JSON.parse(data));
       expect(out[0]!.type).toBe('RUN_STARTED');
       expect(out.at(-1)!.type).toBe('RUN_FINISHED');
       const pending = out.find((event) => event.type === 'CUSTOM' && event.name === 'pending_action')!;
@@ -357,7 +358,7 @@ describe('createServiceAgents', () => {
         send('/api/v1/chat/completions', 'admin', chatBody('Set search.limit to 50')),
       );
       expect(await response.text()).toMatch(/\/api\/assistant\/proposals\/[0-9a-f-]{36}\/apply/);
-      expect(manager.get('search.limit')).toBe(20);
+      expect(manager.get('search.limit')).toBe('20');
     });
 
     it('serves the agent card without tool names', async () => {

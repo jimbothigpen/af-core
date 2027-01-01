@@ -40,7 +40,7 @@ import {
 } from './dataAgent.js';
 import { NoModelForRoleError } from './settingsAgent.js';
 import { createSseResponse, resolvePublicAgentError } from './sse.js';
-import type { AgentSkill, AgentTool } from './types.js';
+import type { AgentSkill, AgentTool, ChatMessage } from './types.js';
 
 const DEFAULT_BASE_PATH = '/api/data-agent';
 export const DEFAULT_DATA_AGENT_ACTION_TTL_MS = 15 * 60 * 1000;
@@ -323,7 +323,12 @@ function toDataAgentActor(actor: Actor, tenantId: string): DataAgentActor {
   };
 }
 
-async function handleChat(request: Request, options: DataAgentRoutesOptions): Promise<Response> {
+/** The chat handler; `history` (earlier turns) is for in-process callers only, never read from the request. */
+export async function handleDataAgentChat(
+  request: Request,
+  options: DataAgentRoutesOptions,
+  history: readonly ChatMessage[] = [],
+): Promise<Response> {
   try {
     const actor = await authorizeActor(request, options, 'chat');
     if (actor instanceof Response) return actor;
@@ -363,7 +368,10 @@ async function handleChat(request: Request, options: DataAgentRoutesOptions): Pr
 
     let agentStream;
     try {
-      agentStream = agent.stream(safeInput, { signal: request.signal });
+      const agentInput = history.length
+        ? { messages: [...history, { role: 'user' as const, content: safeInput }] }
+        : safeInput;
+      agentStream = agent.stream(agentInput, { signal: request.signal });
     } catch (err) {
       if (err instanceof NoModelForRoleError || isPublicError(err)) {
         return errorResponse(options, err, 'chat');
@@ -630,7 +638,7 @@ async function handleReject(request: Request, id: string, options: DataAgentRout
 
 export function createDataAgentHandlers(options: DataAgentRoutesOptions): DataAgentHandlers {
   return {
-    chat: (request) => handleChat(request, options),
+    chat: (request) => handleDataAgentChat(request, options),
     confirmAction: (request, id) => handleConfirm(request, id, options),
     rejectAction: (request, id) => handleReject(request, id, options),
   };
