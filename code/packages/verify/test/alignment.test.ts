@@ -1134,7 +1134,10 @@ describe('rights and audit contract used through core', () => {
     expect(state(report, rights.id)).toBe('used');
   });
 
-  it.each(['a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse', 'ai-fallback', 'reranking'])(
+  it.each([
+    'a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse',
+    'agent-definitions', 'settings-agent', 'ai-fallback', 'reranking',
+  ])(
     'counts createServiceAgents as a use of %s', (id) => {
       const dir = service({ 'src/x.ts': "import { createServiceAgents } from '@agent-fabric/core/agent';\ncreateServiceAgents({} as never);" });
       const report = checkAlignment(dir, [catalogue.find((item) => item.id === id)!]);
