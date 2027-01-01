@@ -5,7 +5,8 @@
  * Runs the standard gate against a service directory:
  *   tsc --noEmit · eslint · tests · build · public-repo scrub · MCP tool prefix ·
  *   what core supplies (font, shown version, package versions) ·
- *   standard settings sections and their routes · HTTP/MCP contract
+ *   standard settings sections and their routes · the standard model roles ·
+*   HTTP/MCP contract
  *
  * Opt-in: adapters, ui, shell, contract (`--strict-contract`),
  * alignment (`--alignment`) and repo (`--strict-repo`).
@@ -24,6 +25,7 @@ import { mcpEventsCheck } from './mcpEvents.js';
 import { scrubCheck } from './scrub.js';
 import { checkLocalState, localStateCheck } from './localState.js';
 import { settingsSectionsCheck } from './settingsSections.js';
+import { modelRolesCheck } from './modelRoles.js';
 import { oidcRolesCheck, scanOidcRoles } from './oidcRoles.js';
 import { suppliedCheck } from './supplied.js';
 import { toolPrefixCheck } from './toolPrefix.js';
@@ -79,6 +81,7 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
   checks.push({ name: 'supplied', check: suppliedCheck(dir) });
   checks.push({ name: 'oidc-roles', check: oidcRolesCheck(dir, { baseUrl: options.url }) });
   checks.push({ name: 'settings-sections', check: settingsSectionsCheck(dir) });
+checks.push({ name: 'model-roles', check: modelRolesCheck(dir) });
   checks.push({ name: 'local-state', check: localStateCheck(dir) });
   // Opt-in: `adapters` is enabled with `--checks adapters` (and `--only adapters`).
   if (options.checks.has('adapters') || options.only?.has('adapters')) {
