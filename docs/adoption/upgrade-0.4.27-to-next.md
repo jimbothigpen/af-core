@@ -176,6 +176,18 @@ npx af-verify --only agent-surfaces,settings-sections,local-state,repo .
 3. Ask for a delete: a card with Confirm and Reject appears, and nothing changes before Confirm.
 4. Call `GET /api/v1/models` with an API key that has `<service>:data:read`: it lists `<service>-assistant`.
 
+## Provider updates keep stored keys
+
+`PATCH /api/providers/:id` no longer drops a stored secret just because `config` leaves it out. Every secret field the registry knows (including `apiKey`, secret references such as `bao:…`, and extra `password` fields of provider types) is kept when `config` omits it or sends `""`. The Providers settings form already sends only changed secrets and has a **Clear** button.
+
+To clear a key through the API, send JSON `null` for that field:
+
+```json
+{ "config": { "baseURL": "https://gateway.example/v1", "apiKey": null } }
+```
+
+A stored key is never reused for a new address. If an update changes the address while the key is omitted, `""` or `********`, it is refused with `400` and `Enter "<key>" again for a new address`; enter the new key or send `null` to clear it. A provider that needs no key still updates with no key.
+
 ## Breaking: `scrubPii` passes text through when `pii_guard` has no model
 
 The `pii_guard` role is optional. Before, an enabled slot with no targets (the state of a role with no model) threw `PiiUnavailableError`, or returned `degraded: true` with `failOpen: true`. Now it returns the text unchanged with `redacted: false` and `degraded: false`.
