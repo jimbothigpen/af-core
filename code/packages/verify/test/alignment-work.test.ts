@@ -79,3 +79,23 @@ it('detects own work or marks not-applicable for db-* group (8 ids)', () => {
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+it('detects own work or marks not-applicable for redis, locks, net, storage group (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['redis-client', { 'src/redis.ts': 'import Redis from "ioredis"; export const r = new Redis();' }],
+    ['redis-cache', { 'src/cache.ts': 'export async function get(k: string) { return redis.get(k); }' }],
+    ['distributed-lock', { 'src/lock.ts': 'import Redlock from "redlock"; void Redlock;' }],
+    ['distributed-rate-limit', { 'src/rl.ts': 'export async function hit(k: string) { return redis.incr(k); }' }],
+    ['redis-pubsub', { 'src/pub.ts': 'export async function send(m: unknown) { return redis.publish("ch", JSON.stringify(m)); }' }],
+    ['safe-fetch', { 'src/net.ts': 'export async function load(u: string) { return fetch(u); }' }],
+    ['webhook-delivery', { 'src/wh.ts': 'import { createHmac } from "node:crypto"; export async function send(u: string, b: string) { const s = createHmac("sha256", "k").update(b).digest("hex"); return fetch(u, { headers: { "x-sig": s } }); }' }],
+    ['blob-storage', { 'src/blob.ts': 'import { writeFile } from "node:fs/promises"; export async function saveUpload(p: string, b: Buffer) { return writeFile(p, b); }' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});

@@ -1716,13 +1716,13 @@ describe('webhook-delivery: createMcpHandler event webhooks count as use', () =>
     ['webhooks overwritten by a later property', `${from}const base = { eventOptions: { webhooks: ${hooks} } };\ncreateMcpHandler({ ...base, eventOptions: {} });`],
     ['an import that configures nothing', `${from}export const eventOptions = { webhooks: ${hooks} };`],
     ['another createMcpHandler', `import { createMcpHandler } from '@modelcontextprotocol/server';\ncreateMcpHandler({ eventOptions: { webhooks: ${hooks} } });`],
-  ])('is unanswered with %s', (_label, source) => {
-    expect(state(run({ 'src/mcp.ts': source }), 'webhook-delivery')).toBe('unanswered');
+  ])('is not-applicable with %s', (_label, source) => {
+    expect(state(run({ 'src/mcp.ts': source }), 'webhook-delivery')).toBe('not-applicable');
   });
 
   it('does not count a test file', () => {
     const report = run({ 'test/mcp.test.ts': `${from}createMcpHandler({ eventOptions: { webhooks: ${hooks} } });` });
-    expect(state(report, 'webhook-delivery')).toBe('unanswered');
+    expect(state(report, 'webhook-delivery')).toBe('not-applicable');
   });
 
   it('still flags a sender of the service beside the configuration', () => {

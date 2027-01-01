@@ -1121,6 +1121,11 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'SQLite replica guard': strings(/\b(?:replica|read[_-]?only).*sqlite|sqlite.*(?:replica|read[_-]?only)/i),
   'error.message of a pg or SQLite error in a response': strings(/\b(?:SQLITE_(?:CONSTRAINT|BUSY|ERROR)|23505|23503|duplicate key value violates unique constraint)\b/i),
   'custom SQL or connection-string scrubbing': strings(/postgres(?:ql)?:\/\/[^'"\s]+@|sqlite:\/\/\//i),
+  'custom pub/sub JSON wrappers': calls(/^(?:redis|pub|sub|publisher|subscriber)\.(?:publish|subscribe|psubscribe)$/i),
+  'ipaddr.js SSRF checks': packages(['ipaddr.js']),
+  'fs/promises file upload stores': nodes((node) =>
+    /(?:upload|blob|file)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)writeFile$/.test(callee(node) ?? '')),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1134,6 +1139,14 @@ const WORK_RULE_IDS = new Set<string>([
   'db-errors',
   'db-pagination',
   'db-full-text-search',
+  'redis-client',
+  'redis-cache',
+  'distributed-lock',
+  'distributed-rate-limit',
+  'redis-pubsub',
+  'safe-fetch',
+  'webhook-delivery',
+  'blob-storage',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */
