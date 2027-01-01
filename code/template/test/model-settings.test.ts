@@ -207,7 +207,9 @@ describe.each([
 
     const chatHandler = await routes.chat();
     expect((await chatHandler.POST(request('POST', '/api/assistant/chat', plain, { input: 'hello' }))).status).toBe(403);
-    const configChat = await chatHandler.POST(request('POST', '/api/assistant/chat', configWrite, { input: 'hello' }));
+    // Without a data right only a message about settings is answered, by the settings agent.
+    expect((await chatHandler.POST(request('POST', '/api/assistant/chat', configWrite, { input: 'hello' }))).status).toBe(403);
+    const configChat = await chatHandler.POST(request('POST', '/api/assistant/chat', configWrite, { input: 'Show the settings' }));
     expect(configChat.status).not.toBe(401);
     expect(configChat.status).not.toBe(403);
     expect(await configChat.json()).toMatchObject({ error: 'no_model_for_role' });

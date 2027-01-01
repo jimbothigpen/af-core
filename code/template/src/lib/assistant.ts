@@ -1,66 +1,63 @@
 /**
- * The built-in settings agent: the addresses behind the Assistant page and
- * Settings > Agents. It works with the model of the role `agent`.
+ * Both built-in agents of the service: the one Assistant (`/api/assistant`), the
+ * agent definitions (`/api/agents`), and the protocol and A2A addresses. The
+ * settings agent and the data agent work with the model of the role `agent`.
  */
 
-import {
-  SETTINGS_AGENT_DEFINITION,
-  createAgentDefinitionRoutes,
-  createAssistantRoutes,
-} from '@agent-fabric/core/agent';
+import { createServiceAgents, type ServiceAgents } from '@agent-fabric/core/agent';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { adminCsrf, authorizeActor, getSettingsManager, lazy, logRouteError, unavailable } from './admin';
+import { exampleAgentTools, exampleKnowledge } from './examples';
 import { loadModels, resolveChatRole } from './models';
 import { config, getDb, migrate } from './server';
 import { settingsSchema } from './settings';
 
-const getRoutes = lazy(async (env) => {
+/** What every signed-in person may do with the data; an API key has only its scopes. */
+const SIGNED_IN_RIGHTS = ['template:data:read', 'template:data:write', 'template:data:delete'];
+
+const getAgents = lazy(async (env) => {
   await migrate();
   const db = await getDb();
   const manager = await getSettingsManager(env);
-  const authorize = (request: Request) => authorizeActor(request, env);
-  const audit = createDbAuditStore(db);
-  const csrf = adminCsrf(env);
-  const onError = logRouteError('assistant');
-  const service = config.service.replace(/^af-/, '');
-  return {
-    manager,
-    agents: createAgentDefinitionRoutes({
-      agents: [SETTINGS_AGENT_DEFINITION],
-      settings: manager,
-      service,
-      authorize,
-      audit,
-      csrf,
-      onError,
-    }),
-    assistant: async (request: Request) => {
-      const models = await loadModels(env);
-      return createAssistantRoutes({
-        db,
-        schema: settingsSchema,
-        manager,
-        modelRoles: { resolveRole: (role: string) => resolveChatRole(models, role, env) },
-        env,
-        service,
-        authorize,
-        audit,
-        csrf,
-        onError,
-      })(request);
+  const models = await loadModels(env);
+  const agents = createServiceAgents({
+    service: config.service,
+    tools: exampleAgentTools,
+    knowledge: exampleKnowledge,
+    db,
+    settings: { schema: settingsSchema, manager },
+    auth: {
+      authorize: async (request) => {
+        const actor = await authorizeActor(request, env);
+        // The same test as `authenticateActor`: without a key the actor came from the session.
+        const byKey = request.headers.has('authorization') || request.headers.has('x-api-key');
+        if (!actor || actor instanceof Response || byKey) return actor;
+        return { ...actor, scopes: [...(actor.scopes ?? []), ...SIGNED_IN_RIGHTS] };
+      },
+      csrf: adminCsrf(env),
     },
-  };
+    audit: createDbAuditStore(db),
+    modelRoles: { resolveRole: (role: string) => resolveChatRole(models, role, env) },
+    env,
+    onError: logRouteError('assistant'),
+  });
+  return { manager, agents };
 });
 
-export async function handleAssistantRequest(
-  area: 'assistant' | 'agents',
+export async function handleAgentRequest(
+  address: keyof ServiceAgents,
   request: Request,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Response> {
   try {
-    const routes = await getRoutes(env);
-    await routes.manager.load();
-    return await routes[area](request);
+    const { manager, agents } = await getAgents(env);
+    // The agent card is public and static: it reads nothing saved.
+    if (address !== 'agentCard') {
+      // What this or another process saved since the last request.
+      await manager.load();
+      await loadModels(env);
+    }
+    return await agents[address](request);
   } catch (error) {
     return unavailable('Assistant', error);
   }

@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **Non-breaking** (`@agent-fabric/core`): `ServiceShell` shows the Assistant link to every signed-in person, no longer only to administrators. A service without `createAssistantEntryRoutes` or `createServiceAgents` behind `/assistant` then shows people who may not configure a page that refuses their messages.
+- **Breaking** (af-template): the agents are mounted with `createServiceAgents`, with `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` and the agent card. Signed-in people may read, create and (after confirming) delete examples. API keys need `template:data:read|write|delete`; a key with only `template:config:write` is answered at the Assistant for settings messages only.
+
 - **Breaking** (`@agent-fabric/core`): `AssistantPage` is the one Assistant for every signed-in person, no longer only for administrators, and shows pending data actions with Confirm and Reject. Mount `createAssistantEntryRoutes` at its `basePath`; with only `createAssistantRoutes`, people who may not configure get a refusal when they send a message.
 
 ### Added

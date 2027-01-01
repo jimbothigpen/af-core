@@ -1,4 +1,8 @@
-import { buildAgentDefinitionOpenApiRoutes, buildAssistantOpenApiRoutes } from '@agent-fabric/core/agent';
+import {
+  buildAgentDefinitionOpenApiRoutes,
+  buildAssistantOpenApiRoutes,
+  buildDataAgentOpenApiRoutes,
+} from '@agent-fabric/core/agent';
 import { buildSettingsOpenApiRoutes } from '@agent-fabric/core/config';
 import { buildMcpServerOpenApiRoutes } from '@agent-fabric/core/mcp';
 import { buildCoreRoutes, createOpenApiHandler } from '@agent-fabric/core/ops';
@@ -28,6 +32,25 @@ const handler = createOpenApiHandler({
     ...buildPreferencesOpenApiRoutes(),
     ...buildAssistantOpenApiRoutes(),
     ...buildAgentDefinitionOpenApiRoutes(),
+    // The Assistant's chat is listed above; these confirm or reject a pending delete.
+    ...buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' }).filter((route) => route.path.includes('/actions/')),
+    ...(
+      [
+        ['POST', '/api/v1/chat/completions', 'createChatCompletion', 'Ask the Assistant (OpenAI-compatible)'],
+        ['GET', '/api/v1/models', 'listModels', 'List the Assistant as a model'],
+        ['GET', '/api/ag-ui', 'getAgUiCapabilities', 'AG-UI capabilities'],
+        ['POST', '/api/ag-ui', 'runAgUi', 'Run the Assistant over AG-UI'],
+        ['POST', '/api/a2a', 'callA2a', 'A2A JSON-RPC endpoint'],
+        ['GET', '/.well-known/agent-card.json', 'getAgentCard', 'A2A agent card'],
+      ] as const
+    ).map(([method, path, operationId, summary]) => ({
+      method,
+      path,
+      operationId,
+      summary,
+      tags: ['Agents'],
+      responses: { 200: { description: 'OK' } },
+    })),
     ...buildProviderOpenApiRoutes(),
     ...buildModelRoleOpenApiRoutes(),
     ...buildSettingsOpenApiRoutes(),

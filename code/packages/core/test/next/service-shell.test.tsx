@@ -229,7 +229,7 @@ describe('ServiceShell', () => {
     const navLinks = Array.from(
       container.querySelectorAll('nav[aria-label="Primary navigation"] a'),
     );
-    expect(navLinks).toHaveLength(2);
+    expect(navLinks).toHaveLength(3);
     for (const link of navLinks) {
       expect(link.querySelector('svg[width="18"][height="18"]')).not.toBeNull();
       expect(link.textContent?.trim()).toBe('');
