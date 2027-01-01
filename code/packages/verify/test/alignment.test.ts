@@ -116,6 +116,73 @@ describe('state used', () => {
   });
 });
 
+describe('parts of core that another export brings along', () => {
+  const real = (id: string): CatalogueEntry => {
+    const found = catalogue.find((item) => item.id === id);
+    expect(found, `missing catalogue entry ${id}`).toBeDefined();
+    return found!;
+  };
+
+  it("counts in-memory-rate-limiter as used when the service creates core's rate limiter", () => {
+    const dir = service({
+      'src/login.ts': `import { createRateLimiter } from '@agent-fabric/core/cache';\nexport const limiter = createRateLimiter();`,
+    });
+    const report = checkAlignment(dir, [real('in-memory-rate-limiter')]);
+    expect(state(report, 'in-memory-rate-limiter')).toBe('used');
+    expect(report.errors).toEqual([]);
+  });
+
+  it("counts bootstrap-config as used when the service creates core's DB infra store", () => {
+    const dir = service({
+      'src/infra.ts': `import { createDbInfraStore } from '@agent-fabric/core/config';
+        export const store = createDbInfraStore({ database: getDb, environment: () => ({}), env: {} });`,
+    });
+    const report = checkAlignment(dir, [real('bootstrap-config')]);
+    expect(state(report, 'bootstrap-config')).toBe('used');
+    expect(report.errors).toEqual([]);
+  });
+
+  it("counts reranking as used when the service calls the models reranker", () => {
+    const dir = service({
+      'src/rerank.ts': `import { rerankDocuments } from '@agent-fabric/models';
+        export const ranked = rerankDocuments({ query: 'q', documents: [] }, { targets: [] });`,
+    });
+    const report = checkAlignment(dir, [real('reranking')]);
+    expect(state(report, 'reranking')).toBe('used');
+    expect(report.errors).toEqual([]);
+  });
+});
+
+describe('an import the file never reads', () => {
+  const picked = ['model-slot-runner', 'models-rerank', 'model-specialists', 'pii-guard'] as const;
+  const entries = (): CatalogueEntry[] => picked.map((id) => catalogue.find((item) => item.id === id)!);
+
+  it('is no use of the entry', () => {
+    const dir = service({
+      'src/slots.ts': `import { ModelSlotRunner } from '@agent-fabric/models';\nexport const slots = 0;`,
+      'src/rerank.ts': `import { rerankDocuments } from '@agent-fabric/models';\nexport const ranked = 0;`,
+      'src/specialists.ts': `import { extractTextWithOcr } from '@agent-fabric/models/specialists';\nexport const ocr = 0;`,
+      'src/pii.ts': `import { scrubPii } from '@agent-fabric/models/pii-guard';\nexport const scrub = 0;`,
+    });
+    const report = checkAlignment(dir, entries());
+    for (const id of picked) expect(state(report, id), id).toBe('unanswered');
+  });
+
+  it('is a use when the file reads it', () => {
+    const dir = service({
+      'src/slots.ts': `import { ModelSlotRunner } from '@agent-fabric/models';\nexport const slots = new ModelSlotRunner({});`,
+      'src/rerank.ts': `import { rerankDocuments } from '@agent-fabric/models';
+        export const ranked = rerankDocuments({ query: 'q', documents: [] }, { targets: [] });`,
+      'src/specialists.ts': `import { extractTextWithOcr } from '@agent-fabric/models/specialists';
+        export const ocr = extractTextWithOcr(image, 'image/png', runner);`,
+      'src/pii.ts': `import { scrubPii } from '@agent-fabric/models/pii-guard';\nexport const scrub = scrubPii(text, runner);`,
+    });
+    const report = checkAlignment(dir, entries());
+    for (const id of picked) expect(state(report, id), id).toBe('used');
+    expect(report.errors).toEqual([]);
+  });
+});
+
 describe('state own version', () => {
   it('is an error also when core is used elsewhere, and names the place', () => {
     const dir = service({ ...useClient, 'src/legacy.ts': `import { Pool } from 'pg';\nnew Pool();` });
