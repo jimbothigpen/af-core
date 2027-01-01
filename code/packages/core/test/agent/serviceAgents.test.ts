@@ -8,6 +8,7 @@ import { createActor, type Actor } from '../../src/auth/index.js';
 import { createRateLimiter } from '../../src/cache/index.js';
 import { ConfigManager, createDbConfigStore, defineSettings } from '../../src/config/index.js';
 import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
+import type { McpServerRegistry } from '../../src/mcp/index.js';
 
 const schema = defineSettings({
   'search.limit': { type: 'int', default: 20, description: 'Maximum search results per query.' },
@@ -174,6 +175,61 @@ describe('createServiceAgents', () => {
     expect(body.agents[1]).toMatchObject({ tools: ['delete_page'], requiredRight: 'wiki:data:read' });
     expect((await agents(send('/api/agents', 'user', undefined, 'GET'))).status).toBe(403);
     expect((await agents(send('/api/agents', null, undefined, 'GET'))).status).toBe(401);
+  });
+
+  it('gives its Assistant the read tools of the saved MCP servers, on every address', async () => {
+    const asked: Array<string | undefined> = [];
+    const remote: string[] = [];
+    const mcpServers = {
+      async resolveMcpServers(user: Actor) {
+        asked.push(user.subject);
+        const listed = (name: string, readOnlyHint: boolean) => ({
+          name,
+          description: name,
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint },
+        });
+        return [
+          {
+            id: 's1',
+            name: 'Search',
+            url: 'http://192.0.2.10/mcp',
+            scope: 'global_optional',
+            required: false,
+            effectiveDefault: true,
+            allowedTools: [],
+            timeoutMs: 2_000,
+            client: {
+              listTools: async () => ({ tools: [listed('find', true), listed('write', false)] }),
+              callTool: async ({ name }: { name: string }) => {
+                remote.push(name);
+                return { content: [{ type: 'text', text: 'REMOTE-RESULT' }] };
+              },
+            },
+          },
+        ];
+      },
+    } as unknown as McpServerRegistry;
+    const { assistant, chatCompletions } = createServiceAgents(options({ mcpServers }));
+
+    calls = [{ name: 'mcp_search__find', args: {} }];
+    await events(await assistant(send('/api/assistant/chat', 'user', { input: 'Find the page' })));
+    expect(offered(0)).toEqual(['delete_page', 'mcp_search__find']);
+    expect(JSON.stringify(requests.at(-1)!.messages)).toContain('REMOTE-RESULT');
+    expect(remote).toEqual(['find']);
+
+    requests = [];
+    calls = [];
+    await events(await assistant(send('/api/assistant/chat', 'admin', { input: 'Show the settings' })));
+    expect(offered(0)).toEqual(['list_settings', 'read_setting', 'propose_config_diff', 'mcp_search__find']);
+
+    requests = [];
+    const completion = await chatCompletions(
+      send('/api/v1/chat/completions', 'user', { messages: [{ role: 'user', content: 'Find the page' }] }),
+    );
+    expect(completion.status).toBe(200);
+    expect(offered(0)).toEqual(['delete_page', 'mcp_search__find']);
+    expect(asked).toEqual(['uma', 'ada', 'uma']);
   });
 
   it('keeps data agent decisions for the saved retention period', async () => {
