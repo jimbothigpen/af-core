@@ -28,6 +28,15 @@ export interface RepoReport {
   errors: string[];
 }
 
+export interface RepoOptions {
+  /**
+   * Repository root, when the service's code root (`dir`) is a subfolder of a
+   * mixed-language repository. Repository files (rules 1 and 11) are looked for
+   * there first, then in the code root. Defaults to `dir`.
+   */
+  repoRoot?: string;
+}
+
 const RULES = [1, 2, 3, 4, 9, 11];
 const WORKFLOW = '.github/workflows/ci.yml';
 const REQUIRED = [
@@ -102,19 +111,26 @@ function files(dir: string, under = ''): string[] {
   }).sort();
 }
 
-function checkFiles(dir: string, manifest: Manifest | undefined, add: Add): void {
+function checkFiles(dir: string, repoRoot: string, manifest: Manifest | undefined, add: Add): void {
+  /** The roots a repository file may live in: the repository root, then the code root. */
+  const roots = repoRoot === dir ? [dir] : [repoRoot, dir];
+  /** Whether a required file (a file, or a directory when its name ends in `/`) is there. */
+  const present = (file: string): boolean => roots.some((root) => {
+    const path = join(root, file);
+    return existsSync(path) && statSync(path).isDirectory() === file.endsWith('/');
+  });
   const required = [...REQUIRED];
   const dependencies = { ...manifest?.dependencies, ...manifest?.devDependencies };
   if (manifest) required.push('eslint.config.mjs', 'vitest.config.mjs');
   if (dependencies.next) required.push('next.config.mjs');
   if (dependencies.tailwindcss) required.push('tailwind.config.mjs', 'postcss.config.mjs');
   for (const file of required) {
-    const path = join(dir, file);
-    if (existsSync(path) && statSync(path).isDirectory() === file.endsWith('/')) continue;
-    const other = OTHER_NAMES[file]?.find((name) => existsSync(join(dir, name)));
+    if (present(file)) continue;
+    const other = OTHER_NAMES[file]?.find((name) => roots.some((root) => existsSync(join(root, name))));
     add(1, file, other ?? 'missing', file);
   }
-  for (const file of readdirSync(dir).sort()) {
+  const top = new Set(roots.flatMap((root) => readdirSync(root)));
+  for (const file of [...top].sort()) {
     const config = /^(.+\.config)\.(js|cjs|ts|mts|cts)$/.exec(file);
     if (config) add(1, file, file, `${config[1]}.mjs`);
     if (/^\.prettierrc|^prettier\.config\./.test(file)) add(1, file, 'Prettier configuration', 'none');
@@ -122,11 +138,13 @@ function checkFiles(dir: string, manifest: Manifest | undefined, add: Add): void
   }
   if (manifest?.prettier !== undefined) add(1, 'package.json', 'key "prettier"', 'no Prettier configuration');
   if (manifest?.eslintConfig !== undefined) add(1, 'package.json', 'key "eslintConfig"', 'no lint configuration');
-  const lint = read(dir, 'eslint.config.mjs');
+  const lintRoot = roots.find((root) => read(root, 'eslint.config.mjs') !== undefined);
+  const lint = lintRoot === undefined ? undefined : read(lintRoot, 'eslint.config.mjs');
   if (lint !== undefined && lint !== standardFile('eslint.config.mjs')) {
     add(1, 'eslint.config.mjs', 'differs from the template', 'the template\'s file unchanged');
   }
-  const license = read(dir, 'LICENSE');
+  const licenseRoot = roots.find((root) => read(root, 'LICENSE') !== undefined);
+  const license = licenseRoot === undefined ? undefined : read(licenseRoot, 'LICENSE');
   if (license !== undefined && !/^\s*MIT License/.test(license)) {
     add(1, 'LICENSE', license.trim().split('\n')[0] ?? '', 'MIT License');
   }
@@ -178,9 +196,9 @@ function stages(dockerfile: string): { from: string; alias?: string; body: Instr
   return result;
 }
 
-function checkImage(dir: string, node: boolean, add: Add): void {
+function checkImage(dir: string, repoRoot: string, node: boolean, add: Add): void {
   const differs = (present: string, wanted: string): void => add(4, 'Dockerfile', present, wanted);
-  const dockerfile = read(dir, 'Dockerfile');
+  const dockerfile = read(dir, 'Dockerfile') ?? (repoRoot === dir ? undefined : read(repoRoot, 'Dockerfile'));
   if (dockerfile === undefined) return differs('missing', 'Dockerfile');
   const all = stages(dockerfile);
   const image = stages(standardFile('Dockerfile'))[0]!.from;
@@ -291,22 +309,25 @@ function checkAddresses(dir: string, add: Add): void {
   }
 }
 
-function checkWorkflows(dir: string, add: Add): void {
-  const workflow = read(dir, WORKFLOW);
+function checkWorkflows(repoRoot: string, dir: string, add: Add): void {
+  const roots = repoRoot === dir ? [dir] : [repoRoot, dir];
+  const root = roots.find((candidate) => read(candidate, WORKFLOW) !== undefined);
+  const workflow = root === undefined ? undefined : read(root, WORKFLOW);
   if (workflow !== standardFile(WORKFLOW)) {
     add(11, WORKFLOW, workflow === undefined ? 'missing' : 'differs from the template', 'the template\'s file unchanged');
   }
 }
 
 /** `repo.exceptions` of af-verify.json, in the form of `alignment.exceptions` with `rule-<n>` as the id. */
-function loadExceptions(dir: string, errors: string[]): Map<string, Exception> {
+function loadExceptions(dir: string, repoRoot: string, errors: string[]): Map<string, Exception> {
   const exceptions = new Map<string, Exception>();
   const fail = (message: string): void => {
     errors.push(`af-verify.json: ${message}`);
   };
+  const root = read(dir, 'af-verify.json') === undefined && repoRoot !== dir ? repoRoot : dir;
   let repo: unknown;
   try {
-    repo = (JSON.parse(read(dir, 'af-verify.json') ?? '{}') as { repo?: unknown } | null)?.repo;
+    repo = (JSON.parse(read(root, 'af-verify.json') ?? '{}') as { repo?: unknown } | null)?.repo;
   } catch (error) {
     errors.push(`invalid af-verify.json: ${error instanceof Error ? error.message : String(error)}`);
     return exceptions;
@@ -321,7 +342,8 @@ function loadExceptions(dir: string, errors: string[]): Map<string, Exception> {
   return exceptions;
 }
 
-export function checkRepo(dir: string): RepoReport {
+export function checkRepo(dir: string, options: RepoOptions = {}): RepoReport {
+  const repoRoot = options.repoRoot ?? dir;
   const all: RepoFinding[] = [];
   const errors: string[] = [];
   const add: Add = (rule, file, present, wanted) => void all.push({ rule, file, present, wanted });
@@ -336,13 +358,13 @@ export function checkRepo(dir: string): RepoReport {
       add(2, 'package.json', 'invalid JSON', 'a package.json');
     }
   }
-  checkFiles(dir, manifest, add);
+  checkFiles(dir, repoRoot, manifest, add);
   if (manifest) checkPackage(manifest, add);
-  checkImage(dir, manifest !== undefined, add);
+  checkImage(dir, repoRoot, manifest !== undefined, add);
   checkAddresses(dir, add);
-  checkWorkflows(dir, add);
+  checkWorkflows(repoRoot, dir, add);
 
-  const exceptions = loadExceptions(dir, errors);
+  const exceptions = loadExceptions(dir, repoRoot, errors);
   const covered = new Set<RepoFinding>();
   for (const [id, exception] of exceptions) {
     const rule = RULES.find((number) => `rule-${number}` === id);
@@ -364,14 +386,14 @@ export function checkRepo(dir: string): RepoReport {
   };
 }
 
-export function repoCheck(dir: string): CheckFn {
+export function repoCheck(dir: string, options: RepoOptions = {}): CheckFn {
   return async (): Promise<CheckResult> => {
     const started = Date.now();
     const result = (ok: boolean, detail: string | undefined, output: string): CheckResult => ({
       name: 'repo', ok, detail, output, durationMs: Date.now() - started,
     });
     try {
-      const { findings, excepted, errors } = checkRepo(dir);
+      const { findings, excepted, errors } = checkRepo(dir, options);
       const line = (finding: RepoFinding): string =>
         `rule ${finding.rule} ${finding.file}: present ${finding.present}; wanted ${finding.wanted}`;
       const output = [

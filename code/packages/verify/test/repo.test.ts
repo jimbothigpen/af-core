@@ -322,4 +322,33 @@ describe('mixed-language repository', () => {
     expect(await main(['--only', 'repo', '--repo-root', root, web])).toBe(1);
     expect(out).toContain('FAIL rule 3 package.json: present no script "icons"; wanted script "icons"');
   });
+
+  it('passes with the repository root given to checkRepo', () => {
+    const { root, web } = mixed();
+    expect(checkRepo(web, { repoRoot: root })).toEqual({ findings: [], excepted: [], errors: [] });
+  });
+
+  it('reports a required file that is in neither root', () => {
+    const { root, web } = mixed();
+    remove(root, 'CHANGELOG.md');
+    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['1 CHANGELOG.md']);
+  });
+
+  it('checks the template CI at the repository root', () => {
+    const { root, web } = mixed();
+    edit(root, '.github/workflows/ci.yml', 'npm run lint', 'npm run lint || true');
+    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['11 .github/workflows/ci.yml']);
+  });
+
+  it('ignores a package.json at the repository root and reads the app manifest', () => {
+    const { root, web } = mixed();
+    put(root, 'package.json', JSON.stringify({ name: 'mixed', private: true, license: 'MIT' }));
+    expect(checkRepo(web, { repoRoot: root }).findings).toEqual([]);
+  });
+
+  it('finds the Dockerfile at the repository root when the app has none', () => {
+    const { root, web } = mixed();
+    renameSync(join(web, 'Dockerfile'), join(root, 'Dockerfile'));
+    expect(checkRepo(web, { repoRoot: root }).findings).toEqual([]);
+  });
 });

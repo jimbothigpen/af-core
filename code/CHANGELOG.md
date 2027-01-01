@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --repo-root <dir>` lets a mixed-language repository keep repository files and CI at the repository root while the Node service and its code rules live in a subfolder such as `web/`. Single-root services behave as before.
+
 ## 0.4.27 — 2027-01-01
 
 ### Removed

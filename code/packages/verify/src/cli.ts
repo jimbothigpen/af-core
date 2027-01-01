@@ -159,7 +159,10 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
     options.only?.has('repo') ||
     (options.strictRepo && !options.only && !options.skip.has('repo'))
   ) {
-    checks.push({ name: 'repo', check: repoCheck(dir) });
+    checks.push({
+      name: 'repo',
+      check: repoCheck(dir, { repoRoot: options.repoRoot === undefined ? undefined : resolve(options.repoRoot) }),
+    });
   }
 
   if (
